@@ -160,6 +160,7 @@ impl Node {
             | OutboundConfig::Tuic(_)
             | OutboundConfig::Juicity(_)
             | OutboundConfig::AnyTls(_)
+            | OutboundConfig::Snell(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
             | OutboundConfig::Chain(_) => false,
@@ -391,6 +392,14 @@ impl Node {
             OutboundConfig::AnyTls(config) => Some(config),
             _ => None,
         }
+    }
+
+    pub fn snell(&self) -> Option<&SnellConfig> {
+        self.outbound.snell()
+    }
+
+    pub fn snell_mut(&mut self) -> Option<&mut SnellConfig> {
+        self.outbound.snell_mut()
     }
 
     pub fn tls(&self) -> Option<&TlsOptions> {

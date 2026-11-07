@@ -257,6 +257,7 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 config.encryption = Some("auto".into());
             }
             OutboundConfig::Shadowsocks(_)
+            | OutboundConfig::Snell(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
             | OutboundConfig::Chain(_) => {}

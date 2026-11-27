@@ -1,0 +1,167 @@
+name: Android NDK build
+
+on:
+  push:
+    branches: [android]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ebpf:
+    name: build same-revision eBPF object
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read eBPF Rust toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' crates/honk-ebpf/rust-toolchain.toml)
+          echo "ebpf=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.ebpf }}
+          components: rust-src, llvm-tools
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android-ebpf-${{ steps.toolchain.outputs.ebpf }}
+          cache-on-failure: true
+          workspaces: crates/honk-ebpf -> target
+
+      - name: Install pinned bpf-linker
+        shell: bash
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y zstd
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
+          bpf-linker --version
+
+      - name: Build and verify eBPF object
+        working-directory: crates/honk-ebpf
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
+          object=target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          printf '%s' "$EBPF_TOOLCHAIN" > "${object}.toolchain"
+
+      - name: Upload eBPF object
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-honk-ebpf
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          retention-days: 1
+          if-no-files-found: error
+
+  build-android:
+    name: build honk-core for Android arm64
+    needs: [build-ebpf]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ANDROID_NDK_VERSION: 29.0.14206865
+      ANDROID_API_LEVEL: 29
+      ANDROID_TARGET: aarch64-linux-android
+      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Read Rust toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          echo "stable=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust and Android target
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android-ndk-r29-api29
+          cache-on-failure: true
+
+      - name: Install build dependencies and Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build
+          sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
+          ndk_root="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          test -d "$ndk_root"
+          echo "ANDROID_NDK_HOME=$ndk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk_root" >> "$GITHUB_ENV"
+
+      - name: Download eBPF object
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+
+      - name: Verify and stamp eBPF object
+        shell: bash
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          expected=$(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml)
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$expected")
+          touch "$object" "${object}.toolchain"
+
+      - name: Build honk-core with Android NDK
+        shell: bash
+        run: ci/build-android.sh
+
+      - name: Package Android artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/honk-android-arm64
+          install -m 0755 "target/${ANDROID_TARGET}/release/honk-core" dist/honk-android-arm64/honk-core
+          cp LICENSE README.md README.zh.md dist/honk-android-arm64/
+          {
+            echo "source_commit=${GITHUB_SHA}"
+            echo "target=${ANDROID_TARGET}"
+            echo "android_ndk=${ANDROID_NDK_VERSION}"
+            echo "android_api=${ANDROID_API_LEVEL}"
+            echo "features=${HONK_ANDROID_FEATURES}"
+          } > dist/honk-android-arm64/BUILD_INFO
+          (cd dist/honk-android-arm64 && sha256sum honk-core > SHA256SUMS)
+          tar -czf dist/honk-android-arm64.tar.gz -C dist honk-android-arm64
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: honk-android-arm64
+          path: dist/honk-android-arm64.tar.gz
+          retention-days: 7
+          if-no-files-found: error

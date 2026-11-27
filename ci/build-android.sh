@@ -21,10 +21,15 @@ ar="$toolchain/llvm-ar"
 ranlib="$toolchain/llvm-ranlib"
 strip="$toolchain/llvm-strip"
 readelf="$toolchain/llvm-readelf"
+host_readelf=${READELF:-readelf}
 
 for tool in "$cc" "$cxx" "$ar" "$ranlib" "$strip" "$readelf"; do
   [[ -x "$tool" ]] || { echo "error: missing NDK tool $tool" >&2; exit 1; }
 done
+command -v "$host_readelf" >/dev/null || {
+  echo "error: missing host readelf for eBPF verification" >&2
+  exit 1
+}
 
 ebpf="$repo_root/crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf"
 ebpf_toolchain="${ebpf}.toolchain"
@@ -32,8 +37,14 @@ expected_ebpf=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
   "$repo_root/crates/honk-ebpf/rust-toolchain.toml")
 [[ -f "$ebpf" ]] || { echo "error: missing same-revision eBPF object $ebpf" >&2; exit 1; }
 [[ -f "$ebpf_toolchain" ]] || { echo "error: missing $ebpf_toolchain" >&2; exit 1; }
-"$readelf" -S "$ebpf" | grep -q '\.BTF'
-cmp -s "$ebpf_toolchain" <(printf '%s' "$expected_ebpf")
+if ! "$host_readelf" -S "$ebpf" | grep -q '\.BTF'; then
+  echo "error: same-revision eBPF object has no .BTF section" >&2
+  exit 1
+fi
+if ! cmp -s "$ebpf_toolchain" <(printf '%s' "$expected_ebpf"); then
+  echo "error: eBPF object toolchain does not match $expected_ebpf" >&2
+  exit 1
+fi
 
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$cc"
 export CC_aarch64_linux_android="$cc"

@@ -402,8 +402,7 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
             }
         }
         ClashCommand::Reload => {
-            let lock_path = platform::instance_lock_path()?;
-            let pid = request_reload(&lock_path)?;
+            let pid = request_reload_file(platform::open_instance_lock(false)?)?;
             println!("Reload requested for honk-core process {pid}");
         }
         ClashCommand::Mode { mode } => {
@@ -482,35 +481,24 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
 }
 
 fn publish_instance_pid(file: &mut std::fs::File) -> anyhow::Result<()> {
-    use std::io::Write;
+    use std::io::{Seek as _, Write as _};
 
     file.set_len(0)
         .map_err(|error| anyhow::anyhow!("truncate instance lock: {error}"))?;
+    file.rewind()
+        .map_err(|error| anyhow::anyhow!("seek truncated instance lock: {error}"))?;
     writeln!(file, "{}", std::process::id())
         .map_err(|error| anyhow::anyhow!("write instance PID: {error}"))
 }
 
-fn running_instance_pid(path: &std::path::Path) -> anyhow::Result<libc::pid_t> {
-    use nix::fcntl::{Flock, FlockArg};
-    use std::io::Read;
+fn read_instance_pid(
+    mut file: std::fs::File,
+    path: &std::path::Path,
+) -> anyhow::Result<libc::pid_t> {
+    use std::io::{Read as _, Seek as _};
 
-    let file = std::fs::File::open(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            anyhow::anyhow!(
-                "no running honk-core instance; {} does not exist",
-                path.display()
-            )
-        } else {
-            anyhow::anyhow!("open instance lock {}: {error}", path.display())
-        }
-    })?;
-    let mut file = match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-        Ok(_) => anyhow::bail!("no running honk-core instance holds {}", path.display()),
-        Err((file, error)) if error == nix::errno::Errno::EWOULDBLOCK => file,
-        Err((_, error)) => {
-            anyhow::bail!("inspect instance lock {}: {error}", path.display())
-        }
-    };
+    file.rewind()
+        .map_err(|error| anyhow::anyhow!("seek instance lock {}: {error}", path.display()))?;
     let mut value = String::new();
     file.read_to_string(&mut value)
         .map_err(|error| anyhow::anyhow!("read instance lock {}: {error}", path.display()))?;
@@ -530,8 +518,49 @@ fn running_instance_pid(path: &std::path::Path) -> anyhow::Result<libc::pid_t> {
     Ok(pid)
 }
 
-fn request_reload(path: &std::path::Path) -> anyhow::Result<libc::pid_t> {
-    let pid = running_instance_pid(path)?;
+fn running_instance_pid_file(
+    file: std::fs::File,
+    directory: Option<&std::fs::File>,
+    path: &std::path::Path,
+) -> anyhow::Result<libc::pid_t> {
+    use nix::fcntl::{Flock, FlockArg};
+
+    let file = match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+        Ok(_) => anyhow::bail!("no running honk-core instance holds {}", path.display()),
+        Err((file, error)) if error == nix::errno::Errno::EWOULDBLOCK => {
+            if let Some(directory) = directory {
+                platform::verify_instance_lock(directory, &file, path)?;
+            }
+            file
+        }
+        Err((_, error)) => {
+            anyhow::bail!("inspect instance lock {}: {error}", path.display())
+        }
+    };
+    read_instance_pid(file, path)
+}
+
+fn running_instance_pid(path: &std::path::Path) -> anyhow::Result<libc::pid_t> {
+    let file = std::fs::File::open(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            anyhow::anyhow!(
+                "no running honk-core instance; {} does not exist",
+                path.display()
+            )
+        } else {
+            anyhow::anyhow!("open instance lock {}: {error}", path.display())
+        }
+    })?;
+    running_instance_pid_file(file, None, path)
+}
+
+fn request_reload_file(opened: platform::OpenedInstanceLock) -> anyhow::Result<libc::pid_t> {
+    let platform::OpenedInstanceLock {
+        file,
+        directory: _directory,
+        path,
+    } = opened;
+    let pid = running_instance_pid_file(file, Some(&_directory), &path)?;
     // SAFETY: libc::kill has no pointer or lifetime requirements.
     if unsafe { libc::kill(pid, libc::SIGHUP) } == -1 {
         anyhow::bail!(
@@ -552,36 +581,62 @@ fn request_reload(path: &std::path::Path) -> anyhow::Result<libc::pid_t> {
 ///
 /// It is taken before the configuration or the state db is opened, so a
 /// successor that fails to take it leaves nothing behind.
+#[derive(Debug)]
+struct InstanceLockGuard {
+    _lock: nix::fcntl::Flock<std::fs::File>,
+    _directory: Option<std::fs::File>,
+}
+
+#[cfg(test)]
 fn acquire_instance_lock(
     path: &std::path::Path,
     wait: std::time::Duration,
-) -> anyhow::Result<nix::fcntl::Flock<std::fs::File>> {
-    use nix::fcntl::{Flock, FlockArg};
-    let mut file = std::fs::File::options()
+) -> anyhow::Result<InstanceLockGuard> {
+    let file = std::fs::File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(path)
         .map_err(|e| anyhow::anyhow!("open instance lock {}: {}", path.display(), e))?;
+    acquire_instance_lock_file(file, None, path, wait)
+}
+
+fn acquire_instance_lock_file(
+    mut file: std::fs::File,
+    directory: Option<std::fs::File>,
+    path: &std::path::Path,
+    wait: std::time::Duration,
+) -> anyhow::Result<InstanceLockGuard> {
+    use nix::fcntl::{Flock, FlockArg};
+
     let deadline = std::time::Instant::now() + wait;
-    let holder =
-        || running_instance_pid(path).map_or_else(|_| String::new(), |pid| format!(" (PID {pid})"));
     let mut logged = false;
     loop {
         match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
             Ok(mut flock) => {
+                if let Some(directory) = directory.as_ref() {
+                    platform::verify_instance_lock(directory, &flock, path)?;
+                }
                 publish_instance_pid(&mut flock)?;
-                return Ok(flock);
+                return Ok(InstanceLockGuard {
+                    _lock: flock,
+                    _directory: directory,
+                });
             }
             Err((f, _)) if std::time::Instant::now() < deadline => {
                 file = f; // the failed lock hands the file back for the retry
                 if !logged {
+                    let holder = file.try_clone().ok().and_then(|file| {
+                        read_instance_pid(file, path)
+                            .ok()
+                            .map(|pid| format!(" (PID {pid})"))
+                    });
                     // Logging is not set up yet.
                     eprintln!(
                         "honk-core: another honk-core instance{} is shutting down; \
                          waiting up to {}s for the datapath lock at {}",
-                        holder(),
+                        holder.as_deref().unwrap_or(""),
                         wait.as_secs(),
                         path.display()
                     );
@@ -589,11 +644,16 @@ fn acquire_instance_lock(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
-            Err((_, e)) => {
+            Err((file, e)) => {
+                let holder = file.try_clone().ok().and_then(|file| {
+                    read_instance_pid(file, path)
+                        .ok()
+                        .map(|pid| format!(" (PID {pid})"))
+                });
                 anyhow::bail!(
                     "another honk-core instance{} did not release {} within {}s ({}); \
                      refusing to start",
-                    holder(),
+                    holder.as_deref().unwrap_or(""),
                     path.display(),
                     wait.as_secs(),
                     e
@@ -611,7 +671,7 @@ thread_local! {
 
 /// Only the real datapath owns fixed dae0/daens/TC resources. Mock mode must
 /// remain usable without access to the process-global /run lock.
-fn instance_lock(mock_mode: bool) -> anyhow::Result<Option<nix::fcntl::Flock<std::fs::File>>> {
+fn instance_lock(mock_mode: bool) -> anyhow::Result<Option<InstanceLockGuard>> {
     #[cfg(test)]
     if let Some(path) = TEST_INSTANCE_LOCK.with(|path| path.borrow().clone()) {
         return acquire_instance_lock(&path, std::time::Duration::ZERO).map(Some);
@@ -620,8 +680,18 @@ fn instance_lock(mock_mode: bool) -> anyhow::Result<Option<nix::fcntl::Flock<std
         return Ok(None);
     }
     // /run, not the bpffs pin root, which rejects regular files.
-    let lock_path = platform::instance_lock_path()?;
-    acquire_instance_lock(&lock_path, std::time::Duration::from_secs(240)).map(Some)
+    let platform::OpenedInstanceLock {
+        file,
+        directory,
+        path,
+    } = platform::open_instance_lock(true)?;
+    acquire_instance_lock_file(
+        file,
+        Some(directory),
+        &path,
+        std::time::Duration::from_secs(240),
+    )
+    .map(Some)
 }
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
@@ -2056,6 +2126,58 @@ mod startup_lifecycle_tests {
             "{error}"
         );
         assert!(error.contains("within 0s"), "{error}");
+    }
+
+    #[test]
+    fn waited_instance_handoff_publishes_a_parseable_pid() {
+        let directory = tempfile::tempdir().expect("create temporary directory");
+        let path = directory.path().join("honk-core.lock");
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open old instance lock");
+        let mut old = nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock)
+            .expect("lock old instance");
+        publish_instance_pid(&mut old).expect("publish old PID");
+
+        let contender_path = path.clone();
+        let contender = std::thread::spawn(move || {
+            acquire_instance_lock(&contender_path, std::time::Duration::from_secs(2))
+        });
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(old);
+        let new = contender.join().unwrap().expect("complete waited handoff");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{}\n", std::process::id())
+        );
+        drop(new);
+    }
+
+    #[test]
+    fn locked_instance_rechecks_the_retained_directory_entry() {
+        let directory = tempfile::tempdir().expect("create temporary directory");
+        let path = directory.path().join("honk-core.lock");
+        let stale = directory.path().join("stale.lock");
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open candidate lock");
+        std::fs::rename(&path, &stale).expect("replace candidate lock");
+        std::fs::write(&path, "replacement").expect("create replacement lock");
+        let directory_fd = std::fs::File::open(directory.path()).unwrap();
+
+        let error =
+            acquire_instance_lock_file(file, Some(directory_fd), &path, std::time::Duration::ZERO)
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("changed while it was opened"), "{error}");
     }
 
     #[test]

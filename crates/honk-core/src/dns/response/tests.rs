@@ -137,3 +137,17 @@ fn builds_error_responses_in_the_dns_response_layer() {
     assert_ne!(opcode_flags & 0x0010, 0, "CD is echoed from the request");
     assert_eq!(build_dns_error_response(&[1, 2], 15), vec![0; 12]);
 }
+
+#[test]
+fn accepts_case_insensitive_question_name_in_response() {
+    let request = query(0x4321, IngressProfile::Internal);
+    let mut lowercased = answer(&request, 1);
+    lowercased[12..25].make_ascii_lowercase();
+
+    let template = ResponseTemplate::validate(&request, &lowercased)
+        .expect("a response may change the ASCII case of a DNS question name");
+    let rendered = template.render(&request).expect("render");
+
+    assert_eq!(&rendered[0..2], &[0x43, 0x21]);
+    assert_eq!(u16::from_be_bytes([rendered[6], rendered[7]]), 1);
+}

@@ -47,7 +47,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
 
-      - name: Test runtime directory and instance lock
+      - name: Test Android portability regressions
         shell: bash
         run: |
           set -euo pipefail
@@ -55,6 +55,7 @@ jobs:
           platform_tests=$(cargo test "${common[@]}" platform::tests -- --list --format terse)
           grep -q ': test$' <<< "$platform_tests"
           for test in \
+            dns::response::tests::accepts_case_insensitive_question_name_in_response \
             startup_lifecycle_tests::waited_instance_handoff_publishes_a_parseable_pid \
             startup_lifecycle_tests::locked_instance_rechecks_the_retained_directory_entry
           do
@@ -62,6 +63,8 @@ jobs:
             grep -qx "$test: test" <<< "$listing"
           done
           cargo test --locked -p honk-core --lib --no-default-features platform::tests -- --test-threads=1
+          cargo test --locked -p honk-core --lib --no-default-features \
+            dns::response::tests::accepts_case_insensitive_question_name_in_response -- --exact
           cargo test --locked -p honk-core --lib --no-default-features \
             startup_lifecycle_tests::waited_instance_handoff_publishes_a_parseable_pid -- --exact
           cargo test --locked -p honk-core --lib --no-default-features \

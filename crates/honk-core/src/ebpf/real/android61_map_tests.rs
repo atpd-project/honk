@@ -1,5 +1,5 @@
 use super::*;
-use aya::maps::{Array as AyaArray, MapData as AyaMapData, MapError};
+use aya::maps::{Array as AyaArray, IterableMap, MapData as AyaMapData, MapError};
 
 #[test]
 #[ignore = "requires root and an exact Linux 6.1 kernel"]

@@ -45,7 +45,7 @@ the reference changed them.
 | 3 | Android CA and private runtime/lock paths | Partial; hardening and device proof open | Replace pathname check-then-open with retained directory-FD `openat`/`mkdirat` ownership; no BoxProxy paths and no Linux runtime detection by filesystem heuristics | Clean-device creation, root-owned 0700 checks, component replacement/weak-permission rejection, one retained lock inode, TLS bootstrap smoke test |
 | 4 | Android netd bypass mark candidate (`0x10000000`) | Blocked on exact-device read-only inventory | Keep Linux default `0x100`. Select an Android default only after an exact-device read-only `ip rule`/route/mask inventory and set-mark → connect → `SO_MARK` round trip; configured override remains authoritative | Cover bypass, TPROXY, classified, NFQUEUE, and direct marks; direct DNS/TCP without `ENETUNREACH`; no self-capture loop or vendor-bit collision |
 | 5 | `wan_interface: auto` through Android policy tables | Not implemented | Do not take the first `fib_trie` table. Inventory every eligible active egress and either bind all supported paths or reject ambiguous multi-network/VPN topology; retain explicit interface configuration | Fixed fixtures plus Wi-Fi+cell, VPN/underlying, handover, ifindex reuse, and IPv4/IPv6 device evidence |
-| 6 | GKI 6.1/6.6 verifier reductions: volatile zero/copy, scratch snapshots, sibling global subprograms | Planned; not implemented | Absorb as one eBPF semantic-preserving series. Use a typed scratch-slot API rather than pointer subtraction, zero `MaybeUninit<T>` before `assume_init`, use byte stores for `[u8; 6]`, and retain the upstream bypass mark and packet decisions | ABI/layout assertions, object freshness/BTF, every shipped program loaded on the target GKI, differential packet-policy tests, and TCP/UDP datapath checks |
+| 6 | GKI 6.1/6.6 verifier reductions: volatile zero/copy, scratch snapshots, sibling global subprograms | Planned below; not implemented | Absorb as a semantic-preserving eBPF series, one verifier multiplier per commit. Use a typed scratch-slot API rather than pointer subtraction, initialize `MaybeUninit<T>` before `assume_init`, use byte stores for `[u8; 6]`, and retain the upstream bypass mark and packet decisions | ABI/layout assertions, generated-object call/stack inspection, every shipped program loaded on pinned 6.6 and the target GKI, differential packet-policy tests, and TCP/UDP datapath checks |
 | 7 | Minimum-kernel relaxation | Gated; 6.12 floor retained | Keep the 6.12 floor until every required lower-kernel object/map/helper/attach path is probed and tested. Version remains only a deny/floor guard, never positive capability evidence | Final artifact loads every selectable program before admission on each claimed kernel; lazy interface changes cannot discover an unverified variant |
 | 8 | TCX fallback to Netlink `clsact`/`cls_bpf` | Deferred pending owned-filter design | Defer until ownership includes `TCA_COOKIE`, a fixed collision-refusing priority/handle, program ID/tag revalidation before replace/delete, and startup recovery of only same-installation stale filters. Never delete `clsact` itself | TCX regressions; fallback attach/replace/verify/detach; foreign-filter replacement; `SIGKILL` fail-safe or bounded supervisor recovery; stale-filter recovery |
 | 9 | Routing map-in-map BTF compatibility for 6.1 | Next implementation slice | Absorb with exact map-layout tests | Inner-map creation and routing publication/rollback on a 6.1 kernel |
@@ -94,6 +94,104 @@ the reference changed them.
 - Ablation: restoring `RoutingDescriptor::create(1, 0)` must reproduce the 6.1
   `EINVAL`; corrupting any BTF member type/offset must fail the pure layout
   test. Linux 6.12 VM routing publication remains the non-regression gate.
+
+### Next slice: GKI verifier compatibility
+
+- Risk: **High**. This changes kernel packet programs, shared map value layout,
+  generated instruction shape, and unsafe initialization. The packet policy,
+  marks, routing ABI, map ownership, attachment path, userspace relay, and
+  production Linux 6.12 floor are deliberately unchanged.
+- Pinned failing input: the `origin/main` object at
+  `467cfa77167ca06e202dfaf1b45d24023d2756b8` loaded on Android GKI
+  `6.6.118`. The reference recorded `wan_egress_l2` reaching `1,000,001`
+  processed instructions with `44,810` total and `4,483` peak states. Our
+  reproducible substitute is a checksum-pinned upstream Linux 6.6 disposable
+  VM that loads the exact same-revision production object. Its current result
+  is unknown: reproduction supplies a local red/green gate; a successful load
+  instead supplies only a non-regression lane and leaves the Android GKI log as
+  the sole failing verifier input. Either result is supporting verifier
+  evidence, not a claim about Android vendor-kernel equivalence.
+- Current source multipliers at the pinned base are
+  `crates/honk-ebpf/src/egress.rs:771-853` (one inlined WAN dispatcher),
+  `egress.rs:646,748` (two UDP `fast_path_decision` tails),
+  `ingress.rs:473` (one inlined LAN dispatcher), and
+  `maps.rs:279` plus `contrack/{tcp.rs,udp.rs}` (a `ConnState` scratch followed
+  by stack construction of the locked flow value). The remaining
+  `write_bytes`/`zeroed` sites in `auxiliary.rs`, `contrack*.rs`, `event.rs`,
+  `fragment.rs`, `ingress.rs`, `egress.rs`, `route.rs`, `tcp_binding.rs`, and
+  `transport.rs` are generated-code candidates, not presumed defects until an
+  object/disassembly check shows calls on a shipped TC call chain.
+- Commit 1: add a pinned Linux 6.6 VM gate that exact-selects the existing
+  mandatory-program loader, loads all ten required TC programs plus five
+  cgroup and one sockops program from the same-revision object, and retains
+  verifier output on failure. Prove the gate itself by an empty-selection
+  failure. If the current object fails, record the exact program,
+  processed-instruction, total-state, peak-state, and stack values as the pinned
+  ablation baseline. If it loads, record that outcome and do not manufacture a
+  failure: the Android GKI 6.6.118 log remains the ablation input and final
+  red/green proof needs the device. Do not relax the runtime floor.
+- Commit 2: introduce alignment-aware fixed-size volatile zero/copy primitives
+  and replace only generated `memset`/`memcpy`/`memmove` calls reachable from
+  the shipped TC call chains. Every destination is valid and fully sized before
+  the first store; unaligned arrays use byte stores. A generated-object gate
+  rejects residual calls on the targeted chains. The redirect-key per-CPU
+  scratch is included only where it removes a measured stack temporary; its key
+  bytes, padding, lookup lifetime, and single-invocation ownership get separate
+  layout and generated-code checks. This commit does not split dispatch or
+  change map layouts.
+- Commit 3: make the conntrack per-CPU scratch value a typed
+  `#[repr(C)] ConnSnapshotSlot` whose lock, padding, and `ConnState` exactly
+  match `FlowMapValue<ConnState>`. Callers pass the slot itself to map updates;
+  they never recover its address by subtracting from `ConnState *`. Before any
+  reference is formed or map update is called, volatile stores initialize the
+  slot's lock, padding, and every byte of `ConnState`. The only cast is from the
+  live map-value pointer to the layout-identical `FlowMapValue<ConnState>` for
+  the duration of one map-update call; no second mutable reference exists, no
+  reference escapes, and no lookup/update/delete that can invalidate the
+  pointer occurs inside that lifetime. Add compile-time size/alignment/offset
+  assertions and userspace BTF/map-layout assertions. This commit does not
+  change conntrack keys, values, state transitions, capacity, or cleanup.
+- Commit 4: merge the two WAN UDP fast-path tails while preserving the cache-hit
+  and miss inputs, decision order, mark writes, and error direction. Existing
+  packet-policy test vectors must be byte-for-byte identical; ablation restores
+  the higher generated instruction count.
+- Commit 5: split WAN egress and LAN ingress into sibling global BPF
+  subprograms with verifier-stable scalar ABIs. Prelude, TCP, and UDP frames are
+  siblings rather than a nested call chain; each input is recovered from the
+  existing per-CPU packet scratch after a successful prelude. Object inspection
+  must show `BTF_FUNC_GLOBAL`, the expected signatures, maximum composed stack
+  depth at or below 512 bytes, and no accidental dead argument.
+  `fragment::record` becomes a global subprogram only when object inspection
+  shows that its local verification multiplies the selected call states;
+  otherwise it stays local. No tail calls, new maps, packet reparsing, or
+  attachment changes are introduced.
+- Commit 6: mask the volatile process-name write offset only if the pinned 6.1
+  load gate reproduces the reference's inverted scalar bounds. The mask must be
+  proven equivalent for every admitted offset and is excluded from earlier
+  commits so an unneeded workaround can be dropped independently.
+- Ablation: before production changes, commit 1 records a fixed object manifest
+  for each shipped TC program: reachable libc calls, local/global subprograms,
+  composed stack depth, instruction count, and the Linux 6.6 verifier result.
+  Each zero/copy replacement is reverted by itself and must restore its named
+  reachable libc call; redirect scratch and conntrack scratch each have a
+  distinct layout/initialization failure plus their named stack temporary.
+  Reverting only the UDP control-flow hunk must restore two generated
+  `fast_path_decision` tails. Reverting WAN and LAN global dispatch separately
+  must remove their exact `BTF_FUNC_GLOBAL` symbol set and exceed the fixed
+  post-change verifier-state/instruction caps recorded by the first successful
+  candidate; the caps are then committed as constants, not recomputed from the
+  tested object. If upstream Linux 6.6 never reproduces the failure, only the
+  object caps and final Android GKI rerun are claimed as verifier ablation.
+  Reverting an admitted process-name mask must reproduce its exact 6.1 scalar
+  bounds failure; if that failure was never reproduced, commit 6 is omitted.
+  Each semantic hunk also replays its existing packet-policy owner tests, even
+  when unchanged output is expected. The Linux 6.12 complete VM gate is the
+  semantic/lifecycle non-regression test for every commit.
+- Final proof remains a rooted Android device using the NDK artifact: all
+  selectable programs load, attach, carry direct/proxy TCP and UDP/DNS, survive
+  network switching, and clean up honk-owned resources while foreign hooks and
+  SELinux remain unchanged. Until then, the result is verifier compatibility
+  evidence only, not Android datapath completion.
 
 ## Commit sequence
 

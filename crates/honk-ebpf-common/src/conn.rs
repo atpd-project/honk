@@ -343,46 +343,68 @@ pub struct ParseTransportCtx {
     pub frag_id: u32, // IPv4 identification or IPv6 fragment identification, host order
 }
 
-/// Zero one fixed-size eBPF value without letting LLVM emit a `memset` loop.
+macro_rules! write_volatile_zeros {
+    ($base:expr, $size:expr, $word:ty; $($offset:expr),+ $(,)?) => {
+        $(
+            if $offset + core::mem::size_of::<$word>() <= $size {
+                $base.add($offset).cast::<$word>().write_volatile(0);
+            }
+        )+
+    };
+}
+
+/// Zero one fixed-size eBPF value without letting LLVM emit a loop.
 ///
 /// # Safety
 ///
-/// `T` must have a valid all-zero representation and a nonzero size. `ptr` must
-/// be non-null, aligned for `T`, and valid for exclusive writes of exactly
-/// `size_of::<T>()` bytes. No alias may observe the value until every volatile
-/// store has completed.
+/// `T` must have a valid all-zero representation and a size in `1..=128`.
+/// `ptr` must be non-null, aligned for `T`, and valid for exclusive writes of
+/// exactly `size_of::<T>()` bytes. No alias may observe the value until every
+/// volatile store has completed.
 #[inline(always)]
 pub unsafe fn zero_in_place_volatile<T: Copy>(ptr: *mut T) {
     const {
         assert!(core::mem::size_of::<T>() != 0);
+        assert!(core::mem::size_of::<T>() <= 128);
     }
 
     let base = ptr.cast::<u8>();
     let size = core::mem::size_of::<T>();
     let align = core::mem::align_of::<T>();
-    let mut offset = 0usize;
     unsafe {
         if align >= 8 {
-            while offset + 8 <= size {
-                base.add(offset).cast::<u64>().write_volatile(0);
-                offset += 8;
-            }
-        }
-        if align >= 4 {
-            while offset + 4 <= size {
-                base.add(offset).cast::<u32>().write_volatile(0);
-                offset += 4;
-            }
-        }
-        if align >= 2 {
-            while offset + 2 <= size {
-                base.add(offset).cast::<u16>().write_volatile(0);
-                offset += 2;
-            }
-        }
-        while offset < size {
-            base.add(offset).write_volatile(0);
-            offset += 1;
+            write_volatile_zeros!(
+                base, size, u64;
+                0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120
+            );
+        } else if align >= 4 {
+            write_volatile_zeros!(
+                base, size, u32;
+                0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
+                64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124
+            );
+        } else if align >= 2 {
+            write_volatile_zeros!(
+                base, size, u16;
+                0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30,
+                32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62,
+                64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94,
+                96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122,
+                124, 126
+            );
+        } else {
+            write_volatile_zeros!(
+                base, size, u8;
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+                64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+                80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+                96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+                110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
+                124, 125, 126, 127
+            );
         }
     }
 }
@@ -463,6 +485,22 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Aligned1([u8; 3]);
 
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy)]
+    struct FullAligned8([u8; 128]);
+
+    #[repr(C, align(4))]
+    #[derive(Clone, Copy)]
+    struct FullAligned4([u8; 128]);
+
+    #[repr(C, align(2))]
+    #[derive(Clone, Copy)]
+    struct FullAligned2([u8; 128]);
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct FullAligned1([u8; 128]);
+
     fn assert_volatile_zero_stays_within_value<T: Copy>() {
         #[repr(C)]
         struct Guarded<T> {
@@ -496,6 +534,10 @@ mod tests {
         assert_volatile_zero_stays_within_value::<Aligned4>();
         assert_volatile_zero_stays_within_value::<Aligned2>();
         assert_volatile_zero_stays_within_value::<Aligned1>();
+        assert_volatile_zero_stays_within_value::<FullAligned8>();
+        assert_volatile_zero_stays_within_value::<FullAligned4>();
+        assert_volatile_zero_stays_within_value::<FullAligned2>();
+        assert_volatile_zero_stays_within_value::<FullAligned1>();
     }
 
     #[test]

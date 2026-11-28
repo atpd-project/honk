@@ -134,9 +134,9 @@ the reference changed them.
   primitive, then replace only the existing reset in `parse_slow`, the existing
   whole reset in `parse_fast`, and the existing `Tuples` reset in
   `fill_tuples`, one unsigned commit and one remote object comparison per call
-  site. The helper accepts only non-zero-sized `Copy` types whose all-zero bit
-  pattern is valid; its pointer must be non-null, aligned for the type, valid
-  for exclusive writes of exactly the type size, and unaliased until every
+  site. The helper accepts only `Copy` types of 1 through 128 bytes whose
+  all-zero bit pattern is valid; its pointer must be non-null, aligned for the
+  type, valid for exclusive writes of exactly the type size, and unaliased until every
   volatile store completes. Tests cover guarded values at alignments 1/2/4/8
   and prove that bytes outside the value stay unchanged. The slow-path hunk
   preserves its current field set exactly, including the existing `frag_id`

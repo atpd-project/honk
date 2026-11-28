@@ -8,10 +8,16 @@ pub(super) const BTF_HEADER_LEN: usize = 24;
 // Only raw BTF parses here; an ELF debug vmlinux needs HONK_VMLINUX_BTF pointed at its extracted `.BTF`.
 const VMLINUX_BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
 // OpenWrt's vmlinux-btf package installs a detached raw BTF blob here for kernels built without BTF.
+#[cfg(not(target_os = "android"))]
 const VMLINUX_BTF_FALLBACK_PATH: &str = "/usr/lib/debug/boot/vmlinux";
+#[cfg(not(target_os = "android"))]
 const VMLINUX_BTF_ENV: &str = "HONK_VMLINUX_BTF";
 
 pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
+    #[cfg(target_os = "android")]
+    return load_running_kernel();
+
+    #[cfg(not(target_os = "android"))]
     let data = if let Some(path) = std::env::var_os(VMLINUX_BTF_ENV) {
         std::fs::read(&path).with_context(|| {
             format!(
@@ -28,7 +34,22 @@ pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
                 )
             })?
     };
-    let btf = aya::Btf::parse(&data, Default::default()).context("parsing selected kernel BTF")?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let btf =
+            aya::Btf::parse(&data, Default::default()).context("parsing selected kernel BTF")?;
+        Ok((data, btf))
+    }
+}
+
+/// Android phase-0 accepts only the BTF exported by the running kernel.  An
+/// operator-supplied blob cannot prove that its CO-RE layout matches this boot.
+#[cfg(target_os = "android")]
+pub(super) fn load_running_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
+    let data = std::fs::read(VMLINUX_BTF_PATH)
+        .with_context(|| format!("reading running-kernel BTF from {VMLINUX_BTF_PATH}"))?;
+    let btf = aya::Btf::parse(&data, Default::default())
+        .context("parsing running-kernel BTF exported by sysfs")?;
     Ok((data, btf))
 }
 

@@ -32,6 +32,8 @@ fi
 status=0
 vng -r "$kernel_dir/root/boot/vmlinuz-$KERNEL_ANDROID61_MAP_RELEASE" \
   "${kvm_args[@]}" \
+  --force-9p \
+  --verbose \
   --user root \
   --rwdir "$GITHUB_WORKSPACE" \
   --cpus 2 \

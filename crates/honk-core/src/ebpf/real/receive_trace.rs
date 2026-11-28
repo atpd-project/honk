@@ -14,6 +14,8 @@ use honk_ebpf_common::receive_trace::{
 
 use super::btf::Btf as OffsetBtf;
 
+const SO_COOKIE_OPT: libc::c_int = 57;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ReceiveTraceOffsets {
     cookie: u32,
@@ -179,7 +181,7 @@ impl ReceiveTrace {
             libc::getsockopt(
                 fd,
                 libc::SOL_SOCKET,
-                libc::SO_COOKIE,
+                SO_COOKIE_OPT,
                 (&mut cookie as *mut u64).cast(),
                 &mut size,
             )

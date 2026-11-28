@@ -499,7 +499,7 @@ pub struct AliveDialerSet {
     started_at: Instant,
     /// Monotonic coarse origin (Linux `CLOCK_MONOTONIC_COARSE`, ns) for `>= 1s`
     /// per-group activity timestamps.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     started_at_coarse_ns: u64,
     /// Bumped on every idle-group table mutation to invalidate cached
     /// [`IdleActivitySlot`] handles.
@@ -596,7 +596,7 @@ impl AliveDialerSet {
             probe_history: RwLock::new(HashMap::new()),
             outbound_resolver: RwLock::new(None),
             started_at: Instant::now(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             started_at_coarse_ns: urltest::monotonic_coarse_ns(),
             idle_generation: CachePadded(AtomicU64::new(0)),
             idle_groups: RwLock::default(),

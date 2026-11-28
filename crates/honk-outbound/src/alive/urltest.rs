@@ -14,7 +14,7 @@ use uuid::Uuid;
 const MAX_ACTIVITY_REFRESH_QUANTUM_NS: u64 = 1_000_000_000;
 const COARSE_CLOCK_MIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[inline]
 pub(super) fn monotonic_coarse_ns() -> u64 {
     let mut ts = libc::timespec {
@@ -34,7 +34,8 @@ pub(super) fn monotonic_coarse_ns() -> u64 {
 
 #[inline]
 fn use_coarse_clock_for(timeout: Duration) -> bool {
-    cfg!(target_os = "linux") && timeout >= COARSE_CLOCK_MIN_TIMEOUT
+    cfg!(any(target_os = "linux", target_os = "android"))
+        && timeout >= COARSE_CLOCK_MIN_TIMEOUT
 }
 
 /// How a group participates in idle probe suspension.
@@ -160,7 +161,7 @@ impl AliveDialerSet {
             + 1
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[inline]
     pub(super) fn coarse_now_ns(&self) -> u64 {
         monotonic_coarse_ns()
@@ -171,11 +172,11 @@ impl AliveDialerSet {
 
     #[inline]
     pub(super) fn activity_now_ns(&self, use_coarse_clock: bool) -> u64 {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if use_coarse_clock {
             return self.coarse_now_ns();
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let _ = use_coarse_clock;
         self.now_ns()
     }

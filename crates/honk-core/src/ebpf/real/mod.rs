@@ -205,6 +205,8 @@ mod interface_startup;
 mod interface_state;
 mod layout;
 mod observation;
+#[cfg(any(target_os = "android", test))]
+mod preflight;
 mod process_name;
 pub(crate) mod programs;
 #[cfg(feature = "native-api")]
@@ -224,6 +226,9 @@ use syscall::{
     validate_loaded_udp_decision_sequence,
 };
 pub use tcp_binding::TcpKernelPin;
+
+#[cfg(target_os = "android")]
+pub(crate) use preflight::run as android_preflight;
 
 fn conn_key(outbound: u8, domain: u32, ipver: u32) -> u32 {
     (outbound as u32)

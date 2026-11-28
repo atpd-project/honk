@@ -565,6 +565,16 @@ pub(super) fn query_chain(ifindex: u32, direction: Direction) -> io::Result<Chai
     unreachable!("the second attempt returns")
 }
 
+#[cfg(target_os = "android")]
+pub(super) fn require_tcx() -> anyhow::Result<()> {
+    let loopback = nix::net::if_::if_nametoindex("lo").context("resolve Android loopback")?;
+    for direction in [Direction::Ingress, Direction::Egress] {
+        query_chain(loopback, direction)
+            .with_context(|| format!("query {:?} TCX support on Android loopback", direction))?;
+    }
+    Ok(())
+}
+
 pub(super) fn commit_program_batch(
     batch: super::programs::TcProgramBatch,
     mut publish: impl FnMut(PreparedTcProgram) -> anyhow::Result<()>,

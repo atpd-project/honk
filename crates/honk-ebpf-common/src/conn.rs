@@ -344,13 +344,13 @@ pub struct ParseTransportCtx {
 }
 
 const _: () = {
-    assert!(core::mem::align_of::<ParseTransportCtx>() >= 2);
-    assert!(core::mem::offset_of!(ParseTransportCtx, ethh) % 2 == 0);
-    assert!(core::mem::offset_of!(ParseTransportCtx, iph) % 2 == 0);
-    assert!(core::mem::offset_of!(ParseTransportCtx, ipv6h) % 2 == 0);
-    assert!(core::mem::offset_of!(ParseTransportCtx, icmp6h) % 2 == 0);
-    assert!(core::mem::offset_of!(ParseTransportCtx, tcph) % 2 == 0);
-    assert!(core::mem::offset_of!(ParseTransportCtx, udph) % 2 == 0);
+    assert!(core::mem::align_of::<ParseTransportCtx>() >= 4);
+    assert!(core::mem::offset_of!(ParseTransportCtx, ethh) % 4 == 0);
+    assert!(core::mem::offset_of!(ParseTransportCtx, iph) % 4 == 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, ipv6h) % 4 == 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, icmp6h) % 4 == 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, tcph) % 4 == 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, udph) % 4 == 2);
 };
 
 macro_rules! write_volatile_zeros {
@@ -358,6 +358,16 @@ macro_rules! write_volatile_zeros {
         $(
             if $offset + core::mem::size_of::<$word>() <= $size {
                 $base.add($offset).cast::<$word>().write_volatile(0);
+            }
+        )+
+    };
+}
+
+macro_rules! write_volatile_u32_zeros {
+    ($base:expr, $size:expr, $prefix:expr; $($offset:expr),+ $(,)?) => {
+        $(
+            if $prefix + $offset + core::mem::size_of::<u32>() <= $size {
+                $base.add($prefix + $offset).cast::<u32>().write_volatile(0);
             }
         )+
     };
@@ -425,23 +435,38 @@ pub unsafe fn zero_in_place_volatile<T: Copy>(ptr: *mut T) {
     zero_in_place_volatile_impl!(ptr, core::mem::align_of::<T>(), T);
 }
 
-/// Zero one fixed-size value using a stronger alignment guaranteed by its owner.
+/// Zero one fixed-size value with aligned u32 stores at a proven field address.
 ///
 /// # Safety
 ///
-/// The requirements of [`zero_in_place_volatile`] apply. `ALIGN` must be a
-/// power of two in `1..=8`, at least `align_of::<T>()`, and `ptr` must actually
-/// be aligned to `ALIGN`. `size_of::<T>()` must be a multiple of `ALIGN`.
+/// The requirements of [`zero_in_place_volatile`] apply. `ADDRESS_MOD_4` must
+/// equal the pointer address modulo four and be zero or two. The value size
+/// must be even.
 #[inline(always)]
-pub unsafe fn zero_in_place_volatile_aligned<T: Copy, const ALIGN: usize>(ptr: *mut T) {
+pub unsafe fn zero_in_place_volatile_u32<T: Copy, const ADDRESS_MOD_4: usize>(ptr: *mut T) {
     const {
-        assert!(ALIGN.is_power_of_two());
-        assert!(ALIGN <= 8);
-        assert!(ALIGN >= core::mem::align_of::<T>());
-        assert!(core::mem::size_of::<T>() % ALIGN == 0);
+        assert!(core::mem::size_of::<T>() != 0);
+        assert!(core::mem::size_of::<T>() <= 128);
+        assert!(core::mem::size_of::<T>() % 2 == 0);
+        assert!(ADDRESS_MOD_4 == 0 || ADDRESS_MOD_4 == 2);
     }
 
-    zero_in_place_volatile_impl!(ptr, ALIGN, T);
+    let base = ptr.cast::<u8>();
+    let size = core::mem::size_of::<T>();
+    let prefix = (4 - ADDRESS_MOD_4) % 4;
+    unsafe {
+        if prefix == 2 {
+            base.cast::<u16>().write_volatile(0);
+        }
+        write_volatile_u32_zeros!(
+            base, size, prefix;
+            0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
+            64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124
+        );
+        if (size - prefix) % 4 == 2 {
+            base.add(size - 2).cast::<u16>().write_volatile(0);
+        }
+    }
 }
 
 // Every field is counted, including explicit padding and the lock's u32 value.
@@ -588,13 +613,46 @@ mod tests {
     }
 
     #[test]
-    fn volatile_zero_uses_a_stronger_proven_alignment_without_overwrite() {
+    fn volatile_zero_uses_proven_u32_slots_without_overwrite() {
         assert_volatile_zero_stays_within_value::<EvenAligned1>(
-            zero_in_place_volatile_aligned::<EvenAligned1, 2>,
+            zero_in_place_volatile_u32::<EvenAligned1, 0>,
         );
         assert_volatile_zero_stays_within_value::<FullAligned1>(
-            zero_in_place_volatile_aligned::<FullAligned1, 8>,
+            zero_in_place_volatile_u32::<FullAligned1, 0>,
         );
+
+        #[repr(C, align(4))]
+        struct Shifted<T> {
+            before: [u8; 2],
+            value: T,
+            after: [u8; 16],
+        }
+
+        unsafe fn assert_shifted<T: Copy>() {
+            let mut guarded = core::mem::MaybeUninit::<Shifted<T>>::uninit();
+            unsafe {
+                guarded
+                    .as_mut_ptr()
+                    .cast::<u8>()
+                    .write_bytes(0xa5, core::mem::size_of::<Shifted<T>>());
+                let value = core::ptr::addr_of_mut!((*guarded.as_mut_ptr()).value);
+                assert_eq!(value.addr() % 4, 2);
+                zero_in_place_volatile_u32::<T, 2>(value);
+
+                let start = guarded.as_ptr().cast::<u8>();
+                let value_start = value.cast::<u8>().offset_from(start) as usize;
+                let value_end = value_start + core::mem::size_of::<T>();
+                let bytes = core::slice::from_raw_parts(start, core::mem::size_of::<Shifted<T>>());
+                assert!(bytes[..value_start].iter().all(|byte| *byte == 0xa5));
+                assert!(bytes[value_start..value_end].iter().all(|byte| *byte == 0));
+                assert!(bytes[value_end..].iter().all(|byte| *byte == 0xa5));
+            }
+        }
+
+        unsafe {
+            assert_shifted::<EvenAligned1>();
+            assert_shifted::<FullAligned1>();
+        }
     }
 
     #[test]

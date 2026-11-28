@@ -138,10 +138,12 @@ the reference changed them.
   all-zero bit pattern is valid; its pointer must be non-null, aligned for the
   selected store width, valid for exclusive writes of exactly the type size,
   and unaliased until every volatile store completes. A stronger caller-proven
-  alignment additionally requires the value size to be its multiple.
-  Compile-time layout assertions prove every selected `ParseTransportCtx`
-  header address is two-byte aligned. Tests cover guarded values at alignments
-  1/2/4/8 and prove that bytes outside the value stay unchanged. The slow-path hunk
+  field-address modulo additionally requires an even value size. Compile-time
+  layout assertions prove the scratch base is four-byte aligned, `ethh` is at
+  modulo zero, and the other five selected headers are at modulo two. A prefix
+  u16 aligns fixed u32 stores without an unaligned access. Tests cover guarded
+  values at alignments 1/2/4/8, both address modulos, and prove that bytes
+  outside the value stay unchanged. The slow-path hunk
   preserves its current field set exactly, including the existing `frag_id`
   behavior, rather than widening the reset to the complete scratch value.
   Generated-object gates prove the helper is fully inlined, introduce no
@@ -155,9 +157,12 @@ the reference changed them.
   calls fell by one or two on each affected chain. The sole gate failure was
   `wan_egress_l3` backward jumps `257 -> 258`; disassembly showed no new loop,
   but byte-width stores added 84 instructions and changed late basic-block
-  direction for a net `+1`. The follow-up uses only the compile-time-proven
-  two-byte alignment of the same six existing header resets; the ceiling is not
-  relaxed.
+  direction for a net `+1`. Run 46199332923 reduced that growth to 37
+  instructions with two-byte stores but retained the layout-only `+1`; DWARF
+  mapped it to `route::capture` error-return blocks, not a new loop. The next
+  follow-up uses the compile-time-proven modulo of the same six header resets
+  to align fixed u32 stores; it does not touch `route::capture` or relax the
+  ceiling.
 - Commit 3: make the conntrack per-CPU scratch value a typed
   `#[repr(C)] ConnSnapshotSlot` whose lock, padding, and `ConnState` exactly
   match `FlowMapValue<ConnState>`. Callers pass the slot itself to map updates;

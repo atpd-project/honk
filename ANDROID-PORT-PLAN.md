@@ -1,6 +1,6 @@
 # Android port plan
 
-Status date: 2026-11-28
+Status date: 2026-11-29
 
 ## Scope and pinned inputs
 
@@ -45,7 +45,7 @@ the reference changed them.
 | 3 | Android CA and private runtime/lock paths | Partial; hardening and device proof open | Replace pathname check-then-open with retained directory-FD `openat`/`mkdirat` ownership; no BoxProxy paths and no Linux runtime detection by filesystem heuristics | Clean-device creation, root-owned 0700 checks, component replacement/weak-permission rejection, one retained lock inode, TLS bootstrap smoke test |
 | 4 | Android netd bypass mark candidate (`0x10000000`) | Blocked on exact-device read-only inventory | Keep Linux default `0x100`. Select an Android default only after an exact-device read-only `ip rule`/route/mask inventory and set-mark → connect → `SO_MARK` round trip; configured override remains authoritative | Cover bypass, TPROXY, classified, NFQUEUE, and direct marks; direct DNS/TCP without `ENETUNREACH`; no self-capture loop or vendor-bit collision |
 | 5 | `wan_interface: auto` through Android policy tables | Not implemented | Do not take the first `fib_trie` table. Inventory every eligible active egress and either bind all supported paths or reject ambiguous multi-network/VPN topology; retain explicit interface configuration | Fixed fixtures plus Wi-Fi+cell, VPN/underlying, handover, ifindex reuse, and IPv4/IPv6 device evidence |
-| 6 | GKI 6.1/6.6 verifier reductions: volatile zero/copy, scratch snapshots, sibling global subprograms | Planned below; not implemented | Absorb as a semantic-preserving eBPF series, one verifier multiplier per commit. Use a typed scratch-slot API rather than pointer subtraction, initialize `MaybeUninit<T>` before `assume_init`, use byte stores for `[u8; 6]`, and retain the upstream bypass mark and packet decisions | ABI/layout assertions, generated-object call/stack inspection, every shipped program loaded on pinned 6.6 and the target GKI, differential packet-policy tests, and TCP/UDP datapath checks |
+| 6 | GKI 6.1/6.6 verifier reductions: volatile zero/copy, scratch snapshots, sibling global subprograms | `parse_slow` volatile-zero slice under remote object verification; remaining slices planned below | Absorb as a semantic-preserving eBPF series, one verifier multiplier per commit. Use a typed scratch-slot API rather than pointer subtraction, initialize `MaybeUninit<T>` before `assume_init`, use byte stores for `[u8; 6]`, and retain the upstream bypass mark and packet decisions | ABI/layout assertions, generated-object call/stack inspection, every shipped program loaded on pinned 6.6 and the target GKI, differential packet-policy tests, and TCP/UDP datapath checks |
 | 7 | Minimum-kernel relaxation | Gated; 6.12 floor retained | Keep the 6.12 floor until every required lower-kernel object/map/helper/attach path is probed and tested. Version remains only a deny/floor guard, never positive capability evidence | Final artifact loads every selectable program before admission on each claimed kernel; lazy interface changes cannot discover an unverified variant |
 | 8 | TCX fallback to Netlink `clsact`/`cls_bpf` | Deferred pending owned-filter design | Defer until ownership includes `TCA_COOKIE`, a fixed collision-refusing priority/handle, program ID/tag revalidation before replace/delete, and startup recovery of only same-installation stale filters. Never delete `clsact` itself | TCX regressions; fallback attach/replace/verify/detach; foreign-filter replacement; `SIGKILL` fail-safe or bounded supervisor recovery; stale-filter recovery |
 | 9 | Routing map-in-map BTF compatibility for 6.1 | Next implementation slice | Absorb with exact map-layout tests | Inner-map creation and routing publication/rollback on a 6.1 kernel |
@@ -56,7 +56,7 @@ the reference changed them.
 | 14 | ARM64 kprobe/kretprobe UDP receive-trace fallback | Deferred; optional degradation accepted | Defer. Forwarding already treats receive tracing as a truthful optional degradation; the reference's vendor-symbol/ARM64 ABI hooks expand risk without being required for the first working datapath | If later requested: symbol/ABI probes, both-family attach failure/cleanup, nested receive, map reclamation, and flow-recorder evidence |
 | 15 | Datapath hook observation for cgroup/sk_lookup/TCX/clsact | Deferred until attachment ownership is final | Absorb after attachment ownership is final | Status reports the path actually attached and detects externally removed owned links |
 | 16 | Host-tproxy/device-local scope and USB/hotspot behavior | Device-local first scope selected | Keep device-local support explicit. Do not claim hotspot/forwarded traffic until a separate matrix passes | Device-local TCP/UDP first; hotspot/USB is reported as unsupported/unverified rather than silently intercepted |
-| 17 | Android Action artifacts and diagnostics | Same-revision object/report retention on object-shape failure implemented; remote confirmation and runtime diagnostics open | Keep the branch-only NDK Action's source/object consistency and artifact metadata; do not run a local full build | Remote build, BTF/layout checks, ELF gates, checksums, artifact upload, and downloadable failure diagnostics |
+| 17 | Android Action artifacts and diagnostics | Same-revision object/report retention on object-shape failure confirmed by run 46133548174; runtime diagnostics remain open | Keep the branch-only NDK Action's source/object consistency and artifact metadata; do not run a local full build | Remote build, BTF/layout checks, ELF gates, checksums, artifact upload, and downloadable failure diagnostics |
 | 18 | Real-device validation | Open; the device was unavailable at the latest read-only probe | Perform only reversible honk-owned operations; do not change SELinux | Preflight inventory, verifier/attach, direct/proxy TCP, DNS/UDP, network switch, graceful cleanup, foreign-hook equality |
 | 18a | Host/global sysctls and socket-buffer ceilings | Not implemented | Inventory `ip_forward`, IPv6 forwarding, per-interface `accept_ra`/`rp_filter`, and `rmem_max`/`wmem_max`. Skip writes unnecessary for device-local mode; every necessary write is explicit, snapshots the original, and conditionally restores only if the value is still honk's | Early-failure, graceful-stop, external-change, and restart evidence; `SIGKILL` recovery limitations documented |
 | 18b | Running-kernel BTF | Startup preflight implemented; device proof open | Require readable `/sys/kernel/btf/vmlinux` from the running Android boot before all attach/mutation. Embedded or operator-supplied BTF is not a substitute | Record the running release and `/sys/kernel/btf/vmlinux` identity; reject missing running-kernel BTF before side effects |
@@ -136,9 +136,12 @@ the reference changed them.
   `fill_tuples`, one unsigned commit and one remote object comparison per call
   site. The helper accepts only `Copy` types of 1 through 128 bytes whose
   all-zero bit pattern is valid; its pointer must be non-null, aligned for the
-  type, valid for exclusive writes of exactly the type size, and unaliased until every
-  volatile store completes. Tests cover guarded values at alignments 1/2/4/8
-  and prove that bytes outside the value stay unchanged. The slow-path hunk
+  selected store width, valid for exclusive writes of exactly the type size,
+  and unaliased until every volatile store completes. A stronger caller-proven
+  alignment additionally requires the value size to be its multiple.
+  Compile-time layout assertions prove every selected `ParseTransportCtx`
+  header address is two-byte aligned. Tests cover guarded values at alignments
+  1/2/4/8 and prove that bytes outside the value stay unchanged. The slow-path hunk
   preserves its current field set exactly, including the existing `frag_id`
   behavior, rather than widening the reset to the complete scratch value.
   Generated-object gates prove the helper is fully inlined, introduce no
@@ -147,6 +150,14 @@ the reference changed them.
   counts stay pinned. Non-aligned copies, redirect scratch, and every other
   Wcoom reset remain separate later changes. These commits do not split
   dispatch or change map layouts.
+- Remote object evidence from run 46133548174 at `66a73d42`: the helper was
+  fully inlined, every `memmove` count stayed unchanged, and reachable `memset`
+  calls fell by one or two on each affected chain. The sole gate failure was
+  `wan_egress_l3` backward jumps `257 -> 258`; disassembly showed no new loop,
+  but byte-width stores added 84 instructions and changed late basic-block
+  direction for a net `+1`. The follow-up uses only the compile-time-proven
+  two-byte alignment of the same six existing header resets; the ceiling is not
+  relaxed.
 - Commit 3: make the conntrack per-CPU scratch value a typed
   `#[repr(C)] ConnSnapshotSlot` whose lock, padding, and `ConnState` exactly
   match `FlowMapValue<ConnState>`. Callers pass the slot itself to map updates;

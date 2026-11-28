@@ -343,6 +343,16 @@ pub struct ParseTransportCtx {
     pub frag_id: u32, // IPv4 identification or IPv6 fragment identification, host order
 }
 
+const _: () = {
+    assert!(core::mem::align_of::<ParseTransportCtx>() >= 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, ethh) % 2 == 0);
+    assert!(core::mem::offset_of!(ParseTransportCtx, iph) % 2 == 0);
+    assert!(core::mem::offset_of!(ParseTransportCtx, ipv6h) % 2 == 0);
+    assert!(core::mem::offset_of!(ParseTransportCtx, icmp6h) % 2 == 0);
+    assert!(core::mem::offset_of!(ParseTransportCtx, tcph) % 2 == 0);
+    assert!(core::mem::offset_of!(ParseTransportCtx, udph) % 2 == 0);
+};
+
 macro_rules! write_volatile_zeros {
     ($base:expr, $size:expr, $word:ty; $($offset:expr),+ $(,)?) => {
         $(
@@ -351,6 +361,55 @@ macro_rules! write_volatile_zeros {
             }
         )+
     };
+}
+
+macro_rules! zero_in_place_volatile_impl {
+    ($ptr:expr, $align:expr, $type:ty) => {{
+        const {
+            assert!(core::mem::size_of::<$type>() != 0);
+            assert!(core::mem::size_of::<$type>() <= 128);
+        }
+
+        let base = $ptr.cast::<u8>();
+        let size = core::mem::size_of::<$type>();
+        let align = $align;
+        unsafe {
+            if align >= 8 {
+                write_volatile_zeros!(
+                    base, size, u64;
+                    0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120
+                );
+            } else if align >= 4 {
+                write_volatile_zeros!(
+                    base, size, u32;
+                    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
+                    64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124
+                );
+            } else if align >= 2 {
+                write_volatile_zeros!(
+                    base, size, u16;
+                    0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30,
+                    32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62,
+                    64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94,
+                    96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122,
+                    124, 126
+                );
+            } else {
+                write_volatile_zeros!(
+                    base, size, u8;
+                    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+                    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+                    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+                    96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+                    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
+                    124, 125, 126, 127
+                );
+            }
+        }
+    }};
 }
 
 /// Zero one fixed-size eBPF value without letting LLVM emit a loop.
@@ -363,50 +422,26 @@ macro_rules! write_volatile_zeros {
 /// volatile store has completed.
 #[inline(always)]
 pub unsafe fn zero_in_place_volatile<T: Copy>(ptr: *mut T) {
+    zero_in_place_volatile_impl!(ptr, core::mem::align_of::<T>(), T);
+}
+
+/// Zero one fixed-size value using a stronger alignment guaranteed by its owner.
+///
+/// # Safety
+///
+/// The requirements of [`zero_in_place_volatile`] apply. `ALIGN` must be a
+/// power of two in `1..=8`, at least `align_of::<T>()`, and `ptr` must actually
+/// be aligned to `ALIGN`. `size_of::<T>()` must be a multiple of `ALIGN`.
+#[inline(always)]
+pub unsafe fn zero_in_place_volatile_aligned<T: Copy, const ALIGN: usize>(ptr: *mut T) {
     const {
-        assert!(core::mem::size_of::<T>() != 0);
-        assert!(core::mem::size_of::<T>() <= 128);
+        assert!(ALIGN.is_power_of_two());
+        assert!(ALIGN <= 8);
+        assert!(ALIGN >= core::mem::align_of::<T>());
+        assert!(core::mem::size_of::<T>() % ALIGN == 0);
     }
 
-    let base = ptr.cast::<u8>();
-    let size = core::mem::size_of::<T>();
-    let align = core::mem::align_of::<T>();
-    unsafe {
-        if align >= 8 {
-            write_volatile_zeros!(
-                base, size, u64;
-                0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120
-            );
-        } else if align >= 4 {
-            write_volatile_zeros!(
-                base, size, u32;
-                0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
-                64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124
-            );
-        } else if align >= 2 {
-            write_volatile_zeros!(
-                base, size, u16;
-                0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30,
-                32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62,
-                64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94,
-                96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122,
-                124, 126
-            );
-        } else {
-            write_volatile_zeros!(
-                base, size, u8;
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-                16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-                32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-                48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
-                64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
-                80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-                96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
-                110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
-                124, 125, 126, 127
-            );
-        }
-    }
+    zero_in_place_volatile_impl!(ptr, ALIGN, T);
 }
 
 // Every field is counted, including explicit padding and the lock's u32 value.
@@ -485,6 +520,10 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Aligned1([u8; 3]);
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct EvenAligned1([u8; 6]);
+
     #[repr(C, align(8))]
     #[derive(Clone, Copy)]
     struct FullAligned8([u8; 128]);
@@ -501,8 +540,8 @@ mod tests {
     #[derive(Clone, Copy)]
     struct FullAligned1([u8; 128]);
 
-    fn assert_volatile_zero_stays_within_value<T: Copy>() {
-        #[repr(C)]
+    fn assert_volatile_zero_stays_within_value<T: Copy>(zero: unsafe fn(*mut T)) {
+        #[repr(C, align(8))]
         struct Guarded<T> {
             before: [u8; 16],
             value: T,
@@ -516,7 +555,7 @@ mod tests {
                 .cast::<u8>()
                 .write_bytes(0xa5, core::mem::size_of::<Guarded<T>>());
             let value = core::ptr::addr_of_mut!((*guarded.as_mut_ptr()).value);
-            zero_in_place_volatile(value);
+            zero(value);
 
             let start = guarded.as_ptr().cast::<u8>();
             let value_start = value.cast::<u8>().offset_from(start) as usize;
@@ -530,14 +569,32 @@ mod tests {
 
     #[test]
     fn volatile_zero_covers_fixed_alignment_widths_without_overwrite() {
-        assert_volatile_zero_stays_within_value::<Aligned8>();
-        assert_volatile_zero_stays_within_value::<Aligned4>();
-        assert_volatile_zero_stays_within_value::<Aligned2>();
-        assert_volatile_zero_stays_within_value::<Aligned1>();
-        assert_volatile_zero_stays_within_value::<FullAligned8>();
-        assert_volatile_zero_stays_within_value::<FullAligned4>();
-        assert_volatile_zero_stays_within_value::<FullAligned2>();
-        assert_volatile_zero_stays_within_value::<FullAligned1>();
+        assert_volatile_zero_stays_within_value::<Aligned8>(zero_in_place_volatile::<Aligned8>);
+        assert_volatile_zero_stays_within_value::<Aligned4>(zero_in_place_volatile::<Aligned4>);
+        assert_volatile_zero_stays_within_value::<Aligned2>(zero_in_place_volatile::<Aligned2>);
+        assert_volatile_zero_stays_within_value::<Aligned1>(zero_in_place_volatile::<Aligned1>);
+        assert_volatile_zero_stays_within_value::<FullAligned8>(
+            zero_in_place_volatile::<FullAligned8>,
+        );
+        assert_volatile_zero_stays_within_value::<FullAligned4>(
+            zero_in_place_volatile::<FullAligned4>,
+        );
+        assert_volatile_zero_stays_within_value::<FullAligned2>(
+            zero_in_place_volatile::<FullAligned2>,
+        );
+        assert_volatile_zero_stays_within_value::<FullAligned1>(
+            zero_in_place_volatile::<FullAligned1>,
+        );
+    }
+
+    #[test]
+    fn volatile_zero_uses_a_stronger_proven_alignment_without_overwrite() {
+        assert_volatile_zero_stays_within_value::<EvenAligned1>(
+            zero_in_place_volatile_aligned::<EvenAligned1, 2>,
+        );
+        assert_volatile_zero_stays_within_value::<FullAligned1>(
+            zero_in_place_volatile_aligned::<FullAligned1, 8>,
+        );
     }
 
     #[test]

@@ -53,6 +53,9 @@ export AR_aarch64_linux_android="$ar"
 export RANLIB_aarch64_linux_android="$ranlib"
 export STRIP_aarch64_linux_android="$strip"
 export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$repo_root/ci/android-ndk-toolchain.cmake"
+# rustc drives clang directly, so name both archives from the NDK's static libc++ linker script.
+export BORING_BSSL_RUST_CPPLIB=c++_static
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-lc++abi"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 
 cd "$repo_root"

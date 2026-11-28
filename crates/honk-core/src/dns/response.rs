@@ -240,7 +240,7 @@ fn visit_message(
         let qclass = read_u16(response, name_end + 2)?;
         if let Some((expected_name, expected_type, expected_class)) =
             expected.as_mut().and_then(Iterator::next)
-            && (&name[..length] != expected_name.as_wire()
+            && (!name[..length].eq_ignore_ascii_case(expected_name.as_wire())
                 || qtype != expected_type.get()
                 || qclass != expected_class.get())
         {

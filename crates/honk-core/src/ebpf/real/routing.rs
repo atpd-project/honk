@@ -3,6 +3,8 @@ use crate::ebpf::DomainRouteWriteError;
 #[cfg(test)]
 use crate::ebpf::interface::TcProgram;
 use crate::ebpf::maps::DOMAIN_MAP_CAPACITY;
+#[cfg(any(target_os = "android", test))]
+use anyhow::Context as _;
 use aya::maps::{ArrayOfMaps as AyaArrayOfMaps, IterableMap};
 use aya::programs::{ProgramFd, SchedClassifier};
 #[cfg(test)]
@@ -435,6 +437,107 @@ fn lpm_fd(map: &RoutingLpm) -> RawFd {
     map.map().fd().as_fd().as_raw_fd()
 }
 
+#[cfg(any(target_os = "android", test))]
+fn routing_descriptor_btf_bytes() -> Vec<u8> {
+    let mut strings = vec![0u8];
+    let mut add_string = |value: &str| -> u32 {
+        let offset = strings.len() as u32;
+        strings.extend_from_slice(value.as_bytes());
+        strings.push(0);
+        offset
+    };
+
+    let mut types = Vec::<u32>::new();
+    let u32_name = add_string("u32");
+    types.extend_from_slice(&[u32_name, 1 << 24, 4, 32]);
+    let u64_name = add_string("u64");
+    types.extend_from_slice(&[u64_name, 1 << 24, 8, 64]);
+
+    let descriptor_name = add_string("RoutingPolicyDescriptor");
+    let members = [
+        ("slot", 1, offset_of!(RoutingPolicyDescriptor, slot)),
+        ("features", 1, offset_of!(RoutingPolicyDescriptor, features)),
+        (
+            "generation",
+            2,
+            offset_of!(RoutingPolicyDescriptor, generation),
+        ),
+        (
+            "domain_map_id",
+            1,
+            offset_of!(RoutingPolicyDescriptor, domain_map_id),
+        ),
+        (
+            "trace_policy",
+            1,
+            offset_of!(RoutingPolicyDescriptor, trace_policy),
+        ),
+    ];
+    types.extend_from_slice(&[
+        descriptor_name,
+        (4 << 24) | members.len() as u32,
+        size_of::<RoutingPolicyDescriptor>() as u32,
+    ]);
+    for (name, type_id, byte_offset) in members {
+        types.extend_from_slice(&[add_string(name), type_id, (byte_offset as u32) * 8]);
+    }
+
+    let type_len = (types.len() * size_of::<u32>()) as u32;
+    let mut bytes = Vec::with_capacity(btf::BTF_HEADER_LEN + type_len as usize + strings.len());
+    bytes.extend_from_slice(&[0x9f, 0xeb, 1, 0]);
+    for word in [
+        btf::BTF_HEADER_LEN as u32,
+        0,
+        type_len,
+        type_len,
+        strings.len() as u32,
+    ] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in types {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    bytes.extend_from_slice(&strings);
+    bytes
+}
+
+#[cfg(any(target_os = "android", test))]
+fn create_btf_routing_descriptor() -> anyhow::Result<RoutingDescriptor> {
+    let btf =
+        load_btf(&routing_descriptor_btf_bytes()).context("load RoutingPolicyDescriptor BTF")?;
+    let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
+    attr.__bindgen_anon_1.map_type = aya_obj::generated::bpf_map_type::BPF_MAP_TYPE_ARRAY as u32;
+    attr.__bindgen_anon_1.key_size = size_of::<u32>() as u32;
+    attr.__bindgen_anon_1.value_size = size_of::<RoutingPolicyDescriptor>() as u32;
+    attr.__bindgen_anon_1.max_entries = 1;
+    attr.__bindgen_anon_1.btf_fd = btf.as_raw_fd() as u32;
+    attr.__bindgen_anon_1.btf_key_type_id = 1;
+    attr.__bindgen_anon_1.btf_value_type_id = 3;
+    attr.__bindgen_anon_1.map_name = b"routing_desc\0\0\0\0".map(|byte| byte as libc::c_char);
+    let fd = bpf_fd(bpf_cmd::BPF_MAP_CREATE, &mut attr)
+        .context("create BTF-typed routing descriptor map")?;
+    let data = AyaMapData::from_fd(fd).context("adopt BTF-typed routing descriptor map")?;
+    RoutingDescriptor::try_from(aya::maps::Map::from_map_data(data)?)
+        .context("open BTF-typed routing descriptor array")
+}
+
+#[cfg(test)]
+fn create_test_routing_root(
+    template: &RoutingDescriptor,
+) -> anyhow::Result<AyaArrayOfMaps<AyaMapData, RoutingDescriptor>> {
+    let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
+    attr.__bindgen_anon_1.map_type =
+        aya_obj::generated::bpf_map_type::BPF_MAP_TYPE_ARRAY_OF_MAPS as u32;
+    attr.__bindgen_anon_1.key_size = size_of::<u32>() as u32;
+    attr.__bindgen_anon_1.value_size = size_of::<u32>() as u32;
+    attr.__bindgen_anon_1.max_entries = 1;
+    attr.__bindgen_anon_1.inner_map_fd = template.map().fd().as_fd().as_raw_fd() as u32;
+    attr.__bindgen_anon_1.map_name = b"routing_root\0\0\0\0".map(|byte| byte as libc::c_char);
+    let fd = bpf_fd(bpf_cmd::BPF_MAP_CREATE, &mut attr).context("create test routing root")?;
+    let data = AyaMapData::from_fd(fd).context("adopt test routing root")?;
+    AyaArrayOfMaps::try_from(aya::maps::Map::from_map_data(data)?).context("open test routing root")
+}
+
 pub(super) fn open_routing_generation_sequence(
     pin: &Path,
 ) -> anyhow::Result<AyaArray<AyaMapData, u64>> {
@@ -504,6 +607,9 @@ impl RealEbpfBackend {
         &mut self,
         value: RoutingPolicyDescriptor,
     ) -> anyhow::Result<RoutingDescriptor> {
+        #[cfg(target_os = "android")]
+        let mut descriptor = create_btf_routing_descriptor()?;
+        #[cfg(not(target_os = "android"))]
         let mut descriptor = RoutingDescriptor::create(1, 0)?;
         descriptor.set(0, &value, 0)?;
         let root = self

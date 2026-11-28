@@ -1791,9 +1791,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 #[cfg(test)]
 mod startup_lifecycle_tests {
     use super::{
-        ClashCommand, Cli, RotatingLogFile, acquire_instance_lock, load_operator_config,
-        prepare_nfqueue_startup, prepare_runtime_data_dir, prepare_runtime_data_dir_with_fallback,
-        publish_instance_pid, running_instance_pid,
+        ClashCommand, Cli, RotatingLogFile, acquire_instance_lock, acquire_instance_lock_file,
+        load_operator_config, prepare_nfqueue_startup, prepare_runtime_data_dir,
+        prepare_runtime_data_dir_with_fallback, publish_instance_pid, running_instance_pid,
     };
     use crate::logging::open_log_file;
     use clap::Parser;

@@ -1,0 +1,146 @@
+# Android port plan
+
+Status date: 2026-11-28
+
+## Scope and pinned inputs
+
+- Risk: **High**. This work changes privileged startup, eBPF verifier shape,
+  attachment ownership, marks, network namespaces, and Android routing behavior.
+- Upstream/base: `origin/main` at
+  `467cfa77167ca06e202dfaf1b45d24023d2756b8`.
+- Android branch at inventory time:
+  `9a68aa1eddb18fef114c17d2c50a66ec3ed00f27`.
+- Reference: `Wcoom/honk-android` `main` at
+  `e58099d207aab0144e251b804f774c801880235d`; its bundled `src/` and exported
+  `patches/honk-android.patch` declare the same `467cfa77` honk base.
+- Failing input at the base: rooted Android GKI 6.1/6.6 running the real eBPF
+  backend. `crates/honk-core/src/ebpf/real/attach.rs:38` rejects every kernel
+  below 6.12 before capability checks, while
+  `crates/honk-core/src/ebpf/real/bindings.rs:1-10` owns only TCX links. On GKI
+  6.6, the large TC programs can additionally exhaust the one-million-state
+  verifier budget; on GKI 6.1 TCX is unavailable.
+- Target outcome: one NDK/Bionic `aarch64-linux-android` honk binary that starts
+  without BoxProxy on each **explicitly tested** Android kernel, keeps Android
+  netd/vendor state intact, loads the embedded same-revision eBPF object,
+  intercepts device-local TCP/UDP, and shuts down without leaving honk-owned
+  hooks, links, routes, namespaces, filters, or global settings. GKI 6.1/6.6
+  support is not claimed until both have final-artifact device evidence.
+
+## Reference inventory and disposition
+
+The reference patch touches 61 honk files. Items below are the independently
+reviewable capabilities behind those hunks; files are not copied merely because
+the reference changed them.
+
+| # | Reference capability | Disposition | Proof required before complete |
+|---|---|---|---|
+| 1 | NDK/Bionic userspace build | Keep our NDK r29 implementation; do not import the reference's musl/zig toolchain | Android Action builds, ELF interpreter is `/system/bin/linker64`, and `NEEDED` contains only Android system libraries |
+| 2 | Linux syscalls/constants and platform cfg on Android | Audit and retain the existing branch adaptation | Targeted unit/compile checks plus device startup reaching real-backend initialization |
+| 3 | Android CA and private runtime/lock paths | Replace pathname check-then-open with retained directory-FD `openat`/`mkdirat` ownership; no BoxProxy paths and no Linux runtime detection by filesystem heuristics | Clean-device creation, root-owned 0700 checks, component replacement/weak-permission rejection, one retained lock inode, TLS bootstrap smoke test |
+| 4 | Android netd bypass mark candidate (`0x10000000`) | Keep Linux default `0x100`. Select an Android default only after an exact-device read-only `ip rule`/route/mask inventory and set-mark → connect → `SO_MARK` round trip; configured override remains authoritative | Cover bypass, TPROXY, classified, NFQUEUE, and direct marks; direct DNS/TCP without `ENETUNREACH`; no self-capture loop or vendor-bit collision |
+| 5 | `wan_interface: auto` through Android policy tables | Do not take the first `fib_trie` table. Inventory every eligible active egress and either bind all supported paths or reject ambiguous multi-network/VPN topology; retain explicit interface configuration | Fixed fixtures plus Wi-Fi+cell, VPN/underlying, handover, ifindex reuse, and IPv4/IPv6 device evidence |
+| 6 | GKI 6.1/6.6 verifier reductions: volatile zero/copy, scratch snapshots, sibling global subprograms | Absorb as one eBPF semantic-preserving series | ABI/layout assertions, object freshness/BTF, every shipped program loaded on the target GKI, and TCP/UDP datapath checks |
+| 7 | Minimum-kernel relaxation | Keep the 6.12 floor until every required lower-kernel object/map/helper/attach path is probed and tested. Version remains only a deny/floor guard, never positive capability evidence | Final artifact loads every selectable program before admission on each claimed kernel; lazy interface changes cannot discover an unverified variant |
+| 8 | TCX fallback to Netlink `clsact`/`cls_bpf` | Defer until ownership includes `TCA_COOKIE`, a fixed collision-refusing priority/handle, program ID/tag revalidation before replace/delete, and startup recovery of only same-installation stale filters. Never delete `clsact` itself | TCX regressions; fallback attach/replace/verify/detach; foreign-filter replacement; `SIGKILL` fail-safe or bounded supervisor recovery; stale-filter recovery |
+| 9 | Routing map-in-map BTF compatibility for 6.1 | Absorb with exact map-layout tests | Inner-map creation and routing publication/rollback on a 6.1 kernel |
+| 10 | Android root-cgroup legacy-hook coexistence | **Do not absorb the reference's detach/reattach conversion.** The first support scope is option A: only devices whose required root hooks already permit non-destructive coexistence. Phase-0 performs read-only queries and refuses every legacy/exclusive conflict before side effects. An owned-leaf design, process-name degradation, and any maintenance-time conversion are outside this first port | Before/after foreign program IDs, flags and order stay byte-for-byte unchanged; an exclusive target produces a phase-0 refusal and no dae0, TC, route, sysctl, pin, or filter change |
+| 11 | Android self-contained daens/netns lifecycle | Reconcile with the existing FD-owned namespace and optional compat mount; do not depend on `/var/run` | Start/stop/restart leaves no duplicate `dae0`, stale namespace mount, route, or rule |
+| 12 | DNS QNAME case-insensitive response validation | Absorb as an independent protocol fix | RFC-derived unit case and device DNS smoke test |
+| 13 | Bootstrap DNS retransmit/fallback | Absorb only the portions still applicable to this base; preserve one deadline and marked sockets | Deterministic loss/fallback tests and post-network-switch lookup |
+| 14 | ARM64 kprobe/kretprobe UDP receive-trace fallback | Defer. Forwarding already treats receive tracing as a truthful optional degradation; the reference's vendor-symbol/ARM64 ABI hooks expand risk without being required for the first working datapath | If later requested: symbol/ABI probes, both-family attach failure/cleanup, nested receive, map reclamation, and flow-recorder evidence |
+| 15 | Datapath hook observation for cgroup/sk_lookup/TCX/clsact | Absorb after attachment ownership is final | Status reports the path actually attached and detects externally removed owned links |
+| 16 | Host-tproxy/device-local scope and USB/hotspot behavior | Keep device-local support explicit. Do not claim hotspot/forwarded traffic until a separate matrix passes | Device-local TCP/UDP first; hotspot/USB is reported as unsupported/unverified rather than silently intercepted |
+| 17 | Android Action artifacts and diagnostics | Extend the branch-only NDK Action with source/object consistency and artifact metadata; do not run a local full build | Remote build, BTF/layout checks, ELF gates, checksums, artifact upload |
+| 18 | Real-device validation | Perform only reversible honk-owned operations; do not change SELinux | Preflight inventory, verifier/attach, direct/proxy TCP, DNS/UDP, network switch, graceful cleanup, foreign-hook equality |
+| 18a | Host/global sysctls and socket-buffer ceilings | Inventory `ip_forward`, IPv6 forwarding, per-interface `accept_ra`/`rp_filter`, and `rmem_max`/`wmem_max`. Skip writes unnecessary for device-local mode; every necessary write is explicit, snapshots the original, and conditionally restores only if the value is still honk's | Early-failure, graceful-stop, external-change, and restart evidence; `SIGKILL` recovery limitations documented |
+| 18b | Running-kernel BTF | Require a readable exact running-kernel raw BTF source before all attach/mutation. Embedded object BTF is not a substitute | Record `/sys/kernel/btf/vmlinux` or explicit `HONK_VMLINUX_BTF`; reject missing/mismatched BTF before side effects |
+| 19 | BoxProxy/boxctl/APK/service integration | **Exclude** by user request | None |
+| 20 | musl/zig toolchain and prebuilt C++ archives | **Exclude**; NDK/Bionic is the required target | None |
+| 21 | Doona fork, anonymous-loopback admin escalation, automatic DB/recording changes | **Exclude**; unrelated and weakens the existing management boundary | None |
+| 22 | Wcoom-specific self-updater and release endpoint | **Exclude**; unrelated remote-code/update authority | None |
+| 23 | Automatic process migration into `/sys/fs/cgroup/honk` and memory telemetry extensions | **Exclude** unless later proven necessary for the datapath | None |
+| 24 | Reference production config, private nodes/assets, and device-specific policy | **Exclude**; tests use a minimal documented configuration | None |
+
+## Commit sequence
+
+Each imperative below is one unsigned commit. A step is not marked complete from
+compilation alone.
+
+1. Document the pinned Android port inventory, exclusions, and validation matrix.
+2. Add exact-device phase-0 preflight before every network side effect: parse
+   running-kernel BTF, parse and relocate the selected object, query required
+   cgroup hook flags/IDs/order, determine TCX versus deferred clsact
+   requirements, and
+   verify the currently configured mark survives a connect/`SO_MARK` round
+   trip. Refuse unsupported or ambiguous results without network mutation.
+3. Reconcile Android/Bionic platform and runtime-path behavior already present on
+   the branch, removing assumptions not supported by tests.
+4. Inventory Android policy rules and masks, select the Android-safe bypass
+   mark, and discover netd policy-table interfaces.
+5. Snapshot and conditionally restore every Android global network setting the
+   device-local datapath proves it still needs.
+6. Reshape the eBPF programs for the GKI verifier without changing packet policy
+   or shared ABI.
+7. Preserve routing descriptor BTF and complete lower-kernel object probes.
+8. Add truthful hook observation without converting foreign cgroup programs.
+9. Add a cookie/identity-owned `clsact` fallback only after its crash contract is
+   implemented; otherwise keep it explicitly deferred.
+10. Harden Android bootstrap DNS behavior. Keep the cross-platform QNAME protocol
+   fix in its own commit and review boundary.
+11. Extend the Android NDK Action with object, ELF, package, diagnostic, and an
+    explicit Linux VM dispatch/gap gate.
+12. Collect device evidence without changing SELinux or foreign cgroup hooks.
+    Any reachable fix returns to its owning commit and repeats review/ablation.
+13. Record the exact tested kernels, unsupported topologies, BTF/cgroup
+    prerequisites, crash behavior, and operator instructions without BoxProxy.
+
+## Impact inventory
+
+- Kernel/userspace ABI: `honk-ebpf-common`, `honk-ebpf`, real-backend map and
+  routing writers, layout tests, embedded object freshness.
+- Attachment lifecycle: interface planner, TCX/Netlink binding owner, cgroup and
+  sk_lookup links, native datapath observation, cleanup and restart behavior.
+- Marks/routing: config default, `DaeParam`, socket marking, policy rules, eBPF
+  bypass tests, DNS/bootstrap and all originated outbound sockets.
+- Runtime/platform: daemon entry, private lock/run directory, daens FD ownership,
+  optional compatibility mount, NFQUEUE downgrade, Bionic socket constants.
+- External host state: root cgroup attachments, every sysctl written by daens or
+  interface setup, socket-buffer ceilings, policy routes/rules, qdiscs/filters,
+  bpffs pins, and running-kernel BTF authority.
+- Configuration/docs: `global.so_mark_from_dae` behavior and `wan_interface:
+  auto` need matching English, Simplified Chinese, and Traditional Chinese
+  reference text if their user-visible contract changes.
+- CI: branch-only Android NDK workflow and same-revision eBPF artifact; ordinary
+  Linux CI/release workflows are checked unaffected.
+- Deliberately left alone: BoxProxy, APK/service management, Doona changes,
+  anonymous admin authorization, updater, cgroup memory accounting, musl builds,
+  and user/private configuration.
+
+## Verification policy
+
+- No local full Rust/NDK build: this machine is intentionally excluded because
+  it can hang. Compilation and packaging run in the `android` branch Action.
+- The first production code change is phase-0 preflight and startup reordering.
+  BTF/object admission, cgroup coexistence, TC attachment-path selection and
+  mark viability complete before `setup_daens_namespace`, sysctl writes, link or
+  namespace creation, routes/rules, qdiscs/filters, pins, or admission. Every
+  intermediate commit preserves that no-side-effect failure boundary.
+- Safe local checks are limited to diff review, formatting of edited text, and
+  lightweight source/static checks that do not compile the workspace.
+- Android/GKI behavior requires the rooted device. Before and after each
+  attachment test, record foreign cgroup program IDs/flags/order, qdisc/filter
+  cookies/slots/program IDs, relevant sysctls, routes/rules, links/namespaces,
+  and pins. Stop on ambiguous ownership. Never alter SELinux.
+- Each behavior hunk gets an ablation that fails when the production hunk is
+  removed. Verifier-shape changes also record processed instructions and
+  same-device TCP/UDP throughput, latency, CPU and drop counters before/after.
+- The final NDK artifact must load all variants and actual attach/map paths
+  before claiming a kernel supported. A build-only Action is not runtime proof.
+- Linux real-eBPF VM coverage remains a separate gap unless its disposable VM
+  lane is explicitly dispatched for the exact Android head. Required report
+  text when unavailable: **eBPF VM tests: not run (needs Linux root or a VM; CI
+  runs them)**. The last clause may be used only with a linked run for this head.
+- Final documentation updates the applicable repository rules plus English,
+  Simplified Chinese, and Traditional Chinese support/limitations, BTF, cgroup,
+  marks, clsact/crash, deployment, and test instructions.
+

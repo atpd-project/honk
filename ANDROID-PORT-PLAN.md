@@ -130,15 +130,23 @@ the reference changed them.
   ablation baseline. If it loads, record that outcome and do not manufacture a
   failure: the Android GKI 6.6.118 log remains the ablation input and final
   red/green proof needs the device. Do not relax the runtime floor.
-- Commit 2: introduce alignment-aware fixed-size volatile zero/copy primitives
-  and replace only generated `memset`/`memcpy`/`memmove` calls reachable from
-  the shipped TC call chains. Every destination is valid and fully sized before
-  the first store; unaligned arrays use byte stores. A generated-object gate
-  rejects residual calls on the targeted chains. The redirect-key per-CPU
-  scratch is included only where it removes a measured stack temporary; its key
-  bytes, padding, lookup lifetime, and single-invocation ownership get separate
-  layout and generated-code checks. This commit does not split dispatch or
-  change map layouts.
+- Commits 2a-2c: introduce one alignment-aware fixed-size volatile zero
+  primitive, then replace only the existing reset in `parse_slow`, the existing
+  whole reset in `parse_fast`, and the existing `Tuples` reset in
+  `fill_tuples`, one unsigned commit and one remote object comparison per call
+  site. The helper accepts only non-zero-sized `Copy` types whose all-zero bit
+  pattern is valid; its pointer must be non-null, aligned for the type, valid
+  for exclusive writes of exactly the type size, and unaliased until every
+  volatile store completes. Tests cover guarded values at alignments 1/2/4/8
+  and prove that bytes outside the value stay unchanged. The slow-path hunk
+  preserves its current field set exactly, including the existing `frag_id`
+  behavior, rather than widening the reset to the complete scratch value.
+  Generated-object gates prove the helper is fully inlined, introduce no
+  reachable backward branch, and record the exact per-program/caller
+  `memset` delta after each commit. Every excluded `memset` and all `memmove`
+  counts stay pinned. Non-aligned copies, redirect scratch, and every other
+  Wcoom reset remain separate later changes. These commits do not split
+  dispatch or change map layouts.
 - Commit 3: make the conntrack per-CPU scratch value a typed
   `#[repr(C)] ConnSnapshotSlot` whose lock, padding, and `ConnState` exactly
   match `FlowMapValue<ConnState>`. Callers pass the slot itself to map updates;
@@ -172,8 +180,14 @@ the reference changed them.
 - Ablation: before production changes, commit 1 records a fixed object manifest
   for each shipped TC program: reachable libc calls, local/global subprograms,
   composed stack depth, instruction count, and the Linux 6.6 verifier result.
-  Each zero/copy replacement is reverted by itself and must restore its named
-  reachable libc call; redirect scratch and conntrack scratch each have a
+  Each zero replacement is isolated by the preceding incremental object and
+  packet-policy baseline; reverting it must restore its exact
+  `(program, caller, memset-count)` delta without changing the pinned excluded
+  `memset` or `memmove` counts. Fixed packet inputs cover L2/L3, IPv4/IPv6,
+  TCP/UDP/ICMPv6, first/later fragments, fast success, fast-to-slow fallback,
+  and malformed/unsupported exits, comparing every observable output byte
+  (including explicit padding and `frag_id`) before and after. Redirect scratch
+  and conntrack scratch each have a
   distinct layout/initialization failure plus their named stack temporary.
   Reverting only the UDP control-flow hunk must restore two generated
   `fast_path_decision` tails. Reverting WAN and LAN global dispatch separately

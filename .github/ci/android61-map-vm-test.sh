@@ -14,6 +14,6 @@ fi
 test "$(stat -f -c %T /sys/fs/bpf)" = bpf_fs
 
 cd "$repo"
-test_name=ebpf::real::routing::tests::android61_typed_routing_descriptor_preserves_committed_root_on_rejection
+test_name=ebpf::real::android61_map_tests::typed_routing_descriptor_preserves_committed_root_on_rejection
 test "$($HONK_CORE_TEST_BIN "$test_name" --exact --ignored --list --format terse)" = "$test_name: test"
 "$HONK_CORE_TEST_BIN" "$test_name" --exact --ignored --test-threads=1

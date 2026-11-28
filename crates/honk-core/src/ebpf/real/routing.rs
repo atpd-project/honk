@@ -502,7 +502,7 @@ fn routing_descriptor_btf_bytes() -> Vec<u8> {
 }
 
 #[cfg(any(target_os = "android", test))]
-fn create_btf_routing_descriptor() -> anyhow::Result<RoutingDescriptor> {
+pub(super) fn create_btf_routing_descriptor() -> anyhow::Result<RoutingDescriptor> {
     let btf =
         load_btf(&routing_descriptor_btf_bytes()).context("load RoutingPolicyDescriptor BTF")?;
     let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
@@ -522,7 +522,7 @@ fn create_btf_routing_descriptor() -> anyhow::Result<RoutingDescriptor> {
 }
 
 #[cfg(test)]
-fn create_test_routing_root(
+pub(super) fn create_test_routing_root(
     template: &RoutingDescriptor,
 ) -> anyhow::Result<AyaArrayOfMaps<AyaMapData, RoutingDescriptor>> {
     let mut attr: bpf_attr = unsafe { core::mem::zeroed() };

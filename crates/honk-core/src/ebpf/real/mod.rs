@@ -194,6 +194,8 @@ impl RealEbpfBackend {
     }
 }
 
+#[cfg(test)]
+mod android61_map_tests;
 mod attach;
 mod bindings;
 mod btf;

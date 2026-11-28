@@ -22,19 +22,17 @@ use super::{
 };
 
 fn parse_kernel_release(release: &str) -> Option<(u32, u32, u32)> {
+    fn leading_number(part: &str) -> Option<u32> {
+        let end = part
+            .find(|character: char| !character.is_ascii_digit())
+            .unwrap_or(part.len());
+        part[..end].parse().ok()
+    }
+
     let mut parts = release.trim().split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts
-        .next()
-        .map(|part| {
-            part.bytes()
-                .take_while(u8::is_ascii_digit)
-                .collect::<Vec<_>>()
-        })
-        .filter(|digits| !digits.is_empty())
-        .and_then(|digits| std::str::from_utf8(&digits).ok()?.parse().ok())
-        .unwrap_or(0);
+    let major = leading_number(parts.next()?)?;
+    let minor = leading_number(parts.next()?)?;
+    let patch = parts.next().and_then(leading_number).unwrap_or(0);
     Some((major, minor, patch))
 }
 

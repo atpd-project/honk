@@ -7,3 +7,4 @@ Added
 Fixed
 
 - DNS responses that preserve a question but change its ASCII letter case are accepted.
+- Android kernel release suffixes are accepted after either the minor or patch version.

@@ -419,6 +419,13 @@ def main() -> None:
             name: program_report(elf, edges, roots_by_name[name][0]) for name in TC_PROGRAMS
         },
     }
+    args.json.parent.mkdir(parents=True, exist_ok=True)
+    args.markdown.parent.mkdir(parents=True, exist_ok=True)
+    args.json.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    markdown = render_markdown(report)
+    args.markdown.write_text(markdown, encoding="utf-8")
+    print(markdown, end="")
+
     forbidden = []
     for name, item in report["programs"].items():
         forbidden.extend(f"{name}: {function}" for function in item["forbidden_functions"])
@@ -444,13 +451,6 @@ def main() -> None:
                 exceeded.append(f"{name}: {label} {value} exceeds baseline {maximum}")
     if exceeded:
         raise SystemExit("eBPF object shape regressed:\n" + "\n".join(exceeded))
-
-    args.json.parent.mkdir(parents=True, exist_ok=True)
-    args.markdown.parent.mkdir(parents=True, exist_ok=True)
-    args.json.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    markdown = render_markdown(report)
-    args.markdown.write_text(markdown, encoding="utf-8")
-    print(markdown, end="")
 
 
 if __name__ == "__main__":

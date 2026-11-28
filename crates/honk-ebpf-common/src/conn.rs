@@ -343,6 +343,50 @@ pub struct ParseTransportCtx {
     pub frag_id: u32, // IPv4 identification or IPv6 fragment identification, host order
 }
 
+/// Zero one fixed-size eBPF value without letting LLVM emit a `memset` loop.
+///
+/// # Safety
+///
+/// `T` must have a valid all-zero representation and a nonzero size. `ptr` must
+/// be non-null, aligned for `T`, and valid for exclusive writes of exactly
+/// `size_of::<T>()` bytes. No alias may observe the value until every volatile
+/// store has completed.
+#[inline(always)]
+pub unsafe fn zero_in_place_volatile<T: Copy>(ptr: *mut T) {
+    const {
+        assert!(core::mem::size_of::<T>() != 0);
+    }
+
+    let base = ptr.cast::<u8>();
+    let size = core::mem::size_of::<T>();
+    let align = core::mem::align_of::<T>();
+    let mut offset = 0usize;
+    unsafe {
+        if align >= 8 {
+            while offset + 8 <= size {
+                base.add(offset).cast::<u64>().write_volatile(0);
+                offset += 8;
+            }
+        }
+        if align >= 4 {
+            while offset + 4 <= size {
+                base.add(offset).cast::<u32>().write_volatile(0);
+                offset += 4;
+            }
+        }
+        if align >= 2 {
+            while offset + 2 <= size {
+                base.add(offset).cast::<u16>().write_volatile(0);
+                offset += 2;
+            }
+        }
+        while offset < size {
+            base.add(offset).write_volatile(0);
+            offset += 1;
+        }
+    }
+}
+
 // Every field is counted, including explicit padding and the lock's u32 value.
 const _: () = {
     use aya_ebpf_bindings::bindings::bpf_spin_lock;
@@ -402,6 +446,57 @@ unsafe impl aya::Pod for FragmentVerdict {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy)]
+    struct Aligned8([u8; 24]);
+
+    #[repr(C, align(4))]
+    #[derive(Clone, Copy)]
+    struct Aligned4([u8; 12]);
+
+    #[repr(C, align(2))]
+    #[derive(Clone, Copy)]
+    struct Aligned2([u8; 6]);
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Aligned1([u8; 3]);
+
+    fn assert_volatile_zero_stays_within_value<T: Copy>() {
+        #[repr(C)]
+        struct Guarded<T> {
+            before: [u8; 16],
+            value: T,
+            after: [u8; 16],
+        }
+
+        let mut guarded = core::mem::MaybeUninit::<Guarded<T>>::uninit();
+        unsafe {
+            guarded
+                .as_mut_ptr()
+                .cast::<u8>()
+                .write_bytes(0xa5, core::mem::size_of::<Guarded<T>>());
+            let value = core::ptr::addr_of_mut!((*guarded.as_mut_ptr()).value);
+            zero_in_place_volatile(value);
+
+            let start = guarded.as_ptr().cast::<u8>();
+            let value_start = value.cast::<u8>().offset_from(start) as usize;
+            let value_end = value_start + core::mem::size_of::<T>();
+            let bytes = core::slice::from_raw_parts(start, core::mem::size_of::<Guarded<T>>());
+            assert!(bytes[..value_start].iter().all(|byte| *byte == 0xa5));
+            assert!(bytes[value_start..value_end].iter().all(|byte| *byte == 0));
+            assert!(bytes[value_end..].iter().all(|byte| *byte == 0xa5));
+        }
+    }
+
+    #[test]
+    fn volatile_zero_covers_fixed_alignment_widths_without_overwrite() {
+        assert_volatile_zero_stays_within_value::<Aligned8>();
+        assert_volatile_zero_stays_within_value::<Aligned4>();
+        assert_volatile_zero_stays_within_value::<Aligned2>();
+        assert_volatile_zero_stays_within_value::<Aligned1>();
+    }
 
     #[test]
     fn tcp_active_never_expires() {

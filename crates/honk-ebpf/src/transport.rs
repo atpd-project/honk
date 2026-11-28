@@ -6,7 +6,11 @@ use aya_ebpf::{
 };
 use aya_ebpf_bindings::helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative};
 use core::{ffi::c_long, mem, ptr};
-use honk_ebpf_common::{Tuples, conn::ParseTransportCtx, dae_ip::In6Addr};
+use honk_ebpf_common::{
+    Tuples,
+    conn::{ParseTransportCtx, zero_in_place_volatile},
+    dae_ip::In6Addr,
+};
 use network_types::{
     eth::EthHdr,
     icmp::Icmpv6Hdr,
@@ -284,13 +288,7 @@ impl ParseTransportExt for ParseTransportCtx {
             }
             offset += mem::size_of::<EthHdr>() as u32;
         } else {
-            unsafe {
-                ptr::write_bytes(
-                    &mut self.ethh as *mut _ as *mut u8,
-                    0,
-                    mem::size_of::<EthHdr>(),
-                )
-            };
+            unsafe { zero_in_place_volatile(&raw mut self.ethh) };
             self.ethh.ether_type = ctx.skb.protocol() as u16;
         }
 
@@ -299,31 +297,11 @@ impl ParseTransportExt for ParseTransportCtx {
         self.listener_l4proto = 0;
         self.is_fragmented = 0;
         unsafe {
-            ptr::write_bytes(
-                &mut self.iph as *mut _ as *mut u8,
-                0,
-                mem::size_of::<Ipv4Hdr>(),
-            );
-            ptr::write_bytes(
-                &mut self.ipv6h as *mut _ as *mut u8,
-                0,
-                mem::size_of::<Ipv6Hdr>(),
-            );
-            ptr::write_bytes(
-                &mut self.icmp6h as *mut _ as *mut u8,
-                0,
-                mem::size_of::<Icmpv6Hdr>(),
-            );
-            ptr::write_bytes(
-                &mut self.tcph as *mut _ as *mut u8,
-                0,
-                mem::size_of::<TcpHdr>(),
-            );
-            ptr::write_bytes(
-                &mut self.udph as *mut _ as *mut u8,
-                0,
-                mem::size_of::<UdpHdr>(),
-            );
+            zero_in_place_volatile(&raw mut self.iph);
+            zero_in_place_volatile(&raw mut self.ipv6h);
+            zero_in_place_volatile(&raw mut self.icmp6h);
+            zero_in_place_volatile(&raw mut self.tcph);
+            zero_in_place_volatile(&raw mut self.udph);
         }
 
         if self.ethh.ether_type == ETH_P_IP.to_be() {

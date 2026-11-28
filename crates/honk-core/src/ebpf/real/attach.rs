@@ -249,11 +249,13 @@ impl RealEbpfBackend {
         p.load().map_err(|error| {
             anyhow::anyhow!("required socket identity program {create_name} load: {error}")
         })?;
-        let link_id = p
-            .attach(&cgroup_file, aya::programs::CgroupAttachMode::Single)
-            .map_err(|error| {
-                anyhow::anyhow!("required socket identity program {create_name} attach: {error}")
-            })?;
+        #[cfg(target_os = "android")]
+        let attach_mode = aya::programs::CgroupAttachMode::AllowMultiple;
+        #[cfg(not(target_os = "android"))]
+        let attach_mode = aya::programs::CgroupAttachMode::Single;
+        let link_id = p.attach(&cgroup_file, attach_mode).map_err(|error| {
+            anyhow::anyhow!("required socket identity program {create_name} attach: {error}")
+        })?;
         cgroup_sock_links.push(p.take_link(link_id)?);
         for name in &cg_addr_names {
             let p: &mut aya::programs::CgroupSockAddr = bpf
@@ -265,11 +267,13 @@ impl RealEbpfBackend {
             p.load().map_err(|error| {
                 anyhow::anyhow!("required socket identity program {name} load: {error}")
             })?;
-            let link_id = p
-                .attach(&cgroup_file, aya::programs::CgroupAttachMode::Single)
-                .map_err(|error| {
-                    anyhow::anyhow!("required socket identity program {name} attach: {error}")
-                })?;
+            #[cfg(target_os = "android")]
+            let attach_mode = aya::programs::CgroupAttachMode::AllowMultiple;
+            #[cfg(not(target_os = "android"))]
+            let attach_mode = aya::programs::CgroupAttachMode::Single;
+            let link_id = p.attach(&cgroup_file, attach_mode).map_err(|error| {
+                anyhow::anyhow!("required socket identity program {name} attach: {error}")
+            })?;
             cgroup_sock_addr_links.push(p.take_link(link_id)?);
         }
         let tcp_proof_link = tcp_binding::attach(&mut bpf, &cgroup_file)?;

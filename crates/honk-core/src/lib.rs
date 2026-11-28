@@ -1076,6 +1076,31 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 
     honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
 
+    #[cfg(feature = "ebpf")]
+    let bpf_object_bytes = if cli.mock_ebpf {
+        None
+    } else {
+        Some(match &cli.bpf_object {
+            Some(path) => {
+                info!("Loading real eBPF backend from {}", path.display());
+                std::fs::read(path).map_err(|e| {
+                    anyhow::anyhow!("failed to read eBPF object file {}: {}", path.display(), e)
+                })?
+            }
+            None => {
+                info!("Loading real eBPF backend from built-in object");
+                DEFAULT_BPF_OBJECT.to_vec()
+            }
+        })
+    };
+
+    #[cfg(all(feature = "ebpf", target_os = "android"))]
+    if let Some(object) = bpf_object_bytes.as_deref() {
+        ebpf::real::android_preflight(object, config.global.effective_so_mark())
+            .map_err(|error| error.context("Android eBPF phase-0 preflight"))?;
+        info!("Android eBPF phase-0 preflight passed without network mutations");
+    }
+
     // Install the bootstrap resolver for proxy-server hostname lookups so
     // node dials never depend on the (potentially self-intercepted) regular
     // DNS path — without it a restart can deadlock: nodes are unreachable
@@ -1173,20 +1198,11 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 dae0_setup.ifindex()
             );
             _dae0_guard = Some(guard);
-            let bpf_object_bytes = match &cli.bpf_object {
-                Some(path) => {
-                    info!("Loading real eBPF backend from {}", path.display());
-                    std::fs::read(path).map_err(|e| {
-                        anyhow::anyhow!("failed to read eBPF object file {}: {}", path.display(), e)
-                    })?
-                }
-                None => {
-                    info!("Loading real eBPF backend from built-in object");
-                    DEFAULT_BPF_OBJECT.to_vec()
-                }
-            };
+            let bpf_object_bytes = bpf_object_bytes
+                .as_deref()
+                .expect("real eBPF startup has phase-0 object bytes");
             let (backend, handoff) = ebpf::real::start_interfaces(
-                &bpf_object_bytes,
+                bpf_object_bytes,
                 &cli.bpf_pin_root,
                 config.global.tproxy_port,
                 &dae0_setup,

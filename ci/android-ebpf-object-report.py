@@ -38,6 +38,23 @@ TC_PROGRAMS = (
     "dae0_ingress",
 )
 LIBC_CALLS = ("memset", "memcpy", "memmove")
+FORBIDDEN_REACHABLE_FUNCTIONS = ("zero_in_place_volatile",)
+
+# Baseline from android@1a6fbda2, built with the repository-pinned eBPF
+# toolchain. Verifier-shape work may lower these values but must not add a new
+# loop or libc call to a shipped TC chain.
+OBJECT_SHAPE_CEILINGS = {
+    "lan_ingress_l2": (345, 74, 0, 7),
+    "lan_ingress_l3": (345, 74, 0, 7),
+    "lan_egress_l2": (73, 16, 0, 6),
+    "lan_egress_l3": (73, 16, 0, 6),
+    "wan_ingress_l2": (60, 16, 0, 6),
+    "wan_ingress_l3": (60, 16, 0, 6),
+    "wan_egress_l2": (260, 47, 0, 7),
+    "wan_egress_l3": (257, 50, 0, 7),
+    "dae0peer_ingress": (3, 0, 0, 0),
+    "dae0_ingress": (38, 9, 0, 6),
+}
 
 
 @dataclass(frozen=True)
@@ -170,6 +187,23 @@ class EbpfElf:
         ]
         return min(matches, key=lambda symbol: symbol.size) if matches else None
 
+    def backward_jump_offsets(self, function: Symbol) -> list[int]:
+        section = self.sections[function.section_index]
+        offsets = []
+        for offset in range(function.value, function.value + function.size, 8):
+            opcode, _, jump_offset, _ = struct.unpack_from(
+                "<BBhi", self.data, section.offset + offset
+            )
+            instruction_class = opcode & 0x07
+            operation = opcode & 0xF0
+            if (
+                instruction_class in (0x05, 0x06)
+                and operation not in (0x80, 0x90)
+                and jump_offset < 0
+            ):
+                offsets.append(offset - function.value)
+        return offsets
+
     def call_graph(self) -> tuple[dict[int, list[int]], list[str]]:
         relocated_calls: dict[tuple[int, int], Symbol] = {}
         unresolved: list[str] = []
@@ -293,6 +327,16 @@ def program_report(elf: EbpfElf, edges: dict[int, list[int]], root: Symbol) -> d
                 callers[callee.name][symbol_label(elf, caller)] += 1
 
     functions = [elf.symbols[index] for index in reachable]
+    backward_jump_callers = {
+        symbol_label(elf, function): offsets
+        for function in functions
+        if (offsets := elf.backward_jump_offsets(function))
+    }
+    forbidden_functions = sorted(
+        symbol_label(elf, function)
+        for function in functions
+        if any(fragment in function.name for fragment in FORBIDDEN_REACHABLE_FUNCTIONS)
+    )
     return {
         "section": elf.sections[root.section_index].name,
         "offset": root.value,
@@ -302,6 +346,9 @@ def program_report(elf: EbpfElf, edges: dict[int, list[int]], root: Symbol) -> d
         "reachable_functions": len(functions),
         "reachable_local_functions": sum(function.binding == 0 for function in functions),
         "reachable_global_functions": sum(function.binding != 0 for function in functions),
+        "backward_jumps": sum(len(offsets) for offsets in backward_jump_callers.values()),
+        "backward_jump_callers": backward_jump_callers,
+        "forbidden_functions": forbidden_functions,
         "libc_calls": {name: calls[name] for name in LIBC_CALLS},
         "libc_callers": {
             name: dict(sorted(callers[name].items())) for name in LIBC_CALLS if callers[name]
@@ -320,8 +367,8 @@ def render_markdown(report: dict[str, object]) -> str:
         f"- Size: {report['size_bytes']} bytes",
         "- Scope: static ELF instructions and the resolved BPF pseudo-call graph; this is not a verifier-load or device datapath result.",
         "",
-        "| TC program | own insns | reachable static insns | functions (local/global) | memset | memcpy | memmove |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| TC program | own insns | reachable static insns | functions (local/global) | backward jumps | memset | memcpy | memmove |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     programs = report["programs"]
     assert isinstance(programs, dict)
@@ -334,6 +381,7 @@ def render_markdown(report: dict[str, object]) -> str:
             f"| `{name}` | {item['static_instructions']} | "
             f"{item['reachable_static_instructions']} | {item['reachable_functions']} "
             f"({item['reachable_local_functions']}/{item['reachable_global_functions']}) | "
+            f"{item['backward_jumps']} | "
             f"{calls['memset']} | {calls['memcpy']} | {calls['memmove']} |"
         )
     lines.append("")
@@ -364,13 +412,38 @@ def main() -> None:
     if unresolved:
         raise SystemExit("unresolved BPF calls:\n" + "\n".join(unresolved))
     report: dict[str, object] = {
-        "schema": 1,
+        "schema": 2,
         "sha256": hashlib.sha256(elf.data).hexdigest(),
         "size_bytes": len(elf.data),
         "programs": {
             name: program_report(elf, edges, roots_by_name[name][0]) for name in TC_PROGRAMS
         },
     }
+    forbidden = []
+    for name, item in report["programs"].items():
+        forbidden.extend(f"{name}: {function}" for function in item["forbidden_functions"])
+    if forbidden:
+        raise SystemExit(
+            "volatile zero helper remained reachable instead of being fully inlined:\n"
+            + "\n".join(forbidden)
+        )
+    exceeded = []
+    for name, item in report["programs"].items():
+        calls = item["libc_calls"]
+        actual = (
+            item["backward_jumps"],
+            calls["memset"],
+            calls["memcpy"],
+            calls["memmove"],
+        )
+        ceiling = OBJECT_SHAPE_CEILINGS[name]
+        for label, value, maximum in zip(
+            ("backward jumps", "memset", "memcpy", "memmove"), actual, ceiling
+        ):
+            if value > maximum:
+                exceeded.append(f"{name}: {label} {value} exceeds baseline {maximum}")
+    if exceeded:
+        raise SystemExit("eBPF object shape regressed:\n" + "\n".join(exceeded))
 
     args.json.parent.mkdir(parents=True, exist_ok=True)
     args.markdown.parent.mkdir(parents=True, exist_ok=True)

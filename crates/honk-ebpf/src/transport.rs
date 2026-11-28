@@ -8,7 +8,7 @@ use aya_ebpf_bindings::helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative
 use core::{ffi::c_long, mem, ptr};
 use honk_ebpf_common::{
     Tuples,
-    conn::{ParseTransportCtx, zero_in_place_volatile_aligned},
+    conn::{ParseTransportCtx, zero_in_place_volatile_u32},
     dae_ip::In6Addr,
 };
 use network_types::{
@@ -288,7 +288,7 @@ impl ParseTransportExt for ParseTransportCtx {
             }
             offset += mem::size_of::<EthHdr>() as u32;
         } else {
-            unsafe { zero_in_place_volatile_aligned::<_, 2>(&raw mut self.ethh) };
+            unsafe { zero_in_place_volatile_u32::<_, 0>(&raw mut self.ethh) };
             self.ethh.ether_type = ctx.skb.protocol() as u16;
         }
 
@@ -297,11 +297,11 @@ impl ParseTransportExt for ParseTransportCtx {
         self.listener_l4proto = 0;
         self.is_fragmented = 0;
         unsafe {
-            zero_in_place_volatile_aligned::<_, 2>(&raw mut self.iph);
-            zero_in_place_volatile_aligned::<_, 2>(&raw mut self.ipv6h);
-            zero_in_place_volatile_aligned::<_, 2>(&raw mut self.icmp6h);
-            zero_in_place_volatile_aligned::<_, 2>(&raw mut self.tcph);
-            zero_in_place_volatile_aligned::<_, 2>(&raw mut self.udph);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.iph);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.ipv6h);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.icmp6h);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.tcph);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.udph);
         }
 
         if self.ethh.ether_type == ETH_P_IP.to_be() {

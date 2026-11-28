@@ -122,6 +122,16 @@ jobs:
           readelf -S "$object" | grep -q '\.BTF'
           printf '%s' "$EBPF_TOOLCHAIN" > "${object}.toolchain"
 
+      - name: Report verifier-relevant eBPF object shape
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 ci/android-ebpf-object-report.py \
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
+            --json target/android-ebpf-object-report.json \
+            --markdown target/android-ebpf-object-report.md
+          cat target/android-ebpf-object-report.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload eBPF object
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -130,6 +140,16 @@ jobs:
             crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
             crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
           retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload eBPF object report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-honk-ebpf-object-report
+          path: |
+            target/android-ebpf-object-report.json
+            target/android-ebpf-object-report.md
+          retention-days: 7
           if-no-files-found: error
 
   test-ebpf-vm:

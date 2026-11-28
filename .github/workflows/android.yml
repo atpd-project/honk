@@ -136,7 +136,7 @@ jobs:
     name: test Linux 6.12 eBPF datapath in VM
     needs: [build-ebpf]
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 95
     env:
       CARGO_BUILD_JOBS: 2
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -232,6 +232,7 @@ jobs:
           echo "geo=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
           echo "kernel=$KERNEL_FLOOR_IMAGE_SHA256-$KERNEL_FLOOR_MODULES_SHA256" >> "$GITHUB_OUTPUT"
           echo "android61_map=$KERNEL_ANDROID61_MAP_IMAGE_SHA256-$KERNEL_ANDROID61_MAP_MODULES_SHA256" >> "$GITHUB_OUTPUT"
+          echo "android66_verifier=$KERNEL_ANDROID66_VERIFIER_IMAGE_SHA256-$KERNEL_ANDROID66_VERIFIER_MODULES_SHA256" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -299,6 +300,11 @@ jobs:
           path: ${{ runner.temp }}/kernel-android61-map/*.deb
           key: android-kernel-61-map-${{ steps.pins.outputs.android61_map }}
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kernel-android66-verifier/*.deb
+          key: android-kernel-66-verifier-${{ steps.pins.outputs.android66_verifier }}
+
       - name: Run all real-kernel gates on Linux 6.12
         timeout-minutes: 45
         shell: bash
@@ -309,6 +315,11 @@ jobs:
         shell: bash
         run: .github/ci/run-android61-map-gate.sh
 
+      - name: Load mandatory eBPF programs on Linux 6.6
+        timeout-minutes: 15
+        shell: bash
+        run: .github/ci/run-android66-verifier-gate.sh
+
       - name: Upload guest output on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -317,6 +328,7 @@ jobs:
           path: |
             target/vm-tests/floor
             target/vm-tests/android61-map
+            target/vm-tests/android66-verifier
           if-no-files-found: warn
 
   build-android:

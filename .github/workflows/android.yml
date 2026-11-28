@@ -132,6 +132,180 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  test-ebpf-vm:
+    name: test Linux 6.12 eBPF datapath in VM
+    needs: [build-ebpf]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read Rust toolchains
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          stable=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          ebpf=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' crates/honk-ebpf/rust-toolchain.toml)
+          test -n "$stable"
+          test -n "$ebpf"
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$ebpf" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.ebpf }}
+          components: rust-src, llvm-tools
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android-ebpf-vm
+          cache-on-failure: true
+          workspaces: |
+            . -> target
+            crates/honk-ebpf -> target
+          cache-directories: target/honk-ebpf-routing-test
+
+      - name: Install build and VM dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
+            busybox-static clang cmake coreutils file iproute2 iptables jq kbd kmod \
+            libbpf-dev libclang-dev libvirt-clients llvm pkg-config python3-argcomplete \
+            python3-requests python3-venv qemu-kvm rsync udev util-linux virtiofsd zstd
+
+      - name: Configure KVM
+        shell: bash
+        run: |
+          set -euo pipefail
+          if test -e /dev/kvm; then
+            sudo chmod 666 /dev/kvm || true
+            if test -r /dev/kvm -a -w /dev/kvm; then
+              echo "HONK_CI_VNG_DISABLE_KVM=0" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          fi
+          echo "KVM unavailable on this runner; using virtme-ng software emulation"
+          echo "HONK_CI_VNG_DISABLE_KVM=1" >> "$GITHUB_ENV"
+
+      - name: Install pinned virtme-ng
+        shell: bash
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          wheel="$RUNNER_TEMP/${VIRTME_NG_WHEEL_URL##*/}"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$wheel" "$VIRTME_NG_WHEEL_URL"
+          echo "$VIRTME_NG_SHA256  $wheel" | sha256sum -c -
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/virtme-ng"
+          "$RUNNER_TEMP/virtme-ng/bin/pip" --disable-pip-version-check install --no-deps "$wheel"
+          echo "$RUNNER_TEMP/virtme-ng/bin" >> "$GITHUB_PATH"
+
+      - name: Install pinned bpf-linker
+        shell: bash
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
+          bpf-linker --version
+
+      - name: Read download cache keys
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "geo=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
+          echo "kernel=$KERNEL_FLOOR_IMAGE_SHA256-$KERNEL_FLOOR_MODULES_SHA256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/geo-assets
+          key: android-geo-${{ steps.pins.outputs.geo }}
+
+      - name: Install geo assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          geo_dir="$RUNNER_TEMP/geo-assets"
+          mkdir -p "$geo_dir"
+          test -f "$geo_dir/geosite.dat" || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$geo_dir/geosite.dat" "https://github.com/v2fly/domain-list-community/releases/download/$GEOSITE_TAG/dlc.dat"
+          test -f "$geo_dir/geoip.dat" || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$geo_dir/geoip.dat" "https://github.com/v2fly/geoip/releases/download/$GEOIP_TAG/geoip.dat"
+          echo "$GEOSITE_SHA256  $geo_dir/geosite.dat" | sha256sum -c -
+          echo "$GEOIP_SHA256  $geo_dir/geoip.dat" | sha256sum -c -
+          sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
+          sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
+
+      - name: Download same-revision eBPF object
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+
+      - name: Verify and stamp production eBPF object
+        shell: bash
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+          touch "$object" "${object}.toolchain"
+
+      - name: Build routing-test eBPF object
+        working-directory: crates/honk-ebpf
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test" \
+            cargo build --release --features routing-test \
+              -Zbuild-std=core --target bpfel-unknown-none
+          readelf -S "$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf" | grep -q '\.BTF'
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: nextest
+
+      - name: Run eBPF-feature unit tests
+        shell: bash
+        run: cargo nextest run --locked -p honk-core --features ebpf,native-api --lib --profile ci
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kernel-floor/*.deb
+          key: android-kernel-floor-${{ steps.pins.outputs.kernel }}
+
+      - name: Run all real-kernel gates on Linux 6.12
+        timeout-minutes: 45
+        shell: bash
+        run: .github/ci/run-vm-gate.sh floor
+
+      - name: Upload guest output on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-vm-tests-floor
+          path: target/vm-tests/floor
+          if-no-files-found: warn
+
   build-android:
     name: build honk-core for Android arm64
     needs: [build-ebpf]

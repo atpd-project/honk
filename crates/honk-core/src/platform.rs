@@ -1,77 +1,92 @@
 use anyhow::Context as _;
 use std::ffi::OsStr;
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::fs::File;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
+
+use nix::errno::Errno;
+use nix::fcntl::{AtFlags, OFlag, open, openat};
+use nix::sys::stat::{Mode, mkdirat};
 
 const LINUX_INSTANCE_LOCK: &str = "/run/honk-core.lock";
 const ANDROID_RUNTIME_DIR: &str = "/data/adb/honk/run";
 const RUNTIME_DIR_ENV: &str = "HONK_RUNTIME_DIR";
 
 pub(crate) fn is_android_host() -> bool {
-    if cfg!(target_os = "android") {
-        return true;
-    }
-    let android_environment = std::env::var_os("ANDROID_ROOT")
-        .is_some_and(|value| value == "/system")
-        && std::env::var_os("ANDROID_DATA").is_some_and(|value| value == "/data");
-    android_environment
-        || (Path::new("/system/bin/getprop").is_file()
-            && (Path::new("/system/build.prop").is_file()
-                || Path::new("/system/etc/build.prop").is_file()))
+    cfg!(target_os = "android")
 }
 
-fn reject_symlink_components(path: &Path) -> anyhow::Result<()> {
+const DIR_FLAGS: OFlag = OFlag::O_RDONLY
+    .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_CLOEXEC);
+
+fn validate_absolute_path(path: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(path.is_absolute(), "runtime directory must be absolute");
-    let mut current = PathBuf::from("/");
     for component in path.components() {
         match component {
-            Component::RootDir => continue,
-            Component::Normal(component) => current.push(component),
+            Component::RootDir | Component::Normal(_) => {}
             _ => anyhow::bail!("runtime directory must be lexically normal"),
-        }
-        match std::fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                anyhow::ensure!(
-                    !metadata.file_type().is_symlink(),
-                    "runtime directory component {} is a symlink",
-                    current.display()
-                );
-                anyhow::ensure!(
-                    metadata.is_dir(),
-                    "runtime directory component {} is not a directory",
-                    current.display()
-                );
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("inspect runtime directory {}", current.display()));
-            }
         }
     }
     Ok(())
 }
 
-fn prepare_private_runtime_dir(path: &Path) -> anyhow::Result<()> {
-    reject_symlink_components(path)?;
-    if !path.exists() {
-        let parent = path.parent().context("runtime directory has no parent")?;
-        anyhow::ensure!(
-            parent.is_dir(),
-            "runtime directory parent {} does not exist",
-            parent.display()
+fn open_directory(path: &Path) -> anyhow::Result<File> {
+    validate_absolute_path(path)?;
+    let mut directory =
+        File::from(open(Path::new("/"), DIR_FLAGS, Mode::empty()).context("open filesystem root")?);
+    for component in path.components() {
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        directory = File::from(
+            openat(&directory, name, DIR_FLAGS, Mode::empty()).with_context(|| {
+                format!(
+                    "open runtime directory component {}",
+                    Path::new(name).display()
+                )
+            })?,
         );
-        let mut builder = std::fs::DirBuilder::new();
-        builder.mode(0o700);
-        builder
-            .create(path)
-            .with_context(|| format!("create runtime directory {}", path.display()))?;
     }
+    Ok(directory)
+}
 
-    let metadata = std::fs::symlink_metadata(path)
+fn open_private_child(
+    parent: &File,
+    name: &OsStr,
+    path: &Path,
+    create: bool,
+    exact_mode: bool,
+) -> anyhow::Result<File> {
+    let created = if create {
+        match mkdirat(parent, name, Mode::S_IRWXU) {
+            Ok(()) => true,
+            Err(Errno::EEXIST) => false,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("create runtime directory {}", path.display()));
+            }
+        }
+    } else {
+        false
+    };
+    let directory = File::from(
+        openat(parent, name, DIR_FLAGS, Mode::empty())
+            .with_context(|| format!("open runtime directory {}", path.display()))?,
+    );
+    let metadata = directory
+        .metadata()
         .with_context(|| format!("inspect runtime directory {}", path.display()))?;
+    let entry = nix::sys::stat::fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .with_context(|| format!("recheck runtime directory {}", path.display()))?;
     anyhow::ensure!(
-        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        entry.st_dev == metadata.dev() && entry.st_ino == metadata.ino(),
+        "runtime directory {} changed while it was opened",
+        path.display()
+    );
+    anyhow::ensure!(
+        metadata.is_dir(),
         "runtime directory {} must be a real directory",
         path.display()
     );
@@ -83,36 +98,167 @@ fn prepare_private_runtime_dir(path: &Path) -> anyhow::Result<()> {
         path.display(),
         euid
     );
+    let mode = metadata.mode() & 0o777;
+    if exact_mode {
+        anyhow::ensure!(
+            mode == 0o700,
+            "runtime directory {} must have mode 0700",
+            path.display()
+        );
+    } else {
+        anyhow::ensure!(
+            mode & 0o022 == 0,
+            "runtime directory {} must not be group/world writable",
+            path.display()
+        );
+    }
+    if created {
+        parent
+            .sync_all()
+            .with_context(|| format!("sync runtime directory parent of {}", path.display()))?;
+    }
+    Ok(directory)
+}
+
+fn open_private_runtime_dir(path: &Path, create: bool) -> anyhow::Result<File> {
+    validate_absolute_path(path)?;
+    let parent_path = path.parent().context("runtime directory has no parent")?;
+    let name = path
+        .file_name()
+        .context("runtime directory must name a directory")?;
+    let parent = open_directory(parent_path)?;
+    open_private_child(&parent, name, path, create, true)
+}
+
+fn open_android_runtime_dir_from(
+    mut directory: File,
+    base: &Path,
+    create: bool,
+) -> anyhow::Result<File> {
+    let mut path = base.to_path_buf();
+    path.push("honk");
+    directory = open_private_child(&directory, OsStr::new("honk"), &path, create, false)?;
+    path.push("run");
+    open_private_child(&directory, OsStr::new("run"), &path, create, true)
+}
+
+fn open_android_runtime_dir(create: bool) -> anyhow::Result<File> {
+    let base = Path::new("/data/adb");
+    open_android_runtime_dir_from(open_directory(base)?, base, create)
+}
+
+fn runtime_lock_path(runtime_override: Option<&OsStr>, android: bool) -> Option<PathBuf> {
+    if let Some(runtime_dir) = runtime_override {
+        return Some(PathBuf::from(runtime_dir).join("honk-core.lock"));
+    }
+    if android {
+        return Some(Path::new(ANDROID_RUNTIME_DIR).join("honk-core.lock"));
+    }
+    None
+}
+
+#[derive(Debug)]
+pub(crate) struct OpenedInstanceLock {
+    pub(crate) file: File,
+    pub(crate) directory: File,
+    pub(crate) path: PathBuf,
+}
+
+pub(crate) fn verify_instance_lock(
+    directory: &File,
+    file: &File,
+    path: &Path,
+) -> anyhow::Result<()> {
+    let name = path.file_name().context("instance lock has no filename")?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("inspect instance lock {}", path.display()))?;
+    let entry = nix::sys::stat::fstatat(directory, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .with_context(|| format!("recheck instance lock {}", path.display()))?;
     anyhow::ensure!(
-        metadata.mode() & 0o777 == 0o700,
-        "runtime directory {} must have mode 0700",
+        entry.st_dev == metadata.dev() && entry.st_ino == metadata.ino(),
+        "instance lock {} changed while it was opened",
         path.display()
     );
     Ok(())
 }
 
-fn instance_lock_path_for(
-    runtime_override: Option<&OsStr>,
-    android: bool,
-) -> anyhow::Result<PathBuf> {
-    if let Some(runtime_dir) = runtime_override {
-        let runtime_dir = PathBuf::from(runtime_dir);
-        prepare_private_runtime_dir(&runtime_dir)?;
-        return Ok(runtime_dir.join("honk-core.lock"));
-    }
-    if android {
-        let runtime_dir = Path::new(ANDROID_RUNTIME_DIR);
-        prepare_private_runtime_dir(runtime_dir)?;
-        return Ok(runtime_dir.join("honk-core.lock"));
-    }
-    Ok(PathBuf::from(LINUX_INSTANCE_LOCK))
+fn open_lock_file(
+    path: &Path,
+    private_parent: bool,
+    create: bool,
+) -> anyhow::Result<OpenedInstanceLock> {
+    let parent_path = path.parent().context("instance lock has no parent")?;
+    let parent = if private_parent {
+        open_private_runtime_dir(parent_path, create)?
+    } else {
+        open_directory(parent_path)?
+    };
+    open_lock_in_directory(parent, path, create)
 }
 
-pub(crate) fn instance_lock_path() -> anyhow::Result<PathBuf> {
-    instance_lock_path_for(
-        std::env::var_os(RUNTIME_DIR_ENV).as_deref(),
-        is_android_host(),
-    )
+fn open_lock_in_directory(
+    parent: File,
+    path: &Path,
+    create: bool,
+) -> anyhow::Result<OpenedInstanceLock> {
+    let name = path.file_name().context("instance lock has no filename")?;
+    let mut flags = OFlag::O_RDWR | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    if create {
+        flags |= OFlag::O_CREAT;
+    }
+    let descriptor = match openat(&parent, name, flags, Mode::S_IRUSR | Mode::S_IWUSR) {
+        Ok(descriptor) => descriptor,
+        Err(Errno::ENOENT) if !create => {
+            anyhow::bail!(
+                "no running honk-core instance; {} does not exist",
+                path.display()
+            )
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("open instance lock {}", path.display()));
+        }
+    };
+    let file = File::from(descriptor);
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("inspect instance lock {}", path.display()))?;
+    verify_instance_lock(&parent, &file, path)?;
+    anyhow::ensure!(
+        metadata.is_file(),
+        "instance lock {} must be a regular file",
+        path.display()
+    );
+    // SAFETY: geteuid has no arguments or memory-safety preconditions.
+    let euid = unsafe { libc::geteuid() };
+    anyhow::ensure!(
+        metadata.uid() == euid,
+        "instance lock {} must be owned by uid {}",
+        path.display(),
+        euid
+    );
+    anyhow::ensure!(
+        metadata.mode() & 0o022 == 0,
+        "instance lock {} must not be group/world writable",
+        path.display()
+    );
+    Ok(OpenedInstanceLock {
+        file,
+        directory: parent,
+        path: path.to_path_buf(),
+    })
+}
+
+pub(crate) fn open_instance_lock(create: bool) -> anyhow::Result<OpenedInstanceLock> {
+    let runtime_override = std::env::var_os(RUNTIME_DIR_ENV);
+    let android = is_android_host();
+    let path = runtime_lock_path(runtime_override.as_deref(), android)
+        .unwrap_or_else(|| PathBuf::from(LINUX_INSTANCE_LOCK));
+    if runtime_override.is_none() && android {
+        return open_lock_in_directory(open_android_runtime_dir(create)?, &path, create);
+    }
+    let private_parent = runtime_override.is_some() || android;
+    open_lock_file(&path, private_parent, create)
 }
 
 fn android_ca_dir() -> Option<&'static str> {
@@ -148,10 +294,42 @@ mod tests {
     fn explicit_runtime_directory_is_private_and_selects_one_lock() {
         let root = tempfile::tempdir().unwrap();
         let runtime = root.path().join("run");
-        let lock = instance_lock_path_for(Some(runtime.as_os_str()), false).unwrap();
-        assert_eq!(lock, runtime.join("honk-core.lock"));
+        let lock = runtime_lock_path(Some(runtime.as_os_str()), false).unwrap();
+        open_lock_file(&lock, true, true).unwrap();
         assert_eq!(
             std::fs::metadata(runtime).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn android_runtime_creation_owns_each_missing_descendant() {
+        let base = tempfile::tempdir().unwrap();
+        let directory = std::fs::File::open(base.path()).unwrap();
+        drop(open_android_runtime_dir_from(directory, base.path(), true).unwrap());
+        // SAFETY: geteuid has no arguments or memory-safety preconditions.
+        let euid = unsafe { libc::geteuid() };
+        for path in [base.path().join("honk"), base.path().join("honk/run")] {
+            let metadata = std::fs::metadata(path).unwrap();
+            assert_eq!(metadata.uid(), euid);
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    #[test]
+    fn android_runtime_accepts_a_root_owned_non_writable_install_directory() {
+        let base = tempfile::tempdir().unwrap();
+        let install = base.path().join("honk");
+        std::fs::create_dir(&install).unwrap();
+        std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let directory = std::fs::File::open(base.path()).unwrap();
+        drop(open_android_runtime_dir_from(directory, base.path(), true).unwrap());
+        assert_eq!(
+            std::fs::metadata(install.join("run"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
     }
@@ -163,20 +341,52 @@ mod tests {
         let linked = root.path().join("linked");
         std::fs::create_dir(&target).unwrap();
         symlink(&target, &linked).unwrap();
-        assert!(instance_lock_path_for(Some(linked.as_os_str()), true).is_err());
+        let linked_lock = linked.join("honk-core.lock");
+        assert!(open_lock_file(&linked_lock, true, true).is_err());
 
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let error = instance_lock_path_for(Some(target.as_os_str()), true)
+        let error = open_lock_file(&target.join("honk-core.lock"), true, true)
             .unwrap_err()
             .to_string();
         assert!(error.contains("0700"), "{error}");
     }
 
     #[test]
+    fn lock_open_refuses_symlinks_and_reload_does_not_create_state() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("run");
+        let lock = runtime.join("honk-core.lock");
+        assert!(open_lock_file(&lock, true, false).is_err());
+        assert!(!runtime.exists());
+
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let target = runtime.join("target");
+        std::fs::write(&target, "unchanged").unwrap();
+        symlink(&target, &lock).unwrap();
+        assert!(open_lock_file(&lock, true, true).is_err());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "unchanged");
+    }
+
+    #[test]
+    fn existing_lock_must_not_be_writable_by_other_users() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("run");
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lock = runtime.join("honk-core.lock");
+        std::fs::write(&lock, "").unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let error = open_lock_file(&lock, true, false).unwrap_err().to_string();
+        assert!(error.contains("group/world writable"), "{error}");
+    }
+
+    #[test]
     fn ordinary_linux_keeps_the_historical_lock_path() {
+        assert!(runtime_lock_path(None, false).is_none());
         assert_eq!(
-            instance_lock_path_for(None, false).unwrap(),
-            Path::new(LINUX_INSTANCE_LOCK)
+            Path::new(LINUX_INSTANCE_LOCK),
+            Path::new("/run/honk-core.lock")
         );
     }
 }

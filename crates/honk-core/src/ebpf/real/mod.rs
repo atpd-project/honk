@@ -21,24 +21,33 @@ use super::{
     probe::BatchCapability, validate_udp_decision_transition,
 };
 
-/// Parse the running kernel version from /proc/version.
-/// Returns `(major, minor, patch)` on success; `patch` defaults to 0
-/// if the version string only carries two components.
+fn parse_kernel_release(release: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = release.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts
+        .next()
+        .map(|part| {
+            part.bytes()
+                .take_while(u8::is_ascii_digit)
+                .collect::<Vec<_>>()
+        })
+        .filter(|digits| !digits.is_empty())
+        .and_then(|digits| std::str::from_utf8(&digits).ok()?.parse().ok())
+        .unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// Parse the running kernel version, including Android GKI suffixes such as
+/// `6.12.23-android16-4-g...`.
 fn kernel_version() -> Option<(u32, u32, u32)> {
-    let version = std::fs::read_to_string("/proc/version").ok()?;
-    let ver_str = version.split_whitespace().nth(2)?;
-    let parts: Vec<&str> = ver_str.split('.').collect();
-    if parts.len() >= 2 {
-        let major = parts[0].parse::<u32>().ok()?;
-        let minor = parts[1].parse::<u32>().ok()?;
-        let patch = parts
-            .get(2)
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(0);
-        Some((major, minor, patch))
-    } else {
-        None
-    }
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .and_then(|release| parse_kernel_release(&release))
+        .or_else(|| {
+            let version = std::fs::read_to_string("/proc/version").ok()?;
+            parse_kernel_release(version.split_whitespace().nth(2)?)
+        })
 }
 
 /// Real eBPF backend backed by Aya and kernel BPF maps.

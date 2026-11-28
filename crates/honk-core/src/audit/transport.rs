@@ -37,7 +37,7 @@ impl Connector for TcpConnector {
             TcpSocket::new_v6()?
         };
         // Never let audit output recurse through honk's own interception path.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         socket2::SockRef::from(&socket).set_mark(self.mark)?;
         let stream = socket.connect(self.target).await?;
         stream.set_nodelay(true)?;

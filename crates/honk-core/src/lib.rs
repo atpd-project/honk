@@ -34,6 +34,7 @@ pub mod native_api;
 pub(crate) mod netlink;
 #[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
 pub(crate) mod observe;
+mod platform;
 pub mod pool;
 pub mod relay;
 pub mod routing;
@@ -155,6 +156,8 @@ pub const VERSION: &str = env!("HONK_VERSION");
 pub const REVISION: &str = env!("HONK_REVISION");
 /// The target triple this binary was built for.
 pub const TARGET: &str = env!("HONK_TARGET");
+
+pub use platform::configure_process_environment;
 
 use clap::Parser;
 use honk_config::Config;
@@ -399,7 +402,8 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
             }
         }
         ClashCommand::Reload => {
-            let pid = request_reload(std::path::Path::new(INSTANCE_LOCK_PATH))?;
+            let lock_path = platform::instance_lock_path()?;
+            let pid = request_reload(&lock_path)?;
             println!("Reload requested for honk-core process {pid}");
         }
         ClashCommand::Mode { mode } => {
@@ -476,8 +480,6 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
     }
     Ok(())
 }
-
-const INSTANCE_LOCK_PATH: &str = "/run/honk-core.lock";
 
 fn publish_instance_pid(file: &mut std::fs::File) -> anyhow::Result<()> {
     use std::io::Write;
@@ -618,11 +620,8 @@ fn instance_lock(mock_mode: bool) -> anyhow::Result<Option<nix::fcntl::Flock<std
         return Ok(None);
     }
     // /run, not the bpffs pin root, which rejects regular files.
-    acquire_instance_lock(
-        std::path::Path::new(INSTANCE_LOCK_PATH),
-        std::time::Duration::from_secs(240),
-    )
-    .map(Some)
+    let lock_path = platform::instance_lock_path()?;
+    acquire_instance_lock(&lock_path, std::time::Duration::from_secs(240)).map(Some)
 }
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
@@ -631,7 +630,9 @@ fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
         return false;
     }
 
-    let reason = if mock_mode {
+    let reason = if platform::is_android_host() {
+        Some("rooted Android supports device-local interception without NFQUEUE".to_string())
+    } else if mock_mode {
         Some("the mock eBPF backend was selected".to_string())
     } else {
         #[cfg(not(feature = "ebpf"))]

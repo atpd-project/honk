@@ -38,6 +38,8 @@ where
 }
 
 fn main() -> anyhow::Result<()> {
+    honk_core::configure_process_environment();
+
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
     disable_transparent_huge_pages()?;
 

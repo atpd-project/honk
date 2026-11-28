@@ -13,6 +13,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test-runtime:
+    name: test Android runtime portability
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read Rust toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          echo "stable=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android-runtime-tests
+          cache-on-failure: true
+
+      - name: Install boring-sys build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
+
+      - name: Test runtime directory and instance lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          common=(--locked -p honk-core --lib --no-default-features)
+          platform_tests=$(cargo test "${common[@]}" platform::tests -- --list --format terse)
+          grep -q ': test$' <<< "$platform_tests"
+          for test in \
+            startup_lifecycle_tests::waited_instance_handoff_publishes_a_parseable_pid \
+            startup_lifecycle_tests::locked_instance_rechecks_the_retained_directory_entry
+          do
+            listing=$(cargo test "${common[@]}" "$test" -- --exact --list --format terse)
+            grep -qx "$test: test" <<< "$listing"
+          done
+          cargo test --locked -p honk-core --lib --no-default-features platform::tests -- --test-threads=1
+          cargo test --locked -p honk-core --lib --no-default-features \
+            startup_lifecycle_tests::waited_instance_handoff_publishes_a_parseable_pid -- --exact
+          cargo test --locked -p honk-core --lib --no-default-features \
+            startup_lifecycle_tests::locked_instance_rechecks_the_retained_directory_entry -- --exact
+
   build-ebpf:
     name: build same-revision eBPF object
     runs-on: ubuntu-24.04

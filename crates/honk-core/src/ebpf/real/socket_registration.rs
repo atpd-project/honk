@@ -56,7 +56,7 @@ mod tests {
         registrar.register(socket.as_fd()).unwrap();
         let mut sentinel = SocketIdentity {
             pid: std::process::id(),
-            pname: *b"first-owner-name!",
+            pname: *b"first-owner-name",
         };
         registrar
             .storage

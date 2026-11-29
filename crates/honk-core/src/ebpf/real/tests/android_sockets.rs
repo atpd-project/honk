@@ -53,7 +53,7 @@ fn owned_sockets_bypass_before_tuple_publication_without_identity_hooks() {
             .unwrap();
         let id = program
             .attach(
-                "lo",
+                c"lo",
                 aya::programs::tc::TcAttach::Tcx {
                     attach_type: aya::programs::TcAttachType::Egress,
                     order: Default::default(),

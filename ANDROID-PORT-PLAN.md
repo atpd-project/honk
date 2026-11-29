@@ -18,6 +18,22 @@ as the ablation baseline; require remote object comparison (nine u64 stores,
 no byte-loop call, TCP frame <=80, composed stack <=512), device mandatory loads,
 NDK build and full 6.6/6.12 VM gates. Do not infer forwarding from program load.
 
+## Follow-up 6.6 repair: absent WAN process-name initialization
+
+Risk: High. Baseline: `cb50691b85b667ae61ecf15128a07eb888749d46`.
+The same GKI WAN L3 load still exceeds 1,000,000 processed instructions. The
+retained log revisits TCP routing and a 48-byte process-name byte loop; this is
+an observed contributor, not a claim that the final logged instruction caused
+all state growth. `route.rs:173` at this head resets absent names through memset.
+Commit: reuse the existing fixed-store process-name subprogram for WAN routing.
+Keep normalization, descriptor features, metadata, rule results and the input
+ABI unchanged. LAN already uses this implementation; the canonical test input
+still bypasses normalization. No new map, hook, helper or wrapper stack frame.
+Independent pre-code review approved this slice. Require remote machine-code
+comparison for both WAN callsites (12 u32 stores, no byte loop, stack unchanged),
+actual device loads and the complete VM gates. The old object supplies ablation
+evidence; do not claim this slice alone resolves total complexity before load.
+
 ## Scope and pinned inputs
 
 - Risk: **High**. This work changes privileged startup, eBPF verifier shape,

@@ -252,7 +252,7 @@ pub(crate) fn available_tuple_lifecycle(
 }
 
 #[inline(always)]
-fn conntrack_output() -> Option<*mut ConnState> {
+fn conntrack_output() -> Option<*mut crate::maps::ConntrackSnapshotSlot> {
     // Keep array keys on stack, away from overridable zero-valued globals.
     let mut zero = 0u32;
     unsafe { core::ptr::write_volatile(&mut zero, 0) };

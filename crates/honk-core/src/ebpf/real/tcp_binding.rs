@@ -79,11 +79,7 @@ pub(super) fn attach(bpf: &mut Ebpf, cgroup: &std::fs::File) -> Result<SockOpsLi
         .ok_or_else(|| anyhow!("required TCP child proof program missing"))?
         .try_into()?;
     program.load().context("loading required TCP child proof")?;
-    #[cfg(target_os = "android")]
-    let attach_mode = CgroupAttachMode::AllowMultiple;
-    #[cfg(not(target_os = "android"))]
-    let attach_mode = CgroupAttachMode::Single;
-    let link = program.attach(cgroup, attach_mode).context(
+    let link = program.attach(cgroup, CgroupAttachMode::Single).context(
         "attaching required TCP child proof: the root cgroup sock_ops slot may be held by \
              a legacy (flags=0) program",
     )?;

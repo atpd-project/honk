@@ -38,6 +38,12 @@ watchdog=$!
 # hold it or outlive the gate.
 trap 'pkill -P "$watchdog" 2>/dev/null || true; kill "$watchdog" 2>/dev/null || true' EXIT
 
+if test "$HONK_CI_VM_LANE" = android66-full; then
+  bash "$repo/.github/ci/check-socket-probe-ablation.sh" \
+    "${HONK_CI_CGROUP_LINK_ABLATION_BIN:?missing nonzero link-flags executable}" \
+    ebpf::real::tests::bare_load_holds_no_tracing_links \
+    "$log_dir/honk-core-cgroup-link-ablation.log" cgroup-links
+fi
 "$HONK_CORE_TEST_BIN" ebpf::real::tests --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-real.log"
 for real_test in \

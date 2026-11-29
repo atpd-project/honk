@@ -6,6 +6,7 @@ Added
 
 Fixed
 
+- Android sock_ops uses zero cgroup link-create flags, matching the kernel's internal multi-attach behavior instead of failing with EINVAL.
 - Android socket-ownership preflight uses a loopback UDP connect, so missing external routes do not prevent startup.
 - Android configuration defaults NFQUEUE off; startup continues to disable explicit enablement without probing or installing NFQUEUE/nftables.
 - NFQUEUE nftables transactions no longer wait indefinitely for batch-end acknowledgements that Linux 6.6 does not send.

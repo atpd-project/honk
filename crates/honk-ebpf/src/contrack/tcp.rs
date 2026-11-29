@@ -345,8 +345,8 @@ fn publish_fresh_tcp(
         (&raw mut (*slot).padding).write_volatile(0);
     }
     let output = unsafe { &raw mut (*slot).value };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(output) };
     let new_state = unsafe { &mut *output };
-    *new_state = unsafe { core::mem::zeroed() };
     new_state.incarnation = incarnation;
     new_state.tcp_syn_isn = args.tcp_syn_isn;
     new_state.state = TcpState::TcpStateActive as u8;

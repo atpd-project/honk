@@ -60,7 +60,7 @@ Key 欄以破折號開頭的五列，是 dae 語法無法設定的內部欄位�
 | `lan_interface` | `lan_interface` | `[]` | 逗號分隔的 LAN 網卡，其 hook 會攔截轉發流量；見[網卡語義](#網卡語義)。 |
 | `wan_interface` | `wan_interface` | `[]` | 逗號分隔的 WAN 網卡，其 hook 會攔截本機發起的 TCP/UDP；見[網卡語義](#網卡語義)。 |
 | `auto_config_kernel_parameter` | `auto_config_kernel_parameter` | `false` | sysctl 自動設定的相容開關；見 [`auto_config_kernel_parameter`](#auto_config_kernel_parameter)。 |
-| `nfqueue_enable` | `nfqueue_enable` | `true` | 把有歧義的 LAN 轉發 UDP 留在 NFQUEUE；見 [`nfqueue_enable`](#nfqueue_enable)。 |
+| `nfqueue_enable` | `nfqueue_enable` | Linux：`true`；Android：`false` | 把有歧義的 LAN 轉發 UDP 留在 NFQUEUE；見 [`nfqueue_enable`](#nfqueue_enable)。 |
 | `data_dir` | `data_dir` | `"/var/lib/honk"` | 生成狀態和相對執行期資源的根目錄；見[資料目錄與資源路徑](#資料目錄與資源路徑)。 |
 | `store_subscribe` | `store_subscribe` | `true` | 將每個訂閱最近一次有效的正文持久化到 `data_dir/state/honk.db`，僅供啟動恢復；reload 沿用作用中的節點，不讀取已儲存的正文。 |
 | `tcp_check_url` | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | TCP/HTTP 健康檢查 URL；見 [`tcp_check_url`](#tcp_check_url)。 |
@@ -164,6 +164,8 @@ TCP syslog 接收端：數字 IP 加連接埠，例如 `192.0.2.10:514` 或 `[20
 
 把有歧義的 LAN 轉發 UDP 原始封包留在 NFQUEUE，直到使用者空間做出最終決策。此功能需要真實 eBPF 後端。
 
+Android 預設值為 `false`，僅支援本機 WAN 攔截。即使明確設定 `true`，Android 啟動時也會警告並關閉，在此之前不會探測或安裝 NFQUEUE/nftables。以預設 `false` 啟動不會記錄降級，之後 reload 請求 `true` 會因需重啟而被拒絕；若啟動時明確請求 `true`，記錄的降級會讓後續請求的生效值保持關閉。在 Android 上重啟也不會啟用 NFQUEUE。一般 Linux 的預設值仍為 `true`。
+
 啟動降級會記錄 `NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled`，並帶 `reason` 欄位：`the mock eBPF backend was selected`、`honk-core was built without the ebpf feature`，或固定佇列前置檢查的錯誤。honk 不改寫設定檔，在本行程內保持關閉。
 
 單一執行個體交接後，固定佇列不可用，或資料路徑 admission 之前佇列、規則、健康檢查失敗時，honk 會記一條 warning，並在本行程內關閉該功能，不改寫設定。安裝階段會回收保留的 nftables table。
@@ -172,7 +174,7 @@ TCP syslog 接收端：數字 IP 加連接埠，例如 `192.0.2.10:514` 或 `[20
 
 `experimental.udp_nfqueue.enabled` 已棄用，改用 `nfqueue_enable`。舊寫法仍被接受，並產生遷移 warning；兩者同時存在時以 `nfqueue_enable` 為準。
 
-只有確實發生過降級時，寫入和 reload 才能繼續請求 `nfqueue_enable: true`，而 NFQUEUE 的生效值保持關閉。省略該 key、採用預設值 `true`，也算這種請求。降級分兩種：啟動早期的降級（mock、不帶 `ebpf` feature，或固定佇列的前置檢查失敗），以及資料路徑 admission 之前較晚發生的佇列、規則或健康檢查降級。請求的來源文字保持原樣，生效值在本行程的整個生命週期內都是 `false`。honk 不會自動重試啟用，只有重啟才會重試。沒有發生降級時，開關的變更仍需重啟。[通用 reload 流程](../design/control-plane.md#reload-與執行時-generation) 會在指紋/no-op 檢查之前正規化生效設定；原生 API 的寫入前檢查與完整驗證使用同一套重啟策略。
+只有確實發生過降級時，寫入和 reload 才能繼續請求 `nfqueue_enable: true`，而 NFQUEUE 的生效值保持關閉。在 Linux 上省略該 key、採用預設值 `true`，也算這種請求。降級分兩種：啟動早期的降級（Android、mock、不帶 `ebpf` feature，或固定佇列的前置檢查失敗），以及資料路徑 admission 之前較晚發生的佇列、規則或健康檢查降級。請求的來源文字保持原樣，生效值在本行程的整個生命週期內都是 `false`。honk 不會自動重試啟用；支援此功能的 Linux 主機需重啟才能重試。沒有發生降級時，開關的變更仍需重啟。[通用 reload 流程](../design/control-plane.md#reload-與執行時-generation) 會在指紋/no-op 檢查之前正規化生效設定；原生 API 的寫入前檢查與完整驗證使用同一套重啟策略。
 
 `0.1.0-beta.4` 及更早版本沒有這個豁免：啟動降級後，該欄位仍在需重啟的比較範圍內，所以請求 `true`（包括省略該 key）的寫入和 reload 都會因需重啟而被拒絕，重新啟動後也一樣。只有在來源檔案裡寫 `nfqueue_enable: false` 才能寫入。
 

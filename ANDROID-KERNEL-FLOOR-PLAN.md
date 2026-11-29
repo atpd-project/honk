@@ -1,5 +1,53 @@
 # Android 6.6 runtime admission
 
+## Android optional kernel facilities
+
+Risk: Medium, configuration default only. At parent `354baea6`,
+`honk-config/src/config.rs` defaults NFQUEUE to true in both serde and
+`GlobalConfig::default`. Android startup already disables even explicit true
+before `honk_nfqueue::preflight`, and existing reload normalization preserves
+that process downgrade. Android supports WAN device-local interception, not
+LAN NFQUEUE staging.
+
+Commit: Default NFQUEUE off on Android in both config constructors, retain
+Linux's true default and the existing Android startup/reload safeguard.
+Use one const target-selected default helper with an Android compile-time
+false assertion. Update parser tests to cover omitted/explicit values through
+dae, JSON, TOML and YAML; explicit and legacy values remain source intent.
+Inventory: config constructors/parsers/tests, three global reference pages,
+configuration rules, Android changelog and remote config test selection.
+Core startup/reload, packet ABI, queue lifecycle and Linux VM gates are checked
+unaffected; do not remove NFQUEUE from Linux or add new kernel knobs. Without
+a recorded downgrade, default-false startup followed by explicit-true reload
+remains restart-required. Explicit true at Android startup still records the
+downgrade, so later true requests normalize to false.
+The remote NDK build checks the target default. Its ablation restores the
+old true helper and must fail the exact compile-time assertion. No local build.
+The two constructor wiring hunks require Android-target parser execution or
+must remain explicitly static-only, not covered by the helper ablation.
+Other optional facilities will be inventoried against their actual fallback;
+mandatory TCX, BTF, EXT and socket-assignment failures stay explicit.
+
+## Remaining 6.6 TCP fault fixture
+
+At `354baea6`, run `46267757099` passes the complete 6.12 gate. The 6.6
+guest passes real backend, routing, datapath and NFQUEUE, then fails two TCP
+fault-injection cases with ENOENT at `tcp_binding.rs:842`. Their shared
+`release_without_storage` still reads the per-netns `optmem_max`, which Linux
+6.6 does not expose. The earlier identity fault test already handles this
+kernel difference with an exact-guest-guarded init-netns FD.
+
+Risk: High for the disposable-VM global sysctl boundary, test-only.
+Commit: Share the guarded retained-FD optmem fault fixture between identity
+and TCP child-proof tests, restoring the original value on error, unwind and
+future cancellation. Retain the legacy FD before creating namespaces, and only
+for the two TCP cases needing it. Keep 6.12 on the private daens control.
+Share the helper at crate test_support, not between sibling test suites.
+Verify pure exact-guest guard negative cases and restoration with an ordinary
+temporary file; full 6.6 and 6.12 gates must pass without relaxing any ownership
+or fail-closed assertion. Existing ENOENT is the before-change reproduction.
+No production behavior or device sysctl changes. No local compilation.
+
 Risk: High. Base: `origin/main`
 `467cfa77167ca06e202dfaf1b45d24023d2756b8`; implementation parent:
 `1db4e2f426584bba7b48d779452e5331f6a9136e`.
@@ -67,6 +115,18 @@ call used by attachment and routing; otherwise changing the shared floor
 would still reject the 6.6 device. Keep this check before object/BTF loading
 and every network mutation. The existing device refusal at this guard is the
 regression baseline; verify the corrected path with final-artifact startup.
+
+The independent preflight hunk also gets an exact binary ablation: after
+packaging the normal NDK binary, temporarily restore only that phase-0 literal
+6.12 guard, rebuild remotely and package it under a separate, explicitly named
+preflight-ablation artifact with provenance and hashes. Restore original source
+bytes in a finally block and rebuild the correct binary. On the 6.6 device,
+require the ablated binary to reject at kernel admission before mutation; the
+normal binary must pass that same phase and exercise the isolated engine.
+Never substitute the ablated artifact for the normal download. For the target
+selector ablation, require the NDK compiler's literal-floor assertion to fail,
+not an arbitrary compilation error. Packaging and upload consume the normal
+dist path and its unchanged hash, not the last temporary target executable.
 
 ## Prerequisite fixture repair
 

@@ -41,7 +41,63 @@ global {
         assert_eq!(config.global.log_file, "/var/log/honk/honk.log");
         assert_eq!(config.global.dial_mode, "domain");
         assert!(!config.global.nfqueue_enable);
-        assert!(parse_dae_config("global {}").unwrap().global.nfqueue_enable);
+        assert_eq!(
+            parse_dae_config("global {}").unwrap().global.nfqueue_enable,
+            !cfg!(target_os = "android")
+        );
+    }
+
+    #[test]
+    fn nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent() {
+        let default = !cfg!(target_os = "android");
+        assert_eq!(
+            crate::config::GlobalConfig::default().nfqueue_enable,
+            default
+        );
+        for (dae, json, toml, yaml, expected) in [
+            ("routing {}", "{}", "", "{}", default),
+            (
+                "global {}",
+                r#"{"global":{}}"#,
+                "[global]",
+                "global: {}",
+                default,
+            ),
+            (
+                "global { nfqueue_enable: true }",
+                r#"{"global":{"nfqueue_enable":true}}"#,
+                "[global]\nnfqueue_enable = true",
+                "global:\n  nfqueue_enable: true",
+                true,
+            ),
+            (
+                "global { nfqueue_enable: false }",
+                r#"{"global":{"nfqueue_enable":false}}"#,
+                "[global]\nnfqueue_enable = false",
+                "global:\n  nfqueue_enable: false",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                parse_dae_config(dae).unwrap().global.nfqueue_enable,
+                expected,
+                "{dae}"
+            );
+            assert_eq!(
+                crate::Config::from_json_str(json)
+                    .unwrap()
+                    .global
+                    .nfqueue_enable,
+                expected,
+                "{json}"
+            );
+            for (suffix, body) in [(".toml", toml), (".yaml", yaml)] {
+                let file = tempfile::Builder::new().suffix(suffix).tempfile().unwrap();
+                std::fs::write(file.path(), body).unwrap();
+                let loaded = crate::Config::from_file(file.path().to_str().unwrap()).unwrap();
+                assert_eq!(loaded.global.nfqueue_enable, expected, "{suffix}: {body}");
+            }
+        }
     }
 
     #[test]

@@ -146,6 +146,15 @@ operations and two for one delete operation. The operation-only correction
 retains commit-error delivery, which both versions send before operation ACKs.
 Remote tests/ablations and complete kernel gates remain pending for this fix.
 
+At `354baea6`, run `46267757099` passed the runtime-portability job, including
+the nftables regressions and all three independently reverted behavior hunks.
+The old installation count failed with `install with operation ACKs` and
+`WouldBlock`; the old deletion count failed with `delete with one operation
+ACK` and `WouldBlock`; the old END flag failed the explicit delimiter wire
+assertion. Each run selected exactly one failing test and returned test status
+101. The independent 6.1 routing-descriptor VM lane also passed. The complete
+6.6/6.12 lanes were still running at that checkpoint; the NDK job passed.
+
 The LPM warning is separate from this wait. Static inspection is consistent
 with v6.6.0's zero-length `bpf_lpm_trie_key.data[0]` instrumentation: the word
 comparison is bounded by the allocated trie data size. Later v6.6.118 and
@@ -153,3 +162,36 @@ v6.12 sources use the flexible-array `bpf_lpm_trie_key_u8` instead. This is not
 proof that every 6.6 kernel is safe; retain the original warning artifact and
 distinguish the 6.6.0 guest from the 6.6.118 Android device. No kernel,
 sanitizer, SELinux or isolation setting was changed to hide it.
+
+Run `46267757099` has now completed: 6.12's complete VM gate passed, as did
+the independent 6.1 descriptor gate. On 6.6, all 53 real-backend tests, all
+100 routing tests, eight datapath tests and the real NFQUEUE contract passed.
+The netns suite had 59 passes and two failures. Both failures occur before
+their fault assertion: `release_without_storage` reads daens-local
+`/proc/sys/net/core/optmem_max`, which does not exist on 6.6. The test-only
+repair shares the already guarded init-netns FD fixture used by the identity
+allocation-failure test, with RAII restoration on error/unwind/cancellation.
+The gate is still failed; later lifecycle selections have not run on 6.6.
+
+## Android optional facilities
+
+Android startup already unconditionally disables requested NFQUEUE before
+probing or installing it. The pending default change also sets omitted
+configuration to false on Android in both serde and ordinary constructors;
+Linux remains true. Explicit values remain source intent. Helper ablation is
+checked by the remote NDK compile-time assertion; the two constructor wiring
+hunks are statically reviewed, not independently ablated or executed on Android
+at this checkpoint. Host config tests and final target compilation are pending.
+
+| Facility | Android policy and evidence boundary |
+|---|---|
+| NFQUEUE/nftables | Disabled before probe/installation, including explicit true; WAN-local interception needs neither. |
+| netd socket identity hooks | Preserved; honk registers its own sockets before I/O instead of competing for the five hooks. |
+| LAN/pname/nonzero direct marks | Rejected by the Android config admission contract, including reload. |
+| Interface RA/rp_filter and host forwarding/buffer tuning | Android preserves host settings; only owned daens settings may be configured. |
+| Native UDP receive tracing | Optional; existing attachment failure reports unavailable/partial evidence without authorizing fabricated observations. |
+| TCX, EXT routing, sk_lookup, sock_ops, socket storage and matching BTF | Required; missing capability fails startup/publication. Disabling these would remove interception or ownership proof. |
+
+This inventory does not establish that every vendor kernel supports the required
+features. The production floor is still unchanged, and device forwarding remains
+pending the complete parent gate and final-artifact admission correction.

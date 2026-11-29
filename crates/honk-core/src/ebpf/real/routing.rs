@@ -767,11 +767,8 @@ impl RealEbpfBackend {
         param.tcp_daens_netns_id = crate::daens::daens_netns_id()?;
         let mut loader = EbpfLoader::new();
         loader.override_global("PARAM", &param, true);
-        loader.override_global(
-            "ANDROID_SOCKET_OWNERSHIP",
-            &u8::from(android_socket_ownership),
-            true,
-        );
+        let android_socket_ownership = u8::from(android_socket_ownership);
+        loader.override_global("ANDROID_SOCKET_OWNERSHIP", &android_socket_ownership, true);
         let mut bpf = loader.load(obj)?;
         layout::validate_loaded_maps(&bpf)?;
         let retained_maps = programs::retain_consumer_maps(&mut bpf)?;

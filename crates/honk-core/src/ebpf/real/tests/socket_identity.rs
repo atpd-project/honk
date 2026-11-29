@@ -8,62 +8,11 @@ use aya_obj::generated::{
     bpf_prog_type::BPF_PROG_TYPE_SOCK_OPS,
 };
 use honk_ebpf_common::conn::BpfStatsKey;
-use std::io::{Read, Seek, SeekFrom, Write};
-
-const OPTMEM: &str = "/proc/sys/net/core/optmem_max";
-
-struct RestoreOptmem {
-    file: std::fs::File,
-    original: String,
-}
-
-impl RestoreOptmem {
-    fn set(&mut self, value: &[u8]) -> std::io::Result<()> {
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file.write_all(value)
-    }
-}
-
-impl Drop for RestoreOptmem {
-    fn drop(&mut self) {
-        self.file
-            .seek(SeekFrom::Start(0))
-            .expect("rewind retained optmem_max");
-        self.file
-            .write_all(self.original.as_bytes())
-            .expect("restore disposable VM optmem_max");
-    }
-}
 
 #[tokio::test]
 #[ignore = "requires disposable VM, root, cgroup v2 and an eBPF build"]
 async fn allocation_failure_allows_create_connect_and_send_without_identity() {
-    let mut legacy_optmem = if kernel_version().is_some_and(|version| version < (6, 12, 0)) {
-        let release = "6.6.0-060600-generic";
-        assert_eq!(std::env::var("HONK_CI_VM_LANE").unwrap(), "android66-full");
-        assert_eq!(std::env::var("HONK_CI_EXPECTED_KERNEL").unwrap(), release);
-        assert_eq!(
-            std::fs::read_to_string("/proc/sys/kernel/osrelease")
-                .unwrap()
-                .trim(),
-            release
-        );
-        assert_eq!(
-            std::fs::read_link("/proc/thread-self/ns/net").unwrap(),
-            std::fs::read_link("/proc/1/ns/net").unwrap()
-        );
-        // Linux 6.6 charges storage against a global limit, visible only in
-        // init_net. Retain its FD only in the exact disposable VM above.
-        Some(
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(OPTMEM)
-                .unwrap(),
-        )
-    } else {
-        None
-    };
+    let mut legacy_optmem = crate::test_support::optmem::retain_legacy().unwrap();
     let pin_root =
         Path::new("/sys/fs/bpf").join(format!("honk-identity-failure-{}", std::process::id()));
     let (_dae0, mut backend) = load_bare(&pin_root).await;
@@ -122,19 +71,10 @@ async fn allocation_failure_allows_create_connect_and_send_without_identity() {
                     cases.push((domain, listener, receiver, tcp, udp_connect, udp_send));
                 }
 
-                let mut file = legacy_optmem.take().unwrap_or_else(|| {
-                    std::fs::OpenOptions::new()
-                        .read(true)
-                        .write(true)
-                        .open(OPTMEM)
-                        .unwrap()
-                });
-                let mut original = String::new();
-                file.read_to_string(&mut original).unwrap();
-                let mut restore = RestoreOptmem { file, original };
                 // bpf_sk_storage_charge rejects every positive allocation at zero.
                 // All setup sockets and FDs already exist before admission closes.
-                restore.set(b"0").unwrap();
+                let restore =
+                    crate::test_support::optmem::Denied::new(legacy_optmem.take()).unwrap();
                 for (domain, listener, receiver, tcp, udp_connect, udp_send) in &cases {
                     for (kind, protocol) in [
                         (socket2::Type::STREAM, socket2::Protocol::TCP),

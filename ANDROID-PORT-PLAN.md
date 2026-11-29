@@ -180,6 +180,68 @@ the reference changed them.
   This is extraction/scheduling, so packet-behavior ablation does not apply.
   Exercise the fixture checks in the Android Action before compiling Rust.
 
+### Active CI slice: distinguish loops from block layout
+
+- Risk: **Medium**, static object gate only. Run 46236413602 at `f189d984`
+  stopped before VM/NDK: WAN L3 has 258 backward jumps against the 257 cap.
+  The parent `792b0c7e` and candidate have identical cyclic control-flow
+  components and cycle ranks in every function; WAN L2/L3 each have four
+  cyclic components with total rank ten. The extra negative-offset L3 edge
+  is acyclic. A jump to an earlier block is not necessarily a loop.
+- Commit: `test(android): gate cyclic control flow independently of layout`.
+  Keep raw backward-jump counts as diagnostics. Gate the sum of cycle ranks
+  `internal edges - vertices + 1` in each cyclic strongly connected component,
+  with fixed ceilings measured from parent `792b0c7e`, instead of the old
+  raw-offset cap. Unlike component count alone, rank detects an extra cycle
+  nested in an existing component. Keep all libc, forbidden-function, BTF,
+  global-subprogram and exact-root checks. Do not alter production code.
+  Rank is a static complexity proxy: compensating removals or larger loop
+  bodies can leave it unchanged, so actual verifier/VM gates remain required.
+- Decode per-function instruction successors, skipping `LD_IMM64` payloads,
+  treating calls as fallthrough and exits as terminal; reject targets outside
+  the function or into a payload. Use iterative graph traversal to avoid a
+  Python recursion-limit dependency on large WAN functions.
+- Test independently constructed backward acyclic layouts, conditional and
+  unconditional loops, self-loops, nested and separate cycles, 64-bit loads,
+  and invalid/truncated targets. Require planted cycles to exceed the gate.
+  Compare the downloaded parent and candidate, then rerun remote Action.
+  This corrects the check's metric; packet-behavior ablation does not apply.
+
+### Next slice: unattached Android kernel diagnostics
+
+- Risk: **High**, privileged object loading with a new CLI contract. At
+  `origin/main` `467cfa77`, `crates/honk-core/src/lib.rs:303` exposes the
+  engine CLI but has no unattached kernel-check command. Android phase-0 at
+  the current branch rejects 6.6 before it can report actual capabilities.
+- Add `honk-core android-check --so-mark <decimal>`; default 256 matches the
+  existing bypass default. Dispatch it as a subcommand before `run`, without
+  reading config, opening the instance lock or database, creating runtime
+  directories, or entering/creating a namespace. Honor the existing parent
+  `--bpf-object` override; reject mock mode and unsupported build/platforms.
+- Validate object layouts and running-kernel BTF, load all 17 mandatory
+  programs (including the required `tproxy_sk_lookup`, absent from the old
+  16-program helper test) with the comm identity variant and a nonzero
+  sock-ops cookie, `tcp_daens_netns_id=0`, and
+  report every independent load outcome with verifier errors. Query all six
+  root-cgroup hooks (IDs and flags), query TCX support, and perform one marked
+  UDP connect/getsockopt round trip without sending a datagram. Report kernel
+  version as information, not permission to run below the production floor.
+  Each independent check contributes to a final nonzero status on failure.
+- Reuse phase-0's existing queries and loading code rather than duplicate raw
+  syscalls. All maps/programs are anonymous and FD-owned; no attach, pin,
+  sysctl, route, firewall, SELinux, or foreign BPF changes. Do not call the
+  production backend constructor or dynamic routing publication. Success is
+  capability evidence only, not permission or proof of transparent forwarding.
+- Commit: `feat(android): inspect kernel prerequisites without attaching`.
+  Consumers: CLI dispatcher/parser, real preflight module, CLI docs in all
+  three languages, Android portability test selection. Map ABI, production
+  floor, attach/bypass behavior, routing and teardown are checked unchanged.
+- Verify parser/error dispatch remotely, including missing config/database
+  paths, `--mock-ebpf` refusal and no-ebpf/other-platform refusal. Add a VM
+  test of the shared mandatory loader and confirm no new links/root-cgroup
+  attachments before/after. Run the NDK Action and then the exact-device
+  command with before/after network/foreign-hook snapshots. No local builds.
+
 ### Prior plan: Linux 6.6 expiry-event initialization
 
 - Risk: **High**; a kernel-program instruction-shape change, with the event

@@ -559,7 +559,8 @@ compilation alone.
   zero lock prefix, since per-CPU arrays cannot contain a BPF spin-lock type.
 - Commit: `fix(ebpf): keep TCP insertion values in typed scratch storage`.
   Assert size/alignment and field offsets against `FlowMapValue<ConnState>`;
-  zero the prefix on acquisition. Pass the whole typed slot into fresh TCP
+  zero the prefix only on fresh TCP publication, keeping the cached TCP/UDP
+  paths free of extra stores. Pass the whole typed slot into fresh TCP
   publication and derive payload pointers from its field. Update all TCP/UDP
   snapshot consumers while preserving their lookup/initialization order.
 - The snapshot map is anonymous and kernel-private: no userspace map adapter,

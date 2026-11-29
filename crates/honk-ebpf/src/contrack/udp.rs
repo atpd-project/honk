@@ -187,7 +187,8 @@ fn lookup_udp_seen_at(key: &TuplesKey, now: u64) -> Option<&'static mut ConnStat
     if tuple_retiring(key) {
         return None;
     }
-    let output = conntrack_output()?;
+    let slot = conntrack_output()?;
+    let output = unsafe { &raw mut (*slot).value };
     let ptr = CONN_STATE_MAP.get_ptr_mut(key)?;
     unsafe { bpf_spin_lock(&mut (*ptr).lock) };
     let state = unsafe { &mut (*ptr).value };
@@ -289,9 +290,10 @@ fn __mark_udp_seen(
 
     // Build the immutable publication in the existing invocation snapshot, not on
     // the WAN classifier's near-limit stack. No map element is touched before claim.
-    let Some(output) = conntrack_output() else {
+    let Some(slot) = conntrack_output() else {
         return core::ptr::null_mut();
     };
+    let output = unsafe { &raw mut (*slot).value };
     let mac = if args.has_mac() { args.mac } else { [0; 6] };
     let Some(incarnation) = claim_udp_preparing(key, &mac) else {
         return core::ptr::null_mut();

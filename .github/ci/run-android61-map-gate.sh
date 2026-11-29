@@ -5,6 +5,8 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$repo"
 source .github/ci/pins.env
 
+bash .github/ci/prepare-kernel-test-bins.sh
+
 kernel_dir="${RUNNER_TEMP:?}/kernel-android61-map"
 log_dir="${GITHUB_WORKSPACE:?}/target/vm-tests/android61-map"
 mkdir -p "$kernel_dir" "$log_dir"

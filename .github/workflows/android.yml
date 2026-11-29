@@ -176,10 +176,23 @@ jobs:
           if-no-files-found: error
 
   test-ebpf-vm:
-    name: test Linux 6.6 and 6.12 eBPF datapath in VM
+    name: test kernel ${{ matrix.lane }} in VM
     needs: [build-ebpf]
     runs-on: ubuntu-24.04
-    timeout-minutes: 130
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: android66-full
+            timeout: 65
+            command: .github/ci/run-android66-verifier-gate.sh
+          - lane: floor
+            timeout: 45
+            command: .github/ci/run-vm-gate.sh floor
+          - lane: android61-map
+            timeout: 15
+            command: .github/ci/run-android61-map-gate.sh
     env:
       CARGO_BUILD_JOBS: 2
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -352,30 +365,17 @@ jobs:
           path: ${{ runner.temp }}/kernel-android66-verifier/*.deb
           key: android-kernel-66-verifier-${{ steps.pins.outputs.android66_verifier }}
 
-      - name: Run all real-kernel gates on Linux 6.6
-        timeout-minutes: 45
+      - name: Run kernel gate
+        timeout-minutes: ${{ matrix.timeout }}
         shell: bash
-        run: .github/ci/run-android66-verifier-gate.sh
-
-      - name: Run all real-kernel gates on Linux 6.12
-        timeout-minutes: 45
-        shell: bash
-        run: .github/ci/run-vm-gate.sh floor
-
-      - name: Test routing descriptor publication on Linux 6.1
-        timeout-minutes: 15
-        shell: bash
-        run: .github/ci/run-android61-map-gate.sh
+        run: ${{ matrix.command }}
 
       - name: Upload guest output on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-vm-tests-floor
-          path: |
-            target/vm-tests/floor
-            target/vm-tests/android61-map
-            target/vm-tests/android66-full
+          name: android-vm-tests-${{ matrix.lane }}
+          path: target/vm-tests/${{ matrix.lane }}
           if-no-files-found: warn
 
   build-android:

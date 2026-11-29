@@ -44,7 +44,13 @@ change their flags, or change SELinux.
 - Check own socket identity in WAN dispatcher before tuple fences, TCP publisher
   and cached conntrack. Preserve earlier queue-carrier drop, unsupported traffic,
   readiness, special destinations and forwarded-traffic handling. No broad skb
-  mark mask. Existing exact and classified mark behavior stays in force.
+  mark mask. Existing exact and classified mark behavior stays in force. Do not
+  admit own-PID bypass for any pending queue mark, including ordinary tokens.
+  Return TCX PASS for an owned socket. A default-zero read-only object global,
+  enabled only by the Android loader/diagnostic, lets Linux prune this extra
+  lookup. Do not add a wrapper frame around dispatcher/conntrack. Recheck actual
+  generated stack <=512 and enable the new branch in real program-load gates;
+  inlining alone cannot prove the absence of register spills.
 - Android skips create/connect4/connect6/sendmsg4/sendmsg6 identity attachment
   and its unused argv probe. Keep root-cgroup sock_ops mandatory and unchanged.
   Diagnostic hook queries report skipped identity hooks as information; sock_ops
@@ -82,12 +88,17 @@ BoxProxy, APK or Magisk service integration.
 
 ## Proof and review
 
-Test registrar error propagation, live-FD authority, install collision, guard
+Test missing storage insertion, same-PID NOEXIST collision preserving a nonempty
+name sentinel, foreign-PID collision preserving its value, and propagation of
+non-EEXIST insertion errors. Test live-FD authority, install collision, guard
 teardown, mark=None TCP and self-owned unmarked UDP coverage. Test Android-only
 positive/negative pname, direct rule/fallback mark and LAN rejections, including
 reload rejection preserving the active generation. Add an isolated VM case that
-populates actual socket storage from userspace and observes WAN bypass before
-TCP conn state/publication; absent storage must enter the configured policy.
+populates actual socket storage from userspace while the five identity hooks
+have never been attached, and observes WAN bypass before TCP conn state and
+incarnation publication; absent/foreign storage must enter the configured
+policy, and pending marks must not gain self-bypass. Close and reuse an FD and
+prove the new socket has no inherited storage.
 Use current failing exclusive-hook/mark diagnostics as the device baseline.
 Ablate each behavioral slice remotely; keep unrun ablations explicit. Generated
 object stack/complexity and full VM gates remain required after WAN edits.

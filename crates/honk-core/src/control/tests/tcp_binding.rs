@@ -826,9 +826,10 @@ fn cookie_child(family: &str) -> anyhow::Result<()> {
 }
 
 fn child_storage_full(family: &str) -> anyhow::Result<()> {
+    let legacy = crate::test_support::optmem::retain_legacy()?;
     run_child(family, Kind::Proxy, async |lab: &Lab| {
         let mut hs = Handshake::open(lab, false).await?;
-        let child = release_without_storage(&mut hs).await?;
+        let child = release_without_storage(&mut hs, legacy).await?;
         hs.unproven(child, Authority::all(hs.original.incarnation))
             .await
     })
@@ -836,17 +837,15 @@ fn child_storage_full(family: &str) -> anyhow::Result<()> {
 
 /// Completes the handshake while the daens cannot allocate socket storage, so the child
 /// exists without any proof.
-async fn release_without_storage(hs: &mut Handshake<'_>) -> anyhow::Result<Child> {
-    let optmem =
-        daens::with_daens_netns("deny child storage allocation", || -> anyhow::Result<_> {
-            let old = std::fs::read_to_string("/proc/sys/net/core/optmem_max")?;
-            std::fs::write("/proc/sys/net/core/optmem_max", "0")?;
-            Ok(old)
-        })?;
-    let child = hs.release().await;
-    daens::with_daens_netns("restore child storage allocation", || {
-        std::fs::write("/proc/sys/net/core/optmem_max", optmem).map_err(anyhow::Error::from)
+async fn release_without_storage(
+    hs: &mut Handshake<'_>,
+    legacy: Option<std::fs::File>,
+) -> anyhow::Result<Child> {
+    let optmem = daens::with_daens_netns("deny child storage allocation", || {
+        crate::test_support::optmem::Denied::new(legacy)
     })?;
+    let child = hs.release().await;
+    drop(optmem);
     child
 }
 

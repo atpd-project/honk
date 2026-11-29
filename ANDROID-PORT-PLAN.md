@@ -129,7 +129,58 @@ the reference changed them.
   does not apply. Planted invalid binaries and a workflow wiring check prove
   the gate rejects its intended violations and cannot pass an empty scan.
 
-### Active slice: Linux 6.6 expiry-event initialization
+### Completed slice: expiry-event instruction shape
+
+- `792b0c7e` in run 46234182757 passed the NDK/ELF/package checks, portability
+  suite, unchanged object ceilings, complete Linux 6.12 VM gate, and 6.1 map
+  publication gate. The generated expiry function has ten aligned u64 zero
+  stores, no libc call or backward branch, and the same 16-byte local stack.
+  The only call-graph change is removal of its `memset` edge. Other functions
+  remain identical except layout-dependent callback relocations.
+- Linux 6.6 still rejects `wan_egress_l2` after 1,000,001 instructions
+  (44,975 total states; 4,314 peak). Its final walk passes through a 40-byte
+  `ConntrackArgs::set` zeroing loop before entering `__mark_udp_seen`.
+  This is progress through one known multiplier, not complete compatibility.
+
+### Active slice: fixed conntrack argument initialization
+
+- Risk: **High**. At `origin/main` `467cfa77`,
+  `crates/honk-ebpf/src/contrack.rs:78` assigns `mem::zeroed()` to the
+  per-CPU `ConntrackArgs`. The new 6.6 log above shows LLVM's surviving
+  40-byte clear loop. Replace only this assignment with the existing fixed
+  volatile-zero primitive; assert the existing 56-byte/8-aligned layout.
+  All fields are integers/arrays with a valid zero representation. The
+  exclusive `&mut self` is initialized before optional routing/MAC/pname
+  fields and before downstream readers. Keep all flags and publication rules.
+- Commit: `fix(ebpf): clear conntrack arguments with fixed stores`.
+  Consumers are TCP and UDP `args.set` calls; `tcp_binding` scratch reuse,
+  maps, ABI, kernel hooks, policy decisions and userspace are checked unchanged.
+  Existing VM routing/retirement/TCP ownership suites are non-regression
+  coverage; no new semantic behavior is claimed. No config/doc contract changes.
+- Compare same-toolchain parent and candidate objects: exactly seven u64 zero
+  stores at each affected initialization, no new loop, out-of-line zero helper
+  or stack frame, unchanged ceilings, and every changed libc caller explained.
+  Parent 792b0c7e's object and failing verifier log are the production-hunk
+  ablation baseline. Run every mandatory program on 6.6 and the complete 6.12
+  VM gate plus NDK build; continue from any next concrete verifier failure.
+
+### CI slice: prepare VM executables before the 6.6 gate
+
+- Risk: **Medium**, CI-only. Currently `run-vm-gate.sh:16-28` is the sole
+  producer of `target/kernel-test-bins.env`, which the 6.6 guest consumes.
+  Moving the 6.6 workflow step alone would fail on a clean runner.
+- Commit: `test(android): run the verifier gate before the full datapath suite`.
+  Extract the existing three Cargo invocations and four-executable manifest
+  generation into one helper used by the full and 6.6 launchers. Explicitly
+  propagate every Cargo failure. Preserve command/feature sets, guest isolation,
+  checksums, timeouts and diagnostic uploads, then move 6.6 ahead of 6.12.
+- Verify with Cargo stubs and real jq: four unique executables succeed, each
+  Cargo failure aborts, missing/empty/ambiguous selections fail. Compare workflow
+  step mappings as a multiset and require only the intended ordering change.
+  This is extraction/scheduling, so packet-behavior ablation does not apply.
+  Exercise the fixture checks in the Android Action before compiling Rust.
+
+### Prior plan: Linux 6.6 expiry-event initialization
 
 - Risk: **High**; a kernel-program instruction-shape change, with the event
   bytes, ABI, flow retirement, hint suppression and routing policy unchanged.

@@ -123,9 +123,12 @@ jobs:
           printf '%s' "$EBPF_TOOLCHAIN" > "${object}.toolchain"
 
       - name: Report verifier-relevant eBPF object shape
+        env:
+          HONK_TEST_EBPF_OBJECT: crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
         shell: bash
         run: |
           set -euo pipefail
+          python3 ci/test-android-ebpf-object-report.py
           python3 ci/android-ebpf-object-report.py \
             crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
             --json target/android-ebpf-object-report.json \

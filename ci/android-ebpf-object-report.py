@@ -37,6 +37,12 @@ TC_PROGRAMS = (
     "dae0peer_ingress",
     "dae0_ingress",
 )
+LAN_GLOBAL_SUBPROGRAMS = (
+    "honk_lan_ingress_prelude",
+    "honk_lan_ingress_tcp",
+    "honk_lan_ingress_udp_pre",
+    "honk_lan_ingress_udp_route",
+)
 LIBC_CALLS = ("memset", "memcpy", "memmove")
 FORBIDDEN_REACHABLE_FUNCTIONS = ("zero_in_place_volatile",)
 
@@ -203,6 +209,108 @@ class EbpfElf:
             ):
                 offsets.append(offset - function.value)
         return offsets
+
+    def btf_functions(self) -> tuple[dict[str, list[tuple[int, int]]], bytes]:
+        sections = [section for section in self.sections if section.name == ".BTF"]
+        if len(sections) != 1:
+            raise ValueError(f"expected one .BTF section, found {len(sections)}")
+        data = self.slice(sections[0])
+        if len(data) < 24:
+            raise ValueError("truncated BTF header")
+        magic, version, flags, header_length, type_offset, type_length, string_offset, string_length = (
+            struct.unpack_from("<HBBIIIII", data)
+        )
+        if magic != 0xEB9F or version != 1 or flags != 0 or header_length < 24:
+            raise ValueError("unsupported BTF header")
+        types_start = header_length + type_offset
+        types_end = types_start + type_length
+        strings_start = header_length + string_offset
+        strings_end = strings_start + string_length
+        if types_end > len(data) or strings_end > len(data):
+            raise ValueError("BTF type or string data extends beyond the section")
+        strings = data[strings_start:strings_end]
+
+        functions: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        offset = types_start
+        type_id = 1
+        while offset < types_end:
+            if offset + 12 > types_end:
+                raise ValueError("truncated BTF type")
+            name_offset, info, _ = struct.unpack_from("<III", data, offset)
+            offset += 12
+            kind = (info >> 24) & 0x1F
+            value_count = info & 0xFFFF
+            extra_size = {
+                1: 4,
+                2: 0,
+                3: 12,
+                4: value_count * 12,
+                5: value_count * 12,
+                6: value_count * 8,
+                7: 0,
+                8: 0,
+                9: 0,
+                10: 0,
+                11: 0,
+                12: 0,
+                13: value_count * 8,
+                14: 4,
+                15: value_count * 12,
+                16: 0,
+                17: 4,
+                18: 0,
+                19: value_count * 12,
+            }.get(kind)
+            if extra_size is None:
+                raise ValueError(f"unsupported BTF kind {kind}")
+            if offset + extra_size > types_end:
+                raise ValueError("truncated BTF type payload")
+            if kind == 12:
+                functions[c_string(strings, name_offset)].append((type_id, value_count))
+            offset += extra_size
+            type_id += 1
+        if offset != types_end:
+            raise ValueError("BTF type data has a trailing partial record")
+        return functions, strings
+
+    def btf_ext_func_info(self, btf_strings: bytes) -> dict[str, list[tuple[int, int]]]:
+        sections = [section for section in self.sections if section.name == ".BTF.ext"]
+        if len(sections) != 1:
+            raise ValueError(f"expected one .BTF.ext section, found {len(sections)}")
+        data = self.slice(sections[0])
+        if len(data) < 24:
+            raise ValueError("truncated BTF.ext header")
+        magic, version, flags, header_length, func_offset, func_length, _, _ = (
+            struct.unpack_from("<HBBIIIII", data)
+        )
+        if magic != 0xEB9F or version != 1 or flags != 0 or header_length < 24:
+            raise ValueError("unsupported BTF.ext header")
+        func_start = header_length + func_offset
+        func_end = func_start + func_length
+        if func_end > len(data) or func_start + 4 > func_end:
+            raise ValueError("BTF.ext func-info extends beyond the section")
+        record_size = struct.unpack_from("<I", data, func_start)[0]
+        if record_size < 8:
+            raise ValueError(f"unsupported BTF.ext func-info record size {record_size}")
+
+        func_info: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        offset = func_start + 4
+        while offset < func_end:
+            if offset + 8 > func_end:
+                raise ValueError("truncated BTF.ext func-info section header")
+            section_name_offset, record_count = struct.unpack_from("<II", data, offset)
+            offset += 8
+            records_end = offset + record_count * record_size
+            if records_end > func_end:
+                raise ValueError("truncated BTF.ext func-info records")
+            section_name = c_string(btf_strings, section_name_offset)
+            for record_offset in range(offset, records_end, record_size):
+                instruction_offset, type_id = struct.unpack_from("<II", data, record_offset)
+                func_info[section_name].append((instruction_offset, type_id))
+            offset = records_end
+        if offset != func_end:
+            raise ValueError("BTF.ext func-info has a trailing partial record")
+        return func_info
 
     def call_graph(self) -> tuple[dict[int, list[int]], list[str]]:
         relocated_calls: dict[tuple[int, int], Symbol] = {}
@@ -419,6 +527,79 @@ def main() -> None:
             name: program_report(elf, edges, roots_by_name[name][0]) for name in TC_PROGRAMS
         },
     }
+
+    btf_functions, btf_strings = elf.btf_functions()
+    btf_ext_func_info = elf.btf_ext_func_info(btf_strings)
+    global_subprogram_errors = []
+    global_symbols: dict[str, Symbol] = {}
+    for name in LAN_GLOBAL_SUBPROGRAMS:
+        symbols = [
+            symbol
+            for functions in elf.functions_by_section.values()
+            for symbol in functions
+            if symbol.name == name
+        ]
+        if len(symbols) != 1:
+            global_subprogram_errors.append(
+                f"expected exactly one {name} ELF function, found {len(symbols)}"
+            )
+            continue
+        symbol = symbols[0]
+        global_symbols[name] = symbol
+        if symbol.binding != 1:
+            global_subprogram_errors.append(
+                f"{name}: ELF binding {symbol.binding} is not STB_GLOBAL"
+            )
+        btf_records = btf_functions.get(name, [])
+        if len(btf_records) != 1 or btf_records[0][1] != 1:
+            global_subprogram_errors.append(
+                f"{name}: expected one BTF FUNC_GLOBAL record, got "
+                f"{btf_records}"
+            )
+        else:
+            section_name = elf.sections[symbol.section_index].name
+            offset_records = [
+                type_id
+                for instruction_offset, type_id in btf_ext_func_info.get(section_name, [])
+                if instruction_offset == symbol.value
+            ]
+            if offset_records != [btf_records[0][0]]:
+                global_subprogram_errors.append(
+                    f"{name}: {section_name}+0x{symbol.value:x} BTF.ext func-info "
+                    f"references {offset_records}, expected [{btf_records[0][0]}]"
+                )
+
+    if len(global_symbols) == len(LAN_GLOBAL_SUBPROGRAMS):
+        sibling_indices = {symbol.index for symbol in global_symbols.values()}
+        for root_name in ("lan_ingress_l2", "lan_ingress_l3"):
+            root = roots_by_name[root_name][0]
+            missing = [
+                name
+                for name, symbol in global_symbols.items()
+                if symbol.index not in edges.get(root.index, ())
+            ]
+            if missing:
+                global_subprogram_errors.append(
+                    f"{root_name}: global siblings are not direct callees: {missing}"
+                )
+        for caller_name, caller in global_symbols.items():
+            reachable: set[int] = set()
+            pending = list(edges.get(caller.index, ()))
+            while pending:
+                callee = pending.pop()
+                if callee in reachable:
+                    continue
+                reachable.add(callee)
+                pending.extend(edges.get(callee, ()))
+            nested = sorted(
+                symbol_label(elf, elf.symbols[callee])
+                for callee in reachable
+                if callee in sibling_indices and callee != caller.index
+            )
+            if nested:
+                global_subprogram_errors.append(
+                    f"{caller_name}: reaches sibling frames through its call graph: {nested}"
+                )
     args.json.parent.mkdir(parents=True, exist_ok=True)
     args.markdown.parent.mkdir(parents=True, exist_ok=True)
     args.json.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -426,6 +607,11 @@ def main() -> None:
     args.markdown.write_text(markdown, encoding="utf-8")
     print(markdown, end="")
 
+    if global_subprogram_errors:
+        raise SystemExit(
+            "LAN ingress global subprogram contract failed:\n"
+            + "\n".join(global_subprogram_errors)
+        )
     forbidden = []
     for name, item in report["programs"].items():
         forbidden.extend(f"{name}: {function}" for function in item["forbidden_functions"])

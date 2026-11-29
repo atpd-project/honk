@@ -418,7 +418,7 @@ fn cached_udp_decision(
 
 /// Early-exit `TC_ACT_OK` after tagging the skb with `CLASSIFIED_MARK`, so the
 /// second TC pass (bridge master + slave double-attach) short-circuits at
-/// the `do_tproxy_lan_ingress` entry check instead of redoing the full
+/// the LAN ingress prelude check instead of redoing the full
 /// classification.
 #[inline(always)]
 fn pass_through_classified(ctx: &TcContext) -> Verdict {
@@ -467,10 +467,26 @@ fn wildcard_socket_destination_is_local(ctx: &TcContext, pkt: &ParsedPacket) -> 
     result == BPF_FIB_LKUP_RET_NOT_FWDED as c_long
 }
 
-// #[inline(never)]: shared by lan_ingress_l2/l3. 5-level call chain
-// with 256B baseline stays under the 512B BPF stack limit.
+// Keep parsing, TCP, UDP socket probing and UDP routing as sibling global
+// subprograms so their verifier stack frames never compose with each other.
+const LAN_CONTINUE_TCP: i32 = 0x1_0000;
+const LAN_CONTINUE_UDP: i32 = 0x1_0001;
+const LAN_CONTINUE_UDP_ROUTE: i32 = 0x1_0002;
+
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
 #[inline(never)]
-fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
+pub unsafe extern "C" fn honk_lan_ingress_prelude(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    match lan_ingress_prelude_body(&ctx, link_h_len) {
+        Ok(a) | Err(a) => a as i32,
+    }
+}
+
+#[inline(always)]
+fn lan_ingress_prelude_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
     let scratch_key: u32 = 0;
     let pkt = match PKT_SCRATCH_KEY.get_ptr_mut(scratch_key) {
         Some(ptr) => unsafe { &mut *ptr },
@@ -526,8 +542,35 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     {
         return Err(TC_ACT_SHOT);
     }
+
+    match pkt.l4proto {
+        IPPROTO_TCP => Ok(LAN_CONTINUE_TCP as c_long),
+        IPPROTO_UDP => Ok(LAN_CONTINUE_UDP as c_long),
+        _ => pass_through_classified(ctx),
+    }
+}
+
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_lan_ingress_tcp(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    match do_tproxy_lan_ingress_tcp(&ctx, link_h_len) {
+        Ok(a) | Err(a) => a as i32,
+    }
+}
+
+#[inline(always)]
+fn do_tproxy_lan_ingress_tcp(ctx: &TcContext, link_h_len: u32) -> Verdict {
+    let pkt = match PKT_SCRATCH_KEY.get_ptr_mut(0) {
+        Some(ptr) => unsafe { &mut *ptr },
+        None => return Err(TC_ACT_SHOT),
+    };
+
     let mut tcp_publisher = crate::contrack::tcp::TcpPublisher::new(&pkt.tuples.five);
-    if pkt.l4proto == IPPROTO_TCP && crate::contrack::is_new_tcp_connection(&pkt.tcph) {
+    if crate::contrack::is_new_tcp_connection(&pkt.tcph) {
         // Before any conn/aux element exists, so a rejected flood leaves no state behind.
         if crate::new_flow_limit::exceeded(&pkt.tuples.five.src_ip) {
             return Err(TC_ACT_SHOT);
@@ -538,7 +581,7 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
         pkt.incarnation = tcp_publisher.incarnation;
     }
 
-    if pkt.l4proto == IPPROTO_TCP && !tcp_publisher.is_fresh() {
+    if !tcp_publisher.is_fresh() {
         let tcp_state = crate::contrack::tcp::mark_tcp_seen(
             &pkt.tuples.five,
             &pkt.tcph,
@@ -569,7 +612,6 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
 
         let outbound = unsafe { tcp_state.meta.data.outbound };
         let mark = unsafe { tcp_state.meta.data.mark };
-
         let must = unsafe { tcp_state.meta.data.must };
         if pkt.tuples.five.dst_port == 53 && outbound == OUTBOUND_BLOCK {
             return Err(TC_ACT_SHOT);
@@ -601,43 +643,23 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     if PARAM.load().padding2 & 1 != 0 {
         info!(ctx, target: "honk", "lan new flow: l4proto={} sport={} dport={}", pkt.l4proto, pkt.tuples.five.src_port, pkt.tuples.five.dst_port);
     }
-    let mut tcp_state: Option<&mut ConnState> = None;
 
-    if pkt.l4proto == IPPROTO_TCP {
-        tcp_state = crate::contrack::tcp::mark_tcp_seen(
-            &pkt.tuples.five,
-            &pkt.tcph,
-            None,
-            None,
-            None,
-            None,
-            pkt.tuples.dscp,
-            None,
-            0,
-            0,
-            &tcp_publisher,
-        );
-        if tcp_state.is_none() && crate::maps::tuple_retiring(&pkt.tuples.five) {
-            return Err(TC_ACT_SHOT);
-        }
-    } else if !crate::contrack::is_short_lived_udp_traffic(&pkt.tuples.five) {
-        // Refusal is not a miss: expired/Preparing tuples never reach probing
-        // or new-flow publication.
-        if let Some(state) =
-            crate::contrack::udp::lookup_udp_available(&pkt.tuples.five).map_err(|_| TC_ACT_SHOT)?
-        {
-            return cached_udp_decision(ctx, link_h_len, pkt, state);
-        }
+    let mut tcp_state = crate::contrack::tcp::mark_tcp_seen(
+        &pkt.tuples.five,
+        &pkt.tcph,
+        None,
+        None,
+        None,
+        None,
+        pkt.tuples.dscp,
+        None,
+        0,
+        0,
+        &tcp_publisher,
+    );
+    if tcp_state.is_none() && crate::maps::tuple_retiring(&pkt.tuples.five) {
+        return Err(TC_ACT_SHOT);
     }
-
-    // Only a fresh TCP publication captures the immutable accept-time handoff.
-    // UDP tuple handoffs are refreshed only when userspace may need them;
-    // raw must UDP53 is authoritative from its per-packet carrier.
-    let aux_policy = if pkt.l4proto == IPPROTO_TCP {
-        AuxPrep::Publish
-    } else {
-        AuxPrep::Refresh
-    };
 
     let protocol = unsafe { (*raw_skb(ctx)).protocol as u16 };
     let ip_version = if protocol == ETH_P_IP.to_be() {
@@ -645,9 +667,165 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     } else {
         IpVersionType::V6 as u8
     };
+    let flags = crate::maps::datapath_flags();
+    let route_mac = if link_h_len == ETH_HLEN {
+        Some(&pkt.ethh.src_addr)
+    } else {
+        None
+    };
+    crate::route::build_input(
+        &mut pkt.routing_input,
+        &pkt.tuples,
+        route_mac,
+        L4ProtoType::Tcp as u8,
+        ip_version,
+        false,
+    );
+    let (mut decision, routing_generation) = match crate::route::route(
+        &mut pkt.routing_input,
+        None,
+        flags,
+        &mut pkt.route_witness.output,
+    ) {
+        Ok(result) => result,
+        Err(_error) => {
+            error!(ctx, target: "honk", "lan_ingress route fail: {}", _error);
+            return Err(TC_ACT_SHOT);
+        }
+    };
+    decision.apply_mode_flags(flags, pkt.tuples.five.dst_port);
+
+    let outbound = decision.outbound as u8;
+    let mark = decision.mark;
+    let must = decision.must as u8;
+    let domain_final = decision.domain_final != 0;
+
+    let offload_direct = pkt.tuples.five.dst_port != 53
+        && must == 0
+        && outbound != OUTBOUND_BLOCK
+        && ((flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_ALL != 0)
+            || (flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_RULE_DIRECT != 0
+                && outbound == OUTBOUND_DIRECT
+                && domain_final));
+    let meta_outbound = if offload_direct {
+        OUTBOUND_DIRECT
+    } else {
+        decision.handoff_outbound()
+    };
+
+    pkt.trace_id = 0;
+    if !offload_direct && !(outbound == OUTBOUND_DIRECT && must != 0) {
+        let ambiguous = pkt.route_witness.output.flags & honk_ebpf_common::ROUTE_TRACE_ENABLED != 0
+            && (tcp_state
+                .as_ref()
+                .is_some_and(|state| state.trace_id == honk_ebpf_common::ROUTE_TRACE_LOST)
+                || ROUTING_HANDOFF_MAP.get_ptr(&pkt.tuples.five).is_some());
+        pkt.trace_id =
+            crate::route::capture(&mut pkt.route_witness, &pkt.tuples.five, 0, ambiguous);
+    }
+
+    if let Some(state) = &mut tcp_state {
+        state.mac.copy_from_slice(&pkt.ethh.src_addr);
+        state.trace_id = pkt.trace_id;
+        let meta = crate::contrack::build_routing_meta_with_offload(
+            meta_outbound,
+            mark,
+            must,
+            pkt.tuples.dscp,
+            offload_direct,
+        );
+        state.meta = meta;
+        if !crate::contrack::tcp::publish_tcp_routing(&pkt.tuples.five, state) {
+            return Err(TC_ACT_SHOT);
+        }
+    } else {
+        // Fail-closed for TCP when the conn state map is full.
+        if (outbound == OUTBOUND_DIRECT && must != 0 || offload_direct) && mark == 0 {
+            ctx.skb.set_mark(mark | CLASSIFIED_MARK);
+            return Err(TC_ACT_OK);
+        }
+        return Err(TC_ACT_SHOT);
+    }
+
+    if pkt.tuples.five.dst_port == 53 && outbound == OUTBOUND_BLOCK {
+        return Err(TC_ACT_SHOT);
+    }
+    if (outbound == OUTBOUND_DIRECT && must != 0) || offload_direct {
+        if PARAM.load().padding2 & 1 != 0 {
+            info!(ctx, target: "honk", "direct offload path");
+        }
+        crate::stats::count_tx(ctx, meta_outbound);
+        ctx.skb.set_mark(mark | CLASSIFIED_MARK);
+        return Err(TC_ACT_OK);
+    }
+    if outbound == OUTBOUND_DIRECT && PARAM.load().padding2 & 1 != 0 {
+        info!(ctx, target: "honk", "direct(no must, no offload) → control plane");
+    }
+    // Direct bypasses the health gate; block and proxy outbounds do not.
+    if outbound != OUTBOUND_DIRECT
+        && !wan_outbound_is_alive(ctx, outbound, pkt.l4proto, pkt.tuples.five.dst_port)
+    {
+        return Err(TC_ACT_SHOT);
+    }
+    let redirect_must = if outbound == OUTBOUND_BLOCK { 0 } else { must };
+    redirect_lan_packet_to_control_plane(
+        ctx,
+        link_h_len,
+        pkt,
+        unsafe {
+            crate::contrack::build_routing_meta(meta_outbound, mark, redirect_must, pkt.tuples.dscp)
+                .raw
+        },
+        AuxPrep::Publish,
+        0,
+        routing_generation,
+        pkt.trace_id,
+        pkt.incarnation,
+    )
+}
+
+/// Flat sibling for LAN UDP cached lookup and local non-dae socket probing.
+/// Runs as a peer of `honk_lan_ingress_udp_route` under
+/// `lan_ingress_dispatch` so `bpf_sock_tuple` + `BpfFibLookup` +
+/// `observe_local_udp_reply` never stack on top of the UDP routing /
+/// `stage_udp_decision` call chain.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_lan_ingress_udp_pre(ctx: *mut __sk_buff) -> i32 {
+    let ctx = tc_context(ctx);
+    match lan_ingress_udp_pre(&ctx) {
+        Ok(a) | Err(a) => a as i32,
+    }
+}
+
+#[inline(always)]
+fn lan_ingress_udp_pre(ctx: &TcContext) -> Verdict {
+    let pkt = match PKT_SCRATCH_KEY.get_ptr_mut(0) {
+        Some(ptr) => unsafe { &mut *ptr },
+        None => return Err(TC_ACT_SHOT),
+    };
+
+    // Per-flow log, gated by PARAM.padding2 bit 0 (userspace writes 0 → off).
+    if PARAM.load().padding2 & 1 != 0 {
+        info!(ctx, target: "honk", "lan new flow: l4proto={} sport={} dport={}", pkt.l4proto, pkt.tuples.five.src_port, pkt.tuples.five.dst_port);
+    }
+
+    let short_lived_udp = crate::contrack::is_short_lived_udp_traffic(&pkt.tuples.five);
+    if !short_lived_udp {
+        // Refusal is not a miss: expired/Preparing tuples never reach probing
+        // or new-flow publication.
+        if let Some(state) =
+            crate::contrack::udp::lookup_udp_available(&pkt.tuples.five).map_err(|_| TC_ACT_SHOT)?
+        {
+            return cached_udp_decision(ctx, 0, pkt, state);
+        }
+    }
 
     // A local DNS listener must not short-circuit the configured traffic policy.
-    if pkt.l4proto == IPPROTO_UDP && pkt.tuples.five.dst_port != 53 {
+    if pkt.tuples.five.dst_port != 53 {
         if crate::contrack::udp::local_udp_reply_seen(&pkt.tuples.five) {
             return pass_through_classified(ctx);
         }
@@ -694,15 +872,36 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
         }
     }
 
+    Ok(LAN_CONTINUE_UDP_ROUTE as c_long)
+}
+
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_lan_ingress_udp_route(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    match do_tproxy_lan_ingress_udp_route(&ctx, link_h_len) {
+        Ok(a) | Err(a) => a as i32,
+    }
+}
+
+#[inline(always)]
+fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict {
+    let pkt = match PKT_SCRATCH_KEY.get_ptr_mut(0) {
+        Some(ptr) => unsafe { &mut *ptr },
+        None => return Err(TC_ACT_SHOT),
+    };
+
     // Counts the first packet of every UDP flow and each stateless UDP/53 packet.
-    if pkt.l4proto == IPPROTO_UDP && crate::new_flow_limit::exceeded(&pkt.tuples.five.src_ip) {
+    if crate::new_flow_limit::exceeded(&pkt.tuples.five.src_ip) {
         return Err(TC_ACT_SHOT);
     }
 
     let flags = crate::maps::datapath_flags();
-    let short_lived_udp =
-        pkt.l4proto == IPPROTO_UDP && crate::contrack::is_short_lived_udp_traffic(&pkt.tuples.five);
-    if pkt.l4proto == IPPROTO_UDP && !short_lived_udp {
+    let short_lived_udp = crate::contrack::is_short_lived_udp_traffic(&pkt.tuples.five);
+    if !short_lived_udp {
         if let Some(incarnation) =
             crate::contrack::udp::claim_udp_preparing(&pkt.tuples.five, &pkt.ethh.src_addr)
         {
@@ -714,10 +913,11 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
         }
     }
 
-    let route_l4proto = if pkt.l4proto == IPPROTO_TCP {
-        L4ProtoType::Tcp as u8
+    let protocol = unsafe { (*raw_skb(ctx)).protocol as u16 };
+    let ip_version = if protocol == ETH_P_IP.to_be() {
+        IpVersionType::V4 as u8
     } else {
-        L4ProtoType::Udp as u8
+        IpVersionType::V6 as u8
     };
     let route_mac = if link_h_len == ETH_HLEN {
         Some(&pkt.ethh.src_addr)
@@ -728,7 +928,7 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
         &mut pkt.routing_input,
         &pkt.tuples,
         route_mac,
-        route_l4proto,
+        L4ProtoType::Udp as u8,
         ip_version,
         false,
     );
@@ -741,7 +941,7 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
         Ok(result) => result,
         Err(_error) => {
             error!(ctx, target: "honk", "lan_ingress route fail: {}", _error);
-            if pkt.l4proto == IPPROTO_UDP && !short_lived_udp {
+            if !short_lived_udp {
                 crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
             }
             return Err(TC_ACT_SHOT);
@@ -754,9 +954,6 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     let must = decision.must as u8;
     let domain_final = decision.domain_final != 0;
 
-    // Cache mode-owned offload once per new flow. The generated decision's
-    // finality is from the same policy generation as its outbound, so direct
-    // safety no longer depends on a separately published global flag.
     let offload_direct = pkt.tuples.five.dst_port != 53
         && must == 0
         && outbound != OUTBOUND_BLOCK
@@ -771,38 +968,12 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     };
 
     pkt.trace_id = 0;
-    if (short_lived_udp || pkt.l4proto == IPPROTO_TCP)
-        && !offload_direct
-        && !(outbound == OUTBOUND_DIRECT && must != 0)
-    {
-        let ambiguous = pkt.route_witness.output.flags & honk_ebpf_common::ROUTE_TRACE_ENABLED != 0
-            && pkt.l4proto == IPPROTO_TCP
-            && (tcp_state
-                .as_ref()
-                .is_some_and(|state| state.trace_id == honk_ebpf_common::ROUTE_TRACE_LOST)
-                || ROUTING_HANDOFF_MAP.get_ptr(&pkt.tuples.five).is_some());
-        pkt.trace_id =
-            crate::route::capture(&mut pkt.route_witness, &pkt.tuples.five, 0, ambiguous);
-    }
     if short_lived_udp {
-        // DNS deliberately has no UDP conn-state entry.
-    } else if pkt.l4proto == IPPROTO_TCP {
-        if let Some(state) = &mut tcp_state {
-            state.mac.copy_from_slice(&pkt.ethh.src_addr);
-            state.trace_id = pkt.trace_id;
-            let meta = crate::contrack::build_routing_meta_with_offload(
-                meta_outbound,
-                mark,
-                must,
-                pkt.tuples.dscp,
-                offload_direct,
-            );
-            state.meta = meta;
-            if !crate::contrack::tcp::publish_tcp_routing(&pkt.tuples.five, state) {
-                return Err(TC_ACT_SHOT);
-            }
+        if !offload_direct && !(outbound == OUTBOUND_DIRECT && must != 0) {
+            pkt.trace_id =
+                crate::route::capture(&mut pkt.route_witness, &pkt.tuples.five, 0, false);
         }
-    } else if pkt.l4proto == IPPROTO_UDP {
+    } else {
         let unresolved_direct = outbound == OUTBOUND_DIRECT && !offload_direct;
         let control_plane_routing = outbound == OUTBOUND_CONTROL_PLANE_ROUTING;
         let preliminary_proxy = outbound != OUTBOUND_DIRECT
@@ -820,18 +991,16 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
 
         if stage_required && flags & DATAPATH_FLAG_NFQ_ENABLED != 0 {
             let current_nfq_flags = crate::maps::datapath_flags();
-            let verdict = if flags & DATAPATH_FLAG_NFQ_READY == 0
+            if flags & DATAPATH_FLAG_NFQ_READY == 0
                 || current_nfq_flags & (DATAPATH_FLAG_NFQ_ENABLED | DATAPATH_FLAG_NFQ_READY)
                     != (DATAPATH_FLAG_NFQ_ENABLED | DATAPATH_FLAG_NFQ_READY)
             {
                 crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
-                Err(TC_ACT_SHOT)
-            } else {
-                let pending_meta =
-                    crate::contrack::build_routing_meta(meta_outbound, mark, must, pkt.tuples.dscp);
-                stage_udp_decision(ctx, pkt, unsafe { pending_meta.raw }, routing_generation)
-            };
-            return verdict;
+                return Err(TC_ACT_SHOT);
+            }
+            let pending_meta =
+                crate::contrack::build_routing_meta(meta_outbound, mark, must, pkt.tuples.dscp);
+            return stage_udp_decision(ctx, pkt, unsafe { pending_meta.raw }, routing_generation);
         }
 
         if !offload_direct && !(outbound == OUTBOUND_DIRECT && must != 0) {
@@ -865,16 +1034,6 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
         }
     }
 
-    // Fail-closed for TCP when the conn state map is full.  Reuses the
-    // offload decision computed above — no second flags read.
-    if pkt.l4proto == IPPROTO_TCP && tcp_state.is_none() {
-        if (outbound == OUTBOUND_DIRECT && must != 0 || offload_direct) && mark == 0 {
-            ctx.skb.set_mark(mark | CLASSIFIED_MARK);
-            return Err(TC_ACT_OK);
-        }
-        return Err(TC_ACT_SHOT);
-    }
-
     if pkt.tuples.five.dst_port == 53 && outbound == OUTBOUND_BLOCK {
         return Err(TC_ACT_SHOT);
     }
@@ -886,14 +1045,8 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
         ctx.skb.set_mark(mark | CLASSIFIED_MARK);
         return Err(TC_ACT_OK);
     }
-    if outbound == OUTBOUND_DIRECT {
-        // Non-must direct the mode policy may not offload (Global mode, or
-        // Rule mode with a possible SNI re-route pending): redirect to the
-        // control plane so the mode override — and the SNI-sniffed
-        // re-route — can re-decide the flow in userspace.
-        if PARAM.load().padding2 & 1 != 0 {
-            info!(ctx, target: "honk", "direct(no must, no offload) → control plane");
-        }
+    if outbound == OUTBOUND_DIRECT && PARAM.load().padding2 & 1 != 0 {
+        info!(ctx, target: "honk", "direct(no must, no offload) → control plane");
     }
     // Direct bypasses the health gate; block and proxy outbounds do not.
     if outbound != OUTBOUND_DIRECT
@@ -902,7 +1055,7 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
         return Err(TC_ACT_SHOT);
     }
     let redirect_must = if outbound == OUTBOUND_BLOCK { 0 } else { must };
-    if pkt.l4proto == IPPROTO_UDP && pkt.tuples.five.dst_port == 53 && pkt.is_fragmented != 0 {
+    if pkt.tuples.five.dst_port == 53 && pkt.is_fragmented != 0 {
         // Non-host Ethernet traffic may be bridged without inet prerouting, even before
         // an interface watcher has installed the destination port's egress fence.
         if link_h_len != 0 && unsafe { (*raw_skb(ctx)).pkt_type } != 0 {
@@ -916,7 +1069,7 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
             return Err(TC_ACT_SHOT);
         }
     }
-    let verdict = redirect_lan_packet_to_control_plane(
+    redirect_lan_packet_to_control_plane(
         ctx,
         link_h_len,
         pkt,
@@ -924,13 +1077,24 @@ fn do_tproxy_lan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
             crate::contrack::build_routing_meta(meta_outbound, mark, redirect_must, pkt.tuples.dscp)
                 .raw
         },
-        aux_policy,
+        AuxPrep::Refresh,
         0,
         routing_generation,
         pkt.trace_id,
         pkt.incarnation,
-    );
-    verdict
+    )
+}
+
+#[inline(always)]
+fn lan_ingress_dispatch(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    match unsafe { honk_lan_ingress_prelude(ctx, is_l2) } {
+        LAN_CONTINUE_TCP => unsafe { honk_lan_ingress_tcp(ctx, is_l2) },
+        LAN_CONTINUE_UDP => match unsafe { honk_lan_ingress_udp_pre(ctx) } {
+            LAN_CONTINUE_UDP_ROUTE => unsafe { honk_lan_ingress_udp_route(ctx, is_l2) },
+            other => other,
+        },
+        other => other,
+    }
 }
 
 // #[inline(never)]: shared by wan_ingress_l2/l3. Shallow call chain
@@ -1144,15 +1308,15 @@ fn do_tproxy_dae0_ingress(ctx: &TcContext) -> Verdict {
 #[unsafe(no_mangle)]
 #[unsafe(link_section = "classifier")]
 pub fn lan_ingress_l2(ctx: *mut __sk_buff) -> i32 {
-    crate::fragment::record(flatten(do_tproxy_lan_ingress(&tc_context(ctx), 14)))
+    crate::fragment::record(lan_ingress_dispatch(ctx, 1))
 }
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = "classifier")]
 pub fn lan_ingress_l3(ctx: *mut __sk_buff) -> i32 {
-    let ctx = tc_context(ctx);
-    let link_h_len = crate::transport::l3_link_h_len(&ctx);
-    crate::fragment::record(flatten(do_tproxy_lan_ingress(&ctx, link_h_len)))
+    let tc_ctx = tc_context(ctx);
+    let is_l2 = (crate::transport::l3_link_h_len(&tc_ctx) == ETH_HLEN) as u32;
+    crate::fragment::record(lan_ingress_dispatch(ctx, is_l2))
 }
 
 #[unsafe(no_mangle)]

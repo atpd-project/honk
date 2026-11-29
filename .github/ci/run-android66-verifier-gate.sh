@@ -8,7 +8,7 @@ source .github/ci/pins.env
 bash .github/ci/prepare-kernel-test-bins.sh
 
 kernel_dir="${RUNNER_TEMP:?}/kernel-android66-verifier"
-log_dir="${GITHUB_WORKSPACE:?}/target/vm-tests/android66-verifier"
+log_dir="${GITHUB_WORKSPACE:?}/target/vm-tests/android66-full"
 mkdir -p "$kernel_dir" "$log_dir"
 
 if ! test -f "$kernel_dir/$KERNEL_ANDROID66_VERIFIER_IMAGE"; then
@@ -39,15 +39,17 @@ vng -r "$kernel_dir/root/boot/vmlinuz-$KERNEL_ANDROID66_VERIFIER_RELEASE" \
   --user root \
   --rwdir "$GITHUB_WORKSPACE" \
   --cpus 2 \
-  --memory 2G \
+  --memory 4G \
   -- \
   env \
     GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
     GITHUB_STEP_SUMMARY="$log_dir/summary.md" \
     CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
     RUST_BACKTRACE=1 \
+    HONK_CI_VM_LANE=android66-full \
     HONK_CI_EXPECTED_KERNEL="$KERNEL_ANDROID66_VERIFIER_RELEASE" \
-    bash "$GITHUB_WORKSPACE/.github/ci/android66-verifier-vm-test.sh" \
+    HONK_ROUTING_TEST_OBJECT="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf" \
+    bash "$GITHUB_WORKSPACE/.github/ci/ebpf-vm-tests.sh" \
     2>&1 | tee "$log_dir/test.log" || status=${PIPESTATUS[0]}
 printf 'Android verifier guest uname: %s\n' "$KERNEL_ANDROID66_VERIFIER_RELEASE" \
   >> "${GITHUB_STEP_SUMMARY:?}"

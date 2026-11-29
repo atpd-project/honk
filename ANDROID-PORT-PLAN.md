@@ -180,6 +180,17 @@ the reference changed them.
   the 6.1, 6.6, 6.12, and Android GKI load gates remain required because source
   reasoning cannot prove vendor-verifier acceptance of the derived map-value
   pointer across a BPF-to-BPF call.
+- Run 46229182976 at `ff29a1db` confirmed the process-name subprogram contract:
+  one local `FUNC_STATIC`, twelve aligned u32 stores, no stack, branch, libc, or
+  nested call, and matching BTF.ext function info. It reduced LAN L2 backward
+  jumps from 300 to 281 and reachable `memset` from 74 to 71, but WAN L2
+  remained at 264. The remaining four WAN jumps therefore belong to the
+  whole-input volatile expansion. The next unsigned commit restores only
+  `RoutingInput::default()` in `build_input`, retains the proven process-name
+  subprogram, and removes the now-unused import. It is accepted only if WAN L2
+  returns to at most 260, every other backward-jump ceiling holds, LAN
+  reachable `memset` stays at most 74 with an explained caller distribution,
+  and the lower-kernel load gates pass. No ceiling is raised.
 - Commit 3: make the conntrack per-CPU scratch value a typed
   `#[repr(C)] ConnSnapshotSlot` whose lock, padding, and `ConnState` exactly
   match `FlowMapValue<ConnState>`. Callers pass the slot itself to map updates;

@@ -283,15 +283,7 @@ pub(crate) fn diagnose(object: anyhow::Result<Vec<u8>>, bypass_mark: u32) -> any
 /// creating a link, route, namespace, pin, qdisc, filter, or attachment.
 #[cfg(target_os = "android")]
 pub(crate) fn run(object: &[u8], bypass_mark: u32) -> anyhow::Result<()> {
-    let version = super::kernel_version()
-        .ok_or_else(|| anyhow::anyhow!("cannot determine Android kernel version"))?;
-    anyhow::ensure!(
-        version >= (6, 12, 0),
-        "compiled routing currently requires Linux 6.12 or newer (running {}.{}.{})",
-        version.0,
-        version.1,
-        version.2
-    );
+    super::kernel::require_supported().context("Android kernel admission")?;
     super::layout::validate_object(object).context("validate embedded eBPF object")?;
     let (_, kernel_btf) = super::btf::load_kernel().context("load exact running-kernel BTF")?;
     let bpf = diagnostic_object(object, &kernel_btf)

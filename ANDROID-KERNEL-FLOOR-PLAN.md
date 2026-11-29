@@ -55,7 +55,7 @@ Risk: High. Base: `origin/main`
 Failing input: the Android NDK binary on GKI 6.6.118. At the base,
 `crates/honk-core/src/ebpf/real/attach.rs:38` rejects kernels below 6.12.
 The current shared `real/kernel.rs::require_supported` retains that rejection
-for both initial attachment and routing publication. Anonymous program loading
+for initial backend loading and the test routing fixture. Anonymous program loading
 now succeeds on the device, but does not exercise those paths.
 
 ## Commit and prerequisites
@@ -98,6 +98,14 @@ The separate 6.1 descriptor test is additional evidence, not a 6.6 substitute.
 The platform-specific approach received an independent conditional pre-code
 approval; the full parent gates remain the condition for implementation.
 
+Run `46270883410` at `5290055c` satisfied this condition: all jobs, including
+the complete 6.6 and 6.12 gates, passed before the floor change was implemented.
+The repeated independent pre-code review confirmed the bounded platform change
+and the phase-0 placement. Native boundary and Android target-selection hunks
+are ablated independently; the separate preflight mutant remains a device-only
+regression artifact, never the normal package. Local validation uses formatting,
+syntax and subprocess stubs only; no local Rust/NDK compilation.
+
 The repeated pre-code review at `25044130` also requires target-specific
 compile-time assertions against the literal floors. Both production and test
 fallback consume one selected constant; the NDK build must therefore check
@@ -111,7 +119,7 @@ The admission inventory also found the Android-only phase-0 guard at
 `crates/honk-core/src/ebpf/real/preflight.rs:289` (`25044130`). The actual
 startup path from `lib.rs:1226` reaches that literal 6.12 check before backend
 attachment. Replace this duplicate with the same `kernel::require_supported`
-call used by attachment and routing; otherwise changing the shared floor
+call used by backend loading and the test routing fixture; otherwise changing the shared floor
 would still reject the 6.6 device. Keep this check before object/BTF loading
 and every network mutation. The existing device refusal at this guard is the
 regression baseline; verify the corrected path with final-artifact startup.

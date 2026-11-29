@@ -575,6 +575,34 @@ compilation alone.
 
 ## Verification policy
 
+### Next verification slice: complete Linux 6.6 VM gate
+
+- Risk: **High**, test-only admission and CI. At `467cfa77`, the backend
+  `attach.rs:38` and routing fixture `routing.rs` reject 6.6 before the full
+  datapath suite can exercise it. Merely loading mandatory programs cannot
+  validate compiled routing publication, retirement, TCX ownership or forwarding.
+- Commit: `test(android): exercise the complete datapath on Linux 6.6`.
+  Centralize these two version checks. Production builds retain 6.12; only
+  `cfg(test)` may select 6.6 when the lane is exactly `android66-full` and the
+  expected and actual full kernel releases both match the existing pinned
+  `6.6.0-060600-generic`. No production environment escape or Cargo feature.
+  Preserve all existing VM-only fixture guards unchanged.
+- Upgrade the existing checksum-pinned 6.6 guest launcher to execute the same
+  complete guest script as the 6.12 lane, with its required four executables,
+  routing-test object, 4 GiB RAM and 45-minute timeout. Retain its working
+  `--force-9p` boot option, independent full 6.12 gate and 6.1 publication gate.
+  Adjust failure-log paths and total job budget. No host execution of ignored
+  tests and no local compilation.
+- Pure admission fixtures cover 6.6/6.12 boundaries and absent, wrong-lane,
+  wrong-expected and wrong-actual releases. CI performs production compilation
+  independently, so a test-only bypass cannot lower the shipped floor.
+  Guest selection remains exact and nonempty; all full-gate failures remain red.
+- Upstream v6.6 `kernel/bpf/syscall.c::maybe_wait_bpf_programs` synchronously
+  calls `synchronize_rcu()` for map-in-map updates; this supports testing the
+  already pinned 6.6.0 kernel instead of building a new 6.6.118 guest. It is
+  source evidence, not proof of an OEM kernel. 6.6.0 disables redirect_peer;
+  the exact device's enabled branch needs separate coverage.
+
 - No local full Rust/NDK build: this machine is intentionally excluded because
   it can hang. Compilation and packaging run in the `android` branch Action.
 - The first production code change is phase-0 preflight and startup reordering.

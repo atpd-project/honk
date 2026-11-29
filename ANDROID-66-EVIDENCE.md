@@ -1,0 +1,82 @@
+# Android 6.6 repair evidence
+
+Status: 2026-11-29. This is program-load evidence, not a forwarding claim.
+
+## Reproduction and repair
+
+Device: OnePlus PKX110, Android 16/API 36, ARM64,
+`6.6.118-android15-8-g93e223c276e7-abogki500782043-4k`.
+SELinux remained Enforcing throughout these diagnostics.
+
+At `b4d6069e9a1b8ba3232ff8004922e54292eedbfb`, anonymous loading rejected
+`wan_egress_l3` after 1,000,001 processed instructions (limit 1,000,000),
+55,708 states and peak 4,802. The other 16 mandatory programs loaded.
+The pinned 6.6 VM also rejected this program at the same instruction limit.
+
+`6109f6b71e35a2e112fae6a17613779e0afbbf7e` separates the WAN prelude, TCP
+and UDP into sibling global subprograms. `ce0f32eb` independently introduces
+userspace registration of honk-owned sockets while preserving netd hooks.
+
+## Artifacts and checks
+
+[Action 46246361712](https://github.com/CHIZI-0618/honk/actions/runs/46246361712)
+built the NDK r29/API 29 binary and its embedded same-revision object.
+
+| Artifact | SHA-256 |
+|---|---|
+| NDK `honk-core` | `145e404cb0f0cb4997851aebe99dfe88458fe29953849158b943077c6b8f4b23` |
+| Embedded/external `honk-ebpf` | `8b1ece572d9ef7ff3fd405ef8c97b746f80699d4ac92f84b4dcb3864cf43d948` |
+
+- NDK build, ELF checks, packaging and Android portability tests passed.
+  The ELF interpreter is `/system/bin/linker64`; dependencies are `libdl.so`,
+  `libm.so` and `libc.so`.
+- Object ELF/BTF/global-call checks passed. All 11 report tests ran against
+  the real object, including planted local-symbol, cycle and invalid-input cases.
+- Static direct-frame-pointer call-chain estimation changed from 512 to 480
+  bytes on WAN L2. This estimate is not a verifier stack proof or a benchmark.
+- The shipped binary's embedded `android-check` passed with both the default
+  mark 256 and custom mark 2097152. All 17 programs loaded with the Android
+  ownership global enabled and a nonzero PID. No payload was sent.
+- UDP connect changed the marks to `0x000c0094` and `0x002c0094` respectively;
+  socket storage retained the current process identity across connect.
+- Netd's five hook IDs remained 21/25/26/29/30 with flags zero. Sock-ops was
+  empty, and both loopback TCX queries succeeded. These queries attach nothing.
+- Host IPv4 and IPv6 forwarding were zero after the checks. No SELinux setting
+  was changed. Qdisc counters and network routes can change independently;
+  these results do not claim a byte-identical whole-device snapshot.
+
+## Outstanding proof
+
+The first VM job stopped at three new test-fixture compilation errors;
+`1db4e2f4` fixes the sentinel width, Aya interface argument and loader-borrow
+lifetime. Neither kernel gate ran in that failed job. The remote rerun must
+complete the full 6.6/6.12 tests, routing extensions, publication/reload and
+socket-storage cases before changing the production floor.
+
+[Action 46258661414](https://github.com/CHIZI-0618/honk/actions/runs/46258661414)
+passed the object, Android runtime portability and NDK build/ELF/package jobs.
+The 6.6 guest reached the real-backend suite: 51 passed and two failed. The
+Android classifier-only fixture incorrectly used the production admission API
+without publishing listeners. The existing Linux identity allocation-failure
+fixture expected a per-netns `optmem_max`, absent in a private 6.6 netns. Neither
+failure is a successful complete gate; routing/netns and 6.12 were not reached.
+
+The next test-only repair initializes classifier readiness directly, matching
+existing packet fixtures, without relaxing production admission. For the exact
+disposable 6.6 guest only, retain an init-netns `optmem_max` FD before switching
+namespaces and restore its original value through that FD on all unwinding exits.
+Upstream v6.6 `net/core/bpf_sk_storage.c::bpf_sk_storage_charge` reads the global
+`sysctl_optmem_max`; the 6.12 case continues to use only its private netns limit.
+The exact lane, expected release, actual release and initial-netns identity are
+checked before opening the legacy global control. This is never a device test.
+
+Real-device engine startup, TCX/EXT attachment, IPv4/IPv6 TCP/UDP/DNS forwarding,
+network changes and cleanup remain untested. Behavioral hunk ablations for the
+socket-ownership slices remain unrun. The old failing object supplies the WAN
+verifier reproduction, not an independent ablation of every earlier initializer.
+The original VM socket negative cases require a missing routing descriptor to
+fail closed; they do not prove execution of a configured rule for a foreign
+socket. The pending test expansion adds IPv6 TCP, unconnected/connected UDP,
+then actual direct and block policy publications for missing/foreign identities.
+These additional cases are not yet remotely executed.
+The production floor remains 6.12 until the lower-kernel gates pass.

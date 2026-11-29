@@ -116,6 +116,7 @@ honk-core --store db --data-dir /var/lib/honk
 
 | Key | 含義 |
 | --- | --- |
+| `android-check` | 載入匿名核心程式並檢查 Android 前提條件，不掛接資料平面。見 [`android-check`](#android-check)。 |
 | `reload` | 向持有引擎鎖的行程送出 `SIGHUP`。見 [`reload`](#reload)。 |
 | `mode` | 把引數字串寫進結構化格式檔案的 `experimental.clash_api.default_mode`。見 [`mode`](#mode)。 |
 | `proxy` | 列印按請求做出的群組和節點選擇。見 [`proxy`](#proxy)。 |
@@ -124,6 +125,28 @@ honk-core --store db --data-dir /var/lib/honk
 | `delay` | 測量到節點的直連 TCP 耗時。見 [`delay`](#delay)。 |
 
 用 `--store db` 時，`proxy` 和 `delay` 讀目前修訂版本，建置時需要包含 `native-api`；`mode` 會拒絕執行。
+
+#### android-check
+
+```text
+honk-core android-check --so-mark 256
+honk-core --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
+```
+
+需要已 root 的 Android 和包含 `ebpf` 的建置。`--so-mark` 接受十進位整數，
+預設 256（`0x100`）；應選擇設定準備使用的標記。命令忽略設定和資料庫路徑，
+檢查後結束。`--bpf-object` 等父層引數放在 `android-check` 前；拒絕 `--mock-ebpf`。
+
+命令驗證物件配置和執行中核心的 BTF，載入 17 個必要程式，查詢 6 個根 cgroup
+掛鉤及迴路介面兩個方向的 TCX，並檢查帶標記 UDP socket 的 connect/readback，
+不傳送資料報。逐項列印獨立失敗及 verifier 輸出；任一檢查失敗皆以非零狀態結束。
+程式載入使用模擬的 comm 參數：啟用 IPv6、命名空間 ID 為 0、cookie 為 1、
+`redirect_peer=0`。argv 擷取及其他執行參數組合仍未驗證。
+
+map 和程式皆為匿名資源，結束時釋放。命令不建立 pin、link、命名空間、路由或
+防火牆規則，不改 sysctl 或 SELinux；發現外部獨占 cgroup 掛鉤時回報失敗。
+檢查不涵蓋路由擴充、掛接或轉發，也不會繞過正常啟動的核心版本門檻，Linux 6.6
+亦同。
 
 #### reload
 

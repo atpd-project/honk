@@ -57,7 +57,9 @@ jobs:
           for test in \
             dns::response::tests::accepts_case_insensitive_question_name_in_response \
             startup_lifecycle_tests::waited_instance_handoff_publishes_a_parseable_pid \
-            startup_lifecycle_tests::locked_instance_rechecks_the_retained_directory_entry
+            startup_lifecycle_tests::locked_instance_rechecks_the_retained_directory_entry \
+            startup_lifecycle_tests::android_check_refuses_mock_before_reading_any_paths \
+            startup_lifecycle_tests::android_check_refuses_unsupported_build_without_config_or_database
           do
             listing=$(cargo test "${common[@]}" "$test" -- --exact --list --format terse)
             grep -qx "$test: test" <<< "$listing"
@@ -69,6 +71,8 @@ jobs:
             startup_lifecycle_tests::waited_instance_handoff_publishes_a_parseable_pid -- --exact
           cargo test --locked -p honk-core --lib --no-default-features \
             startup_lifecycle_tests::locked_instance_rechecks_the_retained_directory_entry -- --exact
+          cargo test --locked -p honk-core --lib --no-default-features \
+            startup_lifecycle_tests::android_check -- --test-threads=1
 
   build-ebpf:
     name: build same-revision eBPF object

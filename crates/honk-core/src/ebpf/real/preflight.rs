@@ -14,6 +14,56 @@ use aya_obj::generated::{bpf_attach_type, bpf_attr, bpf_cmd};
 #[cfg(target_os = "android")]
 use super::syscall::bpf_syscall;
 
+pub(super) const MANDATORY_PROGRAMS: [&str; 17] = [
+    "lan_ingress_l2",
+    "lan_ingress_l3",
+    "lan_egress_l2",
+    "lan_egress_l3",
+    "wan_ingress_l2",
+    "wan_ingress_l3",
+    "wan_egress_l2",
+    "wan_egress_l3",
+    "dae0peer_ingress",
+    "dae0_ingress",
+    "tproxy_wan_cg_sock_create_comm",
+    "tproxy_wan_cg_connect4_comm",
+    "tproxy_wan_cg_connect6_comm",
+    "tproxy_wan_cg_sendmsg4_comm",
+    "tproxy_wan_cg_sendmsg6_comm",
+    "honk_tcp_passive",
+    "tproxy_sk_lookup",
+];
+
+pub(super) fn load_mandatory(program: &mut aya::programs::Program) -> anyhow::Result<()> {
+    use aya::programs::Program;
+    match program {
+        Program::SchedClassifier(program) => program.load()?,
+        Program::CgroupSock(program) => program.load()?,
+        Program::CgroupSockAddr(program) => program.load()?,
+        Program::SockOps(program) => program.load()?,
+        Program::SkLookup(program) => program.load()?,
+        _ => anyhow::bail!("unexpected mandatory program type"),
+    }
+    Ok(())
+}
+
+pub(super) fn diagnostic_object(object: &[u8], btf: &aya::Btf) -> anyhow::Result<aya::Ebpf> {
+    super::layout::validate_object(object)?;
+    let param = honk_ebpf_common::DaeParam {
+        has_bpf_get_current_task: 0,
+        tcp_daens_netns_id: 0,
+        ..Default::default()
+    };
+    Ok(aya::EbpfLoader::new()
+        .btf(btf)
+        .verifier_log_level(aya::VerifierLogLevel::VERBOSE | aya::VerifierLogLevel::STATS)
+        .override_global("PARAM", &param, true)
+        .override_global("IPV6_SOCKETS_AVAILABLE", &1u8, true)
+        // Zero would prune the passive child-proof callback from verification.
+        .override_global("TCP_DAENS_NETNS_COOKIE", &1u64, true)
+        .load(object)?)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct CgroupHookState {
     name: &'static str,
@@ -66,12 +116,16 @@ fn query_cgroup_hook(
 }
 
 #[cfg(target_os = "android")]
-fn require_cgroup_coexistence() -> anyhow::Result<()> {
+fn open_root_cgroup() -> anyhow::Result<OwnedFd> {
     let path = super::detect_cgroup_path().context("discover Android cgroup v2 mount")?;
     let cgroup =
         std::fs::File::open(&path).with_context(|| format!("open Android root cgroup {path}"))?;
-    let cgroup: OwnedFd = cgroup.into();
-    let hooks = [
+    Ok(cgroup.into())
+}
+
+#[cfg(target_os = "android")]
+fn cgroup_hooks() -> [(&'static str, u32); 6] {
+    [
         (
             "inet_sock_create",
             bpf_attach_type::BPF_CGROUP_INET_SOCK_CREATE as u32,
@@ -93,8 +147,13 @@ fn require_cgroup_coexistence() -> anyhow::Result<()> {
             bpf_attach_type::BPF_CGROUP_UDP6_SENDMSG as u32,
         ),
         ("sock_ops", bpf_attach_type::BPF_CGROUP_SOCK_OPS as u32),
-    ];
-    let states = hooks
+    ]
+}
+
+#[cfg(target_os = "android")]
+fn require_cgroup_coexistence() -> anyhow::Result<()> {
+    let cgroup = open_root_cgroup()?;
+    let states = cgroup_hooks()
         .into_iter()
         .map(|(name, attach_type)| query_cgroup_hook(&cgroup, name, attach_type))
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -113,6 +172,95 @@ fn require_cgroup_coexistence() -> anyhow::Result<()> {
         "Android root cgroup has exclusive BPF hooks that honk will not detach or replace: {}; this device is outside the safe coexistence scope",
         conflicts.join(", ")
     );
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn report_check(name: &str, result: anyhow::Result<()>, failures: &mut usize) {
+    match result {
+        Ok(()) => println!("[ok] {name}"),
+        Err(error) => {
+            *failures += 1;
+            println!("[FAIL] {name}: {error:#}");
+        }
+    }
+}
+
+/// Load anonymous programs and query prerequisites, then release their FDs.
+/// This never calls the backend constructor or any attach/publication path.
+#[cfg(target_os = "android")]
+pub(crate) fn diagnose(object: anyhow::Result<Vec<u8>>, bypass_mark: u32) -> anyhow::Result<()> {
+    let mut failures = 0;
+    report_check(
+        "kernel release",
+        super::kernel_version()
+            .map(|version| println!("Kernel: {}.{}.{}", version.0, version.1, version.2))
+            .ok_or_else(|| anyhow::anyhow!("cannot determine kernel version")),
+        &mut failures,
+    );
+    println!(
+        "Program checks use synthetic comm parameters: IPv6=1, tcp_daens_netns_id=0, cookie=1, redirect_peer=0"
+    );
+    let loaded = object.and_then(|object| {
+        super::btf::load_running_kernel().and_then(|(_, btf)| diagnostic_object(&object, &btf))
+    });
+    match loaded {
+        Ok(mut bpf) => {
+            for name in MANDATORY_PROGRAMS {
+                let result = bpf
+                    .program_mut(name)
+                    .with_context(|| format!("mandatory program {name} missing"))
+                    .and_then(load_mandatory);
+                report_check(name, result, &mut failures);
+            }
+        }
+        Err(error) => report_check("object/BTF admission", Err(error), &mut failures),
+    }
+    match open_root_cgroup() {
+        Ok(cgroup) => {
+            for (name, attach_type) in cgroup_hooks() {
+                let result = query_cgroup_hook(&cgroup, name, attach_type).and_then(|state| {
+                    println!(
+                        "Cgroup {name}: flags=0x{:x} programs={:?}",
+                        state.flags, state.program_ids
+                    );
+                    anyhow::ensure!(
+                        cgroup_hook_coexists(&state),
+                        "exclusive foreign hook; honk will not detach or replace it"
+                    );
+                    Ok(())
+                });
+                report_check(name, result, &mut failures);
+            }
+        }
+        Err(error) => report_check("root cgroup discovery", Err(error), &mut failures),
+    }
+    match nix::net::if_::if_nametoindex("lo") {
+        Ok(ifindex) => {
+            for direction in [
+                crate::ebpf::interface::Direction::Ingress,
+                crate::ebpf::interface::Direction::Egress,
+            ] {
+                report_check(
+                    &format!("TCX {direction:?}"),
+                    super::bindings::query_chain(ifindex, direction)
+                        .map(|_| ())
+                        .map_err(Into::into),
+                    &mut failures,
+                );
+            }
+        }
+        Err(error) => report_check("loopback lookup", Err(error.into()), &mut failures),
+    }
+    report_check(
+        &format!("SO_MARK 0x{bypass_mark:08x} connect/readback (no datagram sent)"),
+        require_mark_round_trip(bypass_mark),
+        &mut failures,
+    );
+    println!(
+        "Unattached checks finished: {failures} failed. Routing extensions, attachment and forwarding remain untested; the normal kernel floor still applies."
+    );
+    anyhow::ensure!(failures == 0, "android-check: {failures} checks failed");
     Ok(())
 }
 

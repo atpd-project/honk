@@ -48,6 +48,7 @@ vng -r "$kernel_dir/root/boot/vmlinuz-$KERNEL_ANDROID66_VERIFIER_RELEASE" \
     RUST_BACKTRACE=1 \
     HONK_CI_VM_LANE=android66-full \
     HONK_CI_SOCKET_PROBE_ABLATION_BIN="${HONK_CI_SOCKET_PROBE_ABLATION_BIN:-}" \
+    HONK_CI_CGROUP_LINK_ABLATION_BIN="${HONK_CI_CGROUP_LINK_ABLATION_BIN:-}" \
     HONK_CI_EXPECTED_KERNEL="$KERNEL_ANDROID66_VERIFIER_RELEASE" \
     HONK_ROUTING_TEST_OBJECT="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf" \
     bash "$GITHUB_WORKSPACE/.github/ci/ebpf-vm-tests.sh" \

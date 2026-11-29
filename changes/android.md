@@ -9,5 +9,5 @@ Fixed
 - DNS responses that preserve a question but change its ASCII letter case are accepted.
 - Android kernel release suffixes are accepted after either the minor or patch version.
 - Android routing descriptor maps retain their BTF metadata so Linux 6.1 can publish them through the map-in-map routing root.
-- Slow-path packet scratch is cleared with fixed volatile stores so older Android GKI verifiers do not expand byte-wise `memset` loops across packet branches.
+- Packet parse scratch is cleared with fixed volatile stores so older Android GKI verifiers do not expand byte-wise `memset` loops across packet branches.
 - LAN ingress parsing, TCP, UDP socket probing, and UDP routing use sibling global eBPF frames so Linux 6.6 does not reject their combined stack depth.

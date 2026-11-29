@@ -328,7 +328,7 @@ fn publish_fresh_tcp(
     key: &TuplesKey,
     args: &ConntrackArgs,
     ptr_opt: Option<*mut FlowMapValue<ConnState>>,
-    output: *mut ConnState,
+    slot: *mut crate::maps::ConntrackSnapshotSlot,
     now: u64,
     expected_incarnation: u64,
 ) -> *mut ConnState {
@@ -340,6 +340,11 @@ fn publish_fresh_tcp(
     {
         return core::ptr::null_mut();
     }
+    unsafe {
+        (&raw mut (*slot).lock_val).write_volatile(0);
+        (&raw mut (*slot).padding).write_volatile(0);
+    }
+    let output = unsafe { &raw mut (*slot).value };
     let new_state = unsafe { &mut *output };
     *new_state = unsafe { core::mem::zeroed() };
     new_state.incarnation = incarnation;
@@ -370,7 +375,13 @@ fn publish_fresh_tcp(
     } else if expected_incarnation != 0 {
         return core::ptr::null_mut();
     } else if CONN_STATE_MAP
-        .insert(key, &FlowMapValue::new(*new_state), BPF_NOEXIST as u64)
+        .insert(
+            key,
+            // The slot's initialized plain prefix matches the target lock/padding;
+            // its payload borrow has ended before this whole-slot read.
+            unsafe { &*slot.cast::<FlowMapValue<ConnState>>() },
+            BPF_NOEXIST as u64,
+        )
         .is_ok()
     {
         occupancy_add(OCCUPANCY_INSERTS);
@@ -409,15 +420,16 @@ fn __mark_tcp_seen(
         return core::ptr::null_mut();
     }
     let now = unsafe { bpf_ktime_get_ns() };
-    let Some(output) = conntrack_output() else {
+    let Some(slot) = conntrack_output() else {
         return core::ptr::null_mut();
     };
+    let output = unsafe { &raw mut (*slot).value };
     let ptr_opt = CONN_STATE_MAP.get_ptr_mut(key);
     match syn {
         TcpSyn::NonSyn | TcpSyn::Cached => {
             observe_tcp(key, args, ptr_opt, output, now, fin_rst, syn)
         }
-        TcpSyn::Fresh => publish_fresh_tcp(key, args, ptr_opt, output, now, expected_incarnation),
+        TcpSyn::Fresh => publish_fresh_tcp(key, args, ptr_opt, slot, now, expected_incarnation),
     }
 }
 

@@ -276,4 +276,41 @@ pub static PARSE_CTX_MAP: PerCpuArray<ParseTransportCtx, 1> = PerCpuArray::new()
 pub static UDP_DECISION_SCRATCH_MAP: PerCpuArray<UdpDecisionScratch, 1> = PerCpuArray::new();
 
 #[btf_map]
-pub static CONNTRACK_SNAPSHOT_MAP: PerCpuArray<ConnState, 1> = PerCpuArray::new();
+pub static CONNTRACK_SNAPSHOT_MAP: PerCpuArray<ConntrackSnapshotSlot, 1> = PerCpuArray::new();
+
+// Per-CPU arrays cannot contain bpf_spin_lock. This plain prefix lets TCP
+// insert a complete, zero-lock value without an 80-byte stack copy.
+#[repr(C)]
+pub struct ConntrackSnapshotSlot {
+    pub lock_val: u32,
+    pub padding: u32,
+    pub value: ConnState,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<ConntrackSnapshotSlot>() == 80);
+    assert!(core::mem::align_of::<ConntrackSnapshotSlot>() == 8);
+    assert!(core::mem::offset_of!(ConntrackSnapshotSlot, lock_val) == 0);
+    assert!(core::mem::offset_of!(ConntrackSnapshotSlot, padding) == 4);
+    assert!(core::mem::offset_of!(ConntrackSnapshotSlot, value) == 8);
+    assert!(
+        core::mem::size_of::<ConntrackSnapshotSlot>()
+            == core::mem::size_of::<FlowMapValue<ConnState>>()
+    );
+    assert!(
+        core::mem::align_of::<ConntrackSnapshotSlot>()
+            == core::mem::align_of::<FlowMapValue<ConnState>>()
+    );
+    assert!(
+        core::mem::offset_of!(ConntrackSnapshotSlot, lock_val)
+            == core::mem::offset_of!(FlowMapValue<ConnState>, lock)
+    );
+    assert!(
+        core::mem::offset_of!(ConntrackSnapshotSlot, padding)
+            == core::mem::offset_of!(FlowMapValue<ConnState>, padding)
+    );
+    assert!(
+        core::mem::offset_of!(ConntrackSnapshotSlot, value)
+            == core::mem::offset_of!(FlowMapValue<ConnState>, value)
+    );
+};

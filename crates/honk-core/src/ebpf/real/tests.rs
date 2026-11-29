@@ -20,21 +20,42 @@ mod raw_bpf;
 mod retirement;
 mod socket_identity;
 
-/// Number of bpf links this process currently holds open. Every link fd
-/// shows a `link_type:` line in its /proc/self/fdinfo entry.
+/// Number of BPF link descriptors this process currently holds open.
 fn held_bpf_link_count() -> usize {
-    std::fs::read_dir("/proc/self/fdinfo")
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter(|e| {
-                    std::fs::read_to_string(e.path())
-                        .map(|c| c.contains("link_type:"))
-                        .unwrap_or(false)
-                })
-                .count()
-        })
-        .unwrap_or(0)
+    held_bpf_link_types()
+        .expect("inspect owned BPF link descriptors")
+        .len()
+}
+
+fn held_bpf_link_types() -> anyhow::Result<Vec<u32>> {
+    use aya_obj::generated::{bpf_attr, bpf_cmd, bpf_link_info};
+
+    // Early 6.6 kernels index TCX's link name outside the fdinfo name table.
+    // The binary info API does not traverse that broken string table.
+    let mut types = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let entry = entry?;
+        let target = match std::fs::read_link(entry.path()) {
+            Ok(target) => target,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if target != Path::new("anon_inode:bpf-link") {
+            continue;
+        }
+        let fd: u32 = entry.file_name().to_str().unwrap().parse()?;
+        let mut info: bpf_link_info = unsafe { core::mem::zeroed() };
+        let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
+        attr.info.bpf_fd = fd;
+        attr.info.info_len = core::mem::size_of::<bpf_link_info>() as u32;
+        attr.info.info = (&mut info as *mut bpf_link_info) as u64;
+        match unsafe { syscall::bpf_syscall(bpf_cmd::BPF_OBJ_GET_INFO_BY_FD as _, &mut attr) } {
+            Ok(_) => types.push(info.type_),
+            Err(errno) if errno == libc::EBADF as std::ffi::c_long => continue,
+            Err(errno) => return Err(std::io::Error::from_raw_os_error(errno as i32).into()),
+        }
+    }
+    Ok(types)
 }
 
 /// Total programs attached to the root cgroup2 across every attach type,
@@ -346,22 +367,12 @@ fn link_lifecycle_holds_links_and_rebinds_primary_wan() {
     .expect("link lifecycle namespace thread");
 }
 
-/// Counts tracing links held by this process. Unlike `held_bpf_link_count`, only a vanished
-/// fd (ENOENT) is tolerated: any other read failure must not look like "no links".
+/// Counts tracing link descriptors without reading the kernel's fdinfo name table.
 fn held_tracing_link_count() -> anyhow::Result<usize> {
-    let mut count = 0;
-    for entry in std::fs::read_dir("/proc/self/fdinfo")? {
-        let info = match std::fs::read_to_string(entry?.path()) {
-            Ok(info) => info,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        count += usize::from(info.lines().any(|line| {
-            line.strip_prefix("link_type:")
-                .is_some_and(|kind| kind.trim() == "tracing")
-        }));
-    }
-    Ok(count)
+    Ok(held_bpf_link_types()?
+        .into_iter()
+        .filter(|kind| *kind == aya_obj::generated::bpf_link_type::BPF_LINK_TYPE_TRACING as u32)
+        .count())
 }
 
 /// OpenWrt-class kernels without ftrace cannot create tracing links, so startup must not need

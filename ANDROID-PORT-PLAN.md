@@ -543,6 +543,35 @@ compilation alone.
   anonymous admin authorization, updater, cgroup memory accounting, musl builds,
   and user/private configuration.
 
+## Active 6.6 repair: TCP insertion stack
+
+- Risk: **High**. Run [46237508384](https://github.com/CHIZI-0618/honk/actions/runs/46237508384)
+  at `9efbb572` passed the object gate, portability tests and NDK packaging,
+  but Linux 6.6 rejected `wan_egress_l2`: combined stack 544 bytes for three
+  calls, with 916,708 processed instructions. The WAN frame is 328 bytes,
+  TCP conntrack is 144, and its callees require at least one 32-byte frame.
+  Linux 6.6 rounds them to 352 + 160 + 32. This supersedes the earlier
+  complexity failure; it is not a successful lower-kernel load.
+- At `origin/main` `467cfa77`, `contrack/tcp.rs::publish_fresh_tcp` constructs
+  `FlowMapValue::new(*new_state)` on the stack for NOEXIST insertion. Absorb
+  the reference's map-backed insertion idea through a typed snapshot slot,
+  without subtracting a header size from a payload pointer. Keep a plain u32
+  zero lock prefix, since per-CPU arrays cannot contain a BPF spin-lock type.
+- Commit: `fix(ebpf): keep TCP insertion values in typed scratch storage`.
+  Assert size/alignment and field offsets against `FlowMapValue<ConnState>`;
+  zero the prefix on acquisition. Pass the whole typed slot into fresh TCP
+  publication and derive payload pointers from its field. Update all TCP/UDP
+  snapshot consumers while preserving their lookup/initialization order.
+- The snapshot map is anonymous and kernel-private: no userspace map adapter,
+  pins or persisted ABI consumes it. Keep live conn-map layout, lock ownership,
+  NOEXIST, incarnation checks, TCP/UDP decisions, metrics and failure paths.
+  Do not combine a further zeroing rewrite with this stack repair.
+- Parent object/log above are the ablation baseline. Compare emitted stack
+  frames, call graph and fixed initialization before/after; verify every
+  mandatory program on 6.6 and the complete 6.12 VM gate remotely. Keep NDK,
+  portability and object ceilings. No local Rust/NDK compilation. Device
+  diagnostics and full Android forwarding remain separate evidence gaps.
+
 ## Verification policy
 
 - No local full Rust/NDK build: this machine is intentionally excluded because

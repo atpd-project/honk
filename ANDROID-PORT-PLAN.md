@@ -19,6 +19,11 @@ Status date: 2026-11-29
 - Reference: `Wcoom/honk-android` `main` at
   `e58099d207aab0144e251b804f774c801880235d`; its bundled `src/` and exported
   `patches/honk-android.patch` declare the same `467cfa77` honk base.
+- Reference: `V1Eerie/honk4magisk` `main` at
+  `78bda0da1428cfd092308b2879892606f0c6f22f`. It is a Magisk/KernelSU
+  packaging and device-integration project built from a different honk tag;
+  its patches and device reports are evidence to re-derive against this tree,
+  not a source tree or service layer to import.
 - Failing input at the base: rooted Android GKI 6.1/6.6 running the real eBPF
   backend. `crates/honk-core/src/ebpf/real/attach.rs:38` rejects every kernel
   below 6.12 before capability checks, while
@@ -44,6 +49,7 @@ the reference changed them.
 | 2 | Linux syscalls/constants and platform cfg on Android | Implemented; device proof open | Audit and retain the existing branch adaptation | Targeted unit/compile checks plus device startup reaching real-backend initialization |
 | 3 | Android CA and private runtime/lock paths | Partial; hardening and device proof open | Replace pathname check-then-open with retained directory-FD `openat`/`mkdirat` ownership; no BoxProxy paths and no Linux runtime detection by filesystem heuristics | Clean-device creation, root-owned 0700 checks, component replacement/weak-permission rejection, one retained lock inode, TLS bootstrap smoke test |
 | 4 | Android netd bypass mark candidate (`0x10000000`) | Blocked on exact-device read-only inventory | Keep Linux default `0x100`. Select an Android default only after an exact-device read-only `ip rule`/route/mask inventory and set-mark → connect → `SO_MARK` round trip; configured override remains authoritative | Cover bypass, TPROXY, classified, NFQUEUE, and direct marks; direct DNS/TCP without `ENETUNREACH`; no self-capture loop or vendor-bit collision |
+| 4a | Android socket-owned bypass when `skb->mark` is zero | Investigation; reference device report only | Reproduce against this baseline before changing dispatch. TCP/UDP already have socket-storage PID bypass, but storage capture is best-effort. A socket fallback must also account for classified direct sockets and must never override an skb's pending queue carrier. Do not change the configured/default mark | Test-owned pre-WAN classifier clears skb mark while retaining socket mark; exact, non-exact, zero, classified and pending cases; hunk ablation; same-revision object/VM gates; final Android TCP/UDP/DNS without recursive interception |
 | 5 | `wan_interface: auto` through Android policy tables | Not implemented | Do not take the first `fib_trie` table. Inventory every eligible active egress and either bind all supported paths or reject ambiguous multi-network/VPN topology; retain explicit interface configuration | Fixed fixtures plus Wi-Fi+cell, VPN/underlying, handover, ifindex reuse, and IPv4/IPv6 device evidence |
 | 6 | GKI 6.1/6.6 verifier reductions: volatile zero/copy, scratch snapshots, sibling global subprograms | `parse_slow` volatile-zero slice under remote object verification; remaining slices planned below | Absorb as a semantic-preserving eBPF series, one verifier multiplier per commit. Use a typed scratch-slot API rather than pointer subtraction, initialize `MaybeUninit<T>` before `assume_init`, use byte stores for `[u8; 6]`, and retain the upstream bypass mark and packet decisions | ABI/layout assertions, generated-object call/stack inspection, every shipped program loaded on pinned 6.6 and the target GKI, differential packet-policy tests, and TCP/UDP datapath checks |
 | 7 | Minimum-kernel relaxation | Gated; 6.12 floor retained | Keep the 6.12 floor until every required lower-kernel object/map/helper/attach path is probed and tested. Version remains only a deny/floor guard, never positive capability evidence | Final artifact loads every selectable program before admission on each claimed kernel; lazy interface changes cannot discover an unverified variant |
@@ -57,7 +63,7 @@ the reference changed them.
 | 15 | Datapath hook observation for cgroup/sk_lookup/TCX/clsact | Deferred until attachment ownership is final | Absorb after attachment ownership is final | Status reports the path actually attached and detects externally removed owned links |
 | 16 | Host-tproxy/device-local scope and USB/hotspot behavior | Device-local first scope selected | Keep device-local support explicit. Do not claim hotspot/forwarded traffic until a separate matrix passes | Device-local TCP/UDP first; hotspot/USB is reported as unsupported/unverified rather than silently intercepted |
 | 17 | Android Action artifacts and diagnostics | Same-revision object/report retention on object-shape failure confirmed by run 46133548174; runtime diagnostics remain open | Keep the branch-only NDK Action's source/object consistency and artifact metadata; do not run a local full build | Remote build, BTF/layout checks, ELF gates, checksums, artifact upload, and downloadable failure diagnostics |
-| 18 | Real-device validation | Open; the device was unavailable at the latest read-only probe | Perform only reversible honk-owned operations; do not change SELinux | Preflight inventory, verifier/attach, direct/proxy TCP, DNS/UDP, network switch, graceful cleanup, foreign-hook equality |
+| 18 | Real-device validation | GKI 6.6.118 startup safely refused at the 6.12 floor; datapath untested | Perform only reversible honk-owned operations; do not change SELinux | Preflight inventory, verifier/attach, direct/proxy TCP, DNS/UDP, network switch, graceful cleanup, foreign-hook equality |
 | 18a | Host/global sysctls and socket-buffer ceilings | Not implemented | Inventory `ip_forward`, IPv6 forwarding, per-interface `accept_ra`/`rp_filter`, and `rmem_max`/`wmem_max`. Skip writes unnecessary for device-local mode; every necessary write is explicit, snapshots the original, and conditionally restores only if the value is still honk's | Early-failure, graceful-stop, external-change, and restart evidence; `SIGKILL` recovery limitations documented |
 | 18b | Running-kernel BTF | Startup preflight implemented; device proof open | Require readable `/sys/kernel/btf/vmlinux` from the running Android boot before all attach/mutation. Embedded or operator-supplied BTF is not a substitute | Record the running release and `/sys/kernel/btf/vmlinux` identity; reject missing running-kernel BTF before side effects |
 | 19 | BoxProxy/boxctl/APK/service integration | Excluded | **Exclude** by user request | None |
@@ -66,6 +72,109 @@ the reference changed them.
 | 22 | Wcoom-specific self-updater and release endpoint | Excluded | **Exclude**; unrelated remote-code/update authority | None |
 | 23 | Automatic process migration into `/sys/fs/cgroup/honk` and memory telemetry extensions | Excluded unless required later | **Exclude** unless later proven necessary for the datapath | None |
 | 24 | Reference production config, private nodes/assets, and device-specific policy | Excluded | **Exclude**; tests use a minimal documented configuration | None |
+| 25 | 16 KiB-page Android executable compatibility | Current NDK artifact has 0x4000-aligned load segments; packaging gate planned | Check every `PT_LOAD` alignment and file/virtual-address congruence before packaging. Keep NDK r29 rather than import the reference's static musl linker workaround | Positive real-artifact check; planted 4 KiB alignment and incongruent-offset failures; empty/truncated input refusal. Execution on a 16 KiB-page device remains untested |
+| 26 | Android Private DNS management | Excluded | Do not change system Private DNS settings; distinguish encrypted resolver traffic from transparent port-53 coverage | Device DNS tests use explicit controlled TCP/UDP targets, without claiming interception of DoT/DoH |
+| 27 | SELinux, OEM firewall flushing and broad process/resource cleanup | Excluded | Never switch SELinux mode, flush vendor chains, kill unrelated processes, or remove resources by name alone | Before/after device state and ownership checks |
+
+### Device evidence at `598d8e32`
+
+- Artifact from [run 46230557903](https://github.com/CHIZI-0618/honk/actions/runs/46230557903):
+  `source_commit=598d8e32c708124126647a1a7c185b62c3840288`, NDK
+  `29.0.14206865`, API 29, `aarch64-linux-android`, features
+  `ebpf,rprx,clash-api,native-api`. The user-downloaded archive's SHA-256
+  matched the GitHub artifact digest; its packaged `SHA256SUMS` also passed.
+- The NDK binary has interpreter `/system/bin/linker64` and needs only
+  `libdl.so`, `libm.so`, and `libc.so`. All four `PT_LOAD` segments have
+  `p_align=0x4000`. This is ELF evidence, not execution on a 16 KiB device.
+- OnePlus PKX110, Android 16/API 36,
+  `6.6.118-android15-8-g93e223c276e7-abogki500782043-4k`; adb shell is root
+  in `u:r:ksu:s0`. SELinux stayed **Enforcing**. Running-kernel BTF is
+  readable, cgroup2 and bpffs are mounted. Foreign netd pins exist; their
+  actual attachment flags/IDs/order have not yet been queried.
+- `--version` and `--help` executed successfully. A minimal real-backend
+  configuration used explicit `wlan0`, no LAN, NFQUEUE disabled, no automatic
+  sysctl setup, no warm/probe traffic, and an explicit test mark `0x200000`.
+  Startup refused with `compiled routing currently requires Linux 6.12 or
+  newer (running 6.6.118)` before creating a datapath. This proves the early
+  refusal path, not program-load, attach, TCP, UDP, DNS, or proxy operation.
+- Before/after snapshots matched for links, routes/rules, wlan0 qdisc/TC,
+  forwarding sysctls, SELinux, and absence of honk pins/dae0/compat daens.
+  Only the private `/data/local/tmp/honk-test-598d8e32` test directory was
+  created; no system network settings were changed.
+- Read-only IPv4 `ip route get 1.1.1.1` resolved to wlan0 with no mark, with
+  `0x100`, and with `0x200000`; this device has an explicit `0x100/0xfff`
+  rule. Therefore the reference's `0x100 -> ENETUNREACH` result is not assumed
+  here. A real set-mark/connect/`SO_MARK` round trip remains open. IPv6 route
+  lookup returned network-unreachable, and multiple active interfaces make
+  network-wide/handover claims premature.
+
+### Next packaging slice: 16 KiB ELF gate
+
+- Risk: **Medium**, CI-only. `ci/build-android.sh` at Android head
+  `598d8e32` checks machine, interpreter and dynamic dependencies but does not
+  reject 4 KiB-only `PT_LOAD` segments. The reference's Android notes identify
+  16 KiB page compatibility as a separate executable-loader requirement.
+- Add a narrow ELF64 program-header checker and run it from the NDK build
+  script before packaging. Require a nonempty `PT_LOAD` set, power-of-two
+  alignment of at least 16384, and congruent file/virtual addresses for every
+  segment. Invalid/truncated ELF is an unavailable check, never success.
+- Exercise it with the downloaded artifact and independently constructed
+  positive/negative ELF headers, including a mixed-alignment object where
+  only the final load segment violates the contract. Run those fixtures in
+  the branch Action before any Rust build. No local Rust/NDK compilation.
+- Commit: `test(android): gate executable page alignment`. Existing NDK
+  architecture/interpreter/dependency checks, production eBPF code, runtime
+  floor, socket marks and Linux release workflows remain unchanged.
+- This adds a check rather than runtime behavior; production-hunk ablation
+  does not apply. Planted invalid binaries and a workflow wiring check prove
+  the gate rejects its intended violations and cannot pass an empty scan.
+
+### Active slice: Linux 6.6 expiry-event initialization
+
+- Risk: **High**; a kernel-program instruction-shape change, with the event
+  bytes, ABI, flow retirement, hint suppression and routing policy unchanged.
+  Packaging and socket-mark investigations above are deferred behind this
+  reproduced loader failure.
+- Failing input: production object at
+  `598d8e32c708124126647a1a7c185b62c3840288`, pinned compiler
+  `nightly-2026-10-20`, loaded by the mandatory-program fixture on
+  `6.6.0-060600-generic` in run 46230557903. `wan_egress_l2` fails at
+  `1,000,001` processed instructions, `43,284` total states and `4,473` peak
+  states. The final path is `lookup_udp_seen_at -> send_flow_expired ->
+  memset`, clearing 64 bytes of a ring reservation with a byte loop.
+  Reaching the limit there identifies a removable multiplier, not proof that
+  this is the only remaining multiplier.
+- At `origin/main` `467cfa77167ca06e202dfaf1b45d24023d2756b8`,
+  `crates/honk-ebpf/src/event.rs:69` clears the 80-byte `DaeEvent` with
+  `write_bytes` before `assume_init_mut`. Replace only this call with the
+  existing alignment-aware fixed volatile-zero primitive. The ring reservation
+  is exclusively owned, aligned for `DaeEvent` (8), exactly 80 bytes, and its
+  all-zero representation is valid. Initialization completes before any
+  reference is formed or event submitted. Keep `send_dae_event` separate until
+  independent evidence requires it.
+- Commit: `fix(ebpf): initialize expiry events without verifier loops`.
+  Inspect the generated `send_flow_expired` function: ten aligned u64 zero
+  stores, no new loop or libc call, and no added stack frame. Preserve all
+  existing object ceilings and compare per-caller libc counts with the failing
+  artifact. The existing byte-safe zero-helper tests already cover this
+  primitive; expand the existing IPv4 expiry-hint assertions to include every
+  payload field, length and explicit padding as non-regression coverage.
+- Impact: `DaeEvent` and its userspace event consumer are checked unchanged;
+  event layout constants stay authoritative. `event.rs` and the owning
+  `expiry_hints.rs` VM test change. Same-revision Android object, NDK, 6.6
+  mandatory-loader and 6.12 full VM gates apply. No map, helper, attach, mark,
+  netns, pin, cgroup or configuration contract changes. No end-user API/docs
+  change; record the verifier compatibility fix in a new changelog fragment.
+- Proof: the existing 6.6 mandatory-loader is already red at the parent; its
+  green result is required, or its next precise failure becomes the next
+  independent slice. Reverting the one production call must restore the
+  `send_flow_expired -> memset` edge; the retained parent artifact is the
+  object/verifier ablation baseline. The 6.12 expiry-hint and full VM suites
+  verify event bytes, suppression and conservative flow refusal. Ring-full
+  failed-reservation behavior is checked unchanged in source, not exercised by
+  that fixture. IPv6 event coverage remains unverified. No throughput
+  improvement is claimed; no device datapath or
+  lower runtime floor is claimed from these checks.
 
 ### Next slice: typed routing descriptor for Linux 6.1
 

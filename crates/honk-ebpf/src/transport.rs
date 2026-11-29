@@ -665,7 +665,7 @@ impl ParseTransportExt for ParseTransportCtx {
 
     #[inline(always)]
     fn fill_tuples(&self, tuples: &mut Tuples) {
-        unsafe { ptr::write_bytes(tuples as *mut _ as *mut u8, 0, mem::size_of::<Tuples>()) };
+        unsafe { zero_in_place_volatile(tuples as *mut Tuples) };
         tuples.five.l4proto = self.l4proto;
 
         if self.iph.version() == 4 {

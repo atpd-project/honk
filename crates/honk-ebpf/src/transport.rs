@@ -8,7 +8,7 @@ use aya_ebpf_bindings::helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative
 use core::{ffi::c_long, mem, ptr};
 use honk_ebpf_common::{
     Tuples,
-    conn::{ParseTransportCtx, zero_in_place_volatile_u32},
+    conn::{ParseTransportCtx, zero_in_place_volatile, zero_in_place_volatile_u32},
     dae_ip::In6Addr,
 };
 use network_types::{
@@ -504,13 +504,7 @@ impl ParseTransportExt for ParseTransportCtx {
         let data_end = ctx.data_end() as *const u8;
         let mut offset = 0u32;
 
-        unsafe {
-            ptr::write_bytes(
-                self as *mut _ as *mut u8,
-                0,
-                mem::size_of::<ParseTransportCtx>(),
-            );
-        }
+        unsafe { zero_in_place_volatile(self as *mut ParseTransportCtx) };
 
         if link_h_len == ETH_HLEN {
             let eth_ptr = data as *const EthHdr;

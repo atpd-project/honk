@@ -13,7 +13,7 @@ use honk_ebpf_common::{
     ROUTE_TRACE_AMBIGUOUS, ROUTE_TRACE_DNS_OVERRIDE, ROUTE_TRACE_ENABLED, ROUTE_TRACE_LOST,
     ROUTE_TRACE_VERSION, ROUTING_FEATURE_PROCESS, ROUTING_INPUT_ALLOW_DIRECT_FINALITY,
     ROUTING_INPUT_MAC_PRESENT, ROUTING_PROCESS_MAX_LEN, RoutingDecision, RoutingInput,
-    conn::{zero_in_place_volatile, zero_in_place_volatile_u32},
+    conn::zero_in_place_volatile_u32,
 };
 use honk_ebpf_common::{KernelRouteOutput, KernelRouteWitness};
 
@@ -330,7 +330,7 @@ pub fn build_input(
     ip_version: u8,
     is_wan: bool,
 ) {
-    unsafe { zero_in_place_volatile(input as *mut RoutingInput) };
+    *input = RoutingInput::default();
     input.src_ip = *tuples.five.src_ip.as_bytes();
     input.dst_ip = *tuples.five.dst_ip.as_bytes();
     input.src_port = tuples.five.src_port as u32;

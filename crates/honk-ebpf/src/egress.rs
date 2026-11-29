@@ -764,11 +764,21 @@ fn do_tproxy_wan_egress_udp(
     )
 }
 
-/// WAN egress entry point: parse the packet first so the verifier accepts
-/// direct `__sk_buff` field access, skip non-localhost traffic, then dispatch
-/// to the TCP or UDP handler.
+const WAN_CONTINUE_TCP: i32 = 0x1_0000;
+const WAN_CONTINUE_UDP: i32 = 0x1_0001;
+
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_wan_egress_prelude(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    flatten(wan_egress_prelude_body(&ctx, link_h_len))
+}
+
 #[inline(always)]
-fn do_tproxy_wan_egress(ctx: &TcContext, link_h_len: u32) -> Verdict {
+fn wan_egress_prelude_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
     let scratch_key: u32 = 0;
     let pkt = match unsafe { PKT_SCRATCH_KEY.get_ptr_mut(scratch_key) } {
         Some(ptr) => unsafe { &mut *ptr },
@@ -847,22 +857,65 @@ fn do_tproxy_wan_egress(ctx: &TcContext, link_h_len: u32) -> Verdict {
             TC_ACT_OK
         });
     }
-    // TCP fence/expiry refusal happens inside conntrack and its post-miss check.
-    if pkt.l4proto != IPPROTO_TCP && crate::contrack::tuple_unavailable(&pkt.tuples.five) {
-        return Err(TC_ACT_SHOT);
+    match pkt.l4proto {
+        IPPROTO_TCP => Ok(WAN_CONTINUE_TCP as c_long),
+        IPPROTO_UDP => Ok(WAN_CONTINUE_UDP as c_long),
+        _ if crate::contrack::tuple_unavailable(&pkt.tuples.five) => Err(TC_ACT_SHOT),
+        _ => Ok(TC_ACT_UNSPEC),
     }
+}
+
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_wan_egress_tcp(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    flatten(wan_egress_tcp_body(&ctx, link_h_len))
+}
+
+#[inline(always)]
+fn wan_egress_tcp_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
+    let Some(pkt) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
+        return Err(TC_ACT_SHOT);
+    };
+    let pkt = unsafe { &mut *pkt };
     let mut tcp_publisher = crate::contrack::tcp::TcpPublisher::new(&pkt.tuples.five);
-    if pkt.l4proto == IPPROTO_TCP && is_new_tcp_connection(&pkt.tcph) {
+    if is_new_tcp_connection(&pkt.tcph) {
         if !tcp_publisher.acquire(ctx, &pkt.tcph) {
             return Err(TC_ACT_SHOT);
         }
         pkt.incarnation = tcp_publisher.incarnation;
     }
 
-    match pkt.l4proto {
-        IPPROTO_TCP => do_tproxy_wan_egress_tcp(ctx, link_h_len, pkt, &tcp_publisher),
-        IPPROTO_UDP => do_tproxy_wan_egress_udp(ctx, link_h_len, pkt),
-        _ => Ok(TC_ACT_UNSPEC),
+    do_tproxy_wan_egress_tcp(ctx, link_h_len, pkt, &tcp_publisher)
+}
+
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_wan_egress_udp(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    let Some(pkt) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let pkt = unsafe { &mut *pkt };
+    if crate::contrack::tuple_unavailable(&pkt.tuples.five) {
+        return TC_ACT_SHOT as i32;
+    }
+    flatten(do_tproxy_wan_egress_udp(&ctx, link_h_len, pkt))
+}
+
+// Sibling globals isolate verifier state without composing their stack frames.
+#[inline(always)]
+fn wan_egress_dispatch(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    match unsafe { honk_wan_egress_prelude(ctx, is_l2) } {
+        WAN_CONTINUE_TCP => unsafe { honk_wan_egress_tcp(ctx, is_l2) },
+        WAN_CONTINUE_UDP => unsafe { honk_wan_egress_udp(ctx, is_l2) },
+        other => other,
     }
 }
 
@@ -887,13 +940,12 @@ pub fn lan_egress_l3(ctx: *mut __sk_buff) -> i32 {
 #[unsafe(no_mangle)]
 #[unsafe(link_section = "classifier")]
 pub fn wan_egress_l2(ctx: *mut __sk_buff) -> i32 {
-    crate::fragment::record(flatten(do_tproxy_wan_egress(&tc_context(ctx), 14)))
+    crate::fragment::record(wan_egress_dispatch(ctx, 1))
 }
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = "classifier")]
 pub fn wan_egress_l3(ctx: *mut __sk_buff) -> i32 {
-    let ctx = tc_context(ctx);
-    let link_h_len = crate::transport::l3_link_h_len(&ctx);
-    crate::fragment::record(flatten(do_tproxy_wan_egress(&ctx, link_h_len)))
+    let link_h_len = crate::transport::l3_link_h_len(&tc_context(ctx));
+    crate::fragment::record(wan_egress_dispatch(ctx, u32::from(link_h_len != 0)))
 }

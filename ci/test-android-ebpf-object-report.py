@@ -114,6 +114,15 @@ class ControlFlowTests(unittest.TestCase):
 
             clean = check(original)
             self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            for name in report.WAN_GLOBAL_SUBPROGRAMS:
+                symbol, = [item for item in elf.symbols if item.name == name]
+                binding_offset = elf.symtab.offset + symbol.index * 24 + 4
+                mutated = bytearray(elf.data)
+                mutated[binding_offset] = report.STT_FUNC
+                mutant.write_bytes(mutated)
+                local = check(mutant)
+                self.assertEqual(local.returncode, 1, local.stdout + local.stderr)
+                self.assertIn(f"{name}: ELF binding 0", local.stderr)
             mutant.write_bytes(elf.data[:end] + insn(0x05, -1) + elf.data[end + 8:])
             cycle = check(mutant)
             self.assertEqual(cycle.returncode, 1, cycle.stdout + cycle.stderr)

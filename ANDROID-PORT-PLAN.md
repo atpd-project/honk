@@ -543,9 +543,7 @@ compilation alone.
   anonymous admin authorization, updater, cgroup memory accounting, musl builds,
   and user/private configuration.
 
-## Active 6.6 repair: TCP insertion stack
-
-### Device diagnostics at `69309723`
+## Device diagnostics at `69309723`
 
 - The NDK artifact from run `46238390543` executed `--version` and
   `android-check` on the same OnePlus 6.6.118 device. An absent external object
@@ -567,6 +565,8 @@ compilation alone.
   wlan0 TC filters, bpffs names, forwarding and socket-buffer sysctls. SELinux
   remained Enforcing. Only the private root-owned mode-0700 directory
   `/data/local/tmp/honk-test-69309723` and its executable were added.
+
+## Active 6.6 repair: TCP insertion stack
 
 - Risk: **High**. Run [46237508384](https://github.com/CHIZI-0618/honk/actions/runs/46237508384)
   at `9efbb572` passed the object gate, portability tests and NDK packaging,
@@ -597,6 +597,25 @@ compilation alone.
   diagnostics and full Android forwarding remain separate evidence gaps.
 
 ## Verification policy
+
+### Follow-up 6.6 repair: UDP scratch initialization
+
+- Risk: **High**. Run `46239196791` at `01c918ea` confirms TCP's frame shrank
+  from 144 to 80 bytes, but UDP grew from 128 to 136 after the slot's payload
+  moved to offset 8. Linux 6.6 rejects the WAN + UDP + leaf chain at 544
+  bytes after 918,077 processed instructions. The generated UDP function spills
+  routing flags at FP-136 across its final 72-byte `memset` call.
+- Commit: `fix(ebpf): initialize UDP snapshots with fixed stores`.
+  Replace only `__mark_udp_seen`'s final payload `write_bytes` with the
+  existing volatile-zero primitive. It writes nine aligned u64 zeros before
+  the payload borrow, without a libc call or clear loop. Existing 72-byte,
+  eight-byte-aligned ConnState assertions and slot offset 8 justify the stores.
+- Preserve the preceding UDP claim, final publication, token/state transitions,
+  lock and failure ordering. No change to claim's stack temporary, TCP clears,
+  policy, marks or persistent maps. Parent object and failing VM log are the
+  ablation input. Confirm emitted frame <=128 and chain <=512; then run both
+  kernel gates and the NDK build remotely. No throughput claim without a
+  same-device measurement; full Android forwarding remains unverified.
 
 ### Next verification slice: complete Linux 6.6 VM gate
 

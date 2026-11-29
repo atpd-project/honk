@@ -76,6 +76,7 @@ impl ControlPlane {
         #[cfg(not(feature = "dns-syslog"))]
         crate::audit::validate_config(&config.global)?;
         config.validate_assembled()?;
+        ebpf.validate_runtime_config(&config)?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
         anyhow::ensure!(
             dns_socket_budget.shares_admission(dns_forwarder.socket_budget()),

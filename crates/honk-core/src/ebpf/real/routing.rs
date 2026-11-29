@@ -750,14 +750,28 @@ impl RealEbpfBackend {
 
     pub(crate) fn load_routing_test_fixture_with_programs(
         obj: &[u8],
+        param: DaeParam,
+        programs: &[TcProgram],
+    ) -> anyhow::Result<Self> {
+        Self::load_routing_test_fixture_profile(obj, param, programs, false)
+    }
+
+    pub(crate) fn load_routing_test_fixture_profile(
+        obj: &[u8],
         mut param: DaeParam,
         programs: &[TcProgram],
+        android_socket_ownership: bool,
     ) -> anyhow::Result<Self> {
         kernel::require_supported()?;
         layout::validate_object(obj)?;
         param.tcp_daens_netns_id = crate::daens::daens_netns_id()?;
         let mut loader = EbpfLoader::new();
         loader.override_global("PARAM", &param, true);
+        loader.override_global(
+            "ANDROID_SOCKET_OWNERSHIP",
+            &u8::from(android_socket_ownership),
+            true,
+        );
         let mut bpf = loader.load(obj)?;
         layout::validate_loaded_maps(&bpf)?;
         let retained_maps = programs::retain_consumer_maps(&mut bpf)?;
@@ -780,6 +794,8 @@ impl RealEbpfBackend {
             bindings,
             cgroup_sock_links: Vec::new(),
             cgroup_sock_addr_links: Vec::new(),
+            #[cfg(target_os = "android")]
+            socket_registration: None,
             pname_mode: process_name::PnameCaptureMode::Argv0,
             dae0_ingress_link: None,
             dae0peer_ingress_link: None,

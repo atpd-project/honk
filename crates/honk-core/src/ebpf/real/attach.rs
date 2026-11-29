@@ -36,7 +36,11 @@ impl RealEbpfBackend {
         layout::validate_object(obj)?;
         let (kernel_data, kernel_btf) = btf::load_kernel()?;
         let process_name_offsets = process_name::detect(&kernel_data);
-        let pname_mode = process_name::select_capture_mode(obj, &kernel_btf, process_name_offsets);
+        let pname_mode = if cfg!(target_os = "android") {
+            process_name::PnameCaptureMode::Comm
+        } else {
+            process_name::select_capture_mode(obj, &kernel_btf, process_name_offsets)
+        };
         let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
         let tcp_daens_netns_cookie = crate::daens::daens_netns_cookie()?;
         let ipv6_sockets_available =
@@ -109,6 +113,8 @@ impl RealEbpfBackend {
         // allocators are opened separately because generation reuse is forbidden.
         let _ = std::fs::remove_file(pin_root.join("LISTEN_SOCKET_MAP"));
         let mut loader = EbpfLoader::new();
+        #[cfg(target_os = "android")]
+        loader.override_global("ANDROID_SOCKET_OWNERSHIP", &1u8, true);
         loader
             .btf(&kernel_btf)
             .override_global("PARAM", &dae_param, true)
@@ -196,12 +202,14 @@ impl RealEbpfBackend {
             )
         }
         .map_err(|error| anyhow::anyhow!("required EVENT_RINGBUF AsyncFd setup: {error}"))?;
-        match pname_mode {
-            process_name::PnameCaptureMode::Argv0 => {
-                info!("process-name routing uses argv[0] basename")
-            }
-            process_name::PnameCaptureMode::Comm => {
-                warn!("kernel argv capture unavailable; using thread comm")
+        if !cfg!(target_os = "android") {
+            match pname_mode {
+                process_name::PnameCaptureMode::Argv0 => {
+                    info!("process-name routing uses argv[0] basename")
+                }
+                process_name::PnameCaptureMode::Comm => {
+                    warn!("kernel argv capture unavailable; using thread comm")
+                }
             }
         }
         // Required socket-lifetime identity capture. Keep every link owned by
@@ -212,64 +220,69 @@ impl RealEbpfBackend {
             .map_err(|error| anyhow::anyhow!("required socket identity capture: {error}"))?;
         let cgroup_file = std::fs::File::open(&cgroup_path)
             .map_err(|e| anyhow::anyhow!("open cgroup {}: {}", cgroup_path, e))?;
-        let (create_name, cg_addr_names) = match pname_mode {
-            process_name::PnameCaptureMode::Argv0 => (
-                "tproxy_wan_cg_sock_create",
-                [
-                    "tproxy_wan_cg_connect4",
-                    "tproxy_wan_cg_connect6",
-                    "tproxy_wan_cg_sendmsg4",
-                    "tproxy_wan_cg_sendmsg6",
-                ],
-            ),
-            process_name::PnameCaptureMode::Comm => (
-                "tproxy_wan_cg_sock_create_comm",
-                [
-                    "tproxy_wan_cg_connect4_comm",
-                    "tproxy_wan_cg_connect6_comm",
-                    "tproxy_wan_cg_sendmsg4_comm",
-                    "tproxy_wan_cg_sendmsg6_comm",
-                ],
-            ),
-        };
-        let p: &mut aya::programs::CgroupSock = bpf
-            .program_mut(create_name)
-            .and_then(|p| p.try_into().ok())
-            .ok_or_else(|| {
-                anyhow::anyhow!("required socket identity program {} not found", create_name)
-            })?;
-        p.load().map_err(|error| {
-            anyhow::anyhow!("required socket identity program {create_name} load: {error}")
-        })?;
-        #[cfg(target_os = "android")]
-        let attach_mode = aya::programs::CgroupAttachMode::AllowMultiple;
-        #[cfg(not(target_os = "android"))]
-        let attach_mode = aya::programs::CgroupAttachMode::Single;
-        let link_id = p.attach(&cgroup_file, attach_mode).map_err(|error| {
-            anyhow::anyhow!("required socket identity program {create_name} attach: {error}")
-        })?;
-        cgroup_sock_links.push(p.take_link(link_id)?);
-        for name in &cg_addr_names {
-            let p: &mut aya::programs::CgroupSockAddr = bpf
-                .program_mut(name)
+        if !cfg!(target_os = "android") {
+            let (create_name, cg_addr_names) = match pname_mode {
+                process_name::PnameCaptureMode::Argv0 => (
+                    "tproxy_wan_cg_sock_create",
+                    [
+                        "tproxy_wan_cg_connect4",
+                        "tproxy_wan_cg_connect6",
+                        "tproxy_wan_cg_sendmsg4",
+                        "tproxy_wan_cg_sendmsg6",
+                    ],
+                ),
+                process_name::PnameCaptureMode::Comm => (
+                    "tproxy_wan_cg_sock_create_comm",
+                    [
+                        "tproxy_wan_cg_connect4_comm",
+                        "tproxy_wan_cg_connect6_comm",
+                        "tproxy_wan_cg_sendmsg4_comm",
+                        "tproxy_wan_cg_sendmsg6_comm",
+                    ],
+                ),
+            };
+            let p: &mut aya::programs::CgroupSock = bpf
+                .program_mut(create_name)
                 .and_then(|p| p.try_into().ok())
                 .ok_or_else(|| {
-                    anyhow::anyhow!("required socket identity program {} not found", name)
+                    anyhow::anyhow!("required socket identity program {} not found", create_name)
                 })?;
             p.load().map_err(|error| {
-                anyhow::anyhow!("required socket identity program {name} load: {error}")
+                anyhow::anyhow!("required socket identity program {create_name} load: {error}")
             })?;
             #[cfg(target_os = "android")]
             let attach_mode = aya::programs::CgroupAttachMode::AllowMultiple;
             #[cfg(not(target_os = "android"))]
             let attach_mode = aya::programs::CgroupAttachMode::Single;
             let link_id = p.attach(&cgroup_file, attach_mode).map_err(|error| {
-                anyhow::anyhow!("required socket identity program {name} attach: {error}")
+                anyhow::anyhow!("required socket identity program {create_name} attach: {error}")
             })?;
-            cgroup_sock_addr_links.push(p.take_link(link_id)?);
+            cgroup_sock_links.push(p.take_link(link_id)?);
+            for name in &cg_addr_names {
+                let p: &mut aya::programs::CgroupSockAddr = bpf
+                    .program_mut(name)
+                    .and_then(|p| p.try_into().ok())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("required socket identity program {} not found", name)
+                    })?;
+                p.load().map_err(|error| {
+                    anyhow::anyhow!("required socket identity program {name} load: {error}")
+                })?;
+                #[cfg(target_os = "android")]
+                let attach_mode = aya::programs::CgroupAttachMode::AllowMultiple;
+                #[cfg(not(target_os = "android"))]
+                let attach_mode = aya::programs::CgroupAttachMode::Single;
+                let link_id = p.attach(&cgroup_file, attach_mode).map_err(|error| {
+                    anyhow::anyhow!("required socket identity program {name} attach: {error}")
+                })?;
+                cgroup_sock_addr_links.push(p.take_link(link_id)?);
+            }
         }
         let tcp_proof_link = tcp_binding::attach(&mut bpf, &cgroup_file)?;
-        info!("Attached 6 required cgroup programs to {}", cgroup_path);
+        info!(
+            programs = cgroup_sock_links.len() + cgroup_sock_addr_links.len() + 1,
+            "Attached required cgroup programs to {}", cgroup_path
+        );
         // Initialize outbound connectivity map: all entries are alive by default.
         // This map is updated by health checks; until then we must not drop
         // proxy-bound traffic. Skipping entries here marks every outbound
@@ -329,6 +342,13 @@ impl RealEbpfBackend {
             #[cfg(feature = "native-api")]
             receive_trace_offsets.is_some(),
         )?;
+        #[cfg(target_os = "android")]
+        let socket_registration = honk_outbound::util::install_socket_registrar(
+            std::sync::Arc::new(socket_registration::OwnedSocketRegistrar::from_map(
+                maps.get("SOCKET_IDENTITY")
+                    .ok_or_else(|| anyhow::anyhow!("SOCKET_IDENTITY unavailable"))?,
+            )?),
+        )?;
 
         // Spawned only after the last fallible step: an early return would detach them.
         let log_flush_handle = async_logger.map(|mut async_logger| {
@@ -360,6 +380,8 @@ impl RealEbpfBackend {
             bindings,
             cgroup_sock_links,
             cgroup_sock_addr_links,
+            #[cfg(target_os = "android")]
+            socket_registration: Some(socket_registration),
             pname_mode,
             dae0_ingress_link: None,
             dae0peer_ingress_link: None,

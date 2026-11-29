@@ -45,8 +45,9 @@ change their flags, or change SELinux.
   and cached conntrack. Preserve earlier queue-carrier drop, unsupported traffic,
   readiness, special destinations and forwarded-traffic handling. No broad skb
   mark mask. Existing exact and classified mark behavior stays in force. Do not
-  admit own-PID bypass for any pending queue mark, including ordinary tokens.
-  Return TCX PASS for an owned socket. A default-zero read-only object global,
+  admit own-PID bypass for any pending queue mark, including ordinary tokens;
+  drop an owned pending-mark packet before tuple publication.
+  Return TCX PASS for other owned sockets. A default-zero read-only object global,
   enabled only by the Android loader/diagnostic, lets Linux prune this extra
   lookup. Do not add a wrapper frame around dispatcher/conntrack. Recheck actual
   generated stack <=512 and enable the new branch in real program-load gates;
@@ -87,6 +88,13 @@ BoxProxy, APK or Magisk service integration.
   Simplified and Traditional Chinese deployment/CLI references and relevant rules.
 
 ## Proof and review
+
+Android WAN-only startup must preserve host forwarding, receive/send buffer
+ceilings and WAN accept_ra/rp_filter. Skip only those host writes on Android;
+retain dae0/daens-owned configuration. The from_wan reply path reinjects at the
+original WAN RX using PACKET_HOST and BPF_F_INGRESS, without host forwarding.
+Independent pre-code review approved this scope; real IPv4/IPv6 TCP/UDP replies
+must still prove that path before an Android forwarding claim.
 
 Test missing storage insertion, same-PID NOEXIST collision preserving a nonempty
 name sentinel, foreign-PID collision preserving its value, and propagation of

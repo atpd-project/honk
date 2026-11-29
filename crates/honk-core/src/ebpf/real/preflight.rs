@@ -52,12 +52,14 @@ pub(super) fn diagnostic_object(object: &[u8], btf: &aya::Btf) -> anyhow::Result
     let param = honk_ebpf_common::DaeParam {
         has_bpf_get_current_task: 0,
         tcp_daens_netns_id: 0,
+        control_plane_pid: std::process::id(),
         ..Default::default()
     };
     Ok(aya::EbpfLoader::new()
         .btf(btf)
         .verifier_log_level(aya::VerifierLogLevel::VERBOSE | aya::VerifierLogLevel::STATS)
         .override_global("PARAM", &param, true)
+        .override_global("ANDROID_SOCKET_OWNERSHIP", &1u8, true)
         .override_global("IPV6_SOCKETS_AVAILABLE", &1u8, true)
         // Zero would prune the passive child-proof callback from verification.
         .override_global("TCP_DAENS_NETNS_COOKIE", &1u64, true)
@@ -155,6 +157,7 @@ fn require_cgroup_coexistence() -> anyhow::Result<()> {
     let cgroup = open_root_cgroup()?;
     let states = cgroup_hooks()
         .into_iter()
+        .filter(|(name, _)| *name == "sock_ops")
         .map(|(name, attach_type)| query_cgroup_hook(&cgroup, name, attach_type))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let conflicts = states
@@ -213,6 +216,15 @@ pub(crate) fn diagnose(object: anyhow::Result<Vec<u8>>, bypass_mark: u32) -> any
                     .and_then(load_mandatory);
                 report_check(name, result, &mut failures);
             }
+            let result = bpf
+                .map("SOCKET_IDENTITY")
+                .context("SOCKET_IDENTITY unavailable")
+                .and_then(|map| super::socket_registration::check_round_trip(map, bypass_mark));
+            report_check(
+                "socket ownership across UDP connect (no payload)",
+                result,
+                &mut failures,
+            );
         }
         Err(error) => report_check("object/BTF admission", Err(error), &mut failures),
     }
@@ -224,13 +236,21 @@ pub(crate) fn diagnose(object: anyhow::Result<Vec<u8>>, bypass_mark: u32) -> any
                         "Cgroup {name}: flags=0x{:x} programs={:?}",
                         state.flags, state.program_ids
                     );
+                    if name != "sock_ops" {
+                        println!("[info] {name}: Android leaves identity capture to netd");
+                        return Ok(());
+                    }
                     anyhow::ensure!(
                         cgroup_hook_coexists(&state),
                         "exclusive foreign hook; honk will not detach or replace it"
                     );
                     Ok(())
                 });
-                report_check(name, result, &mut failures);
+                if name == "sock_ops" {
+                    report_check(name, result, &mut failures);
+                } else if let Err(error) = result {
+                    println!("[info] {name}: unused identity hook query unavailable: {error:#}");
+                }
             }
         }
         Err(error) => report_check("root cgroup discovery", Err(error), &mut failures),
@@ -252,37 +272,10 @@ pub(crate) fn diagnose(object: anyhow::Result<Vec<u8>>, bypass_mark: u32) -> any
         }
         Err(error) => report_check("loopback lookup", Err(error.into()), &mut failures),
     }
-    report_check(
-        &format!("SO_MARK 0x{bypass_mark:08x} connect/readback (no datagram sent)"),
-        require_mark_round_trip(bypass_mark),
-        &mut failures,
-    );
     println!(
         "Unattached checks finished: {failures} failed. Routing extensions, attachment and forwarding remain untested; the normal kernel floor still applies."
     );
     anyhow::ensure!(failures == 0, "android-check: {failures} checks failed");
-    Ok(())
-}
-
-#[cfg(target_os = "android")]
-fn require_mark_round_trip(mark: u32) -> anyhow::Result<()> {
-    let socket = socket2::Socket::new(
-        socket2::Domain::IPV4,
-        socket2::Type::DGRAM,
-        Some(socket2::Protocol::UDP),
-    )
-    .context("create Android SO_MARK preflight socket")?;
-    socket
-        .set_mark(mark)
-        .with_context(|| format!("set Android bypass SO_MARK 0x{mark:08x}"))?;
-    socket
-        .connect(&"1.1.1.1:53".parse::<std::net::SocketAddr>().unwrap().into())
-        .with_context(|| format!("route Android bypass SO_MARK 0x{mark:08x}"))?;
-    let observed = socket.mark().context("read Android bypass SO_MARK")?;
-    anyhow::ensure!(
-        observed == mark,
-        "Android changed bypass SO_MARK from 0x{mark:08x} to 0x{observed:08x}"
-    );
     Ok(())
 }
 
@@ -301,15 +294,15 @@ pub(crate) fn run(object: &[u8], bypass_mark: u32) -> anyhow::Result<()> {
     );
     super::layout::validate_object(object).context("validate embedded eBPF object")?;
     let (_, kernel_btf) = super::btf::load_kernel().context("load exact running-kernel BTF")?;
-    drop(
-        aya::EbpfLoader::new()
-            .btf(&kernel_btf)
-            .load(object)
-            .context("relocate Android eBPF object against running-kernel BTF")?,
-    );
+    let bpf = diagnostic_object(object, &kernel_btf)
+        .context("relocate Android eBPF object against running-kernel BTF")?;
     require_cgroup_coexistence()?;
     super::bindings::require_tcx().context("Android TCX prerequisite")?;
-    require_mark_round_trip(bypass_mark)?;
+    super::socket_registration::check_round_trip(
+        bpf.map("SOCKET_IDENTITY")
+            .context("SOCKET_IDENTITY unavailable")?,
+        bypass_mark,
+    )?;
     Ok(())
 }
 

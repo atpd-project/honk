@@ -140,17 +140,28 @@ options such as `--bpf-object` before `android-check`; `--mock-ebpf` is refused.
 
 It validates object layouts and running-kernel BTF, loads 17 mandatory programs,
 queries six root-cgroup hooks and both loopback TCX directions, and checks a
-marked UDP socket's connect/readback without sending a datagram. Each independent
+marked UDP socket's identity storage across connect without sending a datagram. Each independent
 failure is printed, including verifier output, and any failed check gives a
 nonzero exit status. Program checks use synthetic comm parameters with IPv6
 enabled, namespace ID 0, cookie 1 and `redirect_peer=0`; argv capture and other
-runtime parameter combinations remain untested.
+runtime parameter combinations remain untested. The Android socket-ownership
+branch is enabled with a nonzero PID. Mark rewriting is reported, not treated
+as a failure when the socket identity survives.
 
 Maps/programs are anonymous and released on exit. The command creates no pins,
 links, namespaces, routes or firewall rules and changes no sysctls or SELinux
-settings. Exclusive foreign cgroup hooks are reported as failures. It does not
+settings. The five netd identity hooks are informational; only an exclusive
+foreign sock_ops hook is a coexistence failure. It does not
 test routing extensions, attachment or forwarding, and does not bypass the
 normal runtime kernel floor, including on Linux 6.6.
+
+Android real startup supports device-local WAN interception only. It rejects
+LAN interfaces, positive/negative process-name rules and nonzero direct routing
+marks at startup and reload. It registers only honk-owned sockets before I/O
+and retains netd's identity hooks. Host forwarding, buffer ceilings and WAN
+accept_ra/rp_filter remain unchanged; owned dae0/daens settings are still applied.
+These changes do not establish Android forwarding support: real-device tests
+and the 6.6/6.12 VM gates remain required before lowering the runtime floor.
 
 #### reload
 

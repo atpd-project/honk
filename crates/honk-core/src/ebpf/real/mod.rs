@@ -86,6 +86,8 @@ pub struct RealEbpfBackend {
     #[cfg(test)]
     retirement_faults: retirement::RetirementFaults,
     tcp_proof_link: Option<aya::programs::sock_ops::SockOpsLink>,
+    #[cfg(target_os = "android")]
+    socket_registration: Option<honk_outbound::util::SocketRegistrationGuard>,
     /// Runtime probe for `BPF_MAP_LOOKUP_BATCH` (janitor map scans).
     cap_lookup_batch: BatchCapability,
     cap_flow_lookup_batch: BatchCapability,
@@ -214,6 +216,8 @@ pub(crate) mod programs;
 pub(crate) mod receive_trace;
 mod retirement;
 mod routing;
+#[cfg(any(target_os = "android", test))]
+mod socket_registration;
 pub(crate) mod syscall;
 mod tcp_binding;
 #[cfg(test)]
@@ -886,6 +890,10 @@ impl EbpfBackend for RealEbpfBackend {
         }
     }
 
+    fn validate_runtime_config(&self, config: &honk_config::Config) -> anyhow::Result<()> {
+        crate::platform::validate_android_datapath_config(config, cfg!(target_os = "android"))
+    }
+
     #[cfg(feature = "native-api")]
     fn prepare_receive_trace(&self) -> Option<programs::ReceiveTracePreparation> {
         self.programs
@@ -983,6 +991,10 @@ impl EbpfBackend for RealEbpfBackend {
         self.dae0_ingress_link = None;
         self.dae0peer_ingress_link = None;
         self.sk_lookup_link = None;
+        #[cfg(target_os = "android")]
+        {
+            self.socket_registration = None;
+        }
         info!("BPF hooks detached, network restored");
         Ok(())
     }

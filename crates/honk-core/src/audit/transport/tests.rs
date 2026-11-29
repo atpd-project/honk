@@ -4,6 +4,37 @@ use std::task::{Context, Poll};
 
 use super::*;
 
+#[tokio::test]
+async fn socket_registration_failure_prevents_audit_connect() {
+    if crate::test_support::run_exact_in_child(
+        "HONK_ANDROID_SOCKET_TEST_CHILD",
+        "audit::transport::tests::socket_registration_failure_prevents_audit_connect",
+    ) {
+        return;
+    }
+    struct Refuse;
+    impl honk_outbound::util::SocketRegistrar for Refuse {
+        fn register(&self, _: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        }
+    }
+    let _guard = honk_outbound::util::install_socket_registrar(Arc::new(Refuse)).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut connector = TcpConnector {
+        target: listener.local_addr().unwrap(),
+        mark: 0,
+    };
+    assert_eq!(
+        connector.connect().await.unwrap_err().raw_os_error(),
+        Some(libc::ENOSPC)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
 #[derive(Clone, Default)]
 struct Sink {
     bytes: Arc<parking_lot::Mutex<Vec<u8>>>,

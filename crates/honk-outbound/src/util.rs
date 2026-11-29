@@ -6,6 +6,13 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::net::TcpStream;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod socket_registration;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use socket_registration::{
+    SocketRegistrar, SocketRegistrationGuard, install_socket_registrar, register_socket,
+};
+
 const EINPROGRESS: i32 = libc::EINPROGRESS;
 
 /// A failed TCP connect to the proxy endpoint, before any proxy handshake.
@@ -41,6 +48,7 @@ pub fn bypass_mark() -> u32 {
 /// Non-EPERM errors are real failures and propagate.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn set_mark_best_effort(socket: &socket2::Socket, mark: u32) -> io::Result<()> {
+    register_socket(socket)?;
     set_mark_result_best_effort(socket.set_mark(mark))
 }
 
@@ -92,6 +100,8 @@ fn new_tcp_socket(addr: &SocketAddr, mark: Option<u32>) -> io::Result<socket2::S
     {
         if let Some(mark) = mark {
             set_mark_best_effort(&socket, mark)?;
+        } else {
+            register_socket(&socket)?;
         }
         apply_tcp_keepalive(&socket)?;
     }

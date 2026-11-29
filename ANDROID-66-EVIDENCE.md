@@ -1,8 +1,106 @@
 # Android 6.6 repair evidence
 
-Status: 2026-11-29. Complete VM and NDK gates now pass at `4dcd33d7`, but
-device engine testing has exposed two further startup defects. This is not
-a device-forwarding claim. Earlier checkpoints below are historical.
+Status: 2026-11-29. At `8da0f91b`, all six remote jobs pass and the final NDK
+artifact passes isolated forwarding, rule reload and cleanup on the exact
+Android 6.6.118 device below. This is a bounded device-local lab result, not
+support certification for every vendor kernel. Earlier checkpoints below the
+current result are historical, including their then-pending statements.
+
+## Current result at 8da0f91b
+
+[Run 46277678406](https://github.com/CHIZI-0618/honk/actions/runs/46277678406)
+passed the same-revision object, Android runtime/config, NDK r29/API 29
+build/ELF/package, complete 6.6 and 6.12 VM, and independent 6.1 descriptor
+jobs. The 6.1 descriptor job does not establish Android 6.1 datapath support.
+The complete 6.6 guest includes 53 real-backend, 100 routing, eight datapath
+and 61 netns tests, plus the queue, lifecycle and exact socket selections.
+
+Two independently compiled startup mutants failed exactly one selected test
+each in the disposable 6.6 guest. Restoring Android's old `AllowMultiple`
+link-create flags produced `bpf_link_create` EINVAL (22); restoring the old
+external ownership-probe address produced ENETUNREACH (101). Normal tests
+passed after source restoration. These specifically cover `8da0f91b` and
+`e9c27453`; they do not retroactively ablate every earlier ownership slice.
+The NFQUEUE-default, kernel-boundary and separate phase-0 guard checks also
+passed, with the restored normal artifact retained separately from mutants.
+
+| Artifact | SHA-256 |
+|---|---|
+| Final normal NDK binary | `3c9e9b1bfff7e9848bf23d4a8edf111fe72feb281597d44fb77b0529930d28cf` |
+| Normal archive | `af3372b6eafb838f8197c9454782fd87a0b19928191a26301b8d205936a8ac4d` |
+| Embedded/external object | `8b1ece572d9ef7ff3fd405ef8c97b746f80699d4ac92f84b4dcb3864cf43d948` |
+
+`BUILD_INFO` identifies source `8da0f91bf644cd782b1aaf8db4190d8f0d2aecd8`,
+target `aarch64-linux-android`, NDK `29.0.14206865`, API 29 and features
+`ebpf,rprx,clash-api,native-api`. The ELF uses `/system/bin/linker64` and
+only `libdl.so`, `libm.so`, `libc.so`. Archive checksums, mutant provenance,
+exactly one embedded byte-identical object and the pushed device binary hash
+were checked. No local Rust, Cargo or NDK build ran.
+
+### Final-artifact device lab
+
+Run token: `0d4d13716dfd41e19b54e8b1ce26326f`. The device is the OnePlus
+PKX110 described below. The engine ran in private network/mount namespaces
+with a separate private peer, no external/default route and no diagnostic
+route for the old ownership probe. The config omitted `nfqueue_enable`.
+API access was explicitly anonymous on private loopback only.
+
+| Check | Actual result |
+|---|---|
+| Startup | Loopback ownership probe, required sock_ops, internal sk_lookup/TCX and h66w WAN hooks succeeded; compiled routing published. |
+| TCP IPv4/IPv6 | Direct controls on ports 18080/18082 and transparent proxy requests on 18081/18083 returned the exact HTTP body `honk-android-66-private-peer`. |
+| Proxy provenance | Business flows selected `proxy → lab-socks`, carried transport address `198.18.66.2:1080` and recorded first replies; the independent SOCKS5 peer recorded both target families. |
+| UDP IPv4/IPv6 | Ports 19001/19002 returned exact `honk-66-udp`; flows selected `relay → direct`, recorded first replies and successful client delivery. This is userspace direct relay, not SOCKS5 UDP. |
+| DNS interception | `lab66.example` returned `198.18.66.2`; flow evidence identifies the intercepted A query, local UDP upstream success and delivery. |
+| Block reload | Active generation advanced from `:0` to `:1`; fresh requests to both proxy ports timed out with curl 28/HTTP 000 while direct controls and explicit SOCKS5 requests still worked. |
+| Restore reload | Generation advanced to `:2`; both transparent proxy requests succeeded again, with fresh flow IDs and the restored generation's rule 0. |
+| Shutdown | The owned engine stopped on TERM, logged `honk-core stopped`, removed dae0, and required no SIGKILL or outer timeout. |
+| Host checks | All seven driver exit-status files were zero; before/after invariant and six cgroup-query snapshots matched. Netd hook IDs/flags were unchanged, sock_ops returned to empty, host dae0/h66w were absent and no live process retained the experiment's mount namespace. |
+| Pins | Only the intentionally persistent `UDP_DECISION_SEQUENCE` and `ROUTING_GENERATION_SEQUENCE` remained under this run's unique pin root; no daemon map pins remained. |
+
+Evidence was pulled to the local temporary directory
+`honk-device-69309723/honk-core-8da0f91b-0d4d13716dfd41e19b54e8b1ce26326f/`,
+including payload output, per-flow JSON, three runtime generations, source
+configs, peer/engine logs, and before/after/cleanup results. Offline assertions
+checked actual leaf selection, first replies, UDP delivery, DNS answers and
+restored rule-generation identity, rather than counting API requests or probes
+as business traffic. The initial proxy/UDP flow IDs are respectively
+`2e69c2a2-e6ac-4b3c-b6e2-a253a1ec8a52`,
+`e71851e1-d893-42e5-844d-9fd9d7a00e34`,
+`2856441a-6540-4460-81ee-bca4731664d9` and
+`c2c3685d-1937-41fc-af4c-4687019fd8c1`.
+
+Two earlier attempts exposed lab errors, not further production defects.
+Token `44073f35484a491880d3d4a39e781ebc` reached a running engine but the
+script incorrectly required overall API datapath state `active`.
+`observation.rs` deliberately retains `unknown` for unverified internal hooks;
+the corrected lab requires the real backend, loaded programs, published routing,
+all three expected interface attachments and an empty error list, followed by
+actual forwarding and block/restore controls. Token
+`561dff8e62214ba69defab6713a448f9` passed TCP/DNS but reused BusyBox's UDP
+listener after its baseline client. BusyBox connects that socket to its first
+sender; persistent `-k` handling is TCP-only. The final lab explicitly stopped
+and recreated only its own UDP listeners before the engine test. Both earlier
+attempts also shut down cleanly and passed the driver cleanup checks.
+
+### Remaining boundaries
+
+- SELinux stayed Enforcing. No SELinux, netd or foreign hook was changed, and
+  no host forwarding, buffer-limit or interface sysctl was written by the lab.
+  Compared host snapshots are bounded checks, not a byte-identical snapshot
+  of all independently changing device routes, counters or processes.
+- Native UDP receive tracing failed optional attachment with errno 524 and
+  reported `udp_trace_unavailable`. Forwarding continued. Initial flow traces
+  honestly remain partial (`not_instrumented`); restored TCP traces are complete
+  only through their observed frontier. Overall API hook health stays unknown.
+- Android defaults NFQUEUE to false and disables even explicit requests before
+  nftables/NFQUEUE probing. LAN, pname and nonzero direct marks remain rejected;
+  required datapath capabilities still fail startup when absent.
+- Not tested here: real Wi-Fi/mobile interfaces, raw-IP rmnet, network handover,
+  VPN coexistence, hotspot/USB forwarding, external TLS/bootstrap, every proxy
+  protocol, sustained load, crash recovery, or another vendor/kernel. Android
+  6.1 remains outside the admitted floor; this result covers the exact 6.6.118
+  device and the isolated topology only.
 
 ## Reproduction and repair
 

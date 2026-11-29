@@ -44,6 +44,15 @@ LAN_GLOBAL_SUBPROGRAMS = (
     "honk_lan_ingress_udp_pre",
     "honk_lan_ingress_udp_route",
 )
+WAN_GLOBAL_SUBPROGRAMS = (
+    "honk_wan_egress_prelude",
+    "honk_wan_egress_tcp",
+    "honk_wan_egress_udp",
+)
+GLOBAL_FAMILIES = (
+    (("lan_ingress_l2", "lan_ingress_l3"), LAN_GLOBAL_SUBPROGRAMS),
+    (("wan_egress_l2", "wan_egress_l3"), WAN_GLOBAL_SUBPROGRAMS),
+)
 LIBC_CALLS = ("memset", "memcpy", "memmove")
 FORBIDDEN_REACHABLE_FUNCTIONS = ("zero_in_place_volatile",)
 
@@ -628,7 +637,7 @@ def main() -> None:
     btf_ext_func_info = elf.btf_ext_func_info(btf_strings)
     global_subprogram_errors = []
     global_symbols: dict[str, Symbol] = {}
-    for name in LAN_GLOBAL_SUBPROGRAMS:
+    for name in LAN_GLOBAL_SUBPROGRAMS + WAN_GLOBAL_SUBPROGRAMS:
         symbols = [
             symbol
             for functions in elf.functions_by_section.values()
@@ -665,20 +674,23 @@ def main() -> None:
                     f"references {offset_records}, expected [{btf_records[0][0]}]"
                 )
 
-    if len(global_symbols) == len(LAN_GLOBAL_SUBPROGRAMS):
-        sibling_indices = {symbol.index for symbol in global_symbols.values()}
-        for root_name in ("lan_ingress_l2", "lan_ingress_l3"):
+    for roots, names in GLOBAL_FAMILIES:
+        if not all(name in global_symbols for name in names):
+            continue
+        siblings = {name: global_symbols[name] for name in names}
+        sibling_indices = {symbol.index for symbol in siblings.values()}
+        for root_name in roots:
             root = roots_by_name[root_name][0]
             missing = [
                 name
-                for name, symbol in global_symbols.items()
+                for name, symbol in siblings.items()
                 if symbol.index not in edges.get(root.index, ())
             ]
             if missing:
                 global_subprogram_errors.append(
                     f"{root_name}: global siblings are not direct callees: {missing}"
                 )
-        for caller_name, caller in global_symbols.items():
+        for caller_name, caller in siblings.items():
             reachable: set[int] = set()
             pending = list(edges.get(caller.index, ()))
             while pending:
@@ -705,7 +717,7 @@ def main() -> None:
 
     if global_subprogram_errors:
         raise SystemExit(
-            "LAN ingress global subprogram contract failed:\n"
+            "TC global subprogram contract failed:\n"
             + "\n".join(global_subprogram_errors)
         )
     forbidden = []

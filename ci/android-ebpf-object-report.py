@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import struct
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,21 +47,86 @@ LAN_GLOBAL_SUBPROGRAMS = (
 LIBC_CALLS = ("memset", "memcpy", "memmove")
 FORBIDDEN_REACHABLE_FUNCTIONS = ("zero_in_place_volatile",)
 
-# Baseline from android@1a6fbda2, built with the repository-pinned eBPF
-# toolchain. Verifier-shape work may lower these values but must not add a new
-# loop or libc call to a shipped TC chain.
+# Cycle-rank baseline from android@792b0c7e; libc ceilings retain android@1a6fbda2.
+# Negative offsets also occur in acyclic layouts and are reported separately.
+# These static proxies do not predict verifier instruction budgets.
 OBJECT_SHAPE_CEILINGS = {
-    "lan_ingress_l2": (345, 74, 0, 7),
-    "lan_ingress_l3": (345, 74, 0, 7),
-    "lan_egress_l2": (73, 16, 0, 6),
-    "lan_egress_l3": (73, 16, 0, 6),
-    "wan_ingress_l2": (60, 16, 0, 6),
-    "wan_ingress_l3": (60, 16, 0, 6),
-    "wan_egress_l2": (260, 47, 0, 7),
-    "wan_egress_l3": (257, 50, 0, 7),
-    "dae0peer_ingress": (3, 0, 0, 0),
-    "dae0_ingress": (38, 9, 0, 6),
+    "lan_ingress_l2": (19, 74, 0, 7),
+    "lan_ingress_l3": (19, 74, 0, 7),
+    "lan_egress_l2": (11, 16, 0, 6),
+    "lan_egress_l3": (11, 16, 0, 6),
+    "wan_ingress_l2": (11, 16, 0, 6),
+    "wan_ingress_l3": (11, 16, 0, 6),
+    "wan_egress_l2": (15, 47, 0, 7),
+    "wan_egress_l3": (15, 50, 0, 7),
+    "dae0peer_ingress": (0, 0, 0, 0),
+    "dae0_ingress": (11, 9, 0, 6),
 }
+
+
+def cyclic_control_flow(code: bytes) -> tuple[int, int]:
+    """Return cyclic SCC count and sum of their internal E - V + 1 ranks."""
+    if not code or len(code) % 8:
+        raise ValueError("empty or truncated BPF function")
+    instructions = {}
+    slot = 0
+    while slot < len(code) // 8:
+        instruction = struct.unpack_from("<BBhi", code, slot * 8)
+        instructions[slot] = instruction
+        width = 2 if instruction[0] == 0x18 else 1
+        if (slot + width) * 8 > len(code):
+            raise ValueError("truncated LD_IMM64")
+        slot += width
+
+    edges = {}
+    for slot, (opcode, _, offset, immediate) in instructions.items():
+        instruction_class, operation = opcode & 7, opcode & 0xF0
+        if instruction_class in (5, 6) and operation == 0x90:
+            successors = set()
+        elif instruction_class in (5, 6) and operation not in (0x80, 0x90):
+            distance = immediate if opcode == 0x06 else offset
+            successors = {slot + 1 + distance}
+            if operation != 0:
+                successors.add(slot + 1)
+        else:
+            successors = {slot + (2 if opcode == 0x18 else 1)}
+        if not successors.issubset(instructions):
+            raise ValueError(f"invalid BPF successor from instruction {slot}")
+        edges[slot] = successors
+
+    # Iterative Kosaraju: WAN functions exceed Python's recursion limit.
+    visited, order = set(), []
+    for node in edges:
+        pending = [(node, False)]
+        while pending:
+            current, finished = pending.pop()
+            if finished:
+                order.append(current)
+            elif current not in visited:
+                visited.add(current)
+                pending.append((current, True))
+                pending.extend((target, False) for target in edges[current] if target not in visited)
+    reverse = {node: set() for node in edges}
+    for node, successors in edges.items():
+        for target in successors:
+            reverse[target].add(node)
+    remaining = set(edges)
+    components, rank = 0, 0
+    for node in reversed(order):
+        if node not in remaining:
+            continue
+        component, pending = set(), [node]
+        while pending:
+            current = pending.pop()
+            if current not in remaining:
+                continue
+            remaining.remove(current)
+            component.add(current)
+            pending.extend(reverse[current])
+        if len(component) > 1 or node in edges[node]:
+            components += 1
+            rank += sum(len(edges[member] & component) for member in component) - len(component) + 1
+    return components, rank
 
 
 @dataclass(frozen=True)
@@ -197,11 +263,13 @@ class EbpfElf:
         section = self.sections[function.section_index]
         offsets = []
         for offset in range(function.value, function.value + function.size, 8):
-            opcode, _, jump_offset, _ = struct.unpack_from(
+            opcode, _, jump_offset, immediate = struct.unpack_from(
                 "<BBhi", self.data, section.offset + offset
             )
             instruction_class = opcode & 0x07
             operation = opcode & 0xF0
+            if opcode == 0x06:
+                jump_offset = immediate
             if (
                 instruction_class in (0x05, 0x06)
                 and operation not in (0x80, 0x90)
@@ -435,6 +503,15 @@ def program_report(elf: EbpfElf, edges: dict[int, list[int]], root: Symbol) -> d
                 callers[callee.name][symbol_label(elf, caller)] += 1
 
     functions = [elf.symbols[index] for index in reachable]
+    cyclic_functions = {}
+    for function in functions:
+        section = elf.sections[function.section_index]
+        code = elf.slice(section)[function.value : function.value + function.size]
+        if len(code) != function.size:
+            raise ValueError(f"{symbol_label(elf, function)} exceeds its section")
+        components, rank = cyclic_control_flow(code)
+        if components:
+            cyclic_functions[symbol_label(elf, function)] = {"components": components, "rank": rank}
     backward_jump_callers = {
         symbol_label(elf, function): offsets
         for function in functions
@@ -456,6 +533,9 @@ def program_report(elf: EbpfElf, edges: dict[int, list[int]], root: Symbol) -> d
         "reachable_global_functions": sum(function.binding != 0 for function in functions),
         "backward_jumps": sum(len(offsets) for offsets in backward_jump_callers.values()),
         "backward_jump_callers": backward_jump_callers,
+        "cyclic_components": sum(item["components"] for item in cyclic_functions.values()),
+        "cycle_rank": sum(item["rank"] for item in cyclic_functions.values()),
+        "cyclic_functions": cyclic_functions,
         "forbidden_functions": forbidden_functions,
         "libc_calls": {name: calls[name] for name in LIBC_CALLS},
         "libc_callers": {
@@ -475,8 +555,8 @@ def render_markdown(report: dict[str, object]) -> str:
         f"- Size: {report['size_bytes']} bytes",
         "- Scope: static ELF instructions and the resolved BPF pseudo-call graph; this is not a verifier-load or device datapath result.",
         "",
-        "| TC program | own insns | reachable static insns | functions (local/global) | backward jumps | memset | memcpy | memmove |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| TC program | own insns | reachable static insns | functions (local/global) | backward jumps | cyclic SCCs | cycle rank | memset | memcpy | memmove |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     programs = report["programs"]
     assert isinstance(programs, dict)
@@ -489,11 +569,27 @@ def render_markdown(report: dict[str, object]) -> str:
             f"| `{name}` | {item['static_instructions']} | "
             f"{item['reachable_static_instructions']} | {item['reachable_functions']} "
             f"({item['reachable_local_functions']}/{item['reachable_global_functions']}) | "
-            f"{item['backward_jumps']} | "
+            f"{item['backward_jumps']} | {item['cyclic_components']} | {item['cycle_rank']} | "
             f"{calls['memset']} | {calls['memcpy']} | {calls['memmove']} |"
         )
     lines.append("")
     return "\n".join(lines)
+
+
+def shape_errors(programs: dict[str, dict[str, object]]) -> list[str]:
+    if set(programs) != set(TC_PROGRAMS):
+        raise ValueError("missing or unexpected TC program selection")
+    exceeded = []
+    for name, item in programs.items():
+        calls = item["libc_calls"]
+        actual = (item["cycle_rank"], calls["memset"], calls["memcpy"], calls["memmove"])
+        ceiling = OBJECT_SHAPE_CEILINGS[name]
+        for label, value, maximum in zip(
+            ("cycle rank", "memset", "memcpy", "memmove"), actual, ceiling
+        ):
+            if value > maximum:
+                exceeded.append(f"{name}: {label} {value} exceeds baseline {maximum}")
+    return exceeded
 
 
 def main() -> None:
@@ -520,7 +616,7 @@ def main() -> None:
     if unresolved:
         raise SystemExit("unresolved BPF calls:\n" + "\n".join(unresolved))
     report: dict[str, object] = {
-        "schema": 2,
+        "schema": 3,
         "sha256": hashlib.sha256(elf.data).hexdigest(),
         "size_bytes": len(elf.data),
         "programs": {
@@ -620,24 +716,14 @@ def main() -> None:
             "volatile zero helper remained reachable instead of being fully inlined:\n"
             + "\n".join(forbidden)
         )
-    exceeded = []
-    for name, item in report["programs"].items():
-        calls = item["libc_calls"]
-        actual = (
-            item["backward_jumps"],
-            calls["memset"],
-            calls["memcpy"],
-            calls["memmove"],
-        )
-        ceiling = OBJECT_SHAPE_CEILINGS[name]
-        for label, value, maximum in zip(
-            ("backward jumps", "memset", "memcpy", "memmove"), actual, ceiling
-        ):
-            if value > maximum:
-                exceeded.append(f"{name}: {label} {value} exceeds baseline {maximum}")
+    exceeded = shape_errors(report["programs"])
     if exceeded:
         raise SystemExit("eBPF object shape regressed:\n" + "\n".join(exceeded))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, struct.error) as error:
+        print(f"cannot inspect eBPF object: {error}", file=sys.stderr)
+        raise SystemExit(2) from error

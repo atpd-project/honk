@@ -6,6 +6,7 @@ use nix::unistd::Pid;
 fn hints(ring: &mut RingBuf<aya::maps::MapData>) -> Vec<DaeEvent> {
     let mut events = Vec::new();
     while let Some(item) = ring.next() {
+        assert_eq!(item.len(), size_of::<DaeEvent>());
         let event: DaeEvent = unsafe { ptr::read_unaligned(item.as_ptr().cast()) };
         assert_eq!(event.type_, DaeEventType::FlowExpired as u32);
         events.push(event);
@@ -60,8 +61,18 @@ fn repeated_expiry_hints_are_bounded_without_renewing_or_releasing_refused_flows
                 assert_eq!(owned_values(&backend, &key), before);
                 let events = hints(&mut ring);
                 assert_eq!(events.len(), 1, "{side}: repeated {proto}/{state} hints");
+                assert!(events[0].timestamp >= expired.last_seen_ns);
+                assert!(events[0].timestamp <= now_ns());
+                assert_eq!(events[0].pid, 0);
+                assert_eq!(events[0].pname, [0; 16]);
+                assert_eq!(events[0].outbound, 0);
+                assert_eq!(events[0].pad, [0; 2]);
+                assert_eq!(events[0].l4proto, key.l4proto);
+                assert_eq!(events[0].sip, unsafe { key.src_ip.u6_addr32 });
+                assert_eq!(events[0].dip, unsafe { key.dst_ip.u6_addr32 });
                 assert_eq!(events[0].incarnation, expired.incarnation);
                 assert_eq!(events[0].sport, key.src_port);
+                assert_eq!(events[0].dport, key.dst_port);
 
                 // A new incarnation must never inherit an old owner's suppression.
                 expired.incarnation += 10_000;

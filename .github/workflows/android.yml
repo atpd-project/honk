@@ -207,6 +207,10 @@ jobs:
             libbpf-dev libclang-dev libvirt-clients llvm pkg-config python3-argcomplete \
             python3-requests python3-venv qemu-kvm rsync udev util-linux virtiofsd zstd
 
+      - name: Test VM executable preparation without compiling
+        shell: bash
+        run: python3 .github/ci/test-prepare-kernel-test-bins.py
+
       - name: Configure KVM
         shell: bash
         run: |
@@ -327,6 +331,11 @@ jobs:
           path: ${{ runner.temp }}/kernel-android66-verifier/*.deb
           key: android-kernel-66-verifier-${{ steps.pins.outputs.android66_verifier }}
 
+      - name: Load mandatory eBPF programs on Linux 6.6
+        timeout-minutes: 15
+        shell: bash
+        run: .github/ci/run-android66-verifier-gate.sh
+
       - name: Run all real-kernel gates on Linux 6.12
         timeout-minutes: 45
         shell: bash
@@ -336,11 +345,6 @@ jobs:
         timeout-minutes: 15
         shell: bash
         run: .github/ci/run-android61-map-gate.sh
-
-      - name: Load mandatory eBPF programs on Linux 6.6
-        timeout-minutes: 15
-        shell: bash
-        run: .github/ci/run-android66-verifier-gate.sh
 
       - name: Upload guest output on failure
         if: failure()

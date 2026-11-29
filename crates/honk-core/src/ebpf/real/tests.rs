@@ -40,7 +40,9 @@ fn held_bpf_link_types() -> anyhow::Result<Vec<u32>> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        if target != Path::new("anon_inode:bpf-link") {
+        // Primed links use an underscore; reopened link FDs use a hyphen.
+        if target != Path::new("anon_inode:bpf_link") && target != Path::new("anon_inode:bpf-link")
+        {
             continue;
         }
         let fd: u32 = entry.file_name().to_str().unwrap().parse()?;

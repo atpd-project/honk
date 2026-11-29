@@ -66,7 +66,9 @@ pub fn send_flow_expired(key: &honk_ebpf_common::redirect_need::TuplesKey, incar
         return;
     };
     let event: &mut DaeEvent = unsafe {
-        reservation.as_mut_ptr().write_bytes(0, 1);
+        // Aya reserves exclusive, eight-byte-aligned storage; fixed stores avoid
+        // multiplying the older verifier's walk through the expiry path.
+        honk_ebpf_common::conn::zero_in_place_volatile(reservation.as_mut_ptr());
         reservation.assume_init_mut()
     };
     event.timestamp = now;

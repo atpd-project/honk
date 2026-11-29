@@ -228,6 +228,8 @@ use syscall::{
 pub use tcp_binding::TcpKernelPin;
 
 #[cfg(target_os = "android")]
+pub(crate) use preflight::diagnose as android_check;
+#[cfg(target_os = "android")]
 pub(crate) use preflight::run as android_preflight;
 
 fn conn_key(outbound: u8, domain: u32, ipver: u32) -> u32 {

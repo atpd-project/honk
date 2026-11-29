@@ -60,7 +60,7 @@ The five rows whose Key is `— (not settable in dae syntax)` are internal field
 | `lan_interface` | `lan_interface` | `[]` | Comma-separated LAN interfaces whose hooks intercept forwarded traffic; see [Interface semantics](#interface-semantics). |
 | `wan_interface` | `wan_interface` | `[]` | Comma-separated WAN interfaces whose hooks intercept host-originated TCP and UDP; see [Interface semantics](#interface-semantics). |
 | `auto_config_kernel_parameter` | `auto_config_kernel_parameter` | `false` | Compatibility switch for automatic sysctl setup; see [`auto_config_kernel_parameter`](#auto_config_kernel_parameter). |
-| `nfqueue_enable` | `nfqueue_enable` | `true` | NFQUEUE hold for ambiguous LAN-forwarded UDP; see [`nfqueue_enable`](#nfqueue_enable). |
+| `nfqueue_enable` | `nfqueue_enable` | Linux: `true`; Android: `false` | NFQUEUE hold for ambiguous LAN-forwarded UDP; see [`nfqueue_enable`](#nfqueue_enable). |
 | `data_dir` | `data_dir` | `"/var/lib/honk"` | Root for generated state and relative runtime assets; see [Data directory and asset paths](#data-directory-and-asset-paths). |
 | `store_subscribe` | `store_subscribe` | `true` | Persist each last valid subscription body in `data_dir/state/honk.db` for startup recovery; reload carries active nodes without reading stored bodies. |
 | `tcp_check_url` | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | TCP/HTTP health-check URLs; see [`tcp_check_url`](#tcp_check_url). |
@@ -164,6 +164,8 @@ Hosts running systemd-networkd should prefer the explicit `IPv6AcceptRA=yes` in 
 
 Holds ambiguous LAN-forwarded UDP originals in NFQUEUE until userspace reaches a terminal decision. The setting requires the real eBPF backend.
 
+Android defaults this setting to `false` and supports device-local WAN interception only. Even explicit `true` is disabled with a warning at Android startup, before any NFQUEUE/nftables probe or installation. A default-false startup does not record a downgrade: a later reload requesting `true` is rejected as restart-required. If startup explicitly requested `true`, the recorded downgrade keeps subsequent requests effectively false. Restarting on Android never enables NFQUEUE. Ordinary Linux retains its `true` default.
+
 The startup downgrade logs `NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled` with a `reason` field: `the mock eBPF backend was selected`, `honk-core was built without the ebpf feature`, or the fixed-queue preflight error. honk leaves the configuration file unchanged and keeps the setting off for the process.
 
 After the singleton instance handoff, honk logs a warning and disables the setting for the process, without rewriting the configuration, when the fixed queue is unavailable or a pre-admission queue, rules or health check fails. Installing the queue reclaims the reserved nftables table.
@@ -172,7 +174,7 @@ Persistent token-generation recovery failures and [post-admission failures](../d
 
 `experimental.udp_nfqueue.enabled` is deprecated; use `nfqueue_enable` instead. The old spelling is accepted with a migration warning, and `nfqueue_enable` wins when both are present.
 
-A write or reload may still request `nfqueue_enable: true` while the effective value stays disabled, but only after an actual downgrade. A request that omits the key counts too, because its default is `true`. The downgrade is either an early startup downgrade (mock, no `ebpf` feature, or a failed fixed-queue preflight) or a late queue, rules or health downgrade before datapath admission. The requested source stays unchanged, but effective `false` persists for the process lifetime. Nothing retries activation automatically, so a restart is required to try again. Without a downgrade, toggles remain restart-only. [Common reload normalization](../design/control-plane.md#reload-and-runtime-generations) runs before fingerprint/no-op checks; native pre-write checks apply the same rule.
+A write or reload may still request `nfqueue_enable: true` while the effective value stays disabled, but only after an actual downgrade. On Linux, a request that omits the key counts too, because its default is `true`. The downgrade is either an early startup downgrade (Android, mock, no `ebpf` feature, or a failed fixed-queue preflight) or a late queue, rules or health downgrade before datapath admission. The requested source stays unchanged, but effective `false` persists for the process lifetime. Nothing retries activation automatically; on supported Linux hosts, restart to try again. Without a downgrade, toggles remain restart-only. [Common reload normalization](../design/control-plane.md#reload-and-runtime-generations) runs before fingerprint/no-op checks; native pre-write checks apply the same rule.
 
 In `0.1.0-beta.4` and earlier, an actual startup downgrade did not relax the restart-required check for this field. A write or reload that requested `true`, including one that omitted the key, was refused as needing a restart, also after a restart. Setting `nfqueue_enable: false` in the source was the only way to write.
 

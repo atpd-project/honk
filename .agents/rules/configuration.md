@@ -56,7 +56,11 @@ global {
 Legacy `experimental { udp_nfqueue { enabled: ... } }` warns and migrates to `global.nfqueue_enable`; serialization omits the removed section.
 Removed `experimental.cache_file` keys (`path`, `cache_id`, `store_fakeip`) are `skip_serializing` legacy fields: they warn `legacy-cache-file` at parse and seed, have no effect, and only `legacy_cache_file()` reads `path`/`cache_id`, for the one-time `cache.db` import.
 
-Default on; restart-required unless an actual early or late pre-admission startup
+Default on for Linux, off for Android. Android startup also disables explicit
+true with a warning before any NFQUEUE/nftables probe. Default-false startup
+records no downgrade, so a later true reload remains restart-required; explicit
+true startup records a downgrade and later requests normalize to false.
+Restart-required unless an actual early or late pre-admission startup
 downgrade was recorded. Mock/no-`ebpf`, failed fixed-queue preflight, or pre-admission
 queue/rules/health failure warns and disables staging for this process. Common reload
 normalization before fingerprint/no-op and shared native pre-write/full-validation

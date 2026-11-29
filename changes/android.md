@@ -6,6 +6,7 @@ Added
 
 Fixed
 
+- Android configuration defaults NFQUEUE off; startup continues to disable explicit enablement without probing or installing NFQUEUE/nftables.
 - NFQUEUE nftables transactions no longer wait indefinitely for batch-end acknowledgements that Linux 6.6 does not send.
 - DNS responses that preserve a question but change its ASCII letter case are accepted.
 - Android kernel release suffixes are accepted after either the minor or patch version.

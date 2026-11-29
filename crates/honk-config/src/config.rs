@@ -114,7 +114,7 @@ pub struct GlobalConfig {
     pub auto_config_kernel_parameter: bool,
     /// Enable held-first-packet NFQUEUE staging for ambiguous LAN-forwarded UDP.
     /// This process-scoped setting requires the real eBPF backend and a restart.
-    #[serde(default = "crate::types::default_true")]
+    #[serde(default = "default_nfqueue_enable")]
     pub nfqueue_enable: bool,
     /// Root for generated state and relative runtime-supplied assets.
     #[serde(default = "default_data_dir")]
@@ -422,6 +422,16 @@ fn default_data_dir() -> String {
 fn default_store_subscribe() -> bool {
     true
 }
+const fn default_nfqueue_enable() -> bool {
+    !cfg!(target_os = "android")
+}
+
+#[cfg(target_os = "android")]
+const _: () = assert!(
+    !default_nfqueue_enable(),
+    "Android NFQUEUE must default to disabled"
+);
+
 fn default_max_concurrent_dials() -> usize {
     64
 }
@@ -448,7 +458,7 @@ impl Default for GlobalConfig {
             lan_interface: vec![],
             wan_interface: vec![],
             auto_config_kernel_parameter: false,
-            nfqueue_enable: true,
+            nfqueue_enable: default_nfqueue_enable(),
             data_dir: default_data_dir(),
             store_subscribe: default_store_subscribe(),
             tcp_check_url: default_tcp_check_urls(),

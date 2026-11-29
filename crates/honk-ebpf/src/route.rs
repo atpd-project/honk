@@ -310,6 +310,13 @@ pub fn captured_generation(trace_id: u32) -> u64 {
         .map_or(0, |value| unsafe { (*value).output.generation })
 }
 
+// Keep the fixed stores in one verifier frame instead of lengthening every
+// routing caller enough for LLVM to introduce extra long backward branches.
+#[inline(never)]
+unsafe fn zero_routing_input(input: *mut RoutingInput) {
+    unsafe { zero_in_place_volatile(input) };
+}
+
 /// Build the fixed input used by both LAN and WAN routing paths.
 ///
 /// Addresses are copied as wire bytes. Ports are host-order integers. The
@@ -324,7 +331,7 @@ pub fn build_input(
     ip_version: u8,
     is_wan: bool,
 ) {
-    unsafe { zero_in_place_volatile(input as *mut RoutingInput) };
+    unsafe { zero_routing_input(input as *mut RoutingInput) };
     input.src_ip = *tuples.five.src_ip.as_bytes();
     input.dst_ip = *tuples.five.dst_ip.as_bytes();
     input.src_port = tuples.five.src_port as u32;

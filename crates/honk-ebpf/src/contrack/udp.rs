@@ -300,7 +300,7 @@ fn __mark_udp_seen(
     };
     let has_rt = args.has_routing();
 
-    unsafe { core::ptr::write_bytes(output, 0, 1) };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(output) };
     let new_state = unsafe { &mut *output };
     new_state.is_wan_ingress_direction = (is_wan_ingress_direction != 0) as u8;
     new_state.state = UdpDecisionState::None as u8;

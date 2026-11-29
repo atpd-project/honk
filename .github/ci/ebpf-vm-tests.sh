@@ -72,6 +72,11 @@ for real_test in \
   test "$("$HONK_CORE_TEST_BIN" "$real_test" --exact --ignored --list --format terse)" = "$real_test: test"
 done
 registration_test=ebpf::real::socket_registration::tests::userspace_registration_preserves_socket_lifetime_and_first_owner
+if test "$HONK_CI_VM_LANE" = android66-full; then
+  bash "$repo/.github/ci/check-socket-probe-ablation.sh" \
+    "${HONK_CI_SOCKET_PROBE_ABLATION_BIN:?missing old-address probe executable}" \
+    "$registration_test" "$log_dir/honk-core-socket-probe-ablation.log"
+fi
 test "$("$HONK_CORE_TEST_BIN" "$registration_test" --exact --ignored --list --format terse)" = "$registration_test: test"
 "$HONK_CORE_TEST_BIN" "$registration_test" --exact --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-socket-registration.log"

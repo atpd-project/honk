@@ -109,6 +109,37 @@ mod tests {
             error.raw_os_error().is_some(),
             "preserve non-EEXIST syscall errors"
         );
+        ownership_probe_without_external_route();
+    }
+
+    fn ownership_probe_without_external_route() {
+        std::thread::spawn(|| {
+            nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET).unwrap();
+            let mut netlink = crate::netlink::NlSock::new().unwrap();
+            let (loopback, _) = netlink.get_link("lo").unwrap();
+            netlink.set_link_up(loopback, true).unwrap();
+            let external = socket2::Socket::new(
+                socket2::Domain::IPV4,
+                socket2::Type::DGRAM,
+                Some(socket2::Protocol::UDP),
+            )
+            .unwrap();
+            let address: std::net::SocketAddr = "1.1.1.1:53".parse().unwrap();
+            assert_eq!(
+                external
+                    .connect(&address.into())
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::ENETUNREACH)
+            );
+            let (_, btf) = crate::ebpf::real::btf::load_kernel().unwrap();
+            let bpf = super::super::preflight::diagnostic_object(crate::DEFAULT_BPF_OBJECT, &btf)
+                .unwrap();
+            check_round_trip(bpf.map("SOCKET_IDENTITY").unwrap(), 256)
+                .expect("ownership probe must not require an external route");
+        })
+        .join()
+        .unwrap();
     }
 }
 
@@ -139,7 +170,7 @@ impl SocketRegistrar for OwnedSocketRegistrar {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(super) fn check_round_trip(map: &Map, mark: u32) -> anyhow::Result<()> {
     use anyhow::Context as _;
     let registrar = OwnedSocketRegistrar::from_map(map)?;
@@ -153,7 +184,12 @@ pub(super) fn check_round_trip(map: &Map, mark: u32) -> anyhow::Result<()> {
         .register(socket.as_fd())
         .context("register Android probe socket")?;
     socket
-        .connect(&"1.1.1.1:53".parse::<std::net::SocketAddr>().unwrap().into())
+        .connect(
+            &"127.0.0.1:9"
+                .parse::<std::net::SocketAddr>()
+                .unwrap()
+                .into(),
+        )
         .context("connect Android ownership probe without sending")?;
     let observed = socket.mark().context("read Android probe SO_MARK")?;
     println!(

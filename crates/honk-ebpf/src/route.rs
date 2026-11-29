@@ -228,7 +228,7 @@ pub fn route(
     output: &mut KernelRouteOutput,
 ) -> Result<(RoutingDecision, u64), c_long> {
     let (status, decision, generation) =
-        evaluate_policy::<false>(input, pname, false, flags, output);
+        evaluate_policy::<true>(input, pname, false, flags, output);
     if status == 0 {
         Ok((decision, generation))
     } else if status < 0 {
@@ -239,9 +239,6 @@ pub fn route(
 }
 
 /// Invoke the committed policy for a LAN packet without process metadata.
-///
-/// The separate entry keeps the LAN reset shape independent from the
-/// equivalent WAN reset compiled by [`route`].
 #[inline(always)]
 pub fn route_lan(
     input: &mut RoutingInput,

@@ -10,6 +10,7 @@ fn android_kernel_release_suffix_preserves_patch_version() {
     assert_eq!(parse_kernel_release("not-a-version"), None);
 }
 
+mod android_sockets;
 mod attachment;
 mod bindings;
 mod btf_source;

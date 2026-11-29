@@ -836,6 +836,17 @@ fn do_tproxy_wan_egress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     {
         return Err(TC_ACT_OK);
     }
+    if crate::maps::ANDROID_SOCKET_OWNERSHIP.load() != 0
+        && socket_identity::lookup(ctx).is_some_and(|identity| {
+            param.control_plane_pid != 0 && identity.pid == param.control_plane_pid
+        })
+    {
+        return Err(if mark & honk_ebpf_common::NFQUEUE_PENDING_MARK != 0 {
+            TC_ACT_SHOT
+        } else {
+            TC_ACT_OK
+        });
+    }
     // TCP fence/expiry refusal happens inside conntrack and its post-miss check.
     if pkt.l4proto != IPPROTO_TCP && crate::contrack::tuple_unavailable(&pkt.tuples.five) {
         return Err(TC_ACT_SHOT);

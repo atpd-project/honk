@@ -152,6 +152,9 @@ impl InterfaceState {
         topology: &Topology,
         now: tokio::time::Instant,
     ) -> Vec<SysctlWrite> {
+        if cfg!(target_os = "android") {
+            return Vec::new();
+        }
         self.sysctl.claim(plan, topology, now)
     }
 

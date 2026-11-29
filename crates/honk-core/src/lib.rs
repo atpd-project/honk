@@ -937,6 +937,37 @@ async fn abort_startup(
     error
 }
 
+async fn prepare_startup_subscriptions(
+    config: &mut honk_config::Config,
+    store: Option<subscription::SubscriptionStore>,
+    diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
+) -> anyhow::Result<(
+    subscription::SubscriptionSupervisor,
+    config_diagnostics::DiagnosticBuckets,
+)> {
+    let mut supervisor =
+        subscription::SubscriptionSupervisor::prepare(config, store, diagnostics).await?;
+    let diagnostics = supervisor.take_startup_diagnostics();
+    *config = config
+        .clone()
+        .assemble(honk_config::parser::resolve_group_filters)
+        .map_err(|error| anyhow::anyhow!("invalid assembled configuration: {error}"))?;
+    for group in &config.groups {
+        info!(
+            "Group '{}' resolved {} node(s)",
+            group.name,
+            group.nodes.len()
+        );
+    }
+    info!(
+        "Loaded {} nodes, {} groups, {} routing rules",
+        config.nodes.len(),
+        config.groups.len(),
+        config.routing.rules.len()
+    );
+    Ok((supervisor, diagnostics))
+}
+
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
     #[cfg(feature = "native-api")]
     let started_at = std::time::SystemTime::now();
@@ -989,6 +1020,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         );
         #[cfg(not(feature = "dns-syslog"))]
         audit::validate_config(&config.global)?;
+        platform::validate_android_datapath_config(
+            &config,
+            cfg!(target_os = "android") && !mock_mode,
+        )?;
         let requested_data_dir = PathBuf::from(&config.global.data_dir);
         let (runtime_data_dir, data_dir_creation_error) =
             prepare_runtime_data_dir(&requested_data_dir)?;
@@ -1222,35 +1257,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         &degradations,
     );
     let state_db = claimed.state_db;
-
-    // A valid stored body makes network refresh non-blocking for startup.
-    // Missing subscriptions still get the bounded first-fetch grace period;
-    // every fetch continues in the background after the control plane starts.
-    let mut subscription_supervisor = subscription::SubscriptionSupervisor::prepare(
-        &mut config,
-        claimed.subscriptions,
-        diagnostics,
-    )
-    .await?;
-    let startup_diagnostics = subscription_supervisor.take_startup_diagnostics();
-
-    config = config
-        .assemble(honk_config::parser::resolve_group_filters)
-        .map_err(|error| anyhow::anyhow!("invalid assembled configuration: {error}"))?;
-    for group in &config.groups {
-        info!(
-            "Group '{}' resolved {} node(s)",
-            group.name,
-            group.nodes.len()
-        );
-    }
-
-    info!(
-        "Loaded {} nodes, {} groups, {} routing rules",
-        config.nodes.len(),
-        config.groups.len(),
-        config.routing.rules.len()
-    );
+    let deferred_subscriptions = cfg!(target_os = "android") && !mock_mode;
+    let mut subscription_inputs = Some((claimed.subscriptions, diagnostics));
+    let mut prepared_subscriptions = if deferred_subscriptions {
+        None
+    } else {
+        let (store, diagnostics) = subscription_inputs.take().unwrap();
+        Some(prepare_startup_subscriptions(&mut config, store, diagnostics).await?)
+    };
 
     // The old instance owns queue 320 until this lock is released. Check
     // NFQUEUE only after the handoff so a transient busy result cannot turn
@@ -1259,7 +1273,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 
     #[cfg(feature = "ebpf")]
     let _dae0_guard;
-    if !mock_mode {
+    if !mock_mode && !cfg!(target_os = "android") {
         // QUIC socket headroom: the default 208 KiB rmem/wmem caps a
         // ~1ms-RTT QUIC path at ~2 Gbps (setsockopt is clamped to 2×max).
         // Raise the ceiling so the 8 MiB SO_RCVBUF/SO_SNDBUF requests in
@@ -1320,6 +1334,16 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     };
     #[cfg(feature = "ebpf")]
     let mut ebpf_backend = ebpf_backend;
+
+    // First-fetch tasks may outlive the startup grace period. The Android
+    // registrar must therefore exist before any subscription opens a socket.
+    let (mut subscription_supervisor, startup_diagnostics) =
+        if let Some(prepared) = prepared_subscriptions.take() {
+            prepared
+        } else {
+            let (store, diagnostics) = subscription_inputs.take().unwrap();
+            prepare_startup_subscriptions(&mut config, store, diagnostics).await?
+        };
 
     if !mock_mode {
         #[cfg(feature = "ebpf")]

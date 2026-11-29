@@ -59,7 +59,8 @@ jobs:
             startup_lifecycle_tests::waited_instance_handoff_publishes_a_parseable_pid \
             startup_lifecycle_tests::locked_instance_rechecks_the_retained_directory_entry \
             startup_lifecycle_tests::android_check_refuses_mock_before_reading_any_paths \
-            startup_lifecycle_tests::android_check_refuses_unsupported_build_without_config_or_database
+            startup_lifecycle_tests::android_check_refuses_unsupported_build_without_config_or_database \
+            control::dns_listener::tests::socket_registration_failure_prevents_host_dns_bind
           do
             listing=$(cargo test "${common[@]}" "$test" -- --exact --list --format terse)
             grep -qx "$test: test" <<< "$listing"
@@ -73,6 +74,19 @@ jobs:
             startup_lifecycle_tests::locked_instance_rechecks_the_retained_directory_entry -- --exact
           cargo test --locked -p honk-core --lib --no-default-features \
             startup_lifecycle_tests::android_check -- --test-threads=1
+          admission=control::tests::android_admission::android_profile_rejects_public_reload_before_publication
+          listing=$(cargo test "${common[@]}" "$admission" -- --exact --list --format terse)
+          grep -qx "$admission: test" <<< "$listing"
+          cargo test "${common[@]}" "$admission" -- --exact
+          cargo test "${common[@]}" control::dns_listener::tests::socket_registration_failure_prevents_host_dns_bind -- --exact
+          registrar=util::socket_registration::tests::socket_registration_owns_admission_and_teardown
+          listing=$(cargo test --locked -p honk-outbound --lib --no-default-features "$registrar" -- --exact --list --format terse)
+          grep -qx "$registrar: test" <<< "$listing"
+          cargo test --locked -p honk-outbound --lib --no-default-features "$registrar" -- --exact
+          audit=audit::transport::tests::socket_registration_failure_prevents_audit_connect
+          listing=$(cargo test "${common[@]}" --features dns-syslog "$audit" -- --exact --list --format terse)
+          grep -qx "$audit: test" <<< "$listing"
+          cargo test "${common[@]}" --features dns-syslog "$audit" -- --exact
 
   build-ebpf:
     name: build same-revision eBPF object

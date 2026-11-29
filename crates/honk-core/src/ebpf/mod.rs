@@ -446,6 +446,11 @@ pub(crate) fn record_pname_routing(
 
 #[async_trait]
 pub trait EbpfBackend: Send + Sync {
+    /// Reject configurations whose semantics this datapath cannot implement.
+    fn validate_runtime_config(&self, _config: &honk_config::Config) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Bounded readonly kernel/owner facts; never repairs or reopens the datapath.
     fn observe_datapath(&self) -> DatapathObservation {
         DatapathObservation::unknown(DatapathKind::Unknown)

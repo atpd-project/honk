@@ -6,6 +6,25 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpSocket, TcpStream};
 
+#[test]
+fn socket_registration_failure_prevents_host_dns_bind() {
+    if crate::test_support::run_exact_in_child(
+        "HONK_ANDROID_SOCKET_TEST_CHILD",
+        "control::dns_listener::tests::socket_registration_failure_prevents_host_dns_bind",
+    ) {
+        return;
+    }
+    struct Refuse;
+    impl honk_outbound::util::SocketRegistrar for Refuse {
+        fn register(&self, _: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        }
+    }
+    let _guard = honk_outbound::util::install_socket_registrar(Arc::new(Refuse)).unwrap();
+    let error = bind_udp_listener("127.0.0.1:0".parse().unwrap()).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+}
+
 #[cfg(feature = "native-api")]
 mod native_dns;
 #[cfg(feature = "dns-syslog")]

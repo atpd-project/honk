@@ -138,15 +138,22 @@ honk-core --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
 檢查後結束。`--bpf-object` 等父層引數放在 `android-check` 前；拒絕 `--mock-ebpf`。
 
 命令驗證物件配置和執行中核心的 BTF，載入 17 個必要程式，查詢 6 個根 cgroup
-掛鉤及迴路介面兩個方向的 TCX，並檢查帶標記 UDP socket 的 connect/readback，
+掛鉤及迴路介面兩個方向的 TCX，並檢查帶標記 UDP socket 在 connect 前後的身分儲存，
 不傳送資料報。逐項列印獨立失敗及 verifier 輸出；任一檢查失敗皆以非零狀態結束。
 程式載入使用模擬的 comm 參數：啟用 IPv6、命名空間 ID 為 0、cookie 為 1、
-`redirect_peer=0`。argv 擷取及其他執行參數組合仍未驗證。
+`redirect_peer=0`。啟用非零 PID 的 Android socket 所有權分支。標記遭改寫會回報，
+身分儲存仍有效時不因此失敗。argv 擷取及其他執行參數組合仍未驗證。
 
 map 和程式皆為匿名資源，結束時釋放。命令不建立 pin、link、命名空間、路由或
-防火牆規則，不改 sysctl 或 SELinux；發現外部獨占 cgroup 掛鉤時回報失敗。
+防火牆規則，不改 sysctl 或 SELinux。netd 的五個身分掛鉤僅作資訊顯示，
+只有外部獨占 sock_ops 掛鉤會造成共存檢查失敗。
 檢查不涵蓋路由擴充、掛接或轉發，也不會繞過正常啟動的核心版本門檻，Linux 6.6
 亦同。
+
+Android 實模式只支援本機 WAN 攔截，在啟動和重新載入時拒絕 LAN 介面、正反程序
+名稱規則及非零 direct 路由標記。僅在 I/O 前登記 honk 自己的 socket，保留 netd
+身分掛鉤。不改主機轉發、緩衝上限和 WAN accept_ra/rp_filter；仍設定自有 dae0/daens。
+這不代表 Android 轉發已驗證：降低核心門檻前仍需真機及 6.6/6.12 VM 驗證。
 
 #### reload
 

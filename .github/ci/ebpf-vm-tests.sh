@@ -63,6 +63,7 @@ for real_test in \
   ebpf::real::tests::bindings::framing::gre_binds_l3_only_when_point_to_point \
   ebpf::real::tests::bindings::framing::collect_md_gre_binds_l3 \
   ebpf::real::tests::mandatory_helpers::mandatory_programs_call_no_probe_read_helper \
+  ebpf::real::tests::android_sockets::owned_sockets_bypass_before_tuple_publication_without_identity_hooks \
   ebpf::real::tests::socket_identity::occupied_sock_ops_slot_refuses_startup_without_leaving_links \
   ebpf::real::receive_trace::tests::receive_trace_family_failure_is_isolated \
   ebpf::real::receive_trace::tests::receive_trace_registration_loss_and_successful_zero_byte \
@@ -70,6 +71,10 @@ for real_test in \
   ebpf::real::receive_trace::tests::receive_trace_ignores_other_processes; do
   test "$("$HONK_CORE_TEST_BIN" "$real_test" --exact --ignored --list --format terse)" = "$real_test: test"
 done
+registration_test=ebpf::real::socket_registration::tests::userspace_registration_preserves_socket_lifetime_and_first_owner
+test "$("$HONK_CORE_TEST_BIN" "$registration_test" --exact --ignored --list --format terse)" = "$registration_test: test"
+"$HONK_CORE_TEST_BIN" "$registration_test" --exact --ignored --test-threads=1 \
+  2>&1 | tee "$log_dir/honk-core-socket-registration.log"
 "$HONK_CORE_TEST_BIN" ebpf::real::receive_trace::tests --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-receive-trace.log"
 route_health_test=ebpf::real::routing::tests::dns_ownership::health::accepted_prefix_failure_updates_real_tc_admission

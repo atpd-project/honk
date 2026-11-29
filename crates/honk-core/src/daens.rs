@@ -155,7 +155,8 @@ pub(crate) fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     let _ = nl.addr_op(false, dae0_idx, netlink::FAM_V6, &host_v6.octets(), 64);
     let _ = nl.addr_op(true, dae0_idx, netlink::FAM_V6, &host_v6.octets(), 64);
 
-    // Enable IPv6 forwarding so daens-originated IPv6 packets reach the LAN.
+    // LAN replies need host forwarding. Android supports WAN-only RX reinjection.
+    #[cfg(not(target_os = "android"))]
     let _ = set_sysctl("net.ipv6.conf.all.forwarding", "1");
 
     Ok((guard, setup))
@@ -313,8 +314,8 @@ pub(crate) fn setup_daens_namespace(tproxy_mark: u32, tproxy_port: u16) -> anyho
         .map_err(|e| anyhow::anyhow!("host neighbour for daens peer: {e}"))?;
     let _ = nl.neigh_replace(dae0_idx, FAM_V6, &peer_v6.octets(), &peer_mac);
 
-    // Make sure the host forwards traffic between dae0 and the LAN/WAN
-    // interfaces; this is required for the SYN-ACK path back to the client.
+    // WAN-only Android replies re-enter the original interface's RX path.
+    #[cfg(not(target_os = "android"))]
     set_sysctl("net.ipv4.ip_forward", "1")
         .map_err(|e| anyhow::anyhow!("enable net.ipv4.ip_forward: {e}"))?;
 

@@ -50,6 +50,24 @@ The separate 6.1 descriptor test is additional evidence, not a 6.6 substitute.
 The platform-specific approach received an independent conditional pre-code
 approval; the full parent gates remain the condition for implementation.
 
+The repeated pre-code review at `25044130` also requires target-specific
+compile-time assertions against the literal floors. Both production and test
+fallback consume one selected constant; the NDK build must therefore check
+the actual Android selection, not just compile an unused pure helper. Preserve
+the Linux guest's exact three-field guard and test every mismatched marker
+against both platform defaults. Remotely ablate the Android helper branch and
+the production target selection separately, restoring each source before the
+next build. Neither ablation may alter the guest guard or Linux floor.
+
+The admission inventory also found the Android-only phase-0 guard at
+`crates/honk-core/src/ebpf/real/preflight.rs:289` (`25044130`). The actual
+startup path from `lib.rs:1226` reaches that literal 6.12 check before backend
+attachment. Replace this duplicate with the same `kernel::require_supported`
+call used by attachment and routing; otherwise changing the shared floor
+would still reject the 6.6 device. Keep this check before object/BTF loading
+and every network mutation. The existing device refusal at this guard is the
+regression baseline; verify the corrected path with final-artifact startup.
+
 ## Prerequisite fixture repair
 
 The parent run `46258661414` passed userspace tests and the NDK artifact gates,
@@ -69,3 +87,45 @@ Commit: Recognize both exact BPF-link descriptor names without restoring the
 unsafe fdinfo read. Keep all lifecycle/count assertions; their ten failures
 in this run are the regression baseline. Rerun the complete remote gates.
 Production behavior, link attachment and kernel admission remain unchanged.
+
+## Independent remote kernel feedback
+
+Risk: Medium, CI-only. At `25044130`, `.github/workflows/android.yml`
+serializes the 6.6, 6.12 and 6.1 gates in one job. A failure or timeout in 6.6
+skips both other kernels, withholding independent regression evidence.
+Commit: Run the three existing kernel launchers in independent matrix jobs.
+Keep fail-fast disabled, the complete setup/unit/object gates and the exact
+guest guards. Use lane-specific failure artifact names and log paths. Allow
+65 minutes for the 6.6 full guest, retain 45 for 6.12 and 15 for 6.1, with a
+100-minute setup-inclusive job budget. A timeout is still a failure, never a
+test quarantine. Check the workflow structure and exact command/lane mapping;
+no production behavior is changed, so packet hunk ablation is inapplicable.
+Do not push while the current parent run can still supply evidence.
+
+The independent pre-code review found that the 6.1 launcher depends on the
+earlier lanes to create `target/kernel-test-bins.env`. Make it invoke the
+existing compiler-only executable preparation itself before booting its guest.
+Verify this with the existing preparation stub, shell syntax checks and static
+matrix/step-preservation assertions; do not run ignored tests on the host.
+
+## Linux 6.6 nftables transaction acknowledgements
+
+Risk: High. Parent `25044130`; upstream base `467cfa77` has the same
+`crates/honk-nfqueue/src/rules.rs` contract. The first fragmented-DNS test
+starts NFQUEUE, which installs a three-operation nftables batch and waits for
+four ACKs. Linux v6.6 `net/netfilter/nfnetlink.c::nfnetlink_rcv_batch` jumps
+directly to commit on BATCH_END and does not acknowledge successful batch
+ends. Linux v6.12 acknowledges them. The 6.6 watchdog shows a netlink receive
+wait before the listener thread exists; it is not slow packet validation.
+
+Commit: Request and await ACKs only for the nftables operations, preserving the
+atomic batch and conservative error handling on both kernels. Request no ACK
+on BATCH_END and expect three for installation, one for deletion. Keep BEGIN
+without ACK. All ACKs are delivered after commit; commit errors retain their
+existing fatal response path. Do not change queue flags, signatures, rules,
+producer fencing, teardown order or packet checksums. Update the wire-contract
+tests, changelog and evidence, and run the complete 6.6/6.12 guests remotely.
+Before implementation obtain independent review of both kernel response paths.
+For the changed ACK flag prove the wire-contract assertion rejects the old
+flag; for the wait counts use bounded remote regression/ablation against the
+real guest, preserving no-ACK-at-END behavior. No local compilation.

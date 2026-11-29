@@ -15,7 +15,6 @@ use crate::{
     },
 };
 use aya_ebpf_bindings::helpers::{bpf_ktime_get_ns, bpf_spin_lock, bpf_spin_unlock};
-use core::mem;
 use honk_ebpf_common::{
     RoutingMeta, TASK_COMM_LEN,
     conn::{
@@ -50,6 +49,9 @@ pub struct ConntrackArgs {
     tcp_padding: [u8; 4],
 }
 
+const _: () = assert!(core::mem::size_of::<ConntrackArgs>() == 56);
+const _: () = assert!(core::mem::align_of::<ConntrackArgs>() == 8);
+
 impl ConntrackArgs {
     #[inline(always)]
     fn has_routing(&self) -> bool {
@@ -75,7 +77,9 @@ impl ConntrackArgs {
         mac: Option<&[u8; 6]>,
         pname: Option<&[u8; TASK_COMM_LEN]>,
     ) {
-        *self = unsafe { mem::zeroed() };
+        // The per-CPU slot is exclusive; fixed stores avoid a byte-clearing
+        // loop across the older verifier's routing histories.
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(core::ptr::from_mut(self)) };
         self.dscp = dscp;
         self.pid = pid;
 

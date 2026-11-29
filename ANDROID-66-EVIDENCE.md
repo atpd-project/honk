@@ -100,3 +100,41 @@ links. The binary-info helper filtered for only `anon_inode:bpf-link`, whereas
 `bpf_link_prime` creates `anon_inode:bpf_link`. Recognize both exact names,
 retain the binary info query and all assertions, then repeat the full gates.
 Routing/netns, 6.12 and 6.1 were not reached in this run.
+
+## Prepared device forwarding lab
+
+At `25044130`, the complete remote 6.6 gate is still running in
+[Action 46262240377](https://github.com/CHIZI-0618/honk/actions/runs/46262240377).
+Its object, Android portability and NDK/ELF/package jobs passed. This is not a
+completed VM gate, and the production admission floor remains unchanged.
+
+The exact device again passed the 17 anonymous program loads with Android
+socket ownership enabled and default mark 256. Netd hook IDs remain
+21/25/26/29/30, flags zero, and sock_ops is empty. These checks attach nothing.
+
+A private network/mount-namespace baseline has verified exact HTTP payloads
+over IPv4 and IPv6, UDP echo over both families, and an A-record lookup against
+the test-only DNS server. A bounded, address/port-restricted test SOCKS5 peer
+also carried IPv4 and IPv6 HTTP payloads to those same private targets. Its
+reply alone is not target-connect evidence; the matching HTTP body is required.
+After the SOCKS5 baseline, no process retained the experiment's mount namespace
+`mnt:[4026536035]`. Host dae0/h66w were absent, IPv4/IPv6 forwarding were zero,
+and SELinux remained Enforcing. No honk engine ran in these baseline checks.
+
+The lab now prepares actual-engine TCP proxy and UDP direct-relay evidence,
+flow-demand activation and per-flow detail capture before shutdown, a block and
+restore reload sequence, and outer finally-based hook/system/namespace checks.
+The early Android preflight still has its own literal 6.12 guard; it must use
+shared admission when the planned Android floor change is implemented.
+# Parent gate result at 25044130
+
+Run `46262240377` completed with the NDK/ELF/package, runtime portability and
+same-revision object jobs passing. The complete 6.6 guest passed all 53 real
+backend tests, socket registration, receive tracing and the exact TCP/UDP
+route-health selections. Its routing suite then blocked in
+`fragmented_dns_bad_checksum_drops_without_poisoning_the_queue` and hit the
+45-minute step timeout. The watchdog artifact shows a test thread blocked in
+`netlink_recvmsg`, not continued verifier work. The guest also reported an
+LPM-trie UBSAN warning; this remains an unresolved kernel-specific finding.
+Neither the complete 6.6 gate nor 6.12/6.1 gates passed in this run (the latter
+two were skipped by the serial job). Production kernel admission is unchanged.

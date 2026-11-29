@@ -70,6 +70,16 @@ Upstream v6.6 `net/core/bpf_sk_storage.c::bpf_sk_storage_charge` reads the globa
 The exact lane, expected release, actual release and initial-netns identity are
 checked before opening the legacy global control. This is never a device test.
 
+The same 6.6.0 guest reported a kernel UBSAN warning in
+`bpf_link_show_fdinfo`: TCX link type 11 indexed a ten-element name table.
+The test link counters read every FD's textual info, triggering the old kernel
+bug. Replace only those test counters with `BPF_OBJ_GET_INFO_BY_FD` after
+selecting `anon_inode:bpf-link` descriptors. Native memory telemetry already
+filters for map/program descriptors before reading their info, and does not
+read link info. The rerun must preserve the exact link lifecycle assertions
+and confirm this warning is gone. No claim about all older vendor kernels
+follows from avoiding the diagnostic path.
+
 Real-device engine startup, TCX/EXT attachment, IPv4/IPv6 TCP/UDP/DNS forwarding,
 network changes and cleanup remain untested. Behavioral hunk ablations for the
 socket-ownership slices remain unrun. The old failing object supplies the WAN

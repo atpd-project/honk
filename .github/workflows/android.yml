@@ -92,6 +92,15 @@ jobs:
         shell: bash
         run: python3 .github/ci/test-nft-ack-compat.py
 
+      - name: Test configuration defaults and compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          test=parser::tests::parser_tests::nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent
+          listing=$(cargo test --locked -p honk-config --lib "$test" -- --exact --list --format terse)
+          grep -qx "$test: test" <<< "$listing"
+          cargo test --locked -p honk-config
+
   build-ebpf:
     name: build same-revision eBPF object
     runs-on: ubuntu-24.04
@@ -450,6 +459,10 @@ jobs:
       - name: Build honk-core with Android NDK
         shell: bash
         run: ci/build-android.sh
+
+      - name: Check Android NFQUEUE default ablation and restore normal binary
+        shell: bash
+        run: python3 ci/test-android-nfqueue-default.py
 
       - name: Package Android artifact
         shell: bash

@@ -64,6 +64,10 @@ pub(crate) struct NftRuleset {
 impl NftRuleset {
     pub(crate) fn install() -> Result<Self, RulesError> {
         let socket = netlink::open_socket(false)?;
+        Self::install_on_socket(socket)
+    }
+
+    fn install_on_socket(socket: OwnedFd) -> Result<Self, RulesError> {
         let mut ruleset = Self {
             socket,
             sequence: 1,
@@ -74,7 +78,7 @@ impl NftRuleset {
         ruleset.remove_owned_table()?;
         let sequence = ruleset.next_sequence();
         let request = build_install_batch(sequence);
-        netlink::send_and_acks(ruleset.socket.as_raw_fd(), &request, sequence, 4)?;
+        netlink::send_and_acks(ruleset.socket.as_raw_fd(), &request, sequence, 3)?;
         ruleset.installed = true;
         Ok(ruleset)
     }
@@ -93,7 +97,7 @@ impl NftRuleset {
     fn remove_owned_table(&mut self) -> Result<(), RulesError> {
         let sequence = self.next_sequence();
         let request = build_delete_batch(sequence);
-        match netlink::send_and_acks(self.socket.as_raw_fd(), &request, sequence, 2) {
+        match netlink::send_and_acks(self.socket.as_raw_fd(), &request, sequence, 1) {
             Ok(()) => Ok(()),
             Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(()),
             Err(error) => Err(error.into()),
@@ -177,10 +181,11 @@ fn put_batch_begin(buffer: &mut Vec<u8>, sequence: u32) {
 }
 
 fn put_batch_end(buffer: &mut Vec<u8>, sequence: u32) {
+    // Linux 6.6 acknowledges operations after commit, but not BATCH_END.
     let start = netlink::put_message_header(
         buffer,
         netlink::NFNL_MSG_BATCH_END,
-        netlink::NLM_F_REQUEST | netlink::NLM_F_ACK,
+        netlink::NLM_F_REQUEST,
         sequence,
         0,
         netlink::NFNL_BATCH_RES_ID,
@@ -280,6 +285,9 @@ fn put_queue(buffer: &mut Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixDatagram;
+    use std::time::Duration;
+
     use bytes::Bytes;
 
     use super::*;
@@ -288,6 +296,89 @@ mod tests {
     struct Expression {
         name: String,
         data: Bytes,
+    }
+
+    fn transaction_sockets() -> (OwnedFd, UnixDatagram) {
+        let (client, kernel) = UnixDatagram::pair().unwrap();
+        for socket in [&client, &kernel] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+        }
+        (client.into(), kernel)
+    }
+
+    fn receive_transaction(kernel: &UnixDatagram, operations: &[u16]) -> Vec<netlink::Message> {
+        let mut buffer = [0; 4096];
+        let size = kernel.recv(&mut buffer).unwrap();
+        let messages = netlink::messages(Bytes::copy_from_slice(&buffer[..size]))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut expected = vec![16];
+        expected.extend_from_slice(operations);
+        expected.push(17);
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.message_type)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for (index, message) in messages.iter().enumerate() {
+            let delimiter = index == 0 || index == messages.len() - 1;
+            assert_eq!(message.flags & 4, if delimiter { 0 } else { 4 });
+            assert_eq!(message.sequence, messages[0].sequence);
+        }
+        messages
+    }
+
+    fn acknowledge(kernel: &UnixDatagram, sequence: u32, errors: &[i32]) {
+        let mut ack = Vec::new();
+        for error in errors {
+            ack.extend_from_slice(&20u32.to_ne_bytes());
+            ack.extend_from_slice(&2u16.to_ne_bytes());
+            ack.extend_from_slice(&0u16.to_ne_bytes());
+            ack.extend_from_slice(&sequence.to_ne_bytes());
+            ack.extend_from_slice(&0u32.to_ne_bytes());
+            ack.extend_from_slice(&(-error).to_ne_bytes());
+        }
+        assert_eq!(kernel.send(&ack).unwrap(), ack.len());
+    }
+
+    #[test]
+    fn transactions_complete_without_batch_end_acknowledgements() {
+        let (socket, kernel) = transaction_sockets();
+        let peer = std::thread::spawn(move || {
+            let delete = receive_transaction(&kernel, &[0x0a02]);
+            acknowledge(&kernel, delete[0].sequence, &[libc::ENOENT]);
+            let install = receive_transaction(&kernel, &[0x0a00, 0x0a03, 0x0a06]);
+            acknowledge(&kernel, install[0].sequence, &[0, 0, 0]);
+            let delete = receive_transaction(&kernel, &[0x0a02]);
+            acknowledge(&kernel, delete[1].sequence, &[0]);
+        });
+        let mut ruleset =
+            NftRuleset::install_on_socket(socket).expect("install with operation ACKs");
+        assert!(ruleset.installed);
+        ruleset.uninstall().expect("delete with one operation ACK");
+        assert!(!ruleset.installed);
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn commit_failure_is_not_hidden_by_successful_operation_acknowledgements() {
+        let (socket, kernel) = transaction_sockets();
+        let peer = std::thread::spawn(move || {
+            let delete = receive_transaction(&kernel, &[0x0a02]);
+            acknowledge(&kernel, delete[0].sequence, &[libc::ENOENT]);
+            let install = receive_transaction(&kernel, &[0x0a00, 0x0a03, 0x0a06]);
+            acknowledge(&kernel, install[0].sequence, &[libc::EPERM, 0, 0, 0]);
+        });
+        let result = NftRuleset::install_on_socket(socket);
+        peer.join().unwrap();
+        let Err(RulesError::Io(error)) = result else {
+            panic!("failed commit was accepted");
+        };
+        assert_eq!(error.raw_os_error(), Some(libc::EPERM));
     }
 
     fn decoded_expressions() -> Vec<Expression> {
@@ -301,8 +392,8 @@ mod tests {
                 .skip(1)
                 .filter(|message| message.flags & netlink::NLM_F_ACK != 0)
                 .count(),
-            4,
-            "every transactional operation and the batch end requests an ACK"
+            3,
+            "only transactional operations request an ACK"
         );
         let rule = messages
             .iter()
@@ -420,11 +511,16 @@ mod tests {
                 expected_types
             );
             assert_eq!(messages[0].flags & netlink::NLM_F_ACK, 0);
+            assert_eq!(
+                messages.last().unwrap().flags & netlink::NLM_F_ACK,
+                0,
+                "batch delimiters cannot request ACKs"
+            );
             assert!(
-                messages[1..]
+                messages[1..messages.len() - 1]
                     .iter()
                     .all(|message| message.flags & netlink::NLM_F_ACK != 0),
-                "every transactional operation and batch end must request an ACK"
+                "every transactional operation must request an ACK"
             );
         }
     }

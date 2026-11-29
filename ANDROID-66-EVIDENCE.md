@@ -138,3 +138,18 @@ route-health selections. Its routing suite then blocked in
 LPM-trie UBSAN warning; this remains an unresolved kernel-specific finding.
 Neither the complete 6.6 gate nor 6.12/6.1 gates passed in this run (the latter
 two were skipped by the serial job). Production kernel admission is unchanged.
+
+Source comparison of Linux v6.6 and v6.12 `net/netfilter/nfnetlink.c` identifies
+the netlink wait: v6.6 does not acknowledge successful BATCH_END, whereas v6.12
+does when requested. The owner previously awaited four ACKs for three install
+operations and two for one delete operation. The operation-only correction
+retains commit-error delivery, which both versions send before operation ACKs.
+Remote tests/ablations and complete kernel gates remain pending for this fix.
+
+The LPM warning is separate from this wait. Static inspection is consistent
+with v6.6.0's zero-length `bpf_lpm_trie_key.data[0]` instrumentation: the word
+comparison is bounded by the allocated trie data size. Later v6.6.118 and
+v6.12 sources use the flexible-array `bpf_lpm_trie_key_u8` instead. This is not
+proof that every 6.6 kernel is safe; retain the original warning artifact and
+distinguish the 6.6.0 guest from the 6.6.118 Android device. No kernel,
+sanitizer, SELinux or isolation setting was changed to hide it.

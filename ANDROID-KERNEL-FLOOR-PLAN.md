@@ -129,3 +129,15 @@ Before implementation obtain independent review of both kernel response paths.
 For the changed ACK flag prove the wire-contract assertion rejects the old
 flag; for the wait counts use bounded remote regression/ablation against the
 real guest, preserving no-ACK-at-END behavior. No local compilation.
+
+Independent pre-code review approved the operation-only protocol after checking
+both kernel sources and commit-error delivery order. Use one private
+`install_on_socket` constructor to exercise the unchanged production exchange
+with a bounded Unix-datagram peer. Its independent wire responses cover initial
+ENOENT, three installation ACKs, one deletion ACK, and commit error preceding
+successful operation ACKs. The remote unit tests can then ablate both wait
+counts separately without leaving a VM blocked. Inventory: change the nft
+owner, wire tests, Android workflow unit/ablation gate and changelog; check
+unchanged queue/config/core consumers, nft payload expressions, API/packet ABI,
+and the documented NFQUEUE fencing/teardown contracts. No user-facing syntax or
+documented lifecycle semantics change.

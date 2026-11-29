@@ -6,6 +6,7 @@ Added
 
 Fixed
 
+- NFQUEUE nftables transactions no longer wait indefinitely for batch-end acknowledgements that Linux 6.6 does not send.
 - DNS responses that preserve a question but change its ASCII letter case are accepted.
 - Android kernel release suffixes are accepted after either the minor or patch version.
 - Android routing descriptor maps retain their BTF metadata so Linux 6.1 can publish them through the map-in-map routing root.

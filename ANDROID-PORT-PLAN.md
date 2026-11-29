@@ -2,6 +2,22 @@
 
 Status date: 2026-11-29
 
+## Follow-up 6.6 repair: TCP publication initialization
+
+Risk: High. Baseline: `c57d9597418de614eff29c2d1f3c7308a26a7509`.
+The GKI 6.6.118 unattached WAN L3 load still processes 1,000,001 instructions.
+The log resolves the last byte loop to `publish_fresh_tcp`'s 72-byte ConnState
+clear (`crates/honk-ebpf/src/contrack/tcp.rs:344` at upstream `467cfa77`).
+Commit: initialize the existing TCP publication scratch with fixed stores.
+Reuse the audited aligned volatile initializer before forming the payload borrow;
+keep header stores, field values, claims, locks, NOEXIST, occupancy and publication
+order unchanged. No map ABI or userspace consumer changes. This follows the UDP
+initializer and preserves every payload byte, including reserved padding.
+Independent pre-code High review approved this scope. Use the actual c57 failure
+as the ablation baseline; require remote object comparison (nine u64 stores,
+no byte-loop call, TCP frame <=80, composed stack <=512), device mandatory loads,
+NDK build and full 6.6/6.12 VM gates. Do not infer forwarding from program load.
+
 ## Scope and pinned inputs
 
 - Risk: **High**. This work changes privileged startup, eBPF verifier shape,

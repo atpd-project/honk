@@ -578,7 +578,7 @@ pub fn prep_redirect_to_control_plane(
     let scratch = unsafe { &mut *scratch };
     scratch.redirect_key = redirect_tuple;
     let redirect_entry = &mut scratch.redirect;
-    unsafe { core::ptr::write_bytes(redirect_entry, 0, 1) };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(redirect_entry) };
 
     redirect_entry.ifindex = unsafe { (*raw_skb(ctx)).ifindex };
     redirect_entry.from_wan = from_wan;

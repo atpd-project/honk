@@ -2,6 +2,39 @@
 
 Status date: 2026-11-29
 
+## Current checkpoint
+
+`android` at `8da0f91b` passes all six jobs in
+[run 46277678406](https://github.com/CHIZI-0618/honk/actions/runs/46277678406),
+including NDK/ELF/package and complete 6.6/6.12 VM gates. The downloaded final
+NDK binary also passes isolated TCP IPv4/IPv6 through SOCKS5, userspace UDP
+direct relay over both families, intercepted DNS, block/restore reload and
+graceful cleanup on the connected Android 6.6.118 device. Exact hashes,
+flow/generation evidence, optional-feature degradations, safety checks and
+unverified cases are in [ANDROID-66-EVIDENCE.md](ANDROID-66-EVIDENCE.md).
+
+The reference inventory below is the original planning snapshot, not current
+completion status. Current dispositions superseding its pending entries:
+
+- NDK/Bionic, Android runtime paths, running-kernel BTF admission, FD-owned
+  daens lifecycle and host-sysctl preservation are implemented. The isolated
+  device path is verified; external TLS/bootstrap and real network changes
+  remain open.
+- Keep the configured bypass mark. Honk registers its own sockets in native
+  socket storage instead of replacing netd's five exclusive identity hooks;
+  device hook IDs/flags remain unchanged. LAN/pname/nonzero direct marks are
+  rejected. Read-only conflict refusal remains for required sock_ops ownership.
+- WAN verifier reductions load on the exact device, and full 6.6 VM routing and
+  ownership gates pass. Android's shared startup floor is now 6.6; ordinary
+  Linux remains 6.12. The 6.1 descriptor test passes but is not full 6.1 support.
+- NFQUEUE/nftables defaults off on Android and is disabled before probing even
+  when requested. Host forwarding/buffer/interface tuning is skipped; only
+  owned dae0/daens configuration is permitted. UDP receive tracing degrades
+  explicitly without blocking forwarding.
+- TCX fallback, automatic Android egress selection, complete hook observation,
+  Wi-Fi/mobile handover, raw-IP rmnet, VPN and hotspot/USB testing remain open.
+  No BoxProxy, APK, Magisk service or musl integration was added.
+
 ## Follow-up 6.6 repair: TCP publication initialization
 
 Risk: High. Baseline: `c57d9597418de614eff29c2d1f3c7308a26a7509`.

@@ -545,6 +545,29 @@ compilation alone.
 
 ## Active 6.6 repair: TCP insertion stack
 
+### Device diagnostics at `69309723`
+
+- The NDK artifact from run `46238390543` executed `--version` and
+  `android-check` on the same OnePlus 6.6.118 device. An absent external object
+  produced an admission error, then all six cgroup, both TCX and SO_MARK
+  checks, and exited 1. This verifies continuation after an object-read error.
+- Root-cgroup socket identity hooks are exclusive (`flags=0`): create ID 21,
+  connect4/6 IDs 25/26 and sendmsg4/6 IDs 29/30. Sock_ops is empty; loopback
+  TCX queries succeed. Repeated queries retained the same IDs and flags.
+  No hook was detached, replaced or attached.
+- UDP connect without sending rewrites default SO_MARK `0x100` to `0xc0093`,
+  and explicit `0x200000` to `0x2c0093`. Both fail the existing exact-readback
+  prerequisite. An alternative must preserve self-bypass across Android's
+  actual socket hooks; changing the version guard alone cannot fix this.
+- Embedded-object diagnostics loaded the first six TC variants successfully,
+  then reached the 90-second external timeout while checking WAN egress.
+  Exit 124 is an incomplete check, not a load success or verifier diagnosis.
+  No honk process remained afterward.
+- Before/after snapshots matched links, IPv4/IPv6 routes and rules, qdiscs,
+  wlan0 TC filters, bpffs names, forwarding and socket-buffer sysctls. SELinux
+  remained Enforcing. Only the private root-owned mode-0700 directory
+  `/data/local/tmp/honk-test-69309723` and its executable were added.
+
 - Risk: **High**. Run [46237508384](https://github.com/CHIZI-0618/honk/actions/runs/46237508384)
   at `9efbb572` passed the object gate, portability tests and NDK packaging,
   but Linux 6.6 rejected `wan_egress_l2`: combined stack 544 bytes for three

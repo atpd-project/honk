@@ -195,3 +195,25 @@ at this checkpoint. Host config tests and final target compilation are pending.
 This inventory does not establish that every vendor kernel supports the required
 features. The production floor is still unchanged, and device forwarding remains
 pending the complete parent gate and final-artifact admission correction.
+
+## Complete parent gate at 5290055c
+
+[Run 46270883410](https://github.com/CHIZI-0618/honk/actions/runs/46270883410)
+passed all six jobs: complete 6.6 and 6.12 VM gates, the independent 6.1
+descriptor gate, runtime/config tests, same-revision object build and NDK
+build/ELF/package. The old Android NFQUEUE default independently failed with
+E0080 and `Android NFQUEUE must default to disabled`; restored source built and
+packaged successfully. This proves the target default helper, not independent
+execution or ablation of each Android parser constructor wiring hunk.
+
+With the parent condition satisfied, the next slice selects Android 6.6 and
+ordinary Linux 6.12 through one constant, shared by initial backend load,
+test routing fixtures and Android phase-0 admission. It preserves every
+capability and ownership check. The remote boundary, NDK target-selection and
+separate preflight-binary ablations are pending. Final-artifact device
+forwarding, reload and cleanup are still unverified.
+
+The two new gate scripts were checked with pure in-memory subprocess/path
+stubs, not a local build. The independent review found and repaired empty
+restored test selection, stale mutant binaries and skipped cleanup on errors.
+Runtime behavior and real rebuild hashes still require remote execution.

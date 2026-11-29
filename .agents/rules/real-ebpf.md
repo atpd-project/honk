@@ -14,7 +14,7 @@ Read with: `AGENTS.md` (Technology stack, Current validation guidance); `datapat
 The proxy engine (library `honk_core` + `honk-core` binary). Cargo features:
 
 - `default = ["clash-api", "jemalloc", "rprx"]`
-- `ebpf` — aya real backend + `honk-nfqueue`, requires Linux kernel 6.12+; otherwise `MockEbpfBackend`. NFQUEUE activation follows `configuration.md`.
+- `ebpf` — aya real backend + `honk-nfqueue`, requires Linux kernel 6.12+ (Android NDK builds: 6.6+); otherwise `MockEbpfBackend`. NFQUEUE activation follows `configuration.md`.
 - `clash-api` — Clash-compatible REST/WS API (pulls in optional axum/tower-http).
 - `native-api` — independent, opt-in native HTTP observations/control with a default-off listener; build with `--features native-api` (or `native-ui`); the full and `-native-api` release artifacts include it. It can run with mock or real eBPF and without Clash; real-kernel CI enables it for lifecycle regression coverage.
 - `jemalloc` — shipped binary allocates through jemalloc (see Technology stack in `AGENTS.md`); build with `--no-default-features --features "clash-api,ebpf,rprx,native-ui"` for the release capabilities with stock malloc. `native-ui` embeds both pinned doona editions and requires the absolute standard directory `HONK_DOONA_DIR` plus its `-lite` sibling (`export HONK_DOONA_DIR=$(ci/fetch-doona.sh)`); use `native-api` instead only when embedded hosting (`ui: embedded` or `ui: embedded-lite`, the lighter doona lite preview edition; both need `native-ui`) is not needed.
@@ -70,7 +70,10 @@ that operation. A duplicated map FD lives until hook detachment. The Android-onl
 WAN own-PID bypass precedes tuple publication and drops pending-mark traffic.
 Android real startup/reload rejects LAN, pname and nonzero direct marks. Host
 forwarding/buffer ceilings and interface sysctls are preserved; dae0/daens remain
-owned. The normal runtime floor stays 6.12 until device and VM evidence is complete.
+owned. Android NDK builds admit 6.6+ through the shared backend/phase-0 guard;
+ordinary Linux retains 6.12. Capability, object and ownership checks remain
+mandatory. Admission and anonymous loads do not substitute for device forwarding
+evidence; see `ANDROID-66-EVIDENCE.md` at the repository root.
 
 `just test-routing` and `just test-netns` both use the existing disposable VM
 gate (`.github/ci/run-vm-gate.sh floor`); `test-netns` retains `test-routing` as

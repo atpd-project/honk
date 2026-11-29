@@ -150,7 +150,7 @@ Explicit values must be 1–255 printable ASCII bytes without spaces, even when 
 
 ### auto_config_kernel_parameter
 
-Compatibility switch for automatic sysctl setup. The runtime does not branch on this field; the real datapath applies its fixed best-effort sysctl setup.
+Compatibility switch for automatic sysctl setup. The runtime does not branch on this field. Android preserves host forwarding, socket-buffer ceilings and configured-interface sysctls; it only configures honk-owned `dae0`/`daens` settings. The following fixed best-effort setup applies to ordinary Linux.
 
 That setup pins `net.ipv6.conf.all.forwarding=1`. It therefore writes `net.ipv6.conf.<wan>.accept_ra=2` for every WAN root interface, including one that is also a LAN interface. The write happens as soon as the interface appears in the interface topology, at startup or later, without waiting for its hooks or for the link to come up. A SLAAC/RA-learned IPv6 default route therefore survives the forwarding pin.
 
@@ -166,7 +166,7 @@ Holds ambiguous LAN-forwarded UDP originals in NFQUEUE until userspace reaches a
 
 Android defaults this setting to `false` and supports device-local WAN interception only. Even explicit `true` is disabled with a warning at Android startup, before any NFQUEUE/nftables probe or installation. A default-false startup does not record a downgrade: a later reload requesting `true` is rejected as restart-required. If startup explicitly requested `true`, the recorded downgrade keeps subsequent requests effectively false. Restarting on Android never enables NFQUEUE. Ordinary Linux retains its `true` default.
 
-The startup downgrade logs `NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled` with a `reason` field: `the mock eBPF backend was selected`, `honk-core was built without the ebpf feature`, or the fixed-queue preflight error. honk leaves the configuration file unchanged and keeps the setting off for the process.
+The startup downgrade logs `NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled` with a `reason` field: `rooted Android supports device-local interception without NFQUEUE`, `the mock eBPF backend was selected`, `honk-core was built without the ebpf feature`, or the fixed-queue preflight error. honk leaves the configuration file unchanged and keeps the setting off for the process.
 
 After the singleton instance handoff, honk logs a warning and disables the setting for the process, without rewriting the configuration, when the fixed queue is unavailable or a pre-admission queue, rules or health check fails. Installing the queue reclaims the reserved nftables table.
 

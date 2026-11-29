@@ -150,7 +150,7 @@ TCP syslog 接收端：数字 IP 加端口，例如 `192.0.2.10:514` 或 `[2001:
 
 ### auto_config_kernel_parameter
 
-自动配置 sysctl 的兼容开关。运行时不再按该字段分支；真实数据路径总会执行固定的 best-effort sysctl 设置。
+自动配置 sysctl 的兼容开关。运行时不再按该字段分支。Android 保留主机的 forwarding、socket buffer 上限和配置接口的 sysctl，仅设置 honk 自有的 `dae0`/`daens`。以下固定的 best-effort 设置适用于普通 Linux。
 
 该设置把 `net.ipv6.conf.all.forwarding` 固定为 1，因此会为每个 WAN 根接口写入 `net.ipv6.conf.<wan>.accept_ra=2`，包括同时作为 LAN 的接口。接口出现在网卡拓扑中时立即写入，启动时存在还是之后才出现都一样；写入不等待该接口的 hook，也不要求链路 UP。这样，SLAAC/RA 学来的 IPv6 默认路由不会因为 forwarding 被固定而过期消失。
 
@@ -166,7 +166,7 @@ TCP syslog 接收端：数字 IP 加端口，例如 `192.0.2.10:514` 或 `[2001:
 
 Android 默认值为 `false`，仅支持本机 WAN 拦截。即使显式设置 `true`，Android 启动时也会告警并关闭，在此之前不会探测或安装 NFQUEUE/nftables。以默认 `false` 启动不会记录降级，之后 reload 请求 `true` 会因需重启而被拒绝；若启动时显式请求 `true`，记录的降级会让后续请求的生效值保持关闭。在 Android 上重启也不会启用 NFQUEUE。普通 Linux 的默认值仍为 `true`。
 
-启动降级会记录 `NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled`，并带 `reason` 字段：`the mock eBPF backend was selected`、`honk-core was built without the ebpf feature`，或固定队列前置检查的错误。honk 不改写配置文件，在本进程内保持关闭。
+启动降级会记录 `NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled`，并带 `reason` 字段：`rooted Android supports device-local interception without NFQUEUE`、`the mock eBPF backend was selected`、`honk-core was built without the ebpf feature`，或固定队列前置检查的错误。honk 不改写配置文件，在本进程内保持关闭。
 
 单实例交接后，固定队列不可用，或数据路径 admission 之前队列、规则、健康检查失败时，honk 会记一条 warning，并在本进程内关闭该功能，不改写配置。安装阶段会回收保留的 nftables table。
 

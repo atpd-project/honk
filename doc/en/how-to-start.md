@@ -15,7 +15,8 @@ uname -r
 ```
 
 - Only Linux is supported. The real transparent datapath must run as `root`.
-- Linux `6.12+` is required: compiled routing needs synchronous map-in-map publication. honk rejects older kernels before attachment.
+- Ordinary Linux requires `6.12+`; the Android NDK build admits `6.6+`. Startup still checks the required BPF/BTF, TCX, routing-extension and socket capabilities; a version alone does not establish support. Older kernels are rejected before attachment.
+- Android supports device-local WAN interception only, disables NFQUEUE/nftables even when explicitly requested, and preserves host sysctl settings. It requires root and leaves SELinux unchanged.
 - `netkit` is optional. honk falls back to veth when the kernel does not support it.
 
 `lan_interface` intercepts traffic entering the gateway from the LAN. `wan_interface` intercepts traffic originated by the gateway itself:

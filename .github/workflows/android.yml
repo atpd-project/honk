@@ -363,6 +363,11 @@ jobs:
         shell: bash
         run: cargo nextest run --locked -p honk-core --features ebpf,native-api --lib --profile ci
 
+      - name: Check Android kernel boundary and its old-floor ablation
+        if: matrix.lane == 'android66-full'
+        shell: bash
+        run: python3 .github/ci/test-android-kernel-boundary.py
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kernel-floor/*.deb
@@ -480,6 +485,18 @@ jobs:
           } > dist/honk-android-arm64/BUILD_INFO
           (cd dist/honk-android-arm64 && sha256sum honk-core > SHA256SUMS)
           tar -czf dist/honk-android-arm64.tar.gz -C dist honk-android-arm64
+
+      - name: Check Android kernel admission and package preflight ablation separately
+        shell: bash
+        run: python3 ci/test-android-kernel-admission.py
+
+      - name: Upload preflight ablation for device regression only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: honk-android-arm64-preflight-ablation
+          path: dist/honk-android-arm64-preflight-ablation.tar.gz
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

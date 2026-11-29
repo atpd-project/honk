@@ -306,7 +306,7 @@ SIGHUP 為每次嘗試單獨收集診斷。不管載入和設定驗證成功與�
 
 完整重載在持有執行階段登錄表和 provider 發布鎖時取得健康登記寫入鎖。單獨重建群組則先釋放登錄表讀取鎖，再於群組管理器的寫入鎖內取得健康登記寫入鎖。Clash 延遲測量完成時依序核對實體執行階段和健康登記，釋放兩把鎖後才通知健康狀態變更，並在回報前再次核對權限。只有原群組管理器仍在使用時，URLTest 才能重新選取成員。
 
-`RoutingPushPlan::compile` 是唯一一條使用者態 lowering 路徑；呼叫方不選 slot，也沒有獨立的 domain-publication 握手。`routing_policy.rs` 的 ABI 是：`RoutingInput` 128 位元組、`RoutingDecision` 24 位元組、`RoutingPolicyDescriptor` 24 位元組。真實 eBPF 要求 Linux 6.12+；生成的行程名匹配程式碼在固定偏移讀取之前檢查 `pname_len`，以符合 6.12 的 verifier。已載入路由 slot 的 BTF 必須暴露當前的輸出佈局。
+`RoutingPushPlan::compile` 是唯一一條使用者態 lowering 路徑；呼叫方不選 slot，也沒有獨立的 domain-publication 握手。`routing_policy.rs` 的 ABI 是：`RoutingInput` 128 位元組、`RoutingDecision` 24 位元組、`RoutingPolicyDescriptor` 24 位元組。真實 eBPF 在一般 Linux 上要求 6.12+，在 Android NDK 建置中要求 6.6+，必要能力仍在執行時檢查；產生的行程名比對程式碼在固定偏移讀取之前檢查 `pname_len`，以符合 6.12 的 verifier。Android 拒絕行程名稱路由。已載入路由 slot 的 BTF 必須暴露當前的輸出佈局。
 
 提交前失敗時，保留目前作用中的程式碼和事實，不再重放舊的路由計劃。fence 之後發布被拒絕時，控制器會恢復群組連通性並重開舊 generation；連通性恢復失敗就繼續拒絕 admission。root 切換成功後，新 generation 就算提交了；之後如果 NFQUEUE 重開失敗，保留已發布的新 generation，繼續 fence admission，直到後面一次成功的 reload 修好。
 

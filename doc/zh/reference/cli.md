@@ -147,13 +147,14 @@ honk-core --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
 map 和程序均为匿名资源，退出时释放。命令不创建 pin、link、命名空间、路由或
 防火墙规则，不改 sysctl 或 SELinux。netd 的五个身份钩子仅作信息展示，
 只有外部独占 sock_ops 钩子会造成共存检查失败。
-检查不覆盖路由扩展、附加或转发，也不会绕过正常启动的内核版本门槛，Linux 6.6
-同样如此。
+检查不覆盖路由扩展、附加或转发，也不会绕过正常启动的内核版本门槛
+（Android NDK 构建为 6.6，普通 Linux 为 6.12）。
 
 Android 实模式只支持本机 WAN 拦截，在启动和重载时拒绝 LAN 接口、正反进程名
 规则及非零 direct 路由标记。仅在 I/O 前登记 honk 自己的 socket，保留 netd 身份
 钩子。不改宿主转发、缓冲上限和 WAN accept_ra/rp_filter；仍配置自有 dae0/daens。
-这不代表 Android 转发已验证：降低内核门槛前仍需真机及 6.6/6.12 VM 验证。
+版本准入和匿名加载不代表 Android 转发已验证；引擎实际转发、重载和清理需要独立的
+真机证据，见 [Android 6.6 验证记录](../../../ANDROID-66-EVIDENCE.md)。
 
 #### reload
 

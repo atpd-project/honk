@@ -153,15 +153,16 @@ links, namespaces, routes or firewall rules and changes no sysctls or SELinux
 settings. The five netd identity hooks are informational; only an exclusive
 foreign sock_ops hook is a coexistence failure. It does not
 test routing extensions, attachment or forwarding, and does not bypass the
-normal runtime kernel floor, including on Linux 6.6.
+normal runtime kernel floor (Android NDK builds: 6.6; ordinary Linux: 6.12).
 
 Android real startup supports device-local WAN interception only. It rejects
 LAN interfaces, positive/negative process-name rules and nonzero direct routing
 marks at startup and reload. It registers only honk-owned sockets before I/O
 and retains netd's identity hooks. Host forwarding, buffer ceilings and WAN
 accept_ra/rp_filter remain unchanged; owned dae0/daens settings are still applied.
-These changes do not establish Android forwarding support: real-device tests
-and the 6.6/6.12 VM gates remain required before lowering the runtime floor.
+Version admission and anonymous loads do not establish Android forwarding
+support. Actual engine forwarding, reload and cleanup need separate device
+evidence; see [the Android 6.6 evidence](../../../ANDROID-66-EVIDENCE.md).
 
 #### reload
 

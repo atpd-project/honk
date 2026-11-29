@@ -135,6 +135,12 @@ pub unsafe extern "C" fn honk_normalize_process_name(
     state.normalized_len() as u32
 }
 
+// Keep the fixed stores out of the large TC entry frames that call routing.
+#[inline(never)]
+unsafe fn zero_routing_process_name(input: *mut [u8; ROUTING_PROCESS_MAX_LEN]) {
+    unsafe { zero_in_place_volatile_u32::<_, 0>(input) };
+}
+
 /// Evaluate one input against the committed descriptor and slot. Production
 /// supplies raw fixed-width pname metadata; the optional differential target
 /// supplies an already-canonical input and reaches this same root/slot path.
@@ -161,7 +167,7 @@ fn evaluate_policy(
         {
             input.pname_len = unsafe { honk_normalize_process_name(pname, &mut input.pname) };
         } else {
-            unsafe { zero_in_place_volatile_u32::<_, 0>(&raw mut input.pname) };
+            unsafe { zero_routing_process_name(&raw mut input.pname) };
             input.pname_len = 0;
         }
     }
@@ -310,13 +316,6 @@ pub fn captured_generation(trace_id: u32) -> u64 {
         .map_or(0, |value| unsafe { (*value).output.generation })
 }
 
-// Keep the fixed stores in one verifier frame instead of lengthening every
-// routing caller enough for LLVM to introduce extra long backward branches.
-#[inline(never)]
-unsafe fn zero_routing_input(input: *mut RoutingInput) {
-    unsafe { zero_in_place_volatile(input) };
-}
-
 /// Build the fixed input used by both LAN and WAN routing paths.
 ///
 /// Addresses are copied as wire bytes. Ports are host-order integers. The
@@ -331,7 +330,7 @@ pub fn build_input(
     ip_version: u8,
     is_wan: bool,
 ) {
-    unsafe { zero_routing_input(input as *mut RoutingInput) };
+    unsafe { zero_in_place_volatile(input as *mut RoutingInput) };
     input.src_ip = *tuples.five.src_ip.as_bytes();
     input.dst_ip = *tuples.five.dst_ip.as_bytes();
     input.src_port = tuples.five.src_port as u32;

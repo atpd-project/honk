@@ -209,3 +209,72 @@ owner, wire tests, Android workflow unit/ablation gate and changelog; check
 unchanged queue/config/core consumers, nft payload expressions, API/packet ABI,
 and the documented NFQUEUE fencing/teardown contracts. No user-facing syntax or
 documented lifecycle semantics change.
+
+## Ownership probe without an external route
+
+Risk: High, Android startup prerequisite. At Android parent
+`4dcd33d795006d493f793e3c417a513515eba031`,
+`crates/honk-core/src/ebpf/real/socket_registration.rs:157` connects its UDP
+ownership probe to `1.1.1.1:53`. The isolated 6.6.118 device run
+`1e3d723ceec042c0b44ad05b319d9a6f` passes kernel admission and then exits with
+`Network is unreachable (os error 101)` before attachment. Ownership storage
+does not require an external route. This path was introduced on this branch
+and is absent from the pinned upstream base `467cfa77`.
+
+Commit: Check Android socket ownership across a loopback UDP connect without
+requiring an external route or sending packets. Retain SO_MARK, registration,
+post-connect identity validation and every failure. Expose the same function
+only to Android and test builds. Extend the existing VM registration test with
+a fresh private network namespace, loopback up, a proven ENETUNREACH external
+destination and the actual production check; keep the existing exact VM
+selection. Inventory: startup and android-check share this function; neither
+caller needs a signature change. Map ABI, hooks, socket ownership, Linux
+production code, packet routing and namespace lifetime stay unchanged.
+
+Run the complete 6.6/6.12 VM gates and NDK build remotely. Repeat the same
+route-isolated device lab with the new final package. The retained parent
+binary is the failing old-address control; normal startup must pass this
+same prerequisite, followed by forwarding/reload/cleanup checks. No local
+compilation, added device default route, SELinux or host sysctl change.
+Update the Android evidence/changelog and the three CLI references to state
+the local-only probe boundary. Independent plan and actual-diff deep review
+are required before committing.
+
+The remote 6.6 lane also prepares an old-address test executable on the host
+without executing it: temporarily restore only the destination, compile the
+existing exact registration test, copy its uniquely selected executable, then
+restore source bytes in finally. The VM launcher passes that optional absolute
+path into its guest. The guest first requires the exact ignored test to fail
+with status 101, the local-probe assertion and ENETUNREACH, then runs the normal
+test and the unchanged full gate. A zero/ambiguous selection or unrelated
+failure is not ablation evidence. Other lanes do not consume this executable.
+Rebuild the normal executable after restoring the source before guest boot.
+
+## Cgroup link creation flags
+
+Risk: High, required TCP child-proof attachment. On the same parent, the
+diagnostic-only run `fdff0cbe759f458c86abf1596575d1b2` adds only a private
+`1.1.1.1/32` route for the no-send old probe; it passes phase 0, then fails
+`tcp_binding.rs::attach` with `bpf_link_create` EINVAL. Netd hooks and the empty
+sock_ops slot are unchanged afterward. The Linux v6.6
+`kernel/bpf/cgroup.c::cgroup_bpf_link_attach` rejects nonzero link-create flags,
+then internally supplies BPF_F_ALLOW_MULTI. Aya 0.16 passes CgroupAttachMode
+directly as link-create flags. This branch selects AllowMultiple on Android
+and Single (zero) on Linux, contradicting its existing link-ownership comment.
+
+Commit: Use zero cgroup link-create flags for the required sock_ops link on
+Android, matching the existing Linux path and kernel-internal multi-attach.
+Remove the platform-specific attach-mode branch; retain Aya link ownership,
+all errors, exclusive legacy-slot refusal and the namespace-cookie filter.
+Do not modify the skipped Android identity hooks, introduce legacy fallback,
+or detach any foreign program. Inventory: tcp_binding attach, initial backend
+load and existing attachment/coexistence/lifecycle VM tests; no ABI, routing,
+lock ordering or config changes. Update changelog and evidence separately.
+
+Prepare a second independently compiled host mutant restoring nonzero flags
+at this one production call, then require the exact existing
+`ebpf::real::tests::bare_load_holds_no_tracing_links` to fail inside the 6.6
+guest with status 101, one failed test and the exact EINVAL child-proof cause.
+The restored common zero-flags implementation must pass the complete 6.6 and
+6.12 gates and the final NDK device test. Keep both mutants distinct and
+restore original bytes after each compilation. No local compilation.

@@ -140,7 +140,8 @@ options such as `--bpf-object` before `android-check`; `--mock-ebpf` is refused.
 
 It validates object layouts and running-kernel BTF, loads 17 mandatory programs,
 queries six root-cgroup hooks and both loopback TCX directions, and checks a
-marked UDP socket's identity storage across connect without sending a datagram. Each independent
+marked UDP socket's identity storage across a loopback connect without sending a
+datagram or requiring an external route. This does not test external routing. Each independent
 failure is printed, including verifier output, and any failed check gives a
 nonzero exit status. Program checks use synthetic comm parameters with IPv6
 enabled, namespace ID 0, cookie 1 and `redirect_peer=0`; argv capture and other

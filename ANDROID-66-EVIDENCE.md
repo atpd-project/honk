@@ -1,6 +1,8 @@
 # Android 6.6 repair evidence
 
-Status: 2026-11-29. This is program-load evidence, not a forwarding claim.
+Status: 2026-11-29. Complete VM and NDK gates now pass at `4dcd33d7`, but
+device engine testing has exposed two further startup defects. This is not
+a device-forwarding claim. Earlier checkpoints below are historical.
 
 ## Reproduction and repair
 
@@ -217,3 +219,50 @@ The two new gate scripts were checked with pure in-memory subprocess/path
 stubs, not a local build. The independent review found and repaired empty
 restored test selection, stale mutant binaries and skipped cleanup on errors.
 Runtime behavior and real rebuild hashes still require remote execution.
+
+## Final floor artifact and device startup
+
+[Run 46273264099](https://github.com/CHIZI-0618/honk/actions/runs/46273264099)
+at `4dcd33d795006d493f793e3c417a513515eba031` passed all six jobs, including
+the complete 6.6/6.12 gates, 6.1 descriptor lane and NDK r29/API 29 build,
+ELF checks and package. The Android boundary old-floor mutant failed the
+specific boundary assertion; the target-selection mutant failed E0080 with
+`Android kernel floor must be 6.6`. Restoring the source rebuilt the exact
+normal binary hash without changing its already packaged archive.
+
+| Artifact | SHA-256 |
+|---|---|
+| Normal NDK binary | `7c138762bdab55c8081d831dd0422f06e99ce03c9f6aecbff4fe4475d039f4d0` |
+| Old phase-0 6.12 guard binary | `16de915877665c9841cf268ee1f3eec7b70a61dfc95700701b7d01535e6203dd` |
+| Normal archive | `940f06a26e5ead2b6e352af6157c01959ed42a6a07513a45adde000b24ed058e` |
+
+Both downloaded binaries contain exactly one byte-identical copy of the
+object with SHA-256 `8b1ece572d9ef7ff3fd405ef8c97b746f80699d4ac92f84b4dcb3864cf43d948`.
+Their source commit, source hash and artifact hashes match the separate mutant
+provenance; the pushed device copies match their respective binary hashes.
+
+The isolated device runs retained SELinux Enforcing. Run tokens and results:
+
+- `34239445c864474da6dc157f08f1fbff`: the old phase-0 mutant rejected 6.6.118
+  with the exact former 6.12 error before pins, daemon hooks or dae0 creation.
+- `1e3d723ceec042c0b44ad05b319d9a6f`: the normal binary passed kernel admission,
+  then its ownership probe failed `connect` to `1.1.1.1:53` with ENETUNREACH.
+  The test namespace deliberately has no external route. No pins remained.
+- `fdff0cbe759f458c86abf1596575d1b2`: an explicit diagnostic-only private
+  `1.1.1.1/32` route let that no-send probe pass. Startup then failed required
+  sock_ops `bpf_link_create` with EINVAL. Aya passed Android's AllowMultiple
+  as nonzero link-create flags; Linux 6.6 and 6.12 require zero and enable
+  multi-attach internally. This run is diagnosis, not a corrected-artifact test.
+
+Every run compared the same six root-cgroup hook queries before and after:
+netd's five IDs and flags were unchanged, and sock_ops returned to empty.
+Host forwarding and buffer limits were unchanged, host dae0/h66w were absent,
+and no live process retained the captured experimental mount namespace.
+The third run retained only the two intentionally persistent sequence pins;
+no daemon map pins remained. Its route existed only in the private namespace.
+No SELinux, host sysctl, netd program or foreign hook was changed.
+
+The next repair uses a loopback no-send ownership probe and zero cgroup
+link-create flags. Each behavior gets an independently compiled old-behavior
+mutant in the disposable 6.6 guest. Full gates, target rebuild and final-package
+device forwarding/reload/cleanup remain pending for those changes.

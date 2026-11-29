@@ -163,6 +163,23 @@ the reference changed them.
   follow-up uses the compile-time-proven modulo of the same six header resets
   to align fixed u32 stores; it does not touch `route::capture` or relax the
   ceiling.
+- Routing-input reset follow-up at `5b50973e`: runs 46209063539,
+  46209676714, and 46211644518 isolate two independent object-shape effects.
+  Replacing the 48-byte process-name assignment with twelve inline volatile
+  u32 stores reduced LAN reachable `memset` from 78 to 74 but raised
+  `wan_egress_l2` backward jumps from 260 to 264, all four in that entry
+  function. Moving the separate 128-byte `RoutingInput` reset into a private
+  subprogram did not reduce the WAN count and raised the LAN UDP routing frame
+  from 76 to 80 backward jumps. The next unsigned commit therefore restores
+  the whole-input fixed stores to `build_input` and isolates only the
+  process-name stores in one private zero-stack subprogram. It must emit one
+  local `FUNC_STATIC` with exactly twelve aligned u32 stores and no branch,
+  stack access, libc call, clone, or nested call. No ABI, route decision,
+  process normalization, ceiling, runtime floor, attachment path, or map
+  changes are included. Object ablation must restore each measured regression;
+  the 6.1, 6.6, 6.12, and Android GKI load gates remain required because source
+  reasoning cannot prove vendor-verifier acceptance of the derived map-value
+  pointer across a BPF-to-BPF call.
 - Commit 3: make the conntrack per-CPU scratch value a typed
   `#[repr(C)] ConnSnapshotSlot` whose lock, padding, and `ConnState` exactly
   match `FlowMapValue<ConnState>`. Callers pass the slot itself to map updates;

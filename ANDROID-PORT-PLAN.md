@@ -598,6 +598,28 @@ compilation alone.
 
 ## Verification policy
 
+### Follow-up 6.6 repair: redirect snapshot initialization
+
+- Risk: **High**. On the OnePlus GKI 6.6.118 device, unattached diagnostic
+  loading of the exact `b4885085` object accepts WAN L2 but rejects WAN L3 at
+  1,000,001 processed instructions, 51,241 states and peak 4,666. The verifier
+  repeatedly walks a 40-byte byte-store clear at scratch offset 48 (map value
+  size 240). This is `auxiliary.rs::prep_redirect_to_control_plane`'s
+  `RedirectEntry` initialization, `origin/main` `467cfa77` line 581. Its stack
+  repair is independently confirmed: maximum generated call chain is 512 bytes.
+- Commit: `fix(ebpf): initialize redirect snapshots with fixed stores`.
+  Replace only that payload clear with the existing volatile-zero primitive.
+  `RedirectEntry` is repr(C), 40 bytes, eight-byte aligned, at scratch offset
+  48. Five aligned u64 stores initialize the same bytes before field population.
+  Keep header, keys, handoff clears, MAC copies, lock/publication ordering,
+  occupancy and failure paths unchanged. No map or userspace ABI changes.
+- Compare the remote object's libc call sites, local stack and call chains;
+  rerun all 17 mandatory programs on the device without attachment, and the
+  complete 6.6/6.12 VM gates remotely. The current object and actual verifier
+  failure are the ablation baseline. Existing primitive bounds tests and packet
+  policy tests cover byte initialization and unchanged semantics; no local
+  compilation or performance claim. Socket ownership work remains separate.
+
 ### Follow-up 6.6 repair: UDP scratch initialization
 
 - Risk: **High**. Run `46239196791` at `01c918ea` confirms TCP's frame shrank

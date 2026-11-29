@@ -59,3 +59,13 @@ legacy `optmem_max` corrections described in `ANDROID-66-EVIDENCE.md`, plus the
 IPv6 and configured-policy socket evidence. Rerun the complete kernel gates.
 These corrections must not change the production listener-admission guard or
 permit a global sysctl write outside the exact disposable 6.6 guest.
+
+Run `46260930766` exercises both repaired fixtures successfully, but the new
+binary-info link counter reports zero for links created through
+`bpf_link_prime`. At `fdc6e75d`, `real/tests.rs` recognizes only
+`anon_inode:bpf-link`; upstream v6.6 `kernel/bpf/syscall.c:2972` uses
+`bpf_link` for primed links and line 3000 uses `bpf-link` for reopened FDs.
+Commit: Recognize both exact BPF-link descriptor names without restoring the
+unsafe fdinfo read. Keep all lifecycle/count assertions; their ten failures
+in this run are the regression baseline. Rerun the complete remote gates.
+Production behavior, link attachment and kernel admission remain unchanged.

@@ -90,3 +90,13 @@ socket. The pending test expansion adds IPv6 TCP, unconnected/connected UDP,
 then actual direct and block policy publications for missing/foreign identities.
 These additional cases are not yet remotely executed.
 The production floor remains 6.12 until the lower-kernel gates pass.
+
+[Action 46260930766](https://github.com/CHIZI-0618/honk/actions/runs/46260930766)
+passed the object, portability and NDK/ELF/package jobs. In the 6.6 real-backend
+suite, the Android IPv4/IPv6 socket-ownership and configured direct/block cases
+passed, as did the allocation-failure fixture. No UBSAN warning was present.
+The suite still failed: 43 passed and ten link-lifecycle assertions saw zero
+links. The binary-info helper filtered for only `anon_inode:bpf-link`, whereas
+`bpf_link_prime` creates `anon_inode:bpf_link`. Recognize both exact names,
+retain the binary info query and all assertions, then repeat the full gates.
+Routing/netns, 6.12 and 6.1 were not reached in this run.

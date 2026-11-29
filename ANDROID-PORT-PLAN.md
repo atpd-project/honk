@@ -191,6 +191,18 @@ the reference changed them.
   returns to at most 260, every other backward-jump ceiling holds, LAN
   reachable `memset` stays at most 74 with an explained caller distribution,
   and the lower-kernel load gates pass. No ceiling is raised.
+- Run 46229953070 at `818ee137` kept LAN within its limits at 299 backward
+  jumps and 73 reachable `memset` calls, but WAN L2 remained at 264. Across the
+  five fixed-toolchain objects, WAN returns to its 223-entry/260-total shape
+  only when its no-process path retains the original 48-byte array assignment,
+  while LAN needs the proven private store subprogram to remain below its
+  `memset` ceiling. The next unsigned commit therefore monomorphizes only that
+  equivalent clear choice: WAN and canonical routing retain the assignment;
+  the two LAN callers use a no-pname wrapper selecting the private subprogram.
+  The whole input remains `RoutingInput::default()`. The object must prove the
+  unselected branches disappear, WAN cannot reach the helper, LAN reaches one
+  zero-stack local helper, WAN L2 returns exactly to 223 entry/at most 260
+  total backward jumps, and every existing LAN and libc-call ceiling holds.
 - Commit 3: make the conntrack per-CPU scratch value a typed
   `#[repr(C)] ConnSnapshotSlot` whose lock, padding, and `ConnState` exactly
   match `FlowMapValue<ConnState>`. Callers pass the slot itself to map updates;

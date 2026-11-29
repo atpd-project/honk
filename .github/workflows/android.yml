@@ -368,6 +368,14 @@ jobs:
         shell: bash
         run: python3 .github/ci/test-android-kernel-boundary.py
 
+      - name: Prepare old-address ownership probe for guest-only ablation
+        if: matrix.lane == 'android66-full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/ci/prepare-socket-probe-ablation.py
+          echo "HONK_CI_SOCKET_PROBE_ABLATION_BIN=$GITHUB_WORKSPACE/target/android-socket-probe-ablation" >> "$GITHUB_ENV"
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kernel-floor/*.deb

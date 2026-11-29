@@ -139,7 +139,8 @@ honk-core --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
 
 命令驗證物件配置和執行中核心的 BTF，載入 17 個必要程式，查詢 6 個根 cgroup
 掛鉤及迴路介面兩個方向的 TCX，並檢查帶標記 UDP socket 在 connect 前後的身分儲存，
-不傳送資料報。逐項列印獨立失敗及 verifier 輸出；任一檢查失敗皆以非零狀態結束。
+目標為迴路位址，不傳送資料報、不要求外網路由，也不證明外部路由可用。
+逐項列印獨立失敗及 verifier 輸出；任一檢查失敗皆以非零狀態結束。
 程式載入使用模擬的 comm 參數：啟用 IPv6、命名空間 ID 為 0、cookie 為 1、
 `redirect_peer=0`。啟用非零 PID 的 Android socket 所有權分支。標記遭改寫會回報，
 身分儲存仍有效時不因此失敗。argv 擷取及其他執行參數組合仍未驗證。

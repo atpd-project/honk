@@ -244,6 +244,12 @@ const DEFAULT_BPF_OBJECT: &[u8] = include_bytes!(env!("HONK_EBPF_OBJECT"));
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ClashCommand {
+    /// Check Android kernel prerequisites without attaching a datapath
+    AndroidCheck {
+        /// Bypass SO_MARK to check, expressed as a decimal integer
+        #[arg(long, default_value_t = honk_ebpf_common::DAE_BYPASS_MARK)]
+        so_mark: u32,
+    },
     /// Set clash mode (rule / global / direct)
     Mode {
         /// Mode value: rule, global, or direct
@@ -374,6 +380,7 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
     };
 
     match cmd {
+        ClashCommand::AndroidCheck { so_mark } => android_check(cli, *so_mark)?,
         #[cfg(feature = "native-api")]
         ClashCommand::Config {
             action:
@@ -478,6 +485,25 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn android_check(cli: &Cli, so_mark: u32) -> anyhow::Result<()> {
+    anyhow::ensure!(!cli.mock_ebpf, "android-check cannot use --mock-ebpf");
+    #[cfg(all(feature = "ebpf", target_os = "android"))]
+    {
+        let object = match &cli.bpf_object {
+            Some(path) => std::fs::read(path).map_err(|error| {
+                anyhow::anyhow!("read diagnostic eBPF object {}: {error}", path.display())
+            }),
+            None => Ok(DEFAULT_BPF_OBJECT.to_vec()),
+        };
+        ebpf::real::android_check(object, so_mark)
+    }
+    #[cfg(not(all(feature = "ebpf", target_os = "android")))]
+    {
+        let _ = so_mark;
+        anyhow::bail!("android-check requires an Android build with the ebpf feature")
+    }
 }
 
 fn publish_instance_pid(file: &mut std::fs::File) -> anyhow::Result<()> {
@@ -1797,6 +1823,64 @@ mod startup_lifecycle_tests {
     };
     use crate::logging::open_log_file;
     use clap::Parser;
+
+    #[tokio::test]
+    async fn android_check_refuses_mock_before_reading_any_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let absent = directory.path().join("absent");
+        let cli = Cli::try_parse_from([
+            "honk-core",
+            "--mock-ebpf",
+            "--config",
+            absent.to_str().unwrap(),
+            "--bpf-object",
+            absent.to_str().unwrap(),
+            "--store",
+            "db",
+            "--data-dir",
+            absent.to_str().unwrap(),
+            "android-check",
+            "--so-mark",
+            "2097152",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(ClashCommand::AndroidCheck { so_mark: 2097152 })
+        ));
+        let error = super::handle_clash_command(&cli).await.unwrap_err();
+        assert_eq!(error.to_string(), "android-check cannot use --mock-ebpf");
+        assert!(!absent.exists());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(not(all(feature = "ebpf", target_os = "android")))]
+    #[tokio::test]
+    async fn android_check_refuses_unsupported_build_without_config_or_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let absent = directory.path().join("absent");
+        let cli = Cli::try_parse_from([
+            "honk-core",
+            "--config",
+            absent.to_str().unwrap(),
+            "--store",
+            "db",
+            "--data-dir",
+            absent.to_str().unwrap(),
+            "android-check",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(ClashCommand::AndroidCheck { so_mark: 256 })
+        ));
+        let error = super::handle_clash_command(&cli).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "android-check requires an Android build with the ebpf feature"
+        );
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn a_reset_that_cannot_run_leaves_honk_running_without_persistence() {

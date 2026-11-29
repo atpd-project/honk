@@ -116,6 +116,7 @@ Levels carry fixed meanings, so the default `info` stays low-rate:
 
 | Key | Meaning |
 | --- | --- |
+| `android-check` | Load anonymous kernel programs and inspect Android prerequisites without attaching. See [`android-check`](#android-check). |
 | `reload` | Send `SIGHUP` to the process that holds the engine lock. See [`reload`](#reload). |
 | `mode` | Write the supplied string into `experimental.clash_api.default_mode` in a structured-format file. See [`mode`](#mode). |
 | `proxy` | Print the requested selection for a group and a node. See [`proxy`](#proxy). |
@@ -124,6 +125,32 @@ Levels carry fixed meanings, so the default `info` stays low-rate:
 | `delay` | Time a direct TCP dial to a node. See [`delay`](#delay). |
 
 With `--store db`, `proxy` and `delay` read the active revision and need a `native-api` build; `mode` refuses.
+
+#### android-check
+
+```text
+honk-core android-check --so-mark 256
+honk-core --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
+```
+
+Requires a rooted Android build with `ebpf`. `--so-mark` is a decimal integer,
+default 256 (`0x100`); choose the mark intended for your configuration. The
+command ignores config/database paths and exits after checking. Place parent
+options such as `--bpf-object` before `android-check`; `--mock-ebpf` is refused.
+
+It validates object layouts and running-kernel BTF, loads 17 mandatory programs,
+queries six root-cgroup hooks and both loopback TCX directions, and checks a
+marked UDP socket's connect/readback without sending a datagram. Each independent
+failure is printed, including verifier output, and any failed check gives a
+nonzero exit status. Program checks use synthetic comm parameters with IPv6
+enabled, namespace ID 0, cookie 1 and `redirect_peer=0`; argv capture and other
+runtime parameter combinations remain untested.
+
+Maps/programs are anonymous and released on exit. The command creates no pins,
+links, namespaces, routes or firewall rules and changes no sysctls or SELinux
+settings. Exclusive foreign cgroup hooks are reported as failures. It does not
+test routing extensions, attachment or forwarding, and does not bypass the
+normal runtime kernel floor, including on Linux 6.6.
 
 #### reload
 

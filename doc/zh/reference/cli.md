@@ -116,6 +116,7 @@ honk-core --store db --data-dir /var/lib/honk
 
 | Key | 含义 |
 | --- | --- |
+| `android-check` | 加载匿名内核程序并检查 Android 前提条件，不附加数据面。见 [`android-check`](#android-check)。 |
 | `reload` | 给持有引擎锁的进程发送 `SIGHUP`。见 [`reload`](#reload)。 |
 | `mode` | 把参数字符串写进结构化格式文件的 `experimental.clash_api.default_mode`。见 [`mode`](#mode)。 |
 | `proxy` | 打印按请求做出的组和节点选择。见 [`proxy`](#proxy)。 |
@@ -124,6 +125,28 @@ honk-core --store db --data-dir /var/lib/honk
 | `delay` | 测量到节点的直连 TCP 耗时。见 [`delay`](#delay)。 |
 
 用 `--store db` 时，`proxy` 和 `delay` 读当前修订版本，构建时需要包含 `native-api`；`mode` 会拒绝执行。
+
+#### android-check
+
+```text
+honk-core android-check --so-mark 256
+honk-core --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
+```
+
+需要已 root 的 Android 和包含 `ebpf` 的构建。`--so-mark` 接受十进制整数，
+默认 256（`0x100`）；应选择配置准备使用的标记。命令忽略配置和数据库路径，
+检查后退出。`--bpf-object` 等父级参数放在 `android-check` 前；拒绝 `--mock-ebpf`。
+
+命令验证对象布局和运行中内核的 BTF，加载 17 个必需程序，查询 6 个根 cgroup
+钩子及回环接口两个方向的 TCX，并检查带标记 UDP socket 的 connect/readback，
+不发送数据报。逐项打印独立失败及 verifier 输出；任一检查失败均以非零状态退出。
+程序加载使用模拟的 comm 参数：启用 IPv6、命名空间 ID 为 0、cookie 为 1、
+`redirect_peer=0`。argv 捕获及其他运行参数组合仍未验证。
+
+map 和程序均为匿名资源，退出时释放。命令不创建 pin、link、命名空间、路由或
+防火墙规则，不改 sysctl 或 SELinux；发现外部独占 cgroup 钩子时报告失败。
+检查不覆盖路由扩展、附加或转发，也不会绕过正常启动的内核版本门槛，Linux 6.6
+同样如此。
 
 #### reload
 

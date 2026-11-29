@@ -1,29 +1,10 @@
+use super::super::preflight::{MANDATORY_PROGRAMS, diagnostic_object, load_mandatory};
 use super::raw_bpf::{
     ADD64_IMM, CALL, EXIT, MOV64_IMM, MOV64_REG, insn, load_program, program_info,
 };
 use super::*;
 use anyhow::Context as _;
-use aya::programs::Program;
 use aya_obj::generated::{bpf_prog_info, bpf_prog_type};
-
-const MANDATORY_PROGRAMS: [&str; 16] = [
-    "lan_ingress_l2",
-    "lan_ingress_l3",
-    "lan_egress_l2",
-    "lan_egress_l3",
-    "wan_ingress_l2",
-    "wan_ingress_l3",
-    "wan_egress_l2",
-    "wan_egress_l3",
-    "dae0peer_ingress",
-    "dae0_ingress",
-    "tproxy_wan_cg_sock_create_comm",
-    "tproxy_wan_cg_connect4_comm",
-    "tproxy_wan_cg_connect6_comm",
-    "tproxy_wan_cg_sendmsg4_comm",
-    "tproxy_wan_cg_sendmsg6_comm",
-    "honk_tcp_passive",
-];
 
 const BPF_PROBE_READ: i32 = 4;
 const BPF_PROBE_READ_KERNEL: i32 = 113;
@@ -75,17 +56,6 @@ fn helper_call_offset(helper: i32) -> anyhow::Result<i32> {
     Ok(offset)
 }
 
-fn load_mandatory(program: &mut Program) -> anyhow::Result<RawFd> {
-    match program {
-        Program::SchedClassifier(program) => program.load()?,
-        Program::CgroupSock(program) => program.load()?,
-        Program::CgroupSockAddr(program) => program.load()?,
-        Program::SockOps(program) => program.load()?,
-        _ => anyhow::bail!("unexpected mandatory program type"),
-    }
-    Ok(program.fd()?.as_fd().as_raw_fd())
-}
-
 // VM kernels have CONFIG_BPF_EVENTS, so loading cannot reproduce a kernel without it (OpenWrt
 // FTRACE=n): only the absence of the probe-read helper calls in the verified programs can.
 #[test]
@@ -108,23 +78,16 @@ fn mandatory_programs_call_no_probe_read_helper() -> anyhow::Result<()> {
         }
     }
     let (_, kernel_btf) = btf::load_kernel()?;
-    let param = DaeParam {
-        has_bpf_get_current_task: 0,
-        tcp_daens_netns_id: 0,
-        ..Default::default()
-    };
-    let mut bpf = EbpfLoader::new()
-        .btf(&kernel_btf)
-        .override_global("PARAM", &param, true)
-        .override_global("IPV6_SOCKETS_AVAILABLE", &1u8, true)
-        // A zero cookie is frozen read-only data: the verifier prunes the whole callback body.
-        .override_global("TCP_DAENS_NETNS_COOKIE", &1u64, true)
-        .load(crate::DEFAULT_BPF_OBJECT)?;
+    let cgroup = std::fs::File::open(detect_cgroup_path()?)?;
+    let links_before = held_bpf_link_count();
+    let attached_before = cgroup_attached_prog_count(cgroup.as_raw_fd());
+    let mut bpf = diagnostic_object(crate::DEFAULT_BPF_OBJECT, &kernel_btf)?;
     for name in MANDATORY_PROGRAMS {
         let program = bpf
             .program_mut(name)
             .with_context(|| format!("mandatory program {name} missing from the object"))?;
-        let fd = load_mandatory(program).with_context(|| format!("load {name}"))?;
+        load_mandatory(program).with_context(|| format!("load {name}"))?;
+        let fd = program.fd()?.as_fd().as_raw_fd();
         let insns = xlated_instructions(fd)?;
         let calls: Vec<i32> = helper_call_offsets(&insns).collect();
         anyhow::ensure!(
@@ -136,5 +99,11 @@ fn mandatory_programs_call_no_probe_read_helper() -> anyhow::Result<()> {
             "{name} calls a probe-read helper that kernels without BPF_EVENTS lack"
         );
     }
+    drop(bpf);
+    assert_eq!(held_bpf_link_count(), links_before);
+    assert_eq!(
+        cgroup_attached_prog_count(cgroup.as_raw_fd()),
+        attached_before
+    );
     Ok(())
 }

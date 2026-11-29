@@ -162,10 +162,10 @@ jobs:
           if-no-files-found: error
 
   test-ebpf-vm:
-    name: test Linux 6.12 eBPF datapath in VM
+    name: test Linux 6.6 and 6.12 eBPF datapath in VM
     needs: [build-ebpf]
     runs-on: ubuntu-24.04
-    timeout-minutes: 95
+    timeout-minutes: 130
     env:
       CARGO_BUILD_JOBS: 2
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -338,8 +338,8 @@ jobs:
           path: ${{ runner.temp }}/kernel-android66-verifier/*.deb
           key: android-kernel-66-verifier-${{ steps.pins.outputs.android66_verifier }}
 
-      - name: Load mandatory eBPF programs on Linux 6.6
-        timeout-minutes: 15
+      - name: Run all real-kernel gates on Linux 6.6
+        timeout-minutes: 45
         shell: bash
         run: .github/ci/run-android66-verifier-gate.sh
 
@@ -361,7 +361,7 @@ jobs:
           path: |
             target/vm-tests/floor
             target/vm-tests/android61-map
-            target/vm-tests/android66-verifier
+            target/vm-tests/android66-full
           if-no-files-found: warn
 
   build-android:

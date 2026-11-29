@@ -203,6 +203,7 @@ mod events;
 mod iface_watch;
 mod interface_startup;
 mod interface_state;
+mod kernel;
 mod layout;
 mod observation;
 #[cfg(any(target_os = "android", test))]

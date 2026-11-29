@@ -145,7 +145,7 @@ unsafe fn zero_routing_process_name(input: *mut [u8; ROUTING_PROCESS_MAX_LEN]) {
 /// supplies raw fixed-width pname metadata; the optional differential target
 /// supplies an already-canonical input and reaches this same root/slot path.
 #[inline(always)]
-fn evaluate_policy(
+fn evaluate_policy<const USE_PNAME_SUBPROGRAM: bool>(
     input: &mut RoutingInput,
     pname: Option<&[u8; 16]>,
     input_is_canonical: bool,
@@ -166,8 +166,11 @@ fn evaluate_policy(
             && let Some(pname) = pname
         {
             input.pname_len = unsafe { honk_normalize_process_name(pname, &mut input.pname) };
-        } else {
+        } else if USE_PNAME_SUBPROGRAM {
             unsafe { zero_routing_process_name(&raw mut input.pname) };
+            input.pname_len = 0;
+        } else {
+            input.pname = [0; ROUTING_PROCESS_MAX_LEN];
             input.pname_len = 0;
         }
     }
@@ -224,7 +227,28 @@ pub fn route(
     flags: u32,
     output: &mut KernelRouteOutput,
 ) -> Result<(RoutingDecision, u64), c_long> {
-    let (status, decision, generation) = evaluate_policy(input, pname, false, flags, output);
+    let (status, decision, generation) =
+        evaluate_policy::<false>(input, pname, false, flags, output);
+    if status == 0 {
+        Ok((decision, generation))
+    } else if status < 0 {
+        Err(status as c_long)
+    } else {
+        Err(-(EINVAL as c_long))
+    }
+}
+
+/// Invoke the committed policy for a LAN packet without process metadata.
+///
+/// The separate entry keeps the LAN reset shape independent from the
+/// equivalent WAN reset compiled by [`route`].
+#[inline(always)]
+pub fn route_lan(
+    input: &mut RoutingInput,
+    flags: u32,
+    output: &mut KernelRouteOutput,
+) -> Result<(RoutingDecision, u64), c_long> {
+    let (status, decision, generation) = evaluate_policy::<true>(input, None, false, flags, output);
     if status == 0 {
         Ok((decision, generation))
     } else if status < 0 {
@@ -247,7 +271,7 @@ pub fn routing_test(_ctx: *mut __sk_buff) -> c_long {
         result.status = -EFAULT;
         return crate::action::TC_ACT_OK;
     };
-    let (status, decision, _) = evaluate_policy(
+    let (status, decision, _) = evaluate_policy::<false>(
         unsafe { &mut *input },
         None,
         true,

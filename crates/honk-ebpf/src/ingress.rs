@@ -681,18 +681,15 @@ fn do_tproxy_lan_ingress_tcp(ctx: &TcContext, link_h_len: u32) -> Verdict {
         ip_version,
         false,
     );
-    let (mut decision, routing_generation) = match crate::route::route(
-        &mut pkt.routing_input,
-        None,
-        flags,
-        &mut pkt.route_witness.output,
-    ) {
-        Ok(result) => result,
-        Err(_error) => {
-            error!(ctx, target: "honk", "lan_ingress route fail: {}", _error);
-            return Err(TC_ACT_SHOT);
-        }
-    };
+    let (mut decision, routing_generation) =
+        match crate::route::route_lan(&mut pkt.routing_input, flags, &mut pkt.route_witness.output)
+        {
+            Ok(result) => result,
+            Err(_error) => {
+                error!(ctx, target: "honk", "lan_ingress route fail: {}", _error);
+                return Err(TC_ACT_SHOT);
+            }
+        };
     decision.apply_mode_flags(flags, pkt.tuples.five.dst_port);
 
     let outbound = decision.outbound as u8;
@@ -932,21 +929,18 @@ fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict 
         ip_version,
         false,
     );
-    let (mut decision, routing_generation) = match crate::route::route(
-        &mut pkt.routing_input,
-        None,
-        flags,
-        &mut pkt.route_witness.output,
-    ) {
-        Ok(result) => result,
-        Err(_error) => {
-            error!(ctx, target: "honk", "lan_ingress route fail: {}", _error);
-            if !short_lived_udp {
-                crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
+    let (mut decision, routing_generation) =
+        match crate::route::route_lan(&mut pkt.routing_input, flags, &mut pkt.route_witness.output)
+        {
+            Ok(result) => result,
+            Err(_error) => {
+                error!(ctx, target: "honk", "lan_ingress route fail: {}", _error);
+                if !short_lived_udp {
+                    crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
+                }
+                return Err(TC_ACT_SHOT);
             }
-            return Err(TC_ACT_SHOT);
-        }
-    };
+        };
     decision.apply_mode_flags(flags, pkt.tuples.five.dst_port);
 
     let outbound = decision.outbound as u8;

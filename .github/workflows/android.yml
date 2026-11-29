@@ -88,6 +88,10 @@ jobs:
           grep -qx "$audit: test" <<< "$listing"
           cargo test "${common[@]}" --features dns-syslog "$audit" -- --exact
 
+      - name: Test Linux 6.6 nftables ACK compatibility and ablations
+        shell: bash
+        run: python3 .github/ci/test-nft-ack-compat.py
+
   build-ebpf:
     name: build same-revision eBPF object
     runs-on: ubuntu-24.04

@@ -3,6 +3,11 @@ use crate::ebpf;
 
 #[async_trait]
 impl EbpfBackend for MockEbpfBackend {
+    #[cfg(test)]
+    fn validate_runtime_config(&self, config: &honk_config::Config) -> anyhow::Result<()> {
+        crate::platform::validate_android_datapath_config(config, self.android_config_profile)
+    }
+
     fn observe_datapath(&self) -> ebpf::DatapathObservation {
         #[cfg(test)]
         if let Some(observation) = &self.datapath_observation_fixture {

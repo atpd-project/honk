@@ -37,6 +37,9 @@ pub struct UdpDecisionScratch {
 pub static PARAM: Global<DaeParam> = Global::new(DaeParam::DEFAULT);
 
 #[unsafe(no_mangle)]
+pub static ANDROID_SOCKET_OWNERSHIP: Global<u8> = Global::new(0);
+
+#[unsafe(no_mangle)]
 pub static WAN_IFINDEX: Global<u32> = Global::new(0);
 
 /// dae0peer interface ifindex used by the sk_lookup program to identify

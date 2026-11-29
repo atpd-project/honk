@@ -16,6 +16,7 @@ use support::{
 };
 
 mod admission;
+mod android_admission;
 #[cfg(all(feature = "ebpf", target_os = "linux"))]
 mod bond_binding;
 mod diagnostics;

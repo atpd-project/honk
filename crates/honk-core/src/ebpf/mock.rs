@@ -98,6 +98,8 @@ pub struct MockTelemetryFaults {
 /// In-memory transactional routing backend used by control-plane tests.
 #[derive(Debug, Default)]
 pub struct MockEbpfBackend {
+    #[cfg(test)]
+    pub android_config_profile: bool,
     /// Only the generation selected by the stable root remains resident.
     routing_generation: Option<MockRoutingGeneration>,
     active_slot: u32,

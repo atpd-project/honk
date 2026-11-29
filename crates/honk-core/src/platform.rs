@@ -16,6 +16,30 @@ pub(crate) fn is_android_host() -> bool {
     cfg!(target_os = "android")
 }
 
+pub(crate) fn validate_android_datapath_config(
+    config: &honk_config::Config,
+    android_real: bool,
+) -> anyhow::Result<()> {
+    if !android_real {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        config.global.lan_interface.is_empty(),
+        "Android supports device-local WAN interception only; lan_interface is unsupported"
+    );
+    anyhow::ensure!(
+        config.routing.rules.iter().all(|rule| {
+            rule.condition.process_name.is_empty() && rule.condition.not.process_name.is_empty()
+        }),
+        "Android cannot capture client process names without replacing netd hooks; pname routing is unsupported"
+    );
+    anyhow::ensure!(
+        config.routing.default_mark == 0 && config.routing.rules.iter().all(|rule| rule.mark == 0),
+        "Android netd rewrites socket marks; nonzero direct routing marks are unsupported"
+    );
+    Ok(())
+}
+
 const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_NOFOLLOW)
@@ -289,6 +313,29 @@ pub fn configure_process_environment() {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    #[test]
+    fn android_datapath_rejects_unsupported_routing_semantics() {
+        let valid = honk_config::parser::parse_dae_config(
+            "global { wan_interface: auto } routing { fallback: direct }",
+        )
+        .unwrap();
+        validate_android_datapath_config(&valid, true).unwrap();
+        for source in [
+            "global { lan_interface: lo } routing { fallback: direct }",
+            "routing { pname(app) -> direct\n fallback: direct }",
+            "routing { !pname(app) -> direct\n fallback: direct }",
+            "routing { fallback: direct(mark: 0x42) }",
+            "routing { dip(1.1.1.1) -> direct(mark: 0x42)\n fallback: direct }",
+        ] {
+            let config = honk_config::parser::parse_dae_config(source).unwrap();
+            assert!(
+                validate_android_datapath_config(&config, true).is_err(),
+                "{source}"
+            );
+            validate_android_datapath_config(&config, false).unwrap();
+        }
+    }
 
     #[test]
     fn explicit_runtime_directory_is_private_and_selects_one_lock() {

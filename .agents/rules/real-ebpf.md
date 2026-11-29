@@ -64,6 +64,14 @@ Required cgroup attachment failure aborts startup. Discover cgroup mounts throug
 `/proc/thread-self/mounts`; root-cgroup tests require a disposable VM, because
 private mount/network namespaces do not isolate cgroup BPF attachment.
 
+Android leaves the five netd identity hooks intact and synchronously registers
+only honk-owned sockets in SOCKET_IDENTITY before I/O; failed registration blocks
+that operation. A duplicated map FD lives until hook detachment. The Android-only
+WAN own-PID bypass precedes tuple publication and drops pending-mark traffic.
+Android real startup/reload rejects LAN, pname and nonzero direct marks. Host
+forwarding/buffer ceilings and interface sysctls are preserved; dae0/daens remain
+owned. The normal runtime floor stays 6.12 until device and VM evidence is complete.
+
 `just test-routing` and `just test-netns` both use the existing disposable VM
 gate (`.github/ci/run-vm-gate.sh floor`); `test-netns` retains `test-routing` as
 its dependency and boots only one guest. The complete routing suite also has

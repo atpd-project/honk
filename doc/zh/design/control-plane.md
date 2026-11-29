@@ -306,7 +306,7 @@ SIGHUP 为每次尝试单独收集诊断。不管加载和配置校验成功与�
 
 完整重载在持有运行时注册表和 provider 发布锁时取得健康登记写锁。单独重建组则先释放注册表读锁，再在组管理器写锁内取得健康登记写锁。Clash 延迟测量完成时依次核对物理运行时和健康登记，释放两把锁后才通知健康状态变更，并在反馈前重新核对权限。只有原组管理器仍在使用时，URLTest 才能重选成员。
 
-`RoutingPushPlan::compile` 是唯一一条用户态 lowering 路径；调用方不选 slot，也没有独立的 domain-publication 握手。`routing_policy.rs` 的 ABI 是：`RoutingInput` 128 字节、`RoutingDecision` 24 字节、`RoutingPolicyDescriptor` 24 字节。真实 eBPF 要求 Linux 6.12+；生成的进程名匹配代码在固定偏移读取之前检查 `pname_len`，以符合 6.12 的 verifier。已加载路由 slot 的 BTF 必须暴露当前的输出布局。
+`RoutingPushPlan::compile` 是唯一一条用户态 lowering 路径；调用方不选 slot，也没有独立的 domain-publication 握手。`routing_policy.rs` 的 ABI 是：`RoutingInput` 128 字节、`RoutingDecision` 24 字节、`RoutingPolicyDescriptor` 24 字节。真实 eBPF 在普通 Linux 上要求 6.12+，在 Android NDK 构建中要求 6.6+，必需能力仍在运行时检查；生成的进程名匹配代码在固定偏移读取之前检查 `pname_len`，以符合 6.12 的 verifier。Android 拒绝进程名路由。已加载路由 slot 的 BTF 必须暴露当前的输出布局。
 
 提交前失败时，保留活动代码和事实，不再重放旧的路由计划。fence 之后发布被拒绝时，控制器恢复组连通性并重开旧 generation；连通性恢复失败就继续拒绝 admission。root 切换成功后，新 generation 就算提交了；之后如果 NFQUEUE 重开失败，保留已发布的新 generation，继续 fence admission，直到后面一次成功的 reload 修好。
 

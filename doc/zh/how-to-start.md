@@ -15,7 +15,8 @@ uname -r
 ```
 
 - 仅支持 Linux；真实透明代理必须以 `root` 运行。
-- 编译式路由及其 map-in-map 同步发布保证要求 Linux `6.12+`。旧内核会在挂接前被拒绝。
+- 普通 Linux 要求 `6.12+`；Android NDK 构建允许 `6.6+`。启动仍检查必需的 BPF/BTF、TCX、路由扩展和 socket 能力，版本号本身不能证明支持。更旧的内核会在挂接前被拒绝。
+- Android 仅支持本机 WAN 拦截，即使显式请求也会关闭 NFQUEUE/nftables，并保留主机 sysctl 设置。需要 root，不修改 SELinux。
 - `netkit` 不是必需项；内核不支持时 honk 自动回退到 veth。
 
 `lan_interface` 用于代理从局域网进入网关的流量，`wan_interface` 用于代理网关本机发起的流量：

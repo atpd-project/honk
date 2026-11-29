@@ -15,7 +15,8 @@ uname -r
 ```
 
 - 僅支援 Linux；真實透明代理必須以 `root` 執行。
-- 編譯式路由及其 map-in-map 同步發布保證要求 Linux `6.12+`。較舊的核心會在掛接前遭拒。
+- 一般 Linux 要求 `6.12+`；Android NDK 建置允許 `6.6+`。啟動仍檢查必要的 BPF/BTF、TCX、路由擴充與 socket 能力，版本號本身無法證明支援。更舊的核心會在掛接前遭拒。
+- Android 僅支援本機 WAN 攔截，即使明確請求也會關閉 NFQUEUE/nftables，並保留主機 sysctl 設定。需要 root，不修改 SELinux。
 - `netkit` 不是必需項；核心不支援時 honk 自動退回 veth。
 
 `lan_interface` 用來代理從區域網路進入閘道器的流量，`wan_interface` 用來代理閘道器本機發起的流量：

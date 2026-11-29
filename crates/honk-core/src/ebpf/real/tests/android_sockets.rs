@@ -43,7 +43,8 @@ fn owned_sockets_bypass_before_tuple_publication_without_identity_hooks() {
         let udp = std::net::UdpSocket::bind("127.0.0.2:0").unwrap();
         udp.set_read_timeout(Some(Duration::from_millis(200)))
             .unwrap();
-        backend.set_datapath_ready(true).unwrap();
+        // This classifier-only fixture has no transparent listener generation.
+        backend.array_set("DATAPATH_STATE_MAP", 0, &1u32).unwrap();
         let program: &mut aya::programs::SchedClassifier = backend
             .startup_object_mut()
             .unwrap()
@@ -79,6 +80,30 @@ fn owned_sockets_bypass_before_tuple_publication_without_identity_hooks() {
             .connect_timeout(&tcp.local_addr().unwrap().into(), Duration::from_secs(1))
             .unwrap();
         let (_accepted, _) = tcp.accept().unwrap();
+        let udp6 = std::net::UdpSocket::bind("[::1]:0").unwrap();
+        udp6.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let sender6 =
+            socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, None).unwrap();
+        registrar.register(sender6.as_fd()).unwrap();
+        sender6
+            .send_to(b"v6", &udp6.local_addr().unwrap().into())
+            .unwrap();
+        let (length, _) = udp6.recv_from(&mut received).unwrap();
+        assert_eq!(&received[..length], b"v6");
+        sender6.connect(&udp6.local_addr().unwrap().into()).unwrap();
+        sender6.send(b"connect6").unwrap();
+        let (length, _) = udp6.recv_from(&mut received).unwrap();
+        assert_eq!(&received[..length], b"connect6");
+        let tcp6 = std::net::TcpListener::bind("[::1]:0").unwrap();
+        tcp6.set_nonblocking(true).unwrap();
+        let client6 =
+            socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None).unwrap();
+        registrar.register(client6.as_fd()).unwrap();
+        client6
+            .connect_timeout(&tcp6.local_addr().unwrap().into(), Duration::from_secs(1))
+            .unwrap();
+        let (_accepted6, _) = tcp6.accept().unwrap();
         assert_unpublished(&backend);
 
         // A downstream SHOT distinguishes terminating PASS from TCX NEXT.
@@ -141,7 +166,62 @@ fn owned_sockets_bypass_before_tuple_publication_without_identity_hooks() {
         );
         assert!(tcp.accept().is_err());
         assert_unpublished(&backend);
+
+        publish_fallback(&mut backend, "direct");
+        for (socket, payload) in [(&missing, b"missing".as_slice()), (&foreign, b"foreign")] {
+            socket
+                .send_to(payload, &udp.local_addr().unwrap().into())
+                .unwrap();
+            let (length, _) = udp.recv_from(&mut received).unwrap();
+            assert_eq!(&received[..length], payload);
+        }
+        publish_fallback(&mut backend, "block");
+        for foreign_owner in [false, true] {
+            let socket =
+                socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+            if foreign_owner {
+                let mut storage = aya::maps::SkStorage::<_, SocketIdentity>::try_from(
+                    backend
+                        .maps_mut()
+                        .unwrap()
+                        .get_mut("SOCKET_IDENTITY")
+                        .unwrap(),
+                )
+                .unwrap();
+                storage
+                    .insert(
+                        &socket,
+                        &SocketIdentity {
+                            pid: std::process::id().checked_add(1).unwrap(),
+                            pname: [0; 16],
+                        },
+                        0,
+                    )
+                    .unwrap();
+            }
+            socket
+                .send_to(b"blocked", &udp.local_addr().unwrap().into())
+                .unwrap();
+            assert!(udp.recv_from(&mut received).is_err());
+        }
+        sender.set_mark(0).unwrap();
+        sender
+            .send_to(b"owned", &udp.local_addr().unwrap().into())
+            .unwrap();
+        let (length, _) = udp.recv_from(&mut received).unwrap();
+        assert_eq!(&received[..length], b"owned");
     });
+}
+
+fn publish_fallback(backend: &mut RealEbpfBackend, fallback: &str) {
+    let router = crate::routing::Router::new(&[], fallback).unwrap();
+    let plan = crate::control::routing_matcher::RoutingPushPlan::compile(
+        &router,
+        &std::collections::HashMap::from([("direct".into(), 0), ("block".into(), 1)]),
+        honk_config::types::DialMode::Ip,
+    )
+    .unwrap();
+    backend.publish_routing_plan(&plan, &[]).unwrap();
 }
 
 fn append_drop_sentinel(ifindex: u32) -> std::os::fd::OwnedFd {

@@ -9,14 +9,16 @@ fn parse_bool_field(
     val_text: Text<'_, '_>,
     raw: &str,
 ) -> Result<bool, crate::error::DetailedConfigError> {
-    strict_bool(raw).ok_or_else(|| {
-        scalar_error(
-            val_text,
-            "invalid-tailscale-bool",
-            field,
-            &format!("{field} must be true or false"),
-        )
-    })
+    if let Some(val) = strict_bool(raw) {
+        return Ok(val);
+    }
+    let msg = format!("{field} must be true or false");
+    Err(scalar_error(
+        val_text,
+        "invalid-tailscale-bool",
+        field,
+        &msg,
+    ))
 }
 
 pub(super) fn parse_tailscale_section(

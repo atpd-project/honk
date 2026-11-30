@@ -32,6 +32,15 @@ use codec::{DerpFrame, read_frame, write_frame};
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(45);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum DerpError {
@@ -141,7 +150,8 @@ impl DerpPool {
             }
         }
         for entry in stale {
-            let _ = entry.tx.send(DerpOutbound::Shutdown).await;
+            // The worker may be blocked on a full inbound queue; aborting covers that case.
+            let _ = entry.tx.try_send(DerpOutbound::Shutdown);
             entry.task.abort();
         }
     }
@@ -177,7 +187,8 @@ impl DerpPool {
     pub async fn shutdown(&self) {
         let entries: Vec<RegionEntry> = self.regions.write().drain().map(|(_, v)| v).collect();
         for entry in entries {
-            let _ = entry.tx.send(DerpOutbound::Shutdown).await;
+            // The worker may be blocked on a full inbound queue; aborting covers that case.
+            let _ = entry.tx.try_send(DerpOutbound::Shutdown);
             entry.task.abort();
         }
     }
@@ -194,8 +205,26 @@ async fn run_region_worker(
 ) {
     loop {
         if let Some(node) = region.nodes.first() {
-            match connect_and_handshake(node, &identity, transport.as_ref(), &extra_roots).await {
-                Ok(mut stream) => {
+            let connect = tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                connect_and_handshake(node, &identity, transport.as_ref(), &extra_roots),
+            );
+            match connect.await.unwrap_or_else(|_| {
+                Err(DerpError::Protocol(
+                    "DERP connect/handshake timed out".into(),
+                ))
+            }) {
+                Ok(stream) => {
+                    let (mut reader, mut writer) = tokio::io::split(stream);
+                    // `read_frame` is not cancel-safe, so frames are read whole in their own task.
+                    let (frame_tx, mut frame_rx) = mpsc::channel(64);
+                    let reader_task = AbortOnDrop(tokio::spawn(async move {
+                        while let Ok(frame) = read_frame(&mut reader).await {
+                            if frame_tx.send(frame).await.is_err() {
+                                return;
+                            }
+                        }
+                    }));
                     let keepalive = tokio::time::sleep(KEEP_ALIVE_INTERVAL);
                     tokio::pin!(keepalive);
                     loop {
@@ -203,38 +232,38 @@ async fn run_region_worker(
                             msg = outbound_rx.recv() => {
                                 match msg {
                                     Some(DerpOutbound::Send { dst, pkt }) => {
-                                        if write_frame(&mut *stream, &DerpFrame::SendPacket { dst_key: dst, packet: pkt }).await.is_err() {
+                                        if write_frame(&mut writer, &DerpFrame::SendPacket { dst_key: dst, packet: pkt }).await.is_err() {
                                             break;
                                         }
                                     }
                                     Some(DerpOutbound::Shutdown) | None => return,
                                 }
                             }
-                            frame_res = read_frame(&mut *stream) => {
-                                match frame_res {
-                                    Ok(DerpFrame::RecvPacket { src_key, packet }) => {
+                            frame = frame_rx.recv() => {
+                                match frame {
+                                    Some(DerpFrame::RecvPacket { src_key, packet }) => {
                                         if inbound_tx.send((region_id, src_key, packet)).await.is_err() {
                                             return;
                                         }
                                     }
-                                    Ok(DerpFrame::Ping(data)) => {
-                                        if write_frame(&mut *stream, &DerpFrame::Pong(data)).await.is_err() {
+                                    Some(DerpFrame::Ping(data)) => {
+                                        if write_frame(&mut writer, &DerpFrame::Pong(data)).await.is_err() {
                                             break;
                                         }
                                     }
-                                    Ok(DerpFrame::KeepAlive | DerpFrame::ServerInfo(_) | DerpFrame::PeerGone(_) | DerpFrame::Unknown(_, _)) => {}
-                                    Ok(_) => {}
-                                    Err(_) => break,
+                                    Some(_) => {}
+                                    None => break,
                                 }
                             }
                             _ = &mut keepalive => {
-                                if write_frame(&mut *stream, &DerpFrame::KeepAlive).await.is_err() {
+                                if write_frame(&mut writer, &DerpFrame::KeepAlive).await.is_err() {
                                     break;
                                 }
                                 keepalive.as_mut().reset(tokio::time::Instant::now() + KEEP_ALIVE_INTERVAL);
                             }
                         }
                     }
+                    drop(reader_task);
                 }
                 Err(err) => {
                     tracing::debug!(region = region_id, error = %err, "DERP connection failed");
@@ -275,8 +304,10 @@ async fn connect_and_handshake(
             .connect_tcp(SocketAddr::new(ip, port), DIAL_TIMEOUT)
             .await?
     } else {
-        let mut addrs = tokio::net::lookup_host((target_host, port)).await?;
-        let addr = addrs
+        let addr = transport
+            .resolve(target_host, port)
+            .await?
+            .into_iter()
             .next()
             .ok_or_else(|| DerpError::Protocol(format!("unresolvable DERP host {target_host}")))?;
         transport.connect_tcp(addr, DIAL_TIMEOUT).await?

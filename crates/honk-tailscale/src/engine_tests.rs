@@ -861,3 +861,38 @@ async fn ambiguous_or_offline_exit_node_fails_closed() {
     assert!(err.to_string().contains("offline"), "{err}");
     engine.shutdown().await;
 }
+
+#[test]
+fn observed_endpoints_refresh_and_replace_stalest() {
+    let t0 = std::time::Instant::now();
+    let addr = |port: u16| SocketAddr::from(([203, 0, 113, 1], port));
+    let mut observed = Vec::new();
+    for port in 0..MAX_OBSERVED_ENDPOINTS as u16 {
+        assert!(record_observed_endpoint(
+            &mut observed,
+            addr(port),
+            t0 + Duration::from_secs(u64::from(port))
+        ));
+    }
+    // Re-confirming the oldest mapping refreshes it instead of adding a duplicate.
+    assert!(!record_observed_endpoint(
+        &mut observed,
+        addr(0),
+        t0 + Duration::from_secs(100)
+    ));
+    assert!(record_observed_endpoint(
+        &mut observed,
+        addr(999),
+        t0 + Duration::from_secs(101)
+    ));
+    assert_eq!(observed.len(), MAX_OBSERVED_ENDPOINTS);
+    assert!(
+        observed.iter().any(|(a, _)| *a == addr(999)),
+        "a full set must admit a new mapping"
+    );
+    assert!(observed.iter().any(|(a, _)| *a == addr(0)));
+    assert!(
+        !observed.iter().any(|(a, _)| *a == addr(1)),
+        "stalest mapping is replaced"
+    );
+}

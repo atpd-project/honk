@@ -233,6 +233,8 @@ pub(crate) struct WireMapRequest {
     pub endpoints: Vec<String>,
     #[serde(rename = "Stream")]
     pub stream: bool,
+    #[serde(rename = "OmitPeers", default)]
+    pub omit_peers: bool,
     #[serde(rename = "Hostinfo")]
     pub hostinfo: WireHostinfo,
 }
@@ -289,6 +291,27 @@ pub(crate) struct WireMapResponse {
     pub packet_filter: Option<Vec<crate::filter::WireFilterRule>>,
     #[serde(rename = "PacketFilters", default)]
     pub packet_filters: Option<BTreeMap<String, Option<Vec<crate::filter::WireFilterRule>>>>,
+    #[serde(rename = "PeersChangedPatch", default)]
+    pub peers_changed_patch: Option<Vec<WirePeerChange>>,
+    #[serde(rename = "OnlineChange", default)]
+    pub online_change: Option<BTreeMap<u64, bool>>,
+}
+
+/// tailcfg `PeerChange`: a delta for one existing peer; absent fields are unchanged.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct WirePeerChange {
+    #[serde(rename = "NodeID")]
+    pub node_id: u64,
+    #[serde(rename = "DERPRegion", default)]
+    pub derp_region: Option<u16>,
+    #[serde(rename = "Endpoints", default)]
+    pub endpoints: Option<Vec<String>>,
+    #[serde(rename = "Key", default)]
+    pub key: Option<String>,
+    #[serde(rename = "DiscoKey", default)]
+    pub disco_key: Option<String>,
+    #[serde(rename = "Online", default)]
+    pub online: Option<bool>,
 }
 
 /// Accumulates full and incremental TS2021 `MapResponse` messages into [`MapSnapshot`].
@@ -313,6 +336,8 @@ impl MapAccumulator {
             && msg.dns_config.is_none()
             && msg.packet_filter.is_none()
             && msg.packet_filters.is_none()
+            && msg.peers_changed_patch.is_none()
+            && msg.online_change.is_none()
         {
             return None;
         }
@@ -337,6 +362,31 @@ impl MapAccumulator {
                 if let Some(info) = wire_node_to_peer(p) {
                     self.peers.insert(info.id, info);
                 }
+            }
+        }
+        for patch in msg.peers_changed_patch.into_iter().flatten() {
+            let Some(peer) = self.peers.get_mut(&patch.node_id) else {
+                continue;
+            };
+            if let Some(region) = patch.derp_region {
+                peer.home_derp = (region != 0).then_some(region);
+            }
+            if let Some(eps) = patch.endpoints {
+                peer.endpoints = eps.iter().filter_map(|ep| ep.parse().ok()).collect();
+            }
+            if let Some(key) = patch.key.as_deref().and_then(parse_key32) {
+                peer.node_key = key;
+            }
+            if let Some(disco) = patch.disco_key.as_deref().and_then(parse_key32) {
+                peer.disco_key = Some(disco);
+            }
+            if let Some(online) = patch.online {
+                peer.online = online;
+            }
+        }
+        for (id, online) in msg.online_change.into_iter().flatten() {
+            if let Some(peer) = self.peers.get_mut(&id) {
+                peer.online = online;
             }
         }
         if let Some(removed) = msg.peers_removed {

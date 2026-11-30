@@ -38,6 +38,8 @@ mod engine_tests;
 pub const TAILSCALE_MTU: u16 = 1280;
 const DISCO_PROBE_INTERVAL: Duration = Duration::from_secs(10);
 const PROBE_EXPIRY: Duration = Duration::from_secs(10);
+/// A mapping not re-confirmed by several STUN rounds (NAT rebinding, network change) is stale.
+const OBSERVED_ENDPOINT_TTL: Duration = Duration::from_secs(60);
 const MAX_OBSERVED_ENDPOINTS: usize = 16;
 
 /// Runtime path status summary for a single tailnet peer.
@@ -133,7 +135,8 @@ struct EngineInner {
     pending_pings: Mutex<HashMap<[u8; 12], PendingPing>>,
     pending_stuns: Mutex<HashMap<[u8; 12], Instant>>,
     local_udp_addrs: RwLock<Vec<SocketAddr>>,
-    observed_endpoints: RwLock<Vec<SocketAddr>>,
+    /// STUN-mapped endpoints with the time they were last confirmed.
+    observed_endpoints: RwLock<Vec<(SocketAddr, Instant)>>,
     endpoints_tx: watch::Sender<Vec<SocketAddr>>,
     endpoints_rx: watch::Receiver<Vec<SocketAddr>>,
     probe_notify: Notify,
@@ -285,7 +288,12 @@ impl TailscaleHandle {
 
     /// Return STUN-observed public endpoints discovered by this instance.
     pub fn observed_endpoints(&self) -> Vec<SocketAddr> {
-        self.inner.observed_endpoints.read().clone()
+        self.inner
+            .observed_endpoints
+            .read()
+            .iter()
+            .map(|(addr, _)| *addr)
+            .collect()
     }
 
     /// Configured Exit Node selector, if any.
@@ -809,15 +817,11 @@ async fn handle_udp_inbound(
         && inner.pending_stuns.lock().remove(&tx_id).is_some()
     {
         if let Some(mapped) = stun::decode_binding_response(pkt, &tx_id) {
-            let added = {
-                let mut observed = inner.observed_endpoints.write();
-                if !observed.contains(&mapped) && observed.len() < MAX_OBSERVED_ENDPOINTS {
-                    observed.push(mapped);
-                    true
-                } else {
-                    false
-                }
-            };
+            let added = record_observed_endpoint(
+                &mut inner.observed_endpoints.write(),
+                mapped,
+                Instant::now(),
+            );
             if added && publish_merged_endpoints(inner) {
                 send_call_me_maybe(inner).await;
             }
@@ -994,7 +998,38 @@ async fn send_periodic_probes(
     }
 }
 
+/// Refresh or insert `mapped`, replacing the stalest entry when full; returns whether the set changed.
+fn record_observed_endpoint(
+    observed: &mut Vec<(SocketAddr, Instant)>,
+    mapped: SocketAddr,
+    now: Instant,
+) -> bool {
+    if let Some(entry) = observed.iter_mut().find(|(addr, _)| *addr == mapped) {
+        entry.1 = now;
+        return false;
+    }
+    if observed.len() >= MAX_OBSERVED_ENDPOINTS
+        && let Some(oldest) = observed
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (_, seen))| *seen)
+            .map(|(i, _)| i)
+    {
+        observed.swap_remove(oldest);
+    }
+    observed.push((mapped, now));
+    true
+}
+
 fn sweep_pending_probes(inner: &EngineInner, now: Instant) {
+    let before = inner.observed_endpoints.read().len();
+    inner
+        .observed_endpoints
+        .write()
+        .retain(|(_, seen)| now.duration_since(*seen) < OBSERVED_ENDPOINT_TTL);
+    if inner.observed_endpoints.read().len() != before {
+        publish_merged_endpoints(inner);
+    }
     inner
         .pending_pings
         .lock()
@@ -1006,7 +1041,12 @@ fn sweep_pending_probes(inner: &EngineInner, now: Instant) {
 }
 
 fn publish_merged_endpoints(inner: &EngineInner) -> bool {
-    let mut merged = inner.observed_endpoints.read().clone();
+    let mut merged: Vec<SocketAddr> = inner
+        .observed_endpoints
+        .read()
+        .iter()
+        .map(|(addr, _)| *addr)
+        .collect();
     for addr in inner.local_udp_addrs.read().iter().copied() {
         if !merged.contains(&addr) && merged.len() < MAX_OBSERVED_ENDPOINTS {
             merged.push(addr);

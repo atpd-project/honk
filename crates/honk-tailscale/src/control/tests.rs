@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 
 use super::noise::{TS2021_HANDSHAKE_HEADER, TS2021_UPGRADE_PROTOCOL, accept_server};
 use super::types::{
-    DerpMap, DerpNode, DerpRegion, WireDnsConfig, WireMapRequest, WireMapResponse, WireNode,
-    WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
+    DerpMap, DerpNode, DerpRegion, MapAccumulator, WireDnsConfig, WireMapRequest, WireMapResponse,
+    WireNode, WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
 };
 use super::*;
 use crate::keys::{KeyPair32, NodeIdentity};
@@ -441,4 +441,43 @@ async fn ts2021_headscale_custom_control_url_and_map_delta() {
     );
     assert_eq!(peer_counts[0], 1);
     assert_eq!(peer_counts[1], 2);
+}
+
+#[test]
+fn map_accumulator_applies_peer_patches_and_online_changes() {
+    let peer_key = KeyPair32::generate().public;
+    let mut acc = MapAccumulator::default();
+    acc.apply(
+        serde_json::from_value(serde_json::json!({
+            "Peers": [{
+                "ID": 7,
+                "Key": encode_prefixed_hex_key("nodekey:", &peer_key),
+                "Addresses": ["100.64.0.7/32"],
+                "Endpoints": ["198.51.100.7:41641"],
+                "DERP": "127.3.3.40:1",
+                "Online": true
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let patched = acc
+        .apply(
+            serde_json::from_value(serde_json::json!({
+                "PeersChangedPatch": [{
+                    "NodeID": 7,
+                    "DERPRegion": 2,
+                    "Endpoints": ["203.0.113.7:1234"]
+                }],
+                "OnlineChange": {"7": false}
+            }))
+            .unwrap(),
+        )
+        .expect("patch-only MapResponse must produce a snapshot");
+    let peer = &patched.peers[0];
+    assert_eq!(peer.home_derp, Some(2));
+    assert_eq!(peer.endpoints, vec!["203.0.113.7:1234".parse().unwrap()]);
+    assert!(!peer.online);
+    assert_eq!(peer.node_key, peer_key);
 }

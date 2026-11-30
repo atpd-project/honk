@@ -27,6 +27,12 @@ pub trait TailscaleTransport: Send + Sync + 'static {
 
     /// Bind a non-blocking UDP socket (`0.0.0.0:0` or `[::]:0`) with bypass mark.
     async fn bind_udp(&self, ipv6: bool) -> io::Result<Arc<UdpSocket>>;
+
+    /// Resolve a control or DERP host name. `honk-core` overrides this with its marked
+    /// bootstrap resolver so lookups never go through unmarked libc NSS.
+    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok(tokio::net::lookup_host((host, port)).await?.collect())
+    }
 }
 
 /// Direct socket transport setting Linux `SO_MARK` (`bypass_mark`) on every socket.

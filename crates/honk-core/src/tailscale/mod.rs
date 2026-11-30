@@ -141,6 +141,14 @@ impl TailscaleTransport for CoreTailscaleTransport {
         Ok(Box::new(stream))
     }
 
+    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        let ips = honk_outbound::bootstrap::resolve(host).await?;
+        Ok(ips
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect())
+    }
+
     async fn bind_udp(&self, ipv6: bool) -> io::Result<Arc<tokio::net::UdpSocket>> {
         if let Some(detour) = self.active_detour() {
             return Err(io::Error::new(

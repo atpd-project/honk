@@ -38,6 +38,20 @@ pub use types::{
 /// Capability version advertised in `/key?v=...` and `RegisterRequest` / `MapRequest`.
 pub const CAPABILITY_VERSION: u32 = 106;
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Control sends a KeepAlive MapResponse about once a minute on a healthy stream.
+const MAP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const HEALTHY_SESSION: Duration = Duration::from_secs(60);
+const AUTH_FOLLOWUP_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 const MAX_MAP_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -77,6 +91,7 @@ impl ControlSession {
         let mut backoff = Duration::from_millis(250);
 
         loop {
+            let started = tokio::time::Instant::now();
             match self.run_once(&endpoint, &events).await {
                 Ok(()) => return Ok(()),
                 Err(err) => {
@@ -90,7 +105,11 @@ impl ControlSession {
                         _ = tokio::time::sleep(backoff) => {}
                         _ = events.closed() => return Ok(()),
                     }
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    backoff = if started.elapsed() >= HEALTHY_SESSION {
+                        Duration::from_millis(250)
+                    } else {
+                        (backoff * 2).min(Duration::from_secs(30))
+                    };
                 }
             }
         }
@@ -101,8 +120,12 @@ impl ControlSession {
         endpoint: &ControlEndpoint,
         events: &mpsc::Sender<ControlEvent>,
     ) -> anyhow::Result<()> {
-        let server_pub = self.fetch_control_key(endpoint).await?;
-        let mut send_req = self.connect_ts2021_h2(endpoint, &server_pub).await?;
+        let mut send_req = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            let server_pub = self.fetch_control_key(endpoint).await?;
+            self.connect_ts2021_h2(endpoint, &server_pub).await
+        })
+        .await
+        .map_err(|_| anyhow!("control connect timed out"))??;
 
         self.register_node(endpoint, &mut send_req, events).await?;
         if events.is_closed() {
@@ -219,6 +242,8 @@ impl ControlSession {
                         .map_err(|_| anyhow!("control event receiver closed"))?;
                     followup = Some(url);
                 }
+                // A control server that answers the followup poll immediately must not be spun on.
+                tokio::time::sleep(AUTH_FOLLOWUP_MIN_INTERVAL).await;
                 continue;
             }
             if reg.node_key_expired {
@@ -246,6 +271,7 @@ impl ControlSession {
             disco_key: encode_prefixed_hex_key("discokey:", &self.identity.disco.public),
             endpoints: initial_endpoints,
             stream: true,
+            omit_peers: false,
             hostinfo: WireHostinfo {
                 hostname: self.config.hostname.clone(),
                 os: std::env::consts::OS.to_owned(),
@@ -256,12 +282,14 @@ impl ControlSession {
         let mut body = h2_post_stream(send_req, endpoint, &path, Bytes::from(payload)).await?;
         let mut buf = BytesMut::new();
         let mut acc = MapAccumulator::default();
+        let mut _endpoint_update: Option<AbortOnDrop> = None;
 
         loop {
             let chunk = tokio::select! {
-                data = body.data() => match data {
-                    Some(chunk) => chunk.context("H2 map stream body error")?,
-                    None => break,
+                data = tokio::time::timeout(MAP_IDLE_TIMEOUT, body.data()) => match data {
+                    Err(_) => anyhow::bail!("TS2021 map stream idle for {MAP_IDLE_TIMEOUT:?}"),
+                    Ok(Some(chunk)) => chunk.context("H2 map stream body error")?,
+                    Ok(None) => break,
                 },
                 changed = async {
                     match &mut endpoints_rx {
@@ -286,6 +314,7 @@ impl ControlSession {
                             ),
                             endpoints: next_eps,
                             stream: false,
+                            omit_peers: true,
                             hostinfo: WireHostinfo {
                                 hostname: self.config.hostname.clone(),
                                 os: std::env::consts::OS.to_owned(),
@@ -296,7 +325,8 @@ impl ControlSession {
                         let scheme = endpoint.scheme.clone();
                         let host_header = endpoint.host_header();
                         let ep_path = path.clone();
-                        tokio::spawn(async move {
+                        // Only the newest endpoint set matters; a slower earlier POST is superseded.
+                        _endpoint_update = Some(AbortOnDrop(tokio::spawn(async move {
                             let ep = ControlEndpoint {
                                 scheme,
                                 host: String::new(),
@@ -311,7 +341,7 @@ impl ControlSession {
                                 Bytes::from(update_payload),
                             )
                             .await;
-                        });
+                        })));
                     }
                     continue;
                 }
@@ -474,7 +504,7 @@ async fn connect_resolved_host(
             .connect_tcp(SocketAddr::new(ip, port), DIAL_TIMEOUT)
             .await?);
     }
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    let addrs = transport.resolve(host, port).await?;
     let mut last_err = None;
     for addr in addrs {
         match transport.connect_tcp(addr, DIAL_TIMEOUT).await {

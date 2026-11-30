@@ -154,6 +154,11 @@ impl ShardedNetstack {
         }
     }
 
+    /// Whether a UDP datagram `remote -> local` is a reply to one of this stack's own sockets.
+    pub fn owns_udp_flow(&self, local: SocketAddr, remote: SocketAddr) -> bool {
+        self.udp_table.is_bound(local, remote)
+    }
+
     /// Encode and send a raw UDP datagram from `src` to `dst` through the L3 packet sink.
     pub fn send_udp_packet(
         &self,

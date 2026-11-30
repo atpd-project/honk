@@ -47,6 +47,7 @@ async fn dial_before_ready_fails_closed() {
     // Install MapSnapshot -> ready flips true and MagicDNS resolves immediately
     let peer_id = NodeIdentity::generate();
     tx.send(ControlEvent::Map(MapSnapshot {
+        packet_filter: allow_all_filter(),
         self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
         peers: vec![PeerInfo {
             id: 1,
@@ -390,6 +391,7 @@ async fn accept_routes_filters_subnet_and_exit_routes() {
         "::/0".parse().unwrap(),
     ];
     let make_snap = || MapSnapshot {
+        packet_filter: allow_all_filter(),
         self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
         peers: vec![PeerInfo {
             id: 7,
@@ -469,6 +471,7 @@ async fn engine_promotes_direct_path_via_disco_ping_pong_over_udp() {
 
     let transport = Arc::new(MarkedDirectTransport::new(0, None));
     let snap = MapSnapshot {
+        packet_filter: allow_all_filter(),
         self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
         peers: vec![PeerInfo {
             id: 9,
@@ -516,6 +519,7 @@ async fn exit_node_selection_admits_selected_peer_default_routes_and_rejects_oth
     let peer_exit = NodeIdentity::generate();
     let peer_other = NodeIdentity::generate();
     let snap = MapSnapshot {
+        packet_filter: allow_all_filter(),
         self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
         peers: vec![
             PeerInfo {
@@ -637,6 +641,7 @@ async fn stun_response_publishes_endpoint_updates_and_inbound_gate_drops_unautho
     });
 
     let snap = MapSnapshot {
+        packet_filter: allow_all_filter(),
         self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
         peers: Vec::new(),
         derp_map: DerpMap {
@@ -702,5 +707,157 @@ async fn stun_response_publishes_endpoint_updates_and_inbound_gate_drops_unautho
     ));
 
     stun_task.abort();
+    engine.shutdown().await;
+}
+
+fn allow_all_filter() -> crate::filter::PacketFilter {
+    crate::filter::PacketFilter::from_json(
+        r#"[{"SrcIPs":["*"],"DstPorts":[{"IP":"*","Ports":{"First":0,"Last":65535}}]}]"#,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn inbound_flows_follow_tailnet_packet_filter() {
+    use crate::netstack::udp::UdpFrameCodec;
+    use crate::netstack::wire::{TCP_ACK, TCP_SYN, TcpOptions, TcpPacketSpec, encode_tcp_packet};
+
+    let me: IpAddr = "100.64.0.1".parse().unwrap();
+    let friend: IpAddr = "100.64.0.2".parse().unwrap();
+    let stranger: IpAddr = "100.64.0.3".parse().unwrap();
+    let transport = Arc::new(MarkedDirectTransport::new(0, None));
+    let (engine, _handle, _) =
+        TailscaleEngine::from_manual_snapshot_for_tests(NodeIdentity::generate(), transport, None);
+    let tcp = |src: IpAddr, port: u16, flags: u8| {
+        encode_tcp_packet(&TcpPacketSpec {
+            src_ip: src,
+            dst_ip: me,
+            src_port: 40000,
+            dst_port: port,
+            seq: 1,
+            ack: 0,
+            flags,
+            window: 1000,
+            options: &TcpOptions::default(),
+            payload: &[],
+        })
+        .unwrap()
+    };
+
+    let mut snap = MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        ..Default::default()
+    };
+    apply_map_snapshot(&engine.inner, snap.clone());
+    assert!(
+        !inbound_flow_permitted(&engine.inner, &tcp(friend, 22, TCP_SYN)),
+        "no filter from control yet: deny"
+    );
+
+    snap.packet_filter = crate::filter::PacketFilter::from_json(
+        r#"[{"SrcIPs":["100.64.0.2"],"DstPorts":[{"IP":"100.64.0.1","Ports":{"First":22,"Last":22}}]}]"#,
+    )
+    .unwrap();
+    apply_map_snapshot(&engine.inner, snap);
+    assert!(inbound_flow_permitted(
+        &engine.inner,
+        &tcp(friend, 22, TCP_SYN)
+    ));
+    assert!(!inbound_flow_permitted(
+        &engine.inner,
+        &tcp(friend, 80, TCP_SYN)
+    ));
+    assert!(!inbound_flow_permitted(
+        &engine.inner,
+        &tcp(stranger, 22, TCP_SYN)
+    ));
+    assert!(
+        inbound_flow_permitted(&engine.inner, &tcp(stranger, 22, TCP_ACK)),
+        "non-opening segments only reach existing tuples"
+    );
+
+    let peer = SocketAddr::new(stranger, 53);
+    let sock = engine.inner.netstack.open_udp(me, peer).unwrap();
+    let local = SocketAddr::new(me, sock.local_port());
+    let reply = UdpFrameCodec::encode(stranger, 53, local, 1280, b"r").unwrap();
+    assert!(inbound_flow_permitted(&engine.inner, &reply));
+    let unsolicited = UdpFrameCodec::encode(stranger, 54, local, 1280, b"u").unwrap();
+    assert!(!inbound_flow_permitted(&engine.inner, &unsolicited));
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn ambiguous_or_offline_exit_node_fails_closed() {
+    let exit_peer = |id: u64, name: &str, online: bool| {
+        let key = NodeIdentity::generate().node.public;
+        let addr: IpNet = format!("100.64.0.{id}/32").parse().unwrap();
+        PeerInfo {
+            id,
+            node_key: key,
+            disco_key: None,
+            name: name.into(),
+            addresses: vec![addr],
+            allowed_ips: vec![addr, "0.0.0.0/0".parse().unwrap()],
+            endpoints: Vec::new(),
+            home_derp: Some(1),
+            online,
+        }
+    };
+    let a = exit_peer(21, "exit.a.ts.net.", true);
+    let b = exit_peer(22, "exit.b.ts.net.", true);
+    let snap = MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        peers: vec![a.clone(), b.clone()],
+        ..Default::default()
+    };
+    let start = |selector: &str, snap: MapSnapshot| {
+        TailscaleEngine::from_manual_snapshot_for_tests_with_options(
+            NodeIdentity::generate(),
+            EngineOptions {
+                exit_node: Some(selector.into()),
+                ..Default::default()
+            },
+            Arc::new(MarkedDirectTransport::new(0x100, None)),
+            Some(snap),
+        )
+    };
+
+    let (engine, handle, _) = start("exit", snap.clone());
+    assert!(!handle.exit_node_active(), "short name shared by two peers");
+    for peer in [&a, &b] {
+        assert!(
+            handle
+                .wg_router()
+                .peer_allowed_ips(&peer.node_key)
+                .unwrap()
+                .iter()
+                .all(|net| net.prefix_len() > 0)
+        );
+    }
+    engine.shutdown().await;
+
+    let (engine, handle, _) = start("exit.b.ts.net", snap);
+    assert!(handle.exit_node_active());
+    assert_eq!(
+        handle.wg_router().peer_for_dst("1.1.1.1".parse().unwrap()),
+        Some(b.node_key)
+    );
+    engine.shutdown().await;
+
+    let offline = exit_peer(23, "exit.c.ts.net.", false);
+    let (engine, handle, _) = start(
+        "exit.c.ts.net",
+        MapSnapshot {
+            self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+            peers: vec![offline],
+            ..Default::default()
+        },
+    );
+    let err = handle
+        .dial_tcp("1.1.1.1:443".parse().unwrap(), Duration::from_secs(5))
+        .await
+        .err()
+        .expect("offline exit node must fail fast");
+    assert!(err.to_string().contains("offline"), "{err}");
     engine.shutdown().await;
 }

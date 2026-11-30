@@ -131,6 +131,12 @@ impl TailscaleConfig {
                 ));
             }
         }
+        if self.advertise_exit_node && self.exit_node.is_some() {
+            return Err((
+                "advertise_exit_node",
+                "tailscale advertise_exit_node cannot be combined with exit_node",
+            ));
+        }
         if self
             .advertise_routes
             .iter()
@@ -228,7 +234,6 @@ mod tests {
             tailscale {
                 ts-home {
                     exit_node: 'exit-jp'
-                    advertise_exit_node: true
                     advertise_routes: '192.168.10.0/24, fd00:10::/64'
                 }
             }
@@ -237,7 +242,6 @@ mod tests {
         cfg.validate().unwrap();
         let ts = &cfg.tailscales[0];
         assert_eq!(ts.exit_node.as_deref(), Some("exit-jp"));
-        assert!(ts.advertise_exit_node);
         assert_eq!(
             ts.advertise_routes,
             vec![
@@ -245,6 +249,17 @@ mod tests {
                 "fd00:10::/64".parse().unwrap(),
             ]
         );
+
+        let both = r#"
+            tailscale {
+                ts-home {
+                    exit_node: 'exit-jp'
+                    advertise_exit_node: true
+                }
+            }
+        "#;
+        let err = parse_dae_config(both).unwrap().validate().unwrap_err();
+        assert!(err.to_string().contains("advertise_exit_node"), "{err}");
 
         let bad_default = r#"
             tailscale {

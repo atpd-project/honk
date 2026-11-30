@@ -19,7 +19,7 @@ use honk_tailscale::netstack::{NetstackTcpStream, ShardedNetstack};
 use honk_tailscale::transport::{AsyncReadWrite, TailscaleTransport};
 use ipnet::IpNet;
 use parking_lot::Mutex;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf, copy_bidirectional};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -124,51 +124,15 @@ impl TailscaleTransport for CoreTailscaleTransport {
                     format!("tailscale detour '{detour}' configured without outbound registry"),
                 )
             })?;
-            let host = addr.ip().to_string();
-            let port = addr.port();
-            let decision = outbounds
-                .outbounds()
-                .decide(
-                    Some(detour),
-                    "tailscale.detour",
-                    "tailscale transport",
-                    (&host, port),
-                    None,
-                    None,
-                )
-                .await
-                .map_err(|err| io::Error::other(err.to_string()))?;
-            return match decision.route {
-                Route::Direct { .. } => {
-                    let mark = honk_outbound::util::bypass_mark();
-                    let stream =
-                        honk_outbound::util::connect_marked_addr(addr, Some(mark), timeout).await?;
-                    let _ = stream.set_nodelay(true);
-                    Ok(Box::new(stream))
-                }
-                Route::Block => Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("tailscale detour '{detour}' resolved to block"),
-                )),
-                Route::Proxy { proxy, .. } => {
-                    let tunnel = proxy
-                        .tunnel(&outbounds.proxy_registry, (&host, port))
-                        .map_err(|err| io::Error::other(err.to_string()))?;
-                    let (stream, guard) = tokio::time::timeout(timeout, tunnel.dial_with_guard())
-                        .await
-                        .map_err(|_| {
-                            io::Error::new(
-                                io::ErrorKind::TimedOut,
-                                "tailscale detour dial timed out",
-                            )
-                        })?
-                        .map_err(|err| io::Error::other(err.to_string()))?;
-                    Ok(Box::new(DetourStream {
-                        inner: Mutex::new(stream),
-                        _guard: guard,
-                    }))
-                }
-            };
+            return dial_routed(
+                outbounds,
+                Some(detour),
+                "tailscale.detour",
+                "tailscale transport",
+                addr,
+                timeout,
+            )
+            .await;
         }
 
         let mark = honk_outbound::util::bypass_mark();
@@ -195,53 +159,183 @@ impl TailscaleTransport for CoreTailscaleTransport {
     }
 }
 
+/// Dial `addr` through `detour`, or through the routing rules when `detour` is `None`.
+async fn dial_routed(
+    outbounds: &SharedOutbounds,
+    detour: Option<&str>,
+    setting: &str,
+    purpose: &str,
+    addr: SocketAddr,
+    timeout: Duration,
+) -> io::Result<Box<dyn AsyncReadWrite>> {
+    let host = addr.ip().to_string();
+    let port = addr.port();
+    let decision = outbounds
+        .outbounds()
+        .decide(detour, setting, purpose, (&host, port), None, None)
+        .await
+        .map_err(|err| io::Error::other(err.to_string()))?;
+    match decision.route {
+        Route::Direct { .. } => {
+            let mark = honk_outbound::util::bypass_mark();
+            let stream =
+                honk_outbound::util::connect_marked_addr(addr, Some(mark), timeout).await?;
+            let _ = stream.set_nodelay(true);
+            Ok(Box::new(stream))
+        }
+        Route::Block => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{purpose} to {addr} resolved to block"),
+        )),
+        Route::Proxy { proxy, .. } => {
+            let tunnel = proxy
+                .tunnel(&outbounds.proxy_registry, (&host, port))
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            let (stream, guard) = tokio::time::timeout(timeout, tunnel.dial_with_guard())
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, format!("{purpose} dial timed out"))
+                })?
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            Ok(Box::new(DetourStream {
+                inner: Mutex::new(stream),
+                _guard: guard,
+            }))
+        }
+    }
+}
+
 const MAX_INBOUND_UDP_NAT: usize = 512;
 const INBOUND_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const INBOUND_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-type InboundUdpNatMap = Arc<Mutex<HashMap<(SocketAddr, SocketAddr), Arc<tokio::net::UdpSocket>>>>;
+type NatKey = (SocketAddr, SocketAddr);
 
+struct NatEntry {
+    sock: Arc<tokio::net::UdpSocket>,
+    generation: u64,
+    last_active: Arc<Mutex<tokio::time::Instant>>,
+    reader: tokio::task::AbortHandle,
+}
+
+/// Forwards peers' subnet-router / exit-node flows like sing-box's Tailscale endpoint: through
+/// honk's routing rules rather than straight out with the bypass mark.
 struct CoreInboundForwarder {
     instance: String,
     advertise_exit_node: bool,
     advertise_routes: Vec<IpNet>,
-    udp_nat: InboundUdpNatMap,
+    outbounds: Option<SharedOutbounds>,
+    udp_nat: Arc<Mutex<HashMap<NatKey, NatEntry>>>,
+    next_generation: std::sync::atomic::AtomicU64,
 }
 
+/// Destinations a peer must never reach through this node, whatever it advertises: the
+/// host's loopback, honk's internal link and addresses that are not unicast destinations.
+fn is_forbidden_forward_target(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unicast_link_local()
+                || v6.to_ipv4_mapped().is_some()
+                || HONK_INTERNAL_V6.contains(&v6)
+        }
+    }
+}
+
+const HONK_INTERNAL_V6: ipnet::Ipv6Net =
+    match ipnet::Ipv6Net::new(Ipv6Addr::new(0xfd00, 0x686f, 0x6e6b, 0, 0, 0, 0, 0), 64) {
+        Ok(net) => net,
+        Err(_) => panic!("valid prefix"),
+    };
+
 impl CoreInboundForwarder {
-    fn new(instance: String, advertise_exit_node: bool, advertise_routes: Vec<IpNet>) -> Self {
+    fn new(
+        instance: String,
+        advertise_exit_node: bool,
+        advertise_routes: Vec<IpNet>,
+        outbounds: Option<SharedOutbounds>,
+    ) -> Self {
         Self {
             instance,
             advertise_exit_node,
             advertise_routes,
+            outbounds,
             udp_nat: Arc::new(Mutex::new(HashMap::new())),
+            next_generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
     fn is_permitted(&self, dst_ip: IpAddr) -> bool {
-        self.advertise_exit_node
-            || self
-                .advertise_routes
-                .iter()
-                .any(|net| net.contains(&dst_ip))
+        !is_forbidden_forward_target(dst_ip)
+            && (self.advertise_exit_node
+                || self
+                    .advertise_routes
+                    .iter()
+                    .any(|net| net.contains(&dst_ip)))
+    }
+
+    /// UDP follows the routing rules too; only a `direct` decision is forwarded because this
+    /// path has no proxied-UDP relay.
+    async fn udp_route_is_direct(&self, src: SocketAddr, dst: SocketAddr) -> bool {
+        let Some(outbounds) = &self.outbounds else {
+            return false;
+        };
+        let info = crate::routing::ConnectionInfo {
+            domain: None,
+            dst_ip: dst.ip(),
+            dst_port: dst.port(),
+            src_ip: src.ip(),
+            src_port: src.port(),
+            protocol: "udp",
+            process_name: None,
+            mac: None,
+            dscp: None,
+        };
+        let router = outbounds.router.read().await;
+        let (action, _) = router.route_action(&info);
+        action.outbound == Config::BUILTIN_DIRECT_NODE
     }
 }
 
 #[async_trait::async_trait]
 impl TailscaleInboundHandler for CoreInboundForwarder {
-    async fn handle_tcp(&self, src: SocketAddr, dst: SocketAddr, mut stream: NetstackTcpStream) {
+    async fn handle_tcp(&self, src: SocketAddr, dst: SocketAddr, stream: NetstackTcpStream) {
         if !self.is_permitted(dst.ip()) {
             debug!(tailscale = %self.instance, %src, %dst, "rejected unauthorized inbound Tailscale TCP target");
             return;
         }
-        let mark = honk_outbound::util::bypass_mark();
-        let Ok(mut upstream) =
-            honk_outbound::util::connect_marked_addr(dst, Some(mark), Duration::from_secs(10))
-                .await
-        else {
+        let Some(outbounds) = &self.outbounds else {
+            debug!(tailscale = %self.instance, %src, %dst, "inbound Tailscale TCP dropped: routing unavailable");
             return;
         };
-        let _ = upstream.set_nodelay(true);
-        let _ = copy_bidirectional(&mut stream, &mut upstream).await;
+        let upstream = match dial_routed(
+            outbounds,
+            None,
+            "tailscale.inbound",
+            "tailscale inbound",
+            dst,
+            INBOUND_TCP_CONNECT_TIMEOUT,
+        )
+        .await
+        {
+            Ok(upstream) => upstream,
+            Err(err) => {
+                debug!(tailscale = %self.instance, %src, %dst, error = %err, "inbound Tailscale TCP dial failed");
+                return;
+            }
+        };
+        if let Err(err) = crate::relay::relay_tcp(stream, upstream, src, dst).await {
+            debug!(tailscale = %self.instance, %src, %dst, error = %err, "inbound Tailscale TCP relay ended");
+        }
     }
 
     async fn handle_udp(
@@ -256,47 +350,104 @@ impl TailscaleInboundHandler for CoreInboundForwarder {
             return;
         }
         let key = (src, dst);
-        let existing = self.udp_nat.lock().get(&key).cloned();
-        let sock = if let Some(sock) = existing {
-            sock
-        } else {
-            let bind_addr = if dst.is_ipv6() {
-                SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
-            } else {
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
-            };
-            let Ok(bound) = honk_outbound::util::udp_marked_bind(bind_addr).await else {
-                return;
-            };
-            let sock = Arc::new(bound);
-            let mut guard = self.udp_nat.lock();
-            if let Some(prev) = guard.get(&key) {
-                prev.clone()
-            } else {
-                if guard.len() >= MAX_INBOUND_UDP_NAT
-                    && let Some(evict_key) = guard.keys().next().copied()
-                {
-                    guard.remove(&evict_key);
+        let existing = self.udp_nat.lock().get(&key).map(|e| {
+            *e.last_active.lock() = tokio::time::Instant::now();
+            e.sock.clone()
+        });
+        let sock = match existing {
+            Some(sock) => sock,
+            None => {
+                if !self.udp_route_is_direct(src, dst).await {
+                    debug!(tailscale = %self.instance, %src, %dst, "inbound Tailscale UDP dropped: route is not direct");
+                    return;
                 }
-                guard.insert(key, sock.clone());
-                let nat_map = Arc::clone(&self.udp_nat);
-                let reader_sock = Arc::clone(&sock);
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 4096];
-                    while let Ok(Ok(n)) =
-                        tokio::time::timeout(INBOUND_UDP_IDLE_TIMEOUT, reader_sock.recv(&mut buf))
-                            .await
-                    {
+                let bind_addr = if dst.is_ipv6() {
+                    SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+                } else {
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+                };
+                let Ok(bound) = honk_outbound::util::udp_marked_bind(bind_addr).await else {
+                    return;
+                };
+                self.insert_nat(key, Arc::new(bound), netstack)
+            }
+        };
+        let _ = sock.send_to(&payload, dst).await;
+    }
+
+    fn shutdown(&self) {
+        for (_, entry) in self.udp_nat.lock().drain() {
+            entry.reader.abort();
+        }
+    }
+}
+
+impl CoreInboundForwarder {
+    fn insert_nat(
+        &self,
+        key: NatKey,
+        sock: Arc<tokio::net::UdpSocket>,
+        netstack: Arc<ShardedNetstack>,
+    ) -> Arc<tokio::net::UdpSocket> {
+        let (src, dst) = key;
+        let mut guard = self.udp_nat.lock();
+        if let Some(prev) = guard.get(&key) {
+            return prev.sock.clone();
+        }
+        if guard.len() >= MAX_INBOUND_UDP_NAT
+            && let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, e)| *e.last_active.lock())
+                .map(|(k, _)| *k)
+            && let Some(evicted) = guard.remove(&oldest)
+        {
+            evicted.reader.abort();
+        }
+        let generation = self
+            .next_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let last_active = Arc::new(Mutex::new(tokio::time::Instant::now()));
+        let nat_map = Arc::clone(&self.udp_nat);
+        let reader_sock = Arc::clone(&sock);
+        let reader_active = Arc::clone(&last_active);
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0u8; 65_535];
+            loop {
+                let deadline = *reader_active.lock() + INBOUND_UDP_IDLE_TIMEOUT;
+                match tokio::time::timeout_at(deadline, reader_sock.recv_from(&mut buf)).await {
+                    Ok(Ok((n, from))) => {
+                        // A marked unconnected socket also hears other senders; only the target replies.
+                        if from != dst {
+                            continue;
+                        }
+                        *reader_active.lock() = tokio::time::Instant::now();
                         if netstack.send_udp_packet(dst, src, &buf[..n]).is_err() {
                             break;
                         }
                     }
-                    nat_map.lock().remove(&key);
-                });
-                sock
+                    Ok(Err(_)) => break,
+                    Err(_)
+                        if *reader_active.lock() + INBOUND_UDP_IDLE_TIMEOUT
+                            > tokio::time::Instant::now() => {}
+                    Err(_) => break,
+                }
             }
-        };
-        let _ = sock.send_to(&payload, dst).await;
+            let mut map = nat_map.lock();
+            if map.get(&key).is_some_and(|e| e.generation == generation) {
+                map.remove(&key);
+            }
+        })
+        .abort_handle();
+        guard.insert(
+            key,
+            NatEntry {
+                sock: sock.clone(),
+                generation,
+                last_active,
+                reader,
+            },
+        );
+        sock
     }
 }
 
@@ -375,11 +526,13 @@ impl TailscaleManager {
         outbounds: Option<SharedOutbounds>,
         notify_liveness: LivenessCallback,
     ) -> anyhow::Result<Arc<Self>> {
+        let factory_outbounds = outbounds.clone();
         Self::start_all_with_transport(
             config,
             state,
+            outbounds,
             notify_liveness,
-            Arc::new(move |ts| match &outbounds {
+            Arc::new(move |ts| match &factory_outbounds {
                 Some(shared) => Arc::new(CoreTailscaleTransport::with_outbounds(
                     ts.detour.clone(),
                     shared.clone(),
@@ -394,6 +547,7 @@ impl TailscaleManager {
     pub(crate) async fn start_all_with_transport(
         config: &Config,
         state: Option<&StateDb>,
+        outbounds: Option<SharedOutbounds>,
         notify_liveness: LivenessCallback,
         transport_factory: TransportFactory,
     ) -> anyhow::Result<Arc<Self>> {
@@ -424,6 +578,7 @@ impl TailscaleManager {
                         ts.name.clone(),
                         ts.advertise_exit_node,
                         ts.advertise_routes.clone(),
+                        outbounds.clone(),
                     )) as Arc<dyn TailscaleInboundHandler>
                 });
             let (engine, handle) = TailscaleEngine::start_with_inbound(

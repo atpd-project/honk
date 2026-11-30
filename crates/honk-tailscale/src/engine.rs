@@ -21,7 +21,9 @@ use crate::disco::{
     DiscoMessage, PathSelector, PeerRoute, UdpProbeSockets, is_disco_packet, open_disco_message,
     seal_disco_message, stun,
 };
+use crate::filter::{PROTO_TCP, PROTO_UDP, PacketFilter};
 use crate::keys::NodeIdentity;
+use crate::netstack::wire::{DecodedPacket, TCP_ACK, TCP_SYN, parse_ip_packet};
 use crate::netstack::{
     InboundUdpPacket, L3PacketSink, NetstackError, NetstackTcpStream, NetstackUdpSocket,
     ShardedNetstack,
@@ -62,6 +64,8 @@ pub trait TailscaleInboundHandler: Send + Sync + 'static {
         payload: Bytes,
         netstack: Arc<ShardedNetstack>,
     );
+    /// Release forwarding state that outlives single calls (e.g. UDP NAT readers).
+    fn shutdown(&self) {}
 }
 
 /// Optional engine tuning / routing flags passed to [`TailscaleEngine`].
@@ -86,6 +90,8 @@ pub enum MagicDnsAnswer {
     Unready,
 }
 
+const MAX_INBOUND_TCP_CONNS: usize = 1024;
+
 #[derive(Default)]
 struct RuntimeView {
     ready: bool,
@@ -95,6 +101,7 @@ struct RuntimeView {
     dns: Option<DnsMapConfig>,
     peers: Vec<PeerInfo>,
     peers_by_ip: Vec<(IpAddr, String)>,
+    packet_filter: PacketFilter,
 }
 
 #[derive(Clone, Copy)]
@@ -322,6 +329,9 @@ impl TailscaleHandle {
             view.ready = false;
         }
         let _ = self.inner.ready_tx.send(false);
+        if let Some(handler) = &self.inner.inbound_handler {
+            handler.shutdown();
+        }
         self.inner.derp.shutdown().await;
         self.inner.netstack.shutdown().await;
     }
@@ -335,10 +345,12 @@ impl TailscaleHandle {
                     "tailscale outbound not ready (awaiting control auth/map)"
                 ));
             }
-            if self.inner.exit_node.is_some()
-                && !view.exit_node_active
-                && self.inner.wg.peer_for_dst(target.ip()).is_none()
-            {
+            let via_default_route = self
+                .inner
+                .wg
+                .route_for_dst(target.ip())
+                .is_none_or(|(_, prefix)| prefix == 0);
+            if self.inner.exit_node.is_some() && !view.exit_node_active && via_default_route {
                 return Err(anyhow!(
                     "configured exit_node '{}' is offline or does not advertise a default route",
                     self.inner.exit_node.as_deref().unwrap_or_default()
@@ -530,16 +542,20 @@ impl TailscaleEngine {
                 let tcp_handler = handler.clone();
                 let mut tcp_shutdown = shutdown_rx.clone();
                 tasks.push(tokio::spawn(async move {
+                    // Owning the connection tasks here aborts them when the engine stops.
+                    let mut conns = tokio::task::JoinSet::new();
                     loop {
                         tokio::select! {
                             _ = tcp_shutdown.changed() => return,
+                            Some(_) = conns.join_next(), if !conns.is_empty() => {}
                             conn = tcp_rx.recv() => match conn {
-                                Some(conn) => {
+                                Some(conn) if conns.len() < MAX_INBOUND_TCP_CONNS => {
                                     let h = tcp_handler.clone();
-                                    tokio::spawn(async move {
+                                    conns.spawn(async move {
                                         h.handle_tcp(conn.src, conn.dst, conn.stream).await;
                                     });
                                 }
+                                Some(_) => {}
                                 None => return,
                             }
                         }
@@ -555,12 +571,9 @@ impl TailscaleEngine {
                         tokio::select! {
                             _ = udp_shutdown.changed() => return,
                             pkt = udp_rx.recv() => match pkt {
+                                // Handled in order: a task per datagram would reorder a flow.
                                 Some(InboundUdpPacket { src, dst, payload }) => {
-                                    let h = udp_handler.clone();
-                                    let ns = ns.clone();
-                                    tokio::spawn(async move {
-                                        h.handle_udp(src, dst, payload, ns).await;
-                                    });
+                                    udp_handler.handle_udp(src, dst, payload, ns.clone()).await;
                                 }
                                 None => return,
                             }
@@ -1069,6 +1082,33 @@ fn inbound_dst_permitted(inner: &EngineInner, dst_ip: IpAddr) -> bool {
             .any(|net| net.contains(&dst_ip))
 }
 
+/// Tailnet ACL gate: new inbound flows must match the control packet filter; segments of
+/// established TCP connections and replies to this node's own UDP sockets pass through.
+fn inbound_flow_permitted(inner: &EngineInner, pkt: &[u8]) -> bool {
+    match parse_ip_packet(pkt) {
+        Some(DecodedPacket::Tcp { src, dst, tcp }) => {
+            let opening = (tcp.flags & (TCP_SYN | TCP_ACK)) == TCP_SYN;
+            !opening
+                || inner
+                    .view
+                    .read()
+                    .packet_filter
+                    .allows(src, dst, PROTO_TCP, tcp.dst_port)
+        }
+        Some(DecodedPacket::Udp { src, dst, udp }) => {
+            inner.netstack.owns_udp_flow(
+                SocketAddr::new(dst, udp.dst_port),
+                SocketAddr::new(src, udp.src_port),
+            ) || inner
+                .view
+                .read()
+                .packet_filter
+                .allows(src, dst, PROTO_UDP, udp.dst_port)
+        }
+        None => false,
+    }
+}
+
 fn process_wg_inbound(
     inner: &EngineInner,
     hint_peer: Option<[u8; 32]>,
@@ -1083,6 +1123,7 @@ fn process_wg_inbound(
             WgInboundAction::DeliverToNetstack(plain) => {
                 if let Some((_, dst_ip)) = extract_l3_src_dst(&plain)
                     && inbound_dst_permitted(inner, dst_ip)
+                    && inbound_flow_permitted(inner, &plain)
                 {
                     inner.netstack.deliver_inbound(&plain);
                 }
@@ -1106,12 +1147,26 @@ fn peer_matches_exit_node(peer: &PeerInfo, selector: &str) -> bool {
     !norm.contains('.') && fqdn.split('.').next() == Some(norm.as_str())
 }
 
+/// The single peer `selector` names that advertises a default route; an ambiguous selector
+/// picks none, so no peer can claim the default route by sharing a short name.
+fn resolve_exit_peer(peers: &[PeerInfo], selector: &str) -> Option<[u8; 32]> {
+    let mut matches = peers.iter().filter(|peer| {
+        peer_matches_exit_node(peer, selector)
+            && peer.allowed_ips.iter().any(|net| net.prefix_len() == 0)
+    });
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        tracing::debug!(exit_node = %selector, "exit_node matches several peers; use its full MagicDNS name or IP");
+        return None;
+    }
+    Some(first.node_key)
+}
+
 fn filter_peer_allowed_ips(
     peer: &PeerInfo,
     accept_routes: bool,
-    exit_node: Option<&str>,
+    allow_default: bool,
 ) -> Vec<IpNet> {
-    let allow_default = exit_node.is_some_and(|sel| peer_matches_exit_node(peer, sel));
     let mut merged: Vec<IpNet> = if accept_routes {
         peer.allowed_ips
             .iter()
@@ -1145,18 +1200,19 @@ fn filter_peer_allowed_ips(
 }
 
 fn apply_map_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
-    let exit_selector = inner.exit_node.as_deref();
+    let exit_peer = inner
+        .exit_node
+        .as_deref()
+        .and_then(|sel| resolve_exit_peer(&snap.peers, sel));
     for peer in &mut snap.peers {
-        peer.allowed_ips = filter_peer_allowed_ips(peer, inner.accept_routes, exit_selector);
+        let is_exit = exit_peer == Some(peer.node_key);
+        peer.allowed_ips = filter_peer_allowed_ips(peer, inner.accept_routes, is_exit);
     }
-    let exit_node_active = match exit_selector {
-        None => true,
-        Some(sel) => snap.peers.iter().any(|peer| {
-            peer.online
-                && peer_matches_exit_node(peer, sel)
-                && peer.allowed_ips.iter().any(|net| net.prefix_len() == 0)
-        }),
-    };
+    let exit_node_active = inner.exit_node.is_none()
+        || snap
+            .peers
+            .iter()
+            .any(|peer| peer.online && exit_peer == Some(peer.node_key));
     inner.wg.sync_peers(&snap.peers);
     {
         let mut paths = inner.paths.lock();
@@ -1194,6 +1250,7 @@ fn apply_map_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
         view.dns = snap.dns_config;
         view.peers = snap.peers;
         view.peers_by_ip = peers_by_ip;
+        view.packet_filter = snap.packet_filter;
         view.ready = ready;
         view.exit_node_active = exit_node_active;
         if ready {

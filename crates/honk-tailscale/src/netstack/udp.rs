@@ -131,6 +131,10 @@ impl UdpTable {
         })
     }
 
+    pub(crate) fn is_bound(&self, local: SocketAddr, remote: SocketAddr) -> bool {
+        matches!(self.sockets.lock().get(&local.port()), Some((bound, peer, _)) if *bound == local && *peer == remote)
+    }
+
     pub(crate) fn deliver(&self, local: SocketAddr, remote: SocketAddr, payload: &[u8]) -> bool {
         let tx = match self.sockets.lock().get(&local.port()) {
             Some((bound, peer, tx)) if *bound == local && *peer == remote => tx.clone(),

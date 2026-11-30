@@ -122,6 +122,7 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
         ],
     );
     let snap = MapSnapshot {
+        packet_filter: Default::default(),
         self_addresses: vec!["100.64.0.10/32".parse().unwrap()],
         peers: vec![PeerInfo {
             id: 2,

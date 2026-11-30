@@ -98,6 +98,11 @@ impl WgRouter {
 
     /// Look up the owning peer node key by longest-prefix match against `AllowedIPs`.
     pub fn peer_for_dst(&self, dst_ip: IpAddr) -> Option<[u8; 32]> {
+        self.route_for_dst(dst_ip).map(|(k, _)| k)
+    }
+
+    /// Longest-prefix match returning the owning peer and the matched prefix length.
+    pub fn route_for_dst(&self, dst_ip: IpAddr) -> Option<([u8; 32], u8)> {
         let guard = self.peers.lock();
         let mut best: Option<([u8; 32], u8)> = None;
         for (&key, entry) in guard.iter() {
@@ -109,7 +114,7 @@ impl WgRouter {
                 }
             }
         }
-        best.map(|(k, _)| k)
+        best
     }
 
     /// Encapsulate outbound L3 packets via each matching peer's `gotatun::noise::Tunn`.

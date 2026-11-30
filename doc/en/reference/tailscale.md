@@ -47,9 +47,9 @@ routing {
 | `hostname` | `omitted` (`<host>-<name>`) | Machine hostname registered with the coordination server. |
 | `ephemeral` | `false` | When `true`, keys are generated ephemerally in memory per run instead of persisted in `honk.db` (`tailscale_state`), and the node registers as ephemeral. |
 | `accept_routes` | `false` | Accept peer-advertised non-default subnet routes into the instance's `AllowedIPs` table. |
-| `exit_node` | `omitted` (`none`) | Optional peer IP (`100.x.y.z` / `fd7a:...`), MagicDNS FQDN, or short hostname selected as Exit Node (`0.0.0.0/0` / `::/0`). Default routes from non-selected peers are always rejected. |
-| `advertise_exit_node` | `false` | Advertise default exit routes (`0.0.0.0/0`, `::/0`) to tailnet peers and enable userspace inbound exit forwarding with `bypass_mark()`. |
-| `advertise_routes` | `omitted` (`[]`) | Comma-separated subnet CIDRs advertised to tailnet peers (`Hostinfo.RoutableIPs`) and admitted for userspace inbound forwarding with `bypass_mark()`. |
+| `exit_node` | `omitted` (`none`) | Optional peer IP (`100.x.y.z` / `fd7a:...`), MagicDNS FQDN, or short hostname selected as Exit Node (`0.0.0.0/0` / `::/0`). It must name exactly one peer that advertises a default route: a short name shared by several peers selects none. Default routes from other peers are always rejected, and dials that need the exit node fail immediately while it is offline. Cannot be combined with `advertise_exit_node`. |
+| `advertise_exit_node` | `false` | Advertise default exit routes (`0.0.0.0/0`, `::/0`) to tailnet peers and forward their traffic (see [Inbound forwarding](#inbound-forwarding)). Cannot be combined with `exit_node`. |
+| `advertise_routes` | `omitted` (`[]`) | Comma-separated subnet CIDRs advertised to tailnet peers (`Hostinfo.RoutableIPs`) and forwarded for them (see [Inbound forwarding](#inbound-forwarding)). |
 | `detour` | `omitted` (`direct`) | Optional outbound tag (`direct`, a `node`, or a `group`) for TS2021 control and DERP TCP dialing. Direct UDP STUN/Disco underlay sockets are suppressed when non-direct so traffic stays inside the proxy chain. |
 
 All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or Native API): routing, group, and DNS-rule reloads leave running Tailscale engines, WireGuard sessions, and persistent `honk.db` keys intact.
@@ -64,6 +64,16 @@ All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or N
 - **Identity persistence**: persistent machine, node, and Disco X25519 keys are stored in `<data_dir>/state/honk.db` (`tailscale_state`).
 - **Observability**: when `native-api` is enabled, [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-status-x-honk) exposes live readiness, pending `AuthURL`, self IPs, STUN-observed endpoints, and peer DERP/direct routes.
 
+## Inbound forwarding
+
+When `advertise_exit_node` or `advertise_routes` is set, peers can send traffic through this node:
+
+- **Tailnet ACLs**: honk enforces the packet filter from the coordination server (`MapResponse.PacketFilter` / `PacketFilters`) on every new inbound TCP connection and UDP flow. Until control sends a filter, inbound flows are denied.
+- **Routing rules**: a forwarded TCP connection is routed like other honk traffic: `routing` rules, `must`/`block`, groups and proxies apply, matched on destination (the peer's source address is not available to rules). Forwarded UDP is sent only when the rules choose `direct`; UDP routed to a proxy or group is dropped.
+- **Never forwarded**: loopback, unspecified, link-local, multicast/broadcast, IPv4-mapped IPv6 and honk's internal `fd00:686f:6e6b::/64`, whatever is advertised. Peers cannot reach the router's own loopback services, such as the Clash or Native API.
+- Traffic addressed to this node's own tailnet IP is not forwarded to host services.
+- Limits: 1024 concurrent forwarded TCP connections per instance; 512 UDP flows, idle-expired after 60 s in either direction.
+
 ## MagicDNS
 
 Declare a DNS upstream using [`tailscale://<name>`](./dns.md#uri-schemes-and-defaults) and match `.ts.net` (or short hostnames via your tailnet search suffix) in `dns.routing.request`. MagicDNS runs purely against in-memory control map state—no host `/etc/resolv.conf` modifications—and feeds resolved `100.64.0.0/10` / `fd7a:115c:a1e0::/48` addresses into eBPF `DomainRouting` projection.
@@ -72,12 +82,12 @@ Declare a DNS upstream using [`tailscale://<name>`](./dns.md#uri-schemes-and-def
 
 ### Intentional non-goals
 
-- **No host TUN or OS DNS takeover**: honk never creates kernel `tailscale0` interfaces, modifies host routing tables, or rewrites `/etc/resolv.conf`. Both outbound (`exit_node`) and inbound (`advertise_exit_node` / `advertise_routes`) forwarding run inside honk userspace with `bypass_mark()`.
+- **No host TUN or OS DNS takeover**: honk never creates kernel `tailscale0` interfaces, modifies host routing tables, or rewrites `/etc/resolv.conf`. Both outbound (`exit_node`) and inbound (`advertise_exit_node` / `advertise_routes`) forwarding run inside honk userspace.
 
 ### Not yet implemented
 
 - **Runtime mutable control APIs**: [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-status-x-honk) is read-only. Dynamically switching `exit_node`, editing `advertise_routes`, or triggering logout/re-authentication without restarting is not implemented (`tailscale { ... }` remains `restart-required`).
-- **ACL `PacketFilter` and host-service exposure**: `CoreInboundForwarder` enforces `advertise_exit_node` and `advertise_routes` destination CIDRs only. Control-delivered TS2021 `PacketFilter` / capability ACLs, inbound services targeting the honk host's own tailnet IP, Taildrop, Tailscale SSH, Serve, and Funnel are not implemented.
+- **Capability ACLs and host-service exposure**: the control `PacketFilter` / `PacketFilters` is enforced (see [Inbound forwarding](#inbound-forwarding)), but `cap:` selectors and peer capability grants match nothing. Inbound services targeting the honk host's own tailnet IP, Taildrop, Tailscale SSH, Serve, and Funnel are not implemented.
 - **Extra node registration metadata (`advertise_tags`)**: ACL tags must still be pre-attached on the coordination server or via auth keys; `advertise_tags` is not yet parsed under `tailscale { ... }`.
 - **Automatic key-expiry rotation**: `NodeIdentity::rotate_node_key()` exists in `honk-tailscale`, while automatic timer/expiry-triggered rotation against TS2021 is deferred (keys persist in `honk.db` until replaced or rotated manually).
 - **`honk-tool` Tailscale subcommands & Web UI panels**: `honk-tool` has no dedicated `tailscale` CLI subcommand yet, and external `doona` UI panels are outside this repository.

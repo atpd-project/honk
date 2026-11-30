@@ -131,6 +131,7 @@ pub struct MapSnapshot {
     pub peers: Vec<PeerInfo>,
     pub derp_map: DerpMap,
     pub dns_config: Option<DnsMapConfig>,
+    pub packet_filter: crate::filter::PacketFilter,
 }
 
 /// Event emitted by [`crate::control::ControlSession::run`].
@@ -284,6 +285,10 @@ pub(crate) struct WireMapResponse {
     pub dns_config: Option<WireDnsConfig>,
     #[serde(rename = "Domain", default)]
     pub domain: Option<String>,
+    #[serde(rename = "PacketFilter", default)]
+    pub packet_filter: Option<Vec<crate::filter::WireFilterRule>>,
+    #[serde(rename = "PacketFilters", default)]
+    pub packet_filters: Option<BTreeMap<String, Option<Vec<crate::filter::WireFilterRule>>>>,
 }
 
 /// Accumulates full and incremental TS2021 `MapResponse` messages into [`MapSnapshot`].
@@ -294,6 +299,7 @@ pub(crate) struct MapAccumulator {
     derp_map: DerpMap,
     dns_config: Option<DnsMapConfig>,
     magic_suffix: Option<String>,
+    filters: crate::filter::FilterAccumulator,
 }
 
 impl MapAccumulator {
@@ -305,9 +311,13 @@ impl MapAccumulator {
             && msg.peers_removed.is_none()
             && msg.derp_map.is_none()
             && msg.dns_config.is_none()
+            && msg.packet_filter.is_none()
+            && msg.packet_filters.is_none()
         {
             return None;
         }
+        self.filters
+            .apply(msg.packet_filter.as_deref(), msg.packet_filters.as_ref());
         if let Some(self_node) = msg.node {
             self.self_addresses = parse_ip_nets(&self_node.addresses);
         }
@@ -373,6 +383,7 @@ impl MapAccumulator {
             peers: self.peers.values().cloned().collect(),
             derp_map: self.derp_map.clone(),
             dns_config: self.dns_config.clone(),
+            packet_filter: self.filters.current(),
         })
     }
 }

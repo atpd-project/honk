@@ -32,6 +32,7 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     let manager = TailscaleManager::start_all_with_transport(
         &cfg_v1,
         Some(&state),
+        None,
         Arc::new(move |_| {
             liveness_counter.fetch_add(1, Ordering::Relaxed);
         }),
@@ -105,6 +106,7 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     let manager2 = TailscaleManager::start_all_with_transport(
         &cfg_v2,
         Some(&reopened),
+        None,
         Arc::new(|_| {}),
         Arc::new(|ts| Arc::new(CoreTailscaleTransport::new(ts.detour.clone()))),
     )
@@ -213,37 +215,112 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
     server.await.unwrap();
 }
 
+fn outbounds_for(cfg: &honk_config::Config) -> crate::download_route::SharedOutbounds {
+    let (runtime_registry, _) =
+        honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
+            &cfg.nodes, 64, 64, 16, false, None,
+        )
+        .unwrap();
+    crate::download_route::SharedOutbounds {
+        router: Arc::new(tokio::sync::RwLock::new(
+            crate::routing::Router::from_config(&cfg.routing).unwrap(),
+        )),
+        config: Arc::new(tokio::sync::RwLock::new(Arc::new(cfg.clone()))),
+        group_manager: honk_outbound::group::GroupManager::new(&cfg.groups, &cfg.nodes)
+            .into_shared(),
+        proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
+        runtime_registry: runtime_registry.into_shared(),
+    }
+}
+
+#[test]
+fn core_inbound_forwarder_never_reaches_host_local_targets() {
+    let forwarder = CoreInboundForwarder::new(
+        "ts-home".into(),
+        true,
+        vec![
+            "127.0.0.0/8".parse().unwrap(),
+            "192.168.1.0/24".parse().unwrap(),
+        ],
+        None,
+    );
+    for forbidden in [
+        "127.0.0.1",
+        "0.0.0.0",
+        "169.254.0.2",
+        "224.0.0.251",
+        "255.255.255.255",
+        "::1",
+        "::",
+        "fe80::1",
+        "ff02::1",
+        "::ffff:127.0.0.1",
+        "fd00:686f:6e6b::1",
+    ] {
+        assert!(
+            !forwarder.is_permitted(forbidden.parse().unwrap()),
+            "{forbidden} must not be forwardable"
+        );
+    }
+    assert!(forwarder.is_permitted("192.168.1.5".parse().unwrap()));
+    assert!(forwarder.is_permitted("8.8.8.8".parse().unwrap()));
+
+    let subnet_only = CoreInboundForwarder::new(
+        "ts-home".into(),
+        false,
+        vec!["192.168.1.0/24".parse().unwrap()],
+        None,
+    );
+    assert!(subnet_only.is_permitted("192.168.1.5".parse().unwrap()));
+    assert!(!subnet_only.is_permitted("8.8.8.8".parse().unwrap()));
+}
+
 #[tokio::test]
-async fn core_inbound_forwarder_enforces_route_permission_and_relays_tcp_udp() {
+async fn core_inbound_forwarder_follows_routing_rules() {
     use honk_tailscale::netstack::{L3PacketSink, NetstackError};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    let tcp_echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let tcp_dst = tcp_echo.local_addr().unwrap();
-    let tcp_task = tokio::spawn(async move {
-        let (mut s, _) = tcp_echo.accept().await.unwrap();
-        let mut buf = [0u8; 6];
-        s.read_exact(&mut buf).await.unwrap();
-        s.write_all(&buf).await.unwrap();
+    let socks_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_port = socks_listener.local_addr().unwrap().port();
+    let recorded_target = Arc::new(parking_lot::Mutex::new(None::<SocketAddr>));
+    let recorded_target_srv = Arc::clone(&recorded_target);
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = socks_listener.accept().await.unwrap();
+        let mut greeting = [0u8; 3];
+        stream.read_exact(&mut greeting).await.unwrap();
+        stream.write_all(&[0x05, 0x00]).await.unwrap();
+        let mut req = [0u8; 10];
+        stream.read_exact(&mut req).await.unwrap();
+        let ip = Ipv4Addr::new(req[4], req[5], req[6], req[7]);
+        let port = u16::from_be_bytes([req[8], req[9]]);
+        *recorded_target_srv.lock() = Some(SocketAddr::new(IpAddr::V4(ip), port));
+        stream
+            .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let mut payload = [0u8; 6];
+        stream.read_exact(&mut payload).await.unwrap();
+        stream.write_all(&payload).await.unwrap();
     });
 
-    let udp_echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let udp_dst = udp_echo.local_addr().unwrap();
-    let udp_task = tokio::spawn(async move {
-        let mut buf = [0u8; 128];
-        if let Ok((n, from)) = udp_echo.recv_from(&mut buf).await {
-            let _ = udp_echo.send_to(&buf[..n], from).await;
-        }
-    });
-
-    // Enforce strict CIDR whitelist: only 127.0.0.1/32 permitted, 8.8.8.8 blocked
+    let cfg = parse_dae_config(&format!(
+        r#"
+        node {{
+            upstream: 'socks5://127.0.0.1:{socks_port}'
+        }}
+        routing {{
+            dip(192.0.2.66) -> block
+            fallback: upstream
+        }}
+        "#
+    ))
+    .unwrap();
     let forwarder = Arc::new(CoreInboundForwarder::new(
         "ts-home".into(),
         false,
-        vec!["127.0.0.1/32".parse().unwrap()],
+        vec!["192.0.2.0/24".parse().unwrap()],
+        Some(outbounds_for(&cfg)),
     ));
-    assert!(!forwarder.is_permitted(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
-    assert!(forwarder.is_permitted(IpAddr::V4(Ipv4Addr::LOCALHOST)));
 
     struct PipeSink {
         peer: Mutex<Option<Arc<ShardedNetstack>>>,
@@ -258,7 +335,6 @@ async fn core_inbound_forwarder_enforces_route_permission_and_relays_tcp_udp() {
             Ok(())
         }
     }
-
     let client_sink = Arc::new(PipeSink {
         peer: Mutex::new(None),
     });
@@ -271,47 +347,57 @@ async fn core_inbound_forwarder_enforces_route_permission_and_relays_tcp_udp() {
     let ns_server = ShardedNetstack::new_with_inbound(1280, 2, server_sink.clone(), tcp_tx, udp_tx);
     *client_sink.peer.lock() = Some(ns_server.clone());
     *server_sink.peer.lock() = Some(ns_client.clone());
-
     let client_ip = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10));
-    let fwd_tcp = Arc::clone(&forwarder);
+
+    let fwd = Arc::clone(&forwarder);
     let accept_loop = tokio::spawn(async move {
-        if let Some(conn) = tcp_rx.recv().await {
-            fwd_tcp.handle_tcp(conn.src, conn.dst, conn.stream).await;
-        }
-    });
-    let fwd_udp = Arc::clone(&forwarder);
-    let ns_srv_udp = Arc::clone(&ns_server);
-    let udp_loop = tokio::spawn(async move {
-        if let Some(pkt) = udp_rx.recv().await {
-            fwd_udp
-                .handle_udp(pkt.src, pkt.dst, pkt.payload, ns_srv_udp)
-                .await;
+        while let Some(conn) = tcp_rx.recv().await {
+            let fwd = Arc::clone(&fwd);
+            tokio::spawn(async move { fwd.handle_tcp(conn.src, conn.dst, conn.stream).await });
         }
     });
 
-    let mut client_stream = ns_client
-        .dial_tcp(client_ip, tcp_dst, Duration::from_secs(2))
+    // Blocked by a routing rule: the peer's connection is closed without reaching the proxy.
+    let mut blocked = ns_client
+        .dial_tcp(
+            client_ip,
+            "192.0.2.66:443".parse().unwrap(),
+            Duration::from_secs(2),
+        )
         .await
         .unwrap();
-    client_stream.write_all(b"ex-tcp").await.unwrap();
-    let mut tcp_reply = [0u8; 6];
-    client_stream.read_exact(&mut tcp_reply).await.unwrap();
-    assert_eq!(&tcp_reply, b"ex-tcp");
-    let _ = client_stream.shutdown().await;
-    drop(client_stream);
-
-    let client_udp = ns_client.open_udp(client_ip, udp_dst).unwrap();
-    client_udp.send(b"ex-udp").await.unwrap();
-    let udp_reply = tokio::time::timeout(Duration::from_secs(2), client_udp.recv())
+    let mut buf = [0u8; 1];
+    let n = tokio::time::timeout(Duration::from_secs(2), blocked.read(&mut buf))
         .await
         .unwrap()
-        .unwrap();
-    assert_eq!(&udp_reply[..], b"ex-udp");
+        .unwrap_or(0);
+    assert_eq!(n, 0);
 
-    accept_loop.await.unwrap();
-    udp_loop.await.unwrap();
-    tcp_task.await.unwrap();
-    udp_task.await.unwrap();
+    // Fallback routes through the proxy, not straight out of the host.
+    let dst: SocketAddr = "192.0.2.10:443".parse().unwrap();
+    let mut stream = ns_client
+        .dial_tcp(client_ip, dst, Duration::from_secs(2))
+        .await
+        .unwrap();
+    stream.write_all(b"ex-tcp").await.unwrap();
+    let mut reply = [0u8; 6];
+    stream.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"ex-tcp");
+    assert_eq!(*recorded_target.lock(), Some(dst));
+    server.await.unwrap();
+
+    // UDP routed to a proxy has no relay here, so it is dropped rather than sent direct.
+    let client_udp = ns_client
+        .open_udp(client_ip, "192.0.2.10:53".parse().unwrap())
+        .unwrap();
+    client_udp.send(b"ex-udp").await.unwrap();
+    let pkt = udp_rx.recv().await.unwrap();
+    forwarder
+        .handle_udp(pkt.src, pkt.dst, pkt.payload, Arc::clone(&ns_server))
+        .await;
+    assert!(forwarder.udp_nat.lock().is_empty());
+
+    accept_loop.abort();
     ns_client.shutdown().await;
     ns_server.shutdown().await;
 }

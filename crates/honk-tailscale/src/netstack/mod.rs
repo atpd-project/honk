@@ -40,11 +40,15 @@ pub enum NetstackError {
     InvalidSize { len: usize, max: usize },
     #[error("address family mismatch between source and destination")]
     AddressFamilyMismatch,
+    #[error("no free UDP source port")]
+    PortsExhausted,
     #[error("netstack packet sink closed")]
     SinkClosed,
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }
+
+const MAX_DIAL_PORT_ATTEMPTS: usize = 16;
 
 /// Outbound L3 IP packet sink fed in batches by [`ShardedNetstack`].
 pub trait L3PacketSink: Send + Sync + 'static {
@@ -133,8 +137,11 @@ impl ShardedNetstack {
                 self.shards[shard_idx].enqueue_inbound(Bytes::copy_from_slice(pkt));
             }
             Some(DecodedPacket::Udp { src, dst, udp }) => {
-                if !self.udp_table.deliver(udp.dst_port, udp.payload)
-                    && let Some(tx) = &self.inbound_udp_tx
+                if !self.udp_table.deliver(
+                    SocketAddr::new(dst, udp.dst_port),
+                    SocketAddr::new(src, udp.src_port),
+                    udp.payload,
+                ) && let Some(tx) = &self.inbound_udp_tx
                 {
                     let _ = tx.try_send(InboundUdpPacket {
                         src: SocketAddr::new(src, udp.src_port),
@@ -171,13 +178,26 @@ impl ShardedNetstack {
                 "TCP dial address family mismatch",
             ));
         }
-        let local_port = self.shards[0].alloc_port(0);
-        let shard_idx = self.select_shard(local_port, dst);
-        let rx = self.shards[shard_idx].enqueue_dial(src_ip, local_port, dst);
-        tokio::time::timeout(timeout, rx)
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP dial handshake timed out"))?
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "TCP shard dropped dial"))?
+        let deadline = tokio::time::Instant::now() + timeout;
+        for _ in 0..MAX_DIAL_PORT_ATTEMPTS {
+            let local_port = self.shards[0].alloc_port(0);
+            let shard_idx = self.select_shard(local_port, dst);
+            let rx = self.shards[shard_idx].enqueue_dial(src_ip, local_port, dst);
+            let result = tokio::time::timeout_at(deadline, rx)
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "TCP dial handshake timed out")
+                })?
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "TCP shard dropped dial"))?;
+            match result {
+                Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+                other => return other,
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "no free TCP source port for destination",
+        ))
     }
 
     /// Open a direct-framed UDP socket bound to `(src_ip, ephemeral_port) -> dst`.
@@ -189,9 +209,8 @@ impl ShardedNetstack {
         if src_ip.is_ipv4() != dst.ip().is_ipv4() {
             return Err(NetstackError::AddressFamilyMismatch);
         }
-        Ok(self
-            .udp_table
-            .alloc(src_ip, dst, self.mtu, self.sink.clone()))
+        self.udp_table
+            .alloc(src_ip, dst, self.mtu, self.sink.clone())
     }
 
     /// Total active TCP timer entries across all shards (for leak verification).

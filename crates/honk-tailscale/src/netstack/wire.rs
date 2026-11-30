@@ -159,6 +159,10 @@ pub fn parse_ip_packet(pkt: &[u8]) -> Option<DecodedPacket<'_>> {
             if ipv4_header_checksum(&pkt[..ihl]) != 0 {
                 return None;
             }
+            // No reassembly: a fragment's L4 bytes are not a complete header plus payload.
+            if u16::from_be_bytes([pkt[6], pkt[7]]) & 0x3fff != 0 {
+                return None;
+            }
             let src = IpAddr::V4(Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]));
             let dst = IpAddr::V4(Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]));
             (src, dst, pkt[9], &pkt[ihl..total_len])

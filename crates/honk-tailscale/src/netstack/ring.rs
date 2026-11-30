@@ -205,8 +205,12 @@ pub struct RecvRing {
     max_buf: usize,
     ready: VecDeque<u8>,
     ooo: BTreeMap<u32, Bytes>,
+    ooo_bytes: usize,
     fin_seq: Option<u32>,
 }
+
+/// Bounds per-connection reassembly work against a peer sending many tiny out-of-order segments.
+const MAX_OOO_SEGMENTS: usize = 64;
 
 impl RecvRing {
     pub fn new(irs: u32, max_buf: usize) -> Self {
@@ -215,13 +219,14 @@ impl RecvRing {
             max_buf,
             ready: VecDeque::new(),
             ooo: BTreeMap::new(),
+            ooo_bytes: 0,
             fin_seq: None,
         }
     }
 
     pub fn advertised_window(&self) -> usize {
-        let ooo_bytes: usize = self.ooo.values().map(Bytes::len).sum();
-        self.max_buf.saturating_sub(self.ready.len() + ooo_bytes)
+        self.max_buf
+            .saturating_sub(self.ready.len() + self.ooo_bytes)
     }
 
     pub fn readable_len(&self) -> usize {
@@ -249,9 +254,15 @@ impl RecvRing {
     ) -> RecvOutcome {
         let mut outcome = RecvOutcome::default();
         if is_fin {
-            let fin_pos = seq.wrapping_add(payload.len() as u32);
-            self.fin_seq = Some(fin_pos);
             outcome.ack_needed = true;
+            let fin_pos = seq.wrapping_add(payload.len() as u32);
+            let ahead = fin_pos.wrapping_sub(self.rcv_nxt) as usize;
+            if self.fin_seq.is_none()
+                && seq_ge(fin_pos, self.rcv_nxt)
+                && ahead <= self.advertised_window()
+            {
+                self.fin_seq = Some(fin_pos);
+            }
         }
 
         if seq_lt(seq, self.rcv_nxt) {
@@ -286,8 +297,11 @@ impl RecvRing {
                 self.rcv_nxt = self.rcv_nxt.wrapping_add(payload.len() as u32);
                 outcome.new_in_order = true;
                 self.drain_contiguous_ooo();
-            } else {
-                self.ooo.insert(seq, Bytes::copy_from_slice(payload));
+            } else if self.ooo.len() < MAX_OOO_SEGMENTS || self.ooo.contains_key(&seq) {
+                self.ooo_bytes += payload.len();
+                if let Some(old) = self.ooo.insert(seq, Bytes::copy_from_slice(payload)) {
+                    self.ooo_bytes -= old.len();
+                }
             }
         }
 
@@ -308,6 +322,7 @@ impl RecvRing {
                 break;
             };
             let chunk = self.ooo.remove(&k).unwrap();
+            self.ooo_bytes -= chunk.len();
             let skip = self.rcv_nxt.wrapping_sub(k) as usize;
             if skip < chunk.len() {
                 let tail = &chunk[skip..];

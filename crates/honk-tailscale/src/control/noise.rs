@@ -54,7 +54,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> NoiseStream<S> {
             .map_err(io::Error::other)?;
 
         let mut scratch = vec![0u8; 512];
-        let n = hs.write_message(&[], &mut scratch).map_err(io::Error::other)?;
+        let n = hs
+            .write_message(&[], &mut scratch)
+            .map_err(io::Error::other)?;
         let mut out = Vec::with_capacity(3 + n);
         out.push(MSG_INIT);
         out.extend_from_slice(&(n as u16).to_be_bytes());
@@ -73,7 +75,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> NoiseStream<S> {
         let resp_len = u16::from_be_bytes([hdr[1], hdr[2]]) as usize;
         let mut resp = vec![0u8; resp_len];
         stream.read_exact(&mut resp).await?;
-        let _ = hs.read_message(&resp, &mut scratch).map_err(io::Error::other)?;
+        let _ = hs
+            .read_message(&resp, &mut scratch)
+            .map_err(io::Error::other)?;
 
         let transport = hs.into_transport_mode().map_err(io::Error::other)?;
         Ok(Self::from_transport(stream, transport))
@@ -104,9 +108,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> NoiseStream<S> {
         let mut payload = vec![0u8; msg_len];
         stream.read_exact(&mut payload).await?;
         let mut scratch = vec![0u8; 512];
-        let _ = hs.read_message(&payload, &mut scratch).map_err(io::Error::other)?;
+        let _ = hs
+            .read_message(&payload, &mut scratch)
+            .map_err(io::Error::other)?;
 
-        let n = hs.write_message(&[], &mut scratch).map_err(io::Error::other)?;
+        let n = hs
+            .write_message(&[], &mut scratch)
+            .map_err(io::Error::other)?;
         let mut out = Vec::with_capacity(3 + n);
         out.push(MSG_RESP);
         out.extend_from_slice(&(n as u16).to_be_bytes());

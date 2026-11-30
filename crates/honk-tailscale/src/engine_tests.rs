@@ -63,16 +63,22 @@ async fn dial_before_ready_fails_closed() {
         dns_config: Some(DnsMapConfig {
             magic_dns_suffix: Some("tailnet.ts.net".into()),
             domains: vec!["tailnet.ts.net".into()],
-            hosts: [("nas.tailnet.ts.net".into(), vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2))])]
-                .into_iter()
-                .collect(),
+            hosts: [(
+                "nas.tailnet.ts.net".into(),
+                vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2))],
+            )]
+            .into_iter()
+            .collect(),
         }),
     }))
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(handle.is_ready());
-    assert_eq!(handle.self_ips(), vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))]);
+    assert_eq!(
+        handle.self_ips(),
+        vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))]
+    );
     assert_eq!(
         handle.resolve_magic_dns("nas", 1),
         Some(MagicDnsAnswer::Records {
@@ -144,7 +150,11 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
     // Peer B echo responder sitting behind Peer B's gotatun::noise::Tunn!
     let peer_b_received_tcp = Arc::new(Mutex::new(Vec::<u8>::new()));
     let peer_b_received_udp = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let tcp_state = Arc::new(Mutex::new((0x2000_0000u32, 0u32, BTreeMap::<u32, Vec<u8>>::new())));
+    let tcp_state = Arc::new(Mutex::new((
+        0x2000_0000u32,
+        0u32,
+        BTreeMap::<u32, Vec<u8>>::new(),
+    )));
     let drop_ctr = Arc::new(AtomicUsize::new(0));
     let drop_enabled = Arc::new(AtomicBool::new(true));
 
@@ -186,14 +196,17 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
                             match parse_ip_packet(&plain) {
                                 Some(DecodedPacket::Udp { src, dst, udp }) => {
                                     b_udp_rec.lock().push(udp.payload.to_vec());
-                                    if let Ok(reply_l3) = crate::netstack::udp::UdpFrameCodec::encode(
-                                        dst,
-                                        udp.dst_port,
-                                        SocketAddr::new(src, udp.src_port),
-                                        1280,
-                                        udp.payload,
-                                    ) {
-                                        for (_, wg_out) in wg_b_task.encapsulate_batch(&[reply_l3]) {
+                                    if let Ok(reply_l3) =
+                                        crate::netstack::udp::UdpFrameCodec::encode(
+                                            dst,
+                                            udp.dst_port,
+                                            SocketAddr::new(src, udp.src_port),
+                                            1280,
+                                            udp.payload,
+                                        )
+                                    {
+                                        for (_, wg_out) in wg_b_task.encapsulate_batch(&[reply_l3])
+                                        {
                                             let _ = b_to_a.send(wg_out);
                                         }
                                     }
@@ -231,13 +244,18 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
                                                 rec.extend_from_slice(tcp.payload);
                                                 st.1 = st.1.wrapping_add(tcp.payload.len() as u32);
                                                 loop {
-                                                    let nk = st.2.keys().copied().find(|&k| seq_le(k, st.1));
+                                                    let nk =
+                                                        st.2.keys()
+                                                            .copied()
+                                                            .find(|&k| seq_le(k, st.1));
                                                     let Some(k) = nk else { break };
                                                     let seg = st.2.remove(&k).unwrap();
                                                     let skip = st.1.wrapping_sub(k) as usize;
                                                     if skip < seg.len() {
                                                         rec.extend_from_slice(&seg[skip..]);
-                                                        st.1 = st.1.wrapping_add((seg.len() - skip) as u32);
+                                                        st.1 = st.1.wrapping_add(
+                                                            (seg.len() - skip) as u32,
+                                                        );
                                                     }
                                                 }
                                             } else if seq_gt(tcp.seq, st.1) {
@@ -245,7 +263,10 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
                                             }
                                         }
                                         let mut resp_flags = TCP_ACK;
-                                        if (tcp.flags & TCP_FIN) != 0 && st.1 == tcp.seq.wrapping_add(tcp.payload.len() as u32) {
+                                        if (tcp.flags & TCP_FIN) != 0
+                                            && st.1
+                                                == tcp.seq.wrapping_add(tcp.payload.len() as u32)
+                                        {
                                             st.1 = st.1.wrapping_add(1);
                                             resp_flags |= TCP_FIN;
                                             ack_needed = true;
@@ -255,18 +276,20 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
                                             if (resp_flags & TCP_FIN) != 0 {
                                                 st.0 = st.0.wrapping_add(1);
                                             }
-                                            if let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
-                                                src_ip: dst,
-                                                dst_ip: src,
-                                                src_port: tcp.dst_port,
-                                                dst_port: tcp.src_port,
-                                                seq,
-                                                ack: st.1,
-                                                flags: resp_flags,
-                                                window: 65535,
-                                                options: &TcpOptions::default(),
-                                                payload: &[],
-                                            }) {
+                                            if let Some(ack_pkt) =
+                                                encode_tcp_packet(&TcpPacketSpec {
+                                                    src_ip: dst,
+                                                    dst_ip: src,
+                                                    src_port: tcp.dst_port,
+                                                    dst_port: tcp.src_port,
+                                                    seq,
+                                                    ack: st.1,
+                                                    flags: resp_flags,
+                                                    window: 65535,
+                                                    options: &TcpOptions::default(),
+                                                    payload: &[],
+                                                })
+                                            {
                                                 replies.push(Bytes::from(ack_pkt));
                                             }
                                         }
@@ -290,7 +313,7 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
     let key_b_pub = id_b.node.public;
     let task_a = tokio::spawn(async move {
         while let Some(wg_pkt) = bus_b_to_a_rx.recv().await {
-            for action in wg_a_task.decapsulate_incoming(Some(key_b_pub), &pkt_slice(&wg_pkt)) {
+            for action in wg_a_task.decapsulate_incoming(Some(key_b_pub), pkt_slice(&wg_pkt)) {
                 match action {
                     WgInboundAction::ReplyToPeer { packet, .. } => {
                         let _ = a_to_b.send(packet);
@@ -341,7 +364,10 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
     let encrypted = wg_b.encapsulate_batch(&[spoofed_l3]);
     assert_eq!(encrypted.len(), 1);
     let actions = wg_a.decapsulate_incoming(Some(id_b.node.public), &encrypted[0].1);
-    assert!(actions.is_empty(), "spoofed L3 packet must not reach netstack");
+    assert!(
+        actions.is_empty(),
+        "spoofed L3 packet must not reach netstack"
+    );
     assert_eq!(wg_a.anti_spoof_drops(), 1);
     let _ = (TCP_PSH, b"keep-import-used");
 

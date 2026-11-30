@@ -142,13 +142,9 @@ impl ControlSession {
             anyhow::bail!("POST {path} upgrade returned HTTP {status}");
         }
 
-        let noise = NoiseStream::connect_client(
-            stream,
-            &self.identity.machine.private,
-            server_pub,
-        )
-        .await
-        .context("TS2021 Noise_IK handshake failed")?;
+        let noise = NoiseStream::connect_client(stream, &self.identity.machine.private, server_pub)
+            .await
+            .context("TS2021 Noise_IK handshake failed")?;
 
         let (send_req, connection) = h2::client::handshake(noise)
             .await
@@ -182,8 +178,7 @@ impl ControlSession {
                 ephemeral: self.config.ephemeral,
             })?;
 
-            let resp_bytes =
-                h2_post_json(send_req, endpoint, &path, Bytes::from(payload)).await?;
+            let resp_bytes = h2_post_json(send_req, endpoint, &path, Bytes::from(payload)).await?;
             let reg: WireRegisterResponse =
                 serde_json::from_slice(&resp_bytes).context("invalid RegisterResponse JSON")?;
 
@@ -294,7 +289,12 @@ async fn h2_post_stream(
         .context("H2 client not ready")?;
     let request = Request::builder()
         .method("POST")
-        .uri(format!("{}://{}{}", endpoint.scheme, endpoint.host_header(), path))
+        .uri(format!(
+            "{}://{}{}",
+            endpoint.scheme,
+            endpoint.host_header(),
+            path
+        ))
         .header("content-type", "application/json")
         .body(())
         .context("build H2 request")?;
@@ -357,7 +357,10 @@ impl ControlEndpoint {
         }
     }
 
-    async fn connect(&self, transport: &dyn TailscaleTransport) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    async fn connect(
+        &self,
+        transport: &dyn TailscaleTransport,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
         let tcp = connect_resolved_host(transport, &self.host, self.port).await?;
         if self.scheme == "http" {
             return Ok(tcp);
@@ -372,7 +375,9 @@ async fn connect_resolved_host(
     port: u16,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-        return Ok(transport.connect_tcp(SocketAddr::new(ip, port), DIAL_TIMEOUT).await?);
+        return Ok(transport
+            .connect_tcp(SocketAddr::new(ip, port), DIAL_TIMEOUT)
+            .await?);
     }
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
     let mut last_err = None;
@@ -387,7 +392,10 @@ async fn connect_resolved_host(
         .unwrap_or_else(|| anyhow!("failed to resolve {host}:{port}")))
 }
 
-async fn tls_wrap(stream: Box<dyn AsyncReadWrite>, sni: &str) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+async fn tls_wrap(
+    stream: Box<dyn AsyncReadWrite>,
+    sni: &str,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     let store = builder.cert_store_mut();
     for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
@@ -435,16 +443,14 @@ async fn read_http1_body(
     headers: &str,
     trailing: &mut Vec<u8>,
 ) -> anyhow::Result<Vec<u8>> {
-    let content_length = headers
-        .lines()
-        .find_map(|line| {
-            let (name, val) = line.split_once(':')?;
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                val.trim().parse::<usize>().ok()
-            } else {
-                None
-            }
-        });
+    let content_length = headers.lines().find_map(|line| {
+        let (name, val) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            val.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    });
     let mut out = std::mem::take(trailing);
     if let Some(len) = content_length {
         while out.len() < len {

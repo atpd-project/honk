@@ -95,7 +95,9 @@ async fn derp_frame_roundtrip_and_relay() {
 
         // Send a KeepAlive + Ping, then echo SendPacket back as RecvPacket.
         write_frame(&mut tls, &DerpFrame::KeepAlive).await.unwrap();
-        write_frame(&mut tls, &DerpFrame::Ping(*b"12345678")).await.unwrap();
+        write_frame(&mut tls, &DerpFrame::Ping(*b"12345678"))
+            .await
+            .unwrap();
 
         let mut saw_pong = false;
         let mut saw_pkt = false;
@@ -160,10 +162,11 @@ async fn derp_frame_roundtrip_and_relay() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    let (region_id, src_key, relayed) = tokio::time::timeout(Duration::from_secs(3), pool.recv_packet())
-        .await
-        .expect("timed out waiting for relayed DERP packet")
-        .expect("DERP inbound closed");
+    let (region_id, src_key, relayed) =
+        tokio::time::timeout(Duration::from_secs(3), pool.recv_packet())
+            .await
+            .expect("timed out waiting for relayed DERP packet")
+            .expect("DERP inbound closed");
     assert_eq!(region_id, 1);
     assert_eq!(src_key, peer_key);
     assert_eq!(&relayed[..], b"hello-derp");

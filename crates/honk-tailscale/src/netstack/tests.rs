@@ -80,8 +80,8 @@ impl SimBus {
         if cfg.force_zero_window_remaining > 0 && is_data && (tcp.flags & TCP_SYN) == 0 {
             cfg.force_zero_window_remaining -= 1;
             let p_state = self.peer.lock();
-            if let Some(p) = p_state.as_ref() {
-                if let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
+            if let Some(p) = p_state.as_ref()
+                && let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
                     src_ip: dst,
                     dst_ip: src,
                     src_port: tcp.dst_port,
@@ -92,25 +92,29 @@ impl SimBus {
                     window: 0,
                     options: &TcpOptions::default(),
                     payload: &[],
-                }) {
-                    drop(p_state);
-                    drop(cfg);
-                    tokio::spawn(async move {
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay * 2).await;
-                        }
-                        ns.deliver_inbound(&ack_pkt);
-                    });
-                    return;
-                }
+                })
+            {
+                drop(p_state);
+                drop(cfg);
+                tokio::spawn(async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay * 2).await;
+                    }
+                    ns.deliver_inbound(&ack_pkt);
+                });
+                return;
             }
-        } else if cfg.reopen_after_probes > 0 && !is_data && (tcp.flags & TCP_SYN) == 0 && (tcp.flags & TCP_FIN) == 0 {
+        } else if cfg.reopen_after_probes > 0
+            && !is_data
+            && (tcp.flags & TCP_SYN) == 0
+            && (tcp.flags & TCP_FIN) == 0
+        {
             let cnt = self.probe_seen.fetch_add(1, Ordering::Relaxed) + 1;
             if cnt >= cfg.reopen_after_probes {
                 cfg.reopen_after_probes = 0;
                 let p_state = self.peer.lock();
-                if let Some(p) = p_state.as_ref() {
-                    if let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
+                if let Some(p) = p_state.as_ref()
+                    && let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
                         src_ip: dst,
                         dst_ip: src,
                         src_port: tcp.dst_port,
@@ -121,17 +125,17 @@ impl SimBus {
                         window: 65535,
                         options: &TcpOptions::default(),
                         payload: &[],
-                    }) {
-                        drop(p_state);
-                        drop(cfg);
-                        tokio::spawn(async move {
-                            if !delay.is_zero() {
-                                tokio::time::sleep(delay * 2).await;
-                            }
-                            ns.deliver_inbound(&ack_pkt);
-                        });
-                        return;
-                    }
+                    })
+                {
+                    drop(p_state);
+                    drop(cfg);
+                    tokio::spawn(async move {
+                        if !delay.is_zero() {
+                            tokio::time::sleep(delay * 2).await;
+                        }
+                        ns.deliver_inbound(&ack_pkt);
+                    });
+                    return;
                 }
             }
         }
@@ -288,7 +292,10 @@ impl SimBus {
             }
         }
 
-        if echo_mode && !tcp.payload.is_empty() && tcp.seq == p.rcv_nxt.wrapping_sub(tcp.payload.len() as u32) {
+        if echo_mode
+            && !tcp.payload.is_empty()
+            && tcp.seq == p.rcv_nxt.wrapping_sub(tcp.payload.len() as u32)
+        {
             let seq = p.snd_nxt;
             p.snd_nxt = p.snd_nxt.wrapping_add(tcp.payload.len() as u32);
             if let Some(echo_pkt) = encode_tcp_packet(&TcpPacketSpec {
@@ -391,7 +398,10 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
         let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
         *bus.netstack.lock() = Some(ns.clone());
 
-        let mut stream = ns.dial_tcp(src_ip, dst, Duration::from_secs(2)).await.unwrap();
+        let mut stream = ns
+            .dial_tcp(src_ip, dst, Duration::from_secs(2))
+            .await
+            .unwrap();
         let payload = vec![0xab; 16 * 1024];
         stream.write_all(&payload).await.unwrap();
         stream.shutdown().await.unwrap();
@@ -413,7 +423,10 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
         });
         let ns2 = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus2.clone())));
         *bus2.netstack.lock() = Some(ns2.clone());
-        let mut s2 = ns2.dial_tcp(src_ip, dst, Duration::from_secs(2)).await.unwrap();
+        let mut s2 = ns2
+            .dial_tcp(src_ip, dst, Duration::from_secs(2))
+            .await
+            .unwrap();
         s2.write_all(b"after-peer-fin").await.unwrap();
         let mut peer_msg = Vec::new();
         s2.read_to_end(&mut peer_msg).await.unwrap();
@@ -467,7 +480,11 @@ async fn tcp_bbr_enters_probe_bw_and_paces_high_bdp_link() {
     // Simulate stabilized bottleneck ~100 KB per 80ms round (~1.25 MB/s) across 10 rounds
     for round in 0..12 {
         now += 80;
-        let delivered = if round < 4 { 40_000 + round * 15_000 } else { 100_000 };
+        let delivered = if round < 4 {
+            40_000 + round * 15_000
+        } else {
+            100_000
+        };
         bbr.on_ack(delivered, Some(80), 200_000, now);
         if bbr.phase == BbrPhase::Drain {
             saw_drain = true;
@@ -479,13 +496,16 @@ async fn tcp_bbr_enters_probe_bw_and_paces_high_bdp_link() {
             break;
         }
     }
-    assert!(saw_drain && saw_probe_bw, "expected Startup -> Drain -> ProbeBw");
+    assert!(
+        saw_drain && saw_probe_bw,
+        "expected Startup -> Drain -> ProbeBw"
+    );
     assert!(bbr.pacing_rate_bps() <= bbr.btl_bw_bps * 1.26);
 
     // 2. Live ShardedNetstack transfer over an 80ms RTT virtual-time link with periodic loss
     let bus = SimBus::new(BusConfig {
         one_way_delay: Duration::from_millis(40), // 80ms RTT
-        drop_every_n: 100, // 1% packet drop
+        drop_every_n: 100,                        // 1% packet drop
         ..Default::default()
     });
     let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));

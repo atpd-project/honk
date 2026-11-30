@@ -1211,10 +1211,7 @@ impl Config {
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
         for (index, node) in self.nodes.iter().enumerate() {
-            if matches!(
-                node.protocol(),
-                crate::types::NodeProtocol::Tailscale
-            ) {
+            if matches!(node.protocol(), crate::types::NodeProtocol::Tailscale) {
                 let matches_declared = self
                     .tailscales
                     .iter()
@@ -1453,11 +1450,15 @@ impl Config {
                 && !detour.is_empty()
             {
                 let valid_detour = detour == Self::BUILTIN_DIRECT_NODE
-                    || (detour != ts.name && (is_config_node(detour) || self.groups.iter().any(|g| g.name == detour)));
+                    || (detour != ts.name
+                        && (is_config_node(detour)
+                            || self.groups.iter().any(|g| g.name == detour)));
                 if !valid_detour {
                     return Err(config_validation_error(
                         source,
-                        SettingPath::new("tailscale").index(index + 1).field("detour"),
+                        SettingPath::new("tailscale")
+                            .index(index + 1)
+                            .field("detour"),
                         "invalid-tailscale-detour",
                         "tailscale detour must reference direct, a node, or a group without cycles",
                     ));

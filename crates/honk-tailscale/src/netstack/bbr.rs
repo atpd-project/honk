@@ -60,7 +60,13 @@ impl BbrState {
     }
 
     /// Update bandwidth/RTT estimates on newly acknowledged bytes and advance BBR phase.
-    pub fn on_ack(&mut self, newly_acked: usize, rtt_ms: Option<u64>, inflight: usize, now_ms: u64) {
+    pub fn on_ack(
+        &mut self,
+        newly_acked: usize,
+        rtt_ms: Option<u64>,
+        inflight: usize,
+        now_ms: u64,
+    ) {
         if let Some(rtt) = rtt_ms {
             let rtt = rtt.max(1);
             if self.min_rtt_ms == 0
@@ -85,7 +91,11 @@ impl BbrState {
             }
         }
 
-        let eff_rtt = if self.min_rtt_ms == 0 { 20 } else { self.min_rtt_ms };
+        let eff_rtt = if self.min_rtt_ms == 0 {
+            20
+        } else {
+            self.min_rtt_ms
+        };
         let bdp = self.btl_bw_bps * (eff_rtt as f64 / 1000.0);
 
         match self.phase {
@@ -157,7 +167,11 @@ impl BbrState {
     }
 
     pub fn rto(&self) -> Duration {
-        let eff_rtt = if self.min_rtt_ms == 0 { 20 } else { self.min_rtt_ms };
+        let eff_rtt = if self.min_rtt_ms == 0 {
+            20
+        } else {
+            self.min_rtt_ms
+        };
         Duration::from_millis((eff_rtt * 3).clamp(40, 1000))
     }
 }

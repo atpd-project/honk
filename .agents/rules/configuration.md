@@ -2,7 +2,7 @@
 
 Read with: `AGENTS.md` (Notes for agents: documentation rule; Runtime invariants); `real-ebpf.md` for the `ebpf` feature and NFQUEUE activation; `security.md` for the settings with security consequences; `native-api.md` for the native server; skill `honk-config-change` for the change steps.
 
-Only documented format: original **dae syntax**, `{ include { ... } global { ... } node { ... } group { ... } routing { ... } dns { ... } subscription { ... } assets { ... } experimental { ... } }`, parsed by `honk-config/src/parser/mod.rs`. `include` accepts bare/quoted `.dae` globs, entry-relative; merge entry sections first, reject repeated/cyclic/escaping files. Examples: `config.dae` (full), `config.min.dae` (minimal), `example.dae` (annotated). Reference: `doc/en/reference/`; guide: `doc/en/configuration.md`.
+Only documented format: original **dae syntax**, `{ include { ... } global { ... } node { ... } group { ... } routing { ... } dns { ... } tailscale { ... } subscription { ... } assets { ... } experimental { ... } }`, parsed by `honk-config/src/parser/mod.rs`. `include` accepts bare/quoted `.dae` globs, entry-relative; merge entry sections first, reject repeated/cyclic/escaping files. Examples: `config.dae` (full), `config.min.dae` (minimal), `example.dae` (annotated). Reference: `doc/en/reference/`; guide: `doc/en/configuration.md`.
 
 ### Node identity and group filters
 
@@ -172,3 +172,10 @@ Implementation invariants:
 - `duration_ms` freezes at response readiness or cancellation, before response
   copies, reply I/O and sender queuing. Copied upstream bytes share the raw response
   admission budget.
+
+### Tailscale configuration & MagicDNS
+
+- `Root::Tailscale` (`crates/honk-config/src/parser/tailscale.rs`, model in `tailscale.rs`) parses top-level `tailscale { <name> { control_url auth_key hostname ephemeral accept_routes detour } }` into `Config.tailscales`, deriving canonical v5 UUIDs and rejecting name collisions against `nodes`, `groups`, `direct`, `block`, or duplicate tailscale instances.
+- `Config::ensure_builtin_nodes()` and `Config::builtin_node()` synthesize `NodeProtocol::Tailscale` (`OutboundConfig::Tailscale`) entries keyed by `<name>`/`id`, admitted only when matching a declared `tailscale` block; `resolve_group_filters` treats `OutboundConfig::Tailscale` like `Direct`/`Block` (excluded from wildcards, admitted by exact `name(...)`).
+- `DnsProtocol::Tailscale` (`tailscale://<name>`) must reference a declared `tailscale` instance (`unknown-tailscale-upstream` otherwise); `honk-core` evaluates MagicDNS purely from in-memory `TailscaleHandle::resolve_magic_dns` state (`SERVFAIL` when unready, `NXDOMAIN`/`NODATA`/`A`/`AAAA`/`PTR`), feeding `RoutingProjection` without touching host DNS.
+- `control/reload/policy.rs` marks any `tailscales` diff as `restart-required` so running process-owned engines survive routing/group/DNS-rule reloads untouched. See [Tailscale reference](../../doc/en/reference/tailscale.md).

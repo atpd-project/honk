@@ -6,8 +6,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use honk_config::tailscale::TailscaleConfig;
 use honk_config::Config;
+use honk_config::tailscale::TailscaleConfig;
 use honk_tailscale::control::ControlConfig;
 use honk_tailscale::engine::{TailscaleEngine, TailscaleHandle};
 use honk_tailscale::keys::NodeIdentity;
@@ -59,7 +59,9 @@ impl TailscaleTransport for CoreTailscaleTransport {
         } else {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
         };
-        Ok(Arc::new(honk_outbound::util::udp_marked_bind(bind_addr).await?))
+        Ok(Arc::new(
+            honk_outbound::util::udp_marked_bind(bind_addr).await?,
+        ))
     }
 }
 
@@ -229,11 +231,7 @@ fn load_or_create_identity(
     Ok(identity)
 }
 
-async fn watch_instance(
-    name: String,
-    handle: TailscaleHandle,
-    notify_liveness: LivenessCallback,
-) {
+async fn watch_instance(name: String, handle: TailscaleHandle, notify_liveness: LivenessCallback) {
     let mut ready_rx = handle.readiness_watcher();
     let mut last_logged_url: Option<String> = None;
     let mut auth_poll = tokio::time::interval(Duration::from_millis(250));

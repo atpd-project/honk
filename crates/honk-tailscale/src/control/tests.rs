@@ -1,7 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -56,11 +56,17 @@ async fn read_http_head(stream: &mut TcpStream) -> io::Result<String> {
     while !buf.ends_with(b"\r\n\r\n") {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof before headers"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "eof before headers",
+            ));
         }
         buf.push(tmp[0]);
         if buf.len() > 16 * 1024 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "header too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "header too large",
+            ));
         }
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
@@ -142,7 +148,8 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                             payload.extend_from_slice(&chunk);
                         }
                         if req_path == format!("{prefix}/machine/register") {
-                            let reg: WireRegisterRequest = serde_json::from_slice(&payload).unwrap();
+                            let reg: WireRegisterRequest =
+                                serde_json::from_slice(&payload).unwrap();
                             let poll_num = auth_polls.fetch_add(1, Ordering::SeqCst);
                             let resp_json = if require_auth_url
                                 && reg.followup.is_none()
@@ -161,18 +168,20 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                 }
                             };
                             let resp_bytes = Bytes::from(serde_json::to_vec(&resp_json).unwrap());
-                            let http_resp = Response::builder()
-                                .status(StatusCode::OK)
-                                .body(())
-                                .unwrap();
+                            let http_resp =
+                                Response::builder().status(StatusCode::OK).body(()).unwrap();
                             let mut send = respond.send_response(http_resp, false).unwrap();
                             let _ = send.send_data(resp_bytes, true);
                         } else if req_path == format!("{prefix}/machine/map") {
-                            let _map_req: WireMapRequest = serde_json::from_slice(&payload).unwrap();
+                            let _map_req: WireMapRequest =
+                                serde_json::from_slice(&payload).unwrap();
                             let peer1 = WireNode {
                                 id: 101,
                                 name: "nas.tailnet.ts.net.".into(),
-                                key: encode_prefixed_hex_key("nodekey:", &KeyPair32::generate().public),
+                                key: encode_prefixed_hex_key(
+                                    "nodekey:",
+                                    &KeyPair32::generate().public,
+                                ),
                                 disco_key: Some(encode_prefixed_hex_key(
                                     "discokey:",
                                     &KeyPair32::generate().public,
@@ -192,7 +201,10 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                         "nodekey:",
                                         &KeyPair32::generate().public,
                                     ),
-                                    addresses: vec!["100.64.0.1/32".into(), "fd7a:115c:a1e0::1/128".into()],
+                                    addresses: vec![
+                                        "100.64.0.1/32".into(),
+                                        "fd7a:115c:a1e0::1/128".into(),
+                                    ],
                                     ..Default::default()
                                 }),
                                 peers: Some(vec![peer1]),
@@ -226,10 +238,8 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                 ..Default::default()
                             };
 
-                            let http_resp = Response::builder()
-                                .status(StatusCode::OK)
-                                .body(())
-                                .unwrap();
+                            let http_resp =
+                                Response::builder().status(StatusCode::OK).body(()).unwrap();
                             let mut send = respond.send_response(http_resp, false).unwrap();
                             let _ = send.send_data(encode_map_frame(&initial), !emit_delta);
 

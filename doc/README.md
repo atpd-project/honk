@@ -27,6 +27,7 @@ Field-by-field configuration and API reference. / 逐字段的配置与 API 参�
 | `group { }` | [en/reference/groups.md](./en/reference/groups.md) | [zh/reference/groups.md](./zh/reference/groups.md) | [zh-TW/reference/groups.md](./zh-TW/reference/groups.md) |
 | `routing { }` | [en/reference/routing.md](./en/reference/routing.md) | [zh/reference/routing.md](./zh/reference/routing.md) | [zh-TW/reference/routing.md](./zh-TW/reference/routing.md) |
 | `dns { }` | [en/reference/dns.md](./en/reference/dns.md) | [zh/reference/dns.md](./zh/reference/dns.md) | [zh-TW/reference/dns.md](./zh-TW/reference/dns.md) |
+| `tailscale { }` | [en/reference/tailscale.md](./en/reference/tailscale.md) | [zh/reference/tailscale.md](./zh/reference/tailscale.md) | [zh-TW/reference/tailscale.md](./zh-TW/reference/tailscale.md) |
 | `assets { }` | [en/reference/assets.md](./en/reference/assets.md) | [zh/reference/assets.md](./zh/reference/assets.md) | [zh-TW/reference/assets.md](./zh-TW/reference/assets.md) |
 | `experimental { }` | [en/reference/experimental.md](./en/reference/experimental.md) | [zh/reference/experimental.md](./zh/reference/experimental.md) | [zh-TW/reference/experimental.md](./zh-TW/reference/experimental.md) |
 | Native API, Clash API and `/stats` | [en/reference/api.md](./en/reference/api.md) | [zh/reference/api.md](./zh/reference/api.md) | [zh-TW/reference/api.md](./zh-TW/reference/api.md) |

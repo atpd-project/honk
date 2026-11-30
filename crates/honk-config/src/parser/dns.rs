@@ -381,7 +381,10 @@ fn parse_upstream_uri(uri: &str) -> (crate::types::DnsProtocol, String) {
     } else if let Some(rest) = uri.strip_prefix("tcp://") {
         (crate::types::DnsProtocol::Tcp, rest.to_string())
     } else if let Some(rest) = uri.strip_prefix("tailscale://") {
-        (crate::types::DnsProtocol::Tailscale, rest.trim().to_string())
+        (
+            crate::types::DnsProtocol::Tailscale,
+            rest.trim().to_string(),
+        )
     } else if let Some(rest) = uri.strip_prefix("udp://") {
         (crate::types::DnsProtocol::Udp, rest.to_string())
     } else {

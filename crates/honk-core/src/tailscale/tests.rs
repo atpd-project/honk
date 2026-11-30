@@ -93,7 +93,10 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     );
 
     let handle2 = manager.get("ts-home").unwrap();
-    assert_eq!(handle1.wg_router().as_ref() as *const _, handle2.wg_router().as_ref() as *const _);
+    assert_eq!(
+        handle1.wg_router().as_ref() as *const _,
+        handle2.wg_router().as_ref() as *const _
+    );
 
     // Reopening honk.db / restarting TailscaleManager reloads the exact persisted identity.
     manager.shutdown().await;

@@ -11,7 +11,9 @@ use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::control::{AuthEvent, ControlConfig, ControlEvent, ControlSession, DnsMapConfig, MapSnapshot};
+use crate::control::{
+    AuthEvent, ControlConfig, ControlEvent, ControlSession, DnsMapConfig, MapSnapshot,
+};
 use crate::derp::DerpPool;
 use crate::disco::{PathSelector, PeerRoute, UdpProbeSockets, is_disco_packet};
 use crate::keys::NodeIdentity;
@@ -123,12 +125,18 @@ impl TailscaleHandle {
         let mut matched_ips = dns.hosts.get(&norm).cloned();
         if matched_ips.is_none() && !norm.contains('.') {
             if let Some(suffix) = &dns.magic_dns_suffix {
-                let candidate = format!("{norm}.{}", suffix.trim_end_matches('.').to_ascii_lowercase());
+                let candidate = format!(
+                    "{norm}.{}",
+                    suffix.trim_end_matches('.').to_ascii_lowercase()
+                );
                 matched_ips = dns.hosts.get(&candidate).cloned();
             }
             if matched_ips.is_none() {
                 for domain in &dns.domains {
-                    let candidate = format!("{norm}.{}", domain.trim_end_matches('.').to_ascii_lowercase());
+                    let candidate = format!(
+                        "{norm}.{}",
+                        domain.trim_end_matches('.').to_ascii_lowercase()
+                    );
                     if let Some(found) = dns.hosts.get(&candidate) {
                         matched_ips = Some(found.clone());
                         break;
@@ -168,7 +176,11 @@ impl TailscaleHandle {
         timeout: Duration,
     ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
         let src_ip = self.pick_src_ip(target.is_ipv6())?;
-        let stream = self.inner.netstack.dial_tcp(src_ip, target, timeout).await?;
+        let stream = self
+            .inner
+            .netstack
+            .dial_tcp(src_ip, target, timeout)
+            .await?;
         Ok(Box::new(stream))
     }
 
@@ -235,7 +247,8 @@ impl TailscaleEngine {
         transport: Arc<dyn TailscaleTransport>,
     ) -> (Self, TailscaleHandle) {
         let (event_tx, event_rx) = mpsc::channel(64);
-        let (engine, handle) = Self::spawn_with_events(identity.clone(), transport.clone(), event_rx);
+        let (engine, handle) =
+            Self::spawn_with_events(identity.clone(), transport.clone(), event_rx);
         let mut session = ControlSession::new(config, identity, transport);
         let mut shutdown_rx = engine.inner.shutdown_tx.subscribe();
         let ctrl_task = tokio::spawn(async move {

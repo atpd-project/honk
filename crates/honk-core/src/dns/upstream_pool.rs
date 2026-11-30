@@ -457,6 +457,9 @@ pub struct UpstreamPool {
     transport_tasks_failed: Arc<std::sync::atomic::AtomicBool>,
     admission: Arc<AdmissionGate>,
     idle_resources: Arc<DnsIdleResources>,
+    #[cfg(feature = "tailscale")]
+    tailscale_handles:
+        parking_lot::RwLock<HashMap<String, honk_tailscale::engine::TailscaleHandle>>,
     #[cfg(test)]
     admission_pause: parking_lot::Mutex<Option<AdmissionPause>>,
 }
@@ -530,6 +533,8 @@ impl UpstreamPool {
             transport_tasks_failed,
             admission,
             idle_resources,
+            #[cfg(feature = "tailscale")]
+            tailscale_handles: parking_lot::RwLock::new(HashMap::new()),
             #[cfg(test)]
             admission_pause: parking_lot::Mutex::new(None),
         };
@@ -701,6 +706,30 @@ impl UpstreamPool {
 
     pub fn upstream_count(&self) -> usize {
         self.entries.len()
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub fn set_tailscale_handle(
+        &self,
+        instance: impl Into<String>,
+        handle: honk_tailscale::engine::TailscaleHandle,
+    ) {
+        self.tailscale_handles
+            .write()
+            .insert(instance.into(), handle);
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub fn sync_tailscale_manager(&self, manager: &crate::tailscale::TailscaleManager) {
+        let mut handles = self.tailscale_handles.write();
+        handles.clear();
+        for entry in self.entries.values() {
+            if entry.protocol == honk_config::types::DnsProtocol::Tailscale
+                && let Some(handle) = manager.get(&entry.endpoint.host)
+            {
+                handles.insert(entry.endpoint.host.clone(), handle);
+            }
+        }
     }
 
     #[cfg(test)]

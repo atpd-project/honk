@@ -69,7 +69,10 @@ impl TailscaleConfig {
             return Err(("name", "tailscale instance name must not be empty"));
         }
         if name.chars().any(char::is_whitespace) {
-            return Err(("name", "tailscale instance name must not contain whitespace"));
+            return Err((
+                "name",
+                "tailscale instance name must not contain whitespace",
+            ));
         }
         let url_str = self.effective_control_url();
         let parsed = Url::parse(url_str)

@@ -215,7 +215,12 @@ pub(crate) struct TcpShard {
 }
 
 impl TcpShard {
-    pub(crate) fn spawn(shard_idx: usize, shard_count: usize, mtu: u16, sink: Arc<dyn L3PacketSink>) -> Arc<Self> {
+    pub(crate) fn spawn(
+        shard_idx: usize,
+        shard_count: usize,
+        mtu: u16,
+        sink: Arc<dyn L3PacketSink>,
+    ) -> Arc<Self> {
         let notify = Arc::new(Notify::new());
         let wake_flag = Arc::new(AtomicBool::new(false));
         let pending_ports = Arc::new(Mutex::new(Vec::new()));
@@ -581,11 +586,8 @@ async fn run_shard_loop(
                         );
                     }
                     if conn.send_ring.in_flight_bytes() > 0 {
-                        conn.rto_timer = Some(wheel.schedule(
-                            now_ms + rto_ms,
-                            conn_key,
-                            TimerKind::Retransmit,
-                        ));
+                        conn.rto_timer =
+                            Some(wheel.schedule(now_ms + rto_ms, conn_key, TimerKind::Retransmit));
                     } else if let Some(fs) = conn.fin_seq
                         && !conn.shared.io.lock().fin_acked
                     {
@@ -597,11 +599,8 @@ async fn run_shard_loop(
                             &[],
                             &mut out_batch,
                         );
-                        conn.rto_timer = Some(wheel.schedule(
-                            now_ms + rto_ms,
-                            conn_key,
-                            TimerKind::Retransmit,
-                        ));
+                        conn.rto_timer =
+                            Some(wheel.schedule(now_ms + rto_ms, conn_key, TimerKind::Retransmit));
                     }
                 }
                 TimerKind::ZeroWindowPersist if conn.persist_timer == Some(timer_id) => {
@@ -879,10 +878,7 @@ fn flush_conn_tx(
     wheel: &mut TimerWheel,
     out_batch: &mut Vec<Bytes>,
 ) {
-    if !matches!(
-        conn.state,
-        TcpState::Established | TcpState::CloseWait
-    ) {
+    if !matches!(conn.state, TcpState::Established | TcpState::CloseWait) {
         return;
     }
 

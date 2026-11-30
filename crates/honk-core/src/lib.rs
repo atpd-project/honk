@@ -566,6 +566,7 @@ fn running_instance_pid_file(
     read_instance_pid(file, path)
 }
 
+#[cfg(test)]
 fn running_instance_pid(path: &std::path::Path) -> anyhow::Result<libc::pid_t> {
     let file = std::fs::File::open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -1529,9 +1530,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     dns_upstream_pool.set_group_manager(Some(control_plane.group_manager()));
     dns_upstream_pool.set_traffic_router(Some(control_plane.traffic_router()));
     info!("DNS upstream pool attached to SharedGroupManager + traffic Router");
-    // The initial runtime owns the pool now; keeping this handle would pin the
-    // startup traffic router snapshot after that runtime retires.
-    drop(dns_upstream_pool);
 
     // Runtime state (selector choices, clash mode): with
     // `experimental.cache_file` enabled, imports a legacy cache.db, restores
@@ -1557,11 +1555,15 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await?;
             manager.register_outbounds(&control_plane.proxy_registry());
+            dns_upstream_pool.sync_tailscale_manager(&manager);
             drop(cfg);
             control_plane.set_tailscale_manager(Arc::clone(&manager));
             Some(manager)
         }
     };
+    // The initial runtime owns the pool now; keeping this handle would pin the
+    // startup traffic router snapshot after that runtime retires.
+    drop(dns_upstream_pool);
 
     #[cfg(feature = "clash-api")]
     let clash_cfg = control_plane

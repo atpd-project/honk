@@ -89,8 +89,7 @@ impl ShardedNetstack {
     pub fn deliver_inbound(&self, pkt: &[u8]) {
         match parse_ip_packet(pkt) {
             Some(DecodedPacket::Tcp { src, tcp, .. }) => {
-                let shard_idx =
-                    self.select_shard(tcp.dst_port, SocketAddr::new(src, tcp.src_port));
+                let shard_idx = self.select_shard(tcp.dst_port, SocketAddr::new(src, tcp.src_port));
                 self.shards[shard_idx].enqueue_inbound(Bytes::copy_from_slice(pkt));
             }
             Some(DecodedPacket::Udp { udp, .. }) => {

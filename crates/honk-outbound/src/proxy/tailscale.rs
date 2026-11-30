@@ -98,10 +98,7 @@ mod engine_adapter {
 
         async fn recv_packet(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
             let pkt = self.0.recv().await.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "tailscale UDP socket closed",
-                )
+                io::Error::new(io::ErrorKind::UnexpectedEof, "tailscale UDP socket closed")
             })?;
             let n = pkt.len().min(buf.len());
             buf[..n].copy_from_slice(&pkt[..n]);
@@ -120,12 +117,9 @@ mod engine_adapter {
             target: SocketAddr,
             connect_timeout: Duration,
         ) -> anyhow::Result<ProxyStream> {
-            let stream = honk_tailscale::engine::TailscaleHandle::dial_tcp(
-                self,
-                target,
-                connect_timeout,
-            )
-            .await?;
+            let stream =
+                honk_tailscale::engine::TailscaleHandle::dial_tcp(self, target, connect_timeout)
+                    .await?;
             Ok(ProxyStream {
                 stream: Box::new(TailscaleStream(stream)),
                 target_addr: target,
@@ -231,8 +225,8 @@ mod tests {
 
     use super::*;
     use crate::proxy::{ProxyRegistry, UdpSocketTransport};
-    use honk_config::tailscale::TailscaleConfig;
     use honk_config::Config;
+    use honk_config::tailscale::TailscaleConfig;
 
     struct MockTailscaleBackend {
         ready: Arc<AtomicBool>,
@@ -252,7 +246,8 @@ mod tests {
         ) -> anyhow::Result<ProxyStream> {
             let mark = crate::util::bypass_mark();
             *self.recorded_mark.lock() = Some(mark);
-            let stream = crate::util::connect_marked_addr(target, Some(mark), connect_timeout).await?;
+            let stream =
+                crate::util::connect_marked_addr(target, Some(mark), connect_timeout).await?;
             Ok(ProxyStream {
                 stream: Box::new(stream),
                 target_addr: target,

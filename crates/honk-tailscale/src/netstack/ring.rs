@@ -186,9 +186,9 @@ impl SendRing {
     }
 
     pub fn has_pending_retransmit(&self, now_ms: u64, rto_ms: u64) -> bool {
-        self.sent.iter().any(|seg| {
-            !seg.sacked && (seg.lost || now_ms.saturating_sub(seg.last_tx_ms) >= rto_ms)
-        })
+        self.sent
+            .iter()
+            .any(|seg| !seg.sacked && (seg.lost || now_ms.saturating_sub(seg.last_tx_ms) >= rto_ms))
     }
 }
 
@@ -241,7 +241,12 @@ impl RecvRing {
     }
 
     /// Insert an inbound TCP segment payload (and optional `FIN`), updating `rcv_nxt`.
-    pub fn insert_segment(&mut self, mut seq: u32, mut payload: &[u8], is_fin: bool) -> RecvOutcome {
+    pub fn insert_segment(
+        &mut self,
+        mut seq: u32,
+        mut payload: &[u8],
+        is_fin: bool,
+    ) -> RecvOutcome {
         let mut outcome = RecvOutcome::default();
         if is_fin {
             let fin_pos = seq.wrapping_add(payload.len() as u32);
@@ -298,11 +303,7 @@ impl RecvRing {
 
     fn drain_contiguous_ooo(&mut self) {
         loop {
-            let next_key = self
-                .ooo
-                .keys()
-                .copied()
-                .find(|&k| seq_le(k, self.rcv_nxt));
+            let next_key = self.ooo.keys().copied().find(|&k| seq_le(k, self.rcv_nxt));
             let Some(k) = next_key else {
                 break;
             };

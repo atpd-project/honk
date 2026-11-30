@@ -200,7 +200,11 @@ impl WgRouter {
                     if !plain.is_empty() {
                         let bytes = Bytes::copy_from_slice(&plain);
                         if let Some((src_ip, _)) = extract_l3_src_dst(&bytes)
-                            && entry.info.allowed_ips.iter().any(|net| net.contains(&src_ip))
+                            && entry
+                                .info
+                                .allowed_ips
+                                .iter()
+                                .any(|net| net.contains(&src_ip))
                         {
                             actions.push(WgInboundAction::DeliverToNetstack(bytes));
                         } else {
@@ -218,9 +222,9 @@ impl WgRouter {
                 }
                 TunnResult::Err(WireGuardError::NoCurrentSession)
                     if hint_peer.is_some()
-                        && entry
-                            .last_desync_kick
-                            .is_none_or(|prev| now.duration_since(prev) >= DESYNC_KICK_INTERVAL) =>
+                        && entry.last_desync_kick.is_none_or(|prev| {
+                            now.duration_since(prev) >= DESYNC_KICK_INTERVAL
+                        }) =>
                 {
                     entry.last_desync_kick = Some(now);
                     if let Some(init) = entry.tunn.format_handshake_initiation(false) {

@@ -232,7 +232,11 @@ async fn connect_and_handshake(
     transport: &dyn TailscaleTransport,
     extra_roots: &[Vec<u8>],
 ) -> Result<Box<dyn AsyncReadWrite>, DerpError> {
-    let port = if node.derp_port == 0 { 443 } else { node.derp_port };
+    let port = if node.derp_port == 0 {
+        443
+    } else {
+        node.derp_port
+    };
     let target_host = node
         .ipv4
         .as_deref()
@@ -352,7 +356,9 @@ async fn read_101_upgrade<R: tokio::io::AsyncRead + Unpin + ?Sized>(
     while !buf.ends_with(b"\r\n\r\n") {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
-            return Err(DerpError::Protocol("EOF before DERP upgrade response".into()));
+            return Err(DerpError::Protocol(
+                "EOF before DERP upgrade response".into(),
+            ));
         }
         buf.push(tmp[0]);
         if buf.len() > 8192 {

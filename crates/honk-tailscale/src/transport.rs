@@ -54,7 +54,9 @@ impl MarkedDirectTransport {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 static ONCE: std::sync::Once = std::sync::Once::new();
                 ONCE.call_once(|| {
-                    tracing::debug!("SO_MARK denied (unprivileged); continuing without bypass mark");
+                    tracing::debug!(
+                        "SO_MARK denied (unprivileged); continuing without bypass mark"
+                    );
                 });
             }
             Err(e) => return Err(e),
@@ -88,9 +90,15 @@ impl TailscaleTransport for MarkedDirectTransport {
 
     async fn bind_udp(&self, ipv6: bool) -> io::Result<Arc<UdpSocket>> {
         let (domain, bind_addr) = if ipv6 {
-            (Domain::IPV6, SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0))
+            (
+                Domain::IPV6,
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+            )
         } else {
-            (Domain::IPV4, SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
+            (
+                Domain::IPV4,
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+            )
         };
         let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
         if ipv6 {

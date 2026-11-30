@@ -24,10 +24,19 @@ pub const MAX_DERP_FRAME_SIZE: usize = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DerpFrame {
     ServerKey([u8; 32]),
-    ClientInfo { client_key: [u8; 32], payload: Bytes },
+    ClientInfo {
+        client_key: [u8; 32],
+        payload: Bytes,
+    },
     ServerInfo(Bytes),
-    SendPacket { dst_key: [u8; 32], packet: Bytes },
-    RecvPacket { src_key: [u8; 32], packet: Bytes },
+    SendPacket {
+        dst_key: [u8; 32],
+        packet: Bytes,
+    },
+    RecvPacket {
+        src_key: [u8; 32],
+        packet: Bytes,
+    },
     KeepAlive,
     NotePreferred(bool),
     PeerGone([u8; 32]),
@@ -46,7 +55,10 @@ pub fn encode_frame(frame: &DerpFrame) -> Vec<u8> {
             out.put_slice(&SERVER_KEY_MAGIC);
             out.put_slice(key);
         }
-        DerpFrame::ClientInfo { client_key, payload } => {
+        DerpFrame::ClientInfo {
+            client_key,
+            payload,
+        } => {
             out.put_u8(FRAME_CLIENT_INFO);
             out.put_u32((32 + payload.len()) as u32);
             out.put_slice(client_key);
@@ -107,7 +119,10 @@ pub fn decode_frame(frame_type: u8, payload: &[u8]) -> io::Result<DerpFrame> {
     match frame_type {
         FRAME_SERVER_KEY => {
             if payload.len() < 40 || payload[..8] != SERVER_KEY_MAGIC {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid DERP ServerKey frame"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid DERP ServerKey frame",
+                ));
             }
             let mut key = [0u8; 32];
             key.copy_from_slice(&payload[8..40]);
@@ -115,7 +130,10 @@ pub fn decode_frame(frame_type: u8, payload: &[u8]) -> io::Result<DerpFrame> {
         }
         FRAME_CLIENT_INFO => {
             if payload.len() < 32 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated DERP ClientInfo frame"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated DERP ClientInfo frame",
+                ));
             }
             let mut client_key = [0u8; 32];
             client_key.copy_from_slice(&payload[..32]);
@@ -127,7 +145,10 @@ pub fn decode_frame(frame_type: u8, payload: &[u8]) -> io::Result<DerpFrame> {
         FRAME_SERVER_INFO => Ok(DerpFrame::ServerInfo(Bytes::copy_from_slice(payload))),
         FRAME_SEND_PACKET => {
             if payload.len() < 32 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated DERP SendPacket frame"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated DERP SendPacket frame",
+                ));
             }
             let mut dst_key = [0u8; 32];
             dst_key.copy_from_slice(&payload[..32]);
@@ -138,7 +159,10 @@ pub fn decode_frame(frame_type: u8, payload: &[u8]) -> io::Result<DerpFrame> {
         }
         FRAME_RECV_PACKET => {
             if payload.len() < 32 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated DERP RecvPacket frame"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated DERP RecvPacket frame",
+                ));
             }
             let mut src_key = [0u8; 32];
             src_key.copy_from_slice(&payload[..32]);
@@ -150,13 +174,19 @@ pub fn decode_frame(frame_type: u8, payload: &[u8]) -> io::Result<DerpFrame> {
         FRAME_KEEP_ALIVE => Ok(DerpFrame::KeepAlive),
         FRAME_NOTE_PREFERRED => {
             if payload.len() != 1 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid DERP NotePreferred frame"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid DERP NotePreferred frame",
+                ));
             }
             Ok(DerpFrame::NotePreferred(payload[0] != 0))
         }
         FRAME_PEER_GONE => {
             if payload.len() != 32 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid DERP PeerGone frame"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid DERP PeerGone frame",
+                ));
             }
             let mut key = [0u8; 32];
             key.copy_from_slice(payload);
@@ -164,7 +194,10 @@ pub fn decode_frame(frame_type: u8, payload: &[u8]) -> io::Result<DerpFrame> {
         }
         FRAME_PING => {
             if payload.len() != 8 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid DERP Ping frame"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid DERP Ping frame",
+                ));
             }
             let mut ping = [0u8; 8];
             ping.copy_from_slice(payload);
@@ -172,7 +205,10 @@ pub fn decode_frame(frame_type: u8, payload: &[u8]) -> io::Result<DerpFrame> {
         }
         FRAME_PONG => {
             if payload.len() != 8 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid DERP Pong frame"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid DERP Pong frame",
+                ));
             }
             let mut pong = [0u8; 8];
             pong.copy_from_slice(payload);

@@ -439,7 +439,10 @@ impl ControlPlane {
     }
 
     #[cfg(feature = "tailscale")]
-    pub(crate) fn set_tailscale_manager(&mut self, manager: Arc<crate::tailscale::TailscaleManager>) {
+    pub(crate) fn set_tailscale_manager(
+        &mut self,
+        manager: Arc<crate::tailscale::TailscaleManager>,
+    ) {
         self.tailscale_manager = Some(manager);
     }
 

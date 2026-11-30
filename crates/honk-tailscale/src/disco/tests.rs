@@ -38,7 +38,12 @@ fn disco_promotes_direct_endpoint_and_falls_back_to_derp() {
     assert_eq!(selector.select_route(&peer, t0), Some(PeerRoute::Derp(1)));
     assert_eq!(selector.candidates(&peer), &[direct]);
 
-    selector.on_pong(&peer, direct, Duration::from_millis(12), t0 + Duration::from_secs(1));
+    selector.on_pong(
+        &peer,
+        direct,
+        Duration::from_millis(12),
+        t0 + Duration::from_secs(1),
+    );
     assert_eq!(
         selector.select_route(&peer, t0 + Duration::from_secs(2)),
         Some(PeerRoute::Direct(direct))
@@ -47,7 +52,10 @@ fn disco_promotes_direct_endpoint_and_falls_back_to_derp() {
 
     let t_expired = t0 + Duration::from_secs(20);
     selector.sweep_expired(t_expired);
-    assert_eq!(selector.select_route(&peer, t_expired), Some(PeerRoute::Derp(1)));
+    assert_eq!(
+        selector.select_route(&peer, t_expired),
+        Some(PeerRoute::Derp(1))
+    );
 
     // Sealed Disco Ping/Pong roundtrip
     let alice = KeyPair32::generate();

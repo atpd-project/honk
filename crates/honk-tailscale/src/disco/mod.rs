@@ -32,17 +32,9 @@ pub fn is_disco_packet(pkt: &[u8]) -> bool {
 /// Encrypted Disco payload variants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiscoMessage {
-    Ping {
-        tx_id: [u8; 12],
-        node_key: [u8; 32],
-    },
-    Pong {
-        tx_id: [u8; 12],
-        src: SocketAddr,
-    },
-    CallMeMaybe {
-        my_endpoints: Vec<SocketAddr>,
-    },
+    Ping { tx_id: [u8; 12], node_key: [u8; 32] },
+    Pong { tx_id: [u8; 12], src: SocketAddr },
+    CallMeMaybe { my_endpoints: Vec<SocketAddr> },
 }
 
 fn disco_cipher(local_disco_priv: &[u8; 32], remote_disco_pub: &[u8; 32]) -> XChaCha20Poly1305 {

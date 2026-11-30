@@ -683,6 +683,10 @@ impl UpstreamPool {
             .entries
             .get(upstream_name)
             .ok_or_else(|| anyhow::anyhow!("unknown upstream: {upstream_name}"))?;
+        #[cfg(feature = "tailscale")]
+        if entry.protocol == DnsProtocol::Tailscale {
+            return self.query_tailscale(entry, raw_query).await;
+        }
         if entry.protocol == DnsProtocol::Udp {
             return self.query_datagram(entry, raw_query).await;
         }
@@ -779,6 +783,105 @@ impl UpstreamPool {
         };
         Err(error).context(context)
     }
+
+    #[cfg(feature = "tailscale")]
+    async fn query_tailscale(
+        &self,
+        entry: &UpstreamEntry,
+        raw_query: &[u8],
+    ) -> anyhow::Result<Vec<u8>> {
+        use crate::dns::forwarder::response::{
+            append_edns, make_address_response, make_empty_response, response_prefix,
+        };
+        use crate::dns::query::QueryContext;
+        use crate::dns::response::build_dns_error_response;
+        use honk_tailscale::engine::MagicDnsAnswer;
+
+        let query = QueryContext::parse(raw_query)?;
+        let (Some(qname), Some(qtype)) = (
+            query.qname().and_then(|name| name.to_domain_name()),
+            query.qtype().map(|qt| qt.get()),
+        ) else {
+            return Ok(build_dns_error_response(raw_query, 1));
+        };
+        let handle = self
+            .tailscale_handles
+            .read()
+            .get(&entry.endpoint.host)
+            .cloned();
+        let Some(handle) = handle else {
+            anyhow::bail!(
+                "tailscale instance '{}' is not registered",
+                entry.endpoint.host
+            );
+        };
+        match handle.resolve_magic_dns(&qname, qtype) {
+            Some(MagicDnsAnswer::Unready) => {
+                anyhow::bail!("tailscale instance '{}' is not ready", entry.endpoint.host);
+            }
+            Some(MagicDnsAnswer::NoData) => Ok(make_empty_response(raw_query, &query)),
+            Some(MagicDnsAnswer::NxDomain) | None => {
+                let (mut response, _) = response_prefix(raw_query, &query, 3, 0);
+                append_edns(&mut response, &query, 3);
+                Ok(response)
+            }
+            Some(MagicDnsAnswer::Records { ips, ptr_names }) => {
+                if qtype == 12 {
+                    Ok(build_ptr_response(raw_query, &query, &ptr_names))
+                } else {
+                    Ok(make_address_response(raw_query, &query, &ips, 60))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "tailscale")]
+fn build_ptr_response(
+    raw_query: &[u8],
+    query: &crate::dns::query::QueryContext,
+    ptr_names: &[String],
+) -> Vec<u8> {
+    use crate::dns::forwarder::response::{append_edns, response_prefix};
+
+    let (mut response, name_pointer) =
+        response_prefix(raw_query, query, 0, ptr_names.len().saturating_mul(64));
+    let mut answer_count = 0u16;
+    for target in ptr_names {
+        let Some(wire_name) = encode_wire_domain(target) else {
+            continue;
+        };
+        let Ok(rdlength) = u16::try_from(wire_name.len()) else {
+            continue;
+        };
+        response.extend_from_slice(&name_pointer);
+        response.extend_from_slice(&12u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&rdlength.to_be_bytes());
+        response.extend_from_slice(&wire_name);
+        answer_count = answer_count.saturating_add(1);
+    }
+    response[6..8].copy_from_slice(&answer_count.to_be_bytes());
+    append_edns(&mut response, query, 0);
+    response
+}
+
+#[cfg(feature = "tailscale")]
+fn encode_wire_domain(domain: &str) -> Option<Vec<u8>> {
+    let trimmed = domain.trim_end_matches('.');
+    let mut out = Vec::with_capacity(trimmed.len() + 2);
+    if !trimmed.is_empty() {
+        for label in trimmed.split('.') {
+            if label.is_empty() || label.len() > 63 {
+                return None;
+            }
+            out.push(label.len() as u8);
+            out.extend_from_slice(label.as_bytes());
+        }
+    }
+    out.push(0);
+    (out.len() <= 255).then_some(out)
 }
 
 #[async_trait::async_trait]

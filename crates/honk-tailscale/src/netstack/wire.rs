@@ -267,9 +267,10 @@ fn parse_tcp_options(raw: &[u8]) -> TcpOptions {
                         opts.sack_permitted = true;
                     }
                     5 if body.len().is_multiple_of(8) => {
-                        for chunk in body.chunks_exact(8) {
+                        for chunk in body.as_chunks::<8>().0 {
                             let left = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                            let right = u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                            let right =
+                                u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                             opts.sack_blocks.push((left, right));
                         }
                     }

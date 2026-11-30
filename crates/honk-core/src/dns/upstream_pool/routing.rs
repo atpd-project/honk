@@ -312,7 +312,9 @@ impl UpstreamPool {
 
         let host_is_ip = entry.endpoint.host.parse::<IpAddr>().is_ok();
         let protocol = match entry.protocol {
-            DnsProtocol::Udp | DnsProtocol::Quic | DnsProtocol::H3 | DnsProtocol::Tailscale => "udp",
+            DnsProtocol::Udp | DnsProtocol::Quic | DnsProtocol::H3 | DnsProtocol::Tailscale => {
+                "udp"
+            }
             DnsProtocol::Tcp | DnsProtocol::Tls | DnsProtocol::Https => "tcp",
         };
         let connection = ConnectionInfo {

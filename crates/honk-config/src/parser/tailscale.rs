@@ -4,6 +4,21 @@ use super::read::{self, Text};
 use super::scalars::{scalar_error, strict_bool};
 use crate::tailscale::{DEFAULT_TAILSCALE_CONTROL_URL, TailscaleConfig};
 
+fn parse_bool_field<'a>(
+    field: &'static str,
+    val_text: Text<'a>,
+    raw: &str,
+) -> Result<bool, crate::parser::scalars::ScalarError> {
+    strict_bool(raw).ok_or_else(|| {
+        scalar_error(
+            val_text,
+            "invalid-tailscale-bool",
+            field,
+            &format!("{field} must be true or false"),
+        )
+    })
+}
+
 pub(super) fn parse_tailscale_section(
     section: &[Segment<'_, '_>],
     diagnostics: &mut ParserDiagnostics<'_>,
@@ -46,6 +61,7 @@ pub(super) fn parse_tailscale_section(
             let mut exit_node: Option<String> = None;
             let mut advertise_exit_node = false;
             let mut advertise_routes: Vec<ipnet::IpNet> = Vec::new();
+            let mut advertise_tags: Vec<String> = Vec::new();
 
             for line in read::child_statements(&child, diagnostics, BodySyntax::Statements) {
                 if line.has_error() {
@@ -63,46 +79,15 @@ pub(super) fn parse_tailscale_section(
                     "detour" => detour = (!unquoted.is_empty()).then_some(unquoted),
                     "exit_node" => exit_node = (!unquoted.is_empty()).then_some(unquoted),
                     "ephemeral" => {
-                        ephemeral = match strict_bool(&unquoted) {
-                            Some(b) => b,
-                            None => {
-                                return Err(scalar_error(
-                                    val_text,
-                                    "invalid-tailscale-bool",
-                                    "tailscale.ephemeral",
-                                    "ephemeral must be true or false",
-                                )
-                                .into());
-                            }
-                        };
+                        ephemeral = parse_bool_field("tailscale.ephemeral", val_text, &unquoted)?;
                     }
                     "accept_routes" => {
-                        accept_routes = match strict_bool(&unquoted) {
-                            Some(b) => b,
-                            None => {
-                                return Err(scalar_error(
-                                    val_text,
-                                    "invalid-tailscale-bool",
-                                    "tailscale.accept_routes",
-                                    "accept_routes must be true or false",
-                                )
-                                .into());
-                            }
-                        };
+                        accept_routes =
+                            parse_bool_field("tailscale.accept_routes", val_text, &unquoted)?;
                     }
                     "advertise_exit_node" => {
-                        advertise_exit_node = match strict_bool(&unquoted) {
-                            Some(b) => b,
-                            None => {
-                                return Err(scalar_error(
-                                    val_text,
-                                    "invalid-tailscale-bool",
-                                    "tailscale.advertise_exit_node",
-                                    "advertise_exit_node must be true or false",
-                                )
-                                .into());
-                            }
-                        };
+                        advertise_exit_node =
+                            parse_bool_field("tailscale.advertise_exit_node", val_text, &unquoted)?;
                     }
                     "advertise_routes" => {
                         for part in unquoted.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -116,6 +101,14 @@ pub(super) fn parse_tailscale_section(
                             })?;
                             if !advertise_routes.contains(&net) {
                                 advertise_routes.push(net);
+                            }
+                        }
+                    }
+                    "advertise_tags" => {
+                        for part in unquoted.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            let owned = part.to_owned();
+                            if !advertise_tags.contains(&owned) {
+                                advertise_tags.push(owned);
                             }
                         }
                     }
@@ -149,6 +142,7 @@ pub(super) fn parse_tailscale_section(
                 exit_node,
                 advertise_exit_node,
                 advertise_routes,
+                advertise_tags,
                 id,
             });
         }

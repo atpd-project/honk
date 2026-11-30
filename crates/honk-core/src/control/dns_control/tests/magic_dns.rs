@@ -144,6 +144,7 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
             domains: vec!["tailnet.ts.net".into()],
             hosts,
         }),
+        ..Default::default()
     };
     event_tx.send(ControlEvent::Map(snap)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {

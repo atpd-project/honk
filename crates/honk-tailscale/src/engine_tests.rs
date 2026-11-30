@@ -896,3 +896,104 @@ fn observed_endpoints_refresh_and_replace_stalest() {
         "stalest mapping is replaced"
     );
 }
+
+#[tokio::test]
+async fn set_exit_node_switches_peers_clears_and_rejects_invalid_atomically() {
+    let make_peer = |id: u64, name: &str, v4: &str| PeerInfo {
+        id,
+        name: name.into(),
+        node_key: NodeIdentity::generate().node.public,
+        disco_key: None,
+        addresses: vec![v4.parse().unwrap()],
+        allowed_ips: vec![v4.parse().unwrap(), "0.0.0.0/0".parse().unwrap()],
+        endpoints: Vec::new(),
+        home_derp: Some(1),
+        online: true,
+    };
+    let peer_a = make_peer(1, "exit-a.tailnet.ts.net.", "100.64.0.2/32");
+    let peer_b = make_peer(2, "exit-b.tailnet.ts.net.", "100.64.0.3/32");
+    let snap = MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        peers: vec![peer_a.clone(), peer_b.clone()],
+        ..Default::default()
+    };
+
+    let (engine, handle, tx) = TailscaleEngine::from_manual_snapshot_for_tests_with_options(
+        NodeIdentity::generate(),
+        EngineOptions {
+            exit_node: Some("exit-a".into()),
+            ..Default::default()
+        },
+        Arc::new(MarkedDirectTransport::new(0x100, None)),
+        Some(snap),
+    );
+    assert_eq!(handle.exit_node().as_deref(), Some("exit-a"));
+    assert_eq!(
+        handle.wg_router().peer_for_dst("1.1.1.1".parse().unwrap()),
+        Some(peer_a.node_key)
+    );
+
+    // Switching to peer_b must re-admit 0.0.0.0/0 on peer_b from the unfiltered snapshot.
+    handle.set_exit_node(Some("exit-b".into())).unwrap();
+    assert_eq!(handle.exit_node().as_deref(), Some("exit-b"));
+    assert!(handle.exit_node_active());
+    assert_eq!(
+        handle.wg_router().peer_for_dst("1.1.1.1".parse().unwrap()),
+        Some(peer_b.node_key)
+    );
+    assert!(
+        handle
+            .wg_router()
+            .peer_allowed_ips(&peer_a.node_key)
+            .unwrap()
+            .iter()
+            .all(|net| net.prefix_len() > 0)
+    );
+
+    // Unknown peer is rejected atomically without disturbing peer_b.
+    let err = handle
+        .set_exit_node(Some("does-not-exist".into()))
+        .unwrap_err();
+    assert!(matches!(err, ExitNodeUpdateError::PeerNotAvailable(_)));
+    assert_eq!(handle.exit_node().as_deref(), Some("exit-b"));
+    assert_eq!(
+        handle.wg_router().peer_for_dst("1.1.1.1".parse().unwrap()),
+        Some(peer_b.node_key)
+    );
+
+    // Clearing exit_node strips all default routes.
+    handle.set_exit_node(None).unwrap();
+    assert!(handle.exit_node().is_none());
+    assert!(handle.exit_node_active());
+    assert_eq!(
+        handle.wg_router().peer_for_dst("1.1.1.1".parse().unwrap()),
+        None
+    );
+
+    // IdentityRotated updates the WireGuard local key immediately.
+    let next = NodeIdentity::generate();
+    let expected_pub = next.node.public;
+    tx.send(ControlEvent::IdentityRotated(next)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while handle.wg_router().local_public_bytes() != expected_pub {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("WgRouter local key must update after IdentityRotated");
+    engine.shutdown().await;
+
+    // advertise_exit_node rejects selecting an exit_node at runtime.
+    let (adv_engine, adv_handle, _) = TailscaleEngine::from_manual_snapshot_for_tests_with_options(
+        NodeIdentity::generate(),
+        EngineOptions {
+            advertise_exit_node: true,
+            ..Default::default()
+        },
+        Arc::new(MarkedDirectTransport::new(0x100, None)),
+        None,
+    );
+    let conflict = adv_handle.set_exit_node(Some("exit-a".into())).unwrap_err();
+    assert!(matches!(conflict, ExitNodeUpdateError::Conflict(_)));
+    adv_engine.shutdown().await;
+}

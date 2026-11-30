@@ -11,13 +11,14 @@ use crate::state::StateDb;
 #[tokio::test]
 async fn tailscale_manager_preserves_instance_across_routing_reload() {
     let dir = tempdir().unwrap();
-    let state = StateDb::open(dir.path()).unwrap();
+    let state = Arc::new(StateDb::open(dir.path()).unwrap());
 
     let cfg_v1_str = r#"
         tailscale {
             ts-home {
                 control_url: 'http://127.0.0.1:9'
                 hostname: 'honk-test'
+                advertise_tags: 'tag:honk, tag:exit'
             }
         }
         routing {
@@ -31,7 +32,7 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     let liveness_counter = Arc::clone(&liveness_ticks);
     let manager = TailscaleManager::start_all_with_transport(
         &cfg_v1,
-        Some(&state),
+        Some(Arc::clone(&state)),
         None,
         Arc::new(move |_| {
             liveness_counter.fetch_add(1, Ordering::Relaxed);
@@ -102,10 +103,10 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     // Reopening honk.db / restarting TailscaleManager reloads the exact persisted identity.
     manager.shutdown().await;
     drop(state);
-    let reopened = StateDb::open(dir.path()).unwrap();
+    let reopened = Arc::new(StateDb::open(dir.path()).unwrap());
     let manager2 = TailscaleManager::start_all_with_transport(
         &cfg_v2,
-        Some(&reopened),
+        Some(Arc::clone(&reopened)),
         None,
         Arc::new(|_| {}),
         Arc::new(|ts| Arc::new(CoreTailscaleTransport::new(ts.detour.clone()))),
@@ -120,6 +121,23 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     assert_eq!(snaps[0].control_url, "http://127.0.0.1:9");
     assert!(!snaps[0].ready);
     manager2.shutdown().await;
+    drop(reopened);
+
+    let inspected = crate::state::inspect_tailscale_state(dir.path()).unwrap();
+    assert_eq!(inspected.len(), 1);
+    assert_eq!(inspected[0].name, "ts-home");
+    assert!(
+        inspected[0]
+            .machine_public
+            .as_deref()
+            .is_some_and(|k| k.starts_with("mkey:") && k.len() == 69)
+    );
+    assert!(
+        inspected[0]
+            .node_public
+            .as_deref()
+            .is_some_and(|k| k.starts_with("nodekey:") && k.len() == 72)
+    );
 }
 
 #[tokio::test]
@@ -425,4 +443,61 @@ async fn detour_never_rides_a_tailscale_outbound() {
         .err()
         .expect("a detour through a tailnet must be refused");
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+}
+
+#[tokio::test]
+async fn tailscale_manager_runtime_exit_node_and_missing_instance_errors() {
+    let mut cfg = parse_dae_config(
+        r#"
+        tailscale {
+            ts-work {
+                control_url: 'http://127.0.0.1:9'
+                advertise_tags: 'tag:laptop, tag:dns'
+                advertise_exit_node: true
+            }
+            ts-client {
+                control_url: 'http://127.0.0.1:9'
+                exit_node: 'old-exit'
+            }
+        }
+        routing {
+            fallback: direct
+        }
+        "#,
+    )
+    .unwrap();
+    cfg.ensure_builtin_nodes();
+    let manager = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|ts| Arc::new(CoreTailscaleTransport::new(ts.detour.clone()))),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        manager.snapshot("ts-work").unwrap().advertise_tags,
+        vec!["tag:laptop".to_owned(), "tag:dns".to_owned()]
+    );
+    assert!(matches!(
+        manager.set_exit_node("missing", Some("x".into())),
+        Err(TailscaleControlError::NotFound(_))
+    ));
+    assert!(matches!(
+        manager.set_exit_node("ts-work", Some("exit-a".into())),
+        Err(TailscaleControlError::Conflict(_))
+    ));
+    let updated = manager.set_exit_node("ts-client", None).unwrap();
+    assert_eq!(updated.exit_node, None);
+    let updated = manager
+        .set_exit_node("ts-client", Some("exit-b".into()))
+        .unwrap();
+    assert_eq!(updated.exit_node.as_deref(), Some("exit-b"));
+    assert!(matches!(
+        manager.trigger_reauth("missing").await,
+        Err(TailscaleControlError::NotFound(_))
+    ));
+    manager.shutdown().await;
 }

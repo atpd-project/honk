@@ -15,6 +15,7 @@ tailscale {
         exit_node: 'exit-jp'
         advertise_exit_node: false
         advertise_routes: ''
+        advertise_tags: 'tag:honk, tag:router'
         detour: 'direct'
     }
 }
@@ -50,9 +51,10 @@ routing {
 | `exit_node` | `omitted` (`none`) | Optional peer IP (`100.x.y.z` / `fd7a:...`), MagicDNS FQDN, or short hostname selected as Exit Node (`0.0.0.0/0` / `::/0`). It must name exactly one peer that advertises a default route: a short name shared by several peers selects none. Default routes from other peers are always rejected, and dials that need the exit node fail immediately while it is offline. Cannot be combined with `advertise_exit_node`. |
 | `advertise_exit_node` | `false` | Advertise default exit routes (`0.0.0.0/0`, `::/0`) to tailnet peers and forward their traffic (see [Inbound forwarding](#inbound-forwarding)). Cannot be combined with `exit_node`. |
 | `advertise_routes` | `omitted` (`[]`) | Comma-separated subnet CIDRs advertised to tailnet peers (`Hostinfo.RoutableIPs`) and forwarded for them (see [Inbound forwarding](#inbound-forwarding)). |
+| `advertise_tags` | `omitted` (`[]`) | Comma-separated Tailscale ACL tags (`tag:<name>`) requested in `Hostinfo.RequestTags` during registration and map negotiation. Up to 64 unique tags, max 128 bytes each. |
 | `detour` | `omitted` (`direct`) | Optional outbound tag (`direct`, a `node`, or a `group`) for TS2021 control and DERP TCP dialing. Direct UDP STUN/Disco underlay sockets are suppressed when non-direct so traffic stays inside the proxy chain. |
 
-All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or Native API): routing, group, and DNS-rule reloads leave running Tailscale engines, WireGuard sessions, and persistent `honk.db` keys intact.
+All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or Native API): routing, group, and DNS-rule reloads leave running Tailscale engines, WireGuard sessions, and persistent `honk.db` keys intact. Dynamic `exit_node` selection and key re-authentication are also available without restarting via the [Tailscale Native API](./api.md#tailscale-status-x-honk) and [`honk-tool tailscale`](./cli.md#tailscale).
 
 ## Outbound and fail-closed semantics
 
@@ -61,8 +63,8 @@ All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or N
 - Route rules (`... -> ts-home`) and explicit group filters (`filter: name('ts-home')`) can target it directly; wildcard/unfiltered groups do not sweep it in.
 - **Fail-closed startup**: control registration runs asynchronously so non-Tailscale traffic starts immediately, while dials and probes targeting `ts-home` fail closed until `SelfNode` and peer `MapResponse` state are installed.
 - **Socket mark isolation**: all TS2021, DERP, STUN, and WireGuard transport sockets carry honk's `bypass_mark()` (`global.so_mark_from_dae`) so eBPF never re-captures tailnet underlay packets.
-- **Identity persistence**: persistent machine, node, and Disco X25519 keys are stored in `<data_dir>/state/honk.db` (`tailscale_state`).
-- **Observability**: when `native-api` is enabled, [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-status-x-honk) exposes live readiness, pending `AuthURL`, self IPs, STUN-observed endpoints, and peer DERP/direct routes.
+- **Identity persistence & key rotation**: persistent machine, node, and Disco X25519 keys are stored in `<data_dir>/state/honk.db` (`tailscale_state`). When the coordination server reports `NodeKeyExpired` or approaches `SelfNode.KeyExpiry` (and on manual `reauth`), honk rotates `NodeKey`, submits `OldNodeKey` during TS2021 re-registration, updates active WireGuard/DERP sessions, and persists the rotated identity when `!ephemeral`.
+- **Observability & runtime control**: when `native-api` is enabled, [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-status-x-honk) exposes live readiness, pending `AuthURL`, self IPs, STUN-observed endpoints, and peer DERP/direct routes; `PUT /api/v1/x-honk/tailscale/{name}/exit-node` and `POST /api/v1/x-honk/tailscale/{name}/reauth` mutate `exit_node` or trigger key rotation at runtime.
 
 ## Inbound forwarding
 
@@ -86,11 +88,9 @@ Declare a DNS upstream using [`tailscale://<name>`](./dns.md#uri-schemes-and-def
 
 ### Not yet implemented
 
-- **Runtime mutable control APIs**: [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-status-x-honk) is read-only. Dynamically switching `exit_node`, editing `advertise_routes`, or triggering logout/re-authentication without restarting is not implemented (`tailscale { ... }` remains `restart-required`).
+- **Runtime `advertise_*` / instance topology mutations**: dynamically adding/removing `tailscale` instances or modifying `advertise_exit_node` / `advertise_routes` / `advertise_tags` without restarting is not implemented (`tailscale { ... }` remains `restart-required`; runtime switching covers `exit_node` and `reauth`).
 - **Capability ACLs and host-service exposure**: the control `PacketFilter` / `PacketFilters` is enforced (see [Inbound forwarding](#inbound-forwarding)), but `cap:` selectors and peer capability grants match nothing. Inbound services targeting the honk host's own tailnet IP, Taildrop, Tailscale SSH, Serve, and Funnel are not implemented.
-- **Extra node registration metadata (`advertise_tags`)**: ACL tags must still be pre-attached on the coordination server or via auth keys; `advertise_tags` is not yet parsed under `tailscale { ... }`.
-- **Automatic key-expiry rotation**: `NodeIdentity::rotate_node_key()` exists in `honk-tailscale`, while automatic timer/expiry-triggered rotation against TS2021 is deferred (keys persist in `honk.db` until replaced or rotated manually).
-- **`honk-tool` Tailscale subcommands & Web UI panels**: `honk-tool` has no dedicated `tailscale` CLI subcommand yet, and external `doona` UI panels are outside this repository.
-- **Live upstream Tailscale/Headscale E2E tests**: CI verifies loopback TS2021/DERP/STUN, `gotatun` + `stack_go`, `exit_node`/inbound forwarding, Android, and eBPF VMs offline; live coordination-server interop remains unautomated.
+- **Web UI panels**: external `doona` UI panels live outside this repository.
+- **Live upstream Tailscale/Headscale E2E tests**: CI verifies loopback TS2021/DERP/STUN, `gotatun` + `stack_go`, `exit_node`/inbound forwarding, key rotation, Android, and eBPF VMs offline; live coordination-server interop remains unautomated.
 
 See the [Tailscale architecture design](../design/tailscale.md) for control-plane, WireGuard, sharded netstack, and security-boundary details.

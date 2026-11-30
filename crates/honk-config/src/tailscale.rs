@@ -35,6 +35,8 @@ pub struct TailscaleConfig {
     #[serde(default, with = "serde_ipnets")]
     pub advertise_routes: Vec<ipnet::IpNet>,
     #[serde(default)]
+    pub advertise_tags: Vec<String>,
+    #[serde(default)]
     pub id: uuid::Uuid,
 }
 
@@ -51,6 +53,7 @@ impl std::fmt::Debug for TailscaleConfig {
             .field("exit_node", &self.exit_node)
             .field("advertise_exit_node", &self.advertise_exit_node)
             .field("advertise_routes", &self.advertise_routes)
+            .field("advertise_tags", &self.advertise_tags)
             .field("id", &self.id)
             .finish()
     }
@@ -165,8 +168,33 @@ impl TailscaleConfig {
                 "default routes belong in advertise_exit_node instead of advertise_routes",
             ));
         }
+        if self.advertise_tags.len() > 64 {
+            return Err((
+                "advertise_tags",
+                "tailscale advertise_tags supports at most 64 tags",
+            ));
+        }
+        for tag in &self.advertise_tags {
+            if !is_valid_acl_tag(tag) {
+                return Err((
+                    "advertise_tags",
+                    "tailscale advertise_tags entries must match tag:<alnum|-|_|.>",
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+fn is_valid_acl_tag(tag: &str) -> bool {
+    let Some(suffix) = tag.strip_prefix("tag:") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && tag.len() <= 128
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 #[cfg(test)]
@@ -313,5 +341,31 @@ mod tests {
             }
         "#;
         assert!(parse_dae_config(bad_cidr).is_err());
+    }
+
+    #[test]
+    fn parses_and_validates_advertise_tags() {
+        let input = r#"
+            tailscale {
+                ts-home {
+                    advertise_tags: 'tag:router, tag:exit-jp, tag:router'
+                }
+            }
+        "#;
+        let cfg = parse_dae_config(input).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(
+            cfg.tailscales[0].advertise_tags,
+            vec!["tag:router".to_owned(), "tag:exit-jp".to_owned()]
+        );
+
+        for invalid in ["missing-prefix", "tag:", "tag:bad/slash", "tag:has space"] {
+            let bad =
+                format!("tailscale {{\n  ts-home {{\n    advertise_tags: '{invalid}'\n  }}\n}}\n");
+            assert!(
+                parse_dae_config(&bad).unwrap().validate().is_err(),
+                "tag '{invalid}' should be rejected"
+            );
+        }
     }
 }

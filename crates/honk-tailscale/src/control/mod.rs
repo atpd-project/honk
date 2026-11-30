@@ -27,12 +27,12 @@ use noise::{Prepend, TS2021_HANDSHAKE_HEADER, TS2021_UPGRADE_PROTOCOL};
 use types::{
     MapAccumulator, WireControlPublicKey, WireHostinfo, WireMapRequest, WireMapResponse,
     WireRegisterAuth, WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
-    parse_key32,
+    parse_key32, parse_rfc3339_unix_secs,
 };
 
 pub use types::{
-    AuthEvent, ControlConfig, ControlEvent, DerpMap, DerpNode, DerpRegion, DnsMapConfig,
-    MapSnapshot, PeerInfo,
+    AuthEvent, ControlCommand, ControlConfig, ControlEvent, DerpMap, DerpNode, DerpRegion,
+    DnsMapConfig, MapSnapshot, PeerInfo,
 };
 
 /// Capability version advertised in `/key?v=...` and `RegisterRequest` / `MapRequest`.
@@ -43,6 +43,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const HEALTHY_SESSION: Duration = Duration::from_secs(60);
 const AUTH_FOLLOWUP_MIN_INTERVAL: Duration = Duration::from_secs(1);
+const KEY_ROTATE_LEEWAY_SECS: i64 = 300;
+const KEY_ROTATE_MIN_INTERVAL: Duration = Duration::from_secs(60);
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -56,12 +58,20 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 const MAX_MAP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamOutcome {
+    Reauth,
+}
+
 /// Control session driving registration (`auth_key` / `AuthURL`) and streaming `MapResponse`.
 pub struct ControlSession {
     pub config: ControlConfig,
     pub identity: NodeIdentity,
     pub transport: Arc<dyn TailscaleTransport>,
     endpoints_rx: Option<watch::Receiver<Vec<SocketAddr>>>,
+    cmd_rx: Option<mpsc::Receiver<ControlCommand>>,
+    old_node_key: Option<String>,
+    last_rotated_at: Option<tokio::time::Instant>,
 }
 
 impl ControlSession {
@@ -76,6 +86,9 @@ impl ControlSession {
             identity,
             transport,
             endpoints_rx: None,
+            cmd_rx: None,
+            old_node_key: None,
+            last_rotated_at: None,
         }
     }
 
@@ -83,6 +96,21 @@ impl ControlSession {
     pub fn with_endpoints_watcher(mut self, rx: watch::Receiver<Vec<SocketAddr>>) -> Self {
         self.endpoints_rx = Some(rx);
         self
+    }
+
+    /// Attach a command channel for runtime control operations (such as key rotation / reauth).
+    pub fn with_command_rx(mut self, rx: mpsc::Receiver<ControlCommand>) -> Self {
+        self.cmd_rx = Some(rx);
+        self
+    }
+
+    fn wire_hostinfo(&self) -> WireHostinfo {
+        WireHostinfo {
+            hostname: self.config.hostname.clone(),
+            os: std::env::consts::OS.to_owned(),
+            routable_ips: self.config.routable_ips(),
+            request_tags: self.config.advertise_tags.clone(),
+        }
     }
 
     /// Run registration and streaming map synchronization until aborted or closed.
@@ -127,11 +155,15 @@ impl ControlSession {
         .await
         .map_err(|_| anyhow!("control connect timed out"))??;
 
-        self.register_node(endpoint, &mut send_req, events).await?;
-        if events.is_closed() {
-            return Ok(());
+        loop {
+            self.register_node(endpoint, &mut send_req, events).await?;
+            if events.is_closed() {
+                return Ok(());
+            }
+            match self.stream_map(endpoint, &mut send_req, events).await? {
+                StreamOutcome::Reauth => continue,
+            }
         }
-        self.stream_map(endpoint, &mut send_req, events).await
     }
 
     async fn fetch_control_key(&self, endpoint: &ControlEndpoint) -> anyhow::Result<[u8; 32]> {
@@ -198,26 +230,24 @@ impl ControlSession {
     }
 
     async fn register_node(
-        &self,
+        &mut self,
         endpoint: &ControlEndpoint,
         send_req: &mut h2::client::SendRequest<Bytes>,
         events: &mpsc::Sender<ControlEvent>,
     ) -> anyhow::Result<()> {
         let path = endpoint.joined_path("/machine/register");
         let mut followup = None;
+        let mut rotated_this_attempt = false;
         loop {
             let payload = serde_json::to_vec(&WireRegisterRequest {
                 version: CAPABILITY_VERSION,
                 node_key: encode_prefixed_hex_key("nodekey:", &self.identity.node.public),
+                old_node_key: self.old_node_key.clone(),
                 auth: self.config.auth_key.clone().map(|key| WireRegisterAuth {
                     auth_key: Some(key),
                 }),
                 followup: followup.clone(),
-                hostinfo: WireHostinfo {
-                    hostname: self.config.hostname.clone(),
-                    os: std::env::consts::OS.to_owned(),
-                    routable_ips: self.config.routable_ips(),
-                },
+                hostinfo: self.wire_hostinfo(),
                 ephemeral: self.config.ephemeral,
             })?;
 
@@ -226,11 +256,24 @@ impl ControlSession {
                 serde_json::from_slice(&resp_bytes).context("invalid RegisterResponse JSON")?;
 
             if reg.machine_authorized {
+                self.old_node_key = None;
                 events
                     .send(ControlEvent::Auth(AuthEvent::Authenticated))
                     .await
                     .map_err(|_| anyhow!("control event receiver closed"))?;
                 return Ok(());
+            }
+            if reg.node_key_expired && !rotated_this_attempt {
+                rotated_this_attempt = true;
+                followup = None;
+                rotate_node_key_fields(
+                    &mut self.identity,
+                    &mut self.old_node_key,
+                    &mut self.last_rotated_at,
+                    events,
+                )
+                .await;
+                continue;
             }
             if let Some(url) = reg.auth_url.filter(|u| !u.is_empty()) {
                 if followup.as_deref() != Some(url.as_str()) {
@@ -247,42 +290,42 @@ impl ControlSession {
                 continue;
             }
             if reg.node_key_expired {
-                anyhow::bail!("control plane rejected expired NodeKey");
+                anyhow::bail!("control plane rejected rotated NodeKey");
             }
             anyhow::bail!("control plane rejected registration without AuthURL");
         }
     }
 
     async fn stream_map(
-        &self,
+        &mut self,
         endpoint: &ControlEndpoint,
         send_req: &mut h2::client::SendRequest<Bytes>,
         events: &mpsc::Sender<ControlEvent>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<StreamOutcome> {
         let path = endpoint.joined_path("/machine/map");
         let mut endpoints_rx = self.endpoints_rx.clone();
         let initial_endpoints: Vec<String> = endpoints_rx
             .as_ref()
             .map(|rx| rx.borrow().iter().map(ToString::to_string).collect())
             .unwrap_or_default();
+        let hostinfo = self.wire_hostinfo();
+        let node_key = encode_prefixed_hex_key("nodekey:", &self.identity.node.public);
+        let disco_key = encode_prefixed_hex_key("discokey:", &self.identity.disco.public);
         let payload = serde_json::to_vec(&WireMapRequest {
             version: CAPABILITY_VERSION,
-            node_key: encode_prefixed_hex_key("nodekey:", &self.identity.node.public),
-            disco_key: encode_prefixed_hex_key("discokey:", &self.identity.disco.public),
+            node_key: node_key.clone(),
+            disco_key: disco_key.clone(),
             endpoints: initial_endpoints,
             stream: true,
             omit_peers: false,
-            hostinfo: WireHostinfo {
-                hostname: self.config.hostname.clone(),
-                os: std::env::consts::OS.to_owned(),
-                routable_ips: self.config.routable_ips(),
-            },
+            hostinfo: self.wire_hostinfo(),
         })?;
 
         let mut body = h2_post_stream(send_req, endpoint, &path, Bytes::from(payload)).await?;
         let mut buf = BytesMut::new();
         let mut acc = MapAccumulator::default();
         let mut _endpoint_update: Option<AbortOnDrop> = None;
+        let mut expiry_deadline: Option<tokio::time::Instant> = None;
 
         loop {
             let chunk = tokio::select! {
@@ -290,6 +333,46 @@ impl ControlSession {
                     Err(_) => anyhow::bail!("TS2021 map stream idle for {MAP_IDLE_TIMEOUT:?}"),
                     Ok(Some(chunk)) => chunk.context("H2 map stream body error")?,
                     Ok(None) => break,
+                },
+                cmd = async {
+                    match &mut self.cmd_rx {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if matches!(cmd, Some(ControlCommand::Reauth)) {
+                        rotate_node_key_fields(
+                            &mut self.identity,
+                            &mut self.old_node_key,
+                            &mut self.last_rotated_at,
+                            events,
+                        )
+                        .await;
+                        return Ok(StreamOutcome::Reauth);
+                    }
+                    continue;
+                },
+                _ = async {
+                    match expiry_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let cooled = self
+                        .last_rotated_at
+                        .is_none_or(|t| t.elapsed() >= KEY_ROTATE_MIN_INTERVAL);
+                    if cooled {
+                        rotate_node_key_fields(
+                            &mut self.identity,
+                            &mut self.old_node_key,
+                            &mut self.last_rotated_at,
+                            events,
+                        )
+                        .await;
+                        return Ok(StreamOutcome::Reauth);
+                    }
+                    expiry_deadline = Some(tokio::time::Instant::now() + KEY_ROTATE_MIN_INTERVAL);
+                    continue;
                 },
                 changed = async {
                     match &mut endpoints_rx {
@@ -304,21 +387,16 @@ impl ControlSession {
                             rx.borrow().iter().map(ToString::to_string).collect();
                         let update_payload = serde_json::to_vec(&WireMapRequest {
                             version: CAPABILITY_VERSION,
-                            node_key: encode_prefixed_hex_key(
-                                "nodekey:",
-                                &self.identity.node.public,
-                            ),
-                            disco_key: encode_prefixed_hex_key(
-                                "discokey:",
-                                &self.identity.disco.public,
-                            ),
+                            node_key: node_key.clone(),
+                            disco_key: disco_key.clone(),
                             endpoints: next_eps,
                             stream: false,
                             omit_peers: true,
                             hostinfo: WireHostinfo {
-                                hostname: self.config.hostname.clone(),
-                                os: std::env::consts::OS.to_owned(),
-                                routable_ips: self.config.routable_ips(),
+                                hostname: hostinfo.hostname.clone(),
+                                os: hostinfo.os.clone(),
+                                routable_ips: hostinfo.routable_ips.clone(),
+                                request_tags: hostinfo.request_tags.clone(),
                             },
                         })?;
                         let mut ep_req = send_req.clone();
@@ -362,6 +440,8 @@ impl ControlSession {
                 let msg: WireMapResponse =
                     serde_json::from_slice(&frame).context("invalid MapResponse JSON")?;
                 if let Some(snapshot) = acc.apply(msg) {
+                    expiry_deadline = key_expiry_wait_duration(snapshot.key_expiry.as_deref())
+                        .map(|wait| tokio::time::Instant::now() + wait);
                     events
                         .send(ControlEvent::Map(snapshot))
                         .await
@@ -371,6 +451,37 @@ impl ControlSession {
         }
         anyhow::bail!("TS2021 map stream ended unexpectedly")
     }
+}
+
+async fn rotate_node_key_fields(
+    identity: &mut NodeIdentity,
+    old_node_key: &mut Option<String>,
+    last_rotated_at: &mut Option<tokio::time::Instant>,
+    events: &mpsc::Sender<ControlEvent>,
+) {
+    *old_node_key = Some(encode_prefixed_hex_key("nodekey:", &identity.node.public));
+    identity.rotate_node_key();
+    *last_rotated_at = Some(tokio::time::Instant::now());
+    let _ = events
+        .send(ControlEvent::IdentityRotated(identity.clone()))
+        .await;
+}
+
+fn key_expiry_wait_duration(key_expiry: Option<&str>) -> Option<Duration> {
+    let expiry_unix = parse_rfc3339_unix_secs(key_expiry?)?;
+    let now_unix = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
+    .ok()?;
+    let remaining = expiry_unix
+        .saturating_sub(now_unix)
+        .saturating_sub(KEY_ROTATE_LEEWAY_SECS);
+    Some(Duration::from_secs(
+        u64::try_from(remaining.max(0)).unwrap_or(0),
+    ))
 }
 
 async fn h2_post_json(

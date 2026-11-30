@@ -35,13 +35,17 @@ struct PeerTunnel {
     last_desync_kick: Option<Instant>,
 }
 
+struct LocalWgIdentity {
+    private: [u8; 32],
+    public: PublicKey,
+    rate_limiter: Arc<RateLimiter>,
+}
+
 /// Manages per-peer `gotatun::noise::Tunn` sessions, `AllowedIPs` routing, and anti-spoof filtering.
 pub struct WgRouter {
-    local_private: [u8; 32],
-    local_public: PublicKey,
+    local: Mutex<LocalWgIdentity>,
     mtu: u16,
     index_table: IndexTable,
-    rate_limiter: Arc<RateLimiter>,
     peers: Mutex<HashMap<[u8; 32], PeerTunnel>>,
     anti_spoof_drops: AtomicU64,
 }
@@ -50,22 +54,56 @@ impl WgRouter {
     /// Construct a new WireGuard router for local private key `local_node_private`.
     pub fn new(local_node_private: [u8; 32], mtu: u16) -> Self {
         let secret = StaticSecret::from(local_node_private);
-        let local_public = PublicKey::from(&secret);
-        let rate_limiter = Arc::new(RateLimiter::new(&local_public, 100));
+        let public = PublicKey::from(&secret);
+        let rate_limiter = Arc::new(RateLimiter::new(&public, 100));
         Self {
-            local_private: secret.to_bytes(),
-            local_public,
+            local: Mutex::new(LocalWgIdentity {
+                private: secret.to_bytes(),
+                public,
+                rate_limiter,
+            }),
             mtu,
             index_table: IndexTable::from_os_rng(),
-            rate_limiter,
             peers: Mutex::new(HashMap::new()),
             anti_spoof_drops: AtomicU64::new(0),
+        }
+    }
+
+    /// Replace the local WireGuard private key after node-key rotation and rebuild peer tunnels.
+    pub fn set_local_key(&self, new_private: [u8; 32]) {
+        let secret = StaticSecret::from(new_private);
+        let public = PublicKey::from(&secret);
+        let rate_limiter = Arc::new(RateLimiter::new(&public, 100));
+        let new_bytes = secret.to_bytes();
+
+        // Hold `peers` before `local` so concurrent `sync_peers` stays strictly ordered.
+        let mut guard = self.peers.lock();
+        {
+            let mut local = self.local.lock();
+            local.private = new_bytes;
+            local.public = public;
+            local.rate_limiter = rate_limiter.clone();
+        }
+        for (&key, entry) in guard.iter_mut() {
+            entry.tunn = Tunn::new(
+                StaticSecret::from(new_bytes),
+                PublicKey::from(key),
+                None,
+                Some(25),
+                self.index_table.clone(),
+                rate_limiter.clone(),
+            );
+            entry.last_desync_kick = None;
         }
     }
 
     /// Synchronize active `gotatun::noise::Tunn` peers with `MapSnapshot.peers`.
     pub fn sync_peers(&self, next_peers: &[PeerInfo]) {
         let mut guard = self.peers.lock();
+        let (local_private, rate_limiter) = {
+            let local = self.local.lock();
+            (local.private, local.rate_limiter.clone())
+        };
         let keep_keys: HashMap<[u8; 32], &PeerInfo> =
             next_peers.iter().map(|p| (p.node_key, p)).collect();
 
@@ -76,12 +114,12 @@ impl WgRouter {
                 existing.info = info.clone();
             } else {
                 let tunn = Tunn::new(
-                    StaticSecret::from(self.local_private),
+                    StaticSecret::from(local_private),
                     PublicKey::from(key),
                     None,
                     Some(25),
                     self.index_table.clone(),
-                    self.rate_limiter.clone(),
+                    rate_limiter.clone(),
                 );
                 guard.insert(
                     key,
@@ -263,7 +301,7 @@ impl WgRouter {
 
     /// Return our derived WireGuard public key.
     pub fn local_public_bytes(&self) -> [u8; 32] {
-        self.local_public.to_bytes()
+        self.local.lock().public.to_bytes()
     }
 
     /// Count packets rejected due to spoofed inner source IP outside `AllowedIPs`.

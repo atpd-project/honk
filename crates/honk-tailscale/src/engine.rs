@@ -14,7 +14,8 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::control::{
-    AuthEvent, ControlConfig, ControlEvent, ControlSession, DnsMapConfig, MapSnapshot, PeerInfo,
+    AuthEvent, ControlCommand, ControlConfig, ControlEvent, ControlSession, DnsMapConfig,
+    MapSnapshot, PeerInfo,
 };
 use crate::derp::DerpPool;
 use crate::disco::{
@@ -70,6 +71,35 @@ pub trait TailscaleInboundHandler: Send + Sync + 'static {
     fn shutdown(&self) {}
 }
 
+/// Optional callback invoked when the control plane rotates this node's NodeKey.
+pub type IdentityRotationCallback = Arc<dyn Fn(&NodeIdentity) + Send + Sync>;
+
+/// Error returned when mutating [`TailscaleHandle::set_exit_node`] at runtime fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExitNodeUpdateError {
+    /// Selector is empty or longer than 255 bytes.
+    InvalidSelector(String),
+    /// Conflicting node configuration (for example `advertise_exit_node` is active).
+    Conflict(&'static str),
+    /// Selector matched no peer advertising a default route or matched several peers.
+    PeerNotAvailable(String),
+}
+
+impl std::fmt::Display for ExitNodeUpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSelector(msg) => f.write_str(msg),
+            Self::Conflict(msg) => f.write_str(msg),
+            Self::PeerNotAvailable(sel) => write!(
+                f,
+                "exit_node '{sel}' matches no unique peer advertising a default route"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ExitNodeUpdateError {}
+
 /// Optional engine tuning / routing flags passed to [`TailscaleEngine`].
 #[derive(Clone, Default)]
 pub struct EngineOptions {
@@ -120,9 +150,9 @@ struct PendingPing {
 }
 
 struct EngineInner {
-    identity: NodeIdentity,
+    identity: RwLock<NodeIdentity>,
     accept_routes: bool,
-    exit_node: Option<String>,
+    exit_node: RwLock<Option<String>>,
     advertise_exit_node: bool,
     advertise_routes: Vec<IpNet>,
     inbound_handler: Option<Arc<dyn TailscaleInboundHandler>>,
@@ -141,6 +171,9 @@ struct EngineInner {
     endpoints_rx: watch::Receiver<Vec<SocketAddr>>,
     probe_notify: Notify,
     view: RwLock<RuntimeView>,
+    last_raw_snapshot: RwLock<Option<MapSnapshot>>,
+    ctrl_cmd_tx: Option<mpsc::Sender<ControlCommand>>,
+    on_identity_rotated: Option<IdentityRotationCallback>,
     ready_tx: watch::Sender<bool>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -297,13 +330,62 @@ impl TailscaleHandle {
     }
 
     /// Configured Exit Node selector, if any.
-    pub fn exit_node(&self) -> Option<&str> {
-        self.inner.exit_node.as_deref()
+    pub fn exit_node(&self) -> Option<String> {
+        self.inner.exit_node.read().clone()
     }
 
     /// True if no Exit Node is configured, or if the selected Exit Node is online with a default route.
     pub fn exit_node_active(&self) -> bool {
         self.inner.view.read().exit_node_active
+    }
+
+    /// Update the active Exit Node selector at runtime and re-apply peer allowed IPs atomically.
+    pub fn set_exit_node(&self, selector: Option<String>) -> Result<(), ExitNodeUpdateError> {
+        let normalized = match selector {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.len() > 255 {
+                    return Err(ExitNodeUpdateError::InvalidSelector(
+                        "exit_node selector must be non-empty and at most 255 bytes".into(),
+                    ));
+                }
+                if trimmed.contains('\n') || trimmed.contains('\r') {
+                    return Err(ExitNodeUpdateError::InvalidSelector(
+                        "exit_node selector contains invalid characters".into(),
+                    ));
+                }
+                Some(trimmed.to_owned())
+            }
+        };
+        if normalized.is_some() && self.inner.advertise_exit_node {
+            return Err(ExitNodeUpdateError::Conflict(
+                "cannot select an exit_node while advertise_exit_node is enabled",
+            ));
+        }
+
+        let raw_snap = self.inner.last_raw_snapshot.read().clone();
+        if let (Some(sel), Some(snap)) = (normalized.as_deref(), raw_snap.as_ref())
+            && resolve_exit_peer(&snap.peers, sel).is_none()
+        {
+            return Err(ExitNodeUpdateError::PeerNotAvailable(sel.to_owned()));
+        }
+
+        *self.inner.exit_node.write() = normalized;
+        if let Some(snap) = raw_snap {
+            reapply_raw_snapshot(&self.inner, snap);
+        }
+        Ok(())
+    }
+
+    /// Trigger immediate NodeKey rotation and control-plane re-registration on live engines.
+    pub async fn trigger_reauth(&self) -> anyhow::Result<()> {
+        let Some(tx) = &self.inner.ctrl_cmd_tx else {
+            anyhow::bail!("live control session is unavailable for this engine");
+        };
+        tx.send(ControlCommand::Reauth)
+            .await
+            .map_err(|_| anyhow!("control session stopped"))
     }
 
     /// Return a point-in-time summary of peers and their active DERP/direct paths.
@@ -358,10 +440,14 @@ impl TailscaleHandle {
                 .wg
                 .route_for_dst(target.ip())
                 .is_none_or(|(_, prefix)| prefix == 0);
-            if self.inner.exit_node.is_some() && !view.exit_node_active && via_default_route {
+            let exit_sel = self.inner.exit_node.read().clone();
+            if let Some(sel) = exit_sel
+                && !view.exit_node_active
+                && via_default_route
+            {
                 return Err(anyhow!(
                     "configured exit_node '{}' is offline or does not advertise a default route",
-                    self.inner.exit_node.as_deref().unwrap_or_default()
+                    sel
                 ));
             }
             view.self_addresses
@@ -408,6 +494,17 @@ impl TailscaleEngine {
         transport: Arc<dyn TailscaleTransport>,
         inbound_handler: Option<Arc<dyn TailscaleInboundHandler>>,
     ) -> (Self, TailscaleHandle) {
+        Self::start_with_inbound_and_identity_cb(config, identity, transport, inbound_handler, None)
+    }
+
+    /// Start a live engine with an inbound handler and callback invoked upon NodeKey rotation.
+    pub fn start_with_inbound_and_identity_cb(
+        config: ControlConfig,
+        identity: NodeIdentity,
+        transport: Arc<dyn TailscaleTransport>,
+        inbound_handler: Option<Arc<dyn TailscaleInboundHandler>>,
+        on_identity_rotated: Option<IdentityRotationCallback>,
+    ) -> (Self, TailscaleHandle) {
         let options = EngineOptions {
             accept_routes: config.accept_routes,
             exit_node: config.exit_node.clone(),
@@ -416,11 +513,19 @@ impl TailscaleEngine {
             inbound_handler,
         };
         let (event_tx, event_rx) = mpsc::channel(64);
-        let (engine, handle) =
-            Self::spawn_with_events(identity.clone(), options, transport.clone(), event_rx);
+        let (cmd_tx, cmd_rx) = mpsc::channel(16);
+        let (engine, handle) = Self::spawn_with_events(
+            identity.clone(),
+            options,
+            transport.clone(),
+            event_rx,
+            Some(cmd_tx),
+            on_identity_rotated,
+        );
         let endpoints_rx = engine.inner.endpoints_rx.clone();
-        let mut session =
-            ControlSession::new(config, identity, transport).with_endpoints_watcher(endpoints_rx);
+        let mut session = ControlSession::new(config, identity, transport)
+            .with_endpoints_watcher(endpoints_rx)
+            .with_command_rx(cmd_rx);
         let mut shutdown_rx = engine.inner.shutdown_tx.subscribe();
         let ctrl_task = tokio::spawn(async move {
             tokio::select! {
@@ -472,7 +577,8 @@ impl TailscaleEngine {
         initial: Option<MapSnapshot>,
     ) -> (Self, TailscaleHandle, mpsc::Sender<ControlEvent>) {
         let (event_tx, event_rx) = mpsc::channel(64);
-        let (engine, handle) = Self::spawn_with_events(identity, options, transport, event_rx);
+        let (engine, handle) =
+            Self::spawn_with_events(identity, options, transport, event_rx, None, None);
         if let Some(snap) = initial {
             apply_map_snapshot(&engine.inner, snap);
         }
@@ -484,6 +590,8 @@ impl TailscaleEngine {
         options: EngineOptions,
         transport: Arc<dyn TailscaleTransport>,
         mut event_rx: mpsc::Receiver<ControlEvent>,
+        ctrl_cmd_tx: Option<mpsc::Sender<ControlCommand>>,
+        on_identity_rotated: Option<IdentityRotationCallback>,
     ) -> (Self, TailscaleHandle) {
         let wg = Arc::new(WgRouter::new(identity.node.private, TAILSCALE_MTU));
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<([u8; 32], Bytes)>();
@@ -519,9 +627,9 @@ impl TailscaleEngine {
         let (endpoints_tx, endpoints_rx) = watch::channel(Vec::new());
 
         let inner = Arc::new(EngineInner {
-            identity,
+            identity: RwLock::new(identity),
             accept_routes: options.accept_routes,
-            exit_node: options.exit_node,
+            exit_node: RwLock::new(options.exit_node),
             advertise_exit_node: options.advertise_exit_node,
             advertise_routes: options.advertise_routes,
             inbound_handler: options.inbound_handler,
@@ -539,6 +647,9 @@ impl TailscaleEngine {
             endpoints_rx,
             probe_notify: Notify::new(),
             view: RwLock::new(RuntimeView::default()),
+            last_raw_snapshot: RwLock::new(None),
+            ctrl_cmd_tx,
+            on_identity_rotated,
             ready_tx,
             shutdown_tx,
         });
@@ -617,6 +728,14 @@ impl TailscaleEngine {
                                 apply_map_snapshot(&coord_inner, snap.clone());
                                 coord_inner.derp.update_map(&snap.derp_map).await;
                                 coord_inner.probe_notify.notify_one();
+                            }
+                            Some(ControlEvent::IdentityRotated(next)) => {
+                                *coord_inner.identity.write() = next.clone();
+                                coord_inner.wg.set_local_key(next.node.private);
+                                coord_inner.derp.set_identity(next.clone()).await;
+                                if let Some(cb) = &coord_inner.on_identity_rotated {
+                                    cb(&next);
+                                }
                             }
                             None => return,
                         }
@@ -851,8 +970,11 @@ async fn handle_disco_inbound(
     else {
         return;
     };
-    let Some((sender_disco_pub, msg)) = open_disco_message(&inner.identity.disco.private, pkt)
-    else {
+    let (disco_priv, disco_pub) = {
+        let id = inner.identity.read();
+        (id.disco.private, id.disco.public)
+    };
+    let Some((sender_disco_pub, msg)) = open_disco_message(&disco_priv, pkt) else {
         return;
     };
 
@@ -861,12 +983,9 @@ async fn handle_disco_inbound(
             let src =
                 src_addr.unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
             let pong = DiscoMessage::Pong { tx_id, src };
-            if let Some(sealed) = seal_disco_message(
-                &inner.identity.disco.private,
-                &inner.identity.disco.public,
-                &sender_disco_pub,
-                &pong,
-            ) {
+            if let Some(sealed) =
+                seal_disco_message(&disco_priv, &disco_pub, &sender_disco_pub, &pong)
+            {
                 if let Some(addr) = src_addr {
                     send_udp_packet(v4_sock, v6_sock, &sealed, addr).await;
                 } else {
@@ -932,16 +1051,12 @@ async fn send_disco_ping(
     if SystemRandom::new().fill(&mut tx_id).is_err() {
         return;
     }
-    let msg = DiscoMessage::Ping {
-        tx_id,
-        node_key: inner.identity.node.public,
+    let (node_key, disco_priv, disco_pub) = {
+        let id = inner.identity.read();
+        (id.node.public, id.disco.private, id.disco.public)
     };
-    let Some(sealed) = seal_disco_message(
-        &inner.identity.disco.private,
-        &inner.identity.disco.public,
-        &peer_disco_pub,
-        &msg,
-    ) else {
+    let msg = DiscoMessage::Ping { tx_id, node_key };
+    let Some(sealed) = seal_disco_message(&disco_priv, &disco_pub, &peer_disco_pub, &msg) else {
         return;
     };
     inner.pending_pings.lock().insert(
@@ -1089,14 +1204,13 @@ async fn send_call_me_maybe(inner: &EngineInner) {
     if targets.is_empty() {
         return;
     }
+    let (disco_priv, disco_pub) = {
+        let id = inner.identity.read();
+        (id.disco.private, id.disco.public)
+    };
     let msg = DiscoMessage::CallMeMaybe { my_endpoints };
-    for (node_key, disco_pub, region) in targets {
-        if let Some(sealed) = seal_disco_message(
-            &inner.identity.disco.private,
-            &inner.identity.disco.public,
-            &disco_pub,
-            &msg,
-        ) {
+    for (node_key, disco_pub_peer, region) in targets {
+        if let Some(sealed) = seal_disco_message(&disco_priv, &disco_pub, &disco_pub_peer, &msg) {
             let _ = inner.derp.send_packet(region, node_key, &sealed).await;
         }
     }
@@ -1239,16 +1353,21 @@ fn filter_peer_allowed_ips(
     merged
 }
 
-fn apply_map_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
-    let exit_peer = inner
-        .exit_node
+fn apply_map_snapshot(inner: &EngineInner, snap: MapSnapshot) {
+    *inner.last_raw_snapshot.write() = Some(snap.clone());
+    reapply_raw_snapshot(inner, snap);
+}
+
+fn reapply_raw_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
+    let exit_sel = inner.exit_node.read().clone();
+    let exit_peer = exit_sel
         .as_deref()
         .and_then(|sel| resolve_exit_peer(&snap.peers, sel));
     for peer in &mut snap.peers {
         let is_exit = exit_peer == Some(peer.node_key);
         peer.allowed_ips = filter_peer_allowed_ips(peer, inner.accept_routes, is_exit);
     }
-    let exit_node_active = inner.exit_node.is_none()
+    let exit_node_active = exit_sel.is_none()
         || snap
             .peers
             .iter()

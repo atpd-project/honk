@@ -60,6 +60,8 @@ Source administration needs a captured `.dae` startup. Writes also need `config_
 | GET, PATCH | `/api/v1/runtime/settings` | Read or atomically merge supported transient recorder settings. |
 | GET, PUT | `/api/v1/x-honk/runtime/mode` | Gated with `404 capability_not_supported` pending a complete failure contract. |
 | GET | `/api/v1/x-honk/tailscale` | Live pure-Rust Tailscale/Headscale instance snapshots, readiness, `AuthURL`, `exit_node` state, and peer routes. |
+| PUT | `/api/v1/x-honk/tailscale/{name}/exit-node` | Atomically switch or clear an instance's active `exit_node` selector (`{"exit_node": string \| null}`). |
+| POST | `/api/v1/x-honk/tailscale/{name}/reauth` | Trigger immediate NodeKey rotation and control-plane re-registration for one live instance. |
 | GET | `/api/v1/datapath?detail=summary\|full` | Bounded backend-owned observations; default `summary`. |
 | GET | `/api/v1/events` | Bounded authenticated SSE invalidations with filter-bound resumable cursors. |
 | GET | `/api/v1/config`, `/api/v1/config/sources/{source_id}` | Authenticated accepted source metadata and content, with listener-secret values masked. |
@@ -870,11 +872,17 @@ In file mode, import and the revision routes return `404 capability_not_supporte
 | `exit_node_active` | bool | `true` once a connected peer matching `exit_node` supplies a default route. |
 | `advertise_exit_node` | bool | Whether default exit routes (`0.0.0.0/0`, `::/0`) are advertised for inbound forwarding. |
 | `advertise_routes` | array of strings | Configured subnet CIDRs advertised via `Hostinfo.RoutableIPs`. |
+| `advertise_tags` | array of strings | Configured ACL tags (`tag:...`) requested via `Hostinfo.RequestTags`. |
 | `ready` | bool | `true` once `SelfNode` and initial `MapSnapshot` peers are installed. |
 | `auth_url` | string or null | Pending interactive login URL while authentication is incomplete. |
 | `self_ips` | array of strings | Assigned tailnet IPv4/IPv6 addresses. |
 | `observed_endpoints` | array of strings | STUN-observed public IP:port endpoints published to control. |
 | `peers` | array of objects | Known peers (`id`, `name`, `online`, `addresses`, `allowed_ips`, `route`, `direct_rtt_ms`). |
+
+- `PUT /api/v1/x-honk/tailscale/{name}/exit-node` takes strict JSON `{"exit_node": string | null}` (`Content-Type: application/json`), requires a running engine, and returns the updated instance snapshot (`200 OK`). Unknown instances return `404 resource_not_found`, selecting an exit node while `advertise_exit_node` is active returns `409 state_conflict`, and unknown/ambiguous selectors against an already-loaded peer map return `422 unsupported_value` without disturbing the active `exit_node`.
+- `POST /api/v1/x-honk/tailscale/{name}/reauth` requires a running engine and signals the live TS2021 session to rotate `NodeKey` (sending `OldNodeKey`) and re-register, returning `{"name": "<name>", "reauth_requested": true}` (`200 OK`), or `404 resource_not_found` if unknown.
+
+When `honk-core` is built without the `tailscale` feature, both mutation endpoints return `404 capability_not_supported`.
 
 See [Tailscale configuration reference](./tailscale.md) and [Tailscale architecture design](../design/tailscale.md).
 

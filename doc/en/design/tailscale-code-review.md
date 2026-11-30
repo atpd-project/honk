@@ -114,8 +114,7 @@ The review of this checklist found and fixed (each with a test that fails withou
 - Not yet implemented (documented in [tailscale.md](../reference/tailscale.md#not-yet-implemented) and [tailscale design](./tailscale.md#unimplemented-and-deferred-items)):
   - Peer capability ACLs (`cap:` selectors match nothing; the TS2021 `PacketFilter` itself is enforced).
   - Peer-to-host local listeners, Tailscale SSH, Taildrop, Serve, and Funnel.
-  - Runtime writable Native API actions (hot-switching `exit_node`, runtime logout/re-auth); `tailscale { ... }` stays `restart-required`.
-  - `advertise_tags` config key, automatic key-expiry rotation loop (`rotate_node_key` helper exists), and `honk-tool` CLI `tailscale` subcommands.
+  - Runtime topology/`advertise_*` additions or edits without restart (`exit_node` switching and `reauth` are implemented via Native API and `honk-tool tailscale`).
   - Automated E2E tests against live `controlplane.tailscale.com` or live Headscale servers.
 
 ## 5. Verification Ledger (GitHub Actions CI)

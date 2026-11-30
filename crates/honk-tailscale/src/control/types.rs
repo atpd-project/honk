@@ -8,7 +8,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
 /// Tailscale control-plane connection settings.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ControlConfig {
     /// Control plane base URL (`https://controlplane.tailscale.com` or Headscale URL).
     pub control_url: String,
@@ -26,6 +26,8 @@ pub struct ControlConfig {
     pub advertise_exit_node: bool,
     /// Subnet CIDRs advertised to peers (`RoutableIPs`) and admitted for inbound forwarding.
     pub advertise_routes: Vec<IpNet>,
+    /// Optional ACL tags requested during registration (`Hostinfo.RequestTags`).
+    pub advertise_tags: Vec<String>,
 }
 
 impl std::fmt::Debug for ControlConfig {
@@ -39,6 +41,7 @@ impl std::fmt::Debug for ControlConfig {
             .field("exit_node", &self.exit_node)
             .field("advertise_exit_node", &self.advertise_exit_node)
             .field("advertise_routes", &self.advertise_routes)
+            .field("advertise_tags", &self.advertise_tags)
             .finish()
     }
 }
@@ -143,10 +146,18 @@ pub struct DnsMapConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MapSnapshot {
     pub self_addresses: Vec<IpNet>,
+    pub key_expiry: Option<String>,
     pub peers: Vec<PeerInfo>,
     pub derp_map: DerpMap,
     pub dns_config: Option<DnsMapConfig>,
     pub packet_filter: crate::filter::PacketFilter,
+}
+
+/// Control command sent into a running [`crate::control::ControlSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlCommand {
+    /// Rotate the node key and force a fresh `/machine/register` pass.
+    Reauth,
 }
 
 /// Event emitted by [`crate::control::ControlSession::run`].
@@ -154,6 +165,7 @@ pub struct MapSnapshot {
 pub enum ControlEvent {
     Auth(AuthEvent),
     Map(MapSnapshot),
+    IdentityRotated(crate::keys::NodeIdentity),
 }
 
 pub(crate) fn encode_prefixed_hex_key(prefix: &str, key: &[u8; 32]) -> String {
@@ -216,6 +228,8 @@ pub(crate) struct WireHostinfo {
     pub os: String,
     #[serde(rename = "RoutableIPs", default, skip_serializing_if = "Vec::is_empty")]
     pub routable_ips: Vec<String>,
+    #[serde(rename = "RequestTags", default, skip_serializing_if = "Vec::is_empty")]
+    pub request_tags: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -224,6 +238,8 @@ pub(crate) struct WireRegisterRequest {
     pub version: u32,
     #[serde(rename = "NodeKey")]
     pub node_key: String,
+    #[serde(rename = "OldNodeKey", skip_serializing_if = "Option::is_none")]
+    pub old_node_key: Option<String>,
     #[serde(rename = "Auth", skip_serializing_if = "Option::is_none")]
     pub auth: Option<WireRegisterAuth>,
     #[serde(rename = "Followup", skip_serializing_if = "Option::is_none")]
@@ -282,6 +298,8 @@ pub(crate) struct WireNode {
     pub derp: Option<String>,
     #[serde(rename = "Online", default)]
     pub online: Option<bool>,
+    #[serde(rename = "KeyExpiry", default)]
+    pub key_expiry: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -341,6 +359,7 @@ pub(crate) struct WirePeerChange {
 #[derive(Debug, Default)]
 pub(crate) struct MapAccumulator {
     self_addresses: Vec<IpNet>,
+    key_expiry: Option<String>,
     peers: BTreeMap<u64, PeerInfo>,
     derp_map: DerpMap,
     dns_config: Option<DnsMapConfig>,
@@ -368,6 +387,9 @@ impl MapAccumulator {
             .apply(msg.packet_filter.as_deref(), msg.packet_filters.as_ref());
         if let Some(self_node) = msg.node {
             self.self_addresses = parse_ip_nets(&self_node.addresses);
+            if let Some(expiry) = self_node.key_expiry.filter(|s| !s.is_empty()) {
+                self.key_expiry = Some(expiry);
+            }
         }
         if let Some(domain) = msg.domain.filter(|d| !d.is_empty()) {
             self.magic_suffix = Some(domain);
@@ -453,6 +475,7 @@ impl MapAccumulator {
 
         Some(MapSnapshot {
             self_addresses: self.self_addresses.clone(),
+            key_expiry: self.key_expiry.clone(),
             peers: self.peers.values().cloned().collect(),
             derp_map: self.derp_map.clone(),
             dns_config: self.dns_config.clone(),
@@ -495,4 +518,89 @@ fn wire_node_to_peer(node: WireNode) -> Option<PeerInfo> {
         home_derp,
         online: node.online.unwrap_or(true),
     })
+}
+
+/// Parse an RFC 3339 timestamp to Unix seconds; Go's zero time (`year < 1970`) means non-expiring (`None`).
+pub(crate) fn parse_rfc3339_unix_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let (date_part, time_tz) = s.split_once('T').or_else(|| s.split_once('t'))?;
+    let mut d = date_part.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if year < 1970 {
+        return None;
+    }
+
+    let (time_part, tz_offset_secs) = if let Some(t) = time_tz.strip_suffix(['Z', 'z']) {
+        (t, 0i64)
+    } else if let Some(idx) = time_tz.rfind(['+', '-']) {
+        let (t, off) = time_tz.split_at(idx);
+        let sign = if off.starts_with('-') { -1i64 } else { 1i64 };
+        let (oh, om) = off[1..].split_once(':')?;
+        let hh: i64 = oh.parse().ok()?;
+        let mm: i64 = om.parse().ok()?;
+        if hh > 23 || mm > 59 {
+            return None;
+        }
+        (t, sign * (hh * 3600 + mm * 60))
+    } else {
+        return None;
+    };
+
+    let main_time = time_part.split('.').next()?;
+    let mut t = main_time.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec: i64 = t.next()?.parse().ok()?;
+    if t.next().is_some() || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month as i64, day as i64)?;
+    days.checked_mul(86_400)?
+        .checked_add(hour * 3600 + min * 60 + sec)?
+        .checked_sub(tz_offset_secs)
+}
+
+/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap { 29 } else { 28 }
+        }
+        _ => return None,
+    };
+    if day < 1 || day > max_day {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::parse_rfc3339_unix_secs;
+
+    #[test]
+    fn parses_rfc3339_and_treats_go_zero_time_as_non_expiring() {
+        assert_eq!(parse_rfc3339_unix_secs("0001-01-01T00:00:00Z"), None);
+        assert_eq!(parse_rfc3339_unix_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_rfc3339_unix_secs("2026-11-30T08:00:00+08:00"),
+            parse_rfc3339_unix_secs("2026-11-30T00:00:00.123456Z")
+        );
+        assert_eq!(parse_rfc3339_unix_secs("2025-02-29T00:00:00Z"), None);
+        assert!(parse_rfc3339_unix_secs("2024-02-29T00:00:00Z").is_some());
+    }
 }

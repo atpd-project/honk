@@ -64,9 +64,10 @@ enum DerpOutbound {
 
 /// Pool managing outbound/inbound DERP connections across configured regions.
 pub struct DerpPool {
-    identity: NodeIdentity,
+    identity: RwLock<NodeIdentity>,
     transport: Arc<dyn TailscaleTransport>,
     regions: RwLock<HashMap<u16, RegionEntry>>,
+    last_map: RwLock<Option<DerpMap>>,
     inbound_tx: mpsc::Sender<(u16, [u8; 32], Bytes)>,
     inbound_rx: Mutex<mpsc::Receiver<(u16, [u8; 32], Bytes)>>,
     extra_roots_der: RwLock<Vec<Vec<u8>>>,
@@ -78,13 +79,24 @@ impl DerpPool {
     pub fn new(identity: NodeIdentity, transport: Arc<dyn TailscaleTransport>) -> Self {
         let (inbound_tx, inbound_rx) = mpsc::channel(1024);
         Self {
-            identity,
+            identity: RwLock::new(identity),
             transport,
             regions: RwLock::new(HashMap::new()),
+            last_map: RwLock::new(None),
             inbound_tx,
             inbound_rx: Mutex::new(inbound_rx),
             extra_roots_der: RwLock::new(Vec::new()),
             stun_targets: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Replace the node identity after rotation and reconnect DERP sessions with the new NodeKey.
+    pub async fn set_identity(&self, identity: NodeIdentity) {
+        *self.identity.write() = identity;
+        let map = self.last_map.read().clone();
+        if let Some(map) = map {
+            self.shutdown().await;
+            self.update_map(&map).await;
         }
     }
 
@@ -100,6 +112,7 @@ impl DerpPool {
 
     /// Reconcile active DERP connections with a new [`DerpMap`].
     pub async fn update_map(&self, map: &DerpMap) {
+        *self.last_map.write() = Some(map.clone());
         let mut stuns = Vec::new();
         for region in map.regions.values() {
             for node in &region.nodes {
@@ -137,10 +150,11 @@ impl DerpPool {
                     continue;
                 }
                 let (tx, rx) = mpsc::channel(256);
+                let identity = self.identity.read().clone();
                 let task = tokio::spawn(run_region_worker(
                     region_id,
                     region.clone(),
-                    self.identity.clone(),
+                    identity,
                     self.transport.clone(),
                     self.inbound_tx.clone(),
                     self.extra_roots_der.read().clone(),

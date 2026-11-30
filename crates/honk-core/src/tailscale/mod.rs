@@ -13,7 +13,10 @@ use honk_config::Config;
 use honk_config::tailscale::TailscaleConfig;
 use honk_tailscale::control::ControlConfig;
 use honk_tailscale::disco::PeerRoute;
-use honk_tailscale::engine::{TailscaleEngine, TailscaleHandle, TailscaleInboundHandler};
+use honk_tailscale::engine::{
+    ExitNodeUpdateError, IdentityRotationCallback, TailscaleEngine, TailscaleHandle,
+    TailscaleInboundHandler,
+};
 use honk_tailscale::keys::NodeIdentity;
 use honk_tailscale::netstack::{NetstackTcpStream, ShardedNetstack};
 use honk_tailscale::transport::{AsyncReadWrite, TailscaleTransport};
@@ -478,6 +481,8 @@ impl CoreInboundForwarder {
 
 /// Snapshot of a single tailnet peer exposed via the native API.
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Runtime peer summary included in [`TailscaleStatusSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TailscalePeerStatus {
     pub id: u64,
     pub name: String,
@@ -489,7 +494,7 @@ pub struct TailscalePeerStatus {
 }
 
 /// Runtime status snapshot of one `tailscale { ... }` instance.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TailscaleStatusSnapshot {
     pub name: String,
     pub control_url: String,
@@ -500,6 +505,7 @@ pub struct TailscaleStatusSnapshot {
     pub exit_node_active: bool,
     pub advertise_exit_node: bool,
     pub advertise_routes: Vec<String>,
+    pub advertise_tags: Vec<String>,
     pub ready: bool,
     pub auth_url: Option<String>,
     pub self_ips: Vec<IpAddr>,
@@ -507,14 +513,36 @@ pub struct TailscaleStatusSnapshot {
     pub peers: Vec<TailscalePeerStatus>,
 }
 
+/// Typed runtime mutation error returned by [`TailscaleManager`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TailscaleControlError {
+    NotFound(String),
+    InvalidInput(String),
+    Conflict(String),
+    Unavailable(String),
+}
+
+impl std::fmt::Display for TailscaleControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(msg)
+            | Self::InvalidInput(msg)
+            | Self::Conflict(msg)
+            | Self::Unavailable(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for TailscaleControlError {}
+
 struct InstanceEntry {
     control_url: String,
     ephemeral: bool,
     accept_routes: bool,
     detour: Option<String>,
-    exit_node: Option<String>,
     advertise_exit_node: bool,
     advertise_routes: Vec<String>,
+    advertise_tags: Vec<String>,
     engine: Mutex<Option<TailscaleEngine>>,
     handle: TailscaleHandle,
     #[cfg(test)]
@@ -538,7 +566,7 @@ impl TailscaleManager {
     /// Start all configured Tailscale instances asynchronously (non-blocking) with `honk.db` keys.
     pub async fn start_all(
         config: &Config,
-        state: Option<&StateDb>,
+        state: Option<Arc<StateDb>>,
         notify_liveness: LivenessCallback,
     ) -> anyhow::Result<Arc<Self>> {
         Self::start_all_with_outbounds(config, state, None, notify_liveness).await
@@ -547,7 +575,7 @@ impl TailscaleManager {
     /// Start all configured Tailscale instances with optional [`SharedOutbounds`] for `detour` dialing.
     pub(crate) async fn start_all_with_outbounds(
         config: &Config,
-        state: Option<&StateDb>,
+        state: Option<Arc<StateDb>>,
         outbounds: Option<SharedOutbounds>,
         notify_liveness: LivenessCallback,
     ) -> anyhow::Result<Arc<Self>> {
@@ -571,7 +599,7 @@ impl TailscaleManager {
     /// Start all instances with an explicit transport factory (used by unit/loopback tests).
     pub(crate) async fn start_all_with_transport(
         config: &Config,
-        state: Option<&StateDb>,
+        state: Option<Arc<StateDb>>,
         outbounds: Option<SharedOutbounds>,
         notify_liveness: LivenessCallback,
         transport_factory: TransportFactory,
@@ -580,7 +608,7 @@ impl TailscaleManager {
         let mut watchers = Vec::with_capacity(config.tailscales.len());
 
         for ts in &config.tailscales {
-            let identity = load_or_create_identity(ts, state)?;
+            let identity = load_or_create_identity(ts, state.as_deref())?;
             let hostname = ts
                 .hostname
                 .clone()
@@ -595,6 +623,7 @@ impl TailscaleManager {
                 exit_node: ts.exit_node.clone(),
                 advertise_exit_node: ts.advertise_exit_node,
                 advertise_routes: ts.advertise_routes.clone(),
+                advertise_tags: ts.advertise_tags.clone(),
             };
             let transport = transport_factory(ts);
             let inbound_handler: Option<Arc<dyn TailscaleInboundHandler>> =
@@ -606,11 +635,40 @@ impl TailscaleManager {
                         outbounds.clone(),
                     )) as Arc<dyn TailscaleInboundHandler>
                 });
-            let (engine, handle) = TailscaleEngine::start_with_inbound(
+            let identity_cb: Option<IdentityRotationCallback> = (!ts.ephemeral)
+                .then(|| {
+                    state.as_ref().map(|db| {
+                        let db = Arc::clone(db);
+                        let instance_name = ts.name.clone();
+                        Arc::new(move |next: &NodeIdentity| match next.to_json_bytes() {
+                            Ok(encoded) => {
+                                if let Err(err) =
+                                    save_tailscale_identity(&db, &instance_name, &encoded)
+                                {
+                                    warn!(
+                                        tailscale = %instance_name,
+                                        error = %err,
+                                        "Failed to persist rotated Tailscale NodeIdentity"
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                warn!(
+                                    tailscale = %instance_name,
+                                    error = %err,
+                                    "Failed to serialize rotated Tailscale NodeIdentity"
+                                );
+                            }
+                        }) as IdentityRotationCallback
+                    })
+                })
+                .flatten();
+            let (engine, handle) = TailscaleEngine::start_with_inbound_and_identity_cb(
                 ctrl_cfg,
                 identity.clone(),
                 transport,
                 inbound_handler,
+                identity_cb,
             );
 
             let watch_name = ts.name.clone();
@@ -628,13 +686,13 @@ impl TailscaleManager {
                     ephemeral: ts.ephemeral,
                     accept_routes: ts.accept_routes,
                     detour: ts.detour.clone(),
-                    exit_node: ts.exit_node.clone(),
                     advertise_exit_node: ts.advertise_exit_node,
                     advertise_routes: ts
                         .advertise_routes
                         .iter()
                         .map(ToString::to_string)
                         .collect(),
+                    advertise_tags: ts.advertise_tags.clone(),
                     engine: Mutex::new(Some(engine)),
                     handle,
                     #[cfg(test)]
@@ -661,48 +719,57 @@ impl TailscaleManager {
         self.instances.get(name).map(|entry| entry.handle.clone())
     }
 
+    /// Snapshot live status for one named instance.
+    pub fn snapshot(&self, name: &str) -> Option<TailscaleStatusSnapshot> {
+        self.instances
+            .get(name)
+            .map(|entry| snapshot_entry(name, entry))
+    }
+
+    /// Update an instance's active `exit_node` selector at runtime and return the updated snapshot.
+    pub fn set_exit_node(
+        &self,
+        name: &str,
+        exit_node: Option<String>,
+    ) -> Result<TailscaleStatusSnapshot, TailscaleControlError> {
+        let entry = self.instances.get(name).ok_or_else(|| {
+            TailscaleControlError::NotFound(format!("unknown tailscale instance '{name}'"))
+        })?;
+        entry
+            .handle
+            .set_exit_node(exit_node)
+            .map_err(|err| match err {
+                ExitNodeUpdateError::InvalidSelector(msg) => {
+                    TailscaleControlError::InvalidInput(msg)
+                }
+                ExitNodeUpdateError::PeerNotAvailable(sel) => TailscaleControlError::InvalidInput(
+                    format!("exit_node '{sel}' matches no unique peer advertising a default route"),
+                ),
+                ExitNodeUpdateError::Conflict(msg) => {
+                    TailscaleControlError::Conflict(msg.to_owned())
+                }
+            })?;
+        Ok(snapshot_entry(name, entry))
+    }
+
+    /// Request immediate NodeKey rotation and control-plane re-registration on one instance.
+    pub async fn trigger_reauth(&self, name: &str) -> Result<(), TailscaleControlError> {
+        let handle = self.get(name).ok_or_else(|| {
+            TailscaleControlError::NotFound(format!("unknown tailscale instance '{name}'"))
+        })?;
+        handle
+            .trigger_reauth()
+            .await
+            .map_err(|err| TailscaleControlError::Unavailable(err.to_string()))
+    }
+
     /// Snapshot live status, readiness, and pending `AuthURL` for every running instance.
     pub fn snapshots(&self) -> Vec<TailscaleStatusSnapshot> {
         let mut names: Vec<&String> = self.instances.keys().collect();
         names.sort();
         names
             .into_iter()
-            .filter_map(|name| {
-                let entry = self.instances.get(name)?;
-                let peers = entry
-                    .handle
-                    .peer_summaries()
-                    .into_iter()
-                    .map(|p| TailscalePeerStatus {
-                        id: p.id,
-                        name: p.name,
-                        online: p.online,
-                        addresses: p.addresses.into_iter().map(|n| n.to_string()).collect(),
-                        allowed_ips: p.allowed_ips.into_iter().map(|n| n.to_string()).collect(),
-                        route: p.route.map(|r| match r {
-                            PeerRoute::Direct(addr) => format!("direct:{addr}"),
-                            PeerRoute::Derp(region) => format!("derp:{region}"),
-                        }),
-                        direct_rtt_ms: p.direct_rtt.map(|d| d.as_millis() as u64),
-                    })
-                    .collect();
-                Some(TailscaleStatusSnapshot {
-                    name: name.clone(),
-                    control_url: entry.control_url.clone(),
-                    ephemeral: entry.ephemeral,
-                    accept_routes: entry.accept_routes,
-                    detour: entry.detour.clone(),
-                    exit_node: entry.exit_node.clone(),
-                    exit_node_active: entry.handle.exit_node_active(),
-                    advertise_exit_node: entry.advertise_exit_node,
-                    advertise_routes: entry.advertise_routes.clone(),
-                    ready: entry.handle.is_ready(),
-                    auth_url: entry.handle.auth_url(),
-                    self_ips: entry.handle.self_ips(),
-                    observed_endpoints: entry.handle.observed_endpoints(),
-                    peers,
-                })
-            })
+            .filter_map(|name| self.snapshot(name))
             .collect()
     }
 
@@ -730,6 +797,43 @@ impl TailscaleManager {
         for engine in engines {
             engine.shutdown().await;
         }
+    }
+}
+
+fn snapshot_entry(name: &str, entry: &InstanceEntry) -> TailscaleStatusSnapshot {
+    let peers = entry
+        .handle
+        .peer_summaries()
+        .into_iter()
+        .map(|p| TailscalePeerStatus {
+            id: p.id,
+            name: p.name,
+            online: p.online,
+            addresses: p.addresses.into_iter().map(|n| n.to_string()).collect(),
+            allowed_ips: p.allowed_ips.into_iter().map(|n| n.to_string()).collect(),
+            route: p.route.map(|r| match r {
+                PeerRoute::Direct(addr) => format!("direct:{addr}"),
+                PeerRoute::Derp(region) => format!("derp:{region}"),
+            }),
+            direct_rtt_ms: p.direct_rtt.map(|d| d.as_millis() as u64),
+        })
+        .collect();
+    TailscaleStatusSnapshot {
+        name: name.to_owned(),
+        control_url: entry.control_url.clone(),
+        ephemeral: entry.ephemeral,
+        accept_routes: entry.accept_routes,
+        detour: entry.detour.clone(),
+        exit_node: entry.handle.exit_node(),
+        exit_node_active: entry.handle.exit_node_active(),
+        advertise_exit_node: entry.advertise_exit_node,
+        advertise_routes: entry.advertise_routes.clone(),
+        advertise_tags: entry.advertise_tags.clone(),
+        ready: entry.handle.is_ready(),
+        auth_url: entry.handle.auth_url(),
+        self_ips: entry.handle.self_ips(),
+        observed_endpoints: entry.handle.observed_endpoints(),
+        peers,
     }
 }
 

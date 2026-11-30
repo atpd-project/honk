@@ -1555,7 +1555,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             };
             let manager = tailscale::TailscaleManager::start_all_with_outbounds(
                 &cfg,
-                state_db.as_deref(),
+                state_db.clone(),
                 Some(shared_outbounds),
                 Arc::new(move |_| {
                     alive.notify_policy_change();

@@ -331,6 +331,7 @@ mod syslog_tests {
                 exit_node: None,
                 advertise_exit_node: false,
                 advertise_routes: Vec::new(),
+                advertise_tags: Vec::new(),
                 id: uuid::Uuid::nil(),
             });
 

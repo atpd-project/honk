@@ -44,8 +44,7 @@ flowchart TB
 ## Unimplemented and deferred items
 
 - **Capability ACLs & host-bound services**: `PacketFilter` / `PacketFilters` are enforced, but `cap:` selectors and peer capability grants match nothing, and honk does not terminate Tailscale SSH, Taildrop, Serve, Funnel, or general peer-to-host listeners.
-- **`advertise_tags` and expiry-driven node-key rotation**: `NodeIdentity::rotate_node_key()` is implemented in `honk-tailscale::keys`, whereas automatic key-expiry renewal against TS2021 and `advertise_tags` config fields are deferred.
-- **Runtime control mutations & `honk-tool` integration**: only read-only [`GET /api/v1/x-honk/tailscale`](../reference/api.md#tailscale-status-x-honk) is exposed; hot-swapping `exit_node` / `advertise_*` without restart, HTTP logout triggers, and `honk-tool` tailnet inspection subcommands remain unimplemented.
+- **Runtime `advertise_*` / instance topology mutations**: dynamically adding/removing `tailscale` instances or modifying `advertise_*` without restarting remains deferred (`exit_node` hot-switching and `reauth` are live via the Native API and `honk-tool tailscale`).
 - **Live SaaS / Headscale interoperability tests**: CI tests use loopback TS2021/DERP/STUN servers and deterministic in-memory packet impairment rather than live internet accounts.
 
 ## Related docs

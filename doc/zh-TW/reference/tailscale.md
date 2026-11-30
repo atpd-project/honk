@@ -26,7 +26,7 @@ dns {
     }
     routing {
         request {
-            qname(suffix: ts.net) -> ts_dns
+            qname(suffix: example-tailnet.ts.net) -> ts_dns
             fallback: alidns
         }
     }
@@ -34,7 +34,7 @@ dns {
 
 routing {
     ip(100.64.0.0/10, fd7a:115c:a1e0::/48) -> ts-home
-    domain(suffix: ts.net) -> ts-home
+    domain(suffix: example-tailnet.ts.net) -> ts-home
 }
 ```
 
@@ -59,14 +59,14 @@ routing {
 - 每個 `tailscale` 區塊會依 `<name>` 合成保留內建出站（例如 `ts-home`）。
 - `<name>` 不得與 `node`、`group`、`direct`、`block` 或其他 `tailscale` 執行個體重複。
 - 路由規則（`... -> ts-home`）與明確群組過濾（`filter: name('ts-home')`）可直接引用；未過濾或萬用字元群組不會意外納入 Tailscale 執行個體。
-- **Fail-Closed 啟動**：控制面驗證與對等清單非同步取得，不阻塞其餘普通代理流量；在收到 `SelfNode` 與節點 `MapResponse` 前，所有指向 `ts-home` 的撥號與健康檢查一律嚴格失敗（fail closed）。
+- **Fail-Closed 啟動**：控制面驗證與對等清單非同步取得，不阻塞其餘普通代理流量；在收到 `SelfNode` 與節點 `MapResponse` 前，所有指向 `ts-home` 的撥號與健康檢查一律嚴格失敗（fail closed）。控制面連線中斷不會停用 tailnet：重新連線期間已建立的節點仍可使用，只有控制面拒絕本節點註冊時撥號才會重新嚴格失敗。
 - **Socket 標記隔離**：TS2021、DERP、STUN 與 WireGuard 傳輸 socket 均攜帶 honk 的 `bypass_mark()`（`global.so_mark_from_dae`），避免 eBPF 二次擷取造成迴圈。
 - **身分持久化**：非暫時執行個體的 Machine/Node/Disco X25519 金鑰儲存於 `<data_dir>/state/honk.db`（`tailscale_state` 資料表）。
 - **狀態查詢**：啟用 `native-api` 時，可透過 `GET /api/v1/x-honk/tailscale` 檢視執行個體就緒狀態、待授權 `AuthURL`、本機尾網 IP、STUN 觀測端點與節點 DERP/直連路徑。
 
 ## MagicDNS
 
-於 `dns.upstream` 中使用 [`tailscale://<name>`](./dns.md#uri-scheme-與預設值)，並在 `dns.routing.request` 中比對 `.ts.net` 或 tailnet 搜尋尾碼短主機名稱。MagicDNS 直接查詢記憶體控制面映射（不改動系統 `/etc/resolv.conf`），並將解析出的 `100.64.0.0/10` / `fd7a:115c:a1e0::/48` 位址自動寫入 eBPF `DomainRouting` 投影以支援網域分流。
+於 `dns.upstream` 中使用 [`tailscale://<name>`](./dns.md#uri-scheme-與預設值)，並在 `dns.routing.request` 中比對本 tailnet 的 MagicDNS 尾碼（例如 `example-tailnet.ts.net`）或短主機名稱。此上游解析本節點及其對端，只對自身尾碼下的未知名稱回傳 NXDOMAIN；其他名稱（包括其他 tailnet 的 `*.ts.net` 與公開的 Funnel 主機）回傳 SERVFAIL，因此不要把整個 `ts.net` 路由給它。MagicDNS 直接查詢記憶體控制面映射（不改動系統 `/etc/resolv.conf`），並將解析出的 `100.64.0.0/10` / `fd7a:115c:a1e0::/48` 位址自動寫入 eBPF `DomainRouting` 投影以支援網域分流。
 
 ## 目前範圍與非目標
 

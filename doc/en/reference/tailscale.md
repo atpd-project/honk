@@ -27,7 +27,7 @@ dns {
     }
     routing {
         request {
-            qname(suffix: ts.net) -> ts_dns
+            qname(suffix: example-tailnet.ts.net) -> ts_dns
             fallback: alidns
         }
     }
@@ -35,7 +35,7 @@ dns {
 
 routing {
     ip(100.64.0.0/10, fd7a:115c:a1e0::/48) -> ts-home
-    domain(suffix: ts.net) -> ts-home
+    domain(suffix: example-tailnet.ts.net) -> ts-home
 }
 ```
 
@@ -61,7 +61,7 @@ All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or N
 - Each `tailscale` block registers a reserved synthetic outbound sharing its `<name>` (for example `ts-home`).
 - `<name>` must not duplicate any `node`, `group`, `direct`, `block`, or another `tailscale` instance.
 - Route rules (`... -> ts-home`) and explicit group filters (`filter: name('ts-home')`) can target it directly; wildcard/unfiltered groups do not sweep it in.
-- **Fail-closed startup**: control registration runs asynchronously so non-Tailscale traffic starts immediately, while dials and probes targeting `ts-home` fail closed until `SelfNode` and peer `MapResponse` state are installed.
+- **Fail-closed startup**: control registration runs asynchronously so non-Tailscale traffic starts immediately, while dials and probes targeting `ts-home` fail closed until `SelfNode` and peer `MapResponse` state are installed. A dropped control connection does not stop the tailnet: established peers stay usable while honk reconnects, and dials fail closed again only when control refuses the node's registration.
 - **Socket mark isolation**: all TS2021, DERP, STUN, and WireGuard transport sockets carry honk's `bypass_mark()` (`global.so_mark_from_dae`) so eBPF never re-captures tailnet underlay packets.
 - **Identity persistence & key rotation**: persistent machine, node, and Disco X25519 keys are stored in `<data_dir>/state/honk.db` (`tailscale_state`). When the coordination server reports `NodeKeyExpired` or approaches `SelfNode.KeyExpiry` (and on manual `reauth`), honk rotates `NodeKey`, submits `OldNodeKey` during TS2021 re-registration, updates active WireGuard/DERP sessions, and persists the rotated identity when `!ephemeral`.
 - **Observability & runtime control**: when `native-api` is enabled, [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-status-x-honk) exposes live readiness, pending `AuthURL`, self IPs, STUN-observed endpoints, and peer DERP/direct routes; `PUT /api/v1/x-honk/tailscale/{name}/exit-node` and `POST /api/v1/x-honk/tailscale/{name}/reauth` mutate `exit_node` or trigger key rotation at runtime.
@@ -78,7 +78,7 @@ When `advertise_exit_node` or `advertise_routes` is set, peers can send traffic 
 
 ## MagicDNS
 
-Declare a DNS upstream using [`tailscale://<name>`](./dns.md#uri-schemes-and-defaults) and match `.ts.net` (or short hostnames via your tailnet search suffix) in `dns.routing.request`. MagicDNS runs purely against in-memory control map state—no host `/etc/resolv.conf` modifications—and feeds resolved `100.64.0.0/10` / `fd7a:115c:a1e0::/48` addresses into eBPF `DomainRouting` projection.
+Declare a DNS upstream using [`tailscale://<name>`](./dns.md#uri-schemes-and-defaults) and match your tailnet's MagicDNS suffix (for example `example-tailnet.ts.net`, or short hostnames) in `dns.routing.request`. The upstream answers for this node and its peers, and returns NXDOMAIN only for unknown names under its own suffix; any other name, including other tailnets' `*.ts.net` and public Funnel hosts, fails with SERVFAIL, so do not route all of `ts.net` to it. MagicDNS runs purely against in-memory control map state—no host `/etc/resolv.conf` modifications—and feeds resolved `100.64.0.0/10` / `fd7a:115c:a1e0::/48` addresses into eBPF `DomainRouting` projection.
 
 ## Current scope and non-goals
 

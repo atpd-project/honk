@@ -5,12 +5,21 @@ use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 /// An X25519 keypair encoded as 32-byte private/public scalars.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyPair32 {
     /// Clamped X25519 private key scalar.
     pub private: [u8; 32],
     /// Derived X25519 public key.
     pub public: [u8; 32],
+}
+
+impl std::fmt::Debug for KeyPair32 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyPair32")
+            .field("private", &"<redacted>")
+            .field("public", &self.public)
+            .finish()
+    }
 }
 
 impl KeyPair32 {
@@ -106,5 +115,17 @@ mod tests {
 
         assert!(NodeIdentity::from_json_bytes(b"{}").is_err());
         assert!(NodeIdentity::from_json_bytes(br#"{"machine":{"private":[1],"public":[2]},"node":{"private":[1],"public":[2]},"disco":{"private":[1],"public":[2]}}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    #[test]
+    fn debug_output_hides_private_keys() {
+        let pair = super::KeyPair32 {
+            private: [0xab; 32],
+            public: [1; 32],
+        };
+        assert!(!format!("{pair:?}").contains("171"), "{pair:?}");
     }
 }

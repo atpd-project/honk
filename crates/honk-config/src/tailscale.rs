@@ -13,7 +13,7 @@ pub fn default_control_url() -> String {
 }
 
 /// A single configured pure-Rust Tailscale instance (`tailscale { <name> { ... } }`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TailscaleConfig {
     pub name: String,
     #[serde(default = "default_control_url")]
@@ -36,6 +36,24 @@ pub struct TailscaleConfig {
     pub advertise_routes: Vec<ipnet::IpNet>,
     #[serde(default)]
     pub id: uuid::Uuid,
+}
+
+impl std::fmt::Debug for TailscaleConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TailscaleConfig")
+            .field("name", &self.name)
+            .field("control_url", &self.control_url)
+            .field("auth_key", &self.auth_key.as_ref().map(|_| "<redacted>"))
+            .field("hostname", &self.hostname)
+            .field("ephemeral", &self.ephemeral)
+            .field("detour", &self.detour)
+            .field("accept_routes", &self.accept_routes)
+            .field("exit_node", &self.exit_node)
+            .field("advertise_exit_node", &self.advertise_exit_node)
+            .field("advertise_routes", &self.advertise_routes)
+            .field("id", &self.id)
+            .finish()
+    }
 }
 
 mod serde_ipnets {
@@ -155,6 +173,14 @@ impl TailscaleConfig {
 mod tests {
     use crate::parser::parse_dae_config;
     use crate::types::DnsProtocol;
+
+    #[test]
+    fn debug_output_redacts_auth_key() {
+        let cfg = parse_dae_config("tailscale {\n  ts0 {\n    auth_key: 'tskey-secret'\n  }\n}\n")
+            .expect("parse tailscale config");
+        let shown = format!("{:?}", cfg.tailscales[0]);
+        assert!(!shown.contains("tskey-secret"), "{shown}");
+    }
 
     #[test]
     fn builtin_tailscale_node_passes_runtime_admission() {

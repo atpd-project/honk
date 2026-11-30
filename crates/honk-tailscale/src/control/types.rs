@@ -8,7 +8,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
 /// Tailscale control-plane connection settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ControlConfig {
     /// Control plane base URL (`https://controlplane.tailscale.com` or Headscale URL).
     pub control_url: String,
@@ -26,6 +26,21 @@ pub struct ControlConfig {
     pub advertise_exit_node: bool,
     /// Subnet CIDRs advertised to peers (`RoutableIPs`) and admitted for inbound forwarding.
     pub advertise_routes: Vec<IpNet>,
+}
+
+impl std::fmt::Debug for ControlConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlConfig")
+            .field("control_url", &self.control_url)
+            .field("hostname", &self.hostname)
+            .field("auth_key", &self.auth_key.as_ref().map(|_| "<redacted>"))
+            .field("ephemeral", &self.ephemeral)
+            .field("accept_routes", &self.accept_routes)
+            .field("exit_node", &self.exit_node)
+            .field("advertise_exit_node", &self.advertise_exit_node)
+            .field("advertise_routes", &self.advertise_routes)
+            .finish()
+    }
 }
 
 impl ControlConfig {
@@ -179,10 +194,18 @@ pub(crate) struct WireControlPublicKey {
     pub public_key: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct WireRegisterAuth {
     #[serde(rename = "AuthKey", skip_serializing_if = "Option::is_none")]
     pub auth_key: Option<String>,
+}
+
+impl std::fmt::Debug for WireRegisterAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireRegisterAuth")
+            .field("auth_key", &self.auth_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

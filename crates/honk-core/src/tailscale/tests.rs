@@ -212,3 +212,104 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
     assert_eq!(*recorded_target.lock(), Some(dst));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn core_inbound_forwarder_enforces_route_permission_and_relays_tcp_udp() {
+    use honk_tailscale::netstack::{L3PacketSink, NetstackError};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let tcp_echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_dst = tcp_echo.local_addr().unwrap();
+    let tcp_task = tokio::spawn(async move {
+        let (mut s, _) = tcp_echo.accept().await.unwrap();
+        let mut buf = [0u8; 6];
+        s.read_exact(&mut buf).await.unwrap();
+        s.write_all(&buf).await.unwrap();
+    });
+
+    let udp_echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let udp_dst = udp_echo.local_addr().unwrap();
+    let udp_task = tokio::spawn(async move {
+        let mut buf = [0u8; 128];
+        if let Ok((n, from)) = udp_echo.recv_from(&mut buf).await {
+            let _ = udp_echo.send_to(&buf[..n], from).await;
+        }
+    });
+
+    // Enforce strict CIDR whitelist: only 127.0.0.1/32 permitted, 8.8.8.8 blocked
+    let forwarder = Arc::new(CoreInboundForwarder::new(
+        "ts-home".into(),
+        false,
+        vec!["127.0.0.1/32".parse().unwrap()],
+    ));
+    assert!(!forwarder.is_permitted(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+    assert!(forwarder.is_permitted(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+
+    struct PipeSink {
+        peer: Mutex<Option<Arc<ShardedNetstack>>>,
+    }
+    impl L3PacketSink for PipeSink {
+        fn send_packets(&self, pkts: &[Bytes]) -> Result<(), NetstackError> {
+            if let Some(ns) = self.peer.lock().as_ref() {
+                for p in pkts {
+                    ns.deliver_inbound(p);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let client_sink = Arc::new(PipeSink {
+        peer: Mutex::new(None),
+    });
+    let server_sink = Arc::new(PipeSink {
+        peer: Mutex::new(None),
+    });
+    let (tcp_tx, mut tcp_rx) = tokio::sync::mpsc::channel(8);
+    let (udp_tx, mut udp_rx) = tokio::sync::mpsc::channel(8);
+    let ns_client = ShardedNetstack::new(1280, 2, client_sink.clone());
+    let ns_server = ShardedNetstack::new_with_inbound(1280, 2, server_sink.clone(), tcp_tx, udp_tx);
+    *client_sink.peer.lock() = Some(ns_server.clone());
+    *server_sink.peer.lock() = Some(ns_client.clone());
+
+    let client_ip = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10));
+    let fwd_tcp = Arc::clone(&forwarder);
+    let accept_loop = tokio::spawn(async move {
+        if let Some(conn) = tcp_rx.recv().await {
+            fwd_tcp.handle_tcp(conn.src, conn.dst, conn.stream).await;
+        }
+    });
+    let fwd_udp = Arc::clone(&forwarder);
+    let ns_srv_udp = Arc::clone(&ns_server);
+    let udp_loop = tokio::spawn(async move {
+        if let Some(pkt) = udp_rx.recv().await {
+            fwd_udp
+                .handle_udp(pkt.src, pkt.dst, pkt.payload, ns_srv_udp)
+                .await;
+        }
+    });
+
+    let mut client_stream = ns_client
+        .dial_tcp(client_ip, tcp_dst, Duration::from_secs(2))
+        .await
+        .unwrap();
+    client_stream.write_all(b"ex-tcp").await.unwrap();
+    let mut tcp_reply = [0u8; 6];
+    client_stream.read_exact(&mut tcp_reply).await.unwrap();
+    assert_eq!(&tcp_reply, b"ex-tcp");
+
+    let client_udp = ns_client.open_udp(client_ip, udp_dst).unwrap();
+    client_udp.send(b"ex-udp").await.unwrap();
+    let udp_reply = tokio::time::timeout(Duration::from_secs(2), client_udp.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&udp_reply[..], b"ex-udp");
+
+    accept_loop.await.unwrap();
+    udp_loop.await.unwrap();
+    tcp_task.await.unwrap();
+    udp_task.await.unwrap();
+    ns_client.shutdown().await;
+    ns_server.shutdown().await;
+}

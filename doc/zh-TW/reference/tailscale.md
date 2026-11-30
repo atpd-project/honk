@@ -12,6 +12,9 @@ tailscale {
         hostname: 'honk-router'
         ephemeral: false
         accept_routes: true
+        exit_node: 'exit-jp'
+        advertise_exit_node: false
+        advertise_routes: ''
         detour: 'direct'
     }
 }
@@ -43,7 +46,10 @@ routing {
 | `auth_key` | `omitted`（無） | 預先驗證金鑰（`tskey-auth-...`）。未設定時若尚未授權，honk 會非阻塞啟動並透過警告日誌輸出互動登入 `AuthURL`。 |
 | `hostname` | `omitted`（`<主機名>-<執行個體名>`） | 向協調伺服器註冊的節點主機名稱。 |
 | `ephemeral` | `false` | 為 `true` 時每次啟動僅在記憶體中產生暫時金鑰（不寫入 `honk.db` 的 `tailscale_state`），並註冊為暫時節點。 |
-| `accept_routes` | `false` | 是否將對端通告的子網路路由納入執行個體的 `AllowedIPs`。 |
+| `accept_routes` | `false` | 是否將對端通告的非預設子網路路由納入執行個體的 `AllowedIPs`。 |
+| `exit_node` | `omitted`（無） | 可選 Exit Node 對端識別（節點 IP、MagicDNS 網域或短主機名稱）。僅放行所選節點的預設路由（`0.0.0.0/0`、`::/0`），其餘節點預設路由一律拒絕。 |
+| `advertise_exit_node` | `false` | 向 tailnet 對端通告預設出口路由（`0.0.0.0/0`、`::/0`）並啟用附帶 `bypass_mark()` 的使用者空間入站出口轉發。 |
+| `advertise_routes` | `omitted`（空） | 逗號分隔的子網路 CIDR 清單，透過 `Hostinfo.RoutableIPs` 通告給對端並允許對應的使用者空間入站子網路轉發。 |
 | `detour` | `omitted`（`direct`） | 可選出站標籤（`direct`、某個 `node` 或 `group`），用於透過代理鏈建立 TS2021 控制面與 DERP TCP 連線；非直連時會自動停用直連 UDP STUN/Disco 以防繞過代理。 |
 
 `tailscale { ... }` 中的所有欄位在設定重載（`SIGHUP` 或 Native API）時皆為 **restart-required**；僅調整 `routing`、`group` 或 `dns.routing` 時，執行中的 Tailscale 引擎、WireGuard 工作階段與 `honk.db` 持久化金鑰維持不變。
@@ -64,5 +70,4 @@ routing {
 
 ## 目前範圍與非目標
 
-- 目前版本尚未支援作為 Exit Node 轉發公網出口路由（`0.0.0.0/0`），亦不支援向對端通告入站 Subnet Router（`AdvertiseRoutes`）。
-- 刻意不建立主機 `tailscale0` TUN 介面，也不接管主機系統 DNS。
+- 刻意不建立主機 `tailscale0` TUN 介面，也不接管主機系統 DNS；出站 `exit_node` 與入站 `advertise_exit_node` / `advertise_routes` 均以 `bypass_mark()` 完全於使用者空間轉發。

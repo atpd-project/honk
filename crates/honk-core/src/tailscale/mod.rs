@@ -8,17 +8,20 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
 use honk_config::Config;
 use honk_config::tailscale::TailscaleConfig;
 use honk_tailscale::control::ControlConfig;
 use honk_tailscale::disco::PeerRoute;
-use honk_tailscale::engine::{TailscaleEngine, TailscaleHandle};
+use honk_tailscale::engine::{TailscaleEngine, TailscaleHandle, TailscaleInboundHandler};
 use honk_tailscale::keys::NodeIdentity;
+use honk_tailscale::netstack::{NetstackTcpStream, ShardedNetstack};
 use honk_tailscale::transport::{AsyncReadWrite, TailscaleTransport};
+use ipnet::IpNet;
 use parking_lot::Mutex;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf, copy_bidirectional};
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::download_route::{Route, SharedOutbounds};
 use crate::proxy::ProxyRegistry;
@@ -192,6 +195,116 @@ impl TailscaleTransport for CoreTailscaleTransport {
     }
 }
 
+const MAX_INBOUND_UDP_NAT: usize = 512;
+const INBOUND_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct CoreInboundForwarder {
+    instance: String,
+    advertise_exit_node: bool,
+    advertise_routes: Vec<IpNet>,
+    udp_nat: Arc<Mutex<HashMap<(SocketAddr, SocketAddr), Arc<tokio::net::UdpSocket>>>>,
+}
+
+impl CoreInboundForwarder {
+    fn new(instance: String, advertise_exit_node: bool, advertise_routes: Vec<IpNet>) -> Self {
+        Self {
+            instance,
+            advertise_exit_node,
+            advertise_routes,
+            udp_nat: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn is_permitted(&self, dst_ip: IpAddr) -> bool {
+        self.advertise_exit_node
+            || self
+                .advertise_routes
+                .iter()
+                .any(|net| net.contains(&dst_ip))
+    }
+}
+
+#[async_trait::async_trait]
+impl TailscaleInboundHandler for CoreInboundForwarder {
+    async fn handle_tcp(&self, src: SocketAddr, dst: SocketAddr, mut stream: NetstackTcpStream) {
+        if !self.is_permitted(dst.ip()) {
+            debug!(tailscale = %self.instance, %src, %dst, "rejected unauthorized inbound Tailscale TCP target");
+            return;
+        }
+        let mark = honk_outbound::util::bypass_mark();
+        let Ok(mut upstream) =
+            honk_outbound::util::connect_marked_addr(dst, Some(mark), Duration::from_secs(10))
+                .await
+        else {
+            return;
+        };
+        let _ = upstream.set_nodelay(true);
+        let _ = copy_bidirectional(&mut stream, &mut upstream).await;
+    }
+
+    async fn handle_udp(
+        &self,
+        src: SocketAddr,
+        dst: SocketAddr,
+        payload: Bytes,
+        netstack: Arc<ShardedNetstack>,
+    ) {
+        if !self.is_permitted(dst.ip()) {
+            debug!(tailscale = %self.instance, %src, %dst, "rejected unauthorized inbound Tailscale UDP target");
+            return;
+        }
+        let key = (src, dst);
+        let existing = self.udp_nat.lock().get(&key).cloned();
+        let sock = if let Some(sock) = existing {
+            sock
+        } else {
+            let bind_addr = if dst.is_ipv6() {
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+            } else {
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+            };
+            let Ok(bound) = honk_outbound::util::udp_marked_bind(bind_addr).await else {
+                return;
+            };
+            let sock = Arc::new(bound);
+            let mut guard = self.udp_nat.lock();
+            if let Some(prev) = guard.get(&key) {
+                prev.clone()
+            } else {
+                if guard.len() >= MAX_INBOUND_UDP_NAT
+                    && let Some(evict_key) = guard.keys().next().copied()
+                {
+                    guard.remove(&evict_key);
+                }
+                guard.insert(key, sock.clone());
+                let nat_map = Arc::clone(&self.udp_nat);
+                let reader_sock = Arc::clone(&sock);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    loop {
+                        match tokio::time::timeout(
+                            INBOUND_UDP_IDLE_TIMEOUT,
+                            reader_sock.recv(&mut buf),
+                        )
+                        .await
+                        {
+                            Ok(Ok(n)) => {
+                                if netstack.send_udp_packet(dst, src, &buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                    nat_map.lock().remove(&key);
+                });
+                sock
+            }
+        };
+        let _ = sock.send_to(&payload, dst).await;
+    }
+}
+
 /// Snapshot of a single tailnet peer exposed via the native API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailscalePeerStatus {
@@ -212,6 +325,10 @@ pub struct TailscaleStatusSnapshot {
     pub ephemeral: bool,
     pub accept_routes: bool,
     pub detour: Option<String>,
+    pub exit_node: Option<String>,
+    pub exit_node_active: bool,
+    pub advertise_exit_node: bool,
+    pub advertise_routes: Vec<String>,
     pub ready: bool,
     pub auth_url: Option<String>,
     pub self_ips: Vec<IpAddr>,
@@ -224,6 +341,9 @@ struct InstanceEntry {
     ephemeral: bool,
     accept_routes: bool,
     detour: Option<String>,
+    exit_node: Option<String>,
+    advertise_exit_node: bool,
+    advertise_routes: Vec<String>,
     engine: Mutex<Option<TailscaleEngine>>,
     handle: TailscaleHandle,
     #[cfg(test)]
@@ -298,9 +418,25 @@ impl TailscaleManager {
                 hostname,
                 ephemeral: ts.ephemeral,
                 accept_routes: ts.accept_routes,
+                exit_node: ts.exit_node.clone(),
+                advertise_exit_node: ts.advertise_exit_node,
+                advertise_routes: ts.advertise_routes.clone(),
             };
             let transport = transport_factory(ts);
-            let (engine, handle) = TailscaleEngine::start(ctrl_cfg, identity.clone(), transport);
+            let inbound_handler: Option<Arc<dyn TailscaleInboundHandler>> =
+                (ts.advertise_exit_node || !ts.advertise_routes.is_empty()).then(|| {
+                    Arc::new(CoreInboundForwarder::new(
+                        ts.name.clone(),
+                        ts.advertise_exit_node,
+                        ts.advertise_routes.clone(),
+                    )) as Arc<dyn TailscaleInboundHandler>
+                });
+            let (engine, handle) = TailscaleEngine::start_with_inbound(
+                ctrl_cfg,
+                identity.clone(),
+                transport,
+                inbound_handler,
+            );
 
             let watch_name = ts.name.clone();
             let watch_handle = handle.clone();
@@ -317,6 +453,13 @@ impl TailscaleManager {
                     ephemeral: ts.ephemeral,
                     accept_routes: ts.accept_routes,
                     detour: ts.detour.clone(),
+                    exit_node: ts.exit_node.clone(),
+                    advertise_exit_node: ts.advertise_exit_node,
+                    advertise_routes: ts
+                        .advertise_routes
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                     engine: Mutex::new(Some(engine)),
                     handle,
                     #[cfg(test)]
@@ -374,6 +517,10 @@ impl TailscaleManager {
                     ephemeral: entry.ephemeral,
                     accept_routes: entry.accept_routes,
                     detour: entry.detour.clone(),
+                    exit_node: entry.exit_node.clone(),
+                    exit_node_active: entry.handle.exit_node_active(),
+                    advertise_exit_node: entry.advertise_exit_node,
+                    advertise_routes: entry.advertise_routes.clone(),
                     ready: entry.handle.is_ready(),
                     auth_url: entry.handle.auth_url(),
                     self_ips: entry.handle.self_ips(),

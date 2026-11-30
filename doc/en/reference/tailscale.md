@@ -12,6 +12,9 @@ tailscale {
         hostname: 'honk-router'
         ephemeral: false
         accept_routes: true
+        exit_node: 'exit-jp'
+        advertise_exit_node: false
+        advertise_routes: ''
         detour: 'direct'
     }
 }
@@ -43,7 +46,10 @@ routing {
 | `auth_key` | `omitted` (`none`) | Pre-authentication key (`tskey-auth-...`). When omitted on an unauthenticated node, honk logs the interactive `AuthURL` at startup without blocking proxy traffic. |
 | `hostname` | `omitted` (`<host>-<name>`) | Machine hostname registered with the coordination server. |
 | `ephemeral` | `false` | When `true`, keys are generated ephemerally in memory per run instead of persisted in `honk.db` (`tailscale_state`), and the node registers as ephemeral. |
-| `accept_routes` | `false` | Accept peer-advertised subnet routes into the instance's `AllowedIPs` table. |
+| `accept_routes` | `false` | Accept peer-advertised non-default subnet routes into the instance's `AllowedIPs` table. |
+| `exit_node` | `omitted` (`none`) | Optional peer IP (`100.x.y.z` / `fd7a:...`), MagicDNS FQDN, or short hostname selected as Exit Node (`0.0.0.0/0` / `::/0`). Default routes from non-selected peers are always rejected. |
+| `advertise_exit_node` | `false` | Advertise default exit routes (`0.0.0.0/0`, `::/0`) to tailnet peers and enable userspace inbound exit forwarding with `bypass_mark()`. |
+| `advertise_routes` | `omitted` (`[]`) | Comma-separated subnet CIDRs advertised to tailnet peers (`Hostinfo.RoutableIPs`) and admitted for userspace inbound forwarding with `bypass_mark()`. |
 | `detour` | `omitted` (`direct`) | Optional outbound tag (`direct`, a `node`, or a `group`) for TS2021 control and DERP TCP dialing. Direct UDP STUN/Disco underlay sockets are suppressed when non-direct so traffic stays inside the proxy chain. |
 
 All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or Native API): routing, group, and DNS-rule reloads leave running Tailscale engines, WireGuard sessions, and persistent `honk.db` keys intact.
@@ -64,5 +70,4 @@ Declare a DNS upstream using [`tailscale://<name>`](./dns.md#uri-schemes-and-def
 
 ## Current scope and non-goals
 
-- Exit Node forwarding (`0.0.0.0/0` peer default routes) and inbound Subnet Router advertisement (`AdvertiseRoutes`) are out of scope in this initial release.
-- Host-kernel TUN interfaces (`tailscale0`) and OS DNS takeover are intentionally omitted.
+- Host-kernel TUN interfaces (`tailscale0`) and OS DNS takeover are intentionally omitted; both outbound (`exit_node`) and inbound (`advertise_exit_node` / `advertise_routes`) forwarding run purely in honk userspace with `bypass_mark()`.

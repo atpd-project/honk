@@ -19,7 +19,7 @@ flowchart TB
     XPORT --> CTRL["ts2021 Noise_IK over H2 + DERP v2 + UDP STUN/Disco"]
     ENGINE --> WG["gotatun WireGuard + AllowedIPs"]
     WG --> CTRL
-    FWD -->|"bypass_mark TCP/UDP egress"| NET["Target / Internet"]
+    FWD -->|"routing rules (TCP) / direct-only UDP"| NET["Target / Internet"]
 ```
 
 1. **Control plane (`control/`)**: upgrades HTTP/1.1 to HTTP/2 over `Noise_IK_25519_ChaChaPoly_BLAKE2s` (`snow`) using `tokio-boring` TLS (or plaintext `http://` for Headscale / loopback). `/machine/map` runs one streaming long-poll while non-streaming endpoint updates push STUN-observed IPv4/IPv6 endpoints (`CallMeMaybe` and live endpoint lists). Interactive login preserves `AuthURL` in logs and API snapshots without blocking non-Tailscale traffic.
@@ -29,14 +29,15 @@ flowchart TB
    - `ShardedNetstack` shards TCP state by 4-tuple hash (`conn_id` + `by_tuple`) across coalesced `AtomicBool` event loops with a hierarchical 1 ms timer wheel, SACK/RACK/TLP recovery, and BBR pacing. It supports both active outbound dials (`SynSent`) and passive inbound connections (`SynReceived -> Established -> Accept`). Direct UDP frames bypass TCP shards via stack-allocated headers and reject payloads above MTU 1280.
 4. **Outbound and Core integration (`honk-outbound`, `honk-core`)**:
    - Each `tailscale` block synthesizes a reserved internal outbound (`TailscaleHandler` implementing TCP, UDP, and probe checks) usable by explicit routing rules and `filter: name('...')`.
-   - `CoreTailscaleTransport` applies `bypass_mark()` to all underlay TCP/UDP sockets when `detour` is `direct`, or delegates TCP through `SharedOutbounds` when `detour` targets an outbound node/group while returning `Unsupported` for raw direct UDP so traffic never leaks around the detour chain.
+   - `CoreTailscaleTransport` applies `bypass_mark()` to all underlay TCP/UDP sockets when `detour` is `direct`, or delegates TCP through `SharedOutbounds` when `detour` targets an outbound node/group while returning `Unsupported` for raw direct UDP so traffic never leaks around the detour chain. A detour that resolves to a Tailscale outbound is refused, so control and DERP never depend on a tailnet. Control and DERP hostnames resolve through honk's marked bootstrap resolver, not libc NSS.
    - Machine, node, and Disco keys persist in `<data_dir>/state/honk.db` (`SCHEMA_VERSION = 4`, table `tailscale_state`) when `ephemeral` is `false`.
 
 ## Security and routing invariants
 
 - **Fail-closed readiness**: before `SelfNode` and `MapSnapshot` arrive, `TailscaleHandle::is_ready()` stays `false`; outbound dials, health probes, and IPv4/IPv6 source selection (`pick_src_ip_for_target`) fail closed without falling back to `direct`.
 - **Exit Node default-route isolation**: `filter_peer_allowed_ips` strips `0.0.0.0/0` and `::/0` from every peer unless that peer matches configured `exit_node` (`100.x`/IPv6 literal, FQDN, or unique short hostname). Peers without `exit_node` selection can never inject a default route.
-- **Inbound forwarding admission**: decrypted packets addressed *outside* the local node's self IPs require a configured `TailscaleInboundHandler` (`CoreInboundForwarder`). Destinations must match `advertise_exit_node` or a CIDR in `advertise_routes`; TCP streams dial out via `bypass_mark()`, and UDP uses a bounded 512-entry NAT map (`60s` idle timeout) to prevent socket exhaustion.
+- **Tailnet ACLs**: `filter.rs` compiles `MapResponse.PacketFilter` / `PacketFilters` (tailcfg named-filter semantics). Every new inbound TCP SYN and every UDP datagram that does not belong to a flow this node opened must match it; until control sends a filter, inbound flows are denied.
+- **Inbound forwarding admission**: decrypted packets addressed *outside* the local node's self IPs require a configured `TailscaleInboundHandler` (`CoreInboundForwarder`). Destinations must match `advertise_exit_node` or a CIDR in `advertise_routes`, and loopback, unspecified, link-local, multicast/broadcast, IPv4-mapped and `fd00:686f:6e6b::/64` targets are never forwarded. TCP is dialed through honk's routing rules (refusing a route back into the same instance) and relayed with `relay_tcp`, at most 1024 connections per instance; UDP is sent only when the rules choose `direct`, through a bounded 512-entry LRU NAT map (`60s` idle timeout).
 - **MagicDNS isolation**: [`tailscale://<name>`](../reference/dns.md#uri-schemes-and-defaults) serves `A`/`AAAA`/`PTR`/search-suffix answers directly from memory, projecting resolved tailnet IPs into eBPF `DomainRouting`. While an instance is unready, queries return an error so `DnsCache` never negative-caches `SERVFAIL`.
 - **Reload stability**: all [`tailscale { ... }`](../reference/tailscale.md) fields are marked `restart-required`; routine `routing`, `group`, or DNS reloads keep running engines and `honk.db` identity intact.
 

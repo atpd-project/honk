@@ -61,7 +61,7 @@ Prepared for deep review (Risk Class: **High**, per [AGENTS.md](../../../AGENTS.
 
 ### `crates/honk-core`
 - `src/state.rs` & `src/state/tests.rs` — `SCHEMA_VERSION` bumped `3 -> 4`, strict `tailscale_state` table with `length(record) <= 65536`.
-- `src/tailscale/{mod,tests}.rs` — `TailscaleManager`, `CoreTailscaleTransport` (direct `bypass_mark()` or `detour` TCP chaining via `SharedOutbounds` + direct-UDP suppression), `CoreInboundForwarder` (`bypass_mark()` TCP bidirectional copy & bounded 512-entry UDP NAT with 60 s idle timeout), `AuthURL` warn logging, and `snapshots()` status structs.
+- `src/tailscale/{mod,tests}.rs` — `TailscaleManager`, `CoreTailscaleTransport` (direct `bypass_mark()` or `detour` TCP chaining via `SharedOutbounds` + direct-UDP suppression), `CoreInboundForwarder` (TCP through the routing rules + `relay_tcp`, direct-only UDP through a bounded 512-entry LRU NAT with 60 s idle timeout, host-local targets refused), `AuthURL` warn logging, and `snapshots()` status structs.
 - `src/download_route.rs` — `Tunnel::dial_with_guard` preserving `EphemeralRuntimeGuard` over dialed `DetourStream` lifetimes.
 - `src/dns/{forwarder,upstream_pool,upstream_pool/query,upstream_pool/routing}.rs` — In-memory `tailscale://<name>` MagicDNS (`A`/`AAAA`/`PTR`/search domain/`NXDOMAIN`/`NODATA`) feeding `DomainRouting` projection; unready returns `Err` so `DnsCache` (`pipeline/cache.rs`) does not negative-cache `SERVFAIL`.
 - `src/control/{mod,bootstrap,reload/dns,reload/policy}.rs` & `src/lib.rs` — Startup/shutdown lifecycle, `restart_required_fields` covering `tailscales` diffs while preserving active engines across routing/DNS reloads.

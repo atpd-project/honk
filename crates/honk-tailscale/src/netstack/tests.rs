@@ -935,3 +935,60 @@ fn out_of_order_reassembly_is_bounded() {
     ring.insert_segment(1, b"abc", false);
     assert!(!ring.is_eof(), "FIN beyond the window must be ignored");
 }
+
+#[tokio::test(start_paused = true)]
+async fn syn_ack_window_is_not_scaled() {
+    let sink = Arc::new(CaptureSink::default());
+    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns2 = ns.clone();
+    let dial = tokio::spawn(async move {
+        ns2.dial_tcp(
+            H_CLIENT,
+            SocketAddr::new(H_PEER, 80),
+            Duration::from_secs(5),
+        )
+        .await
+    });
+    let syn = wait_for(&sink, |s| s.flags == TCP_SYN).await;
+    let port = match parse_ip_packet(&sink.pkts.lock()[0]) {
+        Some(DecodedPacket::Tcp { tcp, .. }) => tcp.src_port,
+        _ => unreachable!(),
+    };
+    let syn_ack = encode_tcp_packet(&TcpPacketSpec {
+        src_ip: H_PEER,
+        dst_ip: H_CLIENT,
+        src_port: 80,
+        dst_port: port,
+        seq: H_PEER_ISS,
+        ack: syn.seq.wrapping_add(1),
+        flags: TCP_SYN | TCP_ACK,
+        window: 1000,
+        options: &TcpOptions {
+            mss: Some(1200),
+            window_scale: Some(7),
+            ..Default::default()
+        },
+        payload: &[],
+    })
+    .unwrap();
+    ns.deliver_inbound(&syn_ack);
+    let mut stream = dial.await.unwrap().unwrap();
+    sink.pkts.lock().clear();
+    let _writer = tokio::spawn(async move {
+        let _ = stream.write_all(&[0u8; 16 * 1024]).await;
+        stream
+    });
+    // Short of any RTO, so only the first flight is counted.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let sent: usize = sink
+        .pkts
+        .lock()
+        .iter()
+        .filter_map(|p| match parse_ip_packet(p) {
+            Some(DecodedPacket::Tcp { tcp, .. }) => Some(tcp.payload.len()),
+            _ => None,
+        })
+        .sum();
+    assert!(sent <= 1000, "sent {sent} bytes into a 1000-byte window");
+    ns.shutdown().await;
+}

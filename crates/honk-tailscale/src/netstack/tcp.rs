@@ -682,7 +682,8 @@ async fn run_shard_loop(
                                 .min(default_mss(dst, mtu))
                                 .max(256);
                             let snd_wscale = tcp.options.window_scale.unwrap_or(0);
-                            let snd_wnd = usize::from(tcp.window) << snd_wscale;
+                            // RFC 7323 §2.2: a SYN's window field is never scaled.
+                            let snd_wnd = usize::from(tcp.window);
                             let shared = Arc::new(ConnShared {
                                 conn_id,
                                 local_port: tcp.dst_port,
@@ -965,7 +966,8 @@ fn handle_inbound_tcp(
                 wheel.cancel(id);
             }
             conn.snd_wscale = tcp.options.window_scale.unwrap_or(0);
-            conn.snd_wnd = usize::from(tcp.window) << conn.snd_wscale;
+            // RFC 7323 §2.2: a SYN-ACK's window field is never scaled.
+            conn.snd_wnd = usize::from(tcp.window);
             conn.mss = tcp
                 .options
                 .mss

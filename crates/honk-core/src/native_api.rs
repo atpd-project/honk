@@ -1058,7 +1058,13 @@ mod tests {
                 advertise_routes: Vec::new(),
                 advertise_tags: vec!["tag:api".into()],
                 detour: None,
-                id: uuid::Uuid::nil(),
+                id: honk_config::tailscale::TailscaleConfig::derive_id(
+                    "ts0",
+                    "http://127.0.0.1:9",
+                    Some("honk-api-test"),
+                    true,
+                    None,
+                ),
             });
         cfg.ensure_builtin_nodes();
         let manager = crate::tailscale::TailscaleManager::start_all_with_transport(

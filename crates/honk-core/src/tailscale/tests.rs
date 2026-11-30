@@ -80,6 +80,7 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
             ts-home {
                 control_url: 'http://127.0.0.1:9'
                 hostname: 'honk-test'
+                advertise_tags: 'tag:honk, tag:exit'
             }
         }
         routing {

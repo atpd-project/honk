@@ -319,8 +319,10 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                     send.send_data(encode_map_frame(&delta), !cfg.keep_stream_open);
                             }
                             if cfg.keep_stream_open {
-                                tokio::time::sleep(Duration::from_secs(30)).await;
-                                drop(send);
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_secs(30)).await;
+                                    drop(send);
+                                });
                             }
                         } else {
                             let http_resp = Response::builder()

@@ -11,6 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use honk_config::Config;
 use honk_config::tailscale::TailscaleConfig;
+use honk_outbound::group::ScoreOutcome;
 use honk_tailscale::control::ControlConfig;
 use honk_tailscale::disco::PeerRoute;
 use honk_tailscale::engine::{
@@ -190,47 +191,107 @@ async fn dial_routed(
         .decide(detour, setting, purpose, (&host, port), None, None)
         .await
         .map_err(|err| io::Error::other(err.to_string()))?;
-    match decision.route {
-        Route::Direct { .. } => {
-            let mark = honk_outbound::util::bypass_mark();
-            let stream =
-                honk_outbound::util::connect_marked_addr(addr, Some(mark), timeout).await?;
-            let _ = stream.set_nodelay(true);
-            Ok(Box::new(stream))
+    let (proxy, feedback) = match decision.route {
+        Route::Block => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{purpose} to {addr} resolved to block"),
+            ));
         }
-        Route::Block => Err(io::Error::new(
+        Route::Direct { feedback } => (None, feedback),
+        Route::Proxy { proxy, feedback } => (Some(proxy), feedback),
+    };
+    if let Some(node) = proxy.as_ref().map(|proxy| &proxy.target.node)
+        && matches!(node.protocol(), honk_config::types::NodeProtocol::Tailscale)
+        && refuse_tailscale(&node.name)
+    {
+        return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("{purpose} to {addr} resolved to block"),
-        )),
-        Route::Proxy { proxy, .. } => {
-            let node = &proxy.target.node;
-            if matches!(node.protocol(), honk_config::types::NodeProtocol::Tailscale)
-                && refuse_tailscale(&node.name)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!(
-                        "{purpose} to {addr} would loop through tailscale '{}'",
-                        node.name
-                    ),
-                ));
-            }
-            let tunnel = proxy
-                .tunnel(&outbounds.proxy_registry, (&host, port))
-                .map_err(|err| io::Error::other(err.to_string()))?;
-            let (stream, guard) = tokio::time::timeout(timeout, tunnel.dial_with_guard())
-                .await
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::TimedOut, format!("{purpose} dial timed out"))
-                })?
-                .map_err(|err| io::Error::other(err.to_string()))?;
-            Ok(Box::new(DetourStream {
-                inner: Mutex::new(stream),
-                _guard: guard,
-            }))
+            format!(
+                "{purpose} to {addr} would loop through tailscale '{}'",
+                node.name
+            ),
+        ));
+    }
+    let business = crate::download_route::admit(
+        feedback.as_ref(),
+        &mut None,
+        decision.group.as_deref(),
+        purpose,
+    )
+    .map_err(|failed| match failed {
+        crate::download_route::Failed::Route(err) => io::Error::other(format!("{err:#}")),
+        crate::download_route::Failed::Stage(stage, _) => io::Error::other(stage),
+    })?;
+    let Some(proxy) = proxy else {
+        let mark = honk_outbound::util::bypass_mark();
+        let stream = honk_outbound::util::connect_marked_addr(addr, Some(mark), timeout).await;
+        if let Some(business) = business {
+            business.finish(match &stream {
+                Ok(_) => ScoreOutcome::Success,
+                Err(err) if err.kind() == io::ErrorKind::TimedOut => ScoreOutcome::Timeout,
+                Err(_) => ScoreOutcome::Other,
+            });
         }
+        let stream = stream?;
+        let _ = stream.set_nodelay(true);
+        return Ok(Box::new(stream));
+    };
+    let tunnel = proxy
+        .tunnel(&outbounds.proxy_registry, (&host, port))
+        .map_err(|err| io::Error::other(err.to_string()));
+    let tunnel = match tunnel {
+        Ok(tunnel) => tunnel,
+        Err(err) => {
+            if let Some(business) = business {
+                business.finish(ScoreOutcome::Other);
+            }
+            return Err(err);
+        }
+    };
+    let stamp = proxy.admit_route_health();
+    let dialed = match tokio::time::timeout(timeout, tunnel.dial_with_guard()).await {
+        Err(_) => Err(None),
+        Ok(result) => result.map_err(Some),
+    };
+    let report: Result<(), &(dyn std::error::Error + 'static)> = match &dialed {
+        Ok(_) => Ok(()),
+        Err(Some(err)) => Err(err.as_ref()),
+        Err(None) => Err(&DialTimedOut),
+    };
+    if let Some(business) = business {
+        let outcome = match &dialed {
+            Ok(_) => ScoreOutcome::Success,
+            Err(None) => ScoreOutcome::Timeout,
+            Err(Some(err)) => ScoreOutcome::from_error(err),
+        };
+        business.finish(match report {
+            Err(_) if stamp.is_none() && proxy.target.uses_route_evidence() => {
+                ScoreOutcome::Rejected
+            }
+            Err(cause) if proxy.target.uses_route_evidence() => {
+                proxy.target.score_failure(outcome, cause)
+            }
+            _ => outcome,
+        });
+    }
+    proxy.report_route_outcome(stamp, report);
+    match dialed {
+        Ok((stream, guard)) => Ok(Box::new(DetourStream {
+            inner: Mutex::new(stream),
+            _guard: guard,
+        })),
+        Err(None) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{purpose} dial timed out"),
+        )),
+        Err(Some(err)) => Err(io::Error::other(err.to_string())),
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("dial timed out")]
+struct DialTimedOut;
 
 const MAX_INBOUND_UDP_NAT: usize = 512;
 const INBOUND_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);

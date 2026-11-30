@@ -357,7 +357,7 @@ See the [global configuration reference](./global.md).
 
 ## `honk-tool`
 
-`honk-tool` is a diagnostics toolbox for subscription probing, pinned-map inspection, engine health checks, and offline Geo asset searches. It does not load or attach eBPF programs.
+`honk-tool` is a diagnostics and control toolbox for subscription probing, pinned-map inspection, engine health checks, Tailscale inspection/control, and offline Geo asset searches. It does not load or attach eBPF programs.
 
 ### Build and deployment
 
@@ -385,6 +385,7 @@ On `aarch64`, the target directory uses `aarch64-unknown-linux-musl`. `just buil
 | `diagnose` | Run a read-only engine, network-plumbing, map, and API health check. |
 | `geosite` | List, inspect, and reverse-search `geosite.dat`. |
 | `geoip` | List, inspect, and longest-prefix search `geoip.dat`. |
+| `tailscale` | Query Native API status, switch/clear `exit_node`, trigger `reauth`, or inspect offline `honk.db` public keys. |
 
 The binary provides `-h`/`--help` and `-v`/`--version`. Each command family and action has its own help.
 
@@ -671,6 +672,23 @@ Unlike `honk-core`, the tool does not load a config to discover a custom `global
 | `geosite show`, `geosite find` | `CATEGORY KIND VALUE [@ATTR ...]`, where `KIND` is `domain`, `full`, `keyword`, or `regexp` |
 | `geoip list` | `CODE CIDR_COUNT` |
 | `geoip show`, `geoip lookup` | `CODE CIDR` |
+
+### `tailscale`
+
+```text
+honk-tool tailscale status [--api URL] [--secret TOKEN] [--config PATH] [--json]
+honk-tool tailscale set-exit-node <NAME> <EXIT_NODE> [--api URL] [--secret TOKEN] [--json]
+honk-tool tailscale set-exit-node <NAME> --clear [--api URL] [--secret TOKEN] [--json]
+honk-tool tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
+```
+
+| Key | Default / Env | Behavior |
+| --- | --- | --- |
+| `--api URL` | `http://127.0.0.1:9527` (`HONK_NATIVE_API`) | Base HTTP URL for the Native API listener. |
+| `--secret TOKEN` | `HONK_NATIVE_API_SECRET` | Bearer token passed in `Authorization: Bearer <TOKEN>`. |
+| `--config PATH` | omitted | Read-only offline mode for `status`: parses `<PATH>` (`advertise_tags`, `exit_node`, `control_url`) and reads `<data_dir>/state/honk.db` public keys (`machine_public`, `node_public`, `disco_public`) without calling the API or printing `auth_key` or private scalars. |
+| `--clear` | `false` | Clear `exit_node` (`{"exit_node": null}`) in `set-exit-node`. |
+| `--json` | `false` | Print machine-readable JSON instead of the human-readable summary. |
 
 ## Version and compatibility
 

@@ -1,17 +1,13 @@
 //! Fail-closed Tailscale/Headscale outbound handler delegating to injected engine handles.
 
 use std::collections::HashMap;
-use std::io;
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_config::node::Node;
 use parking_lot::RwLock;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{PacketOutbound, PacketTransport, ProbeableOutbound, ProxyStream, TcpOutbound};
 
@@ -34,6 +30,12 @@ pub trait TailscaleOutboundBackend: Send + Sync {
 
 #[cfg(feature = "tailscale")]
 mod engine_adapter {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
     use super::*;
 
     struct TailscaleStream(Box<dyn honk_tailscale::transport::AsyncReadWrite>);

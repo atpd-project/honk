@@ -67,7 +67,6 @@ stats_alloc = "0.1.10"
 tokio-rustls.workspace = true
 
 [features]
-default = ["tailscale"]
 tailscale = ["dep:honk-tailscale"]
 # VLESS (xtls-rprx-vision flow) / VMess proxy handlers. Off by default:
 # descriptor facts stay unconditional; normal feature-off builds have neither

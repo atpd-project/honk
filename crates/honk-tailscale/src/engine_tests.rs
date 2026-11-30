@@ -611,7 +611,8 @@ async fn exit_node_selection_admits_selected_peer_default_routes_and_rejects_oth
     let err = handle2
         .dial_tcp("1.1.1.1:443".parse().unwrap(), Duration::from_secs(1))
         .await
-        .unwrap_err();
+        .err()
+        .expect("missing exit_node must fail closed");
     assert!(err.to_string().contains("exit_node"));
     engine2.shutdown().await;
 }

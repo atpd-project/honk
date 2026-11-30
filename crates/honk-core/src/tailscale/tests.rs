@@ -297,6 +297,8 @@ async fn core_inbound_forwarder_enforces_route_permission_and_relays_tcp_udp() {
     let mut tcp_reply = [0u8; 6];
     client_stream.read_exact(&mut tcp_reply).await.unwrap();
     assert_eq!(&tcp_reply, b"ex-tcp");
+    let _ = client_stream.shutdown().await;
+    drop(client_stream);
 
     let client_udp = ns_client.open_udp(client_ip, udp_dst).unwrap();
     client_udp.send(b"ex-udp").await.unwrap();

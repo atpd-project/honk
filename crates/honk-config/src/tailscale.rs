@@ -32,10 +32,33 @@ pub struct TailscaleConfig {
     pub exit_node: Option<String>,
     #[serde(default)]
     pub advertise_exit_node: bool,
-    #[serde(default)]
+    #[serde(default, with = "serde_ipnets")]
     pub advertise_routes: Vec<ipnet::IpNet>,
     #[serde(default)]
     pub id: uuid::Uuid,
+}
+
+mod serde_ipnets {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S>(nets: &[ipnet::IpNet], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let strings: Vec<String> = nets.iter().map(ToString::to_string).collect();
+        strings.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Vec<ipnet::IpNet>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let strings = Vec::<String>::deserialize(deserializer)?;
+        strings
+            .into_iter()
+            .map(|s| s.parse::<ipnet::IpNet>().map_err(serde::de::Error::custom))
+            .collect()
+    }
 }
 
 impl TailscaleConfig {

@@ -3,5 +3,7 @@
 //! Pure-Rust userspace Tailscale client components for `honk`.
 
 pub mod control;
+pub mod derp;
+pub mod disco;
 pub mod keys;
 pub mod transport;

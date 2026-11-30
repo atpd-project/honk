@@ -687,6 +687,11 @@ impl UpstreamPool {
         if entry.protocol == DnsProtocol::Tailscale {
             return self.query_tailscale(entry, raw_query).await;
         }
+        // The instance name is not a host; never hand it to bootstrap DNS.
+        #[cfg(not(feature = "tailscale"))]
+        if entry.protocol == DnsProtocol::Tailscale {
+            anyhow::bail!("upstream '{upstream_name}' needs honk built with the tailscale feature");
+        }
         if entry.protocol == DnsProtocol::Udp {
             return self.query_datagram(entry, raw_query).await;
         }
@@ -820,7 +825,8 @@ impl UpstreamPool {
                 anyhow::bail!("tailscale instance '{}' is not ready", entry.endpoint.host);
             }
             Some(MagicDnsAnswer::NoData) => Ok(make_empty_response(raw_query, &query)),
-            Some(MagicDnsAnswer::NxDomain) | None => {
+            None => anyhow::bail!("name is outside tailnet '{}' MagicDNS", entry.endpoint.host),
+            Some(MagicDnsAnswer::NxDomain) => {
                 let (mut response, _) = response_prefix(raw_query, &query, 3, 0);
                 append_edns(&mut response, &query, 3);
                 Ok(response)

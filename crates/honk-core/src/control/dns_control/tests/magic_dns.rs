@@ -69,7 +69,13 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
     );
     let plan = crate::control::routing_matcher::RoutingPushPlan::compile(
         &router,
-        &HashMap::from([("direct".to_owned(), 0), ("ts-home".to_owned(), 1)]),
+        &HashMap::from([
+            ("direct".to_owned(), 0),
+            (
+                "ts-home".to_owned(),
+                honk_ebpf_common::OutboundIndex::ControlPlaneRouting as u8,
+            ),
+        ]),
         honk_config::types::DialMode::Domain,
     )
     .unwrap();
@@ -223,17 +229,24 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
     assert_eq!(rcode(ptr_ans.wire()), 0);
     assert!(u16::from_be_bytes([ptr_ans.wire()[6], ptr_ans.wire()[7]]) >= 1);
 
-    // 6. Unknown name yields NXDOMAIN (rcode = 3).
-    let admitted = controller.try_admit_query(false).unwrap();
-    let nx_ans = controller
-        .answer_query(
-            &admitted,
-            &build_dns_query("missing.example.org", 1),
-            DnsRequestMeta::EMPTY,
-            IngressProfile::Internal,
-        )
-        .await;
-    assert_eq!(rcode(nx_ans.wire()), 3);
+    // 6. An unknown name inside the tailnet suffix yields NXDOMAIN (rcode = 3);
+    // another tailnet's name is not ours to deny and fails as SERVFAIL (rcode = 2).
+    for (name, expected) in [
+        ("missing.tailnet.ts.net", 3),
+        ("app.other-tailnet.ts.net", 2),
+        ("missing.example.org", 2),
+    ] {
+        let admitted = controller.try_admit_query(false).unwrap();
+        let answer = controller
+            .answer_query(
+                &admitted,
+                &build_dns_query(name, 1),
+                DnsRequestMeta::EMPTY,
+                IngressProfile::Internal,
+            )
+            .await;
+        assert_eq!(rcode(answer.wire()), expected, "{name}");
+    }
 
     controller.shutdown(Duration::from_secs(2)).await;
     engine.shutdown().await;

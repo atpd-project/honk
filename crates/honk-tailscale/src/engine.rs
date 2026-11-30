@@ -1421,10 +1421,8 @@ fn reapply_raw_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
     let _ = inner.ready_tx.send(ready);
 }
 
+// Other `*.ts.net` names belong to other tailnets or public Funnel hosts.
 fn is_tailnet_name(norm: &str, dns: &DnsMapConfig) -> bool {
-    if norm.ends_with(".ts.net") {
-        return true;
-    }
     if let Some(suffix) = &dns.magic_dns_suffix {
         let s = suffix.trim_end_matches('.').to_ascii_lowercase();
         if norm == s || norm.ends_with(&format!(".{s}")) {

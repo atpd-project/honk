@@ -1,6 +1,6 @@
 ## Test locations
 
-Read with: `AGENTS.md` (Testing instructions, Change workflow: performance baselines); `real-ebpf.md` for the root-gated real-kernel tests; `configuration.md` for what the honk-config tests cover.
+Read with: `AGENTS.md` (Current validation guidance — run test suites on GitHub Actions rather than locally on constrained hosts); `real-ebpf.md` for the root-gated real-kernel tests; `configuration.md` for what the honk-config tests cover.
 
 ### Placement convention
 
@@ -28,6 +28,8 @@ Read with: `AGENTS.md` (Testing instructions, Change workflow: performance basel
     - `crates/honk-config/tests/conformance.rs` requires `conformance`; it compares manifest inputs with the pinned dae oracle when `DAE_PARSE_BIN` is set. The `project` example requires the same feature. `tests/fuzz_replay.rs` requires `fuzz-checks` and replays `fuzz/corpus/<target>/` and `fuzz/artifacts/<target>/` through the shared library assertions on stable Rust. The independent `fuzz/` workspace supplies the nightly libFuzzer targets.
 - Runtime and transport:
     - `crates/honk-nfqueue/src/*` — NFQA parsing, netlink/nft encoding, exactly-once verdicts; the ignored `kernel_tests.rs` contract exercises the production queue/table in an isolated real netns.
+    - `crates/honk-tailscale/src/*` — X25519 key round-trips (`keys.rs`), TS2021 Noise/H2 control (`control/tests.rs`), DERP relay framing (`derp/tests.rs`), STUN/Disco path selection (`disco/tests.rs`), deterministic impaired-link sharded `stack_go` TCP+BBR/UDP (`netstack/tests.rs`), and two-peer `gotatun` + fail-closed engine suites (`engine_tests.rs`).
+    - `crates/honk-outbound/src/proxy/tailscale.rs`, `crates/honk-core/src/tailscale/tests.rs`, `crates/honk-core/src/control/dns_control/tests/magic_dns.rs` — outbound `bypass_mark()` + fail-closed dial gate, `honk.db` v4 key persistence + reload survival, and MagicDNS / `DomainRouting` projection.
     - `crates/honk-outbound/src/group/tests.rs`, `group/tests/udp_selection.rs`, and `group/score/tests/` — selection semantics (Selector/URLTest/LoadBalance/Fallback/Score, nested groups, UDP exclusion), target attribution, decay and metric qualification, deterministic exploration, reporter lifecycle, reload sharing, and LRU safety.
     - `crates/honk-outbound/src/alive/tests.rs` — health-check state machine, probe semantics, idle suspension.
     - `crates/honk-outbound/src/proxy/tests.rs`, `proxy/<protocol>/tests.rs`, `urltest/{tests,resolver_hook_tests,direct_urltest_tests,fallible_probe_tests}.rs`, and `bootstrap/tests.rs` — registry, wire vectors, transport and probe behavior. URLTest's HTTP/2 cases remain in `urltest/tests/http2.rs`.

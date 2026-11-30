@@ -23,7 +23,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavio
 pub(crate) const STATE_DIR: &str = "state";
 pub(crate) const DB_FILE: &str = "honk.db";
 pub(crate) const APPLICATION_ID: i64 = 0x686f_6e6b;
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
 const PAGE_SIZE: i64 = 4096;
 /// 112 MiB of 4 KiB pages.
 const MAX_PAGE_COUNT: i64 = 28672;
@@ -68,14 +68,16 @@ CREATE INDEX dns_answer_expiry ON dns_answer(expire_at);
 CREATE TABLE clash_state (key TEXT PRIMARY KEY CHECK (key IN ('mode','global')), value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE geodata_settings (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 65536));
 CREATE TABLE geodata_status (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 4096));
+CREATE TABLE tailscale_state (name TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, record BLOB NOT NULL CHECK (length(record) <= 65536));
 ";
 
 /// Upgrades from older versions, in order: entry `n` takes version `n + 1` to
 /// `n + 2`. Version 1 files exist both with and without `geodata_settings`,
 /// so its upgrade only creates the table when it is missing.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS geodata_settings (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 65536));",
     "CREATE TABLE geodata_status (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 4096));",
+    "CREATE TABLE IF NOT EXISTS tailscale_state (name TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, record BLOB NOT NULL CHECK (length(record) <= 65536));",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -385,6 +387,43 @@ pub fn clear_inactive(state: &StateDb, owners: ActiveOwners) -> Result<(), State
             .map_err(sql)?;
     }
     transaction.commit().map_err(sql)
+}
+
+/// Loads persisted Tailscale node identity bytes for `name`, or `Ok(None)` if absent.
+#[allow(dead_code)]
+pub(crate) fn load_tailscale_identity(
+    db: &StateDb,
+    name: &str,
+) -> Result<Option<Vec<u8>>, StateError> {
+    db.strict()
+        .query_row(
+            "SELECT record FROM tailscale_state WHERE name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)
+}
+
+/// Persists serialized Tailscale node identity bytes for `name` using the strict db connection.
+#[allow(dead_code)]
+pub(crate) fn save_tailscale_identity(
+    db: &StateDb,
+    name: &str,
+    payload: &[u8],
+) -> Result<(), StateError> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    db.strict()
+        .execute(
+            "INSERT INTO tailscale_state (name, updated_at, record) VALUES (?1, ?2, ?3)
+             ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at, record = excluded.record",
+            rusqlite::params![name, now, payload],
+        )
+        .map(|_| ())
+        .map_err(sql)
 }
 
 /// Returns up to `VACUUM_PAGES` free pages to the filesystem. The pragma

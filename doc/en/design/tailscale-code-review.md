@@ -33,7 +33,7 @@ Prepared for deep review (Risk Class: **High**, per [AGENTS.md](../../../AGENTS.
 
 - **No host TUN & zero `unsafe` in `honk-tailscale`:** `crates/honk-tailscale/src/lib.rs` enforces `#![forbid(unsafe_code)]`; `gotatun` uses sans-I/O `noise::Tunn` + `packet` without OS TUN adapters.
 - **Reserved §2 areas untouched:** `crates/honk-ebpf/`, `crates/honk-core/src/ebpf/`, and `crates/honk-core/src/control/reload/transaction.rs` have no behavioral edits. The only touch in `crates/honk-ebpf-common/src/conn.rs` (`4f811246`) is a Rust `1.100.0` lint adaptation (`#[allow(clippy::int_plus_one)]` + `.is_multiple_of(2)`).
-- **Self-loop isolation (`SO_MARK`):** All underlay control (`ts2021`), DERP, STUN, WireGuard UDP, and inbound forwarded TCP/UDP sockets use `honk_outbound::util::bypass_mark()` (except when a non-direct `detour` delegates TCP via `SharedOutbounds` and explicitly suppresses direct UDP).
+- **Self-loop isolation (`SO_MARK`):** All underlay control (`ts2021`), DERP, STUN and WireGuard UDP sockets use `honk_outbound::util::bypass_mark()` (except when a non-direct `detour` delegates TCP via `SharedOutbounds` and explicitly suppresses direct UDP); control/DERP hostnames resolve through the marked bootstrap resolver. Inbound forwarded TCP follows the routing rules (a `direct` decision dials with `bypass_mark()`), forwarded UDP is sent only on a `direct` decision, and a detour or inbound route back into a tailnet loop is refused.
 - **Fail-closed semantics:** Before `SelfNode` + `MapSnapshot` installs self IPs and peers, `TailscaleHandle::is_ready()` stays `false` and `dial_tcp` / `open_udp` / `ProbeableOutbound::test_connectivity` fail closed without falling back to `direct`.
 
 ## 3. Architecture & File Map
@@ -97,6 +97,17 @@ Please inspect these high-risk invariants and potential edge cases carefully:
 7. **Feature Matrix Safety:**
    - Check `--no-default-features`, `--features native-api` without `tailscale`, `--features ebpf`, `--features rprx` on/off, Android target gating (`non-unix` / `android` `default_hostname`, `SO_MARK` permissions).
 
+### Review findings resolved
+
+The review of this checklist found and fixed (each with a test that fails without the fix):
+
+- `3f203f55` netstack: RFC 5961 RST/challenge-ACK, SYN and RTO backoff with give-up, FIN retransmit, half-open and accept-queue caps, full-tuple UDP demux, out-of-order caps, IPv4 fragment drop, ephemeral-port collisions.
+- `4b97723c` inbound: control `PacketFilter`/`PacketFilters` enforcement (default deny), routed inbound TCP via `relay_tcp`, direct-only UDP with LRU NAT, host-local targets refused; `exit_node` requires a unique, online peer advertising `/0`; `exit_node` + `advertise_exit_node` rejected.
+- `7942fe77` wire formats: TS2021 controlbase framing and `X-Tailscale-Handshake`, DERP ClientInfo and Disco NaCl box/binary messages matching upstream Tailscale; Disco from unknown senders dropped before decryption.
+- `ee09ba0d` reliability: DERP reader task (cancel-safe reads) and handshake timeout, non-blocking DERP shutdown, control connect timeout, 120 s map idle watchdog, backoff reset, AuthURL poll pacing, superseded endpoint updates with `OmitPeers`, `PeersChangedPatch`/`OnlineChange`, expiring STUN endpoints, marked DNS.
+- `99d284ce` built-in tailscale nodes are admitted by the runtime registry (previously rejected for port 0).
+- `4d83af7a` detour/inbound tailnet loop guard; `c090ea7b` private and auth keys redacted from `Debug`.
+
 ### Known Unimplemented & Deferred Items
 
 - Deliberately omitted by architecture: host `tailscale0` TUN adapter, OS route table mutation, and `/etc/resolv.conf` takeover.
@@ -124,5 +135,9 @@ Per [AGENTS.md](../../../AGENTS.md) (`Current validation guidance`), heavy build
 - **Documentation cleanup & English-only docs (`793b20a7`, `ci.yml` Run `46377660291` & `android.yml` Run `46377665148`):**
   - `ci.yml` Run `46377660291`: **11/12 active check jobs passed** (`changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke`, `Independent feature sets`, `x86_64 musl release path`, `eBPF real VM tests (recent kernel)`, `eBPF object + real VM kernel tests`); `cargo nextest (aarch64)` hit 1 failure (`4100/4101 passed`, pre-existing timing-sensitive `honk-core control::tcp_sniff::tests::test_prune_expired_shrinks_oversized_capacity_with_hysteresis`, which passed on `6878d869`).
   - `android.yml` Run `46377665148`: `build same-revision eBPF object`, `test Android runtime portability`, `build honk-core for Android arm64`, `test kernel android61-map in VM`, and `test kernel floor in VM` passed (`test kernel android66-full in VM` still running at inspection time).
-- **Latest documentation update (`HEAD`):**
+- **Review fixes (`3f203f55..52878476`, `ci.yml` Run `46383731321` & `android.yml` Run `46383735713`):**
+  - `ci.yml` Run `46383731321` **ALL PASSED** (`ci-ok`: `success`): `changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser (conformance + fuzz replay)`, `x86_64 musl release path`, `cargo nextest (aarch64)`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke (release honk-core)`, `Independent feature sets`, `eBPF real VM tests (recent kernel)`, and `eBPF object + real VM kernel tests` (`mechanical PR review` skipped before PR open).
+  - `android.yml` Run `46383735713` **ALL PASSED** (6/6 jobs).
+  - Not verified: live interop against `controlplane.tailscale.com` or Headscale.
+- **Earlier documentation update (`cb9cdfdf`):**
   - Recorded intentional non-goals and currently unimplemented/deferred items in `doc/en/reference/tailscale.md`, `doc/en/design/tailscale.md`, and this dossier.

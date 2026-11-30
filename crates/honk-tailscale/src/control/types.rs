@@ -537,7 +537,8 @@ pub(crate) fn parse_rfc3339_unix_secs(raw: &str) -> Option<i64> {
 
     let (time_part, tz_offset_secs) = if let Some(t) = time_tz.strip_suffix(['Z', 'z']) {
         (t, 0i64)
-    } else if let Some(idx) = time_tz.rfind(['+', '-']) {
+    } else {
+        let idx = time_tz.rfind(['+', '-'])?;
         let (t, off) = time_tz.split_at(idx);
         let sign = if off.starts_with('-') { -1i64 } else { 1i64 };
         let (oh, om) = off[1..].split_once(':')?;
@@ -547,8 +548,6 @@ pub(crate) fn parse_rfc3339_unix_secs(raw: &str) -> Option<i64> {
             return None;
         }
         (t, sign * (hh * 3600 + mm * 60))
-    } else {
-        return None;
     };
 
     let main_time = time_part.split('.').next()?;

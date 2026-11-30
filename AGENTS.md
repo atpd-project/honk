@@ -33,7 +33,7 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
 - `honk-config` provides shared types/parsers for original dae `{ section { ... } }`, the primary and only documented config syntax.
 - Status: **experimental alpha**. Expect breaking changes.
 - License: **GPL-3.0-only**. Repository: <https://github.com/daeuniverse/honk>
-- Docs: `README.md` (project overview and feature checklist); `doc/en/` tree under `doc/`, indexed by `doc/README.md`, with `configuration.md`, `design/` (overview/datapath/routing/nfqueue/control-plane/dns/dns-syslog/outbound/tailscale/groups), `reference/` (global/nodes/groups/routing/dns/tailscale/subscription/assets/experimental/api/cli/dialect), and `operations/` runbooks; per-release configuration changes that affect an existing configuration live in `doc/migration/en/<tag>.md` (one file per release tag). Lab benchmark tooling, evidence, and docs live only on `bench`.
+- Docs: `README.md` / `README.zh.md` (bilingual overview, feature checklist, TODO list); matching `doc/en/` / `doc/zh/` / `doc/zh-TW/` trees under `doc/`, indexed by `doc/README.md`. Each has `configuration.md`, `design/` (overview/datapath/routing/nfqueue/control-plane/dns/dns-syslog/outbound/tailscale/groups; `tailscale` is English-only), `reference/` (global/nodes/groups/routing/dns/tailscale/subscription/assets/experimental/api/cli/dialect), and `operations/` runbooks; per-release configuration changes that affect an existing configuration live in `doc/migration/{en,zh}/<tag>.md` (one file per release tag). Lab benchmark tooling, evidence, and bilingual docs live only on `bench`.
 
 ## Repository layout
 
@@ -41,14 +41,14 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
 .
 ├── Cargo.toml / Cargo.lock   # Workspace manifest (release + release-musl profiles)
 ├── Justfile                  # Day-to-day dev tasks (build, test, run, debug via clash API, cleanup)
-├── README.md                 # Project overview
+├── README.md / README.zh.md  # Bilingual project overview
 ├── AGENTS.md                 # This file
 ├── .agents/                  # rules/ (subsystem reference), skills/ (task skills), tools/ (the split scripts); see Task routing
 ├── LICENSE                   # GPL-3.0-only
 ├── config.dae                # Full-featured example config (production-leaning)
 ├── config.min.dae            # Minimal example (good for --mock-ebpf dev)
 ├── example.dae               # Annotated example (Chinese comments)
-├── doc/                      # en/ doc tree: guide, design/, reference/, operations/; migration/en/<tag>.md
+├── doc/                      # en/ + zh/ doc trees: guide, design/, reference/, operations/; migration/{en,zh}/<tag>.md
 ├── ci/                       # musl-builder.Dockerfile + build-musl.sh (alpine:3.24 static musl builds), fetch-doona.sh, CI gates and smoke scripts
 ├── .github/workflows/        # release.yml: tag-triggered test + native x86_64/aarch64 builds + GitHub Release
 └── crates/
@@ -216,7 +216,7 @@ Applies to code comments, docs, PR and issue text.
 - **Claims need their line.** A consequence stated in a PR or an issue names the code producing it, or is narrowed until it can; say what you did not check. Line numbers come from `origin/main`, not your working tree.
 - **Label the unverified.** Mark anything not run or not read as such (for example `not run:` in Verified) rather than leaving it implied.
 - **Comment discipline: readable code; comments explain "why", the code says "what".** Allow module `//!` purpose/non-obvious architecture, public-item `///`, and short rationale/invariant/wire-format/upstream-parity/past-bug comments. Narrating/restating code is a defect. Ordinary logic should have near-zero comments (see `crates/honk-core/src/dns/runtime.rs`); prefer descriptive names/small functions. **Before closing each work phase, review touched comments and delete/rewrite stale behavior descriptions**; stale comments are defects.
-- **Language:** code comments and documentation (`README.md`, `doc/en/`, `doc/migration/en/`) are English-only; Simplified/Traditional Chinese user documentation trees were removed.
+- **Language:** code comments and `doc/en/` docs are English; user docs are bilingual (`README.zh.md`, `doc/zh/`); update both when you change documented behavior. Chinese docs use Simplified Chinese, one script per document, with a space between Chinese and Latin letters or digits. `doc/zh-TW/` is the Traditional Chinese (Taiwan) copy of `doc/zh/` that daeuniverse.org serves; after changing `doc/zh/`, carry the same change into `doc/zh-TW/` with Taiwan wording.
 
 ## Testing instructions
 
@@ -253,7 +253,7 @@ Configuration contracts (settings, dialect, `honk-tool`): `.agents/rules/configu
 
 - Choose commands for the owning crate: workspace `cargo` skips `honk-ebpf`, which has separate `Cargo.lock` and nightly-only target.
 
-- Before behavior changes, read `doc/en/design/overview.md` and subsystem siblings in `doc/en/design/`, plus config guide/reference `doc/en/configuration.md` / `doc/en/reference/`. Update `doc/en/` when behavior changes.
+- Before behavior changes, read `doc/en/design/overview.md` and subsystem siblings in `doc/en/design/`, plus config guide/reference `doc/en/configuration.md` / `doc/en/reference/`. Update both `doc/en/` and `doc/zh/` for behavior changes.
 - If you add or remove workspace crates, update this file and the root `Cargo.toml` `[workspace] members` list.
 - README authorship disclosure: the maintainer focuses on eBPF; most userspace subsystems were largely AI-authored with partial review. Review userspace changes accordingly.
 

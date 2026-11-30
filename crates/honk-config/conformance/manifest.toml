@@ -2025,6 +2025,470 @@ unknown_sections = 0
 reason = "Per-subscription route blocks are a honk extension."
 
 [[case]]
+id = "honk-doc-zh-configuration-01"
+source = { file = "doc/zh/configuration.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-configuration-02"
+source = { file = "doc/zh/configuration.md", fence = 2 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^^: no viable alternative at input '->'"
+
+[[case]]
+id = "honk-doc-zh-configuration-03"
+source = { file = "doc/zh/configuration.md", fence = 3 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^: no viable alternative at input '{'"
+
+[[case]]
+id = "honk-doc-zh-configuration-04"
+source = { file = "doc/zh/configuration.md", fence = 5 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^^: no viable alternative at input 'dns{upstream{home:'udp://223.5.5.5:53'->'"
+
+[[case]]
+id = "honk-doc-zh-configuration-05"
+source = { file = "doc/zh/configuration.md", fence = 4 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+unknown_sections = 0
+differences = [{ path = "sections[0].items[0].param", dae = { and_functions = [], annotation = [], key = "", val = "Hong" }, honk = { absent = true }, reason = "Group declaration mode retains the complete dynamic header; dae reads Hong as a literal before the Kong section." }, { path = "sections[0].items[0].section", dae = { absent = true }, honk = { items = [{ param = { and_functions = [{ name = "name", not = false, params = [{ key = "regex", val = "^edge\\.example$" }] }], annotation = [], key = "filter", val = "" } }], name = "Hong Kong" }, reason = "Group declaration mode retains the complete dynamic header; dae reads Hong as a literal before the Kong section." }, { path = "sections[0].items[1].section.items[0].param.and_functions[0].name", dae = "name", honk = "group", reason = "Group declaration mode retains the complete dynamic header; dae reads Hong as a literal before the Kong section." }, { path = "sections[0].items[1].section.items[0].param.and_functions[0].params[0].key", dae = "regex", honk = "", reason = "Group declaration mode retains the complete dynamic header; dae reads Hong as a literal before the Kong section." }, { path = "sections[0].items[1].section.items[0].param.and_functions[0].params[0].val", dae = "^edge\\.example$", honk = "Hong Kong", reason = "Group declaration mode retains the complete dynamic header; dae reads Hong as a literal before the Kong section." }, { path = "sections[0].items[1].section.items[1]", dae = { absent = true }, honk = { param = { and_functions = [{ name = "name", not = false, params = [{ key = "", val = "edge" }] }], annotation = [], key = "filter", val = "" } }, reason = "Group declaration mode retains the complete dynamic header; dae reads Hong as a literal before the Kong section." }, { path = "sections[0].items[1].section.name", dae = "Kong", honk = "proxy", reason = "Group declaration mode retains the complete dynamic header; dae reads Hong as a literal before the Kong section." }, { path = "sections[0].items[2]", dae = { section = { items = [{ param = { and_functions = [{ name = "group", not = false, params = [{ key = "", val = "Hong Kong" }] }], annotation = [], key = "filter", val = "" } }, { param = { and_functions = [{ name = "name", not = false, params = [{ key = "", val = "edge" }] }], annotation = [], key = "filter", val = "" } }], name = "proxy" } }, honk = { absent = true }, reason = "Group declaration mode retains the complete dynamic header; dae reads Hong as a literal before the Kong section." }, { path = "sections[1].items[0].rule.outbound.name", dae = "Hong", honk = "Hong Kong", reason = "honk keeps the whole group name, space included, after -> and fallback:; dae ends the name at Hong and reads Kong as a literal." }, { path = "sections[1].items[1].param.key", dae = "", honk = "fallback", reason = "honk keeps the whole group name, space included, after -> and fallback:; dae ends the name at Hong and reads Kong as a literal." }, { path = "sections[1].items[1].param.val", dae = "Kong", honk = "Hong Kong", reason = "honk keeps the whole group name, space included, after -> and fallback:; dae ends the name at Hong and reads Kong as a literal." }, { path = "sections[1].items[2]", dae = { param = { and_functions = [], annotation = [], key = "fallback", val = "Hong" } }, honk = { absent = true }, reason = "honk keeps the whole group name, space included, after -> and fallback:; dae ends the name at Hong and reads Kong as a literal." }, { path = "sections[1].items[3]", dae = { param = { and_functions = [], annotation = [], key = "", val = "Kong" } }, honk = { absent = true }, reason = "honk keeps the whole group name, space included, after -> and fallback:; dae ends the name at Hong and reads Kong as a literal." }]
+
+[[case]]
+id = "honk-doc-zh-design-nfqueue-01"
+source = { file = "doc/zh/design/nfqueue.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-how-to-start-01"
+source = { file = "doc/zh/how-to-start.md", fence = 2 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-how-to-start-02"
+source = { file = "doc/zh/how-to-start.md", fence = 3 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-how-to-start-03"
+source = { file = "doc/zh/how-to-start.md", fence = 4 }
+wrap = "global"
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-how-to-start-04"
+source = { file = "doc/zh/how-to-start.md", fence = 9 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-dns-01"
+source = { file = "doc/zh/reference/dns.md", fence = 3 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-dns-02"
+source = { file = "doc/zh/reference/dns.md", fence = 5 }
+wrap = "dns"
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^^: no viable alternative at input 'dns{upstream{default:'udp://223.5.5.5:53'google_doh:'https://dns.google/dns-query'->'"
+
+[[case]]
+id = "honk-doc-zh-reference-dns-03"
+source = { file = "doc/zh/reference/dns.md", fence = 7 }
+wrap = "dns.upstream"
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-dns-04"
+source = { file = "doc/zh/reference/dns.md", fence = 16 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-dns-05"
+source = { file = "doc/zh/reference/dns.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^^: no viable alternative at input 'dns{use_host:trueipversion_prefer:4upstream{default:'udp://223.5.5.5:53'cloudflare_dot:'tls://1.1.1.1:853?tls_server_name=cloudflare-dns.com'google_doh:'https://dns.google/dns-query'->'"
+
+[[case]]
+id = "honk-doc-zh-reference-dns-06"
+source = { file = "doc/zh/reference/dns.md", fence = 10 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^^: no viable alternative at input 'dns{upstream{alidns:'udp://223.5.5.5:53'providerdoh:'https://doh.provider.example/dns-query'->'"
+
+[[case]]
+id = "honk-doc-zh-reference-dns-07"
+source = { file = "doc/zh/reference/dns.md", fence = 4 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-dns-08"
+source = { file = "doc/zh/reference/dns.md", fence = 6 }
+wrap = "dns"
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-dns-09"
+source = { file = "doc/zh/reference/dns.md", fence = 8 }
+wrap = "dns"
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^^: no viable alternative at input 'dns{upstream{default:'udp://223.5.5.5:53'->'"
+
+[[case]]
+id = "honk-doc-zh-reference-dns-10"
+source = { file = "doc/zh/reference/dns.md", fence = 9 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-experimental-01"
+source = { file = "doc/zh/reference/experimental.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-experimental-02"
+source = { file = "doc/zh/reference/experimental.md", fence = 2 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+differences = [{ path = "sections[0]", dae = { absent = true }, honk = { items = [], name = "assets" }, reason = "assets is a honk root block; the pinned dae parser keeps it as an unknown section." }, { path = "unknown_sections", dae = 1, honk = 0, reason = "assets is a honk root block; the pinned dae parser keeps it as an unknown section." }]
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-global-01"
+source = { file = "doc/zh/reference/global.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-groups-01"
+source = { file = "doc/zh/reference/groups.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-groups-02"
+source = { file = "doc/zh/reference/groups.md", fence = 8 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-groups-03"
+source = { file = "doc/zh/reference/groups.md", fence = 9 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-nodes-01"
+source = { file = "doc/zh/reference/nodes.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^: no viable alternative at input 'node{iris:'socks5://10.10.10.1:2077''hk1':'"
+
+[[case]]
+id = "honk-doc-zh-reference-nodes-02"
+source = { file = "doc/zh/reference/nodes.md", fence = 5 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-nodes-03"
+source = { file = "doc/zh/reference/nodes.md", fence = 8 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-nodes-04"
+source = { file = "doc/zh/reference/nodes.md", fence = 11 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-nodes-05"
+source = { file = "doc/zh/reference/nodes.md", fence = 6 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-nodes-06"
+source = { file = "doc/zh/reference/nodes.md", fence = 7 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-nodes-07"
+source = { file = "doc/zh/reference/nodes.md", fence = 9 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-nodes-08"
+source = { file = "doc/zh/reference/nodes.md", fence = 10 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-routing-01"
+source = { file = "doc/zh/reference/routing.md", fence = 5 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-routing-02"
+source = { file = "doc/zh/reference/routing.md", fence = 7 }
+wrap = "routing"
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^: no viable alternative at input 'routing{dip(192.168.50.1,fd00:50:'"
+
+[[case]]
+id = "honk-doc-zh-reference-routing-03"
+source = { file = "doc/zh/reference/routing.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^: no viable alternative at input 'routing{domain(suffix:doubleclick.net)->blockpname(NetworkManager,systemd-resolved)&&l4proto(udp)&&dport(53)->direct(must)dip(geoip:private)->direct(must)sip(10.10.10.24/32,10.10.10.25/32)&&!dport(53)->direct(must)mac(aa:bb:'"
+
+[[case]]
+id = "honk-doc-zh-reference-routing-marks"
+source = { file = "doc/zh/reference/routing.md", fence = 6 }
+wrap = ""
+layer = "typed:direct_marks_decode_decimal_hex_must_and_fallback"
+honk = "accept"
+dae = "accept"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+
+[[case]]
+id = "honk-doc-zh-reference-routing-04"
+source = { file = "doc/zh/reference/routing.md", fence = 2 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^: no viable alternative at input 'routing{domain(full:'*.example.com')->proxydomain(regex:'(^|\\.)example\\.com$')->proxydomain(suffix:'example.com')->proxy!geosite:'"
+
+[[case]]
+id = "honk-doc-zh-reference-subscription-01"
+source = { file = "doc/zh/reference/subscription.md", fence = 1 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "honk accepts its documented dialect; the pinned dae parser rejects this input: ^: no viable alternative at input 'subscription{primary:'https://example.com/sub''https://example.com/no_tag_link'detailed:'https://example.org/sub'{'"
+
+[[case]]
+id = "honk-doc-zh-reference-subscription-02"
+source = { file = "doc/zh/reference/subscription.md", fence = 2 }
+wrap = ""
+layer = "structure"
+honk = "accept"
+dae = "reject"
+honk_diagnostics = []
+compare = "equal"
+unknown_sections = 0
+reason = "Per-subscription route blocks are a honk extension."
+
+[[case]]
 id = "dae-docs-en-README-194-195"
 source = { dae = "docs/en/README.md", lines = "194-195" }
 wrap = ""

@@ -6,6 +6,8 @@
 
 **[Documentation](https://daeuniverse.org/honk/)** / **[Web UI demo](https://demo.daeuniverse.org/)** / **[Releases](https://github.com/daeuniverse/honk/releases)**
 
+English / [简体中文](README.zh.md)
+
 [Capabilities](#capabilities) / [Install](#install) / [Web interface](#web-interface) / [Report problems](#report-problems)
 
 </div>
@@ -57,7 +59,7 @@ For doona, enable `experimental.native_api` and set `ui: 'embedded'` in a `full`
 
 ## Documentation
 
-The [documentation index](doc/README.md) links configuration guides, native and Clash API references, subsystem designs, and operations guides in English.
+The [documentation index](doc/README.md) links configuration guides, native and Clash API references, subsystem designs, and operations guides in both languages.
 
 ## Versions and compatibility
 

@@ -70,5 +70,17 @@ Declare a DNS upstream using [`tailscale://<name>`](./dns.md#uri-schemes-and-def
 
 ## Current scope and non-goals
 
-- Host-kernel TUN interfaces (`tailscale0`) and OS DNS takeover are intentionally omitted; both outbound (`exit_node`) and inbound (`advertise_exit_node` / `advertise_routes`) forwarding run purely in honk userspace with `bypass_mark()`.
-- See the [Tailscale architecture design](../design/tailscale.md) for control-plane, WireGuard, sharded netstack, and security-boundary details.
+### Intentional non-goals
+
+- **No host TUN or OS DNS takeover**: honk never creates kernel `tailscale0` interfaces, modifies host routing tables, or rewrites `/etc/resolv.conf`. Both outbound (`exit_node`) and inbound (`advertise_exit_node` / `advertise_routes`) forwarding run inside honk userspace with `bypass_mark()`.
+
+### Not yet implemented
+
+- **Runtime mutable control APIs**: [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-status-x-honk) is read-only. Dynamically switching `exit_node`, editing `advertise_routes`, or triggering logout/re-authentication without restarting is not implemented (`tailscale { ... }` remains `restart-required`).
+- **ACL `PacketFilter` and host-service exposure**: `CoreInboundForwarder` enforces `advertise_exit_node` and `advertise_routes` destination CIDRs only. Control-delivered TS2021 `PacketFilter` / capability ACLs, inbound services targeting the honk host's own tailnet IP, Taildrop, Tailscale SSH, Serve, and Funnel are not implemented.
+- **Extra node registration metadata (`advertise_tags`)**: ACL tags must still be pre-attached on the coordination server or via auth keys; `advertise_tags` is not yet parsed under `tailscale { ... }`.
+- **Automatic key-expiry rotation**: `NodeIdentity::rotate_node_key()` exists in `honk-tailscale`, while automatic timer/expiry-triggered rotation against TS2021 is deferred (keys persist in `honk.db` until replaced or rotated manually).
+- **`honk-tool` Tailscale subcommands & Web UI panels**: `honk-tool` has no dedicated `tailscale` CLI subcommand yet, and external `doona` UI panels are outside this repository.
+- **Live upstream Tailscale/Headscale E2E tests**: CI verifies loopback TS2021/DERP/STUN, `gotatun` + `stack_go`, `exit_node`/inbound forwarding, Android, and eBPF VMs offline; live coordination-server interop remains unautomated.
+
+See the [Tailscale architecture design](../design/tailscale.md) for control-plane, WireGuard, sharded netstack, and security-boundary details.

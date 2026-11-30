@@ -25,7 +25,8 @@ Prepared for deep review (Risk Class: **High**, per [AGENTS.md](../../../AGENTS.
   17. `0abd30d3` — `docs(tailscale): add Claude deep code-review dossier`
   18. `2792a66c` — `fix(tailscale): repair serde_ipnets, netstack imports, and test cleanups`
   19. `6878d869` — `fix(tailscale): satisfy clippy type_complexity and while_let_loop in core forwarder`
-  20. `HEAD` — `docs: complete English Tailscale documentation and remove Chinese docs`
+  20. `793b20a7` — `docs: complete English Tailscale documentation and remove Chinese docs`
+  21. `HEAD` — `docs(tailscale): document unimplemented and deferred scope`
 
 ## 2. Boundary & Invariant Constraints
 
@@ -95,6 +96,16 @@ Please inspect these high-risk invariants and potential edge cases carefully:
 7. **Feature Matrix Safety:**
    - Check `--no-default-features`, `--features native-api` without `tailscale`, `--features ebpf`, `--features rprx` on/off, Android target gating (`non-unix` / `android` `default_hostname`, `SO_MARK` permissions).
 
+### Known Unimplemented & Deferred Items
+
+- Deliberately omitted by architecture: host `tailscale0` TUN adapter, OS route table mutation, and `/etc/resolv.conf` takeover.
+- Not yet implemented (documented in [tailscale.md](../reference/tailscale.md#not-yet-implemented) and [tailscale design](./tailscale.md#unimplemented-and-deferred-items)):
+  - TS2021 `PacketFilter` / peer capability ACL enforcement (inbound forwarding checks only `advertise_exit_node` / `advertise_routes`).
+  - Peer-to-host local listeners, Tailscale SSH, Taildrop, Serve, and Funnel.
+  - Runtime writable Native API actions (hot-switching `exit_node`, runtime logout/re-auth); `tailscale { ... }` stays `restart-required`.
+  - `advertise_tags` config key, automatic key-expiry rotation loop (`rotate_node_key` helper exists), and `honk-tool` CLI `tailscale` subcommands.
+  - Automated E2E tests against live `controlplane.tailscale.com` or live Headscale servers.
+
 ## 5. Verification Ledger (GitHub Actions CI)
 
 Per [AGENTS.md](../../../AGENTS.md) (`Current validation guidance`), heavy builds and test suites run on GitHub Actions rather than locally on constrained hardware:
@@ -109,6 +120,8 @@ Per [AGENTS.md](../../../AGENTS.md) (`Current validation guidance`), heavy build
 - **Commit `6878d869` (`ci.yml` Run `46373752142` & `android.yml` Run `46373756968`):**
   - `ci.yml` Run `46373752142` **ALL PASSED** (`ci-ok`: `success`): `changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser (conformance + fuzz replay)`, `x86_64 musl release path`, `cargo nextest (aarch64)`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke (release honk-core)`, `Independent feature sets`, `eBPF real VM tests (recent kernel)`, and `eBPF object + real VM kernel tests` (`mechanical PR review` skipped before PR open).
   - `android.yml` Run `46373756968` **ALL PASSED** (6/6 jobs): `build same-revision eBPF object`, `test Android runtime portability`, `test kernel android61-map in VM`, `build honk-core for Android arm64`, `test kernel android66-full in VM`, and `test kernel floor in VM`.
-- **Latest documentation completion & English-only cleanup (`HEAD`):**
-  - Removed `README.zh.md`, `doc/zh/`, `doc/zh-TW/`, `doc/migration/zh/`, and matching `honk-doc-zh-*` entries from `crates/honk-config/conformance/manifest.toml`; updated `doc/README.md`, `README.md`, `how-to-start.md`, `AGENTS.md`, `.github/workflows/{ci,android}.yml`, `.github/pull_request_template.md`, `.agents/rules/configuration.md`, `.agents/skills/honk-{change,config-change}/SKILL.md`, `doc/en/configuration.md`, `doc/en/reference/{api,dialect,tailscale}.md`, and `doc/en/design/{overview,outbound,tailscale}.md`.
-  - Fresh `ci.yml` (`full=true, ebpf=true`) and `android.yml` runs triggered after push to verify `lychee` link check, conformance manifest, and Android packaging.
+- **Documentation cleanup & English-only docs (`793b20a7`, `ci.yml` Run `46377660291` & `android.yml` Run `46377665148`):**
+  - `ci.yml` Run `46377660291`: **12/13 executed jobs passed** (`changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke`, `Independent feature sets`, `x86_64 musl release path`, `eBPF real VM tests (recent kernel)`, `eBPF object + real VM kernel tests`); `cargo nextest (aarch64)` hit 1 failure (`4100/4101 passed`, pre-existing timing-sensitive `honk-core control::tcp_sniff::tests::test_prune_expired_shrinks_oversized_capacity_with_hysteresis`, which passed on `6878d869`).
+  - `android.yml` Run `46377665148`: `build same-revision eBPF object`, `test Android runtime portability`, `build honk-core for Android arm64`, `test kernel android61-map in VM`, and `test kernel floor in VM` passed (`test kernel android66-full in VM` still running at inspection time).
+- **Latest documentation update (`HEAD`):**
+  - Recorded intentional non-goals and currently unimplemented/deferred items in `doc/en/reference/tailscale.md`, `doc/en/design/tailscale.md`, and this dossier.

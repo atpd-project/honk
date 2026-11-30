@@ -40,6 +40,13 @@ flowchart TB
 - **MagicDNS isolation**: [`tailscale://<name>`](../reference/dns.md#uri-schemes-and-defaults) serves `A`/`AAAA`/`PTR`/search-suffix answers directly from memory, projecting resolved tailnet IPs into eBPF `DomainRouting`. While an instance is unready, queries return an error so `DnsCache` never negative-caches `SERVFAIL`.
 - **Reload stability**: all [`tailscale { ... }`](../reference/tailscale.md) fields are marked `restart-required`; routine `routing`, `group`, or DNS reloads keep running engines and `honk.db` identity intact.
 
+## Unimplemented and deferred items
+
+- **Control-plane `PacketFilter` & host-bound services**: `MapSnapshot` does not yet ingest TS2021 `PacketFilter` ACL rules, and `CoreInboundForwarder` gates only destination CIDRs against `advertise_exit_node` / `advertise_routes` rather than terminating Tailscale SSH, Taildrop, Serve, Funnel, or general peer-to-host listeners.
+- **`advertise_tags` and expiry-driven node-key rotation**: `NodeIdentity::rotate_node_key()` is implemented in `honk-tailscale::keys`, whereas automatic key-expiry renewal against TS2021 and `advertise_tags` config fields are deferred.
+- **Runtime control mutations & `honk-tool` integration**: only read-only [`GET /api/v1/x-honk/tailscale`](../reference/api.md#tailscale-status-x-honk) is exposed; hot-swapping `exit_node` / `advertise_*` without restart, HTTP logout triggers, and `honk-tool` tailnet inspection subcommands remain unimplemented.
+- **Live SaaS / Headscale interoperability tests**: CI tests use loopback TS2021/DERP/STUN servers and deterministic in-memory packet impairment rather than live internet accounts.
+
 ## Related docs
 
 - [Tailscale configuration reference](../reference/tailscale.md)

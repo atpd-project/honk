@@ -88,7 +88,26 @@ async fn derp_frame_roundtrip_and_relay() {
             .await
             .unwrap();
         let client_info = read_frame(&mut tls).await.unwrap();
-        assert!(matches!(client_info, DerpFrame::ClientInfo { .. }));
+        let DerpFrame::ClientInfo {
+            client_key,
+            payload,
+        } = client_info
+        else {
+            panic!("expected ClientInfo, got {client_info:?}");
+        };
+        // The Go server opens this with nacl box.Open(nonce || box, clientKey, serverPrivate).
+        use crypto_box::aead::Aead as _;
+        let opened = crypto_box::SalsaBox::new(
+            &crypto_box::PublicKey::from(client_key),
+            &crypto_box::SecretKey::from(server_key.private),
+        )
+        .decrypt(
+            crypto_box::Nonce::from_slice(&payload[..24]),
+            &payload[24..],
+        )
+        .expect("ClientInfo must be a NaCl box");
+        let info: serde_json::Value = serde_json::from_slice(&opened).unwrap();
+        assert_eq!(info["version"], 2);
         write_frame(&mut tls, &DerpFrame::ServerInfo(Bytes::from_static(b"{}")))
             .await
             .unwrap();

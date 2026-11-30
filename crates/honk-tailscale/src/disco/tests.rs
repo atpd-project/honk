@@ -70,3 +70,38 @@ fn disco_promotes_direct_endpoint_and_falls_back_to_derp() {
     assert_eq!(sender, alice.public);
     assert_eq!(decoded, ping);
 }
+
+/// Pins the `disco` package layout: magic, sender key, 24-byte nonce, then a NaCl box over
+/// `[type, version, body...]` with 16-byte IPs and big-endian ports.
+#[test]
+fn disco_wire_format_matches_tailscale() {
+    use crypto_box::aead::Aead as _;
+    let alice = KeyPair32::generate();
+    let bob = KeyPair32::generate();
+    let src: SocketAddr = "203.0.113.7:41641".parse().unwrap();
+    let pong = DiscoMessage::Pong {
+        tx_id: [9; 12],
+        src,
+    };
+    let wire = seal_disco_message(&alice.private, &alice.public, &bob.public, &pong).unwrap();
+    assert_eq!(&wire[..6], &DISCO_MAGIC);
+    assert_eq!(&wire[6..38], &alice.public);
+    let plain = crypto_box::SalsaBox::new(
+        &crypto_box::PublicKey::from(alice.public),
+        &crypto_box::SecretKey::from(bob.private),
+    )
+    .decrypt(crypto_box::Nonce::from_slice(&wire[38..62]), &wire[62..])
+    .unwrap();
+    let mut expected = vec![0x02, 0x00];
+    expected.extend_from_slice(&[9; 12]);
+    expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 203, 0, 113, 7]);
+    expected.extend_from_slice(&41641u16.to_be_bytes());
+    assert_eq!(plain, expected);
+
+    let cmm = DiscoMessage::CallMeMaybe {
+        my_endpoints: vec![src, "[2001:db8::1]:41641".parse().unwrap()],
+    };
+    let wire = seal_disco_message(&alice.private, &alice.public, &bob.public, &cmm).unwrap();
+    assert_eq!(open_disco_message(&bob.private, &wire).unwrap().1, cmm);
+    assert_eq!(disco_sender(&wire), Some(alice.public));
+}

@@ -22,7 +22,8 @@ use url::Url;
 use crate::keys::NodeIdentity;
 use crate::transport::{AsyncReadWrite, TailscaleTransport};
 
-use noise::{NoiseStream, TS2021_UPGRADE_PROTOCOL};
+use base64::Engine as _;
+use noise::{Prepend, TS2021_HANDSHAKE_HEADER, TS2021_UPGRADE_PROTOCOL};
 use types::{
     MapAccumulator, WireControlPublicKey, WireHostinfo, WireMapRequest, WireMapResponse,
     WireRegisterAuth, WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
@@ -138,21 +139,31 @@ impl ControlSession {
     ) -> anyhow::Result<h2::client::SendRequest<Bytes>> {
         let mut stream = endpoint.connect(self.transport.as_ref()).await?;
         let path = endpoint.joined_path("/ts2021");
+        let (init, handshake) = noise::client_initiation(
+            &self.identity.machine.private,
+            server_pub,
+            CAPABILITY_VERSION as u16,
+        )?;
+        let init_b64 = base64::engine::general_purpose::STANDARD.encode(&init);
         let req = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}\r\nUpgrade: {TS2021_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nUpgrade: {TS2021_UPGRADE_PROTOCOL}\r\nConnection: upgrade\r\n{TS2021_HANDSHAKE_HEADER}: {init_b64}\r\nContent-Length: 0\r\n\r\n",
             endpoint.host_header()
         );
         stream.write_all(req.as_bytes()).await?;
         stream.flush().await?;
 
-        let (status, _headers, _trailing) = read_http_response_head(&mut *stream).await?;
+        let (status, _headers, trailing) = read_http_response_head(&mut *stream).await?;
         if status != 101 {
             anyhow::bail!("POST {path} upgrade returned HTTP {status}");
         }
 
-        let noise = NoiseStream::connect_client(stream, &self.identity.machine.private, server_pub)
+        let noise = handshake
+            .finish(Prepend::new(trailing, stream))
             .await
             .context("TS2021 Noise_IK handshake failed")?;
+        let noise = noise::skip_early_payload(noise)
+            .await
+            .context("TS2021 early payload")?;
 
         let (send_req, connection) = h2::client::handshake(noise)
             .await

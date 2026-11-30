@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 
-use super::noise::{NoiseStream, TS2021_UPGRADE_PROTOCOL};
+use super::noise::{TS2021_HANDSHAKE_HEADER, TS2021_UPGRADE_PROTOCOL, accept_server};
 use super::types::{
     DerpMap, DerpNode, DerpRegion, WireDnsConfig, WireMapRequest, WireMapResponse, WireNode,
     WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
@@ -133,9 +133,30 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                         return;
                     }
                     let _ = stream.flush().await;
-                    let Ok(noise) = NoiseStream::accept_server(stream, &priv_bytes).await else {
+                    let header = format!("{}:", TS2021_HANDSHAKE_HEADER.to_ascii_lowercase());
+                    let Some(init) = req.lines().find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower.starts_with(&header).then(|| {
+                            base64::Engine::decode(
+                                &base64::engine::general_purpose::STANDARD,
+                                line[header.len()..].trim(),
+                            )
+                        })
+                    }) else {
                         return;
                     };
+                    let Ok(init) = init else { return };
+                    let Ok(mut noise) = accept_server(stream, &priv_bytes, &init).await else {
+                        return;
+                    };
+                    // Like the Go control server: EarlyNoise precedes the HTTP/2 preface.
+                    let early = br#"{"NodeKeyChallenge":"chalpub:00"}"#;
+                    let mut framed = b"\xff\xff\xffTS".to_vec();
+                    framed.extend_from_slice(&(early.len() as u32).to_be_bytes());
+                    framed.extend_from_slice(early);
+                    if noise.write_all(&framed).await.is_err() {
+                        return;
+                    }
                     let Ok(mut conn) = h2::server::handshake(noise).await else {
                         return;
                     };

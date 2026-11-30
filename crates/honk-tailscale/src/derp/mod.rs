@@ -11,19 +11,17 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use blake2::{Blake2s256, Digest as _};
 use boring::ssl::{SslConnector, SslMethod};
 use boring::x509::X509;
 use bytes::Bytes;
-use chacha20poly1305::aead::{Aead as _, KeyInit as _};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use crypto_box::SalsaBox;
+use crypto_box::aead::Aead as _;
 use parking_lot::RwLock;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
-use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::control::{DerpMap, DerpNode, DerpRegion};
 use crate::keys::NodeIdentity;
@@ -350,31 +348,25 @@ async fn connect_and_handshake(
     Ok(stream)
 }
 
+/// `derp.clientInfo`, NaCl-boxed from the node key to the server key as `nonce || box`.
 fn seal_client_info(client_priv: &[u8; 32], server_pub: &[u8; 32]) -> Result<Bytes, DerpError> {
-    let secret = StaticSecret::from(*client_priv);
-    let peer = PublicKey::from(*server_pub);
-    let shared = secret.diffie_hellman(&peer);
-    let mut hasher = Blake2s256::new();
-    hasher.update(b"honk-derp-client-info");
-    hasher.update(shared.as_bytes());
-    let key: [u8; 32] = hasher.finalize().into();
-
-    let mut nonce_bytes = [0u8; 24];
+    let mut nonce = [0u8; 24];
     SystemRandom::new()
-        .fill(&mut nonce_bytes)
+        .fill(&mut nonce)
         .map_err(|_| DerpError::Protocol("RNG failed sealing DERP ClientInfo".into()))?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&key)
-        .map_err(|_| DerpError::Protocol("invalid AEAD key".into()))?;
-    let body = br#"{"Version":2,"CanAckPings":true}"#;
-    let encrypted = cipher
-        .encrypt(&XNonce::from(nonce_bytes), body.as_slice())
-        .map_err(|_| DerpError::Protocol("AEAD encrypt failed".into()))?;
-
-    let mut out = Vec::with_capacity(24 + encrypted.len());
-    out.extend_from_slice(&nonce_bytes);
-    out.extend_from_slice(&encrypted);
+    let sealed = SalsaBox::new(
+        &crypto_box::PublicKey::from(*server_pub),
+        &crypto_box::SecretKey::from(*client_priv),
+    )
+    .encrypt(&crypto_box::Nonce::from(nonce), CLIENT_INFO_JSON)
+    .map_err(|_| DerpError::Protocol("DERP ClientInfo seal failed".into()))?;
+    let mut out = Vec::with_capacity(nonce.len() + sealed.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
     Ok(Bytes::from(out))
 }
+
+const CLIENT_INFO_JSON: &[u8] = br#"{"version":2,"CanAckPings":true}"#;
 
 async fn read_101_upgrade<R: tokio::io::AsyncRead + Unpin + ?Sized>(
     stream: &mut R,

@@ -18,8 +18,8 @@ use crate::control::{
 };
 use crate::derp::DerpPool;
 use crate::disco::{
-    DiscoMessage, PathSelector, PeerRoute, UdpProbeSockets, is_disco_packet, open_disco_message,
-    seal_disco_message, stun,
+    DiscoMessage, PathSelector, PeerRoute, UdpProbeSockets, disco_sender, is_disco_packet,
+    open_disco_message, seal_disco_message, stun,
 };
 use crate::filter::{PROTO_TCP, PROTO_UDP, PacketFilter};
 use crate::keys::NodeIdentity;
@@ -841,14 +841,19 @@ async fn handle_disco_inbound(
     v4_sock: Option<&tokio::net::UdpSocket>,
     v6_sock: Option<&tokio::net::UdpSocket>,
 ) {
+    // Unknown senders are dropped before the DH, and never get a Pong to a spoofable source.
+    let Some(peer_key) =
+        disco_sender(pkt).and_then(|sender| inner.disco_to_node.read().get(&sender).copied())
+    else {
+        return;
+    };
     let Some((sender_disco_pub, msg)) = open_disco_message(&inner.identity.disco.private, pkt)
     else {
         return;
     };
-    let peer_node_key = inner.disco_to_node.read().get(&sender_disco_pub).copied();
 
     match msg {
-        DiscoMessage::Ping { tx_id, node_key } => {
+        DiscoMessage::Ping { tx_id, .. } => {
             let src =
                 src_addr.unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
             let pong = DiscoMessage::Pong { tx_id, src };
@@ -861,7 +866,7 @@ async fn handle_disco_inbound(
                 if let Some(addr) = src_addr {
                     send_udp_packet(v4_sock, v6_sock, &sealed, addr).await;
                 } else {
-                    let target_key = peer_node_key.unwrap_or(node_key);
+                    let target_key = peer_key;
                     let region = derp_region.or_else(|| {
                         inner
                             .peer_disco
@@ -876,12 +881,10 @@ async fn handle_disco_inbound(
             }
         }
         DiscoMessage::Pong { tx_id, .. } => {
-            let Some(peer_key) = peer_node_key else {
-                return;
-            };
             let pending = inner.pending_pings.lock().remove(&tx_id);
             if let Some(ping) = pending
                 && ping.peer_key == peer_key
+                && src_addr.is_none_or(|from| from == ping.probe_addr)
             {
                 let now = Instant::now();
                 let rtt = now.saturating_duration_since(ping.sent_at);
@@ -892,9 +895,6 @@ async fn handle_disco_inbound(
             }
         }
         DiscoMessage::CallMeMaybe { my_endpoints } => {
-            let Some(peer_key) = peer_node_key else {
-                return;
-            };
             let disco_pub = sender_disco_pub;
             let targets: Vec<SocketAddr> = {
                 let mut paths = inner.paths.lock();

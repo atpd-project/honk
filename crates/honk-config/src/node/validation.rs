@@ -135,6 +135,10 @@ impl Node {
         if self.name.is_empty() {
             return Err(invalid(Some("name"), "node name must not be empty"));
         }
+        // A tailscale node stands for its instance, which owns endpoints and dialing.
+        if matches!(self.outbound, OutboundConfig::Tailscale) {
+            return Ok(());
+        }
         if let Some(hops) = self.chain_hops() {
             return self.validate_chain(hops);
         }

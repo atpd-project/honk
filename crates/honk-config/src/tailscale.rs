@@ -157,6 +157,15 @@ mod tests {
     use crate::types::DnsProtocol;
 
     #[test]
+    fn builtin_tailscale_node_passes_runtime_admission() {
+        let mut cfg = parse_dae_config("tailscale {\n  ts0 {\n    auth_key: 'tskey-x'\n  }\n}\n")
+            .expect("parse tailscale config");
+        cfg.ensure_builtin_nodes();
+        crate::node::validate_node_collection(&cfg.nodes)
+            .expect("the runtime registry admits configured tailscale instances");
+    }
+
+    #[test]
     fn parses_tailscale_section_and_dns_scheme() {
         let input = r#"
             tailscale {

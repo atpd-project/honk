@@ -101,7 +101,7 @@ Please inspect these high-risk invariants and potential edge cases carefully:
 
 - Deliberately omitted by architecture: host `tailscale0` TUN adapter, OS route table mutation, and `/etc/resolv.conf` takeover.
 - Not yet implemented (documented in [tailscale.md](../reference/tailscale.md#not-yet-implemented) and [tailscale design](./tailscale.md#unimplemented-and-deferred-items)):
-  - TS2021 `PacketFilter` / peer capability ACL enforcement (inbound forwarding checks only `advertise_exit_node` / `advertise_routes`).
+  - Peer capability ACLs (`cap:` selectors match nothing; the TS2021 `PacketFilter` itself is enforced).
   - Peer-to-host local listeners, Tailscale SSH, Taildrop, Serve, and Funnel.
   - Runtime writable Native API actions (hot-switching `exit_node`, runtime logout/re-auth); `tailscale { ... }` stays `restart-required`.
   - `advertise_tags` config key, automatic key-expiry rotation loop (`rotate_node_key` helper exists), and `honk-tool` CLI `tailscale` subcommands.

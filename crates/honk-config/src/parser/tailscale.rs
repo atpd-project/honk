@@ -8,17 +8,9 @@ fn parse_bool_field(
     field: &'static str,
     val_text: Text<'_, '_>,
     raw: &str,
+    message: &'static str,
 ) -> Result<bool, crate::error::DetailedConfigError> {
-    if let Some(val) = strict_bool(raw) {
-        return Ok(val);
-    }
-    let msg = format!("{field} must be true or false");
-    Err(scalar_error(
-        val_text,
-        "invalid-tailscale-bool",
-        field,
-        &msg,
-    ))
+    strict_bool(raw).ok_or_else(|| scalar_error(val_text, "invalid-tailscale-bool", field, message))
 }
 
 pub(super) fn parse_tailscale_section(
@@ -81,15 +73,28 @@ pub(super) fn parse_tailscale_section(
                     "detour" => detour = (!unquoted.is_empty()).then_some(unquoted),
                     "exit_node" => exit_node = (!unquoted.is_empty()).then_some(unquoted),
                     "ephemeral" => {
-                        ephemeral = parse_bool_field("tailscale.ephemeral", val_text, &unquoted)?;
+                        ephemeral = parse_bool_field(
+                            "tailscale.ephemeral",
+                            val_text,
+                            &unquoted,
+                            "ephemeral must be true or false",
+                        )?;
                     }
                     "accept_routes" => {
-                        accept_routes =
-                            parse_bool_field("tailscale.accept_routes", val_text, &unquoted)?;
+                        accept_routes = parse_bool_field(
+                            "tailscale.accept_routes",
+                            val_text,
+                            &unquoted,
+                            "accept_routes must be true or false",
+                        )?;
                     }
                     "advertise_exit_node" => {
-                        advertise_exit_node =
-                            parse_bool_field("tailscale.advertise_exit_node", val_text, &unquoted)?;
+                        advertise_exit_node = parse_bool_field(
+                            "tailscale.advertise_exit_node",
+                            val_text,
+                            &unquoted,
+                            "advertise_exit_node must be true or false",
+                        )?;
                     }
                     "advertise_routes" => {
                         for part in unquoted.split(',').map(str::trim).filter(|s| !s.is_empty()) {

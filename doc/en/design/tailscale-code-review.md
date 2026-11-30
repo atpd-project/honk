@@ -22,6 +22,9 @@ Prepared for deep review (Risk Class: **High**, per [AGENTS.md](../../../AGENTS.
   14. `acca9c20` — `feat(config): add tailscale exit_node and advertise_routes options`
   15. `48666949` — `feat(tailscale): add exit_node, dynamic endpoints, and passive inbound stack`
   16. `eb9105de` — `feat(core): wire Tailscale exit_node and inbound subnet/exit forwarding`
+  17. `0abd30d3` — `docs(tailscale): add Claude deep code-review dossier`
+  18. `2792a66c` — `fix(tailscale): repair serde_ipnets, netstack imports, and test cleanups`
+  19. `HEAD` — `fix(tailscale): satisfy clippy type_complexity and while_let_loop in core forwarder`
 
 ## 2. Boundary & Invariant Constraints
 
@@ -98,6 +101,9 @@ Per [AGENTS.md](../../../AGENTS.md) (`Current validation guidance`), heavy build
 - **Previous commit `eba4c593` (`ci.yml` Run `46369280071`):**
   - Passed: `changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser`, `eBPF feature compile guard`, `DNS smoke`, `cargo nextest (workspace)`, `cargo nextest (aarch64)`, `Independent feature sets`, `x86_64 musl release path`, `eBPF object + real VM kernel tests`.
   - Android workflow (`android.yml` Run `46369284597` on `eba4c593`): triggered and running (`build same-revision eBPF object` passed; remaining Android/VM jobs queued/running at handoff).
-- **Latest commits (`acca9c20..eb9105de` + this review doc):**
-  - Formatted locally with `cargo fmt --all -- --check`.
-  - Full workspace, feature-matrix, musl, Android, docs, and eBPF VM verification delegated to GitHub Actions CI after push.
+- **Commit `2792a66c` (`ci.yml` Run `46371991789` & `android.yml` Run `46371996335`):**
+  - Passed in `46371991789`: `changes`, `docs`, `dae-config parser (conformance + fuzz replay)`, `x86_64 musl release path`, `cargo nextest (aarch64)`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke (release honk-core)`, `Independent feature sets`. (`eBPF real VM tests (recent kernel)` and `eBPF object + real VM kernel tests` were still in progress at inspection time.)
+  - Failed in `46371991789`: `fmt + clippy` (ID `141690802187`) due to two clippy warnings in `crates/honk-core/src/tailscale/mod.rs` (`clippy::type_complexity` on `CoreInboundForwarder::udp_nat` and `clippy::while_let_loop` in its UDP reader task); `cargo fmt --all -- --check` passed.
+  - Passed in `46371996335` at inspection time: `build same-revision eBPF object`, `test Android runtime portability`, `test kernel android61-map in VM` (remaining Android arm64 / VM jobs still running).
+- **Latest Clippy fix + this doc update:**
+  - Formatted locally with `cargo fmt --all -- --check`; fresh `ci.yml` (`full=true, ebpf=true`) and `android.yml` runs triggered after push.

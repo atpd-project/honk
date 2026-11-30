@@ -198,11 +198,13 @@ impl TailscaleTransport for CoreTailscaleTransport {
 const MAX_INBOUND_UDP_NAT: usize = 512;
 const INBOUND_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+type InboundUdpNatMap = Arc<Mutex<HashMap<(SocketAddr, SocketAddr), Arc<tokio::net::UdpSocket>>>>;
+
 struct CoreInboundForwarder {
     instance: String,
     advertise_exit_node: bool,
     advertise_routes: Vec<IpNet>,
-    udp_nat: Arc<Mutex<HashMap<(SocketAddr, SocketAddr), Arc<tokio::net::UdpSocket>>>>,
+    udp_nat: InboundUdpNatMap,
 }
 
 impl CoreInboundForwarder {
@@ -281,19 +283,12 @@ impl TailscaleInboundHandler for CoreInboundForwarder {
                 let reader_sock = Arc::clone(&sock);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
-                    loop {
-                        match tokio::time::timeout(
-                            INBOUND_UDP_IDLE_TIMEOUT,
-                            reader_sock.recv(&mut buf),
-                        )
-                        .await
-                        {
-                            Ok(Ok(n)) => {
-                                if netstack.send_udp_packet(dst, src, &buf[..n]).is_err() {
-                                    break;
-                                }
-                            }
-                            _ => break,
+                    while let Ok(Ok(n)) =
+                        tokio::time::timeout(INBOUND_UDP_IDLE_TIMEOUT, reader_sock.recv(&mut buf))
+                            .await
+                    {
+                        if netstack.send_udp_packet(dst, src, &buf[..n]).is_err() {
+                            break;
                         }
                     }
                     nat_map.lock().remove(&key);

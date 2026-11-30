@@ -72,8 +72,10 @@ pub enum AuthEvent {
     Authenticated,
     /// Interactive browser/OIDC confirmation is pending at `url`.
     NeedsInteractiveAuth { url: String },
-    /// Control session lost connectivity or failed admission.
+    /// Control session lost connectivity; established peer state stays usable.
     Disconnected(String),
+    /// Control refused this node's registration; the tailnet is no longer authorized.
+    Rejected(String),
 }
 
 /// Peer descriptor materialized from `MapResponse`.

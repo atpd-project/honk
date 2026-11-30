@@ -1002,3 +1002,34 @@ async fn set_exit_node_switches_peers_clears_and_rejects_invalid_atomically() {
     assert!(matches!(conflict, ExitNodeUpdateError::Conflict(_)));
     adv_engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn control_disconnect_keeps_data_plane_ready_until_rejection() {
+    let transport = Arc::new(MarkedDirectTransport::new(0x100, None));
+    let (_engine, handle, tx) =
+        TailscaleEngine::from_manual_snapshot_for_tests(NodeIdentity::generate(), transport, None);
+    tx.send(ControlEvent::Map(MapSnapshot {
+        packet_filter: allow_all_filter(),
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(handle.is_ready());
+
+    tx.send(ControlEvent::Auth(AuthEvent::Disconnected("reset".into())))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        handle.is_ready(),
+        "a control reconnect must not stop the tailnet"
+    );
+
+    tx.send(ControlEvent::Auth(AuthEvent::Rejected("denied".into())))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!handle.is_ready());
+}

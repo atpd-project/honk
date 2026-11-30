@@ -46,6 +46,10 @@ const AUTH_FOLLOWUP_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const KEY_ROTATE_LEEWAY_SECS: i64 = 300;
 const KEY_ROTATE_MIN_INTERVAL: Duration = Duration::from_secs(60);
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct RegistrationRejected(&'static str);
+
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -126,9 +130,12 @@ impl ControlSession {
                     if events.is_closed() {
                         return Ok(());
                     }
-                    let _ = events
-                        .send(ControlEvent::Auth(AuthEvent::Disconnected(err.to_string())))
-                        .await;
+                    let event = if err.is::<RegistrationRejected>() {
+                        AuthEvent::Rejected(err.to_string())
+                    } else {
+                        AuthEvent::Disconnected(err.to_string())
+                    };
+                    let _ = events.send(ControlEvent::Auth(event)).await;
                     tokio::select! {
                         _ = tokio::time::sleep(backoff) => {}
                         _ = events.closed() => return Ok(()),
@@ -290,9 +297,12 @@ impl ControlSession {
                 continue;
             }
             if reg.node_key_expired {
-                anyhow::bail!("control plane rejected rotated NodeKey");
+                return Err(RegistrationRejected("control plane rejected rotated NodeKey").into());
             }
-            anyhow::bail!("control plane rejected registration without AuthURL");
+            return Err(RegistrationRejected(
+                "control plane rejected registration without AuthURL",
+            )
+            .into());
         }
     }
 

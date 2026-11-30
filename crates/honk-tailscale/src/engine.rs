@@ -719,7 +719,9 @@ impl TailscaleEngine {
                             Some(ControlEvent::Auth(AuthEvent::Authenticated)) => {
                                 coord_inner.view.write().auth_url = None;
                             }
-                            Some(ControlEvent::Auth(AuthEvent::Disconnected(_))) => {
+                            // Peer sessions outlive the control connection, as in tailscaled.
+                            Some(ControlEvent::Auth(AuthEvent::Disconnected(_))) => {}
+                            Some(ControlEvent::Auth(AuthEvent::Rejected(_))) => {
                                 let mut view = coord_inner.view.write();
                                 view.ready = false;
                                 let _ = coord_inner.ready_tx.send(false);

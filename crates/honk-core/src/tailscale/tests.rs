@@ -401,3 +401,28 @@ async fn core_inbound_forwarder_follows_routing_rules() {
     ns_client.shutdown().await;
     ns_server.shutdown().await;
 }
+
+#[tokio::test]
+async fn detour_never_rides_a_tailscale_outbound() {
+    let mut cfg = parse_dae_config(
+        r#"
+        tailscale {
+            ts0 {
+                auth_key: 'tskey-a'
+            }
+        }
+        routing {
+            fallback: direct
+        }
+        "#,
+    )
+    .unwrap();
+    cfg.ensure_builtin_nodes();
+    let transport = CoreTailscaleTransport::with_outbounds(Some("ts0".into()), outbounds_for(&cfg));
+    let err = transport
+        .connect_tcp("192.0.2.1:443".parse().unwrap(), Duration::from_secs(1))
+        .await
+        .err()
+        .expect("a detour through a tailnet must be refused");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+}

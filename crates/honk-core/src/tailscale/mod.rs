@@ -127,6 +127,7 @@ impl TailscaleTransport for CoreTailscaleTransport {
             return dial_routed(
                 outbounds,
                 Some(detour),
+                &|_| true,
                 "tailscale.detour",
                 "tailscale transport",
                 addr,
@@ -168,9 +169,12 @@ impl TailscaleTransport for CoreTailscaleTransport {
 }
 
 /// Dial `addr` through `detour`, or through the routing rules when `detour` is `None`.
+/// `refuse_tailscale` names Tailscale nodes this dial must not ride: a control/DERP detour cannot
+/// depend on any tailnet, and inbound forwarding must not loop back into its own instance.
 async fn dial_routed(
     outbounds: &SharedOutbounds,
     detour: Option<&str>,
+    refuse_tailscale: &(dyn Fn(&str) -> bool + Sync),
     setting: &str,
     purpose: &str,
     addr: SocketAddr,
@@ -196,6 +200,18 @@ async fn dial_routed(
             format!("{purpose} to {addr} resolved to block"),
         )),
         Route::Proxy { proxy, .. } => {
+            let node = &proxy.target.node;
+            if matches!(node.protocol(), honk_config::types::NodeProtocol::Tailscale)
+                && refuse_tailscale(&node.name)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{purpose} to {addr} would loop through tailscale '{}'",
+                        node.name
+                    ),
+                ));
+            }
             let tunnel = proxy
                 .tunnel(&outbounds.proxy_registry, (&host, port))
                 .map_err(|err| io::Error::other(err.to_string()))?;
@@ -328,6 +344,7 @@ impl TailscaleInboundHandler for CoreInboundForwarder {
         let upstream = match dial_routed(
             outbounds,
             None,
+            &|name| name == self.instance.as_str(),
             "tailscale.inbound",
             "tailscale inbound",
             dst,

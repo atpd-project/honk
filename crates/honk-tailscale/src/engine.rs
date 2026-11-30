@@ -1,5 +1,6 @@
 //! Tailscale runtime engine orchestrating TS2021 control, DERP, Disco, `gotatun`, and `ShardedNetstack`.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,14 +9,18 @@ use anyhow::anyhow;
 use bytes::Bytes;
 use ipnet::IpNet;
 use parking_lot::{Mutex, RwLock};
-use tokio::sync::{mpsc, watch};
+use ring::rand::{SecureRandom as _, SystemRandom};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::control::{
-    AuthEvent, ControlConfig, ControlEvent, ControlSession, DnsMapConfig, MapSnapshot,
+    AuthEvent, ControlConfig, ControlEvent, ControlSession, DnsMapConfig, MapSnapshot, PeerInfo,
 };
 use crate::derp::DerpPool;
-use crate::disco::{PathSelector, PeerRoute, UdpProbeSockets, is_disco_packet};
+use crate::disco::{
+    DiscoMessage, PathSelector, PeerRoute, UdpProbeSockets, is_disco_packet, open_disco_message,
+    seal_disco_message, stun,
+};
 use crate::keys::NodeIdentity;
 use crate::netstack::{L3PacketSink, NetstackError, NetstackUdpSocket, ShardedNetstack};
 use crate::transport::{AsyncReadWrite, TailscaleTransport};
@@ -26,6 +31,21 @@ use crate::wg::{WgInboundAction, WgRouter};
 mod engine_tests;
 
 pub const TAILSCALE_MTU: u16 = 1280;
+const DISCO_PROBE_INTERVAL: Duration = Duration::from_secs(10);
+const PROBE_EXPIRY: Duration = Duration::from_secs(10);
+const MAX_OBSERVED_ENDPOINTS: usize = 16;
+
+/// Runtime path status summary for a single tailnet peer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerPathSummary {
+    pub id: u64,
+    pub name: String,
+    pub online: bool,
+    pub addresses: Vec<IpNet>,
+    pub allowed_ips: Vec<IpNet>,
+    pub route: Option<PeerRoute>,
+    pub direct_rtt: Option<Duration>,
+}
 
 /// DNS answer materialized from the control-plane MagicDNS table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,15 +65,23 @@ struct RuntimeView {
     auth_url: Option<String>,
     self_addresses: Vec<IpNet>,
     dns: Option<DnsMapConfig>,
+    peers: Vec<PeerInfo>,
     peers_by_ip: Vec<(IpAddr, String)>,
 }
 
 struct EngineInner {
-    _identity: NodeIdentity,
+    identity: NodeIdentity,
+    accept_routes: bool,
     wg: Arc<WgRouter>,
     netstack: Arc<ShardedNetstack>,
     derp: Arc<DerpPool>,
     paths: Mutex<PathSelector>,
+    peer_disco: RwLock<HashMap<[u8; 32], ([u8; 32], Option<u16>)>>,
+    disco_to_node: RwLock<HashMap<[u8; 32], [u8; 32]>>,
+    pending_pings: Mutex<HashMap<[u8; 12], ([u8; 32], SocketAddr, Instant)>>,
+    pending_stuns: Mutex<HashMap<[u8; 12], Instant>>,
+    observed_endpoints: RwLock<Vec<SocketAddr>>,
+    probe_notify: Notify,
     view: RwLock<RuntimeView>,
     ready_tx: watch::Sender<bool>,
     shutdown_tx: watch::Sender<bool>,
@@ -200,6 +228,34 @@ impl TailscaleHandle {
         &self.inner.wg
     }
 
+    /// Return STUN-observed public endpoints discovered by this instance.
+    pub fn observed_endpoints(&self) -> Vec<SocketAddr> {
+        self.inner.observed_endpoints.read().clone()
+    }
+
+    /// Return a point-in-time summary of peers and their active DERP/direct paths.
+    pub fn peer_summaries(&self) -> Vec<PeerPathSummary> {
+        let peers = self.inner.view.read().peers.clone();
+        let now = Instant::now();
+        let paths = self.inner.paths.lock();
+        peers
+            .into_iter()
+            .map(|peer| {
+                let route = paths.select_route(&peer.node_key, now);
+                let direct_rtt = paths.direct_rtt(&peer.node_key);
+                PeerPathSummary {
+                    id: peer.id,
+                    name: peer.name,
+                    online: peer.online,
+                    addresses: peer.addresses,
+                    allowed_ips: peer.allowed_ips,
+                    route,
+                    direct_rtt,
+                }
+            })
+            .collect()
+    }
+
     /// Signal background workers to stop and close the netstack + DERP pool.
     pub async fn shutdown(&self) {
         let _ = self.inner.shutdown_tx.send(true);
@@ -246,9 +302,10 @@ impl TailscaleEngine {
         identity: NodeIdentity,
         transport: Arc<dyn TailscaleTransport>,
     ) -> (Self, TailscaleHandle) {
+        let accept_routes = config.accept_routes;
         let (event_tx, event_rx) = mpsc::channel(64);
         let (engine, handle) =
-            Self::spawn_with_events(identity.clone(), transport.clone(), event_rx);
+            Self::spawn_with_events(identity.clone(), accept_routes, transport.clone(), event_rx);
         let mut session = ControlSession::new(config, identity, transport);
         let mut shutdown_rx = engine.inner.shutdown_tx.subscribe();
         let ctrl_task = tokio::spawn(async move {
@@ -267,8 +324,19 @@ impl TailscaleEngine {
         transport: Arc<dyn TailscaleTransport>,
         initial: Option<MapSnapshot>,
     ) -> (Self, TailscaleHandle, mpsc::Sender<ControlEvent>) {
+        Self::from_manual_snapshot_for_tests_with_accept_routes(identity, false, transport, initial)
+    }
+
+    /// Construct a manual-snapshot engine with explicit `accept_routes` control (for tests).
+    pub fn from_manual_snapshot_for_tests_with_accept_routes(
+        identity: NodeIdentity,
+        accept_routes: bool,
+        transport: Arc<dyn TailscaleTransport>,
+        initial: Option<MapSnapshot>,
+    ) -> (Self, TailscaleHandle, mpsc::Sender<ControlEvent>) {
         let (event_tx, event_rx) = mpsc::channel(64);
-        let (engine, handle) = Self::spawn_with_events(identity, transport, event_rx);
+        let (engine, handle) =
+            Self::spawn_with_events(identity, accept_routes, transport, event_rx);
         if let Some(snap) = initial {
             apply_map_snapshot(&engine.inner, snap);
         }
@@ -277,6 +345,7 @@ impl TailscaleEngine {
 
     fn spawn_with_events(
         identity: NodeIdentity,
+        accept_routes: bool,
         transport: Arc<dyn TailscaleTransport>,
         mut event_rx: mpsc::Receiver<ControlEvent>,
     ) -> (Self, TailscaleHandle) {
@@ -292,11 +361,18 @@ impl TailscaleEngine {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let inner = Arc::new(EngineInner {
-            _identity: identity,
+            identity,
+            accept_routes,
             wg,
             netstack,
             derp,
             paths: Mutex::new(PathSelector::new(Duration::from_secs(20))),
+            peer_disco: RwLock::new(HashMap::new()),
+            disco_to_node: RwLock::new(HashMap::new()),
+            pending_pings: Mutex::new(HashMap::new()),
+            pending_stuns: Mutex::new(HashMap::new()),
+            observed_endpoints: RwLock::new(Vec::new()),
+            probe_notify: Notify::new(),
             view: RwLock::new(RuntimeView::default()),
             ready_tx,
             shutdown_tx,
@@ -329,6 +405,7 @@ impl TailscaleEngine {
                             Some(ControlEvent::Map(snap)) => {
                                 apply_map_snapshot(&coord_inner, snap.clone());
                                 coord_inner.derp.update_map(&snap.derp_map).await;
+                                coord_inner.probe_notify.notify_one();
                             }
                             None => return,
                         }
@@ -338,21 +415,41 @@ impl TailscaleEngine {
             }
         }));
 
-        // Outbound/inbound DERP & UDP packet pump
+        // Outbound/inbound DERP, STUN, Disco & IPv4/IPv6 UDP packet pump
         let pump_inner = inner.clone();
         tasks.push(tokio::spawn(async move {
             let udp = UdpProbeSockets::bind(transport.as_ref()).await.ok();
             let v4_sock = udp.as_ref().map(|u| u.v4.clone());
+            let v6_sock = udp.and_then(|u| u.v6);
             let mut v4_buf = vec![0u8; 4096];
+            let mut v6_buf = vec![0u8; 4096];
             let mut timer_interval = tokio::time::interval(Duration::from_millis(250));
+            let mut last_probe_at: Option<Instant> = None;
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => return,
                     Some((peer_key, pkt)) = out_rx.recv() => {
-                        dispatch_to_peer(&pump_inner, v4_sock.as_deref(), peer_key, &pkt).await;
+                        dispatch_to_peer(
+                            &pump_inner,
+                            v4_sock.as_deref(),
+                            v6_sock.as_deref(),
+                            peer_key,
+                            &pkt,
+                        )
+                        .await;
                     }
-                    Some((_region, src_key, pkt)) = pump_inner.derp.recv_packet() => {
-                        if !is_disco_packet(&pkt) {
+                    Some((region, src_key, pkt)) = pump_inner.derp.recv_packet() => {
+                        if is_disco_packet(&pkt) {
+                            handle_disco_inbound(
+                                &pump_inner,
+                                &pkt,
+                                None,
+                                Some(region),
+                                v4_sock.as_deref(),
+                                v6_sock.as_deref(),
+                            )
+                            .await;
+                        } else {
                             process_wg_inbound(&pump_inner, Some(src_key), &pkt, &out_tx);
                         }
                     }
@@ -362,16 +459,56 @@ impl TailscaleEngine {
                             None => std::future::pending().await,
                         }
                     } => {
-                        let pkt = &v4_buf[..len];
-                        if !is_disco_packet(pkt) {
-                            let _ = src_addr;
-                            process_wg_inbound(&pump_inner, None, pkt, &out_tx);
+                        handle_udp_inbound(
+                            &pump_inner,
+                            &v4_buf[..len],
+                            src_addr,
+                            v4_sock.as_deref(),
+                            v6_sock.as_deref(),
+                            &out_tx,
+                        )
+                        .await;
+                    }
+                    Ok((len, src_addr)) = async {
+                        match &v6_sock {
+                            Some(sock) => sock.recv_from(&mut v6_buf).await,
+                            None => std::future::pending().await,
                         }
+                    } => {
+                        handle_udp_inbound(
+                            &pump_inner,
+                            &v6_buf[..len],
+                            src_addr,
+                            v4_sock.as_deref(),
+                            v6_sock.as_deref(),
+                            &out_tx,
+                        )
+                        .await;
+                    }
+                    _ = pump_inner.probe_notify.notified() => {
+                        last_probe_at = Some(Instant::now());
+                        send_periodic_probes(
+                            &pump_inner,
+                            v4_sock.as_deref(),
+                            v6_sock.as_deref(),
+                        )
+                        .await;
                     }
                     _ = timer_interval.tick() => {
-                        pump_inner.paths.lock().sweep_expired(Instant::now());
+                        let now = Instant::now();
+                        pump_inner.paths.lock().sweep_expired(now);
+                        sweep_pending_probes(&pump_inner, now);
                         for item in pump_inner.wg.update_timers() {
                             let _ = out_tx.send(item);
+                        }
+                        if last_probe_at.is_none_or(|prev| now.duration_since(prev) >= DISCO_PROBE_INTERVAL) {
+                            last_probe_at = Some(now);
+                            send_periodic_probes(
+                                &pump_inner,
+                                v4_sock.as_deref(),
+                                v6_sock.as_deref(),
+                            )
+                            .await;
                         }
                     }
                 }
@@ -410,22 +547,229 @@ impl TailscaleEngine {
 
 async fn dispatch_to_peer(
     inner: &EngineInner,
-    udp_sock: Option<&tokio::net::UdpSocket>,
+    v4_sock: Option<&tokio::net::UdpSocket>,
+    v6_sock: Option<&tokio::net::UdpSocket>,
     peer_key: [u8; 32],
     pkt: &[u8],
 ) {
     let route = inner.paths.lock().select_route(&peer_key, Instant::now());
     match route {
         Some(PeerRoute::Direct(addr)) => {
-            if let Some(sock) = udp_sock {
-                let _ = sock.send_to(pkt, addr).await;
-            }
+            send_udp_packet(v4_sock, v6_sock, pkt, addr).await;
         }
         Some(PeerRoute::Derp(region)) => {
             let _ = inner.derp.send_packet(region, peer_key, pkt).await;
         }
         None => {}
     }
+}
+
+async fn send_udp_packet(
+    v4_sock: Option<&tokio::net::UdpSocket>,
+    v6_sock: Option<&tokio::net::UdpSocket>,
+    pkt: &[u8],
+    dst: SocketAddr,
+) {
+    let sock = if dst.is_ipv6() { v6_sock } else { v4_sock };
+    if let Some(sock) = sock {
+        let _ = sock.send_to(pkt, dst).await;
+    }
+}
+
+async fn handle_udp_inbound(
+    inner: &EngineInner,
+    pkt: &[u8],
+    src_addr: SocketAddr,
+    v4_sock: Option<&tokio::net::UdpSocket>,
+    v6_sock: Option<&tokio::net::UdpSocket>,
+    out_tx: &mpsc::UnboundedSender<([u8; 32], Bytes)>,
+) {
+    if pkt.len() >= 20
+        && pkt[0] == 0x01
+        && pkt[1] == 0x01
+        && let Ok(tx_id) = <[u8; 12]>::try_from(&pkt[8..20])
+        && inner.pending_stuns.lock().remove(&tx_id).is_some()
+    {
+        if let Some(mapped) = stun::decode_binding_response(pkt, &tx_id) {
+            let mut observed = inner.observed_endpoints.write();
+            if !observed.contains(&mapped) && observed.len() < MAX_OBSERVED_ENDPOINTS {
+                observed.push(mapped);
+            }
+        }
+        return;
+    }
+
+    if is_disco_packet(pkt) {
+        handle_disco_inbound(inner, pkt, Some(src_addr), None, v4_sock, v6_sock).await;
+        return;
+    }
+
+    process_wg_inbound(inner, None, pkt, out_tx);
+}
+
+async fn handle_disco_inbound(
+    inner: &EngineInner,
+    pkt: &[u8],
+    src_addr: Option<SocketAddr>,
+    derp_region: Option<u16>,
+    v4_sock: Option<&tokio::net::UdpSocket>,
+    v6_sock: Option<&tokio::net::UdpSocket>,
+) {
+    let Some((sender_disco_pub, msg)) = open_disco_message(&inner.identity.disco.private, pkt)
+    else {
+        return;
+    };
+    let peer_node_key = inner.disco_to_node.read().get(&sender_disco_pub).copied();
+
+    match msg {
+        DiscoMessage::Ping { tx_id, node_key } => {
+            let src =
+                src_addr.unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
+            let pong = DiscoMessage::Pong { tx_id, src };
+            if let Some(sealed) = seal_disco_message(
+                &inner.identity.disco.private,
+                &inner.identity.disco.public,
+                &sender_disco_pub,
+                &pong,
+            ) {
+                if let Some(addr) = src_addr {
+                    send_udp_packet(v4_sock, v6_sock, &sealed, addr).await;
+                } else {
+                    let target_key = peer_node_key.unwrap_or(node_key);
+                    let region = derp_region.or_else(|| {
+                        inner
+                            .peer_disco
+                            .read()
+                            .get(&target_key)
+                            .and_then(|(_, home)| *home)
+                    });
+                    if let Some(region) = region {
+                        let _ = inner.derp.send_packet(region, target_key, &sealed).await;
+                    }
+                }
+            }
+        }
+        DiscoMessage::Pong { tx_id, .. } => {
+            let Some(peer_key) = peer_node_key else {
+                return;
+            };
+            let pending = inner.pending_pings.lock().remove(&tx_id);
+            if let Some((expected_peer, probe_addr, sent_at)) = pending
+                && expected_peer == peer_key
+            {
+                let now = Instant::now();
+                let rtt = now.saturating_duration_since(sent_at);
+                inner.paths.lock().on_pong(&peer_key, probe_addr, rtt, now);
+            }
+        }
+        DiscoMessage::CallMeMaybe { my_endpoints } => {
+            let Some(peer_key) = peer_node_key else {
+                return;
+            };
+            let disco_pub = sender_disco_pub;
+            let targets: Vec<SocketAddr> = {
+                let mut paths = inner.paths.lock();
+                let current_home = inner
+                    .peer_disco
+                    .read()
+                    .get(&peer_key)
+                    .and_then(|(_, home)| *home);
+                paths.upsert_peer(peer_key, current_home, my_endpoints.clone());
+                my_endpoints
+            };
+            for addr in targets {
+                send_disco_ping(inner, v4_sock, v6_sock, peer_key, disco_pub, addr).await;
+            }
+        }
+    }
+}
+
+async fn send_disco_ping(
+    inner: &EngineInner,
+    v4_sock: Option<&tokio::net::UdpSocket>,
+    v6_sock: Option<&tokio::net::UdpSocket>,
+    peer_node_key: [u8; 32],
+    peer_disco_pub: [u8; 32],
+    dst: SocketAddr,
+) {
+    if (dst.is_ipv6() && v6_sock.is_none()) || (dst.is_ipv4() && v4_sock.is_none()) {
+        return;
+    }
+    let mut tx_id = [0u8; 12];
+    if SystemRandom::new().fill(&mut tx_id).is_err() {
+        return;
+    }
+    let msg = DiscoMessage::Ping {
+        tx_id,
+        node_key: inner.identity.node.public,
+    };
+    let Some(sealed) = seal_disco_message(
+        &inner.identity.disco.private,
+        &inner.identity.disco.public,
+        &peer_disco_pub,
+        &msg,
+    ) else {
+        return;
+    };
+    inner
+        .pending_pings
+        .lock()
+        .insert(tx_id, (peer_node_key, dst, Instant::now()));
+    send_udp_packet(v4_sock, v6_sock, &sealed, dst).await;
+}
+
+async fn send_periodic_probes(
+    inner: &EngineInner,
+    v4_sock: Option<&tokio::net::UdpSocket>,
+    v6_sock: Option<&tokio::net::UdpSocket>,
+) {
+    if v4_sock.is_none() && v6_sock.is_none() {
+        return;
+    }
+
+    let peer_targets: Vec<([u8; 32], [u8; 32], Vec<SocketAddr>)> = {
+        let disco = inner.peer_disco.read();
+        let paths = inner.paths.lock();
+        disco
+            .iter()
+            .filter_map(|(&node_key, &(disco_pub, _))| {
+                let candidates = paths.candidates(&node_key);
+                (!candidates.is_empty()).then(|| (node_key, disco_pub, candidates.to_vec()))
+            })
+            .collect()
+    };
+
+    for (node_key, disco_pub, endpoints) in peer_targets {
+        for addr in endpoints {
+            send_disco_ping(inner, v4_sock, v6_sock, node_key, disco_pub, addr).await;
+        }
+    }
+
+    let stun_targets = inner.derp.stun_targets();
+    for stun_addr in stun_targets {
+        if (stun_addr.is_ipv6() && v6_sock.is_none()) || (stun_addr.is_ipv4() && v4_sock.is_none())
+        {
+            continue;
+        }
+        let mut tx_id = [0u8; 12];
+        if SystemRandom::new().fill(&mut tx_id).is_err() {
+            continue;
+        }
+        inner.pending_stuns.lock().insert(tx_id, Instant::now());
+        let req = stun::encode_binding_request(tx_id);
+        send_udp_packet(v4_sock, v6_sock, &req, stun_addr).await;
+    }
+}
+
+fn sweep_pending_probes(inner: &EngineInner, now: Instant) {
+    inner
+        .pending_pings
+        .lock()
+        .retain(|_, (_, _, sent_at)| now.duration_since(*sent_at) < PROBE_EXPIRY);
+    inner
+        .pending_stuns
+        .lock()
+        .retain(|_, sent_at| now.duration_since(*sent_at) < PROBE_EXPIRY);
 }
 
 fn process_wg_inbound(
@@ -446,12 +790,64 @@ fn process_wg_inbound(
     }
 }
 
-fn apply_map_snapshot(inner: &EngineInner, snap: MapSnapshot) {
+fn filter_peer_allowed_ips(peer: &PeerInfo, accept_routes: bool) -> Vec<IpNet> {
+    let non_exit: Vec<IpNet> = peer
+        .allowed_ips
+        .iter()
+        .copied()
+        .filter(|net| net.prefix_len() > 0)
+        .collect();
+    if accept_routes {
+        let mut merged = non_exit;
+        for addr in &peer.addresses {
+            let host = match addr.addr() {
+                IpAddr::V4(v4) => IpNet::from(IpAddr::V4(v4)),
+                IpAddr::V6(v6) => IpNet::from(IpAddr::V6(v6)),
+            };
+            if !merged.contains(&host) {
+                merged.push(host);
+            }
+        }
+        return merged;
+    }
+
+    let mut host_only: Vec<IpNet> = non_exit
+        .into_iter()
+        .filter(|net| {
+            let is_host = (net.addr().is_ipv4() && net.prefix_len() == 32)
+                || (net.addr().is_ipv6() && net.prefix_len() == 128);
+            is_host && peer.addresses.iter().any(|addr| addr.addr() == net.addr())
+        })
+        .collect();
+    for addr in &peer.addresses {
+        let host = match addr.addr() {
+            IpAddr::V4(v4) => IpNet::from(IpAddr::V4(v4)),
+            IpAddr::V6(v6) => IpNet::from(IpAddr::V6(v6)),
+        };
+        if !host_only.contains(&host) {
+            host_only.push(host);
+        }
+    }
+    host_only
+}
+
+fn apply_map_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
+    for peer in &mut snap.peers {
+        peer.allowed_ips = filter_peer_allowed_ips(peer, inner.accept_routes);
+    }
     inner.wg.sync_peers(&snap.peers);
     {
         let mut paths = inner.paths.lock();
+        let mut peer_disco = inner.peer_disco.write();
+        let mut disco_to_node = inner.disco_to_node.write();
+        peer_disco.clear();
+        disco_to_node.clear();
         for peer in &snap.peers {
             paths.upsert_peer(peer.node_key, peer.home_derp, peer.endpoints.clone());
+            if let Some(disco_key) = peer.disco_key {
+                peer_disco.insert(peer.node_key, (disco_key, peer.home_derp));
+                disco_to_node.insert(disco_key, peer.node_key);
+            }
         }
     }
     let mut peers_by_ip = Vec::new();
@@ -468,6 +864,7 @@ fn apply_map_snapshot(inner: &EngineInner, snap: MapSnapshot) {
         let mut view = inner.view.write();
         view.self_addresses = snap.self_addresses;
         view.dns = snap.dns_config;
+        view.peers = snap.peers;
         view.peers_by_ip = peers_by_ip;
         view.ready = ready;
         if ready {

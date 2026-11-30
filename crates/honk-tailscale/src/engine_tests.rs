@@ -379,3 +379,134 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
 fn pkt_slice(b: &Bytes) -> &[u8] {
     b.as_ref()
 }
+
+#[tokio::test]
+async fn accept_routes_filters_subnet_and_exit_routes() {
+    let peer_id = NodeIdentity::generate();
+    let advertised = vec![
+        "100.64.0.2/32".parse().unwrap(),
+        "192.168.50.0/24".parse().unwrap(),
+        "0.0.0.0/0".parse().unwrap(),
+        "::/0".parse().unwrap(),
+    ];
+    let make_snap = || MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        peers: vec![PeerInfo {
+            id: 7,
+            node_key: peer_id.node.public,
+            disco_key: None,
+            name: "gw.tailnet.ts.net.".into(),
+            addresses: vec!["100.64.0.2/32".parse().unwrap()],
+            allowed_ips: advertised.clone(),
+            endpoints: Vec::new(),
+            home_derp: Some(1),
+            online: true,
+        }],
+        derp_map: DerpMap::default(),
+        dns_config: None,
+    };
+
+    let transport_no = Arc::new(MarkedDirectTransport::new(0x100, None));
+    let (eng_no, handle_no, _) = TailscaleEngine::from_manual_snapshot_for_tests_with_accept_routes(
+        NodeIdentity::generate(),
+        false,
+        transport_no,
+        Some(make_snap()),
+    );
+    let allowed_no = handle_no
+        .wg_router()
+        .peer_allowed_ips(&peer_id.node.public)
+        .unwrap();
+    assert_eq!(allowed_no, vec!["100.64.0.2/32".parse().unwrap()]);
+    eng_no.shutdown().await;
+
+    let transport_yes = Arc::new(MarkedDirectTransport::new(0x100, None));
+    let (eng_yes, handle_yes, _) =
+        TailscaleEngine::from_manual_snapshot_for_tests_with_accept_routes(
+            NodeIdentity::generate(),
+            true,
+            transport_yes,
+            Some(make_snap()),
+        );
+    let allowed_yes = handle_yes
+        .wg_router()
+        .peer_allowed_ips(&peer_id.node.public)
+        .unwrap();
+    assert_eq!(
+        allowed_yes,
+        vec![
+            "100.64.0.2/32".parse().unwrap(),
+            "192.168.50.0/24".parse().unwrap(),
+        ]
+    );
+    eng_yes.shutdown().await;
+}
+
+#[tokio::test]
+async fn engine_promotes_direct_path_via_disco_ping_pong_over_udp() {
+    let local_id = NodeIdentity::generate();
+    let peer_id = NodeIdentity::generate();
+    let responder_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let responder_addr = responder_sock.local_addr().unwrap();
+
+    let peer_priv = peer_id.disco.private;
+    let peer_pub = peer_id.disco.public;
+    let responder = tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while let Ok((len, from)) = responder_sock.recv_from(&mut buf).await {
+            if let Some((sender_disco, crate::disco::DiscoMessage::Ping { tx_id, .. })) =
+                crate::disco::open_disco_message(&peer_priv, &buf[..len])
+            {
+                let pong = crate::disco::DiscoMessage::Pong { tx_id, src: from };
+                if let Some(sealed) =
+                    crate::disco::seal_disco_message(&peer_priv, &peer_pub, &sender_disco, &pong)
+                {
+                    let _ = responder_sock.send_to(&sealed, from).await;
+                }
+            }
+        }
+    });
+
+    let transport = Arc::new(MarkedDirectTransport::new(0, None));
+    let snap = MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        peers: vec![PeerInfo {
+            id: 9,
+            node_key: peer_id.node.public,
+            disco_key: Some(peer_id.disco.public),
+            name: "p2p.tailnet.ts.net.".into(),
+            addresses: vec!["100.64.0.9/32".parse().unwrap()],
+            allowed_ips: vec!["100.64.0.9/32".parse().unwrap()],
+            endpoints: vec![responder_addr],
+            home_derp: Some(1),
+            online: true,
+        }],
+        derp_map: DerpMap::default(),
+        dns_config: None,
+    };
+
+    let (engine, handle, _) = TailscaleEngine::from_manual_snapshot_for_tests_with_accept_routes(
+        local_id,
+        false,
+        transport,
+        Some(snap),
+    );
+    engine.inner.probe_notify.notify_one();
+
+    let mut promoted = false;
+    for _ in 0..40 {
+        let summaries = handle.peer_summaries();
+        if summaries.first().and_then(|s| s.route) == Some(PeerRoute::Direct(responder_addr)) {
+            promoted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        promoted,
+        "Disco Ping/Pong should promote peer route to Direct"
+    );
+
+    responder.abort();
+    engine.shutdown().await;
+}

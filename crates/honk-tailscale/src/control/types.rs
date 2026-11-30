@@ -18,6 +18,8 @@ pub struct ControlConfig {
     pub auth_key: Option<String>,
     /// Whether this node registers as ephemeral on the tailnet.
     pub ephemeral: bool,
+    /// Accept peer-advertised non-exit subnet routes into peer `AllowedIPs`.
+    pub accept_routes: bool,
 }
 
 /// Authentication lifecycle state reported to the supervisor.

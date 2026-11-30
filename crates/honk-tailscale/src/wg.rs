@@ -14,6 +14,7 @@ use gotatun::noise::{Tunn, TunnResult};
 use gotatun::packet::Packet;
 use gotatun::tun::MtuWatcher;
 use gotatun::x25519::{PublicKey, StaticSecret};
+use ipnet::IpNet;
 use parking_lot::Mutex;
 
 use crate::control::PeerInfo;
@@ -263,6 +264,14 @@ impl WgRouter {
     /// Count packets rejected due to spoofed inner source IP outside `AllowedIPs`.
     pub fn anti_spoof_drops(&self) -> u64 {
         self.anti_spoof_drops.load(Ordering::Relaxed)
+    }
+
+    /// Return the configured `AllowedIPs` prefixes for a peer, if present.
+    pub fn peer_allowed_ips(&self, peer_key: &[u8; 32]) -> Option<Vec<IpNet>> {
+        self.peers
+            .lock()
+            .get(peer_key)
+            .map(|entry| entry.info.allowed_ips.clone())
     }
 }
 

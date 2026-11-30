@@ -7,7 +7,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -63,6 +63,7 @@ pub struct DerpPool {
     inbound_tx: mpsc::Sender<(u16, [u8; 32], Bytes)>,
     inbound_rx: Mutex<mpsc::Receiver<(u16, [u8; 32], Bytes)>>,
     extra_roots_der: RwLock<Vec<Vec<u8>>>,
+    stun_targets: RwLock<Vec<SocketAddr>>,
 }
 
 impl DerpPool {
@@ -76,6 +77,7 @@ impl DerpPool {
             inbound_tx,
             inbound_rx: Mutex::new(inbound_rx),
             extra_roots_der: RwLock::new(Vec::new()),
+            stun_targets: RwLock::new(Vec::new()),
         }
     }
 
@@ -84,8 +86,34 @@ impl DerpPool {
         self.extra_roots_der.write().push(der);
     }
 
+    /// Return deduplicated STUN endpoints collected from the active [`DerpMap`].
+    pub fn stun_targets(&self) -> Vec<SocketAddr> {
+        self.stun_targets.read().clone()
+    }
+
     /// Reconcile active DERP connections with a new [`DerpMap`].
     pub async fn update_map(&self, map: &DerpMap) {
+        let mut stuns = Vec::new();
+        for region in map.regions.values() {
+            for node in &region.nodes {
+                if node.stun_port == 0 {
+                    continue;
+                }
+                for raw_ip in [node.ipv4.as_deref(), node.ipv6.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(ip) = raw_ip.parse::<IpAddr>() {
+                        let addr = SocketAddr::new(ip, node.stun_port);
+                        if !stuns.contains(&addr) {
+                            stuns.push(addr);
+                        }
+                    }
+                }
+            }
+        }
+        *self.stun_targets.write() = stuns;
+
         let mut stale = Vec::new();
         {
             let mut guard = self.regions.write();

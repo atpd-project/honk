@@ -26,7 +26,8 @@ Prepared for deep review (Risk Class: **High**, per [AGENTS.md](../../../AGENTS.
   18. `2792a66c` — `fix(tailscale): repair serde_ipnets, netstack imports, and test cleanups`
   19. `6878d869` — `fix(tailscale): satisfy clippy type_complexity and while_let_loop in core forwarder`
   20. `793b20a7` — `docs: complete English Tailscale documentation and remove Chinese docs`
-  21. `HEAD` — `docs(tailscale): document unimplemented and deferred scope`
+  21. `cb9cdfdf` — `docs(tailscale): document unimplemented and deferred scope`
+  22. `HEAD` — `docs(tailscale): fix CI job count in review ledger`
 
 ## 2. Boundary & Invariant Constraints
 
@@ -121,7 +122,7 @@ Per [AGENTS.md](../../../AGENTS.md) (`Current validation guidance`), heavy build
   - `ci.yml` Run `46373752142` **ALL PASSED** (`ci-ok`: `success`): `changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser (conformance + fuzz replay)`, `x86_64 musl release path`, `cargo nextest (aarch64)`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke (release honk-core)`, `Independent feature sets`, `eBPF real VM tests (recent kernel)`, and `eBPF object + real VM kernel tests` (`mechanical PR review` skipped before PR open).
   - `android.yml` Run `46373756968` **ALL PASSED** (6/6 jobs): `build same-revision eBPF object`, `test Android runtime portability`, `test kernel android61-map in VM`, `build honk-core for Android arm64`, `test kernel android66-full in VM`, and `test kernel floor in VM`.
 - **Documentation cleanup & English-only docs (`793b20a7`, `ci.yml` Run `46377660291` & `android.yml` Run `46377665148`):**
-  - `ci.yml` Run `46377660291`: **12/13 executed jobs passed** (`changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke`, `Independent feature sets`, `x86_64 musl release path`, `eBPF real VM tests (recent kernel)`, `eBPF object + real VM kernel tests`); `cargo nextest (aarch64)` hit 1 failure (`4100/4101 passed`, pre-existing timing-sensitive `honk-core control::tcp_sniff::tests::test_prune_expired_shrinks_oversized_capacity_with_hysteresis`, which passed on `6878d869`).
+  - `ci.yml` Run `46377660291`: **11/12 active check jobs passed** (`changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke`, `Independent feature sets`, `x86_64 musl release path`, `eBPF real VM tests (recent kernel)`, `eBPF object + real VM kernel tests`); `cargo nextest (aarch64)` hit 1 failure (`4100/4101 passed`, pre-existing timing-sensitive `honk-core control::tcp_sniff::tests::test_prune_expired_shrinks_oversized_capacity_with_hysteresis`, which passed on `6878d869`).
   - `android.yml` Run `46377665148`: `build same-revision eBPF object`, `test Android runtime portability`, `build honk-core for Android arm64`, `test kernel android61-map in VM`, and `test kernel floor in VM` passed (`test kernel android66-full in VM` still running at inspection time).
 - **Latest documentation update (`HEAD`):**
   - Recorded intentional non-goals and currently unimplemented/deferred items in `doc/en/reference/tailscale.md`, `doc/en/design/tailscale.md`, and this dossier.

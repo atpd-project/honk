@@ -479,8 +479,6 @@ impl CoreInboundForwarder {
     }
 }
 
-/// Snapshot of a single tailnet peer exposed via the native API.
-#[derive(Debug, Clone, PartialEq, Eq)]
 /// Runtime peer summary included in [`TailscaleStatusSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TailscalePeerStatus {

@@ -206,7 +206,7 @@ pub(crate) struct WireControlPublicKey {
     pub public_key: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct WireRegisterAuth {
     #[serde(rename = "AuthKey", skip_serializing_if = "Option::is_none")]
     pub auth_key: Option<String>,
@@ -220,7 +220,7 @@ impl std::fmt::Debug for WireRegisterAuth {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct WireHostinfo {
     #[serde(rename = "Hostname")]
     pub hostname: String,
@@ -232,7 +232,7 @@ pub(crate) struct WireHostinfo {
     pub request_tags: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct WireRegisterRequest {
     #[serde(rename = "Version")]
     pub version: u32,
@@ -260,7 +260,7 @@ pub(crate) struct WireRegisterResponse {
     pub auth_url: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct WireMapRequest {
     #[serde(rename = "Version")]
     pub version: u32,

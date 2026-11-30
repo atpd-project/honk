@@ -549,7 +549,7 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
     );
     let (tx, mut rx) = mpsc::channel(16);
     let task = tokio::spawn(async move {
-        let _ = session.run_once(&tx).await;
+        let _ = session.run(tx).await;
     });
 
     let mut rotated_ev = None;
@@ -624,7 +624,7 @@ async fn ts2021_proactively_rotates_on_imminent_key_expiry_and_reauth_cmd() {
 
     let (tx, mut rx) = mpsc::channel(32);
     let task = tokio::spawn(async move {
-        let _ = session.run_once(&tx).await;
+        let _ = session.run(tx).await;
     });
 
     // Imminent KeyExpiry triggers automatic rotation and re-registration once.

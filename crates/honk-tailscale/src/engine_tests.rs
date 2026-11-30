@@ -71,6 +71,7 @@ async fn dial_before_ready_fails_closed() {
             .into_iter()
             .collect(),
         }),
+        ..Default::default()
     }))
     .await
     .unwrap();
@@ -406,6 +407,7 @@ async fn accept_routes_filters_subnet_and_exit_routes() {
         }],
         derp_map: DerpMap::default(),
         dns_config: None,
+        ..Default::default()
     };
 
     let transport_no = Arc::new(MarkedDirectTransport::new(0x100, None));
@@ -486,6 +488,7 @@ async fn engine_promotes_direct_path_via_disco_ping_pong_over_udp() {
         }],
         derp_map: DerpMap::default(),
         dns_config: None,
+        ..Default::default()
     };
 
     let (engine, handle, _) = TailscaleEngine::from_manual_snapshot_for_tests_with_accept_routes(
@@ -554,6 +557,7 @@ async fn exit_node_selection_admits_selected_peer_default_routes_and_rejects_oth
         ],
         derp_map: DerpMap::default(),
         dns_config: None,
+        ..Default::default()
     };
 
     let transport = Arc::new(MarkedDirectTransport::new(0x100, None));
@@ -667,6 +671,7 @@ async fn stun_response_publishes_endpoint_updates_and_inbound_gate_drops_unautho
             .collect(),
         },
         dns_config: None,
+        ..Default::default()
     };
 
     let (engine, handle, _) =

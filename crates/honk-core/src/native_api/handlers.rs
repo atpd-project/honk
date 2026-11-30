@@ -819,19 +819,29 @@ fn tailscale_instance_name<'a>(
 fn map_tailscale_error(err: crate::tailscale::TailscaleControlError, id: &RequestId) -> ApiError {
     use crate::tailscale::TailscaleControlError;
 
-    let (status, code) = match &err {
-        TailscaleControlError::NotFound(_) => (StatusCode::NOT_FOUND, ErrorCode::ResourceNotFound),
+    let (status, code, msg) = match err {
+        TailscaleControlError::NotFound(_) => (
+            StatusCode::NOT_FOUND,
+            ErrorCode::ResourceNotFound,
+            "Tailscale instance not found",
+        ),
         TailscaleControlError::InvalidInput(_) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             ErrorCode::UnsupportedValue,
+            "Invalid or unavailable Tailscale exit_node selector",
         ),
-        TailscaleControlError::Conflict(_) => (StatusCode::CONFLICT, ErrorCode::StateConflict),
+        TailscaleControlError::Conflict(_) => (
+            StatusCode::CONFLICT,
+            ErrorCode::StateConflict,
+            "Cannot select exit_node while advertise_exit_node is enabled",
+        ),
         TailscaleControlError::Unavailable(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::TemporarilyUnavailable,
+            "Tailscale control session is unavailable",
         ),
     };
-    error(status, code, &err.to_string(), id)
+    error(status, code, msg, id)
 }
 
 #[cfg(feature = "tailscale")]

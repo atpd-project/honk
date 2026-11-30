@@ -3,40 +3,107 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use honk_config::Config;
 use honk_config::tailscale::TailscaleConfig;
 use honk_tailscale::control::ControlConfig;
+use honk_tailscale::disco::PeerRoute;
 use honk_tailscale::engine::{TailscaleEngine, TailscaleHandle};
 use honk_tailscale::keys::NodeIdentity;
 use honk_tailscale::transport::{AsyncReadWrite, TailscaleTransport};
 use parking_lot::Mutex;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::download_route::{Route, SharedOutbounds};
 use crate::proxy::ProxyRegistry;
 use crate::state::{StateDb, load_tailscale_identity, save_tailscale_identity};
 
 #[cfg(test)]
 mod tests;
 
-/// `honk-core` transport for TS2021, DERP, STUN, and WireGuard sockets applying `bypass_mark()`.
-#[derive(Debug, Clone)]
+struct DetourStream {
+    inner: Mutex<Box<dyn honk_outbound::proxy::AsyncReadWrite>>,
+    _guard: Option<honk_outbound::runtime::EphemeralRuntimeGuard>,
+}
+
+impl AsyncRead for DetourStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut **self.get_mut().inner.get_mut()).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for DetourStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut **self.get_mut().inner.get_mut()).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut **self.get_mut().inner.get_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut **self.get_mut().inner.get_mut()).poll_shutdown(cx)
+    }
+}
+
+/// `honk-core` transport for TS2021, DERP, STUN, and WireGuard sockets applying `bypass_mark()`
+/// or chaining TCP control/DERP dials through a configured `detour`.
+#[derive(Clone)]
 pub struct CoreTailscaleTransport {
     detour: Option<String>,
+    outbounds: Option<SharedOutbounds>,
+}
+
+impl std::fmt::Debug for CoreTailscaleTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoreTailscaleTransport")
+            .field("detour", &self.detour)
+            .field("has_outbounds", &self.outbounds.is_some())
+            .finish()
+    }
 }
 
 impl CoreTailscaleTransport {
-    /// Create a transport wired to `honk_outbound::util` bypass marking.
+    /// Create a direct transport wired to `honk_outbound::util` bypass marking.
     pub fn new(detour: Option<String>) -> Self {
-        Self { detour }
+        Self {
+            detour,
+            outbounds: None,
+        }
     }
 
-    /// Configured optional detour target reserved for future `dial_over` chaining.
+    /// Create a transport capable of dialing control/DERP TCP connections over `detour`.
+    pub(crate) fn with_outbounds(detour: Option<String>, outbounds: SharedOutbounds) -> Self {
+        Self {
+            detour,
+            outbounds: Some(outbounds),
+        }
+    }
+
+    /// Configured optional detour target.
     pub fn detour(&self) -> Option<&str> {
         self.detour.as_deref()
+    }
+
+    fn active_detour(&self) -> Option<&str> {
+        self.detour
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != Config::BUILTIN_DIRECT_NODE)
     }
 }
 
@@ -47,6 +114,60 @@ impl TailscaleTransport for CoreTailscaleTransport {
         addr: SocketAddr,
         timeout: Duration,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        if let Some(detour) = self.active_detour() {
+            let outbounds = self.outbounds.as_ref().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    format!("tailscale detour '{detour}' configured without outbound registry"),
+                )
+            })?;
+            let host = addr.ip().to_string();
+            let port = addr.port();
+            let decision = outbounds
+                .outbounds()
+                .decide(
+                    Some(detour),
+                    "tailscale.detour",
+                    "tailscale transport",
+                    (&host, port),
+                    None,
+                    None,
+                )
+                .await
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            return match decision.route {
+                Route::Direct { .. } => {
+                    let mark = honk_outbound::util::bypass_mark();
+                    let stream =
+                        honk_outbound::util::connect_marked_addr(addr, Some(mark), timeout).await?;
+                    let _ = stream.set_nodelay(true);
+                    Ok(Box::new(stream))
+                }
+                Route::Block => Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("tailscale detour '{detour}' resolved to block"),
+                )),
+                Route::Proxy { proxy, .. } => {
+                    let tunnel = proxy
+                        .tunnel(&outbounds.proxy_registry, (&host, port))
+                        .map_err(|err| io::Error::other(err.to_string()))?;
+                    let (stream, guard) = tokio::time::timeout(timeout, tunnel.dial_with_guard())
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "tailscale detour dial timed out",
+                            )
+                        })?
+                        .map_err(|err| io::Error::other(err.to_string()))?;
+                    Ok(Box::new(DetourStream {
+                        inner: Mutex::new(stream),
+                        _guard: guard,
+                    }))
+                }
+            };
+        }
+
         let mark = honk_outbound::util::bypass_mark();
         let stream = honk_outbound::util::connect_marked_addr(addr, Some(mark), timeout).await?;
         let _ = stream.set_nodelay(true);
@@ -54,6 +175,12 @@ impl TailscaleTransport for CoreTailscaleTransport {
     }
 
     async fn bind_udp(&self, ipv6: bool) -> io::Result<Arc<tokio::net::UdpSocket>> {
+        if let Some(detour) = self.active_detour() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("direct UDP disabled while tailscale detour '{detour}' is configured"),
+            ));
+        }
         let bind_addr = if ipv6 {
             SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
         } else {
@@ -65,7 +192,38 @@ impl TailscaleTransport for CoreTailscaleTransport {
     }
 }
 
+/// Snapshot of a single tailnet peer exposed via the native API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailscalePeerStatus {
+    pub id: u64,
+    pub name: String,
+    pub online: bool,
+    pub addresses: Vec<String>,
+    pub allowed_ips: Vec<String>,
+    pub route: Option<String>,
+    pub direct_rtt_ms: Option<u64>,
+}
+
+/// Runtime status snapshot of one `tailscale { ... }` instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailscaleStatusSnapshot {
+    pub name: String,
+    pub control_url: String,
+    pub ephemeral: bool,
+    pub accept_routes: bool,
+    pub detour: Option<String>,
+    pub ready: bool,
+    pub auth_url: Option<String>,
+    pub self_ips: Vec<IpAddr>,
+    pub observed_endpoints: Vec<SocketAddr>,
+    pub peers: Vec<TailscalePeerStatus>,
+}
+
 struct InstanceEntry {
+    control_url: String,
+    ephemeral: bool,
+    accept_routes: bool,
+    detour: Option<String>,
     engine: Mutex<Option<TailscaleEngine>>,
     handle: TailscaleHandle,
     #[cfg(test)]
@@ -92,11 +250,27 @@ impl TailscaleManager {
         state: Option<&StateDb>,
         notify_liveness: LivenessCallback,
     ) -> anyhow::Result<Arc<Self>> {
+        Self::start_all_with_outbounds(config, state, None, notify_liveness).await
+    }
+
+    /// Start all configured Tailscale instances with optional [`SharedOutbounds`] for `detour` dialing.
+    pub(crate) async fn start_all_with_outbounds(
+        config: &Config,
+        state: Option<&StateDb>,
+        outbounds: Option<SharedOutbounds>,
+        notify_liveness: LivenessCallback,
+    ) -> anyhow::Result<Arc<Self>> {
         Self::start_all_with_transport(
             config,
             state,
             notify_liveness,
-            Arc::new(|ts| Arc::new(CoreTailscaleTransport::new(ts.detour.clone()))),
+            Arc::new(move |ts| match &outbounds {
+                Some(shared) => Arc::new(CoreTailscaleTransport::with_outbounds(
+                    ts.detour.clone(),
+                    shared.clone(),
+                )),
+                None => Arc::new(CoreTailscaleTransport::new(ts.detour.clone())),
+            }),
         )
         .await
     }
@@ -117,11 +291,13 @@ impl TailscaleManager {
                 .hostname
                 .clone()
                 .unwrap_or_else(|| default_hostname(&ts.name));
+            let control_url = ts.effective_control_url().to_owned();
             let ctrl_cfg = ControlConfig {
-                control_url: ts.effective_control_url().to_owned(),
+                control_url: control_url.clone(),
                 auth_key: ts.auth_key.clone(),
                 hostname,
                 ephemeral: ts.ephemeral,
+                accept_routes: ts.accept_routes,
             };
             let transport = transport_factory(ts);
             let (engine, handle) = TailscaleEngine::start(ctrl_cfg, identity.clone(), transport);
@@ -133,10 +309,14 @@ impl TailscaleManager {
                 watch_instance(watch_name, watch_handle, watch_notify).await;
             }));
 
-            info!(tailscale = %ts.name, control_url = %ts.effective_control_url(), "Started Tailscale instance");
+            info!(tailscale = %ts.name, control_url = %control_url, "Started Tailscale instance");
             instances.insert(
                 ts.name.clone(),
                 InstanceEntry {
+                    control_url,
+                    ephemeral: ts.ephemeral,
+                    accept_routes: ts.accept_routes,
+                    detour: ts.detour.clone(),
                     engine: Mutex::new(Some(engine)),
                     handle,
                     #[cfg(test)]
@@ -161,6 +341,47 @@ impl TailscaleManager {
     /// Retrieve a clonable handle for a named instance.
     pub fn get(&self, name: &str) -> Option<TailscaleHandle> {
         self.instances.get(name).map(|entry| entry.handle.clone())
+    }
+
+    /// Snapshot live status, readiness, and pending `AuthURL` for every running instance.
+    pub fn snapshots(&self) -> Vec<TailscaleStatusSnapshot> {
+        let mut names: Vec<&String> = self.instances.keys().collect();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let entry = self.instances.get(name)?;
+                let peers = entry
+                    .handle
+                    .peer_summaries()
+                    .into_iter()
+                    .map(|p| TailscalePeerStatus {
+                        id: p.id,
+                        name: p.name,
+                        online: p.online,
+                        addresses: p.addresses.into_iter().map(|n| n.to_string()).collect(),
+                        allowed_ips: p.allowed_ips.into_iter().map(|n| n.to_string()).collect(),
+                        route: p.route.map(|r| match r {
+                            PeerRoute::Direct(addr) => format!("direct:{addr}"),
+                            PeerRoute::Derp(region) => format!("derp:{region}"),
+                        }),
+                        direct_rtt_ms: p.direct_rtt.map(|d| d.as_millis() as u64),
+                    })
+                    .collect();
+                Some(TailscaleStatusSnapshot {
+                    name: name.clone(),
+                    control_url: entry.control_url.clone(),
+                    ephemeral: entry.ephemeral,
+                    accept_routes: entry.accept_routes,
+                    detour: entry.detour.clone(),
+                    ready: entry.handle.is_ready(),
+                    auth_url: entry.handle.auth_url(),
+                    self_ips: entry.handle.self_ips(),
+                    observed_endpoints: entry.handle.observed_endpoints(),
+                    peers,
+                })
+            })
+            .collect()
     }
 
     /// Snapshot the loaded/generated [`NodeIdentity`] for `name`.

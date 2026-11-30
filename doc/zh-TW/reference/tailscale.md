@@ -44,7 +44,7 @@ routing {
 | `hostname` | `omitted`（`<主機名>-<執行個體名>`） | 向協調伺服器註冊的節點主機名稱。 |
 | `ephemeral` | `false` | 為 `true` 時每次啟動僅在記憶體中產生暫時金鑰（不寫入 `honk.db` 的 `tailscale_state`），並註冊為暫時節點。 |
 | `accept_routes` | `false` | 是否將對端通告的子網路路由納入執行個體的 `AllowedIPs`。 |
-| `detour` | `omitted`（`direct`） | 可選出站標籤（保留供控制面/DERP/UDP 經代理出站）。 |
+| `detour` | `omitted`（`direct`） | 可選出站標籤（`direct`、某個 `node` 或 `group`），用於透過代理鏈建立 TS2021 控制面與 DERP TCP 連線；非直連時會自動停用直連 UDP STUN/Disco 以防繞過代理。 |
 
 `tailscale { ... }` 中的所有欄位在設定重載（`SIGHUP` 或 Native API）時皆為 **restart-required**；僅調整 `routing`、`group` 或 `dns.routing` 時，執行中的 Tailscale 引擎、WireGuard 工作階段與 `honk.db` 持久化金鑰維持不變。
 
@@ -56,6 +56,7 @@ routing {
 - **Fail-Closed 啟動**：控制面驗證與對等清單非同步取得，不阻塞其餘普通代理流量；在收到 `SelfNode` 與節點 `MapResponse` 前，所有指向 `ts-home` 的撥號與健康檢查一律嚴格失敗（fail closed）。
 - **Socket 標記隔離**：TS2021、DERP、STUN 與 WireGuard 傳輸 socket 均攜帶 honk 的 `bypass_mark()`（`global.so_mark_from_dae`），避免 eBPF 二次擷取造成迴圈。
 - **身分持久化**：非暫時執行個體的 Machine/Node/Disco X25519 金鑰儲存於 `<data_dir>/state/honk.db`（`tailscale_state` 資料表）。
+- **狀態查詢**：啟用 `native-api` 時，可透過 `GET /api/v1/x-honk/tailscale` 檢視執行個體就緒狀態、待授權 `AuthURL`、本機尾網 IP、STUN 觀測端點與節點 DERP/直連路徑。
 
 ## MagicDNS
 

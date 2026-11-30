@@ -1546,9 +1546,17 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             None
         } else {
             let alive = control_plane.alive_set();
-            let manager = tailscale::TailscaleManager::start_all(
+            let shared_outbounds = download_route::SharedOutbounds {
+                router: control_plane.traffic_router(),
+                config: Arc::clone(&config_handle),
+                group_manager: control_plane.group_manager(),
+                proxy_registry: control_plane.proxy_registry(),
+                runtime_registry: control_plane.runtime_registry(),
+            };
+            let manager = tailscale::TailscaleManager::start_all_with_outbounds(
                 &cfg,
                 state_db.as_deref(),
+                Some(shared_outbounds),
                 Arc::new(move |_| {
                     alive.notify_policy_change();
                 }),

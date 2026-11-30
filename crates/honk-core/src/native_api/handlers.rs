@@ -216,6 +216,17 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
             resource(get(unsupported).put(unsupported), &["GET", "PUT"]),
         )
         .route(
+            "/api/v1/x-honk/tailscale",
+            resource(
+                get(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        respond(tailscale_status(&state, &uri, &id), id)
+                    },
+                ),
+                &["GET"],
+            ),
+        )
+        .route(
             "/api/v1/datapath",
             resource(
                 get(
@@ -725,4 +736,61 @@ async fn unsupported(Extension(id): Id) -> Response {
         &id,
     )
     .into_response()
+}
+
+fn tailscale_status(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
+    parse_query(uri, &[], id)?;
+    #[cfg(feature = "tailscale")]
+    let instances: Vec<serde_json::Value> = state
+        .tailscale_manager
+        .as_ref()
+        .map(|manager| {
+            manager
+                .snapshots()
+                .into_iter()
+                .map(|snap| {
+                    let peers: Vec<serde_json::Value> = snap
+                        .peers
+                        .into_iter()
+                        .map(|peer| {
+                            serde_json::json!({
+                                "id": peer.id,
+                                "name": peer.name,
+                                "online": peer.online,
+                                "addresses": peer.addresses,
+                                "allowed_ips": peer.allowed_ips,
+                                "route": peer.route,
+                                "direct_rtt_ms": peer.direct_rtt_ms,
+                            })
+                        })
+                        .collect();
+                    let self_ips: Vec<String> =
+                        snap.self_ips.into_iter().map(|ip| ip.to_string()).collect();
+                    let observed_endpoints: Vec<String> = snap
+                        .observed_endpoints
+                        .into_iter()
+                        .map(|addr| addr.to_string())
+                        .collect();
+                    serde_json::json!({
+                        "name": snap.name,
+                        "control_url": snap.control_url,
+                        "ephemeral": snap.ephemeral,
+                        "accept_routes": snap.accept_routes,
+                        "detour": snap.detour,
+                        "ready": snap.ready,
+                        "auth_url": snap.auth_url,
+                        "self_ips": self_ips,
+                        "observed_endpoints": observed_endpoints,
+                        "peers": peers,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    #[cfg(not(feature = "tailscale"))]
+    let instances: Vec<serde_json::Value> = {
+        let _ = state;
+        Vec::new()
+    };
+    Ok(Json(serde_json::json!({ "instances": instances })).into_response())
 }

@@ -44,7 +44,7 @@ routing {
 | `hostname` | `omitted` (`<host>-<name>`) | Machine hostname registered with the coordination server. |
 | `ephemeral` | `false` | When `true`, keys are generated ephemerally in memory per run instead of persisted in `honk.db` (`tailscale_state`), and the node registers as ephemeral. |
 | `accept_routes` | `false` | Accept peer-advertised subnet routes into the instance's `AllowedIPs` table. |
-| `detour` | `omitted` (`direct`) | Optional outbound tag for coordination/DERP/UDP sockets (accepted as a valid target name). |
+| `detour` | `omitted` (`direct`) | Optional outbound tag (`direct`, a `node`, or a `group`) for TS2021 control and DERP TCP dialing. Direct UDP STUN/Disco underlay sockets are suppressed when non-direct so traffic stays inside the proxy chain. |
 
 All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or Native API): routing, group, and DNS-rule reloads leave running Tailscale engines, WireGuard sessions, and persistent `honk.db` keys intact.
 
@@ -56,6 +56,7 @@ All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or N
 - **Fail-closed startup**: control registration runs asynchronously so non-Tailscale traffic starts immediately, while dials and probes targeting `ts-home` fail closed until `SelfNode` and peer `MapResponse` state are installed.
 - **Socket mark isolation**: all TS2021, DERP, STUN, and WireGuard transport sockets carry honk's `bypass_mark()` (`global.so_mark_from_dae`) so eBPF never re-captures tailnet underlay packets.
 - **Identity persistence**: persistent machine, node, and Disco X25519 keys are stored in `<data_dir>/state/honk.db` (`tailscale_state`).
+- **Observability**: when `native-api` is enabled, `GET /api/v1/x-honk/tailscale` exposes live readiness, pending `AuthURL`, self IPs, STUN-observed endpoints, and peer DERP/direct routes.
 
 ## MagicDNS
 

@@ -82,6 +82,8 @@ pub struct NativeState {
     control_tx: tokio::sync::mpsc::Sender<crate::control::ControlCommand>,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
     proxy_registry: Arc<crate::proxy::ProxyRegistry>,
+    #[cfg(feature = "tailscale")]
+    tailscale_manager: Option<Arc<crate::tailscale::TailscaleManager>>,
     phase: watch::Receiver<EnginePhase>,
     healthy: Arc<AtomicBool>,
     #[cfg(test)]
@@ -190,6 +192,8 @@ impl NativeState {
             control_tx: control.command_sender(),
             runtime_registry: control.runtime_registry(),
             proxy_registry: control.proxy_registry(),
+            #[cfg(feature = "tailscale")]
+            tailscale_manager: control.tailscale_manager().cloned(),
             started_at,
             started,
             config,
@@ -1004,5 +1008,30 @@ mod tests {
             let parsed = chrono::DateTime::parse_from_rfc3339(observed).unwrap();
             assert_eq!(observed, timestamp(parsed.into()));
         }
+    }
+
+    #[tokio::test]
+    async fn x_honk_tailscale_status_endpoint_reports_instances() {
+        use tower::ServiceExt as _;
+
+        let state = state().await;
+        let app = router(state).layer(axum::Extension(Peer("127.0.0.1".parse().unwrap())));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/x-honk/tailscale")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(body["instances"].is_array());
     }
 }

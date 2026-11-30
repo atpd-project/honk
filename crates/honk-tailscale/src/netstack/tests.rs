@@ -194,7 +194,7 @@ impl SimBus {
         let mut out = Vec::new();
         if (tcp.flags & TCP_SYN) != 0 {
             let iss: u32 = 0x1020_3040;
-            let mut p = SimRemoteTcpPeer {
+            let p = SimRemoteTcpPeer {
                 peer_ip: dst,
                 peer_port: tcp.dst_port,
                 client_ip: src,

@@ -18,6 +18,7 @@ pub enum TimerKind {
     ZeroWindowPersist,
     Pacing,
     TimeWait,
+    OrphanGrace,
 }
 
 #[derive(Debug, Clone)]

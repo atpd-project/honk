@@ -31,6 +31,8 @@ const TX_BATCH_LIMIT: usize = 32;
 const SYN_RTO_MS: u64 = 150;
 const PERSIST_INITIAL_MS: u64 = 25;
 const TIME_WAIT_MS: u64 = 50;
+const FIN_WAIT2_ORPHAN_GRACE_MS: u64 = 2000;
+const SERVICE_YIELD_PASS_LIMIT: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TcpState {
@@ -52,6 +54,7 @@ struct ConnIo {
     read_waker: Option<Waker>,
     write_waker: Option<Waker>,
     write_shutdown: bool,
+    dropped: bool,
     fin_acked: bool,
     remote_eof: bool,
     window_reopened: bool,
@@ -93,11 +96,12 @@ impl NetstackTcpStream {
 impl Drop for NetstackTcpStream {
     fn drop(&mut self) {
         let mut io = self.shared.io.lock();
+        io.dropped = true;
         if !io.write_shutdown {
             io.write_shutdown = true;
-            drop(io);
-            self.shared.signal_shard();
         }
+        drop(io);
+        self.shared.signal_shard();
     }
 }
 
@@ -294,6 +298,7 @@ struct TcpConn {
     recv_ring: RecvRing,
     bbr: BbrState,
     fin_seq: Option<u32>,
+    orphan_dropped: bool,
     persist_backoff_ms: u64,
     dial_tx: Option<oneshot::Sender<io::Result<NetstackTcpStream>>>,
     shared: Arc<ConnShared>,
@@ -302,6 +307,7 @@ struct TcpConn {
     persist_timer: Option<TimerId>,
     pacing_timer: Option<TimerId>,
     timewait_timer: Option<TimerId>,
+    orphan_timer: Option<TimerId>,
 }
 
 impl TcpConn {
@@ -321,6 +327,7 @@ impl TcpConn {
             &mut self.persist_timer,
             &mut self.pacing_timer,
             &mut self.timewait_timer,
+            &mut self.orphan_timer,
         ] {
             if let Some(id) = slot.take() {
                 wheel.cancel(id);
@@ -397,6 +404,7 @@ async fn run_shard_loop(
     let mut wheel = TimerWheel::new(0);
     let mut conns: HashMap<u16, TcpConn> = HashMap::new();
     let mut out_batch: Vec<Bytes> = Vec::with_capacity(TX_BATCH_LIMIT);
+    let mut continuous_passes = 0usize;
 
     loop {
         shard.wake_flag.store(false, Ordering::Release);
@@ -454,6 +462,7 @@ async fn run_shard_loop(
                         recv_ring: RecvRing::new(0, MAX_RECV_BUF),
                         bbr: BbrState::new(mss, now_ms),
                         fin_seq: None,
+                        orphan_dropped: false,
                         persist_backoff_ms: PERSIST_INITIAL_MS,
                         dial_tx: Some(ready_tx),
                         shared,
@@ -462,6 +471,7 @@ async fn run_shard_loop(
                         persist_timer: None,
                         pacing_timer: None,
                         timewait_timer: None,
+                        orphan_timer: None,
                     };
                     conn.emit_segment(
                         iss,
@@ -502,12 +512,24 @@ async fn run_shard_loop(
         let io_ports: Vec<u16> = shard.pending_ports.lock().drain(..).collect();
         for port in io_ports {
             if let Some(conn) = conns.get_mut(&port) {
-                let reopened = {
+                let (reopened, dropped) = {
                     let mut io = conn.shared.io.lock();
                     let w = io.window_reopened;
                     io.window_reopened = false;
-                    w
+                    (w, io.dropped)
                 };
+                if dropped && !conn.orphan_dropped {
+                    conn.orphan_dropped = true;
+                    if matches!(conn.state, TcpState::FinWait1 | TcpState::FinWait2)
+                        && conn.orphan_timer.is_none()
+                    {
+                        conn.orphan_timer = Some(wheel.schedule(
+                            now_ms + FIN_WAIT2_ORPHAN_GRACE_MS,
+                            u64::from(port),
+                            TimerKind::OrphanGrace,
+                        ));
+                    }
+                }
                 if reopened {
                     conn.emit_ack(&mut out_batch);
                 }
@@ -612,6 +634,10 @@ async fn run_shard_loop(
                     conn.timewait_timer = None;
                     conn.state = TcpState::Closed;
                 }
+                TimerKind::OrphanGrace if conn.orphan_timer == Some(timer_id) => {
+                    conn.orphan_timer = None;
+                    conn.state = TcpState::Closed;
+                }
                 _ => {}
             }
         }
@@ -638,10 +664,16 @@ async fn run_shard_loop(
             .active_timers
             .store(wheel.active_count(), Ordering::Relaxed);
 
-        // If pending work arrived during loop, loop right away; else wait for notify or wheel deadline
+        // If pending work arrived during loop, loop right away (yielding periodically for fairness)
         if shard.wake_flag.load(Ordering::Acquire) || !shard.cmds.lock().is_empty() {
+            continuous_passes += 1;
+            if continuous_passes >= SERVICE_YIELD_PASS_LIMIT {
+                continuous_passes = 0;
+                tokio::task::yield_now().await;
+            }
             continue;
         }
+        continuous_passes = 0;
         if let Some(deadline_ms) = wheel.next_deadline() {
             let target = epoch + Duration::from_millis(deadline_ms);
             tokio::select! {
@@ -769,7 +801,16 @@ fn handle_inbound_tcp(
                 wheel.cancel(id);
             }
             match conn.state {
-                TcpState::FinWait1 => conn.state = TcpState::FinWait2,
+                TcpState::FinWait1 => {
+                    conn.state = TcpState::FinWait2;
+                    if conn.orphan_dropped && conn.orphan_timer.is_none() {
+                        conn.orphan_timer = Some(wheel.schedule(
+                            now_ms + FIN_WAIT2_ORPHAN_GRACE_MS,
+                            u64::from(conn.local_port),
+                            TimerKind::OrphanGrace,
+                        ));
+                    }
+                }
                 TcpState::Closing | TcpState::LastAck => {
                     conn.state = if conn.state == TcpState::Closing {
                         conn.timewait_timer = Some(wheel.schedule(

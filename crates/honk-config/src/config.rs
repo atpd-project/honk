@@ -997,6 +997,10 @@ impl Config {
 
     /// Keep structured chain IDs as membership aliases until their hops bind.
     fn derive_physical_node_ids(&mut self, source: &SourceRef) -> Result<(), DetailedConfigError> {
+        for ts in &mut self.tailscales {
+            ts.id = ts.derived_id();
+        }
+        let tailscales = &self.tailscales;
         let preserve_aliases = self.groups.iter().any(|group| !group.nodes.is_empty())
             && self
                 .nodes
@@ -1009,6 +1013,11 @@ impl Config {
                     return None;
                 }
                 crate::node::OutboundConfig::Chain(_) => true,
+                crate::node::OutboundConfig::Tailscale => {
+                    let ts = tailscales.iter().find(|ts| ts.name == node.name)?;
+                    node.id = ts.id;
+                    false
+                }
                 _ => {
                     node.id = node.derive_id();
                     false
@@ -1245,6 +1254,14 @@ impl Config {
             }
         }
         for (index, ts) in self.tailscales.iter().enumerate() {
+            if ts.id.is_nil() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field("id"),
+                    "invalid-config-value",
+                    "tailscale instance has no derived ID",
+                ));
+            }
             if matches!(
                 ts.name.as_str(),
                 Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE

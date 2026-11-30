@@ -102,6 +102,17 @@ impl TailscaleConfig {
         uuid::Uuid::new_v5(&TAILSCALE_ID_NAMESPACE, canonical.as_bytes())
     }
 
+    /// [`Self::derive_id`] over this declaration's own fields.
+    pub fn derived_id(&self) -> uuid::Uuid {
+        Self::derive_id(
+            &self.name,
+            &self.control_url,
+            self.hostname.as_deref(),
+            self.ephemeral,
+            self.detour.as_deref(),
+        )
+    }
+
     /// Return effective control-plane URL (defaulting to Tailscale coordination server).
     pub fn effective_control_url(&self) -> &str {
         let trimmed = self.control_url.trim();
@@ -367,5 +378,22 @@ mod tests {
                 "tag '{invalid}' should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn structured_configs_derive_distinct_tailscale_ids() {
+        let mut cfg =
+            crate::Config::from_json_str(r#"{"tailscales":[{"name":"ts0"},{"name":"ts1"}]}"#)
+                .expect("parse json config");
+        let [ts0, ts1] = &cfg.tailscales[..] else {
+            panic!("two instances");
+        };
+        assert_eq!(ts0.id, ts0.derived_id());
+        assert_eq!(ts1.id, ts1.derived_id());
+        assert_ne!(ts0.id, ts1.id);
+        cfg.ensure_builtin_nodes();
+        cfg.validate().expect("derived instances validate");
+        crate::node::validate_node_collection(&cfg.nodes)
+            .expect("the runtime registry admits structured tailscale instances");
     }
 }

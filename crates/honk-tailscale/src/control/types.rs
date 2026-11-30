@@ -20,6 +20,31 @@ pub struct ControlConfig {
     pub ephemeral: bool,
     /// Accept peer-advertised non-exit subnet routes into peer `AllowedIPs`.
     pub accept_routes: bool,
+    /// Optional peer selector (IP, FQDN, or short hostname) used as Exit Node.
+    pub exit_node: Option<String>,
+    /// Advertise default exit routes (`0.0.0.0/0`, `::/0`) to peers and admit exit forwarding.
+    pub advertise_exit_node: bool,
+    /// Subnet CIDRs advertised to peers (`RoutableIPs`) and admitted for inbound forwarding.
+    pub advertise_routes: Vec<IpNet>,
+}
+
+impl ControlConfig {
+    /// Effective CIDRs advertised in `Hostinfo.RoutableIPs`.
+    pub fn routable_ips(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .advertise_routes
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        if self.advertise_exit_node {
+            for default_cidr in ["0.0.0.0/0", "::/0"] {
+                if !out.iter().any(|c| c == default_cidr) {
+                    out.push(default_cidr.to_owned());
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Authentication lifecycle state reported to the supervisor.
@@ -165,6 +190,8 @@ pub(crate) struct WireHostinfo {
     pub hostname: String,
     #[serde(rename = "OS", default)]
     pub os: String,
+    #[serde(rename = "RoutableIPs", default, skip_serializing_if = "Vec::is_empty")]
+    pub routable_ips: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

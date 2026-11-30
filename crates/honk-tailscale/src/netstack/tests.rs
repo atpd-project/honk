@@ -589,3 +589,84 @@ async fn udp_direct_codec_roundtrip_and_mtu_rejection() {
     let _ = (seq_lt(1, 2), AtomicBool::new(false), VecDeque::<u8>::new());
     ns.shutdown().await;
 }
+
+#[tokio::test]
+async fn passive_tcp_accept_and_inbound_udp_reply_roundtrip() {
+    struct PipeSink {
+        peer_ns: Mutex<Option<Arc<ShardedNetstack>>>,
+    }
+
+    impl L3PacketSink for PipeSink {
+        fn send_packets(&self, pkts: &[Bytes]) -> Result<(), NetstackError> {
+            let guard = self.peer_ns.lock();
+            if let Some(peer) = guard.as_ref() {
+                for p in pkts {
+                    peer.deliver_inbound(p);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let sink_client = Arc::new(PipeSink {
+        peer_ns: Mutex::new(None),
+    });
+    let sink_server = Arc::new(PipeSink {
+        peer_ns: Mutex::new(None),
+    });
+    let (tcp_tx, mut tcp_rx) = tokio::sync::mpsc::channel(16);
+    let (udp_tx, mut udp_rx) = tokio::sync::mpsc::channel(16);
+
+    let ns_client = ShardedNetstack::new(1280, 4, sink_client.clone());
+    let ns_server = ShardedNetstack::new_with_inbound(1280, 4, sink_server.clone(), tcp_tx, udp_tx);
+    *sink_client.peer_ns.lock() = Some(ns_server.clone());
+    *sink_server.peer_ns.lock() = Some(ns_client.clone());
+
+    let client_ip = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10));
+    let exit_dst: SocketAddr = "93.184.216.34:8080".parse().unwrap();
+
+    let server_task = tokio::spawn(async move {
+        let mut conn = tcp_rx.recv().await.unwrap();
+        assert_eq!(conn.dst, exit_dst);
+        assert_eq!(conn.src.ip(), client_ip);
+        let mut buf = [0u8; 11];
+        tokio::io::AsyncReadExt::read_exact(&mut conn.stream, &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(&buf, b"hello-exit!");
+        tokio::io::AsyncWriteExt::write_all(&mut conn.stream, b"reply-exit!")
+            .await
+            .unwrap();
+        tokio::io::AsyncWriteExt::shutdown(&mut conn.stream)
+            .await
+            .unwrap();
+    });
+
+    let mut client_stream = ns_client
+        .dial_tcp(client_ip, exit_dst, Duration::from_secs(2))
+        .await
+        .unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut client_stream, b"hello-exit!")
+        .await
+        .unwrap();
+    let mut reply = [0u8; 11];
+    tokio::io::AsyncReadExt::read_exact(&mut client_stream, &mut reply)
+        .await
+        .unwrap();
+    assert_eq!(&reply, b"reply-exit!");
+    server_task.await.unwrap();
+
+    let udp_sock = ns_client.open_udp(client_ip, exit_dst).unwrap();
+    udp_sock.send(b"udp-ping").await.unwrap();
+    let inbound = udp_rx.recv().await.unwrap();
+    assert_eq!(inbound.dst, exit_dst);
+    assert_eq!(&inbound.payload[..], b"udp-ping");
+    ns_server
+        .send_udp_packet(inbound.dst, inbound.src, b"udp-pong")
+        .unwrap();
+    let pong = udp_sock.recv().await.unwrap();
+    assert_eq!(&pong[..], b"udp-pong");
+
+    ns_client.shutdown().await;
+    ns_server.shutdown().await;
+}

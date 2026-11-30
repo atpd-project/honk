@@ -22,9 +22,12 @@ use crate::disco::{
     seal_disco_message, stun,
 };
 use crate::keys::NodeIdentity;
-use crate::netstack::{L3PacketSink, NetstackError, NetstackUdpSocket, ShardedNetstack};
+use crate::netstack::{
+    InboundUdpPacket, L3PacketSink, NetstackError, NetstackTcpStream, NetstackUdpSocket,
+    ShardedNetstack,
+};
 use crate::transport::{AsyncReadWrite, TailscaleTransport};
-use crate::wg::{WgInboundAction, WgRouter};
+use crate::wg::{WgInboundAction, WgRouter, extract_l3_src_dst};
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]
@@ -47,6 +50,30 @@ pub struct PeerPathSummary {
     pub direct_rtt: Option<Duration>,
 }
 
+/// Callback invoked for accepted inbound tailnet TCP streams and UDP datagrams
+/// when `advertise_exit_node` or `advertise_routes` is configured.
+#[async_trait::async_trait]
+pub trait TailscaleInboundHandler: Send + Sync + 'static {
+    async fn handle_tcp(&self, src: SocketAddr, dst: SocketAddr, stream: NetstackTcpStream);
+    async fn handle_udp(
+        &self,
+        src: SocketAddr,
+        dst: SocketAddr,
+        payload: Bytes,
+        netstack: Arc<ShardedNetstack>,
+    );
+}
+
+/// Optional engine tuning / routing flags passed to [`TailscaleEngine`].
+#[derive(Clone, Default)]
+pub struct EngineOptions {
+    pub accept_routes: bool,
+    pub exit_node: Option<String>,
+    pub advertise_exit_node: bool,
+    pub advertise_routes: Vec<IpNet>,
+    pub inbound_handler: Option<Arc<dyn TailscaleInboundHandler>>,
+}
+
 /// DNS answer materialized from the control-plane MagicDNS table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MagicDnsAnswer {
@@ -62,6 +89,7 @@ pub enum MagicDnsAnswer {
 #[derive(Default)]
 struct RuntimeView {
     ready: bool,
+    exit_node_active: bool,
     auth_url: Option<String>,
     self_addresses: Vec<IpNet>,
     dns: Option<DnsMapConfig>,
@@ -85,6 +113,10 @@ struct PendingPing {
 struct EngineInner {
     identity: NodeIdentity,
     accept_routes: bool,
+    exit_node: Option<String>,
+    advertise_exit_node: bool,
+    advertise_routes: Vec<IpNet>,
+    inbound_handler: Option<Arc<dyn TailscaleInboundHandler>>,
     wg: Arc<WgRouter>,
     netstack: Arc<ShardedNetstack>,
     derp: Arc<DerpPool>,
@@ -93,7 +125,10 @@ struct EngineInner {
     disco_to_node: RwLock<HashMap<[u8; 32], [u8; 32]>>,
     pending_pings: Mutex<HashMap<[u8; 12], PendingPing>>,
     pending_stuns: Mutex<HashMap<[u8; 12], Instant>>,
+    local_udp_addrs: RwLock<Vec<SocketAddr>>,
     observed_endpoints: RwLock<Vec<SocketAddr>>,
+    endpoints_tx: watch::Sender<Vec<SocketAddr>>,
+    endpoints_rx: watch::Receiver<Vec<SocketAddr>>,
     probe_notify: Notify,
     view: RwLock<RuntimeView>,
     ready_tx: watch::Sender<bool>,
@@ -210,13 +245,13 @@ impl TailscaleHandle {
         }
     }
 
-    /// Dial a TCP endpoint over the tailnet, failing closed unless `is_ready()`.
+    /// Dial a TCP endpoint over the tailnet, failing closed unless `is_ready()` and a peer route matches.
     pub async fn dial_tcp(
         &self,
         target: SocketAddr,
         timeout: Duration,
     ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-        let src_ip = self.pick_src_ip(target.is_ipv6())?;
+        let src_ip = self.pick_src_ip_for_target(target)?;
         let stream = self
             .inner
             .netstack
@@ -225,9 +260,9 @@ impl TailscaleHandle {
         Ok(Box::new(stream))
     }
 
-    /// Open a direct-framed tailnet UDP socket, failing closed unless `is_ready()`.
+    /// Open a direct-framed tailnet UDP socket, failing closed unless `is_ready()` and a peer route matches.
     pub async fn open_udp(&self, target: SocketAddr) -> anyhow::Result<NetstackUdpSocket> {
-        let src_ip = self.pick_src_ip(target.is_ipv6())?;
+        let src_ip = self.pick_src_ip_for_target(target)?;
         Ok(self.inner.netstack.open_udp(src_ip, target)?)
     }
 
@@ -244,6 +279,16 @@ impl TailscaleHandle {
     /// Return STUN-observed public endpoints discovered by this instance.
     pub fn observed_endpoints(&self) -> Vec<SocketAddr> {
         self.inner.observed_endpoints.read().clone()
+    }
+
+    /// Configured Exit Node selector, if any.
+    pub fn exit_node(&self) -> Option<&str> {
+        self.inner.exit_node.as_deref()
+    }
+
+    /// True if no Exit Node is configured, or if the selected Exit Node is online with a default route.
+    pub fn exit_node_active(&self) -> bool {
+        self.inner.view.read().exit_node_active
     }
 
     /// Return a point-in-time summary of peers and their active DERP/direct paths.
@@ -281,23 +326,41 @@ impl TailscaleHandle {
         self.inner.netstack.shutdown().await;
     }
 
-    fn pick_src_ip(&self, ipv6: bool) -> anyhow::Result<IpAddr> {
-        let view = self.inner.view.read();
-        if !view.ready {
+    fn pick_src_ip_for_target(&self, target: SocketAddr) -> anyhow::Result<IpAddr> {
+        let ipv6 = target.is_ipv6();
+        let src_ip = {
+            let view = self.inner.view.read();
+            if !view.ready {
+                return Err(anyhow!(
+                    "tailscale outbound not ready (awaiting control auth/map)"
+                ));
+            }
+            if self.inner.exit_node.is_some()
+                && !view.exit_node_active
+                && self.inner.wg.peer_for_dst(target.ip()).is_none()
+            {
+                return Err(anyhow!(
+                    "configured exit_node '{}' is offline or does not advertise a default route",
+                    self.inner.exit_node.as_deref().unwrap_or_default()
+                ));
+            }
+            view.self_addresses
+                .iter()
+                .map(IpNet::addr)
+                .find(|ip| ip.is_ipv6() == ipv6)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "tailscale node has no local {} address",
+                        if ipv6 { "IPv6" } else { "IPv4" }
+                    )
+                })?
+        };
+        if self.inner.wg.peer_for_dst(target.ip()).is_none() {
             return Err(anyhow!(
-                "tailscale outbound not ready (awaiting control auth/map)"
+                "no tailscale peer or active exit_node covers destination {target}"
             ));
         }
-        view.self_addresses
-            .iter()
-            .map(IpNet::addr)
-            .find(|ip| ip.is_ipv6() == ipv6)
-            .ok_or_else(|| {
-                anyhow!(
-                    "tailscale node has no local {} address",
-                    if ipv6 { "IPv6" } else { "IPv4" }
-                )
-            })
+        Ok(src_ip)
     }
 }
 
@@ -315,11 +378,29 @@ impl TailscaleEngine {
         identity: NodeIdentity,
         transport: Arc<dyn TailscaleTransport>,
     ) -> (Self, TailscaleHandle) {
-        let accept_routes = config.accept_routes;
+        Self::start_with_inbound(config, identity, transport, None)
+    }
+
+    /// Start a live engine with an optional inbound handler for Exit Node / Subnet Router traffic.
+    pub fn start_with_inbound(
+        config: ControlConfig,
+        identity: NodeIdentity,
+        transport: Arc<dyn TailscaleTransport>,
+        inbound_handler: Option<Arc<dyn TailscaleInboundHandler>>,
+    ) -> (Self, TailscaleHandle) {
+        let options = EngineOptions {
+            accept_routes: config.accept_routes,
+            exit_node: config.exit_node.clone(),
+            advertise_exit_node: config.advertise_exit_node,
+            advertise_routes: config.advertise_routes.clone(),
+            inbound_handler,
+        };
         let (event_tx, event_rx) = mpsc::channel(64);
         let (engine, handle) =
-            Self::spawn_with_events(identity.clone(), accept_routes, transport.clone(), event_rx);
-        let mut session = ControlSession::new(config, identity, transport);
+            Self::spawn_with_events(identity.clone(), options, transport.clone(), event_rx);
+        let endpoints_rx = engine.inner.endpoints_rx.clone();
+        let mut session =
+            ControlSession::new(config, identity, transport).with_endpoints_watcher(endpoints_rx);
         let mut shutdown_rx = engine.inner.shutdown_tx.subscribe();
         let ctrl_task = tokio::spawn(async move {
             tokio::select! {
@@ -337,7 +418,12 @@ impl TailscaleEngine {
         transport: Arc<dyn TailscaleTransport>,
         initial: Option<MapSnapshot>,
     ) -> (Self, TailscaleHandle, mpsc::Sender<ControlEvent>) {
-        Self::from_manual_snapshot_for_tests_with_accept_routes(identity, false, transport, initial)
+        Self::from_manual_snapshot_for_tests_with_options(
+            identity,
+            EngineOptions::default(),
+            transport,
+            initial,
+        )
     }
 
     /// Construct a manual-snapshot engine with explicit `accept_routes` control (for tests).
@@ -347,9 +433,26 @@ impl TailscaleEngine {
         transport: Arc<dyn TailscaleTransport>,
         initial: Option<MapSnapshot>,
     ) -> (Self, TailscaleHandle, mpsc::Sender<ControlEvent>) {
+        Self::from_manual_snapshot_for_tests_with_options(
+            identity,
+            EngineOptions {
+                accept_routes,
+                ..Default::default()
+            },
+            transport,
+            initial,
+        )
+    }
+
+    /// Construct a manual-snapshot engine with full [`EngineOptions`] (for tests).
+    pub fn from_manual_snapshot_for_tests_with_options(
+        identity: NodeIdentity,
+        options: EngineOptions,
+        transport: Arc<dyn TailscaleTransport>,
+        initial: Option<MapSnapshot>,
+    ) -> (Self, TailscaleHandle, mpsc::Sender<ControlEvent>) {
         let (event_tx, event_rx) = mpsc::channel(64);
-        let (engine, handle) =
-            Self::spawn_with_events(identity, accept_routes, transport, event_rx);
+        let (engine, handle) = Self::spawn_with_events(identity, options, transport, event_rx);
         if let Some(snap) = initial {
             apply_map_snapshot(&engine.inner, snap);
         }
@@ -358,7 +461,7 @@ impl TailscaleEngine {
 
     fn spawn_with_events(
         identity: NodeIdentity,
-        accept_routes: bool,
+        options: EngineOptions,
         transport: Arc<dyn TailscaleTransport>,
         mut event_rx: mpsc::Receiver<ControlEvent>,
     ) -> (Self, TailscaleHandle) {
@@ -368,14 +471,40 @@ impl TailscaleEngine {
             wg: wg.clone(),
             out_tx: out_tx.clone(),
         });
-        let netstack = ShardedNetstack::new(TAILSCALE_MTU, 4, sink);
+        let (inbound_tcp_tx, mut inbound_tcp_rx, inbound_udp_tx, mut inbound_udp_rx, netstack) =
+            if options.inbound_handler.is_some() {
+                let (tcp_tx, tcp_rx) = mpsc::channel(256);
+                let (udp_tx, udp_rx) = mpsc::channel(512);
+                let ns = ShardedNetstack::new_with_inbound(
+                    TAILSCALE_MTU,
+                    4,
+                    sink,
+                    tcp_tx.clone(),
+                    udp_tx.clone(),
+                );
+                (Some(tcp_tx), Some(tcp_rx), Some(udp_tx), Some(udp_rx), ns)
+            } else {
+                (
+                    None,
+                    None,
+                    None,
+                    None,
+                    ShardedNetstack::new(TAILSCALE_MTU, 4, sink),
+                )
+            };
+        drop((inbound_tcp_tx, inbound_udp_tx));
         let derp = Arc::new(DerpPool::new(identity.clone(), transport.clone()));
         let (ready_tx, ready_rx) = watch::channel(false);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (endpoints_tx, endpoints_rx) = watch::channel(Vec::new());
 
         let inner = Arc::new(EngineInner {
             identity,
-            accept_routes,
+            accept_routes: options.accept_routes,
+            exit_node: options.exit_node,
+            advertise_exit_node: options.advertise_exit_node,
+            advertise_routes: options.advertise_routes,
+            inbound_handler: options.inbound_handler,
             wg,
             netstack,
             derp,
@@ -384,7 +513,10 @@ impl TailscaleEngine {
             disco_to_node: RwLock::new(HashMap::new()),
             pending_pings: Mutex::new(HashMap::new()),
             pending_stuns: Mutex::new(HashMap::new()),
+            local_udp_addrs: RwLock::new(Vec::new()),
             observed_endpoints: RwLock::new(Vec::new()),
+            endpoints_tx,
+            endpoints_rx,
             probe_notify: Notify::new(),
             view: RwLock::new(RuntimeView::default()),
             ready_tx,
@@ -392,6 +524,51 @@ impl TailscaleEngine {
         });
 
         let mut tasks = Vec::new();
+
+        if let Some(handler) = inner.inbound_handler.clone() {
+            if let Some(mut tcp_rx) = inbound_tcp_rx.take() {
+                let tcp_handler = handler.clone();
+                let mut tcp_shutdown = shutdown_rx.clone();
+                tasks.push(tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            _ = tcp_shutdown.changed() => return,
+                            conn = tcp_rx.recv() => match conn {
+                                Some(conn) => {
+                                    let h = tcp_handler.clone();
+                                    tokio::spawn(async move {
+                                        h.handle_tcp(conn.src, conn.dst, conn.stream).await;
+                                    });
+                                }
+                                None => return,
+                            }
+                        }
+                    }
+                }));
+            }
+            if let Some(mut udp_rx) = inbound_udp_rx.take() {
+                let udp_handler = handler;
+                let ns = inner.netstack.clone();
+                let mut udp_shutdown = shutdown_rx.clone();
+                tasks.push(tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            _ = udp_shutdown.changed() => return,
+                            pkt = udp_rx.recv() => match pkt {
+                                Some(InboundUdpPacket { src, dst, payload }) => {
+                                    let h = udp_handler.clone();
+                                    let ns = ns.clone();
+                                    tokio::spawn(async move {
+                                        h.handle_udp(src, dst, payload, ns).await;
+                                    });
+                                }
+                                None => return,
+                            }
+                        }
+                    }
+                }));
+            }
+        }
 
         // Coordinator task handling ControlEvent updates
         let coord_inner = inner.clone();
@@ -434,6 +611,21 @@ impl TailscaleEngine {
             let udp = UdpProbeSockets::bind(transport.as_ref()).await.ok();
             let v4_sock = udp.as_ref().map(|u| u.v4.clone());
             let v6_sock = udp.and_then(|u| u.v6);
+            {
+                let mut locals = Vec::new();
+                for sock in [v4_sock.as_deref(), v6_sock.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(addr) = sock.local_addr()
+                        && !addr.ip().is_unspecified()
+                    {
+                        locals.push(addr);
+                    }
+                }
+                *pump_inner.local_udp_addrs.write() = locals;
+                publish_merged_endpoints(&pump_inner);
+            }
             let mut v4_buf = vec![0u8; 4096];
             let mut v6_buf = vec![0u8; 4096];
             let mut timer_interval = tokio::time::interval(Duration::from_millis(250));
@@ -604,9 +796,17 @@ async fn handle_udp_inbound(
         && inner.pending_stuns.lock().remove(&tx_id).is_some()
     {
         if let Some(mapped) = stun::decode_binding_response(pkt, &tx_id) {
-            let mut observed = inner.observed_endpoints.write();
-            if !observed.contains(&mapped) && observed.len() < MAX_OBSERVED_ENDPOINTS {
-                observed.push(mapped);
+            let added = {
+                let mut observed = inner.observed_endpoints.write();
+                if !observed.contains(&mapped) && observed.len() < MAX_OBSERVED_ENDPOINTS {
+                    observed.push(mapped);
+                    true
+                } else {
+                    false
+                }
+            };
+            if added && publish_merged_endpoints(inner) {
+                send_call_me_maybe(inner).await;
             }
         }
         return;
@@ -792,6 +992,83 @@ fn sweep_pending_probes(inner: &EngineInner, now: Instant) {
         .retain(|_, sent_at| now.duration_since(*sent_at) < PROBE_EXPIRY);
 }
 
+fn publish_merged_endpoints(inner: &EngineInner) -> bool {
+    let mut merged = inner.observed_endpoints.read().clone();
+    for addr in inner.local_udp_addrs.read().iter().copied() {
+        if !merged.contains(&addr) && merged.len() < MAX_OBSERVED_ENDPOINTS {
+            merged.push(addr);
+        }
+    }
+    let mut changed = false;
+    inner.endpoints_tx.send_if_modified(|cur| {
+        if *cur != merged {
+            *cur = merged;
+            changed = true;
+            true
+        } else {
+            false
+        }
+    });
+    changed
+}
+
+async fn send_call_me_maybe(inner: &EngineInner) {
+    let my_endpoints = inner.endpoints_rx.borrow().clone();
+    if my_endpoints.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let targets: Vec<([u8; 32], [u8; 32], u16)> = {
+        let disco = inner.peer_disco.read();
+        let paths = inner.paths.lock();
+        disco
+            .iter()
+            .filter_map(|(&node_key, entry)| {
+                let home = entry.home_derp?;
+                let has_direct = matches!(
+                    paths.select_route(&node_key, now),
+                    Some(PeerRoute::Direct(_))
+                );
+                (!has_direct).then_some((node_key, entry.disco_key, home))
+            })
+            .collect()
+    };
+    if targets.is_empty() {
+        return;
+    }
+    let msg = DiscoMessage::CallMeMaybe { my_endpoints };
+    for (node_key, disco_pub, region) in targets {
+        if let Some(sealed) = seal_disco_message(
+            &inner.identity.disco.private,
+            &inner.identity.disco.public,
+            &disco_pub,
+            &msg,
+        ) {
+            let _ = inner.derp.send_packet(region, node_key, &sealed).await;
+        }
+    }
+}
+
+fn inbound_dst_permitted(inner: &EngineInner, dst_ip: IpAddr) -> bool {
+    if inner
+        .view
+        .read()
+        .self_addresses
+        .iter()
+        .any(|net| net.addr() == dst_ip)
+    {
+        return true;
+    }
+    if inner.inbound_handler.is_none() {
+        return false;
+    }
+    inner.advertise_exit_node
+        || inner
+            .advertise_routes
+            .iter()
+            .any(|net| net.contains(&dst_ip))
+}
+
 fn process_wg_inbound(
     inner: &EngineInner,
     hint_peer: Option<[u8; 32]>,
@@ -804,57 +1081,82 @@ fn process_wg_inbound(
                 let _ = out_tx.send((peer_key, packet));
             }
             WgInboundAction::DeliverToNetstack(plain) => {
-                inner.netstack.deliver_inbound(&plain);
+                if let Some((_, dst_ip)) = extract_l3_src_dst(&plain)
+                    && inbound_dst_permitted(inner, dst_ip)
+                {
+                    inner.netstack.deliver_inbound(&plain);
+                }
             }
         }
     }
 }
 
-fn filter_peer_allowed_ips(peer: &PeerInfo, accept_routes: bool) -> Vec<IpNet> {
-    let non_exit: Vec<IpNet> = peer
-        .allowed_ips
-        .iter()
-        .copied()
-        .filter(|net| net.prefix_len() > 0)
-        .collect();
-    if accept_routes {
-        let mut merged = non_exit;
-        for addr in &peer.addresses {
-            let host = match addr.addr() {
-                IpAddr::V4(v4) => IpNet::from(IpAddr::V4(v4)),
-                IpAddr::V6(v6) => IpNet::from(IpAddr::V6(v6)),
-            };
-            if !merged.contains(&host) {
-                merged.push(host);
-            }
-        }
-        return merged;
+fn peer_matches_exit_node(peer: &PeerInfo, selector: &str) -> bool {
+    let norm = selector.trim().trim_end_matches('.').to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
     }
+    if let Ok(ip) = norm.parse::<IpAddr>() {
+        return peer.addresses.iter().any(|net| net.addr() == ip);
+    }
+    let fqdn = peer.name.trim_end_matches('.').to_ascii_lowercase();
+    if fqdn == norm {
+        return true;
+    }
+    !norm.contains('.') && fqdn.split('.').next() == Some(norm.as_str())
+}
 
-    let mut host_only: Vec<IpNet> = non_exit
-        .into_iter()
-        .filter(|net| {
-            let is_host = (net.addr().is_ipv4() && net.prefix_len() == 32)
-                || (net.addr().is_ipv6() && net.prefix_len() == 128);
-            is_host && peer.addresses.iter().any(|addr| addr.addr() == net.addr())
-        })
-        .collect();
+fn filter_peer_allowed_ips(
+    peer: &PeerInfo,
+    accept_routes: bool,
+    exit_node: Option<&str>,
+) -> Vec<IpNet> {
+    let allow_default = exit_node.is_some_and(|sel| peer_matches_exit_node(peer, sel));
+    let mut merged: Vec<IpNet> = if accept_routes {
+        peer.allowed_ips
+            .iter()
+            .copied()
+            .filter(|net| net.prefix_len() > 0 || allow_default)
+            .collect()
+    } else {
+        peer.allowed_ips
+            .iter()
+            .copied()
+            .filter(|net| {
+                if net.prefix_len() == 0 {
+                    return allow_default;
+                }
+                let is_host = (net.addr().is_ipv4() && net.prefix_len() == 32)
+                    || (net.addr().is_ipv6() && net.prefix_len() == 128);
+                is_host && peer.addresses.iter().any(|addr| addr.addr() == net.addr())
+            })
+            .collect()
+    };
     for addr in &peer.addresses {
         let host = match addr.addr() {
             IpAddr::V4(v4) => IpNet::from(IpAddr::V4(v4)),
             IpAddr::V6(v6) => IpNet::from(IpAddr::V6(v6)),
         };
-        if !host_only.contains(&host) {
-            host_only.push(host);
+        if !merged.contains(&host) {
+            merged.push(host);
         }
     }
-    host_only
+    merged
 }
 
 fn apply_map_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
+    let exit_selector = inner.exit_node.as_deref();
     for peer in &mut snap.peers {
-        peer.allowed_ips = filter_peer_allowed_ips(peer, inner.accept_routes);
+        peer.allowed_ips = filter_peer_allowed_ips(peer, inner.accept_routes, exit_selector);
     }
+    let exit_node_active = match exit_selector {
+        None => true,
+        Some(sel) => snap.peers.iter().any(|peer| {
+            peer.online
+                && peer_matches_exit_node(peer, sel)
+                && peer.allowed_ips.iter().any(|net| net.prefix_len() == 0)
+        }),
+    };
     inner.wg.sync_peers(&snap.peers);
     {
         let mut paths = inner.paths.lock();
@@ -893,6 +1195,7 @@ fn apply_map_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
         view.peers = snap.peers;
         view.peers_by_ip = peers_by_ip;
         view.ready = ready;
+        view.exit_node_active = exit_node_active;
         if ready {
             view.auth_url = None;
         }

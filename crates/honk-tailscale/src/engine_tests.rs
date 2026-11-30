@@ -510,3 +510,196 @@ async fn engine_promotes_direct_path_via_disco_ping_pong_over_udp() {
     responder.abort();
     engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn exit_node_selection_admits_selected_peer_default_routes_and_rejects_others() {
+    let peer_exit = NodeIdentity::generate();
+    let peer_other = NodeIdentity::generate();
+    let snap = MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        peers: vec![
+            PeerInfo {
+                id: 11,
+                node_key: peer_exit.node.public,
+                disco_key: None,
+                name: "exit-jp.tailnet.ts.net.".into(),
+                addresses: vec!["100.64.0.11/32".parse().unwrap()],
+                allowed_ips: vec![
+                    "100.64.0.11/32".parse().unwrap(),
+                    "0.0.0.0/0".parse().unwrap(),
+                    "::/0".parse().unwrap(),
+                ],
+                endpoints: Vec::new(),
+                home_derp: Some(1),
+                online: true,
+            },
+            PeerInfo {
+                id: 12,
+                node_key: peer_other.node.public,
+                disco_key: None,
+                name: "rogue.tailnet.ts.net.".into(),
+                addresses: vec!["100.64.0.12/32".parse().unwrap()],
+                allowed_ips: vec![
+                    "100.64.0.12/32".parse().unwrap(),
+                    "0.0.0.0/0".parse().unwrap(),
+                ],
+                endpoints: Vec::new(),
+                home_derp: Some(1),
+                online: true,
+            },
+        ],
+        derp_map: DerpMap::default(),
+        dns_config: None,
+    };
+
+    let transport = Arc::new(MarkedDirectTransport::new(0x100, None));
+    let (engine, handle, _) = TailscaleEngine::from_manual_snapshot_for_tests_with_options(
+        NodeIdentity::generate(),
+        EngineOptions {
+            exit_node: Some("exit-jp".into()),
+            ..Default::default()
+        },
+        transport,
+        Some(snap.clone()),
+    );
+    assert!(handle.exit_node_active());
+    assert_eq!(
+        handle
+            .wg_router()
+            .peer_allowed_ips(&peer_exit.node.public)
+            .unwrap(),
+        vec![
+            "100.64.0.11/32".parse().unwrap(),
+            "0.0.0.0/0".parse().unwrap(),
+            "::/0".parse().unwrap(),
+        ]
+    );
+    assert_eq!(
+        handle
+            .wg_router()
+            .peer_allowed_ips(&peer_other.node.public)
+            .unwrap(),
+        vec!["100.64.0.12/32".parse().unwrap()]
+    );
+    assert_eq!(
+        handle
+            .wg_router()
+            .peer_for_dst(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))),
+        Some(peer_exit.node.public)
+    );
+    // Specific tailnet peer IP still takes longest-prefix precedence over Exit Node /0
+    assert_eq!(
+        handle
+            .wg_router()
+            .peer_for_dst(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 12))),
+        Some(peer_other.node.public)
+    );
+    engine.shutdown().await;
+
+    // Missing exit_node must fail closed when dialing public internet
+    let transport2 = Arc::new(MarkedDirectTransport::new(0x100, None));
+    let (engine2, handle2, _) = TailscaleEngine::from_manual_snapshot_for_tests_with_options(
+        NodeIdentity::generate(),
+        EngineOptions {
+            exit_node: Some("missing-exit".into()),
+            ..Default::default()
+        },
+        transport2,
+        Some(snap),
+    );
+    assert!(!handle2.exit_node_active());
+    let err = handle2
+        .dial_tcp("1.1.1.1:443".parse().unwrap(), Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("exit_node"));
+    engine2.shutdown().await;
+}
+
+#[tokio::test]
+async fn stun_response_publishes_endpoint_updates_and_inbound_gate_drops_unauthorized_dst() {
+    let local_id = NodeIdentity::generate();
+    let transport = Arc::new(MarkedDirectTransport::new(0, None));
+    let stun_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let stun_addr = stun_sock.local_addr().unwrap();
+    let stun_task = tokio::spawn(async move {
+        let mut buf = [0u8; 256];
+        if let Ok((len, from)) = stun_sock.recv_from(&mut buf).await
+            && len >= 20
+        {
+            let mut tx = [0u8; 12];
+            tx.copy_from_slice(&buf[8..20]);
+            let mapped: SocketAddr = "203.0.113.42:51820".parse().unwrap();
+            let resp = crate::disco::stun::encode_binding_response(tx, mapped);
+            let _ = stun_sock.send_to(&resp, from).await;
+        }
+    });
+
+    let snap = MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        peers: Vec::new(),
+        derp_map: DerpMap {
+            regions: [(
+                1u16,
+                crate::control::DerpRegion {
+                    region_id: 1,
+                    region_code: "mock".into(),
+                    region_name: "Mock".into(),
+                    nodes: vec![crate::control::DerpNode {
+                        name: "1a".into(),
+                        region_id: 1,
+                        host_name: "127.0.0.1".into(),
+                        stun_port: stun_addr.port(),
+                        derp_port: 443,
+                        ipv4: Some("127.0.0.1".into()),
+                        ipv6: None,
+                        insecure_for_tests: true,
+                    }],
+                },
+            )]
+            .into_iter()
+            .collect(),
+        },
+        dns_config: None,
+    };
+
+    let (engine, handle, _) =
+        TailscaleEngine::from_manual_snapshot_for_tests(local_id, transport, None);
+    apply_map_snapshot(&engine.inner, snap.clone());
+    engine.inner.derp.update_map(&snap.derp_map).await;
+    engine.inner.probe_notify.notify_one();
+
+    let mut seen_ep = false;
+    for _ in 0..40 {
+        if handle
+            .observed_endpoints()
+            .contains(&"203.0.113.42:51820".parse().unwrap())
+        {
+            seen_ep = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        seen_ep,
+        "STUN Binding Response should populate observed_endpoints"
+    );
+    assert!(
+        engine
+            .inner
+            .endpoints_rx
+            .borrow()
+            .contains(&"203.0.113.42:51820".parse().unwrap())
+    );
+    assert!(!inbound_dst_permitted(
+        &engine.inner,
+        IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))
+    ));
+    assert!(inbound_dst_permitted(
+        &engine.inner,
+        IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))
+    ));
+
+    stun_task.abort();
+    engine.shutdown().await;
+}

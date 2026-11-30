@@ -17,13 +17,22 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use thiserror::Error;
+use tokio::sync::mpsc;
 
 use tcp::TcpShard;
-use udp::UdpTable;
+use udp::{UdpFrameCodec, UdpTable};
 use wire::{DecodedPacket, parse_ip_packet};
 
-pub use tcp::NetstackTcpStream;
+pub use tcp::{InboundTcpConn, NetstackTcpStream};
 pub use udp::NetstackUdpSocket;
+
+/// An inbound UDP datagram received outside active outbound sockets (for exit/subnet forwarding).
+#[derive(Debug, Clone)]
+pub struct InboundUdpPacket {
+    pub src: SocketAddr,
+    pub dst: SocketAddr,
+    pub payload: Bytes,
+}
 
 #[derive(Debug, Error)]
 pub enum NetstackError {
@@ -49,6 +58,7 @@ pub struct ShardedNetstack {
     pub sink: Arc<dyn L3PacketSink>,
     shards: Vec<Arc<TcpShard>>,
     udp_table: Arc<UdpTable>,
+    inbound_udp_tx: Option<mpsc::Sender<InboundUdpPacket>>,
 }
 
 impl ShardedNetstack {
@@ -57,7 +67,7 @@ impl ShardedNetstack {
         let count = shard_count.max(1);
         let mut shards = Vec::with_capacity(count);
         for idx in 0..count {
-            shards.push(TcpShard::spawn(idx, count, mtu, sink.clone()));
+            shards.push(TcpShard::spawn(idx, count, mtu, sink.clone(), None));
         }
         Arc::new(Self {
             mtu,
@@ -65,6 +75,36 @@ impl ShardedNetstack {
             sink,
             shards,
             udp_table: Arc::new(UdpTable::new()),
+            inbound_udp_tx: None,
+        })
+    }
+
+    /// Construct a netstack also emitting passive TCP accepts and non-local UDP datagrams.
+    pub fn new_with_inbound(
+        mtu: u16,
+        shard_count: usize,
+        sink: Arc<dyn L3PacketSink>,
+        inbound_tcp_tx: mpsc::Sender<InboundTcpConn>,
+        inbound_udp_tx: mpsc::Sender<InboundUdpPacket>,
+    ) -> Arc<Self> {
+        let count = shard_count.max(1);
+        let mut shards = Vec::with_capacity(count);
+        for idx in 0..count {
+            shards.push(TcpShard::spawn(
+                idx,
+                count,
+                mtu,
+                sink.clone(),
+                Some(inbound_tcp_tx.clone()),
+            ));
+        }
+        Arc::new(Self {
+            mtu,
+            shard_count: count,
+            sink,
+            shards,
+            udp_table: Arc::new(UdpTable::new()),
+            inbound_udp_tx: Some(inbound_udp_tx),
         })
     }
 
@@ -92,11 +132,30 @@ impl ShardedNetstack {
                 let shard_idx = self.select_shard(tcp.dst_port, SocketAddr::new(src, tcp.src_port));
                 self.shards[shard_idx].enqueue_inbound(Bytes::copy_from_slice(pkt));
             }
-            Some(DecodedPacket::Udp { udp, .. }) => {
-                self.udp_table.deliver(udp.dst_port, udp.payload);
+            Some(DecodedPacket::Udp { src, dst, udp }) => {
+                if !self.udp_table.deliver(udp.dst_port, udp.payload)
+                    && let Some(tx) = &self.inbound_udp_tx
+                {
+                    let _ = tx.try_send(InboundUdpPacket {
+                        src: SocketAddr::new(src, udp.src_port),
+                        dst: SocketAddr::new(dst, udp.dst_port),
+                        payload: Bytes::copy_from_slice(udp.payload),
+                    });
+                }
             }
             None => {}
         }
+    }
+
+    /// Encode and send a raw UDP datagram from `src` to `dst` through the L3 packet sink.
+    pub fn send_udp_packet(
+        &self,
+        src: SocketAddr,
+        dst: SocketAddr,
+        payload: &[u8],
+    ) -> Result<(), NetstackError> {
+        let pkt = UdpFrameCodec::encode(src.ip(), src.port(), dst, self.mtu, payload)?;
+        self.sink.send_packets(&[pkt])
     }
 
     /// Actively dial a remote tailnet TCP endpoint.

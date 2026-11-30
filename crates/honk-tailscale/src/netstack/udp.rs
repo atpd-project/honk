@@ -127,9 +127,12 @@ impl UdpTable {
         }
     }
 
-    pub(crate) fn deliver(&self, dst_port: u16, payload: &[u8]) {
+    pub(crate) fn deliver(&self, dst_port: u16, payload: &[u8]) -> bool {
         if let Some(tx) = self.sockets.lock().get(&dst_port).cloned() {
             let _ = tx.try_send(Bytes::copy_from_slice(payload));
+            true
+        } else {
+            false
         }
     }
 }

@@ -173,8 +173,13 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                             let mut send = respond.send_response(http_resp, false).unwrap();
                             let _ = send.send_data(resp_bytes, true);
                         } else if req_path == format!("{prefix}/machine/map") {
-                            let _map_req: WireMapRequest =
-                                serde_json::from_slice(&payload).unwrap();
+                            let map_req: WireMapRequest = serde_json::from_slice(&payload).unwrap();
+                            if !map_req.stream {
+                                let http_resp =
+                                    Response::builder().status(StatusCode::OK).body(()).unwrap();
+                                let _ = respond.send_response(http_resp, true);
+                                return;
+                            }
                             let peer1 = WireNode {
                                 id: 101,
                                 name: "nas.tailnet.ts.net.".into(),
@@ -293,6 +298,9 @@ async fn ts2021_noise_upgrade_and_register_with_auth_key() {
             auth_key: Some("tskey-auth-test".into()),
             ephemeral: false,
             accept_routes: false,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
         },
         NodeIdentity::generate(),
         transport.clone(),
@@ -337,6 +345,9 @@ async fn ts2021_emits_auth_url_and_waits_for_completion() {
             auth_key: None,
             ephemeral: false,
             accept_routes: false,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
         },
         NodeIdentity::generate(),
         transport,
@@ -378,6 +389,9 @@ async fn ts2021_headscale_custom_control_url_and_map_delta() {
             auth_key: Some("tskey-headscale".into()),
             ephemeral: true,
             accept_routes: false,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
         },
         NodeIdentity::generate(),
         transport,

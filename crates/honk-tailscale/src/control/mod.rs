@@ -16,7 +16,7 @@ use boring::x509::X509;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use http::Request;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use url::Url;
 
 use crate::keys::NodeIdentity;
@@ -46,6 +46,7 @@ pub struct ControlSession {
     pub config: ControlConfig,
     pub identity: NodeIdentity,
     pub transport: Arc<dyn TailscaleTransport>,
+    endpoints_rx: Option<watch::Receiver<Vec<SocketAddr>>>,
 }
 
 impl ControlSession {
@@ -59,7 +60,14 @@ impl ControlSession {
             config,
             identity,
             transport,
+            endpoints_rx: None,
         }
+    }
+
+    /// Attach a live watcher emitting updated local/STUN UDP endpoints to publish to control.
+    pub fn with_endpoints_watcher(mut self, rx: watch::Receiver<Vec<SocketAddr>>) -> Self {
+        self.endpoints_rx = Some(rx);
+        self
     }
 
     /// Run registration and streaming map synchronization until aborted or closed.
@@ -174,6 +182,7 @@ impl ControlSession {
                 hostinfo: WireHostinfo {
                     hostname: self.config.hostname.clone(),
                     os: std::env::consts::OS.to_owned(),
+                    routable_ips: self.config.routable_ips(),
                 },
                 ephemeral: self.config.ephemeral,
             })?;
@@ -215,15 +224,21 @@ impl ControlSession {
         events: &mpsc::Sender<ControlEvent>,
     ) -> anyhow::Result<()> {
         let path = endpoint.joined_path("/machine/map");
+        let mut endpoints_rx = self.endpoints_rx.clone();
+        let initial_endpoints: Vec<String> = endpoints_rx
+            .as_ref()
+            .map(|rx| rx.borrow().iter().map(ToString::to_string).collect())
+            .unwrap_or_default();
         let payload = serde_json::to_vec(&WireMapRequest {
             version: CAPABILITY_VERSION,
             node_key: encode_prefixed_hex_key("nodekey:", &self.identity.node.public),
             disco_key: encode_prefixed_hex_key("discokey:", &self.identity.disco.public),
-            endpoints: Vec::new(),
+            endpoints: initial_endpoints,
             stream: true,
             hostinfo: WireHostinfo {
                 hostname: self.config.hostname.clone(),
                 os: std::env::consts::OS.to_owned(),
+                routable_ips: self.config.routable_ips(),
             },
         })?;
 
@@ -231,8 +246,65 @@ impl ControlSession {
         let mut buf = BytesMut::new();
         let mut acc = MapAccumulator::default();
 
-        while let Some(chunk) = body.data().await {
-            let chunk = chunk.context("H2 map stream body error")?;
+        loop {
+            let chunk = tokio::select! {
+                data = body.data() => match data {
+                    Some(chunk) => chunk.context("H2 map stream body error")?,
+                    None => break,
+                },
+                changed = async {
+                    match &mut endpoints_rx {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if changed.is_ok()
+                        && let Some(rx) = &endpoints_rx
+                    {
+                        let next_eps: Vec<String> =
+                            rx.borrow().iter().map(ToString::to_string).collect();
+                        let update_payload = serde_json::to_vec(&WireMapRequest {
+                            version: CAPABILITY_VERSION,
+                            node_key: encode_prefixed_hex_key(
+                                "nodekey:",
+                                &self.identity.node.public,
+                            ),
+                            disco_key: encode_prefixed_hex_key(
+                                "discokey:",
+                                &self.identity.disco.public,
+                            ),
+                            endpoints: next_eps,
+                            stream: false,
+                            hostinfo: WireHostinfo {
+                                hostname: self.config.hostname.clone(),
+                                os: std::env::consts::OS.to_owned(),
+                                routable_ips: self.config.routable_ips(),
+                            },
+                        })?;
+                        let mut ep_req = send_req.clone();
+                        let scheme = endpoint.scheme.clone();
+                        let host_header = endpoint.host_header();
+                        let ep_path = path.clone();
+                        tokio::spawn(async move {
+                            let ep = ControlEndpoint {
+                                scheme,
+                                host: String::new(),
+                                port: 0,
+                                base_path: String::new(),
+                            };
+                            let _ = h2_post_stream_with_host(
+                                &mut ep_req,
+                                &ep.scheme,
+                                &host_header,
+                                &ep_path,
+                                Bytes::from(update_payload),
+                            )
+                            .await;
+                        });
+                    }
+                    continue;
+                }
+            };
             let _ = body.flow_control().release_capacity(chunk.len());
             buf.extend_from_slice(&chunk);
 
@@ -282,6 +354,23 @@ async fn h2_post_stream(
     path: &str,
     payload: Bytes,
 ) -> anyhow::Result<h2::RecvStream> {
+    h2_post_stream_with_host(
+        send_req,
+        &endpoint.scheme,
+        &endpoint.host_header(),
+        path,
+        payload,
+    )
+    .await
+}
+
+async fn h2_post_stream_with_host(
+    send_req: &mut h2::client::SendRequest<Bytes>,
+    scheme: &str,
+    host_header: &str,
+    path: &str,
+    payload: Bytes,
+) -> anyhow::Result<h2::RecvStream> {
     let mut ready = send_req
         .clone()
         .ready()
@@ -289,12 +378,7 @@ async fn h2_post_stream(
         .context("H2 client not ready")?;
     let request = Request::builder()
         .method("POST")
-        .uri(format!(
-            "{}://{}{}",
-            endpoint.scheme,
-            endpoint.host_header(),
-            path
-        ))
+        .uri(format!("{scheme}://{host_header}{path}"))
         .header("content-type", "application/json")
         .body(())
         .context("build H2 request")?;

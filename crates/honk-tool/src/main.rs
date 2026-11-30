@@ -4,12 +4,13 @@
 //!
 //! Currently implemented: `sub` (subscription availability check),
 //! `bpf` (pinned-map quick reads), `diagnose` (one-shot health check),
-//! `geosite` / `geoip` (dat file content search).
+//! `geosite` / `geoip` (dat file content search), `tailscale` (Tailscale control).
 
 mod bpf;
 mod diagnose;
 mod geo;
 mod sub;
+mod tailscale;
 
 use clap::{Parser, Subcommand};
 
@@ -39,6 +40,8 @@ enum Command {
     Geosite(geo::GeositeArgs),
     /// Search geoip.dat: list codes, show CIDRs, longest-prefix IP lookup.
     Geoip(geo::GeoipArgs),
+    /// Inspect or control running Tailscale instances (status, set-exit-node, reauth).
+    Tailscale(tailscale::TailscaleArgs),
 }
 
 #[tokio::main]
@@ -56,5 +59,6 @@ async fn main() -> anyhow::Result<()> {
         Command::Diagnose(args) => diagnose::run(args).await,
         Command::Geosite(args) => geo::run_geosite(args),
         Command::Geoip(args) => geo::run_geoip(args),
+        Command::Tailscale(args) => tailscale::run(args).await,
     }
 }

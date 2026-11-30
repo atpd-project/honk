@@ -361,6 +361,7 @@ pub(crate) struct WirePeerChange {
 #[derive(Debug, Default)]
 pub(crate) struct MapAccumulator {
     self_addresses: Vec<IpNet>,
+    self_name: String,
     key_expiry: Option<String>,
     peers: BTreeMap<u64, PeerInfo>,
     derp_map: DerpMap,
@@ -389,6 +390,7 @@ impl MapAccumulator {
             .apply(msg.packet_filter.as_deref(), msg.packet_filters.as_ref());
         if let Some(self_node) = msg.node {
             self.self_addresses = parse_ip_nets(&self_node.addresses);
+            self.self_name = self_node.name;
             if let Some(expiry) = self_node.key_expiry.filter(|s| !s.is_empty()) {
                 self.key_expiry = Some(expiry);
             }
@@ -459,15 +461,20 @@ impl MapAccumulator {
 
         if let Some(dns_cfg) = self.dns_config.as_mut() {
             dns_cfg.hosts.clear();
-            for peer in self.peers.values() {
-                if peer.name.is_empty() {
+            let nodes = std::iter::once((&self.self_name, &self.self_addresses)).chain(
+                self.peers
+                    .values()
+                    .map(|peer| (&peer.name, &peer.addresses)),
+            );
+            for (name, addresses) in nodes {
+                if name.is_empty() {
                     continue;
                 }
-                let ips: Vec<IpAddr> = peer.addresses.iter().map(|n| n.addr()).collect();
+                let ips: Vec<IpAddr> = addresses.iter().map(|n| n.addr()).collect();
                 if ips.is_empty() {
                     continue;
                 }
-                let fqdn = peer.name.trim_end_matches('.').to_ascii_lowercase();
+                let fqdn = name.trim_end_matches('.').to_ascii_lowercase();
                 dns_cfg.hosts.insert(fqdn.clone(), ips.clone());
                 if let Some((short, _)) = fqdn.split_once('.') {
                     dns_cfg.hosts.entry(short.to_owned()).or_insert(ips);

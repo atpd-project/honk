@@ -524,6 +524,29 @@ fn map_accumulator_applies_peer_patches_and_online_changes() {
     assert_eq!(peer.node_key, peer_key);
 }
 
+#[test]
+fn map_accumulator_adds_self_node_to_magic_dns_hosts() {
+    let mut acc = MapAccumulator::default();
+    let snap = acc
+        .apply(
+            serde_json::from_value(serde_json::json!({
+                "Node": {
+                    "ID": 1,
+                    "Name": "honk-router.tailnet.ts.net.",
+                    "Key": encode_prefixed_hex_key("nodekey:", &KeyPair32::generate().public),
+                    "Addresses": ["100.64.0.1/32"]
+                },
+                "DNSConfig": {"Domains": ["tailnet.ts.net"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let hosts = &snap.dns_config.expect("dns config").hosts;
+    let own = vec!["100.64.0.1".parse::<std::net::IpAddr>().unwrap()];
+    assert_eq!(hosts.get("honk-router.tailnet.ts.net"), Some(&own));
+    assert_eq!(hosts.get("honk-router"), Some(&own));
+}
+
 #[tokio::test]
 async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
     let (reg_tx, mut reg_rx) = mpsc::unbounded_channel();

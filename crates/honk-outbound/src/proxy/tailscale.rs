@@ -283,6 +283,9 @@ mod tests {
             ephemeral: false,
             detour: None,
             accept_routes: false,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
             id: TailscaleConfig::derive_id(
                 "ts-home",
                 "https://controlplane.tailscale.com",

@@ -43,6 +43,9 @@ pub(super) fn parse_tailscale_section(
             let mut ephemeral = false;
             let mut accept_routes = false;
             let mut detour: Option<String> = None;
+            let mut exit_node: Option<String> = None;
+            let mut advertise_exit_node = false;
+            let mut advertise_routes: Vec<ipnet::IpNet> = Vec::new();
 
             for line in read::child_statements(&child, diagnostics, BodySyntax::Statements) {
                 if line.has_error() {
@@ -58,6 +61,7 @@ pub(super) fn parse_tailscale_section(
                     "auth_key" => auth_key = Some(unquoted),
                     "hostname" => hostname = Some(unquoted),
                     "detour" => detour = (!unquoted.is_empty()).then_some(unquoted),
+                    "exit_node" => exit_node = (!unquoted.is_empty()).then_some(unquoted),
                     "ephemeral" => {
                         ephemeral = match strict_bool(&unquoted) {
                             Some(b) => b,
@@ -86,6 +90,35 @@ pub(super) fn parse_tailscale_section(
                             }
                         };
                     }
+                    "advertise_exit_node" => {
+                        advertise_exit_node = match strict_bool(&unquoted) {
+                            Some(b) => b,
+                            None => {
+                                return Err(scalar_error(
+                                    val_text,
+                                    "invalid-tailscale-bool",
+                                    "tailscale.advertise_exit_node",
+                                    "advertise_exit_node must be true or false",
+                                )
+                                .into());
+                            }
+                        };
+                    }
+                    "advertise_routes" => {
+                        for part in unquoted.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            let net = part.parse::<ipnet::IpNet>().map_err(|_| {
+                                scalar_error(
+                                    val_text,
+                                    "invalid-tailscale-route",
+                                    "tailscale.advertise_routes",
+                                    "advertise_routes entries must be valid IPv4/IPv6 CIDRs",
+                                )
+                            })?;
+                            if !advertise_routes.contains(&net) {
+                                advertise_routes.push(net);
+                            }
+                        }
+                    }
                     _ => {
                         return Err(scalar_error(
                             key_text,
@@ -113,6 +146,9 @@ pub(super) fn parse_tailscale_section(
                 ephemeral,
                 detour,
                 accept_routes,
+                exit_node,
+                advertise_exit_node,
+                advertise_routes,
                 id,
             });
         }

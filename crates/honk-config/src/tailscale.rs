@@ -29,6 +29,12 @@ pub struct TailscaleConfig {
     #[serde(default)]
     pub accept_routes: bool,
     #[serde(default)]
+    pub exit_node: Option<String>,
+    #[serde(default)]
+    pub advertise_exit_node: bool,
+    #[serde(default)]
+    pub advertise_routes: Vec<ipnet::IpNet>,
+    #[serde(default)]
     pub id: uuid::Uuid,
 }
 
@@ -92,6 +98,25 @@ impl TailscaleConfig {
             && hostname.trim().is_empty()
         {
             return Err(("hostname", "tailscale hostname must not be empty when set"));
+        }
+        if let Some(exit_node) = self.exit_node.as_deref() {
+            let trimmed = exit_node.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+                return Err((
+                    "exit_node",
+                    "tailscale exit_node must be a non-empty peer IP or hostname without whitespace",
+                ));
+            }
+        }
+        if self
+            .advertise_routes
+            .iter()
+            .any(|net| net.prefix_len() == 0)
+        {
+            return Err((
+                "advertise_routes",
+                "default routes belong in advertise_exit_node instead of advertise_routes",
+            ));
         }
         Ok(())
     }
@@ -172,5 +197,48 @@ mod tests {
         "#;
         let cfg2 = parse_dae_config(unknown_dns).unwrap();
         assert!(cfg2.validate().is_err());
+    }
+
+    #[test]
+    fn parses_and_validates_exit_node_and_advertised_routes() {
+        let input = r#"
+            tailscale {
+                ts-home {
+                    exit_node: 'exit-jp'
+                    advertise_exit_node: true
+                    advertise_routes: '192.168.10.0/24, fd00:10::/64'
+                }
+            }
+        "#;
+        let cfg = parse_dae_config(input).unwrap();
+        cfg.validate().unwrap();
+        let ts = &cfg.tailscales[0];
+        assert_eq!(ts.exit_node.as_deref(), Some("exit-jp"));
+        assert!(ts.advertise_exit_node);
+        assert_eq!(
+            ts.advertise_routes,
+            vec![
+                "192.168.10.0/24".parse().unwrap(),
+                "fd00:10::/64".parse().unwrap(),
+            ]
+        );
+
+        let bad_default = r#"
+            tailscale {
+                ts-home {
+                    advertise_routes: '0.0.0.0/0'
+                }
+            }
+        "#;
+        assert!(parse_dae_config(bad_default).unwrap().validate().is_err());
+
+        let bad_cidr = r#"
+            tailscale {
+                ts-home {
+                    advertise_routes: 'not-a-cidr'
+                }
+            }
+        "#;
+        assert!(parse_dae_config(bad_cidr).is_err());
     }
 }

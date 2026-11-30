@@ -328,6 +328,9 @@ mod syslog_tests {
                 ephemeral: false,
                 detour: Some("direct".into()),
                 accept_routes: true,
+                exit_node: None,
+                advertise_exit_node: false,
+                advertise_routes: Vec::new(),
                 id: uuid::Uuid::nil(),
             });
 

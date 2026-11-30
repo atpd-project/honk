@@ -24,7 +24,8 @@ Prepared for deep review (Risk Class: **High**, per [AGENTS.md](../../../AGENTS.
   16. `eb9105de` — `feat(core): wire Tailscale exit_node and inbound subnet/exit forwarding`
   17. `0abd30d3` — `docs(tailscale): add Claude deep code-review dossier`
   18. `2792a66c` — `fix(tailscale): repair serde_ipnets, netstack imports, and test cleanups`
-  19. `HEAD` — `fix(tailscale): satisfy clippy type_complexity and while_let_loop in core forwarder`
+  19. `6878d869` — `fix(tailscale): satisfy clippy type_complexity and while_let_loop in core forwarder`
+  20. `HEAD` — `docs: complete English Tailscale documentation and remove Chinese docs`
 
 ## 2. Boundary & Invariant Constraints
 
@@ -65,7 +66,7 @@ Prepared for deep review (Risk Class: **High**, per [AGENTS.md](../../../AGENTS.
 - `src/native_api.rs` & `src/native_api/handlers.rs` — `GET /api/v1/x-honk/tailscale` reporting live instance readiness, `auth_url`, `exit_node`, `exit_node_active`, `advertise_*`, `self_ips`, `observed_endpoints`, and peer paths (gated cleanly when `tailscale` feature is disabled).
 
 ### Docs & Changelog
-- User references: [tailscale.md](../reference/tailscale.md), [dns.md](../reference/dns.md) (plus `zh` / `zh-TW` copies & `doc/README.md`).
+- User references & design: [tailscale.md](../reference/tailscale.md), [dns.md](../reference/dns.md), [tailscale design](./tailscale.md), [overview.md](./overview.md), [outbound.md](./outbound.md), [api.md](../reference/api.md#tailscale-status-x-honk), [configuration.md](../configuration.md), [dialect.md](../reference/dialect.md), and [doc/README.md](../../README.md) (English-only documentation).
 - Agent rules & changelog: `.agents/rules/configuration.md`, `.agents/rules/outbound.md`, `.agents/rules/test-locations.md`, `.agents/rules/release.md`, `AGENTS.md`, `changes/feat-tailscale.md`.
 
 ## 4. Critical Review Checklist for Claude
@@ -105,5 +106,9 @@ Per [AGENTS.md](../../../AGENTS.md) (`Current validation guidance`), heavy build
   - Passed in `46371991789`: `changes`, `docs`, `dae-config parser (conformance + fuzz replay)`, `x86_64 musl release path`, `cargo nextest (aarch64)`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke (release honk-core)`, `Independent feature sets`. (`eBPF real VM tests (recent kernel)` and `eBPF object + real VM kernel tests` were still in progress at inspection time.)
   - Failed in `46371991789`: `fmt + clippy` (ID `141690802187`) due to two clippy warnings in `crates/honk-core/src/tailscale/mod.rs` (`clippy::type_complexity` on `CoreInboundForwarder::udp_nat` and `clippy::while_let_loop` in its UDP reader task); `cargo fmt --all -- --check` passed.
   - Passed in `46371996335` at inspection time: `build same-revision eBPF object`, `test Android runtime portability`, `test kernel android61-map in VM` (remaining Android arm64 / VM jobs still running).
-- **Latest Clippy fix + this doc update:**
-  - Formatted locally with `cargo fmt --all -- --check`; fresh `ci.yml` (`full=true, ebpf=true`) and `android.yml` runs triggered after push.
+- **Commit `6878d869` (`ci.yml` Run `46373752142` & `android.yml` Run `46373756968`):**
+  - `ci.yml` Run `46373752142` **ALL PASSED** (`ci-ok`: `success`): `changes`, `docs` (`lychee`), `fmt + clippy`, `dae-config parser (conformance + fuzz replay)`, `x86_64 musl release path`, `cargo nextest (aarch64)`, `cargo nextest (workspace)`, `eBPF feature compile guard`, `DNS smoke (release honk-core)`, `Independent feature sets`, `eBPF real VM tests (recent kernel)`, and `eBPF object + real VM kernel tests` (`mechanical PR review` skipped before PR open).
+  - `android.yml` Run `46373756968` **ALL PASSED** (6/6 jobs): `build same-revision eBPF object`, `test Android runtime portability`, `test kernel android61-map in VM`, `build honk-core for Android arm64`, `test kernel android66-full in VM`, and `test kernel floor in VM`.
+- **Latest documentation completion & English-only cleanup (`HEAD`):**
+  - Removed `README.zh.md`, `doc/zh/`, `doc/zh-TW/`, `doc/migration/zh/`, and matching `honk-doc-zh-*` entries from `crates/honk-config/conformance/manifest.toml`; updated `doc/README.md`, `README.md`, `how-to-start.md`, `AGENTS.md`, `.github/workflows/{ci,android}.yml`, `.github/pull_request_template.md`, `.agents/rules/configuration.md`, `.agents/skills/honk-{change,config-change}/SKILL.md`, `doc/en/configuration.md`, `doc/en/reference/{api,dialect,tailscale}.md`, and `doc/en/design/{overview,outbound,tailscale}.md`.
+  - Fresh `ci.yml` (`full=true, ebpf=true`) and `android.yml` runs triggered after push to verify `lychee` link check, conformance manifest, and Android packaging.

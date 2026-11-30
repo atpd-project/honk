@@ -485,7 +485,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/honk-android-arm64
           install -m 0755 "target/${ANDROID_TARGET}/release/honk-core" dist/honk-android-arm64/honk-core
-          cp LICENSE README.md README.zh.md dist/honk-android-arm64/
+          cp LICENSE README.md dist/honk-android-arm64/
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${ANDROID_TARGET}"

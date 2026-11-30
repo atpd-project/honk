@@ -62,7 +62,7 @@ All `tailscale { ... }` fields are **restart-required** on reload (`SIGHUP` or N
 - **Fail-closed startup**: control registration runs asynchronously so non-Tailscale traffic starts immediately, while dials and probes targeting `ts-home` fail closed until `SelfNode` and peer `MapResponse` state are installed.
 - **Socket mark isolation**: all TS2021, DERP, STUN, and WireGuard transport sockets carry honk's `bypass_mark()` (`global.so_mark_from_dae`) so eBPF never re-captures tailnet underlay packets.
 - **Identity persistence**: persistent machine, node, and Disco X25519 keys are stored in `<data_dir>/state/honk.db` (`tailscale_state`).
-- **Observability**: when `native-api` is enabled, `GET /api/v1/x-honk/tailscale` exposes live readiness, pending `AuthURL`, self IPs, STUN-observed endpoints, and peer DERP/direct routes.
+- **Observability**: when `native-api` is enabled, [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-status-x-honk) exposes live readiness, pending `AuthURL`, self IPs, STUN-observed endpoints, and peer DERP/direct routes.
 
 ## MagicDNS
 
@@ -71,3 +71,4 @@ Declare a DNS upstream using [`tailscale://<name>`](./dns.md#uri-schemes-and-def
 ## Current scope and non-goals
 
 - Host-kernel TUN interfaces (`tailscale0`) and OS DNS takeover are intentionally omitted; both outbound (`exit_node`) and inbound (`advertise_exit_node` / `advertise_routes`) forwarding run purely in honk userspace with `bypass_mark()`.
+- See the [Tailscale architecture design](../design/tailscale.md) for control-plane, WireGuard, sharded netstack, and security-boundary details.

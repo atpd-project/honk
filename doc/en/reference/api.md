@@ -59,6 +59,7 @@ Source administration needs a captured `.dae` startup. Writes also need `config_
 | GET | `/api/v1/logs` | Sanitized structured-log SSE, separate from Clash logs and native events. |
 | GET, PATCH | `/api/v1/runtime/settings` | Read or atomically merge supported transient recorder settings. |
 | GET, PUT | `/api/v1/x-honk/runtime/mode` | Gated with `404 capability_not_supported` pending a complete failure contract. |
+| GET | `/api/v1/x-honk/tailscale` | Live pure-Rust Tailscale/Headscale instance snapshots, readiness, `AuthURL`, `exit_node` state, and peer routes. |
 | GET | `/api/v1/datapath?detail=summary\|full` | Bounded backend-owned observations; default `summary`. |
 | GET | `/api/v1/events` | Bounded authenticated SSE invalidations with filter-bound resumable cursors. |
 | GET | `/api/v1/config`, `/api/v1/config/sources/{source_id}` | Authenticated accepted source metadata and content, with listener-secret values masked. |
@@ -853,6 +854,29 @@ Admitted discovery links them in `links.x-honk`. The paths below are under `/api
 - `POST /config/revisions/{n}/activate` (db mode, writable) takes an empty body or `{}` and an optional `Idempotency-Key`. It validates revision `n`, activates it and records it as a new revision with origin `activate`. Activating the active revision is a no-op unless `store.recorded` is false. An unknown `n` returns `404 resource_not_found`.
 
 In file mode, import and the revision routes return `404 capability_not_supported`.
+
+### Tailscale status (`x-honk`)
+
+`GET /api/v1/x-honk/tailscale` requires caller authentication and rejects unknown query parameters. It returns `{"instances": [...]}` (or `{"instances": []}` when `honk-core` is built without the `tailscale` feature or no `tailscale { ... }` instance is configured). Each object in `instances` contains:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | Configured `tailscale` instance name. |
+| `control_url` | string | Configured coordination server base URL. |
+| `ephemeral` | bool | Whether keys live only in memory and register as ephemeral. |
+| `accept_routes` | bool | Whether peer-advertised non-default subnet routes are admitted. |
+| `detour` | string or null | Configured outbound detour tag for TCP underlay traffic. |
+| `exit_node` | string or null | Configured Exit Node selector (IP literal, FQDN, or short hostname). |
+| `exit_node_active` | bool | `true` once a connected peer matching `exit_node` supplies a default route. |
+| `advertise_exit_node` | bool | Whether default exit routes (`0.0.0.0/0`, `::/0`) are advertised for inbound forwarding. |
+| `advertise_routes` | array of strings | Configured subnet CIDRs advertised via `Hostinfo.RoutableIPs`. |
+| `ready` | bool | `true` once `SelfNode` and initial `MapSnapshot` peers are installed. |
+| `auth_url` | string or null | Pending interactive login URL while authentication is incomplete. |
+| `self_ips` | array of strings | Assigned tailnet IPv4/IPv6 addresses. |
+| `observed_endpoints` | array of strings | STUN-observed public IP:port endpoints published to control. |
+| `peers` | array of objects | Known peers (`id`, `name`, `online`, `addresses`, `allowed_ips`, `route`, `direct_rtt_ms`). |
+
+See [Tailscale configuration reference](./tailscale.md) and [Tailscale architecture design](../design/tailscale.md).
 
 To return to file mode:
 

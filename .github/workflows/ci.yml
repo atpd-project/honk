@@ -88,7 +88,6 @@ jobs:
               - 'tools/dae-parse/**'
               - 'fuzz/**'
               - 'doc/en/reference/dialect.md'
-              - 'doc/zh/reference/dialect.md'
               - 'example.dae'
               - 'config.dae'
               - 'config.min.dae'
@@ -1641,22 +1640,6 @@ jobs:
               notes.push(detail);
               signals.push({kind: "rules_not_updated", detail});
             }
-            const changedPaths = new Set(files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)));
-            const unpaired = [];
-            for (const path of changedPaths) {
-              const peer = path === "README.md" ? "README.zh.md" :
-                path === "README.zh.md" ? "README.md" :
-                path.startsWith("doc/en/") ? path.replace("doc/en/", "doc/zh/") :
-                path.startsWith("doc/zh/") ? path.replace("doc/zh/", "doc/en/") : null;
-              if (peer && !changedPaths.has(peer)) unpaired.push(path);
-            }
-            if (unpaired.length) {
-              const detail = "English/Chinese documentation changed without its paired page — check translation parity: " +
-                unpaired.map(path => `\`${path}\``).join(", ") + ".";
-              notes.push(detail);
-              signals.push({kind: "docs_language_mismatch", detail});
-            }
-
             const additions = files.reduce((s, f) => s + f.additions, 0);
             const deletions = files.reduce((s, f) => s + f.deletions, 0);
             const lines = [

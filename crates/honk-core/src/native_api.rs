@@ -1048,7 +1048,7 @@ mod tests {
         cfg.tailscales
             .push(honk_config::tailscale::TailscaleConfig {
                 name: "ts0".into(),
-                control_url: Some("http://127.0.0.1:9".into()),
+                control_url: "http://127.0.0.1:9".into(),
                 auth_key: None,
                 ephemeral: true,
                 hostname: Some("honk-api-test".into()),
@@ -1058,6 +1058,7 @@ mod tests {
                 advertise_routes: Vec::new(),
                 advertise_tags: vec!["tag:api".into()],
                 detour: None,
+                id: uuid::Uuid::nil(),
             });
         cfg.ensure_builtin_nodes();
         let manager = crate::tailscale::TailscaleManager::start_all_with_transport(

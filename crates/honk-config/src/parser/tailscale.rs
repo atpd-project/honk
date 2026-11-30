@@ -4,11 +4,11 @@ use super::read::{self, Text};
 use super::scalars::{scalar_error, strict_bool};
 use crate::tailscale::{DEFAULT_TAILSCALE_CONTROL_URL, TailscaleConfig};
 
-fn parse_bool_field<'a>(
+fn parse_bool_field(
     field: &'static str,
-    val_text: Text<'a>,
+    val_text: Text<'_, '_>,
     raw: &str,
-) -> Result<bool, crate::parser::scalars::ScalarError> {
+) -> Result<bool, crate::error::DetailedConfigError> {
     strict_bool(raw).ok_or_else(|| {
         scalar_error(
             val_text,

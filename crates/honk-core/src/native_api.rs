@@ -1020,6 +1020,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/x-honk/tailscale")
+                    .header("host", "127.0.0.1:9527")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )

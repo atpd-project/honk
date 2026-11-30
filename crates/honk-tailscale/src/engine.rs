@@ -69,6 +69,19 @@ struct RuntimeView {
     peers_by_ip: Vec<(IpAddr, String)>,
 }
 
+#[derive(Clone, Copy)]
+struct PeerDiscoEntry {
+    disco_key: [u8; 32],
+    home_derp: Option<u16>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingPing {
+    peer_key: [u8; 32],
+    probe_addr: SocketAddr,
+    sent_at: Instant,
+}
+
 struct EngineInner {
     identity: NodeIdentity,
     accept_routes: bool,
@@ -76,9 +89,9 @@ struct EngineInner {
     netstack: Arc<ShardedNetstack>,
     derp: Arc<DerpPool>,
     paths: Mutex<PathSelector>,
-    peer_disco: RwLock<HashMap<[u8; 32], ([u8; 32], Option<u16>)>>,
+    peer_disco: RwLock<HashMap<[u8; 32], PeerDiscoEntry>>,
     disco_to_node: RwLock<HashMap<[u8; 32], [u8; 32]>>,
-    pending_pings: Mutex<HashMap<[u8; 12], ([u8; 32], SocketAddr, Instant)>>,
+    pending_pings: Mutex<HashMap<[u8; 12], PendingPing>>,
     pending_stuns: Mutex<HashMap<[u8; 12], Instant>>,
     observed_endpoints: RwLock<Vec<SocketAddr>>,
     probe_notify: Notify,
@@ -641,7 +654,7 @@ async fn handle_disco_inbound(
                             .peer_disco
                             .read()
                             .get(&target_key)
-                            .and_then(|(_, home)| *home)
+                            .and_then(|entry| entry.home_derp)
                     });
                     if let Some(region) = region {
                         let _ = inner.derp.send_packet(region, target_key, &sealed).await;
@@ -654,12 +667,15 @@ async fn handle_disco_inbound(
                 return;
             };
             let pending = inner.pending_pings.lock().remove(&tx_id);
-            if let Some((expected_peer, probe_addr, sent_at)) = pending
-                && expected_peer == peer_key
+            if let Some(ping) = pending
+                && ping.peer_key == peer_key
             {
                 let now = Instant::now();
-                let rtt = now.saturating_duration_since(sent_at);
-                inner.paths.lock().on_pong(&peer_key, probe_addr, rtt, now);
+                let rtt = now.saturating_duration_since(ping.sent_at);
+                inner
+                    .paths
+                    .lock()
+                    .on_pong(&peer_key, ping.probe_addr, rtt, now);
             }
         }
         DiscoMessage::CallMeMaybe { my_endpoints } => {
@@ -673,7 +689,7 @@ async fn handle_disco_inbound(
                     .peer_disco
                     .read()
                     .get(&peer_key)
-                    .and_then(|(_, home)| *home);
+                    .and_then(|entry| entry.home_derp);
                 paths.upsert_peer(peer_key, current_home, my_endpoints.clone());
                 my_endpoints
             };
@@ -711,10 +727,14 @@ async fn send_disco_ping(
     ) else {
         return;
     };
-    inner
-        .pending_pings
-        .lock()
-        .insert(tx_id, (peer_node_key, dst, Instant::now()));
+    inner.pending_pings.lock().insert(
+        tx_id,
+        PendingPing {
+            peer_key: peer_node_key,
+            probe_addr: dst,
+            sent_at: Instant::now(),
+        },
+    );
     send_udp_packet(v4_sock, v6_sock, &sealed, dst).await;
 }
 
@@ -732,9 +752,9 @@ async fn send_periodic_probes(
         let paths = inner.paths.lock();
         disco
             .iter()
-            .filter_map(|(&node_key, &(disco_pub, _))| {
+            .filter_map(|(&node_key, entry)| {
                 let candidates = paths.candidates(&node_key);
-                (!candidates.is_empty()).then(|| (node_key, disco_pub, candidates.to_vec()))
+                (!candidates.is_empty()).then(|| (node_key, entry.disco_key, candidates.to_vec()))
             })
             .collect()
     };
@@ -765,7 +785,7 @@ fn sweep_pending_probes(inner: &EngineInner, now: Instant) {
     inner
         .pending_pings
         .lock()
-        .retain(|_, (_, _, sent_at)| now.duration_since(*sent_at) < PROBE_EXPIRY);
+        .retain(|_, ping| now.duration_since(ping.sent_at) < PROBE_EXPIRY);
     inner
         .pending_stuns
         .lock()
@@ -845,7 +865,13 @@ fn apply_map_snapshot(inner: &EngineInner, mut snap: MapSnapshot) {
         for peer in &snap.peers {
             paths.upsert_peer(peer.node_key, peer.home_derp, peer.endpoints.clone());
             if let Some(disco_key) = peer.disco_key {
-                peer_disco.insert(peer.node_key, (disco_key, peer.home_derp));
+                peer_disco.insert(
+                    peer.node_key,
+                    PeerDiscoEntry {
+                        disco_key,
+                        home_derp: peer.home_derp,
+                    },
+                );
                 disco_to_node.insert(disco_key, peer.node_key);
             }
         }

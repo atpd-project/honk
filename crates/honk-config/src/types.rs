@@ -21,6 +21,8 @@ pub enum NodeProtocol {
     Block,
     /// Proxy chain: an ordered list of other nodes dialed hop by hop.
     Chain,
+    /// Built-in Tailscale tailnet instance; synthesized from `tailscale { ... }`.
+    Tailscale,
 }
 
 impl NodeProtocol {
@@ -39,6 +41,7 @@ impl NodeProtocol {
             NodeProtocol::Direct => "direct",
             NodeProtocol::Block => "block",
             NodeProtocol::Chain => "chain",
+            NodeProtocol::Tailscale => "tailscale",
         }
     }
 }
@@ -61,6 +64,7 @@ impl std::str::FromStr for NodeProtocol {
             "direct" => Ok(NodeProtocol::Direct),
             "block" => Ok(NodeProtocol::Block),
             "chain" => Ok(NodeProtocol::Chain),
+            "tailscale" => Ok(NodeProtocol::Tailscale),
             _ => Err(crate::ConfigError::UnknownProtocol(s.to_string())),
         }
     }

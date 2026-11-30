@@ -250,6 +250,8 @@ pub struct ControlPlane {
     #[cfg(feature = "ebpf")]
     iface_watcher: Option<crate::ebpf::real::IfaceWatcher>,
     vpn_watcher: Option<vpn_ready::VpnWatcher>,
+    #[cfg(feature = "tailscale")]
+    tailscale_manager: Option<Arc<crate::tailscale::TailscaleManager>>,
 }
 
 pub(in crate::control) use retirement_worker::spawn_retirement_worker;
@@ -434,6 +436,16 @@ impl ControlPlane {
         subscriptions: crate::subscription::SubscriptionSupervisorHandle,
     ) {
         self.subscriptions = Some(subscriptions);
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub(crate) fn set_tailscale_manager(&mut self, manager: Arc<crate::tailscale::TailscaleManager>) {
+        self.tailscale_manager = Some(manager);
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub fn tailscale_manager(&self) -> Option<&Arc<crate::tailscale::TailscaleManager>> {
+        self.tailscale_manager.as_ref()
     }
 
     pub(crate) fn shutdown_intent(&self) -> Arc<std::sync::atomic::AtomicBool> {

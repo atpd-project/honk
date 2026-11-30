@@ -360,7 +360,7 @@ fn validate_chain_length(length: usize) -> Result<(), ValidationFailure> {
 
 fn validate_chain_hop_target(node: &Node, index: usize) -> Result<(), &'static str> {
     match node.outbound {
-        OutboundConfig::Direct | OutboundConfig::Block => {
+        OutboundConfig::Direct | OutboundConfig::Block | OutboundConfig::Tailscale => {
             Err("chain hop must be a proxy node, not a builtin")
         }
         OutboundConfig::Chain(_) => Err("chain hop must not be another chain"),
@@ -428,7 +428,10 @@ fn validate_node_declarations(nodes: &[Node]) -> Result<(), DetailedConfigError>
     for (index, node) in nodes.iter().enumerate() {
         if matches!(
             node.outbound,
-            OutboundConfig::Direct | OutboundConfig::Block | OutboundConfig::Chain(_)
+            OutboundConfig::Direct
+                | OutboundConfig::Block
+                | OutboundConfig::Chain(_)
+                | OutboundConfig::Tailscale
         ) {
             continue;
         }

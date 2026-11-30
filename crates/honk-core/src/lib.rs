@@ -43,6 +43,8 @@ pub mod state;
 pub mod stats;
 pub mod subscription;
 mod sysctl;
+#[cfg(feature = "tailscale")]
+pub mod tailscale;
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -1538,6 +1540,29 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         .init_cache_db(state_db.clone(), Some(legacy_cache))
         .await;
 
+    #[cfg(feature = "tailscale")]
+    let tailscale_manager = {
+        let config_handle = control_plane.config_handle();
+        let cfg = config_handle.read().await;
+        if cfg.tailscales.is_empty() {
+            None
+        } else {
+            let alive = control_plane.alive_set();
+            let manager = tailscale::TailscaleManager::start_all(
+                &cfg,
+                state_db.as_deref(),
+                Arc::new(move |_| {
+                    alive.notify_policy_change();
+                }),
+            )
+            .await?;
+            manager.register_outbounds(&control_plane.proxy_registry());
+            drop(cfg);
+            control_plane.set_tailscale_manager(Arc::clone(&manager));
+            Some(manager)
+        }
+    };
+
     #[cfg(feature = "clash-api")]
     let clash_cfg = control_plane
         .config_handle()
@@ -1826,6 +1851,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let _ = sig_handle.await;
     let _ = sighup_handle.await;
     let subscription_result = subscription_supervisor.shutdown().await;
+    #[cfg(feature = "tailscale")]
+    if let Some(manager) = &tailscale_manager {
+        manager.shutdown().await;
+    }
     info!("honk-core stopped");
 
     control_result?;

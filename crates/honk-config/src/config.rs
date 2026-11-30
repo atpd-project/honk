@@ -714,14 +714,13 @@ impl Config {
     /// The built-in `block` node name.
     pub const BUILTIN_BLOCK_NODE: &'static str = "block";
 
-    /// Inject the built-in `direct`/`block` nodes unless the config already
-    /// defines nodes with those names. Idempotent.
-    ///
-    /// This makes both built-ins first-class group members (Selector/urltest
-    /// candidates, delay-test targets) without declaring them in the config
-    /// file; their address fields are unused.
+    /// Inject the built-in `direct`/`block` nodes and any synthesized `tailscale`
+    /// instance outbounds unless already present. Idempotent.
     pub fn ensure_builtin_nodes(&mut self) {
-        for builtin in [Self::builtin_direct_node(), Self::builtin_block_node()] {
+        for builtin in std::iter::once(Self::builtin_direct_node())
+            .chain(std::iter::once(Self::builtin_block_node()))
+            .chain(self.tailscales.iter().map(Self::builtin_tailscale_node))
+        {
             if !self.nodes.iter().any(|n| n.name == builtin.name) {
                 self.nodes.push(builtin);
             }
@@ -735,7 +734,10 @@ impl Config {
         let fresh = match name {
             Self::BUILTIN_DIRECT_NODE => Self::builtin_direct_node(),
             Self::BUILTIN_BLOCK_NODE => Self::builtin_block_node(),
-            _ => return None,
+            _ => {
+                let ts = self.tailscales.iter().find(|ts| ts.name == name)?;
+                Self::builtin_tailscale_node(ts)
+            }
         };
         Some(
             self.nodes
@@ -744,6 +746,19 @@ impl Config {
                 .cloned()
                 .unwrap_or(fresh),
         )
+    }
+
+    /// Synthesize a built-in node representing a configured `tailscale { ... }` instance.
+    pub fn builtin_tailscale_node(ts: &crate::tailscale::TailscaleConfig) -> crate::node::Node {
+        crate::node::Node {
+            id: ts.id,
+            name: ts.name.clone(),
+            address: ts.effective_control_url().to_owned(),
+            host: ts.name.clone(),
+            port: 0,
+            outbound: crate::node::OutboundConfig::Tailscale,
+            ..Default::default()
+        }
     }
 
     /// A fresh built-in `direct` node definition.
@@ -1198,6 +1213,24 @@ impl Config {
         for (index, node) in self.nodes.iter().enumerate() {
             if matches!(
                 node.protocol(),
+                crate::types::NodeProtocol::Tailscale
+            ) {
+                let matches_declared = self
+                    .tailscales
+                    .iter()
+                    .any(|ts| ts.name == node.name && ts.id == node.id);
+                if !matches_declared {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("nodes").index(index + 1).field("protocol"),
+                        "reserved-node-protocol",
+                        "node protocol tailscale is reserved for tailscale instances",
+                    ));
+                }
+                continue;
+            }
+            if matches!(
+                node.protocol(),
                 crate::types::NodeProtocol::Direct | crate::types::NodeProtocol::Block
             ) {
                 continue;
@@ -1287,7 +1320,12 @@ impl Config {
                 ));
             }
             if self.nodes.iter().any(|node| {
-                node.id != DIRECT_NODE_ID && node.id != BLOCK_NODE_ID && node.name == group.name
+                !matches!(
+                    node.protocol(),
+                    crate::types::NodeProtocol::Direct
+                        | crate::types::NodeProtocol::Block
+                        | crate::types::NodeProtocol::Tailscale
+                ) && node.name == group.name
             }) {
                 return Err(config_validation_error(
                     source,
@@ -1299,12 +1337,18 @@ impl Config {
         }
         let is_config_node = |name: &str| {
             self.nodes.iter().any(|node| {
-                node.id != DIRECT_NODE_ID && node.id != BLOCK_NODE_ID && node.name == name
+                !matches!(
+                    node.protocol(),
+                    crate::types::NodeProtocol::Direct
+                        | crate::types::NodeProtocol::Block
+                        | crate::types::NodeProtocol::Tailscale
+                ) && node.name == name
             })
         };
         let check_outbound = |target: &str, index: Option<usize>| {
             if matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
                 || self.groups.iter().any(|group| group.name == target)
+                || self.tailscales.iter().any(|ts| ts.name == target)
             {
                 return Ok(());
             }
@@ -1518,6 +1562,7 @@ impl Config {
             matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
                 || self.nodes.iter().any(|node| node.name == target)
                 || group_names.contains(target)
+                || self.tailscales.iter().any(|ts| ts.name == target)
         };
         let error = |setting, code, message, ordinal| {
             let mut error = DetailedConfigError::new(

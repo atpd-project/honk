@@ -19,6 +19,7 @@ honk-config.workspace = true
 honk-ebpf-common.workspace = true
 honk-outbound.workspace = true
 honk-nfqueue = { workspace = true, optional = true }
+honk-tailscale = { workspace = true, optional = true }
 
 # eBPF (optional; enable with the `ebpf` feature)
 aya = { workspace = true, optional = true }
@@ -114,7 +115,9 @@ zip = { workspace = true, optional = true }
 libsystemd.workspace = true
 
 [features]
-default = ["clash-api", "jemalloc", "rprx"]
+default = ["clash-api", "jemalloc", "rprx", "tailscale"]
+# Enable pure-Rust Tailscale/Headscale tailnet support
+tailscale = ["honk-outbound/tailscale", "dep:honk-tailscale"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
 ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue"]
 # Enable the Clash-compatible REST API (experimental.clash_api)

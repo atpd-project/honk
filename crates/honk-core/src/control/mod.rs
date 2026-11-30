@@ -478,6 +478,10 @@ impl ControlPlane {
         let mut outbound_name_to_id = std::collections::HashMap::new();
         outbound_name_to_id.insert("direct".into(), OutboundIndex::Direct as u8);
         outbound_name_to_id.insert("block".into(), OutboundIndex::Block as u8);
+        // A Tailscale instance is a node, not a group slot; userspace resolves it.
+        for ts in &config.tailscales {
+            outbound_name_to_id.insert(ts.name.clone(), OutboundIndex::ControlPlaneRouting as u8);
+        }
         anyhow::ensure!(
             config.groups.len()
                 <= (OutboundIndex::MustRules as usize - OutboundIndex::UserBase as usize),

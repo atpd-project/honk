@@ -502,3 +502,29 @@ async fn tailscale_manager_runtime_exit_node_and_missing_instance_errors() {
     ));
     manager.shutdown().await;
 }
+
+#[test]
+fn routing_rules_naming_a_tailscale_instance_compile() {
+    let mut cfg = parse_dae_config(
+        r#"
+        tailscale {
+            ts-home {
+                control_url: 'http://127.0.0.1:9'
+            }
+        }
+        routing {
+            domain(suffix: ts.net) -> ts-home
+            fallback: ts-home
+        }
+        "#,
+    )
+    .unwrap();
+    cfg.ensure_builtin_nodes();
+    cfg.validate().unwrap();
+    let router = crate::routing::Router::from_config(&cfg.routing).unwrap();
+    let plan = crate::control::ControlPlane::compile_routing_plan(&cfg, &router).unwrap();
+    assert_eq!(
+        plan.fallback.outbound,
+        honk_ebpf_common::OutboundIndex::ControlPlaneRouting as u8
+    );
+}

@@ -338,5 +338,6 @@ fn protocol(value: DnsProtocol) -> u8 {
         DnsProtocol::Https => 3,
         DnsProtocol::H3 => 4,
         DnsProtocol::Quic => 5,
+        DnsProtocol::Tailscale => 6,
     }
 }

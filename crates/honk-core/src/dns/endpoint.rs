@@ -248,7 +248,7 @@ fn cap_dual_stack(mut primary: Vec<SocketAddr>, mut secondary: Vec<SocketAddr>) 
 
 fn default_port(protocol: DnsProtocol) -> u16 {
     match protocol {
-        DnsProtocol::Udp | DnsProtocol::Tcp => 53,
+        DnsProtocol::Udp | DnsProtocol::Tcp | DnsProtocol::Tailscale => 53,
         DnsProtocol::Tls | DnsProtocol::Quic => 853,
         DnsProtocol::Https | DnsProtocol::H3 => 443,
     }

@@ -23,6 +23,7 @@ pub mod route;
 pub mod routing;
 pub mod share_link;
 pub mod subscription;
+pub mod tailscale;
 pub mod types;
 
 pub use config::Config;

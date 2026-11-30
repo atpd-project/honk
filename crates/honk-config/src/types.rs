@@ -131,6 +131,8 @@ pub enum DnsProtocol {
     H3,
     /// DNS over QUIC (DoQ, RFC 9250)
     Quic,
+    /// Tailscale MagicDNS (`tailscale://<instance>`)
+    Tailscale,
 }
 
 /// Serde `default = "..."` helper for boolean fields that default to true.

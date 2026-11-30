@@ -253,6 +253,9 @@ impl UpstreamPool {
             DnsProtocol::H3 => PooledTransport::Doh3(
                 Doh3Client::new_tracked(dial, Arc::clone(&self.active_transport_tasks)).await?,
             ),
+            DnsProtocol::Tailscale => {
+                anyhow::bail!("tailscale:// upstream must be dispatched via MagicDNS exchange");
+            }
         })
     }
 

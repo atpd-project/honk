@@ -14,10 +14,12 @@ mod read;
 mod scalars;
 pub mod source_edit;
 mod sources;
+mod tailscale;
 use entries::{parse_node_section, parse_subscription_section};
 use experimental::parse_experimental_section;
 use groups::{parse_group_section, resolve_group_filters_inner};
 use scalars::parse_global_section;
+use tailscale::parse_tailscale_section;
 pub use sources::{
     LoadedConfig, SourceLimits, SourceSnapshot, check_dae_source, load_dae_sources,
     load_dae_sources_in_memory, parse_dae_sources,
@@ -675,6 +677,11 @@ fn parse_documents(
         match Root::parse(name) {
             Some(Root::Global) => config.global = parse_global_section(segments, diagnostics)?,
             Some(Root::Dns) => config.dns = dns::parse_section(segments, diagnostics)?,
+            Some(Root::Tailscale) => {
+                config
+                    .tailscales
+                    .extend(parse_tailscale_section(segments, diagnostics)?);
+            }
             Some(Root::Routing) => config.routing = routing::parse_section(segments, diagnostics)?,
             Some(Root::Node) => config.nodes = parse_node_section(segments, diagnostics)?,
             Some(Root::Group) => {}

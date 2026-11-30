@@ -23,7 +23,8 @@ use crate::group::Group;
 use crate::node::Node;
 use crate::routing::RoutingConfig;
 use crate::subscription::Subscription;
-use crate::types::DialMode;
+use crate::tailscale::TailscaleConfig;
+use crate::types::{DialMode, DnsProtocol};
 
 /// Stable identity of the built-in `direct` node across reloads and restarts.
 pub const DIRECT_NODE_ID: uuid::Uuid =
@@ -55,6 +56,8 @@ pub struct Config {
     pub experimental: ExperimentalConfig,
     #[serde(default)]
     pub assets: crate::assets::AssetsConfig,
+    #[serde(default)]
+    pub tailscales: Vec<TailscaleConfig>,
 }
 
 /// Global configuration matching dae `global { ... }` section.
@@ -1211,6 +1214,19 @@ impl Config {
                 ));
             }
         }
+        for (index, ts) in self.tailscales.iter().enumerate() {
+            if matches!(
+                ts.name.as_str(),
+                Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE
+            ) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field("name"),
+                    "invalid-config-value",
+                    "tailscale name is reserved for a builtin direct/block node",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1355,6 +1371,64 @@ impl Config {
                         .field("download_detour"),
                     "invalid-subscription-detour-target",
                     "subscription download detour must be direct, routing or a group",
+                ));
+            }
+        }
+        let mut seen_tailscales = std::collections::HashSet::new();
+        for (index, ts) in self.tailscales.iter().enumerate() {
+            if let Err((field, message)) = ts.validate() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field(field),
+                    "invalid-config-value",
+                    message,
+                ));
+            }
+            if !seen_tailscales.insert(ts.name.as_str()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field("name"),
+                    "duplicate-tailscale-name",
+                    "duplicate tailscale instance name",
+                ));
+            }
+            if matches!(
+                ts.name.as_str(),
+                Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE
+            ) || is_config_node(&ts.name)
+                || self.groups.iter().any(|group| group.name == ts.name)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field("name"),
+                    "tailscale-name-collision",
+                    "tailscale instance name collides with a node, group, or builtin",
+                ));
+            }
+            if let Some(detour) = ts.detour.as_deref()
+                && !detour.is_empty()
+            {
+                let valid_detour = detour == Self::BUILTIN_DIRECT_NODE
+                    || (detour != ts.name && (is_config_node(detour) || self.groups.iter().any(|g| g.name == detour)));
+                if !valid_detour {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("tailscale").index(index + 1).field("detour"),
+                        "invalid-tailscale-detour",
+                        "tailscale detour must reference direct, a node, or a group without cycles",
+                    ));
+                }
+            }
+        }
+        for (index, upstream) in self.dns.upstream.iter().enumerate() {
+            if upstream.protocol == DnsProtocol::Tailscale
+                && !self.tailscales.iter().any(|ts| ts.name == upstream.address)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("dns").field("upstream").index(index + 1),
+                    "unknown-tailscale-upstream",
+                    "DNS tailscale:// upstream references an undeclared tailscale instance",
                 ));
             }
         }

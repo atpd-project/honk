@@ -341,8 +341,16 @@ fn parse_dns_upstreams(
             (rest.unquote().raw(), None)
         };
         let (protocol, address) = parse_upstream_uri(uri);
-        let (address, explicit_sni) = extract_tls_server_name(address);
-        let tls_server_name = explicit_sni.or_else(|| sni_from_upstream_address(&address));
+        let (address, explicit_sni) = if protocol == crate::types::DnsProtocol::Tailscale {
+            (address, None)
+        } else {
+            extract_tls_server_name(address)
+        };
+        let tls_server_name = if protocol == crate::types::DnsProtocol::Tailscale {
+            None
+        } else {
+            explicit_sni.or_else(|| sni_from_upstream_address(&address))
+        };
         upstreams.push(crate::dns::DnsUpstream {
             name: name.unquote().raw().to_owned(),
             address,
@@ -372,6 +380,8 @@ fn parse_upstream_uri(uri: &str) -> (crate::types::DnsProtocol, String) {
         (crate::types::DnsProtocol::Tls, rest.to_string())
     } else if let Some(rest) = uri.strip_prefix("tcp://") {
         (crate::types::DnsProtocol::Tcp, rest.to_string())
+    } else if let Some(rest) = uri.strip_prefix("tailscale://") {
+        (crate::types::DnsProtocol::Tailscale, rest.trim().to_string())
     } else if let Some(rest) = uri.strip_prefix("udp://") {
         (crate::types::DnsProtocol::Udp, rest.to_string())
     } else {

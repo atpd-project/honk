@@ -1,0 +1,173 @@
+//! Configuration model for top-level `tailscale { ... }` instances.
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+pub const DEFAULT_TAILSCALE_CONTROL_URL: &str = "https://controlplane.tailscale.com";
+
+pub const TAILSCALE_ID_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x7a11_5ca1_e000_4000_8000_0000_0000_0001);
+
+pub fn default_control_url() -> String {
+    DEFAULT_TAILSCALE_CONTROL_URL.to_owned()
+}
+
+/// A single configured pure-Rust Tailscale instance (`tailscale { <name> { ... } }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailscaleConfig {
+    pub name: String,
+    #[serde(default = "default_control_url")]
+    pub control_url: String,
+    #[serde(default)]
+    pub auth_key: Option<String>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default)]
+    pub detour: Option<String>,
+    #[serde(default)]
+    pub accept_routes: bool,
+    #[serde(default)]
+    pub id: uuid::Uuid,
+}
+
+impl TailscaleConfig {
+    /// Compute deterministic UUID v5 identity from `(name, control_url, hostname, ephemeral, detour)`.
+    pub fn derive_id(
+        name: &str,
+        control_url: &str,
+        hostname: Option<&str>,
+        ephemeral: bool,
+        detour: Option<&str>,
+    ) -> uuid::Uuid {
+        let canonical = format!(
+            "tailscale\0{}\0{}\0{}\0{}\0{}",
+            name.trim(),
+            control_url.trim().trim_end_matches('/'),
+            hostname.unwrap_or("").trim(),
+            ephemeral,
+            detour.unwrap_or("").trim()
+        );
+        uuid::Uuid::new_v5(&TAILSCALE_ID_NAMESPACE, canonical.as_bytes())
+    }
+
+    /// Return effective control-plane URL (defaulting to Tailscale coordination server).
+    pub fn effective_control_url(&self) -> &str {
+        let trimmed = self.control_url.trim();
+        if trimmed.is_empty() {
+            DEFAULT_TAILSCALE_CONTROL_URL
+        } else {
+            trimmed
+        }
+    }
+
+    /// Validate local invariants on this Tailscale instance declaration.
+    pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(("name", "tailscale instance name must not be empty"));
+        }
+        if name.chars().any(char::is_whitespace) {
+            return Err(("name", "tailscale instance name must not contain whitespace"));
+        }
+        let url_str = self.effective_control_url();
+        let parsed = Url::parse(url_str)
+            .map_err(|_| ("control_url", "tailscale control_url must be a valid URL"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err((
+                "control_url",
+                "tailscale control_url must use http:// or https:// with a host",
+            ));
+        }
+        if let Some(auth_key) = self.auth_key.as_deref()
+            && auth_key.trim().is_empty()
+        {
+            return Err(("auth_key", "tailscale auth_key must not be empty when set"));
+        }
+        if let Some(hostname) = self.hostname.as_deref()
+            && hostname.trim().is_empty()
+        {
+            return Err(("hostname", "tailscale hostname must not be empty when set"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parser::parse_dae_config;
+    use crate::types::DnsProtocol;
+
+    #[test]
+    fn parses_tailscale_section_and_dns_scheme() {
+        let input = r#"
+            tailscale {
+                ts-home {
+                    control_url: 'https://controlplane.tailscale.com'
+                    auth_key: 'tskey-auth-123'
+                    hostname: 'honk-router'
+                    ephemeral: false
+                    accept_routes: true
+                    detour: 'direct'
+                }
+            }
+            dns {
+                upstream {
+                    ts: 'tailscale://ts-home'
+                }
+                routing {
+                    request {
+                        fallback: ts
+                    }
+                }
+            }
+        "#;
+        let cfg = parse_dae_config(input).expect("parse tailscale config");
+        assert_eq!(cfg.tailscales.len(), 1);
+        let ts = &cfg.tailscales[0];
+        assert_eq!(ts.name, "ts-home");
+        assert_eq!(ts.control_url, "https://controlplane.tailscale.com");
+        assert_eq!(ts.auth_key.as_deref(), Some("tskey-auth-123"));
+        assert_eq!(ts.hostname.as_deref(), Some("honk-router"));
+        assert!(!ts.ephemeral);
+        assert!(ts.accept_routes);
+        assert_eq!(ts.detour.as_deref(), Some("direct"));
+        assert_ne!(ts.id, uuid::Uuid::nil());
+
+        let up = cfg.dns.upstream.iter().find(|u| u.name == "ts").unwrap();
+        assert_eq!(up.protocol, DnsProtocol::Tailscale);
+        assert_eq!(up.address, "ts-home");
+    }
+
+    #[test]
+    fn rejects_tailscale_name_collision_and_unknown_dns_target() {
+        let collision = r#"
+            node {
+                ts-home: 'socks5://127.0.0.1:1080'
+            }
+            tailscale {
+                ts-home {
+                    auth_key: 'tskey-auth-123'
+                }
+            }
+        "#;
+        let cfg = parse_dae_config(collision).unwrap();
+        assert!(cfg.validate().is_err());
+
+        let unknown_dns = r#"
+            dns {
+                upstream {
+                    ts: 'tailscale://missing'
+                }
+                routing {
+                    request {
+                        fallback: ts
+                    }
+                }
+            }
+        "#;
+        let cfg2 = parse_dae_config(unknown_dns).unwrap();
+        assert!(cfg2.validate().is_err());
+    }
+}

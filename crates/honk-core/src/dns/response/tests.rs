@@ -150,4 +150,9 @@ fn accepts_case_insensitive_question_name_in_response() {
 
     assert_eq!(&rendered[0..2], &[0x43, 0x21]);
     assert_eq!(u16::from_be_bytes([rendered[6], rendered[7]]), 1);
+    assert_eq!(
+        &rendered[12..25],
+        &request.canonical_wire()[12..25],
+        "the reply echoes the caller's question case"
+    );
 }

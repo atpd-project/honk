@@ -138,16 +138,18 @@ impl ResponseTemplate {
         if caller.canonical_wire() != self.request_identity.as_ref() {
             return Err(ResponseError::RequestIdentityMismatch);
         }
-        match caller.ingress() {
+        let mut response = match caller.ingress() {
             IngressProfile::Udp { advertised_size } => {
-                self.render_udp(caller.txid(), usize::from(advertised_size))
+                self.render_udp(caller.txid(), usize::from(advertised_size))?
             }
             IngressProfile::Tcp | IngressProfile::Api | IngressProfile::Internal => {
                 let mut response = self.wire.to_vec();
                 set_txid(&mut response, caller.txid())?;
-                Ok(response)
+                response
             }
-        }
+        };
+        echo_question(&mut response, caller, self.question_end);
+        Ok(response)
     }
 
     fn render_udp(&self, txid: TxId, limit: usize) -> Result<Vec<u8>, ResponseError> {
@@ -285,6 +287,28 @@ fn record_layout(response: &[u8], start: usize) -> Result<(usize, usize, bool), 
         .filter(|end| *end <= response.len())
         .ok_or(ResponseError::MalformedRecord)?;
     Ok((end, name_end, name[..length] == [0]))
+}
+
+/// Echo the caller's question bytes: an upstream may change the name's ASCII
+/// case, and case-randomizing (0x20) clients drop replies that differ from it.
+/// Validation already matched the names case-insensitively, so equal lengths
+/// mean the only possible difference is case.
+fn echo_question(response: &mut [u8], caller: &QueryContext, question_end: usize) {
+    let Some(end) = caller
+        .all_question_offsets()
+        .last()
+        .map(|offsets| offsets.end())
+    else {
+        return;
+    };
+    if end == question_end
+        && let (Some(dst), Some(src)) = (
+            response.get_mut(HEADER_LEN..end),
+            caller.canonical_wire().get(HEADER_LEN..end),
+        )
+    {
+        dst.copy_from_slice(src);
+    }
 }
 
 fn set_txid(response: &mut [u8], txid: TxId) -> Result<(), ResponseError> {

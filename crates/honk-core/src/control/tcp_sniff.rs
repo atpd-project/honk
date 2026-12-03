@@ -296,6 +296,12 @@ mod tests {
         let small_cap = cap(&small);
         assert!(small_cap > 0 && small_cap <= 64);
         small.prune_expired(now);
-        assert!(small.is_empty() && cap(&small) == small_cap);
+        // `HashMap::retain` can leave Swisstable tombstones (especially with 8-wide
+        // control groups on aarch64), reducing `growth_left` without shrinking to 0.
+        let pruned_cap = cap(&small);
+        assert!(
+            small.is_empty() && pruned_cap > 0 && pruned_cap <= small_cap,
+            "expected backing capacity to stay allocated in (0, {small_cap}], got {pruned_cap}"
+        );
     }
 }

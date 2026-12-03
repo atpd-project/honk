@@ -32,10 +32,22 @@ impl RealEbpfBackend {
         local_ip: u32,
         programs: &[crate::ebpf::interface::TcProgram],
     ) -> anyhow::Result<Self> {
+        Self::load_with_btf(obj, pin_root, tproxy_port, dae0, local_ip, programs, None).await
+    }
+
+    pub(crate) async fn load_with_btf(
+        obj: &[u8],
+        pin_root: &Path,
+        tproxy_port: u16,
+        dae0: &crate::daens::Dae0Setup,
+        local_ip: u32,
+        programs: &[crate::ebpf::interface::TcProgram],
+        preloaded_btf: Option<super::KernelBtfTask>,
+    ) -> anyhow::Result<Self> {
         kernel::require_supported()?;
         layout::validate_object(obj)?;
         crate::raise_memlock_rlimit();
-        let btf_task = std::thread::spawn(btf::load_kernel);
+        let btf_task = preloaded_btf.unwrap_or_else(super::spawn_kernel_btf_load);
         let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
         let tcp_daens_netns_cookie = crate::daens::daens_netns_cookie()?;
         let ipv6_sockets_available =

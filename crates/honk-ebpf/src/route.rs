@@ -12,8 +12,8 @@ use honk_ebpf_common::{
     DATAPATH_FLAG_OFFLOAD_RULE_DIRECT, DATAPATH_FLAG_TRACE_ENABLED, L4ProtoType,
     ROUTE_TRACE_AMBIGUOUS, ROUTE_TRACE_DNS_OVERRIDE, ROUTE_TRACE_ENABLED, ROUTE_TRACE_LOST,
     ROUTE_TRACE_VERSION, ROUTING_FEATURE_PROCESS, ROUTING_INPUT_ALLOW_DIRECT_FINALITY,
-    ROUTING_INPUT_MAC_PRESENT, ROUTING_PROCESS_MAX_LEN, RoutingDecision, RoutingInput,
-    conn::zero_in_place_volatile_u32,
+    ROUTING_INPUT_MAC_PRESENT, ROUTING_INPUT_MODE_MASK, ROUTING_PROCESS_MAX_LEN, RoutingDecision,
+    RoutingInput, conn::zero_in_place_volatile_u32,
 };
 use honk_ebpf_common::{KernelRouteOutput, KernelRouteWitness};
 
@@ -177,7 +177,9 @@ fn evaluate_policy<const USE_PNAME_SUBPROGRAM: bool>(
     if trace_enabled {
         output.flags = ROUTE_TRACE_VERSION | ROUTE_TRACE_ENABLED;
     }
+    // The mode id keeps its datapath bit position (ROUTING_INPUT_MODE_SHIFT).
     input.flags = (input.flags & ROUTING_INPUT_MAC_PRESENT)
+        | (flags & ROUTING_INPUT_MODE_MASK)
         | if flags & DATAPATH_FLAG_OFFLOAD_RULE_DIRECT != 0 {
             ROUTING_INPUT_ALLOW_DIRECT_FINALITY
         } else {

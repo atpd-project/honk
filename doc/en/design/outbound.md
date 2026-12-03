@@ -423,8 +423,10 @@ best-effort only for unprivileged `EPERM` environments without the production
 datapath. Other errors propagate.
 
 Subscription and direct UI downloads use the same marked TCP dialer before Hyper
-HTTP/1 framing and the existing rustls/platform-verifier TLS policy. This
-includes the first subscription fetch before eBPF attachment. TLS setup failures
+HTTP/1 framing and the existing rustls/platform-verifier TLS policy. On Android,
+which gives a standalone binary no JVM for the platform verifier, TLS trusts the
+bundled WebPKI roots instead, so CA certificates installed on the device are not
+trusted. This includes the first subscription fetch before eBPF attachment. TLS setup failures
 return download errors rather than panicking. Subscription URL credentials
 become sensitive Basic Authorization headers unless explicitly overridden. They
 survive same-origin redirects but are permanently removed on a host, port, or

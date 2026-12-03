@@ -77,6 +77,8 @@ impl std::os::fd::AsRawFd for ObservedTcp {
     }
 }
 
+const STAGE_RESERVE: usize = 256 * 1024 + 4096;
+
 impl ObservedTcp {
     pub(crate) fn new(inner: TcpStream) -> Self {
         let pressure = TcpPressure::new(&inner);
@@ -91,7 +93,22 @@ impl ObservedTcp {
     }
 
     pub(crate) fn set_staging(&mut self, enabled: bool) {
+        if enabled {
+            self.compact_stage();
+            if self.stage.capacity() < STAGE_RESERVE {
+                self.stage.reserve(STAGE_RESERVE - self.stage.len());
+            }
+        }
         self.staging = enabled;
+    }
+
+    fn compact_stage(&mut self) {
+        if self.stage_off > 0 {
+            let remaining = self.stage.len() - self.stage_off;
+            self.stage.copy_within(self.stage_off.., 0);
+            self.stage.truncate(remaining);
+            self.stage_off = 0;
+        }
     }
 
     pub(crate) fn stage_len(&self) -> usize {

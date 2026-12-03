@@ -473,8 +473,8 @@ async fn idle_ss_stream_defers_batch_allocations_and_seals_aligned_batch() {
     drop(stream);
 
     let mut wire = reader.await.unwrap();
-    // 8 exact max-size chunks (no trailing runt chunk).
-    assert_eq!(wire.len(), RELAY_BATCH + 8 * (2 + 2 * conf.tag_len));
+    // 16 exact max-size chunks (no trailing runt chunk).
+    assert_eq!(wire.len(), RELAY_BATCH + 16 * (2 + 2 * conf.tag_len));
     let mut verify_nonce = vec![0u8; 12];
     let mut pending_len = None;
     let (verify_cipher, _) = ciphers(&master, &[7; 16], &[9; 16]);

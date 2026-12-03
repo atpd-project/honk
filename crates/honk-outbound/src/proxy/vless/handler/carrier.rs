@@ -56,6 +56,25 @@ impl VLessHandler {
             });
         }
 
+        if permit.is_none()
+            && encryption.is_none()
+            && vision.is_none()
+            && matches!(vless.transport.transport.as_str(), "" | "tcp")
+        {
+            return Ok(
+                match crate::proxy::transport::maybe_tls_wrap_concrete(node, tcp, connect_timeout)
+                    .await?
+                {
+                    crate::proxy::transport::MaybeTls::Tls(tls) => {
+                        start(crate::tls::TlsBatchStream::new(tls), &header, None).await?
+                    }
+                    crate::proxy::transport::MaybeTls::Plain(plain) => {
+                        start(*plain, &header, None).await?
+                    }
+                },
+            );
+        }
+
         let stream = crate::proxy::transport::maybe_tls_wrap(node, tcp, connect_timeout).await?;
         let stream: Box<dyn AsyncReadWrite> = match permit {
             Some(permit) => Box::new(crate::proxy::RuntimeOwnedIo {

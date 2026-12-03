@@ -379,7 +379,7 @@ honk 沒有 TUN 入站，也沒有 `mixed-port`、`redir-port` 或 HTTP/SOCKS �
 
 在乙太網路父裝置上，VID 非零的 VLAN 標籤訊框屬於 VLAN 裝置。要管理該子網路，請列出 `eth1.20`；VLAN-aware bridge 則列出 `br0.N`。VLAN-aware bridge 拓撲尚未經過真實流量驗證。參見[介面 hook 集合](../design/datapath.md#介面-hook-集合)。
 
-`auto` 在所有使用處都會去除首尾空白，且不區分 ASCII 大小寫，所以 `AUTO`、` auto ` 和只剩空白的項目都算 `auto`。`.dae` 的列表解析器會丟棄真正為空的項，因此空列表仍表示沒有介面。`auto` 會解析為擁有最低 metric IPv4 預設路由的網卡。沒有這條路由時，該項目會保持待定，絕不退回 `lo`，直到預設路由出現。同一列表裡明確命名的網卡照常運作。只有存在 `auto` 項時才會讀取路由表；路由表讀不出來是錯誤，不能當作沒有預設路由：啟動時會失敗，執行期間失敗則保持現有繫結不變。
+`auto` 在所有使用處都會去除首尾空白，且不區分 ASCII 大小寫，所以 `AUTO`、` auto ` 和只剩空白的項目都算 `auto`。`.dae` 的列表解析器會丟棄真正為空的項，因此空列表仍表示沒有介面。`auto` 會解析為 main 表中擁有最低 metric IPv4 預設路由的網卡。main 表沒有 IPv4 預設路由時（例如 Android，netd 把每個網路的預設路由放在各自的表裡），honk 以本機 root 行程發出的無標記封包身分，依優先順序走訪 IPv4 策略路由規則，選用第一個預設路由出口網卡已啟用且有載波的查詢表。這條路徑會略過 `lo`、`dae0`/`dae0peer`、dummy 和 WireGuard 連結，以及名稱以 `dummy`、`tun`、`ipsec`、`wg`、`warp` 或 `tailscale` 開頭的網卡，並繼續比對下一條規則；這份清單是依名稱的啟發式判斷。命中的 `unreachable`、`prohibit` 或 `blackhole` 規則或預設路由會結束走訪，視為沒有預設路由。由於 honk 跟隨規則而不是比較各表的 metric，Wi-Fi 和行動網路同時保有預設路由時，它會選中目前作用中的網路。使用 Android VPN（例如 `ipsec1` 上的 Google VPN）時，`auto` 仍停留在底層的 Wi-Fi 或行動網路網卡上，honk 不掛載通道。應用程式流量經 netd 的 VPN 規則進入通道，WAN hook 只看到加密後的外層封包；請把 VPN 伺服器寫進 `vpn_server_*`，讓這些封包繞過代理。沒有這條路由時，該項目會保持待定，絕不退回 `lo`，直到預設路由出現。同一列表裡明確命名的網卡照常運作。只有存在 `auto` 項時才會讀取路由表和規則；路由表讀不出來是錯誤，不能當作沒有預設路由：啟動時會失敗，執行期間失敗則保持現有繫結不變。
 
 網卡存在即繫結，不要求 `IFF_UP`。角色按網卡區分，見[介面 hook 集合](../design/datapath.md#介面-hook-集合)，因此 LAN/WAN 共用的網卡不會改變其他 LAN 網卡的 hook。bond、bridge 或其他 master 的成員會透過該 master 繫結，但 `vrf` 和 `openvswitch` 的成員則保持自身。LAN bridge 還會以 LAN 角色繫結它的連接埠；bond 的 hook 只掛在邏輯 master 上，不會掛到成員。
 
@@ -402,7 +402,7 @@ IP6GRE 如果只有單播 remote、沒有明確的 local 位址，可能不帶 `
 
 被拒絕的項目不會繫結任何 hook，並會按每個 episode 記錄一次錯誤日誌，寫明網卡和原因。原因包括：連結型別不受支援；不支援的 bond/bridge 巢狀，或自身即是 master；`vrf` 裝置，此時應設定它的成員，VRF 成員會繫結自身；`dae0` 或 `dae0peer`。降級會以原因 `unsupported_type` 報告。即使被拒絕的是第一個已解析的 LAN 或 WAN 項目，也不會導致啟動失敗，或阻止其他項目繫結。型別不受支援的 bridge 連接埠會被默默跳過。bond 或 team master 的型別取自它目前的第一個連接埠，因此 InfiniBand bond 會被拒絕。L3S 模式的 ipvlan 和 `reorder_hdr off` 的 VLAN 裝置屬於不受支援的組合。
 
-`IfaceWatcher` 訂閱連結、位址和 IPv4/IPv6 路由事件，每 60 秒協調一次。如果無法訂閱或無法註冊輪詢，它仍每 60 秒協調一次，但沒有事件通知，並報告 `iface_watch` 降級。它會隨網卡和預設路由的變化建立、更新或釋放所需的 LAN/WAN hook。拓撲變化仍用於 ECS 重新整理，並立即喚醒受健康狀態控制的出站探測；不過 honk 不再生成閘道器位址的 `direct(must)` 規則，也沒有隱藏的核心位址白名單。網卡列表設定本身的變更仍需重啟；閘道器管理存取請用[明確使用者路由](./routing.md#顯式本地路由)。啟動順序和會導致啟動失敗的條件見[介面協調](../design/datapath.md#介面協調)。
+`IfaceWatcher` 訂閱連結、位址、IPv4/IPv6 路由和 IPv4 策略路由規則事件，每 60 秒協調一次。如果無法訂閱或無法註冊輪詢，它仍每 60 秒協調一次，但沒有事件通知，並報告 `iface_watch` 降級。它會隨網卡和預設路由的變化建立、更新或釋放所需的 LAN/WAN hook。拓撲變化仍用於 ECS 重新整理，並立即喚醒受健康狀態控制的出站探測；不過 honk 不再生成閘道器位址的 `direct(must)` 規則，也沒有隱藏的核心位址白名單。網卡列表設定本身的變更仍需重啟；閘道器管理存取請用[明確使用者路由](./routing.md#顯式本地路由)。啟動順序和會導致啟動失敗的條件見[介面協調](../design/datapath.md#介面協調)。
 
 真實 LAN 繫結還會執行提示性的[自保覆蓋檢查](./routing.md#顯式本地路由)。無法確認時只會記錄 warning，不拒絕啟動或 reload，也不插入路由規則。
 

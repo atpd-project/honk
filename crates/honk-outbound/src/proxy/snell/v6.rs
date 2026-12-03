@@ -55,9 +55,12 @@ const NONCE_LEN: usize = 12;
 /// Userspace read buffer on the underlying stream (see `v4`).
 const READ_BUFFER_SIZE: usize = 64 * 1024;
 
-/// Caller bytes taken per `poll_write`; bounds the staging buffer, which is
-/// kept across writes.
-const WRITE_CHUNK: usize = 16 * 1024;
+/// Caller bytes taken per `poll_write`; matches `MAX_RECORD_PAYLOAD` so bulk
+/// transfers fill whole records before entering the staging buffer.
+const WRITE_CHUNK: usize = MAX_RECORD_PAYLOAD;
+
+/// Staging budget before `poll_write` applies backpressure to its caller.
+const SEND_BUF_CAP: usize = WRITE_CHUNK + 8 * 1024;
 
 /// Record framing, as configured by the server's `mode` key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -210,9 +213,6 @@ struct SendHalf {
     /// Encoded records; `out[sent..]` is not yet accepted by the transport.
     out: Vec<u8>,
     sent: usize,
-    /// Caller bytes the staged records stand for, reported by the
-    /// `poll_write` that sees them through. `None` for internal records.
-    owed: Option<usize>,
     /// Request waiting for the next record.
     request: Option<Vec<u8>>,
     /// A request went out by itself and still needs a transport flush.
@@ -234,7 +234,6 @@ impl SendHalf {
             shape: ShapeState::default(),
             out: Vec::new(),
             sent: 0,
-            owed: None,
             request: None,
             request_unflushed: false,
         }
@@ -242,6 +241,17 @@ impl SendHalf {
 
     fn has_unsent(&self) -> bool {
         self.sent < self.out.len()
+    }
+
+    fn compact(&mut self) {
+        if self.sent > 0 {
+            let remaining = self.out.len() - self.sent;
+            if remaining > 0 {
+                self.out.copy_within(self.sent.., 0);
+            }
+            self.out.truncate(remaining);
+            self.sent = 0;
+        }
     }
 
     /// Payload budget of the next record. Shaped framing ramps it; every
@@ -602,6 +612,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin> V6Conn<S> {
         Poll::Ready(Ok(()))
     }
 
+    /// Flush as many staged bytes as the transport accepts without blocking.
+    fn poll_write_ready_bytes(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        let send = &mut self.send;
+        while send.has_unsent() {
+            match Pin::new(&mut self.io).poll_write(cx, &send.out[send.sent..]) {
+                Poll::Ready(Ok(0)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "snell v6: transport accepted no bytes",
+                    ));
+                }
+                Poll::Ready(Ok(n)) => send.sent += n,
+                Poll::Ready(Err(e)) => return Err(e),
+                Poll::Pending => return Ok(()),
+            }
+        }
+        send.out.clear();
+        send.sent = 0;
+        Ok(())
+    }
+
     /// Put a still-deferred request on the wire by itself.
     fn poll_send_request(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.send.request.is_some() {
@@ -656,22 +687,35 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for V6Conn<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
-        ready!(this.poll_send_out(cx))?;
-        if let Some(n) = this.send.owed.take() {
-            return Poll::Ready(Ok(n));
-        }
         let now = unix_now();
-        let n = if buf.is_empty() {
+        if buf.is_empty() {
+            ready!(this.poll_send_out(cx))?;
             this.send.push_zero_chunk(&this.framing, now)?;
-            0
-        } else {
-            let n = buf.len().min(WRITE_CHUNK);
-            this.send.push_stream(&this.framing, &buf[..n], now)?;
-            n
-        };
-        this.send.owed = Some(n);
-        ready!(this.poll_send_out(cx))?;
-        this.send.owed = None;
+            this.poll_write_ready_bytes(cx)?;
+            return Poll::Ready(Ok(0));
+        }
+
+        this.send.compact();
+        while this.send.out.len() >= SEND_BUF_CAP {
+            match Pin::new(&mut this.io).poll_write(cx, &this.send.out[this.send.sent..]) {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "snell v6: transport accepted no bytes",
+                    )));
+                }
+                Poll::Ready(Ok(n)) => {
+                    this.send.sent += n;
+                    this.send.compact();
+                }
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+
+        let n = buf.len().min(WRITE_CHUNK);
+        this.send.push_stream(&this.framing, &buf[..n], now)?;
+        this.poll_write_ready_bytes(cx)?;
         Poll::Ready(Ok(n))
     }
 
@@ -738,7 +782,7 @@ mod tests {
         pair_with(mode, mode)
     }
 
-    async fn send_zero_chunk(conn: &mut V6Conn<DuplexStream>) {
+    async fn send_zero_chunk<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut V6Conn<S>) {
         while std::future::poll_fn(|cx| Pin::new(&mut *conn).poll_write(cx, &[]))
             .await
             .unwrap()
@@ -747,7 +791,7 @@ mod tests {
         conn.flush().await.unwrap();
     }
 
-    async fn read_session(conn: &mut V6Conn<DuplexStream>) -> Vec<u8> {
+    async fn read_session<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut V6Conn<S>) -> Vec<u8> {
         let mut got = Vec::new();
         let mut buf = vec![0u8; 8192];
         loop {
@@ -1003,6 +1047,76 @@ mod tests {
             let (_raw, (stream, packet)) = within(async { tokio::join!(feed, read) }).await;
             assert!(stream == pattern(3000, 7, 3), "{mode:?}");
             assert!(packet == pattern(700, 11, 5), "{mode:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_write_pipelines_partial_flushes_and_large_writes() {
+        struct PartialIo {
+            inner: DuplexStream,
+            write_limit: usize,
+            pend_every: usize,
+            writes: usize,
+        }
+
+        impl AsyncRead for PartialIo {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.inner).poll_read(cx, buf)
+            }
+        }
+
+        impl AsyncWrite for PartialIo {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                self.writes += 1;
+                if self.writes.is_multiple_of(self.pend_every) {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                let cap = buf.len().min(self.write_limit);
+                Pin::new(&mut self.inner).poll_write(cx, &buf[..cap])
+            }
+
+            fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.inner).poll_flush(cx)
+            }
+
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.inner).poll_shutdown(cx)
+            }
+        }
+
+        let psk: Arc<[u8]> = Arc::from(b"v6-pipeline-psk-1234".as_slice());
+        for mode in [SnellV6Mode::Default, SnellV6Mode::Unshaped] {
+            let (client_raw, server_raw) = tokio::io::duplex(256 * 1024);
+            let partial = PartialIo {
+                inner: client_raw,
+                write_limit: 513,
+                pend_every: 3,
+                writes: 0,
+            };
+            let mut client = V6Conn::new(partial, Arc::clone(&psk), V6Codec::new(mode, &psk));
+            let mut server = V6Conn::new(server_raw, Arc::clone(&psk), V6Codec::new(mode, &psk));
+
+            let payload = pattern(128 * 1024, 13, 7);
+            let write_fut = async {
+                client.write_all(&payload).await.unwrap();
+                send_zero_chunk(&mut client).await;
+            };
+            let (received, ()) =
+                within(async { tokio::join!(read_session(&mut server), write_fut) }).await;
+            assert_eq!(received.len(), payload.len(), "{mode:?}");
+            assert!(received == payload, "{mode:?}");
         }
     }
 }

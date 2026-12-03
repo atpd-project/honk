@@ -20,9 +20,9 @@ use super::{
     seal_chunks_append, seal_chunks_into,
 };
 
-/// Send/recv batch buffers (64KB batch + chunk/tag overhead). Sized to keep
-/// a connection under ~300KB including the control-plane relay buffers —
-/// 256KB-per-side buffers made 10k concurrent SS connections multi-GB.
+/// Send/recv batch buffers (128 KiB aligned batch + chunk/tag overhead), allocated
+/// lazily so idle connections keep near-zero staging memory while bulk streams
+/// flush 8 full AEAD chunks in a single socket write.
 const SEND_BUF_CAP: usize = RELAY_BATCH + 8192;
 const RECV_BUF_CAP: usize = RELAY_BATCH + 8192;
 
@@ -117,13 +117,13 @@ impl<T: SsTransport> SsStream<T> {
             read_half: Some(read_half),
             send_cipher,
             send_nonce,
-            send_buf: Vec::with_capacity(SEND_BUF_CAP),
+            send_buf: Vec::new(),
             send_off: 0,
             recv_cipher: Some(recv_cipher),
             recv_nonce,
             recv_prologue: None,
             recv_pending_len: None,
-            recv_buf: vec![0u8; RECV_BUF_CAP],
+            recv_buf: Vec::new(),
             plain_start: 0,
             plain_end: 0,
             carry: 0,
@@ -147,13 +147,13 @@ impl<T: SsTransport> SsStream<T> {
             read_half: None,
             send_cipher,
             send_nonce,
-            send_buf: Vec::with_capacity(SEND_BUF_CAP),
+            send_buf: Vec::new(),
             send_off: 0,
             recv_cipher: None,
             recv_nonce: vec![0u8; 12],
             recv_prologue: Some(recv_prologue),
             recv_pending_len: None,
-            recv_buf: vec![0u8; RECV_BUF_CAP],
+            recv_buf: Vec::new(),
             plain_start: 0,
             plain_end: 0,
             carry: 0,
@@ -177,13 +177,13 @@ impl<T: SsTransport> SsStream<T> {
             read_half: None,
             send_cipher,
             send_nonce,
-            send_buf: Vec::with_capacity(SEND_BUF_CAP),
+            send_buf: Vec::new(),
             send_off: 0,
             recv_cipher: None,
             recv_nonce: vec![0u8; 12],
             recv_prologue: Some(recv_prologue),
             recv_pending_len: None,
-            recv_buf: vec![0u8; RECV_BUF_CAP],
+            recv_buf: Vec::new(),
             plain_start: 0,
             plain_end: 0,
             carry: 0,
@@ -194,10 +194,20 @@ impl<T: SsTransport> SsStream<T> {
         16
     }
 
+    fn ensure_recv_buf(&mut self, min_len: usize) {
+        let target = RECV_BUF_CAP.max(min_len);
+        if self.recv_buf.len() < target {
+            self.recv_buf.resize(target, 0);
+        }
+    }
+
     /// Preload decrypted plaintext (the prologue's first response chunk) so
     /// the first `poll_read` serves it before reading from the carrier.
     pub(crate) fn prefill_plaintext(&mut self, data: &[u8]) {
-        self.recv_buf[..data.len()].copy_from_slice(data);
+        if !data.is_empty() {
+            self.ensure_recv_buf(data.len());
+            self.recv_buf[..data.len()].copy_from_slice(data);
+        }
         self.plain_start = 0;
         self.plain_end = data.len();
     }
@@ -280,6 +290,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             // (decrypt_chunks_in_place already moved it): hand the tail to
             // the staging buffer as carry.
             if rest > 0 {
+                this.ensure_recv_buf(rest);
                 let buf = out.initialize_unfilled();
                 this.recv_buf[..rest].copy_from_slice(&buf[out_len..out_len + rest]);
                 this.carry = rest;
@@ -300,6 +311,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             // Greedily drain the socket while data is immediately
             // available — decrypt once per wakeup, not per read call.
             let this = self.as_mut().get_mut();
+            this.ensure_recv_buf(RECV_BUF_CAP);
             let mut filled = 0usize;
             let mut eof = false;
             loop {

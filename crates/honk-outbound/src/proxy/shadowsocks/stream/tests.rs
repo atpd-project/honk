@@ -249,6 +249,7 @@ async fn truncated_tail_is_unexpected_eof() {
     let s2c = AeadCipher::new(METHOD, &sub).unwrap();
     let mut nonce = vec![0u8; 12];
     seal_chunks_into(&s2c, &mut nonce, b"hello-tail", &mut sealed).unwrap();
+    stream.ensure_recv_buf(sealed.len() / 2);
     stream.recv_buf[..sealed.len() / 2].copy_from_slice(&sealed[..sealed.len() / 2]);
     stream.carry = sealed.len() / 2;
     let mut buf = [0u8; 64];
@@ -433,5 +434,60 @@ async fn poll_write_pipelines_partial_flushes_without_reordering() {
     let mut expected = Vec::with_capacity(part1.len() + part2.len());
     expected.extend_from_slice(&part1);
     expected.extend_from_slice(&part2);
+    assert_eq!(&wire[..plain_len], expected.as_slice());
+}
+
+#[tokio::test]
+async fn idle_ss_stream_defers_batch_allocations_and_seals_aligned_batch() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+    let client = TcpStream::connect(addr).await.unwrap();
+    let mut server_sock = accept.await.unwrap();
+
+    let conf = CipherConf::for_method(METHOD).unwrap();
+    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let (send, recv) = ciphers(&master, &[7; 16], &[9; 16]);
+    let mut stream = legacy_stream(client, send, recv);
+
+    assert_eq!(stream.send_buf.capacity(), 0);
+    assert_eq!(stream.recv_buf.capacity(), 0);
+
+    let payload: Vec<u8> = (0..RELAY_BATCH).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let reader = tokio::spawn(async move {
+        let mut wire = Vec::new();
+        let mut tmp = vec![0u8; 32 * 1024];
+        loop {
+            let n = server_sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            wire.extend_from_slice(&tmp[..n]);
+        }
+        wire
+    });
+
+    stream.write_all(&payload).await.unwrap();
+    stream.flush().await.unwrap();
+    drop(stream);
+
+    let mut wire = reader.await.unwrap();
+    // 8 exact max-size chunks (no trailing runt chunk).
+    assert_eq!(wire.len(), RELAY_BATCH + 8 * (2 + 2 * conf.tag_len));
+    let mut verify_nonce = vec![0u8; 12];
+    let mut pending_len = None;
+    let (verify_cipher, _) = ciphers(&master, &[7; 16], &[9; 16]);
+    let total = wire.len();
+    let (plain_len, rest) = decrypt_chunks_in_place(
+        &verify_cipher,
+        &mut verify_nonce,
+        &mut pending_len,
+        &mut wire,
+        total,
+        conf.tag_len,
+    )
+    .unwrap();
+    assert_eq!(rest, 0);
     assert_eq!(&wire[..plain_len], expected.as_slice());
 }

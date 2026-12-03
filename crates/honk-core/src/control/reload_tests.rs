@@ -71,6 +71,21 @@ fn subscription_store_toggle_requires_restart() {
 }
 
 #[test]
+fn clash_mode_list_requires_restart_unless_only_builtins_differ() {
+    let current = Config::default();
+    let mut builtins = current.clone();
+    builtins.experimental.clash_api.mode_list = vec!["rule".into(), "GLOBAL".into()];
+    assert!(restart_required_changes(&current, &builtins).is_empty());
+
+    let mut custom = current.clone();
+    custom.experimental.clash_api.mode_list = vec!["Work".into()];
+    assert_eq!(
+        restart_required_changes(&current, &custom),
+        vec!["experimental.clash_api.mode_list"]
+    );
+}
+
+#[test]
 fn udp_nfqueue_toggle_requires_restart() {
     let current = Config::default();
     let mut replacement = current.clone();
@@ -1874,7 +1889,8 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
 #[tokio::test]
 async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
     let cp = test_cp_with_nfq(true).await;
-    *cp.mode_state.as_ref().unwrap().write() = crate::mode::ModeState::native();
+    *cp.mode_state.as_ref().unwrap().write() =
+        crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into());
     let mut config = score_reload_config(1);
     config.global.udp_warm_node_count = 1;
     assert!(
@@ -3072,6 +3088,7 @@ async fn semantic_domain_reload_replaces_matching_predicates() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
     let first = cp.router.read().await.route(&connection).to_owned();
     assert_eq!(first, "block");

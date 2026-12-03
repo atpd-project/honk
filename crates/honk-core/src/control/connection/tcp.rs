@@ -311,12 +311,14 @@ impl ControlPlaneHandle {
                     }
                 }
 
+                let mode = self.mode_snapshot();
                 let conn_info = build_connection_info(
                     domain.clone(),
                     original_dst,
                     client_addr,
                     "tcp",
                     handoff.as_ref(),
+                    mode.as_ref().map_or(0, |mode| mode.mode_id),
                 );
                 #[cfg(feature = "native-api")]
                 let mut pinned_native = pinned_dns_route
@@ -346,7 +348,7 @@ impl ControlPlaneHandle {
                 let reroute_by_sniffed_domain = route.reroute_by_sniffed_domain;
                 let matched_rule = route.matched_rule.take();
                 let mode_decision = self
-                    .apply_mode_override(&mut route, OutboundConstraint::Any)
+                    .apply_mode_override(&mut route, OutboundConstraint::Any, mode)
                     .await;
                 let outbound_name = mode_decision.name;
                 let mode_constraint = mode_decision.constraint;

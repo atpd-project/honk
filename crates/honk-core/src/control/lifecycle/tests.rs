@@ -112,6 +112,7 @@ impl Fixture {
         let router = Router::from_config_with_geo_sources(&config.routing, &sources)?;
         let dns_router = Arc::new(crate::dns::routing::DnsRouter::new_with_geo_sources(
             &config.dns,
+            &crate::routing::builtin_clash_modes(),
             &sources,
         )?);
         let proxy = Arc::new(ProxyRegistry::default_resolver()?);
@@ -164,7 +165,7 @@ impl Fixture {
         )?;
         plane.init_cache_db(state, None).await;
         plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
-            crate::mode::ModeState::native(),
+            crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into()),
         )));
         plane.start_datapath_flags_coordinator()?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -402,7 +403,7 @@ async fn shutdown_quiesces_nfqueue_before_closing_datapath_admission() -> anyhow
     let observed = backend.quiesce_datapath_ready.clone();
     let mut plane = mock_plane(backend).await;
     plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
-        crate::mode::ModeState::native(),
+        crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into()),
     )));
     plane.start_datapath_flags_coordinator()?;
     plane.initialize_datapath_flags(true, true).await?;

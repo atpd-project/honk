@@ -1456,7 +1456,7 @@ Clash listener 允許任意 CORS 來源，沒有原生 API 那樣的 Host 與 Or
 | GET | `/version` | 回傳 `honk <build-version>`（包含發行標籤，與 CLI 共用建置版本）及 Clash premium/meta capability 旗標。 |
 | GET | `/configs` | 回傳目前模式、已實作的 Clash 相容設定快照，以及 `honk-diagnostics` 下目前設定的安全診斷。 |
 | PUT | `/configs` | 相容性 no-op；接受請求並回傳 `204 No Content`。 |
-| PATCH | `/configs` | 將 `mode` 設為 `Rule`、`Global` 或 `Direct`；匹配不區分大小寫。 |
+| PATCH | `/configs` | 將 `mode` 設為 `mode-list` 中的任一項：`Rule`、`Global`、`Direct` 或自訂的 [`mode_list`](./experimental.md#clash_apimode_list) 名稱；匹配不區分大小寫。 |
 | GET | `/proxies` | 回傳所有節點與群組，以及合成的 `GLOBAL` Selector。 |
 | GET | `/proxies/{name}` | 回傳一個節點、群組或 `GLOBAL` Selector。 |
 | PUT | `/proxies/{name}` | 用 `{"name":"member"}` 選擇 Selector 群組的直接成員；也可修改合成的 `GLOBAL` Selector。包括 Score 在內的自動群組會拒絕寫入。 |
@@ -1487,7 +1487,7 @@ Clash listener 允許任意 CORS 來源，沒有原生 API 那樣的 Host 與 Or
 {"version":"honk <build-version>","premium":true,"meta":true}
 ```
 
-`GET /configs` 還回傳固定的相容欄位，它們不設定任何功能：`mode-list: ["Rule","Global","Direct"]`、值為 0 的 `port`、`socks-port` 與 `mixed-port`、為 `false` 的 `allow-lan` 與 `ipv6`、`bind-address: "*"`、設定的 `log-level`，以及 `tun: {"enable":false}`。
+`GET /configs` 還回傳 `mode-list`，即有效模式清單（`Rule`、`Global`、`Direct`，再接 `experimental.clash_api.mode_list`），以及固定的相容欄位，它們不設定任何功能：值為 0 的 `port`、`socks-port` 與 `mixed-port`、為 `false` 的 `allow-lan` 與 `ipv6`、`bind-address: "*"`、設定的 `log-level`，以及 `tun: {"enable":false}`。
 
 `GET /proxies` 回傳 `{"proxies":{"<name>":<document>}}`；`GET /proxies/{name}` 回傳單一文件。節點文件含 `name`、`type`、`udp: true`、`alive` 與 `history`。群組文件含 `name`、`type`、成員名稱清單 `all`、TCP 選擇 `now` 與 `history`；Score 另含 `scoreVerification`。`GLOBAL` 含 `type: "selector"`、`all` 與 `now`，沒有 `history`。
 

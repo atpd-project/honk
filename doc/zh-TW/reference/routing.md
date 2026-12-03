@@ -45,6 +45,7 @@ routing {
 | `mac(...)` | 匹配源 MAC 位址，寫作 `aa:bb:cc:dd:ee:ff`、`aa-bb-cc-dd-ee-ff`、`aabb.ccdd.eeff` 或 `aabbccddeeff`，不區分大小寫。 | `mac` |
 | `ipversion(...)` | 匹配 `4`/`ipv4` 或 `6`/`ipv6`，不區分大小寫。 | `ip_version` |
 | `dscp(...)` | 匹配十進位或帶 `0x`/`0X` 字首的十六進位 DSCP 值；封包的取值為 `0` 到 `63`。 | `dscp` |
+| [`clash_mode(...)`](#clash_mode) | 按名稱匹配目前的 Clash 模式。 | `clash_mode` |
 
 每個正向欄位在 `RoutingCondition.not` 下都有對應列表；解析器把 `!matcher(...)` 放入該列表。同一欄位中的多個值互為備選。
 
@@ -93,6 +94,25 @@ routing {
     pname(NetworkManager, systemd-resolved) && l4proto(udp) && dport(53) -> direct(must)
 }
 ```
+
+### clash_mode
+
+目前的 Clash 模式等於所列任一名稱時，`clash_mode(...)` 匹配，與 sing-box 的 `clash_mode` 規則項一致。名稱為 `Rule`、`Global`、`Direct` 或 [`experimental.clash_api.mode_list`](./experimental.md#clash_apimode_list) 中的項目，按 ASCII 不區分大小寫比較；其他名稱驗證失敗，報 `unknown-clash-mode`。
+
+```dae
+experimental {
+    clash_api {
+        mode_list: 'Google VPN'
+    }
+}
+routing {
+    clash_mode('Google VPN') && dip(geoip: google) -> direct
+    !clash_mode('Google VPN') && dip(geoip: google) -> proxy
+    fallback: proxy
+}
+```
+
+eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash API 切換模式後，新連線立即生效，無需重新發布規則；已建立的連線保持原有決策。內建的 `Global` 和 `Direct` 覆寫仍在規則判斷之後生效，因此 `clash_mode(Direct) -> proxy` 仍然走直連，這一點與 sing-box 不同；自訂模式沒有覆寫。
 
 ## 規則語法
 

@@ -118,7 +118,7 @@ Levels carry fixed meanings, so the default `info` stays low-rate:
 | --- | --- |
 | `android-check` | Load anonymous kernel programs and inspect Android prerequisites without attaching. See [`android-check`](#android-check). |
 | `reload` | Send `SIGHUP` to the process that holds the engine lock. See [`reload`](#reload). |
-| `mode` | Write the supplied string into `experimental.clash_api.default_mode` in a structured-format file. See [`mode`](#mode). |
+| `mode` | Write the supplied mode into `experimental.clash_api.default_mode` in a structured-format file. See [`mode`](#mode). |
 | `proxy` | Print the requested selection for a group and a node. See [`proxy`](#proxy). |
 | `config export` | Write the active configuration revision as one `.dae` file. See [`config export`](#config-export). |
 | `admin reset` | Delete the password-mode administrator from the state db. See [`admin reset`](#admin-reset). |
@@ -180,10 +180,10 @@ A real-datapath process holds the lock for its lifetime, and `reload` verifies t
 #### mode
 
 ```text
-honk-core mode <rule|global|direct>
+honk-core mode <rule|global|direct|CUSTOM>
 ```
 
-Loads `--config`, assigns the supplied string to `experimental.clash_api.default_mode`, and validates before rewriting structured-format files.
+Loads `--config`, resolves the supplied string case-insensitively against `Rule`, `Global`, `Direct` and `experimental.clash_api.mode_list`, assigns the declared spelling to `experimental.clash_api.default_mode`, and validates before rewriting structured-format files.
 
 `.dae` files are rejected unchanged: the writer cannot preserve dae syntax, comments, or includes. Edit those sources directly, or use `.toml`, `.yaml`, or `.json`.
 

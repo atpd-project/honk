@@ -244,6 +244,7 @@ Geodata 的下载 URL 和出口由 [`assets.geodata`](./assets.md) 配置。加�
 | `external_ui` | `""` | 外部面板目录；空值关闭面板服务和下载。见 [`clash_api.external_ui`](#clash_apiexternal_ui)。 |
 | `secret` | `""` | API 认证 token；空值关闭认证。见 [`clash_api.secret`](#clash_apisecret)。 |
 | `default_mode` | `"Rule"` | 原生 API 未启用时的启动模式。见 [`clash_api.default_mode`](#clash_apidefault_mode)。 |
+| `mode_list` | `[]` | 排在 `Rule`、`Global`、`Direct` 之后的自定义 Clash 模式。见 [`clash_api.mode_list`](#clash_apimode_list)。 |
 
 ### `clash_api.external_controller`
 
@@ -291,9 +292,27 @@ experimental {
 
 ### `clash_api.default_mode`
 
-原生 API 没启用时，`default_mode` 接受 `Rule`、`Global` 和 `Direct`，不区分大小写。`cache_file.enabled: true` 且缓存里有有效的 Clash 模式时，以缓存为准；缓存值或配置值无效时回退到 `Rule`。
+原生 API 没启用时，`default_mode` 接受 `Rule`、`Global`、`Direct` 或 [`mode_list`](#clash_apimode_list) 中的名称，不区分大小写；其他值校验失败，报 `unknown-clash-mode`。`cache_file.enabled: true` 且缓存的 Clash 模式仍在声明中时，以缓存为准；缓存的模式已不再声明时，回退到 `default_mode`。
 
 启用原生 API 后，两个 API 共用同一个临时模式 owner，既不恢复也不持久化模式，启动时用 `Rule`。已接受的显式激活（哪怕只是 no-op）都会在后端重置成功后恢复 `Rule`；provider 刷新或网络刷新则保留当前模式。如果提交后重置失败，honk 保留原模式、关闭 admission，并返回 `CommittedDegraded`。`Global` 模式绑定稳定的节点或组身份；刷新把目标移除后，honk 会拒绝新的流量。见[运行时模式](./api.md#连接关闭模式与数据面生命周期)。
+
+### `clash_api.mode_list`
+
+声明自定义 Clash 模式，与 sing-box `clash_api` 的模式一致。有效列表依次是 `Rule`、`Global`、`Direct`，再按声明顺序排列自定义名称；`GET /configs` 以 `mode-list` 返回该列表，`PATCH /configs` 接受其中任一项。列表里的内置名称会被跳过，因此可以直接照搬 Clash 的 `mode-list`。
+
+```dae
+experimental {
+    clash_api {
+        default_mode: Rule
+        mode_list: 'Google VPN', AllowAds
+    }
+}
+```
+
+- 名称去掉首尾空白后按 ASCII 不区分大小写比较；API、缓存和日志使用声明时的写法。
+- 名称不能为空，不超过 64 字节，不含控制字符（`invalid-clash-mode`），忽略大小写后不能重复（`duplicate-clash-mode`）。最多 61 个自定义名称，总计 64 个模式（`too-many-clash-modes`）。
+- 自定义模式与 `Rule` 一样由路由规则决定，直连卸载也与 `Rule` 相同。只有含 [`clash_mode(...)`](./routing.md#clash_mode) 的路由规则和含 [`clash_mode(...)`](./dns.md#条件) 的 DNS request 规则能区分它们。
+- 与 `default_mode` 一样，修改 `mode_list` 需要重启：改变有效列表的重载会被拒绝。
 
 ## `cache_file`
 

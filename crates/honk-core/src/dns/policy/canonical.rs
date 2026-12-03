@@ -246,6 +246,14 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                     writer.string(value)?;
                 }
             }
+            DnsCond::ClashMode { not, names } => {
+                writer.byte(6);
+                writer.byte(u8::from(*not));
+                writer.len(names.len())?;
+                for name in names {
+                    writer.string(&name.trim().to_ascii_lowercase())?;
+                }
+            }
             DnsCond::Upstream { not, names } => {
                 writer.byte(2);
                 writer.byte(u8::from(*not));

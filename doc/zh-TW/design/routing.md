@@ -105,6 +105,10 @@ caller 從本次執行策略所用的同一份 Rule-mode flags 快照重建 perm
 一次 map。輸入仍是 128 位元組。loader 會拒絕最後一個欄位仍是 `mac_present` 的舊外部
 eBPF 物件，所以用這個使用者態 compiler 之前必須先重建這些物件。
 
+`RoutingInput.flags` 的 bit 16..23 儲存目前 Clash 模式 id，由靜態 caller 從同一份
+`DATAPATH_FLAGS_MAP` 快照複製；模式發布方在 map 的相同位寫入它。產生的
+`clash_mode(...)` 程式碼遮罩出該欄位後比較 id，因此切換模式無需重新發布。
+
 `domain_final` 表示在目前 dial mode 下，後續的網域觀察改變不了這一階段的路由。
 三種情況會成立：policy 裡沒有網域謂詞；停用了網域重路由；或者已經取得完整的
 learned-domain bitmap。Rule 模式下，如果從首條 live 規則到目前命中規則，包含目前

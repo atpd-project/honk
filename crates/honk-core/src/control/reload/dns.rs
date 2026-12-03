@@ -41,7 +41,12 @@ pub(super) fn reuse_or_build_dns_router(
     if reuse_dns_router {
         Some(current)
     } else {
-        match DnsRouter::new_sharing(&new_config.dns, geo_sources, shared) {
+        match DnsRouter::new_sharing(
+            &new_config.dns,
+            &new_config.experimental.clash_api.effective_modes(),
+            geo_sources,
+            shared,
+        ) {
             Ok(router) => Some(Arc::new(router)),
             Err(error) => {
                 warn!(target: "honk_core::control::reload::transaction", %error, "Failed to build DNS router");

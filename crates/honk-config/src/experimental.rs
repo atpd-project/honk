@@ -22,9 +22,47 @@ pub struct ClashApiConfig {
     /// If empty, authentication is bypassed.
     #[serde(default)]
     pub secret: String,
-    /// Default clash mode: "Rule", "Global", "Direct".
+    /// Default clash mode: a built-in (`Rule`, `Global`, `Direct`) or a
+    /// `mode_list` entry.
     #[serde(default = "default_clash_mode")]
     pub default_mode: String,
+    /// Custom Clash modes after the built-ins, in declaration order. Built-in
+    /// names are accepted and skipped, so a copied Clash `mode-list` works.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mode_list: Vec<String>,
+}
+
+/// The built-in Clash modes; their positions are their mode ids.
+pub const BUILTIN_CLASH_MODES: [&str; 3] = ["Rule", "Global", "Direct"];
+/// Upper bound on built-in plus custom modes; ids fit the datapath's 8-bit
+/// mode field with room to spare.
+pub const MAX_CLASH_MODES: usize = 64;
+/// Upper bound on a custom mode name in bytes.
+pub const MAX_CLASH_MODE_NAME_LEN: usize = 64;
+
+impl ClashApiConfig {
+    /// Built-in modes, then declared custom modes (trimmed, first spelling of
+    /// each ASCII-case-insensitive name). A mode's index is its mode id.
+    pub fn effective_modes(&self) -> Vec<String> {
+        let mut modes: Vec<String> = BUILTIN_CLASH_MODES.map(str::to_owned).into();
+        for name in &self.mode_list {
+            let name = name.trim();
+            if clash_mode_id(&modes, name).is_none() {
+                modes.push(name.to_owned());
+            }
+        }
+        modes
+    }
+}
+
+/// Id of `name` in `modes`: its index, matched case-insensitively (ASCII)
+/// after trimming, as sing-box compares Clash mode names.
+pub fn clash_mode_id(modes: &[String], name: &str) -> Option<u8> {
+    let name = name.trim();
+    modes
+        .iter()
+        .position(|mode| mode.eq_ignore_ascii_case(name))
+        .and_then(|index| u8::try_from(index).ok())
 }
 
 fn default_clash_mode() -> String {
@@ -40,6 +78,7 @@ impl Default for ClashApiConfig {
             external_ui_download_detour: String::new(),
             secret: String::new(),
             default_mode: "Rule".to_string(),
+            mode_list: Vec::new(),
         }
     }
 }

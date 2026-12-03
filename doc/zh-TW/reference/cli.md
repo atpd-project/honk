@@ -118,7 +118,7 @@ honk-core --store db --data-dir /var/lib/honk
 | --- | --- |
 | `android-check` | 載入匿名核心程式並檢查 Android 前提條件，不掛接資料平面。見 [`android-check`](#android-check)。 |
 | `reload` | 向持有引擎鎖的行程送出 `SIGHUP`。見 [`reload`](#reload)。 |
-| `mode` | 把引數字串寫進結構化格式檔案的 `experimental.clash_api.default_mode`。見 [`mode`](#mode)。 |
+| `mode` | 把引數指定的模式寫進結構化格式檔案的 `experimental.clash_api.default_mode`。見 [`mode`](#mode)。 |
 | `proxy` | 列印按請求做出的群組和節點選擇。見 [`proxy`](#proxy)。 |
 | `config export` | 把設定資料庫目前的修訂版本寫成一份 `.dae` 檔案。見 [`config export`](#config-export)。 |
 | `admin reset` | 從狀態資料庫刪除密碼模式管理員。見 [`admin reset`](#admin-reset)。 |
@@ -172,10 +172,10 @@ honk-core reload
 #### mode
 
 ```text
-honk-core mode <rule|global|direct>
+honk-core mode <rule|global|direct|CUSTOM>
 ```
 
-載入 `--config`，把引數字串寫進 `experimental.clash_api.default_mode`，並在重寫結構化格式檔案之前完成驗證。
+載入 `--config`，將引數按不區分大小寫的方式與 `Rule`、`Global`、`Direct` 和 `experimental.clash_api.mode_list` 對照，把宣告時的寫法寫進 `experimental.clash_api.default_mode`，並在重寫結構化格式檔案之前完成驗證。
 
 `.dae` 檔案會被拒絕並保持原樣，因為 writer 保留不了 dae 語法、註解和 include；這類原始檔請直接編輯，或者改用 `.toml`、`.yaml`、`.json`。
 

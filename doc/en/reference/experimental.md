@@ -244,6 +244,7 @@ The `clash_api` section requires the default-on `clash-api` Cargo feature. A bui
 | `external_ui` | `""` | External dashboard directory; an empty value disables serving and download. See [`clash_api.external_ui`](#clash_apiexternal_ui). |
 | `secret` | `""` | API authentication token; an empty value disables authentication. See [`clash_api.secret`](#clash_apisecret). |
 | `default_mode` | `"Rule"` | Startup mode with the native API disabled. See [`clash_api.default_mode`](#clash_apidefault_mode). |
+| `mode_list` | `[]` | Custom Clash modes after `Rule`, `Global` and `Direct`. See [`clash_api.mode_list`](#clash_apimode_list). |
 
 ### `clash_api.external_controller`
 
@@ -291,9 +292,27 @@ A download follows at most five redirects. Each HTTP exchange has a 30-second ti
 
 ### `clash_api.default_mode`
 
-With the native API disabled, `default_mode` accepts `Rule`, `Global`, and `Direct` in any case. With `cache_file.enabled: true`, a valid cached Clash mode takes precedence, and invalid values fall back to `Rule`.
+With the native API disabled, `default_mode` accepts `Rule`, `Global`, `Direct` or a [`mode_list`](#clash_apimode_list) entry, in any case; any other value fails validation with `unknown-clash-mode`. With `cache_file.enabled: true`, a cached Clash mode that is still declared takes precedence; a cached mode no longer declared falls back to `default_mode`.
 
 With the native API enabled, both APIs share one transient mode owner. It does not restore or persist a mode, starts at `Rule`, and returns to `Rule` on every accepted explicit activation, a no-op included, when the backend reset succeeds. It keeps its mode across a provider or network refresh. A reset failure after commit retains the previous mode, closes admission and returns `CommittedDegraded`. Native `Global` mode targets a stable node/group identity and fails closed if a refresh removes it. See [runtime mode](./api.md#connection-closing-mode-and-datapath-lifecycle).
+
+### `clash_api.mode_list`
+
+Declares custom Clash modes, as sing-box `clash_api` modes do. The effective list is `Rule`, `Global`, `Direct`, then the custom names in declaration order; `GET /configs` reports it as `mode-list`, and `PATCH /configs` accepts any entry. Built-in names in the list are skipped, so a copied Clash `mode-list` is accepted.
+
+```dae
+experimental {
+    clash_api {
+        default_mode: Rule
+        mode_list: 'Google VPN', AllowAds
+    }
+}
+```
+
+- Names are trimmed and compared ASCII case-insensitively; the API, the cache and logs use the declared spelling.
+- A name is non-empty, at most 64 bytes and free of control characters (`invalid-clash-mode`), and unique ignoring case (`duplicate-clash-mode`). At most 61 custom names fit, 64 modes in total (`too-many-clash-modes`).
+- A custom mode is rule-like: routing rules decide, and direct offload behaves as in `Rule`. Only rules with [`clash_mode(...)`](./routing.md#clash_mode) and DNS request rules with [`clash_mode(...)`](./dns.md#conditions) see the difference.
+- `mode_list` is restart-required, like `default_mode`: a reload that changes the effective list is rejected.
 
 ## `cache_file`
 

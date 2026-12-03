@@ -879,3 +879,9 @@ fn drain_forces_verification_after_enobufs_and_stops_at_the_message_bound() {
         assert_eq!(drained.verify(), verify);
     }
 }
+
+#[test]
+fn subscription_wakes_on_ipv4_rule_changes() {
+    // An Android Wi-Fi/cellular switch changes no link, address or main route.
+    assert_ne!(RTMGRP_NETWORK_MASK & libc::RTMGRP_IPV4_RULE as u32, 0);
+}

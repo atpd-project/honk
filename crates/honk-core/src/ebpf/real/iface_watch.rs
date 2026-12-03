@@ -33,11 +33,14 @@ use crate::netlink::{RTM_DELLINK, RTM_NEWLINK};
 const RTMGRP_LINK_MASK: u32 = 1;
 const RTMGRP_IPV4_IFADDR: u32 = 0x10;
 const RTMGRP_IPV4_ROUTE: u32 = 0x40;
+// Android netd switches the default network by moving a rule alone.
+const RTMGRP_IPV4_RULE: u32 = 0x80;
 const RTMGRP_IPV6_IFADDR: u32 = 0x100;
 const RTMGRP_IPV6_ROUTE: u32 = 0x400;
 const RTMGRP_NETWORK_MASK: u32 = RTMGRP_LINK_MASK
     | RTMGRP_IPV4_IFADDR
     | RTMGRP_IPV4_ROUTE
+    | RTMGRP_IPV4_RULE
     | RTMGRP_IPV6_IFADDR
     | RTMGRP_IPV6_ROUTE;
 // Events are a wakeup hint only — reconcile re-reads ground truth — but a
@@ -336,9 +339,12 @@ async fn readable<'a>(
 
 async fn read_network_state(config: &Arc<RwLock<Arc<honk_config::Config>>>) -> NetworkState {
     let config = config.read().await.clone();
-    tokio::task::spawn_blocking(move || NetworkState {
-        default_interface: crate::detect_default_interface(),
-        local_cidrs: config.local_direct_cidrs(),
+    tokio::task::spawn_blocking(move || {
+        let default_interface = crate::detect_default_interface();
+        NetworkState {
+            local_cidrs: config.local_direct_cidrs(default_interface.as_deref()),
+            default_interface,
+        }
     })
     .await
     .expect("network-state task")

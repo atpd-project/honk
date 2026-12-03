@@ -1,0 +1,1301 @@
+#!/usr/bin/env python3
+"""Compare honk-core and sing-box under reproducible netns stress tests.
+
+Creates three isolated network namespaces (ns_client -> ns_proxy -> ns_upstream)
+so traffic passes cleanly through the proxy under test without touching host routes:
+  1. Transparent datapath comparison: honk (eBPF + NFQUEUE) vs sing-box TUN
+     (default Go stack / optional gVisor) and eBPF in Direct mode.
+  2. Encrypted protocol forwarding comparison: VLESS+TLS, Shadowsocks
+     (aes-128-gcm), and Snell v6 against local sing-box servers running in ns_upstream.
+  3. Large-ruleset DNS filtering/caching, concurrent keep-alive connection RSS
+     scaling, and post-idle memory recovery (jemalloc vs Go GC).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import csv
+import json
+import math
+import os
+import re
+import resource
+import shutil
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+# RFC 5737 / isolated bench addressing inside netns only.
+CLIENT_IP = "10.201.1.2"
+PROXY_LAN_IP = "10.201.1.1"
+PROXY_WAN_IP = "10.201.2.1"
+UPSTREAM_IP = "10.201.2.2"
+TARGET_IP = "203.0.113.10"
+
+VLESS_PORT = 14431
+SS_PORT = 14432
+SNELL_PORT = 14433
+VLESS_UUID = "00000000-0000-4000-8000-000000000001"
+SS_METHOD = "aes-128-gcm"
+SS_PASSWORD = "honk-bench-ss-password"
+SNELL_PSK = "honk-snell-v6-bench-psk"
+
+NUM_EXACT_RULES = 550
+NUM_SUFFIX_RULES = 550
+REGEX_RULES = [
+    r"^ads?[0-9]*\.bench-ad\.invalid$",
+    r"^track(er|ing)?-.*\.bench-ad\.invalid$",
+    r"^logger-.*\.dailymotion\.invalid$",
+    r"^pixel\..*\.doubleclick\.invalid$",
+    r"^adservice\..*\.invalid$",
+    r"^metrics-[0-9]+\.invalid$",
+    r"^telemetry\..*\.example\.invalid$",
+    r"^banner-[a-z]+\.promo\.invalid$",
+]
+
+# Fast C responder for ns_upstream (UDP echo on :5202 + DNS authoritative on :53)
+# so target latency and PPS limits never bottleneck before the proxy engine.
+UPSTREAM_RESPONDER_C = r"""
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static int bind_udp(const char *ip, uint16_t port) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) { perror("socket"); exit(1); }
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
+    int rcv = 4 * 1024 * 1024, snd = 4 * 1024 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &snd, sizeof(snd));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) { exit(1); }
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { perror("bind"); exit(1); }
+    return fd;
+}
+
+static void *echo_worker(void *arg) {
+    const char *ip = (const char *)arg;
+    int fd = bind_udp(ip, 5202);
+    char buf[4096];
+    for (;;) {
+        struct sockaddr_in peer;
+        socklen_t plen = sizeof(peer);
+        ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&peer, &plen);
+        if (n > 0) sendto(fd, buf, (size_t)n, 0, (struct sockaddr *)&peer, plen);
+    }
+    return NULL;
+}
+
+static void *dns_worker(void *arg) {
+    const char *ip = (const char *)arg;
+    int fd = bind_udp(ip, 53);
+    unsigned char buf[1500];
+    unsigned char resp[1500];
+    uint32_t target_be = inet_addr("203.0.113.10");
+    for (;;) {
+        struct sockaddr_in peer;
+        socklen_t plen = sizeof(peer);
+        ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&peer, &plen);
+        if (n < 12) continue;
+        // Walk QNAME to end of question section.
+        ssize_t pos = 12;
+        while (pos < n && buf[pos] != 0) {
+            uint8_t lab = buf[pos];
+            if ((lab & 0xC0) == 0xC0) { pos += 2; break; }
+            pos += 1 + lab;
+        }
+        if (pos >= n) continue;
+        if (buf[pos] == 0) pos += 1;
+        if (pos + 4 > n) continue;
+        uint16_t qtype = ((uint16_t)buf[pos] << 8) | buf[pos + 1];
+        ssize_t qend = pos + 4;
+        if (qend > 1400) continue;
+        memcpy(resp, buf, (size_t)qend);
+        resp[2] = (buf[2] & 0x01) | 0x81; // QR=1, RD preserved
+        resp[3] = 0x80;                    // RA=1, RCODE=0
+        resp[4] = 0; resp[5] = 1;          // QDCOUNT=1
+        resp[6] = 0; resp[7] = (qtype == 1) ? 1 : 0; // ANCOUNT=1 for A, 0 NODATA for AAAA/other
+        resp[8] = 0; resp[9] = 0;
+        resp[10] = 0; resp[11] = 0;
+        ssize_t rlen = qend;
+        if (qtype == 1) {
+            unsigned char ans[16] = {
+                0xC0, 0x0C,             // Name ptr to offset 12
+                0x00, 0x01,             // TYPE A
+                0x00, 0x01,             // CLASS IN
+                0x00, 0x00, 0x00, 0x3C, // TTL 60s
+                0x00, 0x04,             // RDLENGTH 4
+                0, 0, 0, 0
+            };
+            memcpy(ans + 12, &target_be, 4);
+            memcpy(resp + rlen, ans, sizeof(ans));
+            rlen += sizeof(ans);
+        }
+        sendto(fd, resp, (size_t)rlen, 0, (struct sockaddr *)&peer, plen);
+    }
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    const char *ip = argc > 1 ? argv[1] : "203.0.113.10";
+    pthread_t t[8];
+    for (int i = 0; i < 4; ++i) pthread_create(&t[i], NULL, echo_worker, (void *)ip);
+    for (int i = 4; i < 8; ++i) pthread_create(&t[i], NULL, dns_worker, (void *)ip);
+    for (int i = 0; i < 8; ++i) pthread_join(t[i], NULL);
+    return 0;
+}
+"""
+
+
+@dataclass
+class SamplePoint:
+    t_sec: float
+    scenario: str
+    phase: str
+    vmrss_kib: int
+    vmhwm_kib: int
+    pss_kib: int
+    pss_anon_kib: int
+    cpu_pct: float
+    user_cpu_pct: float
+    sys_cpu_pct: float
+    threads: int
+    fd_count: int
+    ctxt_voluntary: int
+    ctxt_nonvoluntary: int
+
+
+class ProcSampler:
+    """Samples /proc/<pid> stats every 200ms in a background thread."""
+
+    def __init__(self, pid: int, scenario: str, interval: float = 0.2) -> None:
+        self.pid = pid
+        self.scenario = scenario
+        self.interval = interval
+        self.phase = "startup"
+        self.samples: list[SamplePoint] = []
+        self._stop = threading.Event()
+        self._t0 = time.monotonic()
+        self._clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+        self._prev_utime: int | None = None
+        self._prev_stime: int | None = None
+        self._prev_ts: float | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+
+    def _read_once(self) -> SamplePoint | None:
+        base = f"/proc/{self.pid}"
+        try:
+            status_txt = Path(f"{base}/status").read_text()
+            stat_txt = Path(f"{base}/stat").read_text()
+            smaps_txt = Path(f"{base}/smaps_rollup").read_text()
+            fd_count = len(os.listdir(f"{base}/fd"))
+        except OSError:
+            return None
+
+        now = time.monotonic()
+        kv: dict[str, int] = {}
+        for line in status_txt.splitlines():
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            m = re.search(r"(\d+)", v)
+            if m:
+                kv[k.strip()] = int(m.group(1))
+
+        smaps_kv: dict[str, int] = {}
+        for line in smaps_txt.splitlines():
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            m = re.search(r"(\d+)", v)
+            if m:
+                smaps_kv[k.strip()] = int(m.group(1))
+
+        # Parse stat after final ')' to tolerate spaces in comm
+        rparen = stat_txt.rfind(")")
+        fields = stat_txt[rparen + 2 :].split()
+        utime = int(fields[11])
+        stime = int(fields[12])
+
+        cpu_pct = user_pct = sys_pct = 0.0
+        if self._prev_ts is not None and self._prev_utime is not None and self._prev_stime is not None:
+            dt = max(now - self._prev_ts, 1e-6)
+            du = (utime - self._prev_utime) / self._clk_tck
+            ds = (stime - self._prev_stime) / self._clk_tck
+            user_pct = 100.0 * du / dt
+            sys_pct = 100.0 * ds / dt
+            cpu_pct = user_pct + sys_pct
+
+        self._prev_ts = now
+        self._prev_utime = utime
+        self._prev_stime = stime
+
+        return SamplePoint(
+            t_sec=round(now - self._t0, 3),
+            scenario=self.scenario,
+            phase=self.phase,
+            vmrss_kib=kv.get("VmRSS", 0),
+            vmhwm_kib=kv.get("VmHWM", 0),
+            pss_kib=smaps_kv.get("Pss", 0),
+            pss_anon_kib=smaps_kv.get("Pss_Anon", 0),
+            cpu_pct=round(cpu_pct, 2),
+            user_cpu_pct=round(user_pct, 2),
+            sys_cpu_pct=round(sys_pct, 2),
+            threads=kv.get("Threads", 0),
+            fd_count=fd_count,
+            ctxt_voluntary=kv.get("voluntary_ctxt_switches", 0),
+            ctxt_nonvoluntary=kv.get("nonvoluntary_ctxt_switches", 0),
+        )
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            pt = self._read_once()
+            if pt is not None:
+                self.samples.append(pt)
+            self._stop.wait(self.interval)
+
+    def summarize_phase(self, phase: str) -> dict[str, Any]:
+        pts = [p for p in self.samples if p.phase == phase]
+        if not pts:
+            return {}
+        return {
+            "rss_median_mib": round(statistics.median(p.vmrss_kib for p in pts) / 1024, 2),
+            "rss_max_mib": round(max(p.vmrss_kib for p in pts) / 1024, 2),
+            "hwm_mib": round(max(p.vmhwm_kib for p in pts) / 1024, 2),
+            "pss_anon_max_mib": round(max(p.pss_anon_kib for p in pts) / 1024, 2),
+            "cpu_avg_pct": round(statistics.mean(p.cpu_pct for p in pts), 1),
+            "user_cpu_avg_pct": round(statistics.mean(p.user_cpu_pct for p in pts), 1),
+            "sys_cpu_avg_pct": round(statistics.mean(p.sys_cpu_pct for p in pts), 1),
+            "fd_max": max(p.fd_count for p in pts),
+            "threads_max": max(p.threads for p in pts),
+        }
+
+
+def run_cmd(cmd: list[str], *, check: bool = True, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, text=True, capture_output=True, check=check, timeout=timeout)
+
+
+def ns_cmd(ns: str, cmd: list[str]) -> list[str]:
+    return ["ip", "netns", "exec", ns, *cmd]
+
+
+def setup_namespaces() -> None:
+    cleanup_namespaces()
+    for ns in ("ns_client", "ns_proxy", "ns_upstream"):
+        run_cmd(["ip", "netns", "add", ns])
+        run_cmd(ns_cmd(ns, ["ip", "link", "set", "lo", "up"]))
+
+    # veth pair: ns_client (c_lan0) <-> ns_proxy (p_lan0)
+    run_cmd(["ip", "link", "add", "c_lan0", "type", "veth", "peer", "name", "p_lan0"])
+    run_cmd(["ip", "link", "set", "c_lan0", "netns", "ns_client"])
+    run_cmd(["ip", "link", "set", "p_lan0", "netns", "ns_proxy"])
+    run_cmd(ns_cmd("ns_client", ["ip", "addr", "add", f"{CLIENT_IP}/24", "dev", "c_lan0"]))
+    run_cmd(ns_cmd("ns_client", ["ip", "link", "set", "c_lan0", "up"]))
+    run_cmd(ns_cmd("ns_client", ["ip", "route", "add", "default", "via", PROXY_LAN_IP]))
+    run_cmd(ns_cmd("ns_proxy", ["ip", "addr", "add", f"{PROXY_LAN_IP}/24", "dev", "p_lan0"]))
+    run_cmd(ns_cmd("ns_proxy", ["ip", "link", "set", "p_lan0", "up"]))
+
+    # veth pair: ns_proxy (p_wan0) <-> ns_upstream (u_wan0)
+    run_cmd(["ip", "link", "add", "p_wan0", "type", "veth", "peer", "name", "u_wan0"])
+    run_cmd(["ip", "link", "set", "p_wan0", "netns", "ns_proxy"])
+    run_cmd(["ip", "link", "set", "u_wan0", "netns", "ns_upstream"])
+    run_cmd(ns_cmd("ns_proxy", ["ip", "addr", "add", f"{PROXY_WAN_IP}/24", "dev", "p_wan0"]))
+    run_cmd(ns_cmd("ns_proxy", ["ip", "link", "set", "p_wan0", "up"]))
+    run_cmd(ns_cmd("ns_proxy", ["ip", "route", "add", "default", "via", UPSTREAM_IP]))
+    run_cmd(ns_cmd("ns_proxy", ["sysctl", "-qw", "net.ipv4.ip_forward=1"]))
+    run_cmd(ns_cmd("ns_proxy", ["sysctl", "-qw", "net.ipv4.conf.all.rp_filter=0"]))
+    run_cmd(ns_cmd("ns_proxy", ["sysctl", "-qw", "net.ipv4.conf.p_lan0.rp_filter=0"]))
+    run_cmd(ns_cmd("ns_proxy", ["sysctl", "-qw", "net.ipv4.conf.p_wan0.rp_filter=0"]))
+
+    run_cmd(ns_cmd("ns_upstream", ["ip", "addr", "add", f"{UPSTREAM_IP}/24", "dev", "u_wan0"]))
+    run_cmd(ns_cmd("ns_upstream", ["ip", "addr", "add", f"{TARGET_IP}/32", "dev", "lo"]))
+    run_cmd(ns_cmd("ns_upstream", ["ip", "link", "set", "u_wan0", "up"]))
+    run_cmd(ns_cmd("ns_upstream", ["ip", "route", "add", "10.201.1.0/24", "via", PROXY_WAN_IP]))
+    run_cmd(ns_cmd("ns_upstream", ["sysctl", "-qw", "net.ipv4.ip_forward=1"]))
+
+
+def cleanup_namespaces() -> None:
+    for ns in ("ns_client", "ns_proxy", "ns_upstream"):
+        subprocess.run(["ip", "netns", "del", ns], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def generate_tls_cert(workdir: Path) -> tuple[Path, Path]:
+    cert = workdir / "bench.crt"
+    key = workdir / "bench.key"
+    ext = workdir / "ext.cnf"
+    ext.write_text(f"subjectAltName=IP:{UPSTREAM_IP},DNS:bench.internal\n")
+    run_cmd([
+        "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-days", "7", "-subj", "/CN=bench.internal",
+        "-addext", f"subjectAltName=IP:{UPSTREAM_IP},DNS:bench.internal",
+        "-keyout", str(key), "-out", str(cert),
+    ])
+    return cert, key
+
+
+def build_synthetic_rules() -> tuple[list[str], list[str]]:
+    exact = [f"exact-{i:04d}.bench-ad.invalid" for i in range(NUM_EXACT_RULES)]
+    suffix = [f"sfx-{i:04d}.bench-track.invalid" for i in range(NUM_SUFFIX_RULES)]
+    return exact, suffix
+
+
+def start_upstream_services(workdir: Path, singbox_bin: str) -> list[subprocess.Popen[str]]:
+    procs: list[subprocess.Popen[str]] = []
+    os.chmod(workdir, 0o755)
+    web_root = workdir / "www"
+    web_root.mkdir(parents=True, exist_ok=True)
+    os.chmod(web_root, 0o755)
+    (web_root / "healthz").write_text("ok\n")
+    (web_root / "small.bin").write_bytes(b"honk-singbox-stress-payload\n" * 4)
+    (web_root / "1m.bin").write_bytes(os.urandom(1024 * 1024))
+    (web_root / "snell_sub.yaml").write_text(f"""proxies:
+  - name: snell_node
+    type: snell
+    server: {UPSTREAM_IP}
+    port: {SNELL_PORT}
+    psk: {SNELL_PSK}
+    version: 6
+    mode: default
+    reuse: false
+""")
+    for asset in ("healthz", "small.bin", "1m.bin", "snell_sub.yaml"):
+        os.chmod(web_root / asset, 0o644)
+
+    nginx_conf = workdir / "nginx.conf"
+    nginx_pid = workdir / "nginx.pid"
+    nginx_conf.write_text(f"""
+worker_processes 4;
+worker_rlimit_nofile 65535;
+pid {nginx_pid};
+error_log {workdir}/nginx_err.log warn;
+events {{ worker_connections 8192; }}
+http {{
+    access_log off;
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    keepalive_requests 100000;
+    server {{
+        listen {TARGET_IP}:80 reuseport backlog=8192;
+        root {web_root};
+        location /healthz {{ return 200 "ok\\n"; }}
+    }}
+}}
+""")
+    procs.append(subprocess.Popen(
+        ns_cmd("ns_upstream", ["nginx", "-g", "daemon off;", "-c", str(nginx_conf)]),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+    ))
+    procs.append(subprocess.Popen(
+        ns_cmd("ns_upstream", ["iperf3", "-s", "-B", TARGET_IP, "-p", "5201"]),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+    ))
+
+    # Build & run C responder (UDP echo + authoritative DNS)
+    c_src = workdir / "upstream_responder.c"
+    c_bin = workdir / "upstream_responder"
+    c_src.write_text(UPSTREAM_RESPONDER_C)
+    run_cmd(["gcc", "-O2", str(c_src), "-pthread", "-o", str(c_bin)])
+    procs.append(subprocess.Popen(
+        ns_cmd("ns_upstream", [str(c_bin), TARGET_IP]),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+    ))
+
+    cert, key = generate_tls_cert(workdir)
+    sb_server_cfg = workdir / "singbox_upstream_server.json"
+    sb_server_cfg.write_text(json.dumps({
+        "log": {"level": "warn"},
+        "inbounds": [
+            {
+                "type": "vless",
+                "tag": "vless-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": VLESS_PORT,
+                "users": [{"uuid": VLESS_UUID}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "bench.internal",
+                    "certificate_path": str(cert),
+                    "key_path": str(key),
+                },
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "ss-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": SS_PORT,
+                "method": SS_METHOD,
+                "password": SS_PASSWORD,
+            },
+            {
+                "type": "snell",
+                "tag": "snell-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": SNELL_PORT,
+                "version": 6,
+                "psk": SNELL_PSK,
+                "mode": "default",
+            },
+        ],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {"final": "direct"},
+    }, indent=2))
+    sb_log = open(workdir / "upstream_sb.log", "w")
+    procs.append(subprocess.Popen(
+        ns_cmd("ns_upstream", [singbox_bin, "run", "--disable-color", "-c", str(sb_server_cfg)]),
+        stdout=sb_log, stderr=subprocess.STDOUT, text=True,
+    ))
+
+    # Wait until HTTP, iperf3, VLESS, SS, Snell, and DNS sockets are ready inside ns_upstream.
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        res = run_cmd(ns_cmd("ns_client", [
+            "python3", "-c",
+            f"import socket; [socket.create_connection(('{TARGET_IP}', 80), 0.5).close(), socket.create_connection(('{TARGET_IP}', 5201), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {VLESS_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {SS_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {SNELL_PORT}), 0.5).close()]",
+        ]), check=False)
+        if res.returncode == 0:
+            break
+        time.sleep(0.2)
+    else:
+        raise RuntimeError("Upstream bench services failed to become ready in ns_upstream")
+    return procs
+
+
+def write_honk_config(path: Path, data_dir: Path, outbound_mode: str, exact: list[str], suffix: list[str]) -> None:
+    ss_cred = base64.b64encode(f"{SS_METHOD}:{SS_PASSWORD}".encode()).decode()
+    if outbound_mode == "direct":
+        node_block = ""
+        target_group = "direct"
+    elif outbound_mode == "vless-tls":
+        node_block = f"node {{\n    vless_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_PORT}?security=tls&sni=bench.internal&allowInsecure=1#vless_node'\n}}\n"
+        target_group = "proxy"
+    elif outbound_mode == "ss-aead":
+        node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT}#ss_node'\n}}\n"
+        target_group = "proxy"
+    elif outbound_mode == "snell-v6":
+        node_block = f"""subscription {{
+    snell_sub: 'http://{TARGET_IP}/snell_sub.yaml' {{
+        cache: false
+        route: direct
+    }}
+}}
+"""
+        target_group = "proxy"
+    else:
+        raise ValueError(outbound_mode)
+
+    dns_reject_lines = [f"            qname(full: '{d}') -> reject" for d in exact]
+    dns_reject_lines.extend(f"            qname(suffix: '{d}') -> reject" for d in suffix)
+    dns_reject_lines.extend(f"            qname(regex: '{r}') -> reject" for r in REGEX_RULES)
+    dns_rules_txt = "\n".join(dns_reject_lines)
+
+    route_reject_lines = [f"    domain(full: '{d}') -> block" for d in exact[:100]]
+    route_rules_txt = "\n".join(route_reject_lines)
+
+    group_block = """
+group {
+    proxy {
+        policy: fixed(0)
+    }
+}
+""" if target_group == "proxy" else ""
+
+    path.write_text(f"""global {{
+    wan_interface: p_wan0
+    lan_interface: p_lan0
+    log_level: info
+    data_dir: '{data_dir}'
+    dial_mode: ip
+    allow_insecure: true
+    auto_config_kernel_parameter: true
+    nfqueue_enable: true
+    udp_warm_node_count: 0
+    preconnect_node_count: 0
+    tcp_check_url: 'http://{TARGET_IP}/healthz'
+    tcp_check_http_method: HEAD
+    udp_check_dns: '{TARGET_IP}:53'
+    check_interval: 300s
+    check_tolerance: 30ms
+}}
+
+{node_block}{group_block}
+dns {{
+    upstream {{
+        bench_dns: 'udp://{TARGET_IP}:53'
+    }}
+    routing {{
+        request {{
+{dns_rules_txt}
+            fallback: bench_dns
+        }}
+        response {{
+            fallback: accept
+        }}
+    }}
+}}
+
+routing {{
+    dip({UPSTREAM_IP}/32) -> direct(must)
+    dip(10.201.1.0/24) -> direct(must)
+{route_rules_txt}
+    dip({TARGET_IP}/32) -> {target_group}
+    fallback: direct
+}}
+
+experimental {{
+    clash_api {{
+        external_controller: '127.0.0.1:19090'
+        secret: ''
+        default_mode: 'Rule'
+    }}
+}}
+""")
+
+
+def write_singbox_config(
+    path: Path,
+    inbound_mode: str,
+    outbound_mode: str,
+    exact: list[str],
+    suffix: list[str],
+) -> None:
+    if outbound_mode == "direct":
+        outbounds = [{"type": "direct", "tag": "target"}]
+    elif outbound_mode == "vless-tls":
+        outbounds = [
+            {
+                "type": "vless",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": VLESS_PORT,
+                "uuid": VLESS_UUID,
+                "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "ss-aead":
+        outbounds = [
+            {
+                "type": "shadowsocks",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": SS_PORT,
+                "method": SS_METHOD,
+                "password": SS_PASSWORD,
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "snell-v6":
+        outbounds = [
+            {
+                "type": "snell",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": SNELL_PORT,
+                "version": 6,
+                "psk": SNELL_PSK,
+                "reuse": False,
+                "mode": "default",
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    else:
+        raise ValueError(outbound_mode)
+
+    if outbound_mode == "direct":
+        outbounds.append({"type": "direct", "tag": "direct"})
+
+    seen_tags = set()
+    dedup_outbounds = []
+    for o in outbounds:
+        if o["tag"] not in seen_tags:
+            dedup_outbounds.append(o)
+            seen_tags.add(o["tag"])
+
+    if inbound_mode in ("default_go", "system", "gvisor"):
+        inbound: dict[str, Any] = {
+            "type": "tun",
+            "tag": "tun-in",
+            "interface_name": "sb_tun0",
+            "address": ["172.19.0.1/30"],
+            "mtu": 1500,
+            "auto_route": True,
+            "auto_redirect": True,
+            "strict_route": True,
+            "route_exclude_address": [f"{UPSTREAM_IP}/32", "10.201.1.0/24"],
+        }
+        if inbound_mode != "default_go":
+            inbound["stack"] = inbound_mode
+    elif inbound_mode in ("ebpf_socket_assign", "ebpf_packet_rewrite"):
+        data_plane = inbound_mode.removeprefix("ebpf_")
+        inbound = {
+            "type": "ebpf",
+            "tag": "ebpf-in",
+            "network": ["tcp", "udp"],
+            "local": {"enabled": False},
+            "shared": {
+                "enabled": True,
+                "data_plane": data_plane,
+                "interface": ["p_lan0"],
+                "dns_mode": "hijack",
+                "bypass_private_address": False,
+            },
+        }
+    else:
+        raise ValueError(f"Unknown sing-box inbound mode: {inbound_mode}")
+
+    cfg = {
+        "log": {"level": "warn"},
+        "dns": {
+            "servers": [{"type": "udp", "tag": "bench_dns", "server": TARGET_IP, "server_port": 53}],
+            "rules": [
+                {"domain": exact, "domain_suffix": suffix, "domain_regex": REGEX_RULES, "action": "reject"},
+            ],
+            "final": "bench_dns",
+        },
+        "inbounds": [inbound],
+        "outbounds": dedup_outbounds,
+        "route": {
+            "default_interface": "p_wan0",
+            "rules": [
+                {"protocol": "dns", "action": "hijack-dns"},
+                {"ip_cidr": [f"{UPSTREAM_IP}/32", "10.201.1.0/24"], "outbound": "direct"},
+                {"domain": exact[:100], "action": "reject"},
+                {"ip_cidr": [f"{TARGET_IP}/32"], "outbound": "target"},
+            ],
+            "final": "direct",
+        },
+        "experimental": {
+            "clash_api": {"external_controller": "127.0.0.1:19090"},
+        },
+    }
+    path.write_text(json.dumps(cfg))
+
+
+def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
+    t0 = time.monotonic()
+    deadline = t0 + 20.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"Proxy exited prematurely ({proc.returncode}):\n{log_path.read_text()[-4000:]}")
+        api = run_cmd(ns_cmd("ns_proxy", [
+            "curl", "-fsS", "--max-time", "1", "http://127.0.0.1:19090/version",
+        ]), check=False)
+        if api.returncode == 0:
+            r = run_cmd(ns_cmd("ns_client", [
+                "curl", "-fsS", "--max-time", "1", f"http://{TARGET_IP}/small.bin",
+            ]), check=False)
+            if r.returncode == 0 and "honk-singbox-stress-payload" in r.stdout and proc.poll() is None:
+                return (time.monotonic() - t0) * 1000.0
+        time.sleep(0.15)
+    raise RuntimeError(f"Proxy did not pass Clash API + HTTP readiness within 20s:\n{log_path.read_text()[-4000:]}")
+
+
+def run_iperf_tcp(duration: int, streams: int) -> dict[str, Any]:
+    res = run_cmd(ns_cmd("ns_client", [
+        "iperf3", "-c", TARGET_IP, "-p", "5201", "-P", str(streams), "-t", str(duration), "-O", "2", "-J",
+    ]), check=False, timeout=duration + 25)
+    if res.returncode != 0:
+        return {"error": res.stderr[-400:], "gbps": 0.0, "retransmits": -1}
+    data = json.loads(res.stdout)
+    end = data.get("end", {})
+    sent = end.get("sum_sent", {})
+    recv = end.get("sum_received", {})
+    bps = recv.get("bits_per_second") or sent.get("bits_per_second") or 0.0
+    return {
+        "gbps": round(bps / 1e9, 3),
+        "retransmits": sent.get("retransmits", 0),
+    }
+
+
+def run_iperf_udp(duration: int, pkt_size: int, rate_mbps: str) -> dict[str, Any]:
+    res = run_cmd(ns_cmd("ns_client", [
+        "iperf3", "-c", TARGET_IP, "-p", "5201", "-u", "-l", str(pkt_size), "-b", rate_mbps,
+        "-t", str(duration), "-O", "2", "-J",
+    ]), check=False, timeout=duration + 25)
+    if res.returncode != 0:
+        return {"error": res.stderr[-400:], "pps": 0.0, "mbps": 0.0, "loss_pct": 100.0, "jitter_ms": 0.0}
+    data = json.loads(res.stdout)
+    s = data.get("end", {}).get("sum", {})
+    bps = s.get("bits_per_second", 0.0)
+    pkts = s.get("packets", 0)
+    lost = s.get("lost_packets", 0)
+    sec = max(s.get("seconds", duration), 1e-6)
+    pps = max(0, pkts - lost) / sec
+    return {
+        "mbps": round(bps / 1e6, 2),
+        "pps": round(pps, 0),
+        "loss_pct": round(s.get("lost_percent", 0.0), 3),
+        "jitter_ms": round(s.get("jitter_ms", 0.0), 3),
+    }
+
+
+def parse_latency_to_ms(val: str) -> float:
+    m = re.match(r"^([0-9.]+)\s*(us|ms|s)$", val.strip())
+    if not m:
+        return 0.0
+    num = float(m.group(1))
+    unit = m.group(2)
+    return {"us": num / 1000.0, "ms": num, "s": num * 1000.0}[unit]
+
+
+def run_wrk(duration: int, threads: int, conns: int, close_conn: bool = False) -> dict[str, Any]:
+    cmd = ["wrk", f"-t{threads}", f"-c{conns}", f"-d{duration}s", "--latency"]
+    if close_conn:
+        cmd.extend(["-H", "Connection: close"])
+    cmd.append(f"http://{TARGET_IP}/small.bin")
+    res = run_cmd(ns_cmd("ns_client", cmd), check=False, timeout=duration + 25)
+    txt = res.stdout
+    qps = 0.0
+    if m := re.search(r"Requests/sec:\s*([0-9.]+)", txt):
+        qps = float(m.group(1))
+    lat: dict[str, float] = {}
+    for pct in ("50", "75", "90", "99"):
+        if m := re.search(rf"^\s*{pct}%\s+([0-9.]+\s*(?:us|ms|s))", txt, re.M):
+            lat[f"p{pct}_ms"] = round(parse_latency_to_ms(m.group(1)), 3)
+    errors = 0
+    if m := re.search(r"Socket errors:.*?connect\s+(\d+),\s+read\s+(\d+),\s+write\s+(\d+),\s+timeout\s+(\d+)", txt):
+        errors = sum(int(m.group(i)) for i in range(1, 5))
+    return {"rps": round(qps, 1), "errors": errors, **lat}
+
+
+def run_udp_echo_pps(duration: int, workers: int) -> dict[str, Any]:
+    script = f"""
+import socket, threading, time, statistics
+t_end = time.monotonic() + {duration}
+latencies = []
+counts = [0] * {workers}
+lock = threading.Lock()
+def worker(idx):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(0.25)
+    s.connect(('{TARGET_IP}', 5202))
+    payload = b'x' * 64
+    local_lats = []
+    while time.monotonic() < t_end:
+        t0 = time.perf_counter()
+        try:
+            s.send(payload)
+            s.recv(128)
+            local_lats.append((time.perf_counter() - t0) * 1000.0)
+            counts[idx] += 1
+        except OSError:
+            pass
+    s.close()
+    with lock:
+        latencies.extend(local_lats[::10])
+threads = [threading.Thread(target=worker, args=(i,)) for i in range({workers})]
+for t in threads: t.start()
+for t in threads: t.join()
+latencies.sort()
+p95 = latencies[int(len(latencies) * 0.95)] if latencies else 0.0
+p99 = latencies[int(len(latencies) * 0.99)] if latencies else 0.0
+import json
+print(json.dumps({{"pps": round(sum(counts) / {duration}, 1), "p95_ms": round(p95, 3), "p99_ms": round(p99, 3)}}))
+"""
+    res = run_cmd(ns_cmd("ns_client", ["python3", "-c", script]), timeout=duration + 20)
+    return json.loads(res.stdout)
+
+
+def run_dns_stress(duration: int, exact: list[str]) -> dict[str, Any]:
+    sample_rejects = json.dumps(exact[:50])
+    script = f"""
+import socket, struct, threading, time, json, random
+rejects = {sample_rejects}
+def build_q(name, qid):
+    hdr = struct.pack('!HHHHHH', qid, 0x0100, 1, 0, 0, 0)
+    qname = b''.join(bytes([len(p)]) + p.encode() for p in name.split('.')) + b'\\x00'
+    return hdr + qname + struct.pack('!HH', 1, 1)
+
+queries_ok = [build_q(f'hit-{{i % 32}}.bench.test', i + 1) for i in range(64)]
+queries_rej = [build_q(rejects[i % len(rejects)], 1000 + i) for i in range(64)]
+t_end = time.monotonic() + {duration}
+ok_cnt = [0] * 8
+rej_cnt = [0] * 8
+lats = []
+lock = threading.Lock()
+
+def worker(idx):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(0.5)
+    s.connect(('{TARGET_IP}', 53))
+    local_lats = []
+    i = 0
+    while time.monotonic() < t_end:
+        is_rej = (i & 3) == 0
+        pkt = (queries_rej if is_rej else queries_ok)[i & 63]
+        t0 = time.perf_counter()
+        try:
+            s.send(pkt)
+            s.recv(512)
+            local_lats.append((time.perf_counter() - t0) * 1000.0)
+            if is_rej: rej_cnt[idx] += 1
+            else: ok_cnt[idx] += 1
+        except OSError:
+            pass
+        i += 1
+    s.close()
+    with lock:
+        lats.extend(local_lats[::10])
+
+threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+for t in threads: t.start()
+for t in threads: t.join()
+lats.sort()
+total = sum(ok_cnt) + sum(rej_cnt)
+print(json.dumps({{
+    "qps": round(total / {duration}, 1),
+    "accepted": sum(ok_cnt),
+    "rejected": sum(rej_cnt),
+    "p95_ms": round(lats[int(len(lats) * 0.95)] if lats else 0.0, 3),
+    "p99_ms": round(lats[int(len(lats) * 0.99)] if lats else 0.0, 3),
+}}))
+"""
+    res = run_cmd(ns_cmd("ns_client", ["python3", "-c", script]), timeout=duration + 20)
+    return json.loads(res.stdout)
+
+
+def run_long_conn_hold(max_conns: int, sampler: ProcSampler) -> dict[str, Any]:
+    """Open `max_conns` persistent keep-alive HTTP sockets, hold 5s, close & settle 12s."""
+    script = f"""
+import json, resource, socket, time
+lim = max(4096, {max_conns} * 2)
+resource.setrlimit(resource.RLIMIT_NOFILE, (lim, lim))
+conns = []
+for _ in range({max_conns}):
+    try:
+        s = socket.create_connection(('{TARGET_IP}', 80), timeout=2.0)
+        s.sendall(b'GET /healthz HTTP/1.1\\r\\nHost: bench.test\\r\\nConnection: keep-alive\\r\\n\\r\\n')
+        s.recv(128)
+        conns.append(s)
+    except OSError:
+        break
+time.sleep(5.0)
+opened = len(conns)
+for s in conns:
+    s.close()
+print(json.dumps({{"opened": opened}}))
+"""
+    sampler.phase = f"conns_{max_conns}"
+    res = subprocess.run(
+        ns_cmd("ns_client", ["python3", "-c", script]),
+        text=True,
+        capture_output=True,
+        timeout=90,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"run_long_conn_hold failed ({res.returncode}): {res.stderr.strip()}")
+    opened = json.loads(res.stdout)["opened"]
+    hold_stats = sampler.summarize_phase(f"conns_{max_conns}")
+    sampler.phase = "recovery_idle"
+    time.sleep(12.0)
+    rec_stats = sampler.summarize_phase("recovery_idle")
+    return {"opened": opened, "hold": hold_stats, "after_12s_recovery": rec_stats}
+
+
+def benchmark_scenario(
+    *,
+    name: str,
+    engine: str,
+    proxy_cmd: list[str],
+    workdir: Path,
+    duration: int,
+    concurrency: int,
+    max_conns: int,
+    full_suite: bool,
+    exact_rules: list[str],
+) -> tuple[dict[str, Any], list[SamplePoint]]:
+    log_path = workdir / f"{name}.log"
+    log_fh = open(log_path, "w")
+
+    def raise_nofile() -> None:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (65535, 65535))
+
+    proc = subprocess.Popen(
+        ns_cmd("ns_proxy", proxy_cmd),
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        text=True,
+        preexec_fn=raise_nofile,
+    )
+    sampler = ProcSampler(proc.pid, name, interval=0.2)
+    sampler.start()
+    result: dict[str, Any] = {"name": name, "engine": engine}
+    try:
+        ready_ms = wait_proxy_ready(proc, log_path)
+        result["cold_start_ms"] = round(ready_ms, 1)
+        sampler.phase = "idle_startup"
+        time.sleep(2.0)
+        result["idle_startup"] = sampler.summarize_phase("idle_startup")
+
+        sampler.phase = "tcp_throughput"
+        result["tcp_1stream"] = run_iperf_tcp(duration, 1)
+        result["tcp_8stream"] = run_iperf_tcp(duration, 8)
+        result["tcp_throughput_stats"] = sampler.summarize_phase("tcp_throughput")
+
+        sampler.phase = "http_keepalive"
+        result["http_keepalive"] = run_wrk(duration, 4, concurrency, close_conn=False)
+        result["http_keepalive_stats"] = sampler.summarize_phase("http_keepalive")
+
+        if full_suite:
+            sampler.phase = "http_cps"
+            result["http_cps"] = run_wrk(duration, 4, min(concurrency, 64), close_conn=True)
+            result["http_cps_stats"] = sampler.summarize_phase("http_cps")
+
+            sampler.phase = "udp_echo"
+            result["udp_echo_64b"] = run_udp_echo_pps(duration, 16)
+            result["udp_iperf_1200b"] = run_iperf_udp(duration, 1200, "200M")
+            result["udp_stats"] = sampler.summarize_phase("udp_echo")
+
+            sampler.phase = "dns_stress"
+            result["dns_stress"] = run_dns_stress(duration, exact_rules)
+            result["dns_stats"] = sampler.summarize_phase("dns_stress")
+
+            result["conn_scaling"] = run_long_conn_hold(max_conns, sampler)
+
+        if proc.poll() is not None:
+            raise RuntimeError(
+                f"Proxy {name} exited mid-benchmark ({proc.returncode}):\n{log_path.read_text()[-4000:]}"
+            )
+    finally:
+        sampler.stop()
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        log_fh.close()
+        # Clean leftover nft tables/sb_tun0/dae0/TC qdiscs/bpf pins in ns_proxy between A/B runs
+        for cleanup_cmd in (
+            ["nft", "flush", "ruleset"],
+            ["ip", "link", "del", "sb_tun0"],
+            ["ip", "link", "del", "dae0"],
+            ["tc", "qdisc", "del", "dev", "p_lan0", "clsact"],
+            ["tc", "qdisc", "del", "dev", "p_wan0", "clsact"],
+        ):
+            subprocess.run(ns_cmd("ns_proxy", cleanup_cmd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for pin_pattern in ("sing-box*", "stress_*"):
+            for pin_path in Path("/sys/fs/bpf").glob(pin_pattern):
+                shutil.rmtree(pin_path, ignore_errors=True)
+
+    all_pts = sampler.samples
+    if len(all_pts) < 5:
+        raise RuntimeError(f"Too few proc samples ({len(all_pts)}) recorded for {name}")
+    peak_hwm_mib = round(max(p.vmhwm_kib for p in all_pts) / 1024, 2)
+    if peak_hwm_mib < 3.0:
+        raise RuntimeError(f"Suspiciously low Peak HWM ({peak_hwm_mib} MiB) for {name}")
+    result["overall_peak_hwm_mib"] = peak_hwm_mib
+    result["overall_max_pss_anon_mib"] = round(max(p.pss_anon_kib for p in all_pts) / 1024, 2)
+    return result, all_pts
+
+
+def generate_markdown_summary(report: dict[str, Any]) -> str:
+    results = report["scenarios"]
+    by_name = {r["name"]: r for r in results}
+    lines = [
+        "# honk vs sing-box Benchmark Comparison",
+        "",
+        f"- **honk-core binary**: `{report['meta']['honk_size_mib']:.2f} MiB` | **sing-box binary**: `{report['meta']['singbox_size_mib']:.2f} MiB` (`{report['meta']['singbox_version']}`)",
+        f"- **Kernel**: `{report['meta']['uname']}` | **Workload**: `{report['meta']['duration']}s` per stage, `{report['meta']['concurrency']}` HTTP conns, `{report['meta']['max_conns']}` hold conns",
+        "",
+        "## Overview Matrix",
+        "",
+        "| Scenario | Cold Start (ms) | Idle RSS (MiB) | Peak HWM (MiB) | TCP 8-stream (Gbps) | HTTP KeepAlive (RPS / P99 ms) | HTTP CPS (RPS) | UDP 64B (PPS / P99 ms) | DNS QPS (P99 ms) | Post-12s RSS (MiB) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in results:
+        idle = r.get("idle_startup", {}).get("rss_median_mib", "-")
+        hwm = r.get("overall_peak_hwm_mib", "-")
+        tcp8 = r.get("tcp_8stream", {}).get("gbps", "-")
+        http = r.get("http_keepalive", {})
+        http_s = f"{http.get('rps', '-')} / {http.get('p99_ms', '-')}"
+        cps = r.get("http_cps", {}).get("rps", "-")
+        udp = r.get("udp_echo_64b", {})
+        udp_s = f"{udp.get('pps', '-')} / {udp.get('p99_ms', '-')}" if udp else "-"
+        dns = r.get("dns_stress", {})
+        dns_s = f"{dns.get('qps', '-')} ({dns.get('p99_ms', '-')})" if dns else "-"
+        rec = r.get("conn_scaling", {}).get("after_12s_recovery", {}).get("rss_median_mib", "-")
+        lines.append(
+            f"| `{r['name']}` | {r.get('cold_start_ms', '-')} | {idle} | {hwm} | {tcp8} | {http_s} | {cps} | {udp_s} | {dns_s} | {rec} |"
+        )
+
+    # Pairwise Direct / VLESS / SS delta table
+    pairs = [
+        ("Direct (honk eBPF vs sing-box eBPF socket_assign)", "honk_direct", "singbox_ebpf_socket_assign_direct"),
+        ("Direct (honk eBPF vs sing-box eBPF packet_rewrite)", "honk_direct", "singbox_ebpf_packet_rewrite_direct"),
+        ("Direct (honk eBPF vs sing-box TUN Go stack)", "honk_direct", "singbox_tun_go_direct"),
+        ("Direct (honk eBPF vs sing-box TUN gvisor)", "honk_direct", "singbox_tun_gvisor_direct"),
+        ("VLESS+TLS (honk eBPF vs sing-box eBPF)", "honk_vless_tls", "singbox_ebpf_vless_tls"),
+        ("VLESS+TLS (honk eBPF vs sing-box TUN Go stack)", "honk_vless_tls", "singbox_tun_go_vless_tls"),
+        ("Shadowsocks AEAD (honk eBPF vs sing-box eBPF)", "honk_ss_aead", "singbox_ebpf_ss_aead"),
+        ("Shadowsocks AEAD (honk eBPF vs sing-box TUN Go stack)", "honk_ss_aead", "singbox_tun_go_ss_aead"),
+        ("Snell v6 (honk eBPF vs sing-box eBPF)", "honk_snell_v6", "singbox_ebpf_snell_v6"),
+        ("Snell v6 (honk eBPF vs sing-box TUN Go stack)", "honk_snell_v6", "singbox_tun_go_snell_v6"),
+    ]
+    lines += [
+        "",
+        "## Pairwise Delta (`honk` vs `sing-box`)",
+        "",
+        "| Comparison | TCP 8-stream Δ | HTTP RPS Δ | Peak HWM Δ |",
+        "|---|---:|---:|---:|",
+    ]
+    for label, hk_k, sb_k in pairs:
+        if hk_k in by_name and sb_k in by_name:
+            hk, sb = by_name[hk_k], by_name[sb_k]
+            def delta_pct(a: float, b: float, higher_better: bool = True) -> str:
+                if not b:
+                    return "-"
+                d = (a - b) / b * 100.0
+                sign = "+" if d >= 0 else ""
+                good = (d >= 0) if higher_better else (d <= 0)
+                return f"{sign}{d:.1f}% {'(honk better)' if good else '(sing-box better)'}"
+
+            t_d = delta_pct(hk["tcp_8stream"]["gbps"], sb["tcp_8stream"]["gbps"], True)
+            h_d = delta_pct(hk["http_keepalive"]["rps"], sb["http_keepalive"]["rps"], True)
+            m_d = delta_pct(hk["overall_peak_hwm_mib"], sb["overall_peak_hwm_mib"], False)
+            lines.append(f"| {label} | {t_d} | {h_d} | {m_d} |")
+
+    # Mermaid charts (GitHub renders xychart-beta natively in step summaries)
+    labels_q = ", ".join(f'"{r["name"]}"' for r in results)
+    tcp_vals = ", ".join(str(r.get("tcp_8stream", {}).get("gbps", 0)) for r in results)
+    tcp_ymax = max(5, int(math.ceil(max((r.get("tcp_8stream", {}).get("gbps", 0) for r in results), default=5) * 1.25)))
+    hwm_vals = ", ".join(str(r.get("overall_peak_hwm_mib", 0)) for r in results)
+    http_vals = ", ".join(str(r.get("http_keepalive", {}).get("rps", 0)) for r in results)
+
+    lines += [
+        "",
+        "## Visual Charts",
+        "",
+        "```mermaid",
+        "xychart-beta",
+        '  title "8-Stream TCP Throughput (Gbps, higher is better)"',
+        f"  x-axis [{labels_q}]",
+        f'  y-axis "Gbps" 0 --> {tcp_ymax}',
+        f"  bar [{tcp_vals}]",
+        "```",
+        "",
+        "```mermaid",
+        "xychart-beta",
+        '  title "Peak Physical Memory VmHWM (MiB, lower is better)"',
+        f"  x-axis [{labels_q}]",
+        f"  y-axis \"MiB\" 0 --> {max(100, int(max((r.get('overall_peak_hwm_mib', 0) for r in results), default=50) * 1.25))}",
+        f"  bar [{hwm_vals}]",
+        "```",
+        "",
+        "```mermaid",
+        "xychart-beta",
+        '  title "HTTP Keep-Alive Throughput (Req/sec, higher is better)"',
+        f"  x-axis [{labels_q}]",
+        f"  y-axis \"Req/sec\" 0 --> {max(1000, int(max((r.get('http_keepalive', {}).get('rps', 0) for r in results), default=1000) * 1.2))}",
+        f"  bar [{http_vals}]",
+        "```",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return
+
+    charts_dir = out_dir / "charts"
+    charts_dir.mkdir(parents=True, exist_ok=True)
+    scenarios = report["scenarios"]
+    names = [s["name"] for s in scenarios]
+
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9))
+    fig.suptitle("honk-core vs sing-box Stress Comparison", fontsize=14, fontweight="bold")
+
+    axes[0, 0].barh(names, [s.get("tcp_8stream", {}).get("gbps", 0) for s in scenarios], color="#2b7bba")
+    axes[0, 0].set_title("TCP 8-Stream Throughput (Gbps)")
+    axes[0, 0].invert_yaxis()
+
+    axes[0, 1].barh(names, [s.get("http_keepalive", {}).get("rps", 0) for s in scenarios], color="#2ca02c")
+    axes[0, 1].set_title("HTTP Keep-Alive RPS")
+    axes[0, 1].invert_yaxis()
+
+    axes[1, 0].barh(names, [s.get("http_keepalive", {}).get("p99_ms", 0) for s in scenarios], color="#ff7f0e")
+    axes[1, 0].set_title("HTTP P99 Latency (ms, lower is better)")
+    axes[1, 0].invert_yaxis()
+
+    axes[1, 1].barh(names, [s.get("overall_peak_hwm_mib", 0) for s in scenarios], color="#d62728")
+    axes[1, 1].set_title("Peak Memory VmHWM (MiB, lower is better)")
+    axes[1, 1].invert_yaxis()
+
+    fig.tight_layout()
+    fig.savefig(charts_dir / "overview.png", dpi=150)
+    plt.close(fig)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--honk-bin", required=True)
+    ap.add_argument("--singbox-bin", required=True)
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--duration", type=int, default=15)
+    ap.add_argument("--concurrency", type=int, default=128)
+    ap.add_argument("--max-conns", type=int, default=1000)
+    ap.add_argument("--include-gvisor", action="store_true")
+    args = ap.parse_args()
+
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    exact_rules, suffix_rules = build_synthetic_rules()
+
+    workdir = Path(tempfile.mkdtemp(prefix="honk-stress-"))
+    upstream_procs: list[subprocess.Popen[str]] = []
+    try:
+        setup_namespaces()
+        upstream_procs = start_upstream_services(workdir, args.singbox_bin)
+
+        plan: list[tuple[str, str, str, str, bool]] = [
+            ("honk_direct", "honk", "ebpf", "direct", True),
+            ("singbox_ebpf_socket_assign_direct", "sing-box", "ebpf_socket_assign", "direct", True),
+            ("singbox_ebpf_packet_rewrite_direct", "sing-box", "ebpf_packet_rewrite", "direct", True),
+            ("singbox_tun_go_direct", "sing-box", "default_go", "direct", True),
+        ]
+        if args.include_gvisor:
+            plan.append(("singbox_tun_gvisor_direct", "sing-box", "gvisor", "direct", True))
+        plan.extend([
+            ("honk_vless_tls", "honk", "ebpf", "vless-tls", False),
+            ("singbox_ebpf_vless_tls", "sing-box", "ebpf_socket_assign", "vless-tls", False),
+            ("singbox_tun_go_vless_tls", "sing-box", "default_go", "vless-tls", False),
+            ("honk_ss_aead", "honk", "ebpf", "ss-aead", False),
+            ("singbox_ebpf_ss_aead", "sing-box", "ebpf_socket_assign", "ss-aead", False),
+            ("singbox_tun_go_ss_aead", "sing-box", "default_go", "ss-aead", False),
+            ("honk_snell_v6", "honk", "ebpf", "snell-v6", False),
+            ("singbox_ebpf_snell_v6", "sing-box", "ebpf_socket_assign", "snell-v6", False),
+            ("singbox_tun_go_snell_v6", "sing-box", "default_go", "snell-v6", False),
+        ])
+
+        scenarios: list[dict[str, Any]] = []
+        csv_rows: list[SamplePoint] = []
+        for idx, (sc_name, engine, stack, mode, full_suite) in enumerate(plan):
+            if mode != "direct":
+                # Fail-closed guard: block raw kernel IP forwarding of benchmark traffic in proxied modes.
+                run_cmd(ns_cmd("ns_proxy", ["sh", "-c", (
+                    "set -e; "
+                    "nft delete table inet stress_guard 2>/dev/null || true; "
+                    "nft add table inet stress_guard; "
+                    "nft 'add chain inet stress_guard forward { type filter hook forward priority 0 ; policy accept ; }'; "
+                    f"nft add rule inet stress_guard forward iifname p_lan0 oifname p_wan0 ip daddr {TARGET_IP} counter drop"
+                )]))
+            if engine == "honk":
+                cfg_path = workdir / f"{sc_name}.dae"
+                data_dir = workdir / f"data_{sc_name}"
+                pin_dir = Path("/sys/fs/bpf") / f"stress_{sc_name}"
+                data_dir.mkdir(parents=True, exist_ok=True)
+                write_honk_config(cfg_path, data_dir, mode, exact_rules, suffix_rules)
+                mount_prefix = (
+                    "set -e; "
+                    "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                    "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                    f"rm -rf '{pin_dir}' && mkdir -p '{pin_dir}'; "
+                    f"exec '{args.honk_bin}' -c '{cfg_path}' --data-dir '{data_dir}' --bpf-pin-root '{pin_dir}'"
+                )
+                cmd = ["sh", "-c", mount_prefix]
+            else:
+                cfg_path = workdir / f"{sc_name}.json"
+                write_singbox_config(cfg_path, stack, mode, exact_rules, suffix_rules)
+                if stack.startswith("ebpf"):
+                    mount_prefix = (
+                        "set -e; "
+                        "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                        "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                        f"exec '{args.singbox_bin}' run --disable-color -c '{cfg_path}'"
+                    )
+                    cmd = ["sh", "-c", mount_prefix]
+                else:
+                    cmd = [args.singbox_bin, "run", "--disable-color", "-c", str(cfg_path)]
+
+            print(f"[{idx + 1}/{len(plan)}] Running scenario {sc_name}...", flush=True)
+            res, pts = benchmark_scenario(
+                name=sc_name,
+                engine=engine,
+                proxy_cmd=cmd,
+                workdir=workdir,
+                duration=args.duration,
+                concurrency=args.concurrency,
+                max_conns=args.max_conns,
+                full_suite=full_suite,
+                exact_rules=exact_rules,
+            )
+            scenarios.append(res)
+            csv_rows.extend(pts)
+
+        sb_ver = run_cmd([args.singbox_bin, "version"]).stdout.splitlines()[0].strip()
+        report = {
+            "meta": {
+                "honk_size_mib": round(os.stat(args.honk_bin).st_size / (1024 * 1024), 2),
+                "singbox_size_mib": round(os.stat(args.singbox_bin).st_size / (1024 * 1024), 2),
+                "singbox_version": sb_ver,
+                "uname": os.uname().release,
+                "duration": args.duration,
+                "concurrency": args.concurrency,
+                "max_conns": args.max_conns,
+            },
+            "scenarios": scenarios,
+        }
+        (out_dir / "stress-report.json").write_text(json.dumps(report, indent=2))
+        (out_dir / "summary.md").write_text(generate_markdown_summary(report))
+        with open(out_dir / "timeseries.csv", "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=[f.name for f in SamplePoint.__dataclass_fields__.values()])
+            writer.writeheader()
+            for pt in csv_rows:
+                writer.writerow(asdict(pt))
+        try_generate_png_charts(report, out_dir)
+    finally:
+        for p in upstream_procs:
+            p.terminate()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        cleanup_namespaces()
+        # Preserve scenario logs into out_dir/logs if present
+        logs_out = out_dir / "logs"
+        logs_out.mkdir(parents=True, exist_ok=True)
+        for lp in workdir.glob("*.log"):
+            shutil.copy2(lp, logs_out / lp.name)
+        shutil.rmtree(workdir, ignore_errors=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

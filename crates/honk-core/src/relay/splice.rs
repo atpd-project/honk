@@ -405,7 +405,7 @@ pub async fn relay_splice(
     progress: super::OptionalRelayProgress,
 ) -> anyhow::Result<RelayStats> {
     if !splice_available() {
-        return relay_auto(client, upstream, client_addr, target_addr, progress).await;
+        return relay_auto_tcp(client, upstream, client_addr, target_addr, progress).await;
     }
 
     let start = tokio::time::Instant::now();
@@ -433,7 +433,7 @@ pub async fn relay_splice(
             Ok(stats)
         }
         Err(error) => match error.into_fallback() {
-            Ok(()) => relay_auto(client, upstream, client_addr, target_addr, progress).await,
+            Ok(()) => relay_auto_tcp(client, upstream, client_addr, target_addr, progress).await,
             Err(e) => {
                 shutdown_write(client);
                 shutdown_write(&upstream);
@@ -441,6 +441,21 @@ pub async fn relay_splice(
             }
         },
     }
+}
+
+/// Like [`relay_auto`], specialized for a physical `TcpStream` client so
+/// reads and writes split lock-free without `tokio::io::split`'s `BiLock`.
+pub async fn relay_auto_tcp<S2>(
+    client: &mut TcpStream,
+    proxy: S2,
+    client_addr: SocketAddr,
+    target_addr: SocketAddr,
+    progress: super::OptionalRelayProgress,
+) -> anyhow::Result<RelayStats>
+where
+    S2: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin,
+{
+    super::relay_tcp_split_client(client, proxy, client_addr, target_addr, progress).await
 }
 
 /// Relay entry for proxy streams that are not plain TCP sockets (TLS- or

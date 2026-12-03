@@ -7,69 +7,154 @@ mod tests;
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blake2::{Blake2s256, Digest as _};
-use chacha20poly1305::aead::{Aead as _, KeyInit as _};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use crypto_box::aead::Aead as _;
+use crypto_box::{Nonce, PublicKey, SalsaBox, SecretKey};
 use ring::rand::{SecureRandom as _, SystemRandom};
-use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
-use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::transport::TailscaleTransport;
 
 /// Magic header identifying Tailscale Disco control packets inside UDP/DERP.
 pub const DISCO_MAGIC: [u8; 6] = [0x54, 0x53, 0xf0, 0x9f, 0x92, 0xac];
 
+const KEY_LEN: usize = 32;
+const NONCE_LEN: usize = 24;
+const HEADER_LEN: usize = DISCO_MAGIC.len() + KEY_LEN + NONCE_LEN;
+const TYPE_PING: u8 = 0x01;
+const TYPE_PONG: u8 = 0x02;
+const TYPE_CALL_ME_MAYBE: u8 = 0x03;
+const VERSION: u8 = 0;
+const TX_ID_LEN: usize = 12;
+const ENDPOINT_LEN: usize = 16 + 2;
+/// Each endpoint is pinged, so one message cannot fan out without bound.
+const MAX_CALL_ME_MAYBE_ENDPOINTS: usize = 64;
+
 /// Check whether `pkt` begins with [`DISCO_MAGIC`].
 pub fn is_disco_packet(pkt: &[u8]) -> bool {
     pkt.len() >= DISCO_MAGIC.len() && pkt[..DISCO_MAGIC.len()] == DISCO_MAGIC
 }
 
-/// Encrypted Disco payload variants.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Sender disco key of a framed packet, readable before any decryption work.
+pub fn disco_sender(pkt: &[u8]) -> Option<[u8; 32]> {
+    if !is_disco_packet(pkt) || pkt.len() < HEADER_LEN {
+        return None;
+    }
+    pkt[DISCO_MAGIC.len()..DISCO_MAGIC.len() + KEY_LEN]
+        .try_into()
+        .ok()
+}
+
+/// Encrypted Disco payload variants (the `disco` package's binary messages).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiscoMessage {
-    Ping {
-        tx_id: [u8; 12],
-        node_key: [u8; 32],
-    },
-    Pong {
-        tx_id: [u8; 12],
-        src: SocketAddr,
-    },
-    CallMeMaybe {
-        my_endpoints: Vec<SocketAddr>,
-    },
+    Ping { tx_id: [u8; 12], node_key: [u8; 32] },
+    Pong { tx_id: [u8; 12], src: SocketAddr },
+    CallMeMaybe { my_endpoints: Vec<SocketAddr> },
 }
 
-fn disco_cipher(local_disco_priv: &[u8; 32], remote_disco_pub: &[u8; 32]) -> XChaCha20Poly1305 {
-    let secret = StaticSecret::from(*local_disco_priv);
-    let peer = PublicKey::from(*remote_disco_pub);
-    let shared = secret.diffie_hellman(&peer);
-    let mut hasher = Blake2s256::new();
-    hasher.update(b"honk-disco-box");
-    hasher.update(shared.as_bytes());
-    let key: [u8; 32] = hasher.finalize().into();
-    XChaCha20Poly1305::new_from_slice(&key).expect("32-byte key")
+fn push_endpoint(out: &mut Vec<u8>, addr: &SocketAddr) {
+    let ip16 = match addr.ip() {
+        IpAddr::V4(v4) => v4.to_ipv6_mapped(),
+        IpAddr::V6(v6) => v6,
+    };
+    out.extend_from_slice(&ip16.octets());
+    out.extend_from_slice(&addr.port().to_be_bytes());
 }
 
-/// Encrypt and frame a [`DiscoMessage`] for `remote_disco_pub`.
+fn parse_endpoint(raw: &[u8]) -> SocketAddr {
+    let mut octets = [0u8; 16];
+    octets.copy_from_slice(&raw[..16]);
+    let ip = Ipv6Addr::from(octets);
+    let ip = ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4);
+    SocketAddr::new(ip, u16::from_be_bytes([raw[16], raw[17]]))
+}
+
+impl DiscoMessage {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64);
+        match self {
+            DiscoMessage::Ping { tx_id, node_key } => {
+                out.extend_from_slice(&[TYPE_PING, VERSION]);
+                out.extend_from_slice(tx_id);
+                out.extend_from_slice(node_key);
+            }
+            DiscoMessage::Pong { tx_id, src } => {
+                out.extend_from_slice(&[TYPE_PONG, VERSION]);
+                out.extend_from_slice(tx_id);
+                push_endpoint(&mut out, src);
+            }
+            DiscoMessage::CallMeMaybe { my_endpoints } => {
+                out.extend_from_slice(&[TYPE_CALL_ME_MAYBE, VERSION]);
+                for ep in my_endpoints {
+                    push_endpoint(&mut out, ep);
+                }
+            }
+        }
+        out
+    }
+
+    fn decode(raw: &[u8]) -> Option<Self> {
+        let (&kind, rest) = raw.split_first()?;
+        let (_version, body) = rest.split_first()?;
+        match kind {
+            TYPE_PING => {
+                let tx_id = body.get(..TX_ID_LEN)?.try_into().ok()?;
+                // Older peers omit the node key; padding may follow it.
+                let node_key = body
+                    .get(TX_ID_LEN..TX_ID_LEN + KEY_LEN)
+                    .and_then(|k| k.try_into().ok())
+                    .unwrap_or([0u8; 32]);
+                Some(DiscoMessage::Ping { tx_id, node_key })
+            }
+            TYPE_PONG => {
+                let tx_id = body.get(..TX_ID_LEN)?.try_into().ok()?;
+                let src = parse_endpoint(body.get(TX_ID_LEN..TX_ID_LEN + ENDPOINT_LEN)?);
+                Some(DiscoMessage::Pong { tx_id, src })
+            }
+            TYPE_CALL_ME_MAYBE => {
+                if body.is_empty() || body.len() % ENDPOINT_LEN != 0 {
+                    return None;
+                }
+                Some(DiscoMessage::CallMeMaybe {
+                    my_endpoints: body
+                        .as_chunks::<ENDPOINT_LEN>()
+                        .0
+                        .iter()
+                        .take(MAX_CALL_ME_MAYBE_ENDPOINTS)
+                        .map(|ep| parse_endpoint(ep))
+                        .collect(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn disco_box(local_disco_priv: &[u8; 32], remote_disco_pub: &[u8; 32]) -> SalsaBox {
+    SalsaBox::new(
+        &PublicKey::from(*remote_disco_pub),
+        &SecretKey::from(*local_disco_priv),
+    )
+}
+
+/// Encrypt and frame a [`DiscoMessage`] for `remote_disco_pub` (NaCl box, as in `disco`).
 pub fn seal_disco_message(
     local_disco_priv: &[u8; 32],
     local_disco_pub: &[u8; 32],
     remote_disco_pub: &[u8; 32],
     msg: &DiscoMessage,
 ) -> Option<Vec<u8>> {
-    let plain = serde_json::to_vec(msg).ok()?;
-    let mut nonce = [0u8; 24];
+    let mut nonce = [0u8; NONCE_LEN];
     SystemRandom::new().fill(&mut nonce).ok()?;
-    let ct = disco_cipher(local_disco_priv, remote_disco_pub)
-        .encrypt(&XNonce::from(nonce), plain.as_slice())
+    let nonce = Nonce::from(nonce);
+    let ct = disco_box(local_disco_priv, remote_disco_pub)
+        .encrypt(&nonce, msg.encode().as_slice())
         .ok()?;
-    let mut out = Vec::with_capacity(6 + 32 + 24 + ct.len());
+    let mut out = Vec::with_capacity(HEADER_LEN + ct.len());
     out.extend_from_slice(&DISCO_MAGIC);
     out.extend_from_slice(local_disco_pub);
     out.extend_from_slice(&nonce);
@@ -82,18 +167,12 @@ pub fn open_disco_message(
     local_disco_priv: &[u8; 32],
     pkt: &[u8],
 ) -> Option<([u8; 32], DiscoMessage)> {
-    if !is_disco_packet(pkt) || pkt.len() < 6 + 32 + 24 {
-        return None;
-    }
-    let mut sender_pub = [0u8; 32];
-    sender_pub.copy_from_slice(&pkt[6..38]);
-    let nonce = &pkt[38..62];
-    let xnonce = XNonce::try_from(nonce).ok()?;
-    let plain = disco_cipher(local_disco_priv, &sender_pub)
-        .decrypt(&xnonce, &pkt[62..])
+    let sender_pub = disco_sender(pkt)?;
+    let nonce = Nonce::from_slice(&pkt[DISCO_MAGIC.len() + KEY_LEN..HEADER_LEN]);
+    let plain = disco_box(local_disco_priv, &sender_pub)
+        .decrypt(nonce, &pkt[HEADER_LEN..])
         .ok()?;
-    let msg: DiscoMessage = serde_json::from_slice(&plain).ok()?;
-    Some((sender_pub, msg))
+    Some((sender_pub, DiscoMessage::decode(&plain)?))
 }
 
 /// Bound IPv4 + optional IPv6 UDP sockets created via [`TailscaleTransport::bind_udp`].

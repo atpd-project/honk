@@ -12,6 +12,7 @@ pub mod juicity;
 pub mod shadowsocks;
 pub mod snell;
 pub mod socks5;
+pub mod tailscale;
 pub(crate) mod transport;
 pub mod trojan;
 pub mod tuic;

@@ -166,7 +166,8 @@ impl Node {
             | OutboundConfig::Snell(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
-            | OutboundConfig::Chain(_) => false,
+            | OutboundConfig::Chain(_)
+            | OutboundConfig::Tailscale => false,
         }
     }
 

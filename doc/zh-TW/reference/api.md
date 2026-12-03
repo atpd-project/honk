@@ -44,6 +44,9 @@ listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api
 | GET | `/api/v1/runtime/memory` | 回傳實際行程 RSS，以及可讀的 cgroup v2 記憶體資料。 |
 | GET | `/api/v1/runtime/traffic/history`、`/api/v1/runtime/memory/history` | 可選 `window_seconds`、`max_points`，預設 600，範圍 1–600。 |
 | GET / PUT | `/api/v1/x-honk/runtime/mode` | 失敗回應的契約尚未完整固定，因此一律回傳 `404 capability_not_supported`。 |
+| GET | `/api/v1/x-honk/tailscale` | 回傳純 Rust Tailscale/Headscale 執行個體即時快照、就緒狀態、`AuthURL`、`exit_node` 狀態與對端路由。 |
+| PUT | `/api/v1/x-honk/tailscale/{name}/exit-node` | 原子切換或清除指定執行個體目前啟用的 `exit_node` 選擇器（`{"exit_node": string \| null}`）。 |
+| POST | `/api/v1/x-honk/tailscale/{name}/reauth` | 觸發指定執行中執行個體立即輪換 `NodeKey` 並向控制面重新註冊。 |
 | GET / PATCH | `/api/v1/runtime/settings` | 原子讀取或合併受支援的日誌、DNS 日誌與 flow 留存設定。 |
 | GET | `/api/v1/datapath?detail=summary\|full` | 有界的後端觀測，預設 `summary`。 |
 | POST | `/api/v1/probes` | 對節點或群組做有界的 TCP、HTTP、DNS 測量。 |
@@ -797,6 +800,35 @@ JSON 轉義會讓修訂比原始檔本身更大。單一修訂的 JSON 超過 16
 - `POST /config/revisions/{n}/activate` 用於資料庫模式，要求可寫。它接受空內容或 `{}`，`Idempotency-Key` 可選。它會驗證並啟用修訂 `n`，再記錄成 origin 為 `activate` 的新修訂。`store.recorded` 為 true 時，啟用目前修訂不會產生變更。未知的 `n` 回傳 `404 resource_not_found`。
 
 檔案模式下，import 與修訂路由回傳 `404 capability_not_supported`。
+
+### Tailscale 狀態
+
+`GET /api/v1/x-honk/tailscale` 需要呼叫方認證，並拒絕未知查詢參數。它回傳 `{"instances": [...]}`（當 `honk-core` 未啟用 `tailscale` feature 或未設定 `tailscale { ... }` 執行個體時回傳 `{"instances": []}`）。`instances` 中每個物件包含：
+
+| 欄位 | 型別 | 意義 |
+| --- | --- | --- |
+| `name` | string | 已設定的 `tailscale` 執行個體名稱。 |
+| `control_url` | string | 已設定的協調伺服器基礎 URL。 |
+| `ephemeral` | bool | 金鑰是否僅駐留記憶體並註冊為暫時節點。 |
+| `accept_routes` | bool | 是否接受對端通告的非預設子網路路由。 |
+| `detour` | string 或 null | 用於 TCP underlay 流量的已設定出站 detour 標籤。 |
+| `exit_node` | string 或 null | 已設定的 Exit Node 選擇器（IP 字面值、FQDN 或短主機名稱）。 |
+| `exit_node_active` | bool | 當比對 `exit_node` 的已連線對端提供預設路由時為 `true`。 |
+| `advertise_exit_node` | bool | 是否向對端通告預設出口路由（`0.0.0.0/0`、`::/0`）並轉發入站流量。 |
+| `advertise_routes` | string 陣列 | 透過 `Hostinfo.RoutableIPs` 通告給對端的子網路 CIDR 清單。 |
+| `advertise_tags` | string 陣列 | 透過 `Hostinfo.RequestTags` 請求的 ACL 標籤（`tag:...`）清單。 |
+| `ready` | bool | 當 `SelfNode` 與初始 `MapSnapshot` 對端已安裝就緒時為 `true`。 |
+| `auth_url` | string 或 null | 驗證尚未完成時的待互動登入 URL。 |
+| `self_ips` | string 陣列 | 分配給本節點的尾網 IPv4/IPv6 位址。 |
+| `observed_endpoints` | string 陣列 | STUN 觀測並上報至控制面的公網 `IP:port` 端點清單。 |
+| `peers` | object 陣列 | 已知對端清單（含 `id`、`name`、`online`、`addresses`、`allowed_ips`、`route`、`direct_rtt_ms`）。 |
+
+- `PUT /api/v1/x-honk/tailscale/{name}/exit-node` 接受嚴格 JSON `{"exit_node": string | null}`（`Content-Type: application/json`），要求引擎正在執行，成功後回傳更新後的執行個體快照（`200 OK`）。未知執行個體回傳 `404 resource_not_found`；在 `advertise_exit_node` 啟用期間選擇 `exit_node` 回傳 `409 state_conflict`；針對已載入的對端映射比對到未知或有歧義的選擇器時回傳 `422 unsupported_value`，且不改動目前啟用的 `exit_node`。
+- `POST /api/v1/x-honk/tailscale/{name}/reauth` 要求引擎正在執行，向執行中的 TS2021 工作階段發出訊號以輪換 `NodeKey`（提交 `OldNodeKey`）並重新註冊；成功後回傳 `{"name": "<name>", "reauth_requested": true}`（`200 OK`），未知執行個體回傳 `404 resource_not_found`。
+
+當 `honk-core` 未開啟 `tailscale` feature 建置時，上述兩個修改端點皆回傳 `404 capability_not_supported`。
+
+參閱 [Tailscale 設定參考](./tailscale.md) 與 [Tailscale 架構設計](../../en/design/tailscale.md)。
 
 要恢復檔案模式：
 

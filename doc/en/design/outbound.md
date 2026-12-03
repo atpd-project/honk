@@ -39,6 +39,7 @@ Implementations are split into ordinary Rust modules:
 | QUIC | `quic/{path_health,flow_control,metrics,endpoint,client,stream,boring}.rs` |
 | AnyTLS | `proxy/anytls/{padding,writer,overflow}.rs` |
 | Snell | `proxy/snell/{mod,aead,cipher,handler,obfs,pool,protocol,udp,v3,v4,v6,v6_shape}.rs` |
+| Tailscale | `proxy/tailscale.rs` (backed by `honk-tailscale` via `TailscaleOutboundBackend`; see [Tailscale design](./tailscale.md)) |
 | Score and health | `group/score/{evidence,ranking,feedback}.rs`; `alive/{health,urltest}.rs` |
 | Session pool | `session/{maintenance,speculative}.rs` |
 | Stream transports | `proxy/transport/{grpc,h2_io}.rs`; `proxy/transport/xhttp/{browser,preparation,request,response,runtime,session,stream,upload}.rs` |

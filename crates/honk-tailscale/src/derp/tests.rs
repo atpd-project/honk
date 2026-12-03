@@ -88,14 +88,35 @@ async fn derp_frame_roundtrip_and_relay() {
             .await
             .unwrap();
         let client_info = read_frame(&mut tls).await.unwrap();
-        assert!(matches!(client_info, DerpFrame::ClientInfo { .. }));
+        let DerpFrame::ClientInfo {
+            client_key,
+            payload,
+        } = client_info
+        else {
+            panic!("expected ClientInfo, got {client_info:?}");
+        };
+        // The Go server opens this with nacl box.Open(nonce || box, clientKey, serverPrivate).
+        use crypto_box::aead::Aead as _;
+        let opened = crypto_box::SalsaBox::new(
+            &crypto_box::PublicKey::from(client_key),
+            &crypto_box::SecretKey::from(server_key.private),
+        )
+        .decrypt(
+            crypto_box::Nonce::from_slice(&payload[..24]),
+            &payload[24..],
+        )
+        .expect("ClientInfo must be a NaCl box");
+        let info: serde_json::Value = serde_json::from_slice(&opened).unwrap();
+        assert_eq!(info["version"], 2);
         write_frame(&mut tls, &DerpFrame::ServerInfo(Bytes::from_static(b"{}")))
             .await
             .unwrap();
 
         // Send a KeepAlive + Ping, then echo SendPacket back as RecvPacket.
         write_frame(&mut tls, &DerpFrame::KeepAlive).await.unwrap();
-        write_frame(&mut tls, &DerpFrame::Ping(*b"12345678")).await.unwrap();
+        write_frame(&mut tls, &DerpFrame::Ping(*b"12345678"))
+            .await
+            .unwrap();
 
         let mut saw_pong = false;
         let mut saw_pkt = false;
@@ -160,13 +181,25 @@ async fn derp_frame_roundtrip_and_relay() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    let (region_id, src_key, relayed) = tokio::time::timeout(Duration::from_secs(3), pool.recv_packet())
-        .await
-        .expect("timed out waiting for relayed DERP packet")
-        .expect("DERP inbound closed");
+    let (region_id, src_key, relayed) =
+        tokio::time::timeout(Duration::from_secs(3), pool.recv_packet())
+            .await
+            .expect("timed out waiting for relayed DERP packet")
+            .expect("DERP inbound closed");
     assert_eq!(region_id, 1);
     assert_eq!(src_key, peer_key);
     assert_eq!(&relayed[..], b"hello-derp");
     assert_eq!(transport.tcp_calls.load(Ordering::Relaxed), 1);
     pool.shutdown().await;
+}
+
+#[test]
+fn peer_gone_accepts_trailing_reason_byte() {
+    let mut payload = vec![0x5au8; 32];
+    payload.push(1);
+    assert_eq!(
+        decode_frame(super::codec::FRAME_PEER_GONE, &payload).unwrap(),
+        DerpFrame::PeerGone([0x5a; 32])
+    );
+    assert!(decode_frame(super::codec::FRAME_PEER_GONE, &payload[..31]).is_err());
 }

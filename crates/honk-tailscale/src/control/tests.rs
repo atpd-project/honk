@@ -1,7 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,10 +10,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 
-use super::noise::{NoiseStream, TS2021_UPGRADE_PROTOCOL};
+use super::noise::{TS2021_HANDSHAKE_HEADER, TS2021_UPGRADE_PROTOCOL, accept_server};
 use super::types::{
-    DerpMap, DerpNode, DerpRegion, WireDnsConfig, WireMapRequest, WireMapResponse, WireNode,
-    WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
+    DerpMap, DerpNode, DerpRegion, MapAccumulator, WireDnsConfig, WireMapRequest, WireMapResponse,
+    WireNode, WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
 };
 use super::*;
 use crate::keys::{KeyPair32, NodeIdentity};
@@ -56,11 +56,17 @@ async fn read_http_head(stream: &mut TcpStream) -> io::Result<String> {
     while !buf.ends_with(b"\r\n\r\n") {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof before headers"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "eof before headers",
+            ));
         }
         buf.push(tmp[0]);
         if buf.len() > 16 * 1024 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "header too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "header too large",
+            ));
         }
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
@@ -74,10 +80,16 @@ fn encode_map_frame(msg: &WireMapResponse) -> Bytes {
     Bytes::from(out)
 }
 
+#[derive(Default)]
 struct MockControlConfig {
     prefix: &'static str,
     require_auth_url: bool,
     emit_delta: bool,
+    expire_first_key: bool,
+    self_key_expiry: Option<&'static str>,
+    keep_stream_open: bool,
+    reg_tx: Option<mpsc::UnboundedSender<WireRegisterRequest>>,
+    map_tx: Option<mpsc::UnboundedSender<WireMapRequest>>,
 }
 
 async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 32]) {
@@ -86,21 +98,23 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
     let addr = listener.local_addr().unwrap();
     let priv_bytes = server_key.private;
     let pub_bytes = server_key.public;
+    let cfg = Arc::new(cfg);
 
     tokio::spawn(async move {
         let auth_polls = Arc::new(AtomicUsize::new(0));
+        let map_streams = Arc::new(AtomicUsize::new(0));
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let prefix = cfg.prefix;
-            let require_auth_url = cfg.require_auth_url;
-            let emit_delta = cfg.emit_delta;
+            let cfg = Arc::clone(&cfg);
             let auth_polls = auth_polls.clone();
+            let map_streams = map_streams.clone();
             tokio::spawn(async move {
                 let Ok(req) = read_http_head(&mut stream).await else {
                     return;
                 };
+                let prefix = cfg.prefix;
                 let first_line = req.lines().next().unwrap_or("");
                 if first_line.starts_with(&format!("GET {prefix}/key?")) {
                     let body = format!(
@@ -127,9 +141,30 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                         return;
                     }
                     let _ = stream.flush().await;
-                    let Ok(noise) = NoiseStream::accept_server(stream, &priv_bytes).await else {
+                    let header = format!("{}:", TS2021_HANDSHAKE_HEADER.to_ascii_lowercase());
+                    let Some(init) = req.lines().find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower.starts_with(&header).then(|| {
+                            base64::Engine::decode(
+                                &base64::engine::general_purpose::STANDARD,
+                                line[header.len()..].trim(),
+                            )
+                        })
+                    }) else {
                         return;
                     };
+                    let Ok(init) = init else { return };
+                    let Ok(mut noise) = accept_server(stream, &priv_bytes, &init).await else {
+                        return;
+                    };
+                    // Like the Go control server: EarlyNoise precedes the HTTP/2 preface.
+                    let early = br#"{"NodeKeyChallenge":"chalpub:00"}"#;
+                    let mut framed = b"\xff\xff\xffTS".to_vec();
+                    framed.extend_from_slice(&(early.len() as u32).to_be_bytes());
+                    framed.extend_from_slice(early);
+                    if noise.write_all(&framed).await.is_err() {
+                        return;
+                    }
                     let Ok(mut conn) = h2::server::handshake(noise).await else {
                         return;
                     };
@@ -142,9 +177,19 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                             payload.extend_from_slice(&chunk);
                         }
                         if req_path == format!("{prefix}/machine/register") {
-                            let reg: WireRegisterRequest = serde_json::from_slice(&payload).unwrap();
+                            let reg: WireRegisterRequest =
+                                serde_json::from_slice(&payload).unwrap();
+                            if let Some(tx) = &cfg.reg_tx {
+                                let _ = tx.send(reg.clone());
+                            }
                             let poll_num = auth_polls.fetch_add(1, Ordering::SeqCst);
-                            let resp_json = if require_auth_url
+                            let resp_json = if cfg.expire_first_key && poll_num == 0 {
+                                WireRegisterResponse {
+                                    machine_authorized: false,
+                                    node_key_expired: true,
+                                    auth_url: None,
+                                }
+                            } else if cfg.require_auth_url
                                 && reg.followup.is_none()
                                 && poll_num == 0
                             {
@@ -161,18 +206,29 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                 }
                             };
                             let resp_bytes = Bytes::from(serde_json::to_vec(&resp_json).unwrap());
-                            let http_resp = Response::builder()
-                                .status(StatusCode::OK)
-                                .body(())
-                                .unwrap();
+                            let http_resp =
+                                Response::builder().status(StatusCode::OK).body(()).unwrap();
                             let mut send = respond.send_response(http_resp, false).unwrap();
                             let _ = send.send_data(resp_bytes, true);
                         } else if req_path == format!("{prefix}/machine/map") {
-                            let _map_req: WireMapRequest = serde_json::from_slice(&payload).unwrap();
+                            let map_req: WireMapRequest = serde_json::from_slice(&payload).unwrap();
+                            if let Some(tx) = &cfg.map_tx {
+                                let _ = tx.send(map_req.clone());
+                            }
+                            if !map_req.stream {
+                                let http_resp =
+                                    Response::builder().status(StatusCode::OK).body(()).unwrap();
+                                let _ = respond.send_response(http_resp, true);
+                                return;
+                            }
+                            let stream_idx = map_streams.fetch_add(1, Ordering::SeqCst);
                             let peer1 = WireNode {
                                 id: 101,
                                 name: "nas.tailnet.ts.net.".into(),
-                                key: encode_prefixed_hex_key("nodekey:", &KeyPair32::generate().public),
+                                key: encode_prefixed_hex_key(
+                                    "nodekey:",
+                                    &KeyPair32::generate().public,
+                                ),
                                 disco_key: Some(encode_prefixed_hex_key(
                                     "discokey:",
                                     &KeyPair32::generate().public,
@@ -182,6 +238,12 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                 endpoints: vec!["198.51.100.2:41641".into()],
                                 derp: Some("127.3.3.40:1".into()),
                                 online: Some(true),
+                                ..Default::default()
+                            };
+                            let key_expiry = if stream_idx == 0 {
+                                cfg.self_key_expiry.map(str::to_owned)
+                            } else {
+                                None
                             };
                             let initial = WireMapResponse {
                                 keep_alive: false,
@@ -192,7 +254,11 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                         "nodekey:",
                                         &KeyPair32::generate().public,
                                     ),
-                                    addresses: vec!["100.64.0.1/32".into(), "fd7a:115c:a1e0::1/128".into()],
+                                    addresses: vec![
+                                        "100.64.0.1/32".into(),
+                                        "fd7a:115c:a1e0::1/128".into(),
+                                    ],
+                                    key_expiry,
                                     ..Default::default()
                                 }),
                                 peers: Some(vec![peer1]),
@@ -226,14 +292,13 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                 ..Default::default()
                             };
 
-                            let http_resp = Response::builder()
-                                .status(StatusCode::OK)
-                                .body(())
-                                .unwrap();
+                            let http_resp =
+                                Response::builder().status(StatusCode::OK).body(()).unwrap();
                             let mut send = respond.send_response(http_resp, false).unwrap();
-                            let _ = send.send_data(encode_map_frame(&initial), !emit_delta);
+                            let end_stream = !cfg.emit_delta && !cfg.keep_stream_open;
+                            let _ = send.send_data(encode_map_frame(&initial), end_stream);
 
-                            if emit_delta {
+                            if cfg.emit_delta {
                                 tokio::time::sleep(Duration::from_millis(25)).await;
                                 let peer2 = WireNode {
                                     id: 102,
@@ -250,7 +315,14 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                     peers_changed: Some(vec![peer2]),
                                     ..Default::default()
                                 };
-                                let _ = send.send_data(encode_map_frame(&delta), true);
+                                let _ =
+                                    send.send_data(encode_map_frame(&delta), !cfg.keep_stream_open);
+                            }
+                            if cfg.keep_stream_open {
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_secs(30)).await;
+                                    drop(send);
+                                });
                             }
                         } else {
                             let http_resp = Response::builder()
@@ -273,6 +345,7 @@ async fn ts2021_noise_upgrade_and_register_with_auth_key() {
         prefix: "",
         require_auth_url: false,
         emit_delta: false,
+        ..Default::default()
     })
     .await;
     let transport = Arc::new(RecordingTransport::new());
@@ -282,6 +355,11 @@ async fn ts2021_noise_upgrade_and_register_with_auth_key() {
             hostname: "honk-node".into(),
             auth_key: Some("tskey-auth-test".into()),
             ephemeral: false,
+            accept_routes: false,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            ..Default::default()
         },
         NodeIdentity::generate(),
         transport.clone(),
@@ -316,6 +394,7 @@ async fn ts2021_emits_auth_url_and_waits_for_completion() {
         prefix: "",
         require_auth_url: true,
         emit_delta: false,
+        ..Default::default()
     })
     .await;
     let transport = Arc::new(RecordingTransport::new());
@@ -325,6 +404,11 @@ async fn ts2021_emits_auth_url_and_waits_for_completion() {
             hostname: "honk-node".into(),
             auth_key: None,
             ephemeral: false,
+            accept_routes: false,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            ..Default::default()
         },
         NodeIdentity::generate(),
         transport,
@@ -356,6 +440,7 @@ async fn ts2021_headscale_custom_control_url_and_map_delta() {
         prefix: "/hs",
         require_auth_url: false,
         emit_delta: true,
+        ..Default::default()
     })
     .await;
     let transport = Arc::new(RecordingTransport::new());
@@ -365,6 +450,11 @@ async fn ts2021_headscale_custom_control_url_and_map_delta() {
             hostname: "honk-hs".into(),
             auth_key: Some("tskey-headscale".into()),
             ephemeral: true,
+            accept_routes: false,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            ..Default::default()
         },
         NodeIdentity::generate(),
         transport,
@@ -393,4 +483,243 @@ async fn ts2021_headscale_custom_control_url_and_map_delta() {
     );
     assert_eq!(peer_counts[0], 1);
     assert_eq!(peer_counts[1], 2);
+}
+
+#[test]
+fn map_accumulator_applies_peer_patches_and_online_changes() {
+    let peer_key = KeyPair32::generate().public;
+    let mut acc = MapAccumulator::default();
+    acc.apply(
+        serde_json::from_value(serde_json::json!({
+            "Peers": [{
+                "ID": 7,
+                "Key": encode_prefixed_hex_key("nodekey:", &peer_key),
+                "Addresses": ["100.64.0.7/32"],
+                "Endpoints": ["198.51.100.7:41641"],
+                "DERP": "127.3.3.40:1",
+                "Online": true
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let patched = acc
+        .apply(
+            serde_json::from_value(serde_json::json!({
+                "PeersChangedPatch": [{
+                    "NodeID": 7,
+                    "DERPRegion": 2,
+                    "Endpoints": ["203.0.113.7:1234"]
+                }],
+                "OnlineChange": {"7": false}
+            }))
+            .unwrap(),
+        )
+        .expect("patch-only MapResponse must produce a snapshot");
+    let peer = &patched.peers[0];
+    assert_eq!(peer.home_derp, Some(2));
+    assert_eq!(peer.endpoints, vec!["203.0.113.7:1234".parse().unwrap()]);
+    assert!(!peer.online);
+    assert_eq!(peer.node_key, peer_key);
+}
+
+#[test]
+fn map_accumulator_adds_self_node_to_magic_dns_hosts() {
+    let mut acc = MapAccumulator::default();
+    let snap = acc
+        .apply(
+            serde_json::from_value(serde_json::json!({
+                "Node": {
+                    "ID": 1,
+                    "Name": "honk-router.tailnet.ts.net.",
+                    "Key": encode_prefixed_hex_key("nodekey:", &KeyPair32::generate().public),
+                    "Addresses": ["100.64.0.1/32"]
+                },
+                "DNSConfig": {"Domains": ["tailnet.ts.net"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let hosts = &snap.dns_config.expect("dns config").hosts;
+    let own = vec!["100.64.0.1".parse::<std::net::IpAddr>().unwrap()];
+    assert_eq!(hosts.get("honk-router.tailnet.ts.net"), Some(&own));
+    assert_eq!(hosts.get("honk-router"), Some(&own));
+}
+
+#[tokio::test]
+async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
+    let (reg_tx, mut reg_rx) = mpsc::unbounded_channel();
+    let (map_tx, mut map_rx) = mpsc::unbounded_channel();
+    let (addr, _) = spawn_mock_ts2021_server(MockControlConfig {
+        expire_first_key: true,
+        reg_tx: Some(reg_tx),
+        map_tx: Some(map_tx),
+        ..Default::default()
+    })
+    .await;
+
+    let identity = NodeIdentity::generate();
+    let initial_node_key = encode_prefixed_hex_key("nodekey:", &identity.node.public);
+    let mut session = ControlSession::new(
+        ControlConfig {
+            control_url: format!("http://{addr}"),
+            auth_key: Some("tskey-auth-mock".into()),
+            hostname: "honk-router".into(),
+            advertise_tags: vec!["tag:router".into(), "tag:exit".into()],
+            ..Default::default()
+        },
+        identity,
+        Arc::new(MarkedDirectTransport::new(0x100, None)),
+    );
+    let (tx, mut rx) = mpsc::channel(16);
+    let task = tokio::spawn(async move {
+        let _ = session.run(tx).await;
+    });
+
+    let mut rotated_ev = None;
+    let mut mapped = false;
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out")
+    {
+        match ev {
+            ControlEvent::IdentityRotated(next) => rotated_ev = Some(next),
+            ControlEvent::Map(_) => {
+                mapped = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    task.abort();
+    assert!(mapped);
+    let rotated = rotated_ev.expect("NodeKeyExpired must emit IdentityRotated");
+    let rotated_key = encode_prefixed_hex_key("nodekey:", &rotated.node.public);
+    assert_ne!(rotated_key, initial_node_key);
+
+    let first_reg = reg_rx.recv().await.expect("first register");
+    assert_eq!(first_reg.node_key, initial_node_key);
+    assert!(first_reg.old_node_key.is_none());
+    assert_eq!(
+        first_reg.hostinfo.request_tags,
+        vec!["tag:router".to_owned(), "tag:exit".to_owned()]
+    );
+
+    let second_reg = reg_rx.recv().await.expect("second register");
+    assert_eq!(second_reg.node_key, rotated_key);
+    assert_eq!(
+        second_reg.old_node_key.as_deref(),
+        Some(initial_node_key.as_str())
+    );
+
+    let map_req = map_rx.recv().await.expect("map request");
+    assert_eq!(map_req.node_key, rotated_key);
+    assert_eq!(
+        map_req.hostinfo.request_tags,
+        vec!["tag:router".to_owned(), "tag:exit".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn ts2021_proactively_rotates_on_imminent_key_expiry_and_reauth_cmd() {
+    let (reg_tx, mut reg_rx) = mpsc::unbounded_channel();
+    let (addr, _) = spawn_mock_ts2021_server(MockControlConfig {
+        self_key_expiry: Some("1970-01-01T00:00:01Z"),
+        keep_stream_open: true,
+        reg_tx: Some(reg_tx),
+        ..Default::default()
+    })
+    .await;
+
+    let (cmd_tx, cmd_rx) = mpsc::channel(4);
+    let identity = NodeIdentity::generate();
+    let initial_node_key = encode_prefixed_hex_key("nodekey:", &identity.node.public);
+    let mut session = ControlSession::new(
+        ControlConfig {
+            control_url: format!("http://{addr}"),
+            auth_key: Some("tskey-auth-mock".into()),
+            hostname: "honk-router".into(),
+            ..Default::default()
+        },
+        identity,
+        Arc::new(MarkedDirectTransport::new(0x100, None)),
+    )
+    .with_command_rx(cmd_rx);
+
+    let (tx, mut rx) = mpsc::channel(32);
+    let task = tokio::spawn(async move {
+        let _ = session.run(tx).await;
+    });
+
+    // Imminent KeyExpiry triggers automatic rotation and re-registration once.
+    let mut rotated_once = None;
+    let mut maps_after_rotate = 0usize;
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for expiry rotation")
+    {
+        match ev {
+            ControlEvent::IdentityRotated(next) => rotated_once = Some(next),
+            ControlEvent::Map(_) if rotated_once.is_some() => {
+                maps_after_rotate += 1;
+                if maps_after_rotate == 1 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let key1 = encode_prefixed_hex_key("nodekey:", &rotated_once.unwrap().node.public);
+    assert_ne!(key1, initial_node_key);
+
+    // Explicit ControlCommand::Reauth forces a fresh rotation even when the second map has no expiry.
+    cmd_tx.send(ControlCommand::Reauth).await.unwrap();
+    let mut rotated_twice = None;
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for Reauth rotation")
+    {
+        if let ControlEvent::IdentityRotated(next) = ev {
+            rotated_twice = Some(next);
+            break;
+        }
+    }
+    let key2 = encode_prefixed_hex_key("nodekey:", &rotated_twice.unwrap().node.public);
+    assert_ne!(key2, key1);
+
+    let r1 = reg_rx.recv().await.unwrap();
+    let r2 = reg_rx.recv().await.unwrap();
+    let r3 = reg_rx.recv().await.unwrap();
+    task.abort();
+    assert_eq!(r1.node_key, initial_node_key);
+    assert_eq!(r2.node_key, key1);
+    assert_eq!(r2.old_node_key.as_deref(), Some(initial_node_key.as_str()));
+    assert_eq!(r3.node_key, key2);
+    assert_eq!(r3.old_node_key.as_deref(), Some(key1.as_str()));
+}
+
+#[tokio::test]
+async fn http1_body_is_capped() {
+    let mut empty: &[u8] = &[];
+    assert!(
+        read_http1_body(&mut empty, "Content-Length: 70000", &mut Vec::new())
+            .await
+            .is_err()
+    );
+    let big = vec![b'x'; 70_000];
+    let mut src: &[u8] = &big;
+    assert!(
+        read_http1_body(&mut src, "", &mut Vec::new())
+            .await
+            .is_err()
+    );
+    let small: &[u8] = br#"{"publicKey":"k"}"#;
+    let mut src = small;
+    assert_eq!(
+        read_http1_body(&mut src, "", &mut Vec::new())
+            .await
+            .unwrap(),
+        small
+    );
 }

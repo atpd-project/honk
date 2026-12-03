@@ -183,6 +183,7 @@ upstream {
 | `https://host[:port][/path]` | DNS over HTTPS（DoH，HTTP/2） | `443`，path 为 `/dns-query` |
 | `h3://host[:port][/path]` 或 `http3://host[:port][/path]` | DNS over HTTP/3（DoH3） | `443`，path 为 `/dns-query` |
 | `quic://host[:port]` | DNS over QUIC（DoQ） | `853` |
+| `tailscale://<instance>` | 内存 Tailscale MagicDNS（A/AAAA/PTR 与搜索后缀）；参见 [Tailscale 参考](./tailscale.md#magicdns) | — |
 
 scheme 只能小写。未知或大写的 scheme，honk 不会拒绝，而是把整个字符串当作 UDP 地址，所以要自己检查拼写。
 

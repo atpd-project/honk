@@ -7,23 +7,21 @@ mod tests;
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use blake2::{Blake2s256, Digest as _};
 use boring::ssl::{SslConnector, SslMethod};
 use boring::x509::X509;
 use bytes::Bytes;
-use chacha20poly1305::aead::{Aead as _, KeyInit as _};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use crypto_box::SalsaBox;
+use crypto_box::aead::Aead as _;
 use parking_lot::RwLock;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
-use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::control::{DerpMap, DerpNode, DerpRegion};
 use crate::keys::NodeIdentity;
@@ -34,6 +32,15 @@ use codec::{DerpFrame, read_frame, write_frame};
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(45);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum DerpError {
@@ -57,12 +64,14 @@ enum DerpOutbound {
 
 /// Pool managing outbound/inbound DERP connections across configured regions.
 pub struct DerpPool {
-    identity: NodeIdentity,
+    identity: RwLock<NodeIdentity>,
     transport: Arc<dyn TailscaleTransport>,
     regions: RwLock<HashMap<u16, RegionEntry>>,
+    last_map: RwLock<Option<DerpMap>>,
     inbound_tx: mpsc::Sender<(u16, [u8; 32], Bytes)>,
     inbound_rx: Mutex<mpsc::Receiver<(u16, [u8; 32], Bytes)>>,
     extra_roots_der: RwLock<Vec<Vec<u8>>>,
+    stun_targets: RwLock<Vec<SocketAddr>>,
 }
 
 impl DerpPool {
@@ -70,12 +79,24 @@ impl DerpPool {
     pub fn new(identity: NodeIdentity, transport: Arc<dyn TailscaleTransport>) -> Self {
         let (inbound_tx, inbound_rx) = mpsc::channel(1024);
         Self {
-            identity,
+            identity: RwLock::new(identity),
             transport,
             regions: RwLock::new(HashMap::new()),
+            last_map: RwLock::new(None),
             inbound_tx,
             inbound_rx: Mutex::new(inbound_rx),
             extra_roots_der: RwLock::new(Vec::new()),
+            stun_targets: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Replace the node identity after rotation and reconnect DERP sessions with the new NodeKey.
+    pub async fn set_identity(&self, identity: NodeIdentity) {
+        *self.identity.write() = identity;
+        let map = self.last_map.read().clone();
+        if let Some(map) = map {
+            self.shutdown().await;
+            self.update_map(&map).await;
         }
     }
 
@@ -84,8 +105,35 @@ impl DerpPool {
         self.extra_roots_der.write().push(der);
     }
 
+    /// Return deduplicated STUN endpoints collected from the active [`DerpMap`].
+    pub fn stun_targets(&self) -> Vec<SocketAddr> {
+        self.stun_targets.read().clone()
+    }
+
     /// Reconcile active DERP connections with a new [`DerpMap`].
     pub async fn update_map(&self, map: &DerpMap) {
+        *self.last_map.write() = Some(map.clone());
+        let mut stuns = Vec::new();
+        for region in map.regions.values() {
+            for node in &region.nodes {
+                if node.stun_port == 0 {
+                    continue;
+                }
+                for raw_ip in [node.ipv4.as_deref(), node.ipv6.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(ip) = raw_ip.parse::<IpAddr>() {
+                        let addr = SocketAddr::new(ip, node.stun_port);
+                        if !stuns.contains(&addr) {
+                            stuns.push(addr);
+                        }
+                    }
+                }
+            }
+        }
+        *self.stun_targets.write() = stuns;
+
         let mut stale = Vec::new();
         {
             let mut guard = self.regions.write();
@@ -102,10 +150,11 @@ impl DerpPool {
                     continue;
                 }
                 let (tx, rx) = mpsc::channel(256);
+                let identity = self.identity.read().clone();
                 let task = tokio::spawn(run_region_worker(
                     region_id,
                     region.clone(),
-                    self.identity.clone(),
+                    identity,
                     self.transport.clone(),
                     self.inbound_tx.clone(),
                     self.extra_roots_der.read().clone(),
@@ -115,7 +164,8 @@ impl DerpPool {
             }
         }
         for entry in stale {
-            let _ = entry.tx.send(DerpOutbound::Shutdown).await;
+            // The worker may be blocked on a full inbound queue; aborting covers that case.
+            let _ = entry.tx.try_send(DerpOutbound::Shutdown);
             entry.task.abort();
         }
     }
@@ -151,7 +201,8 @@ impl DerpPool {
     pub async fn shutdown(&self) {
         let entries: Vec<RegionEntry> = self.regions.write().drain().map(|(_, v)| v).collect();
         for entry in entries {
-            let _ = entry.tx.send(DerpOutbound::Shutdown).await;
+            // The worker may be blocked on a full inbound queue; aborting covers that case.
+            let _ = entry.tx.try_send(DerpOutbound::Shutdown);
             entry.task.abort();
         }
     }
@@ -168,8 +219,26 @@ async fn run_region_worker(
 ) {
     loop {
         if let Some(node) = region.nodes.first() {
-            match connect_and_handshake(node, &identity, transport.as_ref(), &extra_roots).await {
-                Ok(mut stream) => {
+            let connect = tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                connect_and_handshake(node, &identity, transport.as_ref(), &extra_roots),
+            );
+            match connect.await.unwrap_or_else(|_| {
+                Err(DerpError::Protocol(
+                    "DERP connect/handshake timed out".into(),
+                ))
+            }) {
+                Ok(stream) => {
+                    let (mut reader, mut writer) = tokio::io::split(stream);
+                    // `read_frame` is not cancel-safe, so frames are read whole in their own task.
+                    let (frame_tx, mut frame_rx) = mpsc::channel(64);
+                    let reader_task = AbortOnDrop(tokio::spawn(async move {
+                        while let Ok(frame) = read_frame(&mut reader).await {
+                            if frame_tx.send(frame).await.is_err() {
+                                return;
+                            }
+                        }
+                    }));
                     let keepalive = tokio::time::sleep(KEEP_ALIVE_INTERVAL);
                     tokio::pin!(keepalive);
                     loop {
@@ -177,38 +246,38 @@ async fn run_region_worker(
                             msg = outbound_rx.recv() => {
                                 match msg {
                                     Some(DerpOutbound::Send { dst, pkt }) => {
-                                        if write_frame(&mut *stream, &DerpFrame::SendPacket { dst_key: dst, packet: pkt }).await.is_err() {
+                                        if write_frame(&mut writer, &DerpFrame::SendPacket { dst_key: dst, packet: pkt }).await.is_err() {
                                             break;
                                         }
                                     }
                                     Some(DerpOutbound::Shutdown) | None => return,
                                 }
                             }
-                            frame_res = read_frame(&mut *stream) => {
-                                match frame_res {
-                                    Ok(DerpFrame::RecvPacket { src_key, packet }) => {
+                            frame = frame_rx.recv() => {
+                                match frame {
+                                    Some(DerpFrame::RecvPacket { src_key, packet }) => {
                                         if inbound_tx.send((region_id, src_key, packet)).await.is_err() {
                                             return;
                                         }
                                     }
-                                    Ok(DerpFrame::Ping(data)) => {
-                                        if write_frame(&mut *stream, &DerpFrame::Pong(data)).await.is_err() {
+                                    Some(DerpFrame::Ping(data)) => {
+                                        if write_frame(&mut writer, &DerpFrame::Pong(data)).await.is_err() {
                                             break;
                                         }
                                     }
-                                    Ok(DerpFrame::KeepAlive | DerpFrame::ServerInfo(_) | DerpFrame::PeerGone(_) | DerpFrame::Unknown(_, _)) => {}
-                                    Ok(_) => {}
-                                    Err(_) => break,
+                                    Some(_) => {}
+                                    None => break,
                                 }
                             }
                             _ = &mut keepalive => {
-                                if write_frame(&mut *stream, &DerpFrame::KeepAlive).await.is_err() {
+                                if write_frame(&mut writer, &DerpFrame::KeepAlive).await.is_err() {
                                     break;
                                 }
                                 keepalive.as_mut().reset(tokio::time::Instant::now() + KEEP_ALIVE_INTERVAL);
                             }
                         }
                     }
+                    drop(reader_task);
                 }
                 Err(err) => {
                     tracing::debug!(region = region_id, error = %err, "DERP connection failed");
@@ -232,7 +301,11 @@ async fn connect_and_handshake(
     transport: &dyn TailscaleTransport,
     extra_roots: &[Vec<u8>],
 ) -> Result<Box<dyn AsyncReadWrite>, DerpError> {
-    let port = if node.derp_port == 0 { 443 } else { node.derp_port };
+    let port = if node.derp_port == 0 {
+        443
+    } else {
+        node.derp_port
+    };
     let target_host = node
         .ipv4
         .as_deref()
@@ -245,8 +318,10 @@ async fn connect_and_handshake(
             .connect_tcp(SocketAddr::new(ip, port), DIAL_TIMEOUT)
             .await?
     } else {
-        let mut addrs = tokio::net::lookup_host((target_host, port)).await?;
-        let addr = addrs
+        let addr = transport
+            .resolve(target_host, port)
+            .await?
+            .into_iter()
             .next()
             .ok_or_else(|| DerpError::Protocol(format!("unresolvable DERP host {target_host}")))?;
         transport.connect_tcp(addr, DIAL_TIMEOUT).await?
@@ -318,31 +393,25 @@ async fn connect_and_handshake(
     Ok(stream)
 }
 
+/// `derp.clientInfo`, NaCl-boxed from the node key to the server key as `nonce || box`.
 fn seal_client_info(client_priv: &[u8; 32], server_pub: &[u8; 32]) -> Result<Bytes, DerpError> {
-    let secret = StaticSecret::from(*client_priv);
-    let peer = PublicKey::from(*server_pub);
-    let shared = secret.diffie_hellman(&peer);
-    let mut hasher = Blake2s256::new();
-    hasher.update(b"honk-derp-client-info");
-    hasher.update(shared.as_bytes());
-    let key: [u8; 32] = hasher.finalize().into();
-
-    let mut nonce_bytes = [0u8; 24];
+    let mut nonce = [0u8; 24];
     SystemRandom::new()
-        .fill(&mut nonce_bytes)
+        .fill(&mut nonce)
         .map_err(|_| DerpError::Protocol("RNG failed sealing DERP ClientInfo".into()))?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&key)
-        .map_err(|_| DerpError::Protocol("invalid AEAD key".into()))?;
-    let body = br#"{"Version":2,"CanAckPings":true}"#;
-    let encrypted = cipher
-        .encrypt(&XNonce::from(nonce_bytes), body.as_slice())
-        .map_err(|_| DerpError::Protocol("AEAD encrypt failed".into()))?;
-
-    let mut out = Vec::with_capacity(24 + encrypted.len());
-    out.extend_from_slice(&nonce_bytes);
-    out.extend_from_slice(&encrypted);
+    let sealed = SalsaBox::new(
+        &crypto_box::PublicKey::from(*server_pub),
+        &crypto_box::SecretKey::from(*client_priv),
+    )
+    .encrypt(&crypto_box::Nonce::from(nonce), CLIENT_INFO_JSON)
+    .map_err(|_| DerpError::Protocol("DERP ClientInfo seal failed".into()))?;
+    let mut out = Vec::with_capacity(nonce.len() + sealed.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
     Ok(Bytes::from(out))
 }
+
+const CLIENT_INFO_JSON: &[u8] = br#"{"version":2,"CanAckPings":true}"#;
 
 async fn read_101_upgrade<R: tokio::io::AsyncRead + Unpin + ?Sized>(
     stream: &mut R,
@@ -352,7 +421,9 @@ async fn read_101_upgrade<R: tokio::io::AsyncRead + Unpin + ?Sized>(
     while !buf.ends_with(b"\r\n\r\n") {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
-            return Err(DerpError::Protocol("EOF before DERP upgrade response".into()));
+            return Err(DerpError::Protocol(
+                "EOF before DERP upgrade response".into(),
+            ));
         }
         buf.push(tmp[0]);
         if buf.len() > 8192 {

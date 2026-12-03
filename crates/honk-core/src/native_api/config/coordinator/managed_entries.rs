@@ -71,6 +71,7 @@ impl Worker {
                         honk_config::types::NodeProtocol::Direct
                             | honk_config::types::NodeProtocol::Block
                             | honk_config::types::NodeProtocol::Chain
+                            | honk_config::types::NodeProtocol::Tailscale
                     )
                 {
                     return Err(management::unsupported());

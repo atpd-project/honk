@@ -226,6 +226,9 @@ pub(crate) fn restart_required_changes(
     {
         changed.push(field!("experimental.cache_file"));
     }
+    if current.tailscales != candidate.tailscales {
+        changed.push(field!("tailscale"));
+    }
     changed
 }
 
@@ -310,5 +313,52 @@ mod syslog_tests {
         );
         let paths: Vec<_> = changed.iter().map(|field| field.path).collect();
         assert_eq!(paths, ["global.syslog_cee_enabled"]);
+    }
+
+    #[test]
+    fn reload_requires_restart_when_tailscale_changes_and_allows_routing_only_reload() {
+        let mut current = Config::default();
+        current
+            .tailscales
+            .push(honk_config::tailscale::TailscaleConfig {
+                name: "ts-home".into(),
+                control_url: "https://controlplane.tailscale.com".into(),
+                auth_key: Some("tskey-1".into()),
+                hostname: Some("honk-router".into()),
+                ephemeral: false,
+                detour: Some("direct".into()),
+                accept_routes: true,
+                exit_node: None,
+                advertise_exit_node: false,
+                advertise_routes: Vec::new(),
+                advertise_tags: Vec::new(),
+                id: uuid::Uuid::nil(),
+            });
+
+        let mut routing_only = current.clone();
+        routing_only.routing.default_outbound = "block".into();
+        let unchanged = restart_required_changes(
+            &current,
+            &routing_only,
+            None,
+            None,
+            current.global.effective_udp_check_dns(),
+        );
+        assert!(
+            unchanged.is_empty(),
+            "routing-only reload should not require restart: {unchanged:?}"
+        );
+
+        let mut changed_ts = current.clone();
+        changed_ts.tailscales[0].hostname = Some("renamed-router".into());
+        let changed = restart_required_changes(
+            &current,
+            &changed_ts,
+            None,
+            None,
+            current.global.effective_udp_check_dns(),
+        );
+        let paths: Vec<_> = changed.iter().map(|field| field.path).collect();
+        assert_eq!(paths, ["tailscale"]);
     }
 }

@@ -11,12 +11,13 @@ honk uses a dialect of dae configuration syntax; the [dialect reference](./refer
 | `group` | Select among nodes and nested groups. | [Group reference](./reference/groups.md) |
 | `routing` | Apply ordered traffic rules and a fallback outbound. | [Routing reference](./reference/routing.md) |
 | `dns` | Configure listeners, upstreams, request/response policy, and cache behavior. | [DNS reference](./reference/dns.md) |
+| `tailscale` | Configure pure-Rust, zero-TUN Tailscale and Headscale instances (`exit_node`, routes, MagicDNS). | [Tailscale reference](./reference/tailscale.md) |
 | `subscription` | Fetch remote node lists. | [Subscription reference](./reference/subscription.md) |
 | `assets` | Set download defaults for geodata, the external UI, and subscriptions. | [Assets reference](./reference/assets.md) |
 | `experimental` | Enable the independent native API, Clash API, or persistent cache. | [Experimental reference](./reference/experimental.md) |
 | CLI | Select a config, backend, object file, or local command. | [CLI reference](./reference/cli.md) |
 
-honk injects the built-in outbounds `direct` and `block` at startup. Use them in groups and routing rules.
+honk injects the built-in outbounds `direct` and `block` at startup, and registers a reserved synthetic outbound for each configured `tailscale` instance. Use them in groups (`filter: name('...')` for Tailscale) and routing rules.
 
 ## Configuration format
 

@@ -33,7 +33,9 @@ fn oracle(config: &Config) -> Option<usize> {
     impl<'a> Walk<'a> {
         fn leaf(node: &Node, next: Option<Uuid>) -> usize {
             let hops = match node.protocol() {
-                crate::types::NodeProtocol::Block | crate::types::NodeProtocol::Direct => {
+                crate::types::NodeProtocol::Block
+                | crate::types::NodeProtocol::Direct
+                | crate::types::NodeProtocol::Tailscale => {
                     return 0;
                 }
                 crate::types::NodeProtocol::Chain => node.resolved_chain_hops().unwrap(),

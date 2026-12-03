@@ -379,7 +379,9 @@ fn unbound_chain(node: &Node) -> bool {
 fn is_builtin(node: &Node) -> bool {
     matches!(
         node.outbound,
-        crate::node::OutboundConfig::Direct | crate::node::OutboundConfig::Block
+        crate::node::OutboundConfig::Direct
+            | crate::node::OutboundConfig::Block
+            | crate::node::OutboundConfig::Tailscale
     )
 }
 

@@ -16,36 +16,66 @@ use boring::x509::X509;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use http::Request;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use url::Url;
 
 use crate::keys::NodeIdentity;
 use crate::transport::{AsyncReadWrite, TailscaleTransport};
 
-use noise::{NoiseStream, TS2021_UPGRADE_PROTOCOL};
+use base64::Engine as _;
+use noise::{Prepend, TS2021_HANDSHAKE_HEADER, TS2021_UPGRADE_PROTOCOL};
 use types::{
     MapAccumulator, WireControlPublicKey, WireHostinfo, WireMapRequest, WireMapResponse,
     WireRegisterAuth, WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
-    parse_key32,
+    parse_key32, parse_rfc3339_unix_secs,
 };
 
 pub use types::{
-    AuthEvent, ControlConfig, ControlEvent, DerpMap, DerpNode, DerpRegion, DnsMapConfig,
-    MapSnapshot, PeerInfo,
+    AuthEvent, ControlCommand, ControlConfig, ControlEvent, DerpMap, DerpNode, DerpRegion,
+    DnsMapConfig, MapSnapshot, PeerInfo,
 };
 
 /// Capability version advertised in `/key?v=...` and `RegisterRequest` / `MapRequest`.
 pub const CAPABILITY_VERSION: u32 = 106;
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Control sends a KeepAlive MapResponse about once a minute on a healthy stream.
+const MAP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const HEALTHY_SESSION: Duration = Duration::from_secs(60);
+const AUTH_FOLLOWUP_MIN_INTERVAL: Duration = Duration::from_secs(1);
+const KEY_ROTATE_LEEWAY_SECS: i64 = 300;
+const KEY_ROTATE_MIN_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct RegistrationRejected(&'static str);
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 const MAX_MAP_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamOutcome {
+    Reauth,
+}
 
 /// Control session driving registration (`auth_key` / `AuthURL`) and streaming `MapResponse`.
 pub struct ControlSession {
     pub config: ControlConfig,
     pub identity: NodeIdentity,
     pub transport: Arc<dyn TailscaleTransport>,
+    endpoints_rx: Option<watch::Receiver<Vec<SocketAddr>>>,
+    cmd_rx: Option<mpsc::Receiver<ControlCommand>>,
+    old_node_key: Option<String>,
+    last_rotated_at: Option<tokio::time::Instant>,
 }
 
 impl ControlSession {
@@ -59,6 +89,31 @@ impl ControlSession {
             config,
             identity,
             transport,
+            endpoints_rx: None,
+            cmd_rx: None,
+            old_node_key: None,
+            last_rotated_at: None,
+        }
+    }
+
+    /// Attach a live watcher emitting updated local/STUN UDP endpoints to publish to control.
+    pub fn with_endpoints_watcher(mut self, rx: watch::Receiver<Vec<SocketAddr>>) -> Self {
+        self.endpoints_rx = Some(rx);
+        self
+    }
+
+    /// Attach a command channel for runtime control operations (such as key rotation / reauth).
+    pub fn with_command_rx(mut self, rx: mpsc::Receiver<ControlCommand>) -> Self {
+        self.cmd_rx = Some(rx);
+        self
+    }
+
+    fn wire_hostinfo(&self) -> WireHostinfo {
+        WireHostinfo {
+            hostname: self.config.hostname.clone(),
+            os: std::env::consts::OS.to_owned(),
+            routable_ips: self.config.routable_ips(),
+            request_tags: self.config.advertise_tags.clone(),
         }
     }
 
@@ -68,20 +123,28 @@ impl ControlSession {
         let mut backoff = Duration::from_millis(250);
 
         loop {
+            let started = tokio::time::Instant::now();
             match self.run_once(&endpoint, &events).await {
                 Ok(()) => return Ok(()),
                 Err(err) => {
                     if events.is_closed() {
                         return Ok(());
                     }
-                    let _ = events
-                        .send(ControlEvent::Auth(AuthEvent::Disconnected(err.to_string())))
-                        .await;
+                    let event = if err.is::<RegistrationRejected>() {
+                        AuthEvent::Rejected(err.to_string())
+                    } else {
+                        AuthEvent::Disconnected(err.to_string())
+                    };
+                    let _ = events.send(ControlEvent::Auth(event)).await;
                     tokio::select! {
                         _ = tokio::time::sleep(backoff) => {}
                         _ = events.closed() => return Ok(()),
                     }
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    backoff = if started.elapsed() >= HEALTHY_SESSION {
+                        Duration::from_millis(250)
+                    } else {
+                        (backoff * 2).min(Duration::from_secs(30))
+                    };
                 }
             }
         }
@@ -92,14 +155,22 @@ impl ControlSession {
         endpoint: &ControlEndpoint,
         events: &mpsc::Sender<ControlEvent>,
     ) -> anyhow::Result<()> {
-        let server_pub = self.fetch_control_key(endpoint).await?;
-        let mut send_req = self.connect_ts2021_h2(endpoint, &server_pub).await?;
+        let mut send_req = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            let server_pub = self.fetch_control_key(endpoint).await?;
+            self.connect_ts2021_h2(endpoint, &server_pub).await
+        })
+        .await
+        .map_err(|_| anyhow!("control connect timed out"))??;
 
-        self.register_node(endpoint, &mut send_req, events).await?;
-        if events.is_closed() {
-            return Ok(());
+        loop {
+            self.register_node(endpoint, &mut send_req, events).await?;
+            if events.is_closed() {
+                return Ok(());
+            }
+            match self.stream_map(endpoint, &mut send_req, events).await? {
+                StreamOutcome::Reauth => continue,
+            }
         }
-        self.stream_map(endpoint, &mut send_req, events).await
     }
 
     async fn fetch_control_key(&self, endpoint: &ControlEndpoint) -> anyhow::Result<[u8; 32]> {
@@ -130,25 +201,31 @@ impl ControlSession {
     ) -> anyhow::Result<h2::client::SendRequest<Bytes>> {
         let mut stream = endpoint.connect(self.transport.as_ref()).await?;
         let path = endpoint.joined_path("/ts2021");
+        let (init, handshake) = noise::client_initiation(
+            &self.identity.machine.private,
+            server_pub,
+            CAPABILITY_VERSION as u16,
+        )?;
+        let init_b64 = base64::engine::general_purpose::STANDARD.encode(&init);
         let req = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}\r\nUpgrade: {TS2021_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nUpgrade: {TS2021_UPGRADE_PROTOCOL}\r\nConnection: upgrade\r\n{TS2021_HANDSHAKE_HEADER}: {init_b64}\r\nContent-Length: 0\r\n\r\n",
             endpoint.host_header()
         );
         stream.write_all(req.as_bytes()).await?;
         stream.flush().await?;
 
-        let (status, _headers, _trailing) = read_http_response_head(&mut *stream).await?;
+        let (status, _headers, trailing) = read_http_response_head(&mut *stream).await?;
         if status != 101 {
             anyhow::bail!("POST {path} upgrade returned HTTP {status}");
         }
 
-        let noise = NoiseStream::connect_client(
-            stream,
-            &self.identity.machine.private,
-            server_pub,
-        )
-        .await
-        .context("TS2021 Noise_IK handshake failed")?;
+        let noise = handshake
+            .finish(Prepend::new(trailing, stream))
+            .await
+            .context("TS2021 Noise_IK handshake failed")?;
+        let noise = noise::skip_early_payload(noise)
+            .await
+            .context("TS2021 early payload")?;
 
         let (send_req, connection) = h2::client::handshake(noise)
             .await
@@ -160,39 +237,50 @@ impl ControlSession {
     }
 
     async fn register_node(
-        &self,
+        &mut self,
         endpoint: &ControlEndpoint,
         send_req: &mut h2::client::SendRequest<Bytes>,
         events: &mpsc::Sender<ControlEvent>,
     ) -> anyhow::Result<()> {
         let path = endpoint.joined_path("/machine/register");
         let mut followup = None;
+        let mut rotated_this_attempt = false;
         loop {
             let payload = serde_json::to_vec(&WireRegisterRequest {
                 version: CAPABILITY_VERSION,
                 node_key: encode_prefixed_hex_key("nodekey:", &self.identity.node.public),
+                old_node_key: self.old_node_key.clone(),
                 auth: self.config.auth_key.clone().map(|key| WireRegisterAuth {
                     auth_key: Some(key),
                 }),
                 followup: followup.clone(),
-                hostinfo: WireHostinfo {
-                    hostname: self.config.hostname.clone(),
-                    os: std::env::consts::OS.to_owned(),
-                },
+                hostinfo: self.wire_hostinfo(),
                 ephemeral: self.config.ephemeral,
             })?;
 
-            let resp_bytes =
-                h2_post_json(send_req, endpoint, &path, Bytes::from(payload)).await?;
+            let resp_bytes = h2_post_json(send_req, endpoint, &path, Bytes::from(payload)).await?;
             let reg: WireRegisterResponse =
                 serde_json::from_slice(&resp_bytes).context("invalid RegisterResponse JSON")?;
 
             if reg.machine_authorized {
+                self.old_node_key = None;
                 events
                     .send(ControlEvent::Auth(AuthEvent::Authenticated))
                     .await
                     .map_err(|_| anyhow!("control event receiver closed"))?;
                 return Ok(());
+            }
+            if reg.node_key_expired && !rotated_this_attempt {
+                rotated_this_attempt = true;
+                followup = None;
+                rotate_node_key_fields(
+                    &mut self.identity,
+                    &mut self.old_node_key,
+                    &mut self.last_rotated_at,
+                    events,
+                )
+                .await;
+                continue;
             }
             if let Some(url) = reg.auth_url.filter(|u| !u.is_empty()) {
                 if followup.as_deref() != Some(url.as_str()) {
@@ -204,40 +292,148 @@ impl ControlSession {
                         .map_err(|_| anyhow!("control event receiver closed"))?;
                     followup = Some(url);
                 }
+                // A control server that answers the followup poll immediately must not be spun on.
+                tokio::time::sleep(AUTH_FOLLOWUP_MIN_INTERVAL).await;
                 continue;
             }
             if reg.node_key_expired {
-                anyhow::bail!("control plane rejected expired NodeKey");
+                return Err(RegistrationRejected("control plane rejected rotated NodeKey").into());
             }
-            anyhow::bail!("control plane rejected registration without AuthURL");
+            return Err(RegistrationRejected(
+                "control plane rejected registration without AuthURL",
+            )
+            .into());
         }
     }
 
     async fn stream_map(
-        &self,
+        &mut self,
         endpoint: &ControlEndpoint,
         send_req: &mut h2::client::SendRequest<Bytes>,
         events: &mpsc::Sender<ControlEvent>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<StreamOutcome> {
         let path = endpoint.joined_path("/machine/map");
+        let mut endpoints_rx = self.endpoints_rx.clone();
+        let initial_endpoints: Vec<String> = endpoints_rx
+            .as_ref()
+            .map(|rx| rx.borrow().iter().map(ToString::to_string).collect())
+            .unwrap_or_default();
+        let hostinfo = self.wire_hostinfo();
+        let node_key = encode_prefixed_hex_key("nodekey:", &self.identity.node.public);
+        let disco_key = encode_prefixed_hex_key("discokey:", &self.identity.disco.public);
         let payload = serde_json::to_vec(&WireMapRequest {
             version: CAPABILITY_VERSION,
-            node_key: encode_prefixed_hex_key("nodekey:", &self.identity.node.public),
-            disco_key: encode_prefixed_hex_key("discokey:", &self.identity.disco.public),
-            endpoints: Vec::new(),
+            node_key: node_key.clone(),
+            disco_key: disco_key.clone(),
+            endpoints: initial_endpoints,
             stream: true,
-            hostinfo: WireHostinfo {
-                hostname: self.config.hostname.clone(),
-                os: std::env::consts::OS.to_owned(),
-            },
+            omit_peers: false,
+            hostinfo: self.wire_hostinfo(),
         })?;
 
         let mut body = h2_post_stream(send_req, endpoint, &path, Bytes::from(payload)).await?;
         let mut buf = BytesMut::new();
         let mut acc = MapAccumulator::default();
+        let mut _endpoint_update: Option<AbortOnDrop> = None;
+        let mut expiry_deadline: Option<tokio::time::Instant> = None;
 
-        while let Some(chunk) = body.data().await {
-            let chunk = chunk.context("H2 map stream body error")?;
+        loop {
+            let chunk = tokio::select! {
+                data = tokio::time::timeout(MAP_IDLE_TIMEOUT, body.data()) => match data {
+                    Err(_) => anyhow::bail!("TS2021 map stream idle for {MAP_IDLE_TIMEOUT:?}"),
+                    Ok(Some(chunk)) => chunk.context("H2 map stream body error")?,
+                    Ok(None) => break,
+                },
+                cmd = async {
+                    match &mut self.cmd_rx {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if matches!(cmd, Some(ControlCommand::Reauth)) {
+                        rotate_node_key_fields(
+                            &mut self.identity,
+                            &mut self.old_node_key,
+                            &mut self.last_rotated_at,
+                            events,
+                        )
+                        .await;
+                        return Ok(StreamOutcome::Reauth);
+                    }
+                    continue;
+                },
+                _ = async {
+                    match expiry_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let cooled = self
+                        .last_rotated_at
+                        .is_none_or(|t| t.elapsed() >= KEY_ROTATE_MIN_INTERVAL);
+                    if cooled {
+                        rotate_node_key_fields(
+                            &mut self.identity,
+                            &mut self.old_node_key,
+                            &mut self.last_rotated_at,
+                            events,
+                        )
+                        .await;
+                        return Ok(StreamOutcome::Reauth);
+                    }
+                    expiry_deadline = Some(tokio::time::Instant::now() + KEY_ROTATE_MIN_INTERVAL);
+                    continue;
+                },
+                changed = async {
+                    match &mut endpoints_rx {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if changed.is_ok()
+                        && let Some(rx) = &endpoints_rx
+                    {
+                        let next_eps: Vec<String> =
+                            rx.borrow().iter().map(ToString::to_string).collect();
+                        let update_payload = serde_json::to_vec(&WireMapRequest {
+                            version: CAPABILITY_VERSION,
+                            node_key: node_key.clone(),
+                            disco_key: disco_key.clone(),
+                            endpoints: next_eps,
+                            stream: false,
+                            omit_peers: true,
+                            hostinfo: WireHostinfo {
+                                hostname: hostinfo.hostname.clone(),
+                                os: hostinfo.os.clone(),
+                                routable_ips: hostinfo.routable_ips.clone(),
+                                request_tags: hostinfo.request_tags.clone(),
+                            },
+                        })?;
+                        let mut ep_req = send_req.clone();
+                        let scheme = endpoint.scheme.clone();
+                        let host_header = endpoint.host_header();
+                        let ep_path = path.clone();
+                        // Only the newest endpoint set matters; a slower earlier POST is superseded.
+                        _endpoint_update = Some(AbortOnDrop(tokio::spawn(async move {
+                            let ep = ControlEndpoint {
+                                scheme,
+                                host: String::new(),
+                                port: 0,
+                                base_path: String::new(),
+                            };
+                            let _ = h2_post_stream_with_host(
+                                &mut ep_req,
+                                &ep.scheme,
+                                &host_header,
+                                &ep_path,
+                                Bytes::from(update_payload),
+                            )
+                            .await;
+                        })));
+                    }
+                    continue;
+                }
+            };
             let _ = body.flow_control().release_capacity(chunk.len());
             buf.extend_from_slice(&chunk);
 
@@ -254,6 +450,8 @@ impl ControlSession {
                 let msg: WireMapResponse =
                     serde_json::from_slice(&frame).context("invalid MapResponse JSON")?;
                 if let Some(snapshot) = acc.apply(msg) {
+                    expiry_deadline = key_expiry_wait_duration(snapshot.key_expiry.as_deref())
+                        .map(|wait| tokio::time::Instant::now() + wait);
                     events
                         .send(ControlEvent::Map(snapshot))
                         .await
@@ -265,6 +463,37 @@ impl ControlSession {
     }
 }
 
+async fn rotate_node_key_fields(
+    identity: &mut NodeIdentity,
+    old_node_key: &mut Option<String>,
+    last_rotated_at: &mut Option<tokio::time::Instant>,
+    events: &mpsc::Sender<ControlEvent>,
+) {
+    *old_node_key = Some(encode_prefixed_hex_key("nodekey:", &identity.node.public));
+    identity.rotate_node_key();
+    *last_rotated_at = Some(tokio::time::Instant::now());
+    let _ = events
+        .send(ControlEvent::IdentityRotated(identity.clone()))
+        .await;
+}
+
+fn key_expiry_wait_duration(key_expiry: Option<&str>) -> Option<Duration> {
+    let expiry_unix = parse_rfc3339_unix_secs(key_expiry?)?;
+    let now_unix = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
+    .ok()?;
+    let remaining = expiry_unix
+        .saturating_sub(now_unix)
+        .saturating_sub(KEY_ROTATE_LEEWAY_SECS);
+    Some(Duration::from_secs(
+        u64::try_from(remaining.max(0)).unwrap_or(0),
+    ))
+}
+
 async fn h2_post_json(
     send_req: &mut h2::client::SendRequest<Bytes>,
     endpoint: &ControlEndpoint,
@@ -272,10 +501,15 @@ async fn h2_post_json(
     payload: Bytes,
 ) -> anyhow::Result<Bytes> {
     let mut body = h2_post_stream(send_req, endpoint, path, payload).await?;
+    const MAX_JSON_BODY: usize = 1 << 20;
     let mut out = BytesMut::new();
     while let Some(chunk) = body.data().await {
         let chunk = chunk.context("H2 response body error")?;
         let _ = body.flow_control().release_capacity(chunk.len());
+        anyhow::ensure!(
+            out.len() + chunk.len() <= MAX_JSON_BODY,
+            "control response body exceeds {MAX_JSON_BODY} bytes"
+        );
         out.put_slice(&chunk);
     }
     Ok(out.freeze())
@@ -287,6 +521,23 @@ async fn h2_post_stream(
     path: &str,
     payload: Bytes,
 ) -> anyhow::Result<h2::RecvStream> {
+    h2_post_stream_with_host(
+        send_req,
+        &endpoint.scheme,
+        &endpoint.host_header(),
+        path,
+        payload,
+    )
+    .await
+}
+
+async fn h2_post_stream_with_host(
+    send_req: &mut h2::client::SendRequest<Bytes>,
+    scheme: &str,
+    host_header: &str,
+    path: &str,
+    payload: Bytes,
+) -> anyhow::Result<h2::RecvStream> {
     let mut ready = send_req
         .clone()
         .ready()
@@ -294,7 +545,7 @@ async fn h2_post_stream(
         .context("H2 client not ready")?;
     let request = Request::builder()
         .method("POST")
-        .uri(format!("{}://{}{}", endpoint.scheme, endpoint.host_header(), path))
+        .uri(format!("{scheme}://{host_header}{path}"))
         .header("content-type", "application/json")
         .body(())
         .context("build H2 request")?;
@@ -357,7 +608,10 @@ impl ControlEndpoint {
         }
     }
 
-    async fn connect(&self, transport: &dyn TailscaleTransport) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    async fn connect(
+        &self,
+        transport: &dyn TailscaleTransport,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
         let tcp = connect_resolved_host(transport, &self.host, self.port).await?;
         if self.scheme == "http" {
             return Ok(tcp);
@@ -372,9 +626,11 @@ async fn connect_resolved_host(
     port: u16,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-        return Ok(transport.connect_tcp(SocketAddr::new(ip, port), DIAL_TIMEOUT).await?);
+        return Ok(transport
+            .connect_tcp(SocketAddr::new(ip, port), DIAL_TIMEOUT)
+            .await?);
     }
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    let addrs = transport.resolve(host, port).await?;
     let mut last_err = None;
     for addr in addrs {
         match transport.connect_tcp(addr, DIAL_TIMEOUT).await {
@@ -387,7 +643,10 @@ async fn connect_resolved_host(
         .unwrap_or_else(|| anyhow!("failed to resolve {host}:{port}")))
 }
 
-async fn tls_wrap(stream: Box<dyn AsyncReadWrite>, sni: &str) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+async fn tls_wrap(
+    stream: Box<dyn AsyncReadWrite>,
+    sni: &str,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     let store = builder.cert_store_mut();
     for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
@@ -435,18 +694,22 @@ async fn read_http1_body(
     headers: &str,
     trailing: &mut Vec<u8>,
 ) -> anyhow::Result<Vec<u8>> {
-    let content_length = headers
-        .lines()
-        .find_map(|line| {
-            let (name, val) = line.split_once(':')?;
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                val.trim().parse::<usize>().ok()
-            } else {
-                None
-            }
-        });
+    let content_length = headers.lines().find_map(|line| {
+        let (name, val) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            val.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    });
+    // Only the unauthenticated `/key` response is read here; it is a few hundred bytes.
+    const MAX_BODY: usize = 64 << 10;
     let mut out = std::mem::take(trailing);
     if let Some(len) = content_length {
+        anyhow::ensure!(
+            len <= MAX_BODY,
+            "HTTP response body exceeds {MAX_BODY} bytes"
+        );
         while out.len() < len {
             let mut chunk = [0u8; 1024];
             let n = stream.read(&mut chunk).await?;
@@ -458,6 +721,13 @@ async fn read_http1_body(
         out.truncate(len);
         return Ok(out);
     }
-    stream.read_to_end(&mut out).await?;
+    (&mut *stream)
+        .take(MAX_BODY as u64 + 1)
+        .read_to_end(&mut out)
+        .await?;
+    anyhow::ensure!(
+        out.len() <= MAX_BODY,
+        "HTTP response body exceeds {MAX_BODY} bytes"
+    );
     Ok(out)
 }

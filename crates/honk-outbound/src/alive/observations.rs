@@ -346,7 +346,10 @@ impl AliveDialerSet {
         if ticket.registration.is_some()
             || matches!(
                 node.protocol(),
-                NodeProtocol::Direct | NodeProtocol::Block | NodeProtocol::Chain
+                NodeProtocol::Direct
+                    | NodeProtocol::Block
+                    | NodeProtocol::Chain
+                    | NodeProtocol::Tailscale
             )
         {
             return (Arc::clone(&current), ticket);

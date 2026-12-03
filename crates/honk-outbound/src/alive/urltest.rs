@@ -34,8 +34,7 @@ pub(super) fn monotonic_coarse_ns() -> u64 {
 
 #[inline]
 fn use_coarse_clock_for(timeout: Duration) -> bool {
-    cfg!(any(target_os = "linux", target_os = "android"))
-        && timeout >= COARSE_CLOCK_MIN_TIMEOUT
+    cfg!(any(target_os = "linux", target_os = "android")) && timeout >= COARSE_CLOCK_MIN_TIMEOUT
 }
 
 /// How a group participates in idle probe suspension.

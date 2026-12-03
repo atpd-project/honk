@@ -380,9 +380,9 @@ fn direct_or_block() -> ApiError {
 
 fn tcp_connect_target(node: &honk_config::node::Node) -> Result<(), ApiError> {
     match node.protocol() {
-        honk_config::types::NodeProtocol::Direct | honk_config::types::NodeProtocol::Block => {
-            Err(direct_or_block())
-        }
+        honk_config::types::NodeProtocol::Direct
+        | honk_config::types::NodeProtocol::Block
+        | honk_config::types::NodeProtocol::Tailscale => Err(direct_or_block()),
         honk_config::types::NodeProtocol::Chain => Err(unsupported(
             "TCP connect probes need a node address, which chain nodes do not have",
             json!({"field":"kind","allowed":["http","dns"]}),

@@ -183,6 +183,7 @@ Later `upstream` blocks append to the first. When a name is declared more than o
 | `https://host[:port][/path]` | DNS over HTTPS (DoH, HTTP/2) | `443`, path `/dns-query` |
 | `h3://host[:port][/path]` or `http3://host[:port][/path]` | DNS over HTTP/3 (DoH3) | `443`, path `/dns-query` |
 | `quic://host[:port]` | DNS over QUIC (DoQ) | `853` |
+| `tailscale://<instance>` | In-memory Tailscale MagicDNS (A/AAAA/PTR/search suffix); see [Tailscale reference](./tailscale.md#magicdns) | — |
 
 Schemes are lowercase only. honk does not reject an unknown or uppercase scheme; it treats the whole string as a UDP address. Check the spelling.
 

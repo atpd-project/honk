@@ -31,7 +31,7 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `encryption` | string? | `null` | SS/VMess 加密方式或 VLESS Encryption 客户端字符串；Shadowsocks 省略时在拨号阶段回退到 `aes-128-gcm`。见 [Encryption](#encryption)。 |
 | `packet_encoding` | `VlessUdpEncoding` | VLESS 为 `auto` | VLESS 回退编码：`auto`、`native`、`xudp` 或 `uot-v2`；规范 URI 的 `packetEncoding=none` 映射为 `native`。 |
 | `multiplex` | `VlessMultiplex` | VLESS 为 `{"protocol":"off"}` | VLESS carrier 选择：`off`、`h2` 或 `xray`；形态见 [VLESS UDP 与多路复用](#vless-udp-and-multiplexing)。 |
-| `plugin` / `plugin_opts` | string? | `null` | SIP002 插件元数据；代理插件不受支持，订阅导入会拒绝非空值。 |
+| `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 插件名称与参数。目前仅在 Shadowsocks TCP 上执行 `simple-obfs`（`obfs` / `obfs-local` / `simple-obfs`，支持 `http` 与 `tls` 模式）；其他不支持的插件会在订阅导入时跳过并在拨号阶段拒绝。 |
 | `transport` | string | `"tcp"` | 流传输：空值或 `tcp`、`ws`、`grpc`，或输入 `splithttp` 规范化成的 `xhttp`；见[流传输](#流传输)。 |
 | `tls` | bool | `false` | 流 TLS 标志；Trojan 与 AnyTLS 链接会开启它，规范 VLESS 链接保留历史上默认开启的行为。 |
 | `sni` | string? | `null` | TLS 服务端名称；非空的 `sni` 与 `peer` 必须一致，未被传输层使用的 `host` 作为回退值。 |
@@ -947,7 +947,7 @@ XHTTP 以外，未知查询 key 会被忽略，因此拼错 key 名不会报错�
 
 明文 `method:password` userinfo 中的方法本身可以是 Base64，例如 `ss://YWVzLTEyOC1nY20=:password@host:port`。无法得到方法和密码的 userinfo 会整体作为密码，方法回退到 `aes-128-gcm`。
 
-honk 不运行 Shadowsocks 插件。`plugin=name;options`、`plugin-opts` 和 `plugin_opts` 只作为元数据保留；其他 scheme 出现这些 key 会被拒绝。
+honk 会在 Shadowsocks TCP 上执行 `simple-obfs`（`obfs`、`obfs-local` 或 `simple-obfs`，`http` 或 `tls` 模式，可选 `host`/`obfs-host`），并在 `ss://` 链接上支持 `udp=0`/`1`（`network: "tcp"` 会禁用 Shadowsocks UDP）。其余 Shadowsocks 插件（`plugin=name;options`、`plugin-opts`、`plugin_opts`）不会被执行且在订阅准入和拨号阶段被拒绝；其他 scheme 出现这些 key 会被拒绝。
 
 SOCKS5 只在链接同时带有用户名和密码时提供用户名/密码认证，两者各不得超过 255 字节。
 

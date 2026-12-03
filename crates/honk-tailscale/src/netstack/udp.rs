@@ -86,9 +86,13 @@ impl UdpFrameCodec {
     }
 }
 
+/// Local address, connected remote peer, and receiver of one socket.
+type UdpBinding = (SocketAddr, SocketAddr, mpsc::Sender<Bytes>);
+
 pub(crate) struct UdpTable {
     next_port: AtomicU16,
-    sockets: Mutex<HashMap<u16, mpsc::Sender<Bytes>>>,
+    /// Replies must match the connected tuple, not just the local port.
+    sockets: Mutex<HashMap<u16, UdpBinding>>,
 }
 
 impl UdpTable {
@@ -105,18 +109,18 @@ impl UdpTable {
         dst: SocketAddr,
         mtu: u16,
         sink: Arc<dyn L3PacketSink>,
-    ) -> NetstackUdpSocket {
+    ) -> Result<NetstackUdpSocket, NetstackError> {
         let mut guard = self.sockets.lock();
-        let port = loop {
-            let p = self.next_port.fetch_add(1, Ordering::Relaxed);
-            let candidate = if p < 1024 { 32768 } else { p };
-            if !guard.contains_key(&candidate) {
-                break candidate;
-            }
-        };
+        let port = (0..=u16::MAX)
+            .map(|_| {
+                let p = self.next_port.fetch_add(1, Ordering::Relaxed);
+                1024 + p % (u16::MAX - 1024 + 1)
+            })
+            .find(|candidate| !guard.contains_key(candidate))
+            .ok_or(NetstackError::PortsExhausted)?;
         let (tx, rx) = mpsc::channel(256);
-        guard.insert(port, tx);
-        NetstackUdpSocket {
+        guard.insert(port, (SocketAddr::new(src_ip, port), dst, tx));
+        Ok(NetstackUdpSocket {
             src_ip,
             local_port: port,
             dst,
@@ -124,13 +128,20 @@ impl UdpTable {
             sink,
             table: self.clone(),
             rx: tokio::sync::Mutex::new(rx),
-        }
+        })
     }
 
-    pub(crate) fn deliver(&self, dst_port: u16, payload: &[u8]) {
-        if let Some(tx) = self.sockets.lock().get(&dst_port).cloned() {
-            let _ = tx.try_send(Bytes::copy_from_slice(payload));
-        }
+    pub(crate) fn is_bound(&self, local: SocketAddr, remote: SocketAddr) -> bool {
+        matches!(self.sockets.lock().get(&local.port()), Some((bound, peer, _)) if *bound == local && *peer == remote)
+    }
+
+    pub(crate) fn deliver(&self, local: SocketAddr, remote: SocketAddr, payload: &[u8]) -> bool {
+        let tx = match self.sockets.lock().get(&local.port()) {
+            Some((bound, peer, tx)) if *bound == local && *peer == remote => tx.clone(),
+            _ => return false,
+        };
+        let _ = tx.try_send(Bytes::copy_from_slice(payload));
+        true
     }
 }
 

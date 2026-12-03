@@ -7,6 +7,8 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 mod fixtures;
+#[cfg(feature = "tailscale")]
+mod magic_dns;
 mod singleflight;
 mod snapshots;
 mod tcp;

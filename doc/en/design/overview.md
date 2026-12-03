@@ -20,15 +20,16 @@ The configuration syntax and TC datapath derive from dae and stay dae-compatible
 
 ## Crate map
 
-The root workspace contains six crates. `honk-ebpf` is a separate Cargo project because it targets `bpfel-unknown-none`; it is excluded from the workspace and keeps its own `Cargo.lock`.
+The root workspace contains seven crates. `honk-ebpf` is a separate Cargo project because it targets `bpfel-unknown-none`; it is excluded from the workspace and keeps its own `Cargo.lock`.
 
 | Crate | Workspace | Responsibility |
 | --- | --- | --- |
 | `honk-config` | member | Shared configuration model, dae-syntax parser, include handling, share-link parsing, and subscription decoding. |
 | `honk-ebpf-common` | member | `no_std`, `#[repr(C)]` constants and ABI types shared by kernel programs and userspace map writers. |
 | `honk-nfqueue` | member | Raw `NETLINK_NETFILTER` queue `320`, verdict ownership, and the owned nftables transaction. |
+| `honk-tailscale` | member | Pure-Rust zero-TUN Tailscale/Headscale client (`ts2021` Noise/H2 control, DERP, STUN/Disco, `gotatun` WireGuard, and sharded `stack_go` TCP+BBR/UDP netstack). |
 | `honk-outbound` | member | Protocol handlers, per-node runtimes, outbound groups, health state, URLTest probing, and the always-compiled Score scorer. |
-| `honk-core` | member | Engine library and binary: eBPF/NFQUEUE runtime, control plane, DNS, routing, relay, and Clash API. |
+| `honk-core` | member | Engine library and binary: eBPF/NFQUEUE runtime, control plane, DNS, Tailscale supervisor, routing, relay, and Clash API. |
 | `honk-tool` | member | CLI toolbox for subscription/node probing, datapath diagnostics, pinned-map inspection, and geo-asset queries. |
 | `honk-ebpf` | excluded | TC, `sk_lookup`, and cgroup eBPF programs; built separately and embedded into `honk-core` when real eBPF is enabled. |
 
@@ -39,6 +40,8 @@ flowchart LR
   COMMON[honk-ebpf-common] --> CORE
   COMMON --> OUT
   COMMON --> EBPF[honk-ebpf]
+  TS[honk-tailscale] -->|optional tailscale feature| CORE
+  TS -->|optional tailscale feature| OUT
   CORE --> OUT
   CORE -->|optional ebpf feature| NFQ[honk-nfqueue]
   CORE -->|build.rs embeds object| EBPF
@@ -142,7 +145,7 @@ flowchart TB
 
 ## Build features and mock mode
 
-`honk-core` defaults to `clash-api`, `jemalloc`, and `rprx`; real eBPF is opt-in.
+`honk-core` defaults to `clash-api`, `jemalloc`, `rprx`, and `tailscale`; real eBPF is opt-in.
 
 | Feature | Default | Effect |
 | --- | --- | --- |
@@ -152,6 +155,7 @@ flowchart TB
 | `native-ui` | no | Includes `native-api` and embeds assets from the pinned doona distribution for `ui: embedded`. `ui: embedded-lite` selects the lighter doona lite edition (preview) with the same feature requirement. No runtime extraction, download, or frontend build. |
 | `jemalloc` | yes | Pulls in `tikv-jemallocator` and installs jemalloc as the `honk-core` binary allocator; the crate builds jemalloc from C source. On Linux, startup disables transparent huge pages for the process before starting Tokio. Runtime options use `_RJEM_MALLOC_CONF`, not `MALLOC_CONF`, because the crate prefixes jemalloc symbols with `_rjem_`. |
 | `rprx` | yes | Enables `honk-outbound/rprx`, which registers the VLESS and VMess handlers, including the supported VLESS Encryption and `xtls-rprx-vision` paths. |
+| `tailscale` | yes | Enables `honk-outbound/tailscale` and links `honk-tailscale` for pure-Rust zero-TUN Tailscale/Headscale outbounds, MagicDNS, `exit_node`, and inbound forwarding; see [Tailscale design](./tailscale.md). |
 
 `mock-ebpf` is not a Cargo feature. A build without `ebpf` uses `MockEbpfBackend`, and `--mock-ebpf` selects the unprivileged development path explicitly. If `global.nfqueue_enable = true` is requested, startup logs a warning and disables NFQUEUE staging for that process. The config file is unchanged.
 
@@ -166,4 +170,5 @@ When embedding eBPF, `build.rs` rebuilds with the kernel crate's pinned compiler
 
 - [Configuration guide](../configuration.md)
 - [Datapath design](./datapath.md)
+- [Tailscale design](./tailscale.md)
 - [Global configuration reference](../reference/global.md)

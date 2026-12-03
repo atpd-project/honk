@@ -34,7 +34,7 @@ pub struct BbrState {
     pub cwnd_gain: f64,
     pub cwnd_bytes: usize,
     mss: usize,
-    next_send_time_ms: u64,
+    next_send_at_ms: f64,
 }
 
 impl BbrState {
@@ -55,12 +55,18 @@ impl BbrState {
             cwnd_gain: 2.0,
             cwnd_bytes: init_cwnd,
             mss,
-            next_send_time_ms: now_ms,
+            next_send_at_ms: now_ms as f64,
         }
     }
 
     /// Update bandwidth/RTT estimates on newly acknowledged bytes and advance BBR phase.
-    pub fn on_ack(&mut self, newly_acked: usize, rtt_ms: Option<u64>, inflight: usize, now_ms: u64) {
+    pub fn on_ack(
+        &mut self,
+        newly_acked: usize,
+        rtt_ms: Option<u64>,
+        inflight: usize,
+        now_ms: u64,
+    ) {
         if let Some(rtt) = rtt_ms {
             let rtt = rtt.max(1);
             if self.min_rtt_ms == 0
@@ -85,7 +91,11 @@ impl BbrState {
             }
         }
 
-        let eff_rtt = if self.min_rtt_ms == 0 { 20 } else { self.min_rtt_ms };
+        let eff_rtt = if self.min_rtt_ms == 0 {
+            20
+        } else {
+            self.min_rtt_ms
+        };
         let bdp = self.btl_bw_bps * (eff_rtt as f64 / 1000.0);
 
         match self.phase {
@@ -148,16 +158,23 @@ impl BbrState {
 
     /// Check whether a packet of `bytes` may be sent at `now_ms`, advancing the pacer credit.
     pub fn check_and_consume_pacing(&mut self, bytes: usize, now_ms: u64) -> Option<u64> {
-        if now_ms < self.next_send_time_ms {
-            return Some(self.next_send_time_ms);
+        let now = now_ms as f64;
+        if now < self.next_send_at_ms {
+            return Some(self.next_send_at_ms.ceil() as u64);
         }
-        let interval_ms = ((bytes as f64 / self.pacing_rate_bps()) * 1000.0).ceil() as u64;
-        self.next_send_time_ms = now_ms + interval_ms.min(50);
+        let interval_ms = (bytes as f64 / self.pacing_rate_bps()) * 1000.0;
+        // Fractional credit with one tick of burst: rounding each send up to a
+        // whole millisecond would cap a flow at one segment per millisecond.
+        self.next_send_at_ms = self.next_send_at_ms.max(now - 1.0) + interval_ms.min(50.0);
         None
     }
 
     pub fn rto(&self) -> Duration {
-        let eff_rtt = if self.min_rtt_ms == 0 { 20 } else { self.min_rtt_ms };
+        let eff_rtt = if self.min_rtt_ms == 0 {
+            20
+        } else {
+            self.min_rtt_ms
+        };
         Duration::from_millis((eff_rtt * 3).clamp(40, 1000))
     }
 }

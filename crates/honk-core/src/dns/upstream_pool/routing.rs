@@ -103,7 +103,7 @@ pub(super) fn target_context(entry: &UpstreamEntry, target: SocketAddr) -> Score
     // the node), while DoQ/DoH3 run QUIC over the leaf's PacketTransport.
     // Direct dials never reach this context.
     let (network, probe_domain) = match entry.protocol {
-        DnsProtocol::Udp => (SelectionNetwork::Tcp, ProbeDomain::Tcp),
+        DnsProtocol::Udp | DnsProtocol::Tailscale => (SelectionNetwork::Tcp, ProbeDomain::Tcp),
         DnsProtocol::Quic | DnsProtocol::H3 => (SelectionNetwork::Udp, ProbeDomain::DataUdp),
         DnsProtocol::Tcp | DnsProtocol::Tls | DnsProtocol::Https => {
             (SelectionNetwork::Tcp, ProbeDomain::Tcp)
@@ -312,7 +312,9 @@ impl UpstreamPool {
 
         let host_is_ip = entry.endpoint.host.parse::<IpAddr>().is_ok();
         let protocol = match entry.protocol {
-            DnsProtocol::Udp | DnsProtocol::Quic | DnsProtocol::H3 => "udp",
+            DnsProtocol::Udp | DnsProtocol::Quic | DnsProtocol::H3 | DnsProtocol::Tailscale => {
+                "udp"
+            }
             DnsProtocol::Tcp | DnsProtocol::Tls | DnsProtocol::Https => "tcp",
         };
         let connection = ConnectionInfo {

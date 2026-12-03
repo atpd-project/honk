@@ -1037,6 +1037,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "crypto_box"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16182b4f39a82ec8a6851155cc4c0cda3065bb1db33651726a29e1951de0f009"
+dependencies = [
+ "aead 0.5.2",
+ "crypto_secretbox",
+ "curve25519-dalek",
+ "salsa20",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "crypto_secretbox"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9d6cf87adf719ddf43a805e92c6870a531aedda35ff640442cbaf8674e141e1"
+dependencies = [
+ "aead 0.5.2",
+ "cipher 0.4.4",
+ "generic-array",
+ "poly1305 0.8.0",
+ "salsa20",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "ctr"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1487,6 +1516,7 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+ "zeroize",
 ]
 
 [[package]]
@@ -1768,6 +1798,7 @@ dependencies = [
  "honk-ebpf-common",
  "honk-nfqueue",
  "honk-outbound",
+ "honk-tailscale",
  "http",
  "hyper",
  "hyper-util",
@@ -1862,6 +1893,7 @@ dependencies = [
  "hmac 0.13.0",
  "honk-config",
  "honk-ebpf-common",
+ "honk-tailscale",
  "http",
  "libc",
  "lru",
@@ -1898,9 +1930,10 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
- "blake2",
+ "boring",
  "bytes",
  "chacha20poly1305 0.11.0",
+ "crypto_box",
  "gotatun",
  "h2",
  "http",
@@ -1911,6 +1944,7 @@ dependencies = [
  "serde",
  "serde_json",
  "snow",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3529,6 +3563,15 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "salsa20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97a22f5af31f73a954c10289c93e8a50cc23d971e80ee446f1f6f7137a088213"
+dependencies = [
+ "cipher 0.4.4",
+]
 
 [[package]]
 name = "same-file"

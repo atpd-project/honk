@@ -43,6 +43,8 @@ pub mod state;
 pub mod stats;
 pub mod subscription;
 mod sysctl;
+#[cfg(feature = "tailscale")]
+pub mod tailscale;
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -564,6 +566,7 @@ fn running_instance_pid_file(
     read_instance_pid(file, path)
 }
 
+#[cfg(test)]
 fn running_instance_pid(path: &std::path::Path) -> anyhow::Result<libc::pid_t> {
     let file = std::fs::File::open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -1527,9 +1530,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     dns_upstream_pool.set_group_manager(Some(control_plane.group_manager()));
     dns_upstream_pool.set_traffic_router(Some(control_plane.traffic_router()));
     info!("DNS upstream pool attached to SharedGroupManager + traffic Router");
-    // The initial runtime owns the pool now; keeping this handle would pin the
-    // startup traffic router snapshot after that runtime retires.
-    drop(dns_upstream_pool);
 
     // Runtime state (selector choices, clash mode): with
     // `experimental.cache_file` enabled, imports a legacy cache.db, restores
@@ -1537,6 +1537,41 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     control_plane
         .init_cache_db(state_db.clone(), Some(legacy_cache))
         .await;
+
+    #[cfg(feature = "tailscale")]
+    let tailscale_manager = {
+        let config_handle = control_plane.config_handle();
+        let cfg = config_handle.read().await;
+        if cfg.tailscales.is_empty() {
+            None
+        } else {
+            let alive = control_plane.alive_set();
+            let shared_outbounds = download_route::SharedOutbounds {
+                router: control_plane.traffic_router(),
+                config: Arc::clone(&config_handle),
+                group_manager: control_plane.group_manager(),
+                proxy_registry: control_plane.proxy_registry(),
+                runtime_registry: control_plane.runtime_registry(),
+            };
+            let manager = tailscale::TailscaleManager::start_all_with_outbounds(
+                &cfg,
+                state_db.clone(),
+                Some(shared_outbounds),
+                Arc::new(move |_| {
+                    alive.notify_policy_change();
+                }),
+            )
+            .await?;
+            manager.register_outbounds(&control_plane.proxy_registry());
+            dns_upstream_pool.sync_tailscale_manager(&manager);
+            drop(cfg);
+            control_plane.set_tailscale_manager(Arc::clone(&manager));
+            Some(manager)
+        }
+    };
+    // The initial runtime owns the pool now; keeping this handle would pin the
+    // startup traffic router snapshot after that runtime retires.
+    drop(dns_upstream_pool);
 
     #[cfg(feature = "clash-api")]
     let clash_cfg = control_plane
@@ -1826,6 +1861,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let _ = sig_handle.await;
     let _ = sighup_handle.await;
     let subscription_result = subscription_supervisor.shutdown().await;
+    #[cfg(feature = "tailscale")]
+    if let Some(manager) = &tailscale_manager {
+        manager.shutdown().await;
+    }
     info!("honk-core stopped");
 
     control_result?;

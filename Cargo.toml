@@ -92,6 +92,7 @@ aes-gcm = "0.11"
 aes = "0.9"
 chacha20 = "0.10"
 chacha20poly1305 = "0.11"
+crypto_box = { version = "0.9", default-features = false, features = ["alloc", "salsa20"] }
 sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
@@ -106,7 +107,7 @@ subtle = "2.6.1"
 ring = "0.17"
 x25519-dalek = { version = "2", default-features = false, features = ["static_secrets"] }
 gotatun = { version = "0.10.3", default-features = false, features = ["ring"] }
-snow = { version = "0.10", default-features = false, features = ["ring-accelerated", "use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom"] }
+snow = { version = "0.10", default-features = false, features = ["ring-accelerated", "use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "risky-raw-split"] }
 
 # Networking
 socket2 = { version = "0.6", features = ["all"] }

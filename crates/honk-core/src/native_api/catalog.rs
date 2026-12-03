@@ -147,7 +147,9 @@ pub(super) fn is_inline_node(node: &honk_config::node::Node) -> bool {
     node.subscription_id.is_none()
         && !matches!(
             node.protocol(),
-            honk_config::types::NodeProtocol::Direct | honk_config::types::NodeProtocol::Block
+            honk_config::types::NodeProtocol::Direct
+                | honk_config::types::NodeProtocol::Block
+                | honk_config::types::NodeProtocol::Tailscale
         )
 }
 

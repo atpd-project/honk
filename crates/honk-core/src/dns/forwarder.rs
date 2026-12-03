@@ -504,7 +504,7 @@ mod message {
 }
 mod prefetch;
 mod resolution;
-mod response {
+pub(in crate::dns) mod response {
     use std::net::IpAddr;
 
     use super::message::extract_answer_ips;
@@ -538,7 +538,7 @@ mod response {
         make_address_response(raw_query, query, &[], 0)
     }
 
-    pub(super) fn make_address_response(
+    pub(in crate::dns) fn make_address_response(
         raw_query: &[u8],
         query: &QueryContext,
         addresses: &[IpAddr],
@@ -570,7 +570,7 @@ mod response {
 
     /// The header and question of a local answer with `rcode` and empty
     /// sections, plus a compression pointer to the question name.
-    pub(super) fn response_prefix(
+    pub(in crate::dns) fn response_prefix(
         raw_query: &[u8],
         query: &QueryContext,
         rcode: u8,
@@ -600,7 +600,7 @@ mod response {
         (response, (0xc000 | question_offset).to_be_bytes())
     }
 
-    pub(super) fn append_edns(response: &mut Vec<u8>, query: &QueryContext, rcode: u16) {
+    pub(in crate::dns) fn append_edns(response: &mut Vec<u8>, query: &QueryContext, rcode: u16) {
         if let Some(edns) = query
             .edns()
             .filter(|edns| edns.version() == 0 || rcode > 15)

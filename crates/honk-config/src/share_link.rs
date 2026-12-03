@@ -260,7 +260,8 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
             | OutboundConfig::Snell(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
-            | OutboundConfig::Chain(_) => {}
+            | OutboundConfig::Chain(_)
+            | OutboundConfig::Tailscale => {}
         }
     }
     Ok(node)

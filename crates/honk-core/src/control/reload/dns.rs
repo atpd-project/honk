@@ -111,6 +111,10 @@ impl ControlPlane {
             .with_traffic_router_snapshot(router),
         );
         dns_upstream_pool.set_runtime_generation(runtime_generation)?;
+        #[cfg(feature = "tailscale")]
+        if let Some(manager) = self.tailscale_manager() {
+            dns_upstream_pool.sync_tailscale_manager(manager);
+        }
         let forwarder = Arc::new(
             crate::dns::forwarder::DnsForwarder::new(
                 Arc::clone(&dns_upstream_pool) as Arc<dyn crate::dns::forwarder::DnsUpstreamPool>,

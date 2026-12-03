@@ -302,6 +302,7 @@ pub enum OutboundConfig {
     Direct,
     Block,
     Chain(ChainConfig),
+    Tailscale,
 }
 
 impl Default for OutboundConfig {
@@ -326,6 +327,7 @@ impl OutboundConfig {
             NodeProtocol::Direct => Self::Direct,
             NodeProtocol::Block => Self::Block,
             NodeProtocol::Chain => Self::Chain(ChainConfig::new(Vec::new())),
+            NodeProtocol::Tailscale => Self::Tailscale,
         }
     }
 
@@ -344,6 +346,7 @@ impl OutboundConfig {
             Self::Direct => NodeProtocol::Direct,
             Self::Block => NodeProtocol::Block,
             Self::Chain(_) => NodeProtocol::Chain,
+            Self::Tailscale => NodeProtocol::Tailscale,
         }
     }
 
@@ -361,7 +364,8 @@ impl OutboundConfig {
             | Self::Snell(_)
             | Self::Direct
             | Self::Block
-            | Self::Chain(_) => None,
+            | Self::Chain(_)
+            | Self::Tailscale => None,
         }
     }
 
@@ -379,7 +383,8 @@ impl OutboundConfig {
             | Self::Snell(_)
             | Self::Direct
             | Self::Block
-            | Self::Chain(_) => None,
+            | Self::Chain(_)
+            | Self::Tailscale => None,
         }
     }
 
@@ -483,7 +488,7 @@ impl OutboundConfig {
                     config.mode.as_deref().unwrap_or(""),
                 ])
             }
-            Self::Direct | Self::Block | Self::Chain(_) => String::new(),
+            Self::Direct | Self::Block | Self::Chain(_) | Self::Tailscale => String::new(),
         }
     }
 

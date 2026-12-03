@@ -434,6 +434,26 @@ impl Tunnel<'_> {
         Ok(proxy?.stream)
     }
 
+    #[cfg(feature = "tailscale")]
+    pub(crate) async fn dial_with_guard(
+        mut self,
+    ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<EphemeralRuntimeGuard>)> {
+        let res = self.dial().await;
+        let guard = match &mut self.via {
+            TunnelVia::Node { guard, .. } => guard.take(),
+            TunnelVia::Route { .. } => None,
+        };
+        match res {
+            Ok(stream) => Ok((stream, guard)),
+            Err(err) => {
+                if let Some(mut guard) = guard {
+                    let _ = guard.close().await;
+                }
+                Err(err)
+            }
+        }
+    }
+
     pub(crate) async fn close(mut self) -> anyhow::Result<()> {
         if let TunnelVia::Node {
             guard: Some(guard), ..

@@ -105,7 +105,7 @@ fn download_tls() -> (Arc<rustls::ServerConfig>, bool) {
         std::fs::write(path, root.der()).unwrap();
     }
     let mut config = rustls::ServerConfig::builder_with_provider(
-        rustls::crypto::aws_lc_rs::default_provider().into(),
+        rustls::crypto::ring::default_provider().into(),
     )
     .with_safe_default_protocol_versions()
     .unwrap()

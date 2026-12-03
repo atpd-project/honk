@@ -1695,7 +1695,7 @@ mod tests {
         }
         use tokio_rustls::rustls::{
             self,
-            crypto::{CryptoProvider, aws_lc_rs},
+            crypto::{CryptoProvider, ring},
         };
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1726,7 +1726,7 @@ mod tests {
                 assert_eq!(archive_bytes(archive).await, b"done");
                 CryptoProvider {
                     cipher_suites: Vec::new(),
-                    ..aws_lc_rs::default_provider()
+                    ..ring::default_provider()
                 }
                 .install_default()
                 .unwrap();

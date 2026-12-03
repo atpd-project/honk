@@ -1,0 +1,396 @@
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::{Response, StatusCode};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::mpsc;
+
+use super::noise::{NoiseStream, TS2021_UPGRADE_PROTOCOL};
+use super::types::{
+    DerpMap, DerpNode, DerpRegion, WireDnsConfig, WireMapRequest, WireMapResponse, WireNode,
+    WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
+};
+use super::*;
+use crate::keys::{KeyPair32, NodeIdentity};
+use crate::transport::{AsyncReadWrite, MarkedDirectTransport, TailscaleTransport};
+
+#[derive(Clone)]
+struct RecordingTransport {
+    tcp_calls: Arc<AtomicUsize>,
+    inner: MarkedDirectTransport,
+}
+
+impl RecordingTransport {
+    fn new() -> Self {
+        Self {
+            tcp_calls: Arc::new(AtomicUsize::new(0)),
+            inner: MarkedDirectTransport::new(0x100, None),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TailscaleTransport for RecordingTransport {
+    async fn connect_tcp(
+        &self,
+        addr: SocketAddr,
+        timeout: Duration,
+    ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        self.tcp_calls.fetch_add(1, Ordering::Relaxed);
+        self.inner.connect_tcp(addr, timeout).await
+    }
+
+    async fn bind_udp(&self, ipv6: bool) -> io::Result<Arc<UdpSocket>> {
+        self.inner.bind_udp(ipv6).await
+    }
+}
+
+async fn read_http_head(stream: &mut TcpStream) -> io::Result<String> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof before headers"));
+        }
+        buf.push(tmp[0]);
+        if buf.len() > 16 * 1024 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "header too large"));
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn encode_map_frame(msg: &WireMapResponse) -> Bytes {
+    let json = serde_json::to_vec(msg).unwrap();
+    let mut out = Vec::with_capacity(4 + json.len());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&json);
+    Bytes::from(out)
+}
+
+struct MockControlConfig {
+    prefix: &'static str,
+    require_auth_url: bool,
+    emit_delta: bool,
+}
+
+async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 32]) {
+    let server_key = KeyPair32::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let priv_bytes = server_key.private;
+    let pub_bytes = server_key.public;
+
+    tokio::spawn(async move {
+        let auth_polls = Arc::new(AtomicUsize::new(0));
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let prefix = cfg.prefix;
+            let require_auth_url = cfg.require_auth_url;
+            let emit_delta = cfg.emit_delta;
+            let auth_polls = auth_polls.clone();
+            tokio::spawn(async move {
+                let Ok(req) = read_http_head(&mut stream).await else {
+                    return;
+                };
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with(&format!("GET {prefix}/key?")) {
+                    let body = format!(
+                        r#"{{"publicKey":"{}"}}"#,
+                        encode_prefixed_hex_key("mkey:", &pub_bytes)
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                if first_line.starts_with(&format!("POST {prefix}/ts2021"))
+                    && req
+                        .to_ascii_lowercase()
+                        .contains(&format!("upgrade: {TS2021_UPGRADE_PROTOCOL}"))
+                {
+                    let resp = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {TS2021_UPGRADE_PROTOCOL}\r\n\r\n"
+                    );
+                    if stream.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    let Ok(noise) = NoiseStream::accept_server(stream, &priv_bytes).await else {
+                        return;
+                    };
+                    let Ok(mut conn) = h2::server::handshake(noise).await else {
+                        return;
+                    };
+                    while let Some(Ok((req, mut respond))) = conn.accept().await {
+                        let req_path = req.uri().path().to_owned();
+                        let mut req_body = req.into_body();
+                        let mut payload = Vec::new();
+                        while let Some(Ok(chunk)) = req_body.data().await {
+                            let _ = req_body.flow_control().release_capacity(chunk.len());
+                            payload.extend_from_slice(&chunk);
+                        }
+                        if req_path == format!("{prefix}/machine/register") {
+                            let reg: WireRegisterRequest = serde_json::from_slice(&payload).unwrap();
+                            let poll_num = auth_polls.fetch_add(1, Ordering::SeqCst);
+                            let resp_json = if require_auth_url
+                                && reg.followup.is_none()
+                                && poll_num == 0
+                            {
+                                WireRegisterResponse {
+                                    machine_authorized: false,
+                                    node_key_expired: false,
+                                    auth_url: Some("https://login.tailscale.com/a/mock-123".into()),
+                                }
+                            } else {
+                                WireRegisterResponse {
+                                    machine_authorized: true,
+                                    node_key_expired: false,
+                                    auth_url: None,
+                                }
+                            };
+                            let resp_bytes = Bytes::from(serde_json::to_vec(&resp_json).unwrap());
+                            let http_resp = Response::builder()
+                                .status(StatusCode::OK)
+                                .body(())
+                                .unwrap();
+                            let mut send = respond.send_response(http_resp, false).unwrap();
+                            let _ = send.send_data(resp_bytes, true);
+                        } else if req_path == format!("{prefix}/machine/map") {
+                            let _map_req: WireMapRequest = serde_json::from_slice(&payload).unwrap();
+                            let peer1 = WireNode {
+                                id: 101,
+                                name: "nas.tailnet.ts.net.".into(),
+                                key: encode_prefixed_hex_key("nodekey:", &KeyPair32::generate().public),
+                                disco_key: Some(encode_prefixed_hex_key(
+                                    "discokey:",
+                                    &KeyPair32::generate().public,
+                                )),
+                                addresses: vec!["100.64.0.2/32".into()],
+                                allowed_ips: vec!["100.64.0.2/32".into()],
+                                endpoints: vec!["198.51.100.2:41641".into()],
+                                derp: Some("127.3.3.40:1".into()),
+                                online: Some(true),
+                            };
+                            let initial = WireMapResponse {
+                                keep_alive: false,
+                                node: Some(WireNode {
+                                    id: 100,
+                                    name: "honk.tailnet.ts.net.".into(),
+                                    key: encode_prefixed_hex_key(
+                                        "nodekey:",
+                                        &KeyPair32::generate().public,
+                                    ),
+                                    addresses: vec!["100.64.0.1/32".into(), "fd7a:115c:a1e0::1/128".into()],
+                                    ..Default::default()
+                                }),
+                                peers: Some(vec![peer1]),
+                                derp_map: Some(DerpMap {
+                                    regions: [(
+                                        1u16,
+                                        DerpRegion {
+                                            region_id: 1,
+                                            region_code: "mock".into(),
+                                            region_name: "Mock".into(),
+                                            nodes: vec![DerpNode {
+                                                name: "1a".into(),
+                                                region_id: 1,
+                                                host_name: "127.0.0.1".into(),
+                                                stun_port: 3478,
+                                                derp_port: 443,
+                                                ipv4: Some("127.0.0.1".into()),
+                                                ipv6: None,
+                                                insecure_for_tests: true,
+                                            }],
+                                        },
+                                    )]
+                                    .into_iter()
+                                    .collect(),
+                                }),
+                                dns_config: Some(WireDnsConfig {
+                                    domains: vec!["tailnet.ts.net".into()],
+                                    magic_dns_suffix: Some("tailnet.ts.net".into()),
+                                }),
+                                domain: Some("tailnet.ts.net".into()),
+                                ..Default::default()
+                            };
+
+                            let http_resp = Response::builder()
+                                .status(StatusCode::OK)
+                                .body(())
+                                .unwrap();
+                            let mut send = respond.send_response(http_resp, false).unwrap();
+                            let _ = send.send_data(encode_map_frame(&initial), !emit_delta);
+
+                            if emit_delta {
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                                let peer2 = WireNode {
+                                    id: 102,
+                                    name: "db.tailnet.ts.net.".into(),
+                                    key: encode_prefixed_hex_key(
+                                        "nodekey:",
+                                        &KeyPair32::generate().public,
+                                    ),
+                                    addresses: vec!["100.64.0.3/32".into()],
+                                    allowed_ips: vec!["100.64.0.3/32".into()],
+                                    ..Default::default()
+                                };
+                                let delta = WireMapResponse {
+                                    peers_changed: Some(vec![peer2]),
+                                    ..Default::default()
+                                };
+                                let _ = send.send_data(encode_map_frame(&delta), true);
+                            }
+                        } else {
+                            let http_resp = Response::builder()
+                                .status(StatusCode::NOT_FOUND)
+                                .body(())
+                                .unwrap();
+                            let _ = respond.send_response(http_resp, true);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (addr, server_key.public)
+}
+
+#[tokio::test]
+async fn ts2021_noise_upgrade_and_register_with_auth_key() {
+    let (addr, _) = spawn_mock_ts2021_server(MockControlConfig {
+        prefix: "",
+        require_auth_url: false,
+        emit_delta: false,
+    })
+    .await;
+    let transport = Arc::new(RecordingTransport::new());
+    let mut session = ControlSession::new(
+        ControlConfig {
+            control_url: format!("http://{addr}"),
+            hostname: "honk-node".into(),
+            auth_key: Some("tskey-auth-test".into()),
+            ephemeral: false,
+        },
+        NodeIdentity::generate(),
+        transport.clone(),
+    );
+    let (tx, mut rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = session.run(tx).await;
+    });
+    let mut saw_auth = false;
+    let mut saw_map = false;
+    for _ in 0..4 {
+        let ev = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("control event timeout")
+            .expect("channel closed");
+        match ev {
+            ControlEvent::Auth(AuthEvent::Authenticated) => saw_auth = true,
+            ControlEvent::Map(snap) if !snap.self_addresses.is_empty() => saw_map = true,
+            _ => {}
+        }
+        if saw_auth && saw_map {
+            break;
+        }
+    }
+    assert!(saw_auth && saw_map, "expected Authenticated + MapSnapshot");
+    assert!(transport.tcp_calls.load(Ordering::Relaxed) >= 2);
+}
+
+#[tokio::test]
+async fn ts2021_emits_auth_url_and_waits_for_completion() {
+    let (addr, _) = spawn_mock_ts2021_server(MockControlConfig {
+        prefix: "",
+        require_auth_url: true,
+        emit_delta: false,
+    })
+    .await;
+    let transport = Arc::new(RecordingTransport::new());
+    let mut session = ControlSession::new(
+        ControlConfig {
+            control_url: format!("http://{addr}"),
+            hostname: "honk-node".into(),
+            auth_key: None,
+            ephemeral: false,
+        },
+        NodeIdentity::generate(),
+        transport,
+    );
+    let (tx, mut rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = session.run(tx).await;
+    });
+
+    let ev = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("AuthURL event timeout")
+        .expect("channel closed");
+    assert!(matches!(
+        ev,
+        ControlEvent::Auth(AuthEvent::NeedsInteractiveAuth { .. })
+    ));
+
+    let ev2 = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("follow-up Authenticated timeout")
+        .expect("channel closed");
+    assert!(matches!(ev2, ControlEvent::Auth(AuthEvent::Authenticated)));
+}
+
+#[tokio::test]
+async fn ts2021_headscale_custom_control_url_and_map_delta() {
+    let (addr, _) = spawn_mock_ts2021_server(MockControlConfig {
+        prefix: "/hs",
+        require_auth_url: false,
+        emit_delta: true,
+    })
+    .await;
+    let transport = Arc::new(RecordingTransport::new());
+    let mut session = ControlSession::new(
+        ControlConfig {
+            control_url: format!("http://{addr}/hs"),
+            hostname: "honk-hs".into(),
+            auth_key: Some("tskey-headscale".into()),
+            ephemeral: true,
+        },
+        NodeIdentity::generate(),
+        transport,
+    );
+    let (tx, mut rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = session.run(tx).await;
+    });
+
+    let mut peer_counts = Vec::new();
+    for _ in 0..5 {
+        let ev = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("delta timeout")
+            .expect("channel closed");
+        if let ControlEvent::Map(snap) = ev {
+            peer_counts.push(snap.peers.len());
+            if peer_counts.len() >= 2 {
+                break;
+            }
+        }
+    }
+    assert!(
+        peer_counts.len() >= 2,
+        "expected initial + delta map snapshots"
+    );
+    assert_eq!(peer_counts[0], 1);
+    assert_eq!(peer_counts[1], 2);
+}

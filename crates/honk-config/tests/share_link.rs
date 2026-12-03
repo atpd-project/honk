@@ -313,6 +313,25 @@ fn test_ss_with_plugin() {
         ss.plugin_opts.as_deref(),
         Some("obfs=http;obfs-host=example.com")
     );
+    assert_eq!(ss.network, None);
+
+    let udp_off = Node::from_share_link(
+        "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=simple-obfs%3Bobfs%3Dhttp%3Bobfs-host%3D61ba37b21e.m.ctrip.com&udp=0#ss-udp0",
+    )
+    .unwrap();
+    assert_eq!(udp_off.network(), Some("tcp"));
+    assert!(
+        Node::from_share_link(
+            "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=simple-obfs%3Bobfs%3Dquic#bad-mode",
+        )
+        .is_err()
+    );
+    assert!(
+        Node::from_share_link(
+            "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=obfs%3Bobfs%3Dhttp&udp=maybe#bad-udp",
+        )
+        .is_err()
+    );
 }
 
 #[test]

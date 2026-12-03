@@ -181,12 +181,134 @@ pub struct QuicOptions {
     pub mtu: Option<u16>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimpleObfsMode {
+    Http,
+    Tls,
+}
+
+impl SimpleObfsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Tls => "tls",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimpleObfsConfig {
+    pub mode: SimpleObfsMode,
+    pub host: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShadowsocksPlugin {
+    None,
+    SimpleObfs(SimpleObfsConfig),
+    Unsupported,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShadowsocksConfig {
     pub password: Option<String>,
     pub encryption: Option<String>,
     pub plugin: Option<String>,
     pub plugin_opts: Option<String>,
+    pub network: Option<String>,
+}
+
+impl ShadowsocksConfig {
+    /// Parse `plugin` and `plugin_opts`, normalizing `obfs` / `obfs-local` / `simple-obfs`
+    /// while leaving other plugin names as `Unsupported` metadata.
+    pub fn resolve_plugin(&self) -> Result<ShadowsocksPlugin, &'static str> {
+        let plugin = self
+            .plugin
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let opts = self
+            .plugin_opts
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let Some(plugin) = plugin else {
+            if opts.is_some() {
+                return Err("shadowsocks: plugin_opts requires plugin");
+            }
+            return Ok(ShadowsocksPlugin::None);
+        };
+        if !matches!(
+            plugin.to_ascii_lowercase().as_str(),
+            "obfs" | "obfs-local" | "simple-obfs"
+        ) {
+            return Ok(ShadowsocksPlugin::Unsupported);
+        }
+        let mut mode = None;
+        let mut host: Option<String> = None;
+        if let Some(opts) = opts {
+            for part in opts
+                .split(';')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+            {
+                let Some((key, value)) = part.split_once('=') else {
+                    return Err("shadowsocks: invalid simple-obfs option; expected key=value");
+                };
+                let value = value.trim();
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "obfs" | "mode" => {
+                        let parsed = match value.to_ascii_lowercase().as_str() {
+                            "http" => SimpleObfsMode::Http,
+                            "tls" => SimpleObfsMode::Tls,
+                            _ => {
+                                return Err("shadowsocks: simple-obfs mode must be http or tls");
+                            }
+                        };
+                        if mode.is_some_and(|existing| existing != parsed) {
+                            return Err("shadowsocks: conflicting simple-obfs modes");
+                        }
+                        mode = Some(parsed);
+                    }
+                    "obfs-host" | "host" => {
+                        if !value.is_empty() {
+                            if !is_valid_obfs_host(value) {
+                                return Err("shadowsocks: invalid simple-obfs host");
+                            }
+                            if host.as_deref().is_some_and(|existing| existing != value) {
+                                return Err("shadowsocks: conflicting simple-obfs hosts");
+                            }
+                            host = Some(value.to_string());
+                        }
+                    }
+                    _ => return Err("shadowsocks: unsupported simple-obfs option"),
+                }
+            }
+        }
+        let mode = mode.ok_or("shadowsocks: simple-obfs requires obfs mode (http or tls)")?;
+        Ok(ShadowsocksPlugin::SimpleObfs(SimpleObfsConfig {
+            mode,
+            host,
+        }))
+    }
+
+    pub fn simple_obfs(&self) -> Result<Option<SimpleObfsConfig>, &'static str> {
+        match self.resolve_plugin()? {
+            ShadowsocksPlugin::SimpleObfs(config) => Ok(Some(config)),
+            ShadowsocksPlugin::None | ShadowsocksPlugin::Unsupported => Ok(None),
+        }
+    }
+
+    pub fn validate_plugin(&self) -> Result<(), &'static str> {
+        self.resolve_plugin().map(|_| ())
+    }
+
+    pub fn format_simple_obfs_opts(mode: SimpleObfsMode, host: Option<&str>) -> String {
+        match host.map(str::trim).filter(|host| !host.is_empty()) {
+            Some(host) => format!("obfs={};obfs-host={host}", mode.as_str()),
+            None => format!("obfs={}", mode.as_str()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -408,6 +530,7 @@ impl OutboundConfig {
 
     pub fn network(&self) -> Option<&str> {
         match self {
+            Self::Shadowsocks(config) => config.network.as_deref(),
             Self::Trojan(config) => config.network.as_deref(),
             Self::Vmess(config) => config.network.as_deref(),
             Self::Vless(config) => config.network.as_deref(),
@@ -510,6 +633,11 @@ impl OutboundConfig {
             match self {
                 Self::Hysteria2(config) => config.obfs.as_deref().unwrap_or(""),
                 Self::Snell(config) => config.obfs.as_deref().unwrap_or(""),
+                Self::Shadowsocks(config) => config
+                    .simple_obfs()
+                    .ok()
+                    .flatten()
+                    .map_or("", |obfs| obfs.mode.as_str()),
                 _ => "",
             },
             tls.and_then(|tls| tls.reality_public_key.as_deref())
@@ -538,6 +666,13 @@ impl OutboundConfig {
             && let Some(host) = &config.obfs_host
         {
             fingerprint.push_str("|snell-obfs-host:");
+            fingerprint.push_str(&identity_field(host));
+        }
+        if let Self::Shadowsocks(config) = self
+            && let Ok(Some(obfs)) = config.simple_obfs()
+            && let Some(host) = &obfs.host
+        {
+            fingerprint.push_str("|ss-obfs-host:");
             fingerprint.push_str(&identity_field(host));
         }
         if let Self::Vless(config) = self {

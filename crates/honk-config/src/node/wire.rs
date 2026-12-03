@@ -425,7 +425,8 @@ impl FlatNode {
             self.network.is_some()
                 && !matches!(
                     self.protocol,
-                    NodeProtocol::Trojan
+                    NodeProtocol::SS
+                        | NodeProtocol::Trojan
                         | NodeProtocol::VMess
                         | NodeProtocol::VLess
                         | NodeProtocol::AnyTLS
@@ -629,6 +630,7 @@ impl FlatNode {
                 encryption: flat.encryption.take(),
                 plugin: flat.plugin.take(),
                 plugin_opts: flat.plugin_opts.take(),
+                network: flat.network.take(),
             }),
             NodeProtocol::Trojan => {
                 let transport = flat.take_transport();
@@ -907,6 +909,7 @@ impl<'a> WireOptions<'a> {
                 wire.encryption = config.encryption.as_deref();
                 wire.plugin = config.plugin.as_deref();
                 wire.plugin_opts = config.plugin_opts.as_deref();
+                wire.network = config.network.as_deref();
             }
             OutboundConfig::Trojan(config) => {
                 wire.username = config.password.as_deref();

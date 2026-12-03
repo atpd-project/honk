@@ -441,6 +441,16 @@ pub(super) fn apply_protocol(
             {
                 config.plugin_opts = Some(value.clone());
             }
+            if let Some(enabled) = parse_udp_query(query).map_err(|_| {
+                query_error(
+                    source,
+                    &["network"],
+                    "invalid-config-value",
+                    "Shadowsocks udp must be 1/true or 0/false; repeated values must agree",
+                )
+            })? {
+                config.network = (!enabled).then(|| "tcp".to_string());
+            }
         }
         OutboundConfig::Vmess(config) if shadowrocket => {
             config.encryption = vmess_cipher(
@@ -762,19 +772,7 @@ fn apply_vless(
         }
     };
 
-    if let Some(enabled) = coalesce_equal(
-        query.values("udp").map(|value| {
-            if value == "1" || value.eq_ignore_ascii_case("true") {
-                Ok(Some(true))
-            } else if value == "0" || value.eq_ignore_ascii_case("false") {
-                Ok(Some(false))
-            } else {
-                Err("unsupported VLESS udp value (expected 1/true or 0/false)")
-            }
-        }),
-        "conflicting VLESS udp parameters",
-    )
-    .map_err(|_| {
+    if let Some(enabled) = parse_udp_query(query).map_err(|_| {
         invalid(
             &["network"],
             "VLESS udp must be 1/true or 0/false; repeated values must agree",
@@ -819,4 +817,19 @@ fn apply_vless(
         .filter(|value| !value.trim().is_empty())
         .cloned();
     Ok(())
+}
+
+fn parse_udp_query(query: &Query) -> Result<Option<bool>, &'static str> {
+    coalesce_equal(
+        query.values("udp").map(|value| {
+            if value == "1" || value.eq_ignore_ascii_case("true") {
+                Ok(Some(true))
+            } else if value == "0" || value.eq_ignore_ascii_case("false") {
+                Ok(Some(false))
+            } else {
+                Err("unsupported udp value (expected 1/true or 0/false)")
+            }
+        }),
+        "conflicting udp parameters",
+    )
 }

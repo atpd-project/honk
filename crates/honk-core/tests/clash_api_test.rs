@@ -2345,6 +2345,133 @@ async fn test_proxy_providers_structure() {
 }
 
 #[tokio::test]
+async fn test_proxy_udp_reflects_node_capability() {
+    let mut ss_tcp = Node {
+        name: "ss-tcp".into(),
+        address: "127.0.0.1".into(),
+        port: 8388,
+        outbound: honk_config::node::OutboundConfig::Shadowsocks(
+            honk_config::node::ShadowsocksConfig {
+                password: Some("secret".into()),
+                encryption: Some("aes-128-gcm".into()),
+                network: Some("tcp".into()),
+                ..Default::default()
+            },
+        ),
+        ..Default::default()
+    };
+    ss_tcp.id = ss_tcp.derive_id();
+
+    let mut ss_udp = Node {
+        name: "ss-udp".into(),
+        address: "127.0.0.1".into(),
+        port: 8389,
+        outbound: honk_config::node::OutboundConfig::Shadowsocks(
+            honk_config::node::ShadowsocksConfig {
+                password: Some("secret".into()),
+                encryption: Some("aes-128-gcm".into()),
+                network: None,
+                ..Default::default()
+            },
+        ),
+        ..Default::default()
+    };
+    ss_udp.id = ss_udp.derive_id();
+
+    let mut vmess_node = Node {
+        name: "vmess-node".into(),
+        address: "127.0.0.1".into(),
+        port: 10086,
+        outbound: honk_config::node::OutboundConfig::Vmess(honk_config::node::VmessConfig {
+            uuid: Some("11111111-1111-1111-1111-111111111111".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    vmess_node.id = vmess_node.derive_id();
+
+    let mut vless_tcp = Node {
+        name: "vless-tcp".into(),
+        address: "127.0.0.1".into(),
+        port: 10443,
+        outbound: honk_config::node::OutboundConfig::Vless(honk_config::node::VlessConfig {
+            uuid: Some("11111111-1111-1111-1111-111111111111".into()),
+            network: Some("tcp".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    vless_tcp.id = vless_tcp.derive_id();
+
+    let socks_udp = make_node("socks-udp");
+    let group = Group {
+        name: "proxy".into(),
+        policy: GroupPolicy::Selector,
+        nodes: vec![
+            ss_tcp.id,
+            ss_udp.id,
+            vmess_node.id,
+            vless_tcp.id,
+            socks_udp.id,
+        ],
+        ..Default::default()
+    };
+    let config = Config {
+        nodes: vec![ss_tcp, ss_udp, vmess_node, vless_tcp, socks_udp],
+        groups: vec![group],
+        ..Default::default()
+    };
+
+    let app = spawn_app_with_config(config, "", "").await;
+    let client = http_client();
+
+    let expected = [
+        ("ss-tcp", false),
+        ("ss-udp", true),
+        ("vmess-node", false),
+        ("vless-tcp", false),
+        ("socks-udp", true),
+    ];
+
+    let all: serde_json::Value = client
+        .get(app.url("/proxies"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for (name, udp) in expected {
+        assert_eq!(all["proxies"][name]["udp"], udp, "/proxies {name}");
+        let single: serde_json::Value = client
+            .get(app.url(&format!("/proxies/{name}")))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(single["udp"], udp, "/proxies/{name}");
+    }
+
+    let providers: serde_json::Value = client
+        .get(app.url("/providers/proxies"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let members = providers["providers"]["proxy"]["proxies"]
+        .as_array()
+        .unwrap();
+    for (name, udp) in expected {
+        let entry = members.iter().find(|item| item["name"] == name).unwrap();
+        assert_eq!(entry["udp"], udp, "/providers/proxies {name}");
+    }
+}
+
+#[tokio::test]
 async fn test_store_dns_persister_end_to_end() {
     let tmp = tempfile::tempdir().unwrap();
     let db = Arc::new(CacheDb::open(Arc::new(StateDb::open(tmp.path()).unwrap())).unwrap());

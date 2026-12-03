@@ -1,0 +1,463 @@
+//! TS2021 Noise-over-H2 control plane client.
+
+pub mod noise;
+pub mod types;
+
+#[cfg(test)]
+mod tests;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, anyhow};
+use boring::ssl::{SslConnector, SslMethod};
+use boring::x509::X509;
+use bytes::{BufMut as _, Bytes, BytesMut};
+use http::Request;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::mpsc;
+use url::Url;
+
+use crate::keys::NodeIdentity;
+use crate::transport::{AsyncReadWrite, TailscaleTransport};
+
+use noise::{NoiseStream, TS2021_UPGRADE_PROTOCOL};
+use types::{
+    MapAccumulator, WireControlPublicKey, WireHostinfo, WireMapRequest, WireMapResponse,
+    WireRegisterAuth, WireRegisterRequest, WireRegisterResponse, encode_prefixed_hex_key,
+    parse_key32,
+};
+
+pub use types::{
+    AuthEvent, ControlConfig, ControlEvent, DerpMap, DerpNode, DerpRegion, DnsMapConfig,
+    MapSnapshot, PeerInfo,
+};
+
+/// Capability version advertised in `/key?v=...` and `RegisterRequest` / `MapRequest`.
+pub const CAPABILITY_VERSION: u32 = 106;
+
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
+const MAX_MAP_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+/// Control session driving registration (`auth_key` / `AuthURL`) and streaming `MapResponse`.
+pub struct ControlSession {
+    pub config: ControlConfig,
+    pub identity: NodeIdentity,
+    pub transport: Arc<dyn TailscaleTransport>,
+}
+
+impl ControlSession {
+    /// Construct a new TS2021 control session backed by `transport`.
+    pub fn new(
+        config: ControlConfig,
+        identity: NodeIdentity,
+        transport: Arc<dyn TailscaleTransport>,
+    ) -> Self {
+        Self {
+            config,
+            identity,
+            transport,
+        }
+    }
+
+    /// Run registration and streaming map synchronization until aborted or closed.
+    pub async fn run(&mut self, events: mpsc::Sender<ControlEvent>) -> anyhow::Result<()> {
+        let endpoint = ControlEndpoint::parse(&self.config.control_url)?;
+        let mut backoff = Duration::from_millis(250);
+
+        loop {
+            match self.run_once(&endpoint, &events).await {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    if events.is_closed() {
+                        return Ok(());
+                    }
+                    let _ = events
+                        .send(ControlEvent::Auth(AuthEvent::Disconnected(err.to_string())))
+                        .await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {}
+                        _ = events.closed() => return Ok(()),
+                    }
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                }
+            }
+        }
+    }
+
+    async fn run_once(
+        &mut self,
+        endpoint: &ControlEndpoint,
+        events: &mpsc::Sender<ControlEvent>,
+    ) -> anyhow::Result<()> {
+        let server_pub = self.fetch_control_key(endpoint).await?;
+        let mut send_req = self.connect_ts2021_h2(endpoint, &server_pub).await?;
+
+        self.register_node(endpoint, &mut send_req, events).await?;
+        if events.is_closed() {
+            return Ok(());
+        }
+        self.stream_map(endpoint, &mut send_req, events).await
+    }
+
+    async fn fetch_control_key(&self, endpoint: &ControlEndpoint) -> anyhow::Result<[u8; 32]> {
+        let mut stream = endpoint.connect(self.transport.as_ref()).await?;
+        let path = endpoint.joined_path(&format!("/key?v={CAPABILITY_VERSION}"));
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+            endpoint.host_header()
+        );
+        stream.write_all(req.as_bytes()).await?;
+        stream.flush().await?;
+
+        let (status, headers, mut trailing) = read_http_response_head(&mut *stream).await?;
+        if status != 200 {
+            anyhow::bail!("GET {path} returned HTTP {status}");
+        }
+        let body = read_http1_body(&mut *stream, &headers, &mut trailing).await?;
+        let parsed: WireControlPublicKey =
+            serde_json::from_slice(&body).context("invalid /key JSON payload")?;
+        parse_key32(&parsed.public_key)
+            .ok_or_else(|| anyhow!("unrecognized control publicKey format"))
+    }
+
+    async fn connect_ts2021_h2(
+        &self,
+        endpoint: &ControlEndpoint,
+        server_pub: &[u8; 32],
+    ) -> anyhow::Result<h2::client::SendRequest<Bytes>> {
+        let mut stream = endpoint.connect(self.transport.as_ref()).await?;
+        let path = endpoint.joined_path("/ts2021");
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nUpgrade: {TS2021_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n",
+            endpoint.host_header()
+        );
+        stream.write_all(req.as_bytes()).await?;
+        stream.flush().await?;
+
+        let (status, _headers, _trailing) = read_http_response_head(&mut *stream).await?;
+        if status != 101 {
+            anyhow::bail!("POST {path} upgrade returned HTTP {status}");
+        }
+
+        let noise = NoiseStream::connect_client(
+            stream,
+            &self.identity.machine.private,
+            server_pub,
+        )
+        .await
+        .context("TS2021 Noise_IK handshake failed")?;
+
+        let (send_req, connection) = h2::client::handshake(noise)
+            .await
+            .context("TS2021 H2 handshake failed")?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        Ok(send_req)
+    }
+
+    async fn register_node(
+        &self,
+        endpoint: &ControlEndpoint,
+        send_req: &mut h2::client::SendRequest<Bytes>,
+        events: &mpsc::Sender<ControlEvent>,
+    ) -> anyhow::Result<()> {
+        let path = endpoint.joined_path("/machine/register");
+        let mut followup = None;
+        loop {
+            let payload = serde_json::to_vec(&WireRegisterRequest {
+                version: CAPABILITY_VERSION,
+                node_key: encode_prefixed_hex_key("nodekey:", &self.identity.node.public),
+                auth: self.config.auth_key.clone().map(|key| WireRegisterAuth {
+                    auth_key: Some(key),
+                }),
+                followup: followup.clone(),
+                hostinfo: WireHostinfo {
+                    hostname: self.config.hostname.clone(),
+                    os: std::env::consts::OS.to_owned(),
+                },
+                ephemeral: self.config.ephemeral,
+            })?;
+
+            let resp_bytes =
+                h2_post_json(send_req, endpoint, &path, Bytes::from(payload)).await?;
+            let reg: WireRegisterResponse =
+                serde_json::from_slice(&resp_bytes).context("invalid RegisterResponse JSON")?;
+
+            if reg.machine_authorized {
+                events
+                    .send(ControlEvent::Auth(AuthEvent::Authenticated))
+                    .await
+                    .map_err(|_| anyhow!("control event receiver closed"))?;
+                return Ok(());
+            }
+            if let Some(url) = reg.auth_url.filter(|u| !u.is_empty()) {
+                if followup.as_deref() != Some(url.as_str()) {
+                    events
+                        .send(ControlEvent::Auth(AuthEvent::NeedsInteractiveAuth {
+                            url: url.clone(),
+                        }))
+                        .await
+                        .map_err(|_| anyhow!("control event receiver closed"))?;
+                    followup = Some(url);
+                }
+                continue;
+            }
+            if reg.node_key_expired {
+                anyhow::bail!("control plane rejected expired NodeKey");
+            }
+            anyhow::bail!("control plane rejected registration without AuthURL");
+        }
+    }
+
+    async fn stream_map(
+        &self,
+        endpoint: &ControlEndpoint,
+        send_req: &mut h2::client::SendRequest<Bytes>,
+        events: &mpsc::Sender<ControlEvent>,
+    ) -> anyhow::Result<()> {
+        let path = endpoint.joined_path("/machine/map");
+        let payload = serde_json::to_vec(&WireMapRequest {
+            version: CAPABILITY_VERSION,
+            node_key: encode_prefixed_hex_key("nodekey:", &self.identity.node.public),
+            disco_key: encode_prefixed_hex_key("discokey:", &self.identity.disco.public),
+            endpoints: Vec::new(),
+            stream: true,
+            hostinfo: WireHostinfo {
+                hostname: self.config.hostname.clone(),
+                os: std::env::consts::OS.to_owned(),
+            },
+        })?;
+
+        let mut body = h2_post_stream(send_req, endpoint, &path, Bytes::from(payload)).await?;
+        let mut buf = BytesMut::new();
+        let mut acc = MapAccumulator::default();
+
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk.context("H2 map stream body error")?;
+            let _ = body.flow_control().release_capacity(chunk.len());
+            buf.extend_from_slice(&chunk);
+
+            while buf.len() >= 4 {
+                let len = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+                if len == 0 || len > MAX_MAP_FRAME_BYTES {
+                    anyhow::bail!("invalid MapResponse frame size {len}");
+                }
+                if buf.len() < 4 + len {
+                    break;
+                }
+                let _ = buf.split_to(4);
+                let frame = buf.split_to(len);
+                let msg: WireMapResponse =
+                    serde_json::from_slice(&frame).context("invalid MapResponse JSON")?;
+                if let Some(snapshot) = acc.apply(msg) {
+                    events
+                        .send(ControlEvent::Map(snapshot))
+                        .await
+                        .map_err(|_| anyhow!("control event receiver closed"))?;
+                }
+            }
+        }
+        anyhow::bail!("TS2021 map stream ended unexpectedly")
+    }
+}
+
+async fn h2_post_json(
+    send_req: &mut h2::client::SendRequest<Bytes>,
+    endpoint: &ControlEndpoint,
+    path: &str,
+    payload: Bytes,
+) -> anyhow::Result<Bytes> {
+    let mut body = h2_post_stream(send_req, endpoint, path, payload).await?;
+    let mut out = BytesMut::new();
+    while let Some(chunk) = body.data().await {
+        let chunk = chunk.context("H2 response body error")?;
+        let _ = body.flow_control().release_capacity(chunk.len());
+        out.put_slice(&chunk);
+    }
+    Ok(out.freeze())
+}
+
+async fn h2_post_stream(
+    send_req: &mut h2::client::SendRequest<Bytes>,
+    endpoint: &ControlEndpoint,
+    path: &str,
+    payload: Bytes,
+) -> anyhow::Result<h2::RecvStream> {
+    let mut ready = send_req
+        .clone()
+        .ready()
+        .await
+        .context("H2 client not ready")?;
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("{}://{}{}", endpoint.scheme, endpoint.host_header(), path))
+        .header("content-type", "application/json")
+        .body(())
+        .context("build H2 request")?;
+    let (resp_fut, mut send_stream) = ready
+        .send_request(request, false)
+        .context("send H2 request headers")?;
+    send_stream
+        .send_data(payload, true)
+        .context("send H2 request body")?;
+    let resp = resp_fut.await.context("await H2 response headers")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("POST {path} returned H2 status {}", resp.status());
+    }
+    Ok(resp.into_body())
+}
+
+struct ControlEndpoint {
+    scheme: String,
+    host: String,
+    port: u16,
+    base_path: String,
+}
+
+impl ControlEndpoint {
+    fn parse(raw: &str) -> anyhow::Result<Self> {
+        let url = Url::parse(raw).context("invalid Tailscale control_url")?;
+        let scheme = match url.scheme() {
+            "https" | "http" => url.scheme().to_owned(),
+            other => anyhow::bail!("unsupported control_url scheme '{other}'"),
+        };
+        let host = url
+            .host_str()
+            .ok_or_else(|| anyhow!("control_url missing host"))?
+            .to_owned();
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| anyhow!("control_url missing port"))?;
+        let base_path = url.path().trim_end_matches('/').to_owned();
+        Ok(Self {
+            scheme,
+            host,
+            port,
+            base_path,
+        })
+    }
+
+    fn host_header(&self) -> String {
+        if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    fn joined_path(&self, suffix: &str) -> String {
+        if self.base_path.is_empty() {
+            suffix.to_owned()
+        } else {
+            format!("{}{}", self.base_path, suffix)
+        }
+    }
+
+    async fn connect(&self, transport: &dyn TailscaleTransport) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+        let tcp = connect_resolved_host(transport, &self.host, self.port).await?;
+        if self.scheme == "http" {
+            return Ok(tcp);
+        }
+        tls_wrap(tcp, &self.host).await
+    }
+}
+
+async fn connect_resolved_host(
+    transport: &dyn TailscaleTransport,
+    host: &str,
+    port: u16,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        return Ok(transport.connect_tcp(SocketAddr::new(ip, port), DIAL_TIMEOUT).await?);
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    let mut last_err = None;
+    for addr in addrs {
+        match transport.connect_tcp(addr, DIAL_TIMEOUT).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err
+        .map(anyhow::Error::from)
+        .unwrap_or_else(|| anyhow!("failed to resolve {host}:{port}")))
+}
+
+async fn tls_wrap(stream: Box<dyn AsyncReadWrite>, sni: &str) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    let mut builder = SslConnector::builder(SslMethod::tls())?;
+    let store = builder.cert_store_mut();
+    for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+        let parsed = X509::from_der(cert)?;
+        store.add_cert(parsed)?;
+    }
+    let cfg = builder.build().configure()?;
+    let tls = tokio_boring::connect(cfg, sni, stream)
+        .await
+        .map_err(|e| anyhow!("TS2021 TLS handshake failed: {e}"))?;
+    Ok(Box::new(tls))
+}
+
+async fn read_http_response_head(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin + ?Sized),
+) -> anyhow::Result<(u16, String, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(512);
+    let mut tmp = [0u8; 256];
+    loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head_end = pos + 4;
+            let trailing = buf.split_off(head_end);
+            let head = String::from_utf8_lossy(&buf).into_owned();
+            let status_line = head.lines().next().unwrap_or("");
+            let status: u16 = status_line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|code| code.parse().ok())
+                .ok_or_else(|| anyhow!("malformed HTTP status line: {status_line}"))?;
+            return Ok((status, head, trailing));
+        }
+        if buf.len() >= MAX_HTTP_HEADER_BYTES {
+            anyhow::bail!("HTTP response header exceeded {MAX_HTTP_HEADER_BYTES} bytes");
+        }
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            anyhow::bail!("EOF before HTTP response headers");
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+}
+
+async fn read_http1_body(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin + ?Sized),
+    headers: &str,
+    trailing: &mut Vec<u8>,
+) -> anyhow::Result<Vec<u8>> {
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, val) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                val.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        });
+    let mut out = std::mem::take(trailing);
+    if let Some(len) = content_length {
+        while out.len() < len {
+            let mut chunk = [0u8; 1024];
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                anyhow::bail!("truncated HTTP response body");
+            }
+            out.extend_from_slice(&chunk[..n]);
+        }
+        out.truncate(len);
+        return Ok(out);
+    }
+    stream.read_to_end(&mut out).await?;
+    Ok(out)
+}

@@ -58,6 +58,7 @@ pub enum GenerationRuntime {
     AnyTls,
     Vless,
     Quic,
+    Snell,
 }
 
 impl GenerationRuntime {
@@ -80,6 +81,7 @@ impl GenerationRuntime {
                 ProtocolRuntime::None
             }
             Self::Quic => ProtocolRuntime::Quic(QuicRuntime::new(metrics_enabled, quality)),
+            Self::Snell => ProtocolRuntime::Snell(SnellRuntime::new(node)),
         }
     }
 }
@@ -100,6 +102,26 @@ pub enum ProtocolRuntime {
     Quic(QuicRuntime),
     /// Entry-first hop runtimes admitted together with this chain.
     Chain(ChainRuntime),
+    /// Node-local Snell connection reuse pool.
+    Snell(SnellRuntime),
+}
+
+#[derive(Debug, Clone)]
+pub struct SnellRuntime {
+    pub pool: Arc<crate::proxy::snell::pool::SnellPool>,
+}
+
+impl SnellRuntime {
+    pub fn new(node: &Node) -> Self {
+        let version = node.snell().and_then(|c| c.version).unwrap_or(4);
+        let max_age = if version == 6 {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(15)
+        };
+        let pool = Arc::new(crate::proxy::snell::pool::SnellPool::new(10, max_age));
+        Self { pool }
+    }
 }
 
 /// Opaque chain binding holding exactly the hop runtimes for its snapshot.
@@ -570,6 +592,13 @@ impl NodeRuntime {
             .is_some_and(|owner| owner.has_failed());
         #[cfg(not(feature = "owned-tasks"))]
         false
+    }
+
+    pub fn snell_pool(&self) -> Option<Arc<crate::proxy::snell::pool::SnellPool>> {
+        let ProtocolRuntime::Snell(runtime) = &self.runtime else {
+            return None;
+        };
+        Some(Arc::clone(&runtime.pool))
     }
 
     pub(crate) fn anytls_pool(&self) -> anyhow::Result<Arc<crate::proxy::anytls::AnyTlsPool>> {

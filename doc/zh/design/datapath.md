@@ -250,9 +250,9 @@ UDP53 不创建普通 UDP conn-state 或 decision token。LAN 查询分片需要
 
 ### 单源新流限制
 
-每个 LAN 源地址都有始终开启、不可配置的预算：每 CPU 每秒 1024 次新流尝试，按固定的一秒窗口计。计数范围包括纯 TCP SYN，含重传；未缓存流的第一个普通 UDP 包；以及任一端口为 53 的每个被路由 UDP 包。direct 流和代理流共用这份预算；同一个 NAT 路由器或接入点后面的所有客户端也共用；每个 IPv6 地址各算一个源。超额的尝试在分配状态前丢弃，并计入 `honk-tool bpf stats` 的 `new_flow_rate_limited`；计数增长时 janitor 记 WARN。本地服务回复学习也用这份预算，但请求不会被丢弃，见[反向学习](#反向-udp-学习与-conn-压力)。LRU 淘汰会忘掉近期计数。限制不覆盖主机发起的 WAN 流量、已缓存流的辅助项重建，以及大量伪造或轮换的源地址。
+每个 LAN 源地址都有始终开启、不可配置的预算：每 CPU 每秒 8192 次新流尝试，按固定的一秒窗口计。计数范围包括纯 TCP SYN，含重传；未缓存流的第一个普通 UDP 包；以及未在 `REDIRECT_TRACK` 中缓存的任一端口为 53 的被路由 UDP 包。direct 流和代理流共用这份预算；同一个 NAT 路由器或接入点后面的所有客户端也共用；每个 IPv6 地址各算一个源。超额的尝试在分配状态前丢弃，并计入 `honk-tool bpf stats` 的 `new_flow_rate_limited`；计数增长时 janitor 记 WARN。本地服务回复学习也用这份预算，但请求不会被丢弃，见[反向学习](#反向-udp-学习与-conn-压力)。LRU 淘汰会忘掉近期计数。限制不覆盖主机发起的 WAN 流量、已缓存流的辅助项重建、已缓存无状态 UDP/53 元组的原地刷新，以及大量伪造或轮换的源地址。
 
-窗口按 CPU 计，所以有效上限是 CPU 数乘以 1024/s。这份预算只减缓、并不限制单个源占用共享辅助 map：一个 CPU 的预算就够一台主机用 UDP 流占满 `REDIRECT_TRACK`，该 map 有 65,536 项、空闲 120 秒过期；流量分散到 3 个及以上 CPU 时，可以用任一协议的新流占满 `ROUTING_HANDOFF`，它有 65,536 项、30 秒过期。janitor 的压力节奏和回收是兜底；map 写满由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 计数。
+窗口按 CPU 计，所以有效上限是 CPU 数乘以 8192/s。这份预算只减缓、并不限制单个源占用共享辅助 map：一个 CPU 的预算即可在突发下填满 65,536 项的 `REDIRECT_TRACK`（空闲 120 秒过期）或 `ROUTING_HANDOFF`（30 秒过期）。janitor 的压力节奏和回收是兜底；map 写满由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 计数。
 
 ### 重定向数据报的分片
 

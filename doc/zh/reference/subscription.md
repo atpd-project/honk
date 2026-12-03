@@ -262,7 +262,7 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 
 完整配置或 provider 正文必须包含顶层 `proxies` 序列。缺少受支持的 `type`、服务器地址、有效非零端口或必需凭据的条目，honk 会跳过。端口可以是整数，也可以是数字字符串。JSON 用原生解码，支持显示名称里的 UTF-16 代理对转义。
 
-可接受的 `type` 有 `socks5`、`ss`/`shadowsocks`、`trojan`、`vmess`、`vless`、`hysteria2`/`hysteria`、`tuic`、`juicity` 和 `anytls`。无关的客户端元信息，honk 会忽略；不支持的线协议传输、代理插件，以及相互矛盾的安全设置，也不会被悄悄替换。
+可接受的 `type` 有 `socks5`、`ss`/`shadowsocks`、`trojan`、`vmess`、`vless`、`hysteria2`/`hysteria`、`tuic`、`juicity`、`anytls` 和 `snell`。无关的客户端元信息，honk 会忽略；不支持的线协议传输、代理插件，以及相互矛盾的安全设置，也不会被悄悄替换。
 
 #### 通用代理字段
 
@@ -294,6 +294,7 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | Juicity | UUID 和密码、MTU 和路径 MTU 发现。 |
 | AnyTLS | `idle-session-check-interval`、`idle-session-timeout`、`min-idle-session`。 |
 | VMess | `udp-over-tcp` 和 `udp_over_tcp` 均接受布尔值或对象。`true` 或 `{enabled: true, version: 2}` 开启 UoT v2，版本可省略或设为 `0`、`2`。启用其他数据包编码、逐包地址封装或多路复用会导致条目被拒绝。 |
+| Snell | `psk`、整数 `version`（3–6，默认 4）、v6 `mode`、`reuse`（映射为 `snell_reuse`）、`obfs-opts` 的 `mode` http/tls 与 `host`（映射为 `snell_obfs`/`snell_obfs_host`；v6 上拒绝）；`udp` 映射为数据包转发能力（true -> tcp,udp，false -> tcp）。 |
 
 Hysteria2、TUIC 和 Juicity 接受 `disable-mtu-discovery`、`disable_mtu_discovery`、`disable-path-mtu-discovery`、`disable_path_mtu_discovery` 和 `disablePathMTUDiscovery`。设为 `true` 即可关闭路径 MTU 发现。Clash 忽略 `null`，其余已设置的别名必须使用相同的布尔值。对于其他协议，活跃值会使条目以 `unsupported-subscription-entry` 被拒绝。`false`、`null`、`0` 和 `""` 等非活跃值会被忽略。
 

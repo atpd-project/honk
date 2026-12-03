@@ -283,6 +283,23 @@ impl ChainConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SnellConfig {
+    pub psk: Option<String>,
+    pub version: Option<u8>,
+    pub mode: Option<String>,
+    pub network: Option<String>,
+    pub reuse: Option<bool>,
+    pub obfs: Option<String>,
+    pub obfs_host: Option<String>,
+}
+
+/// Rejects empty hostnames, values exceeding the RFC 1034 253-byte FQDN ceiling,
+/// or any control/whitespace byte that could split headers or smuggle request data.
+pub fn is_valid_obfs_host(host: &str) -> bool {
+    !host.is_empty() && host.len() <= 253 && !host.bytes().any(|b| b <= b' ' || b == 0x7f)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutboundConfig {
     Shadowsocks(ShadowsocksConfig),
@@ -294,6 +311,7 @@ pub enum OutboundConfig {
     Tuic(TuicConfig),
     Juicity(JuicityConfig),
     AnyTls(AnyTlsConfig),
+    Snell(SnellConfig),
     Direct,
     Block,
     Chain(ChainConfig),
@@ -317,6 +335,7 @@ impl OutboundConfig {
             NodeProtocol::Tuic => Self::Tuic(TuicConfig::default()),
             NodeProtocol::Juicity => Self::Juicity(JuicityConfig::default()),
             NodeProtocol::AnyTLS => Self::AnyTls(AnyTlsConfig::default()),
+            NodeProtocol::Snell => Self::Snell(SnellConfig::default()),
             NodeProtocol::Direct => Self::Direct,
             NodeProtocol::Block => Self::Block,
             NodeProtocol::Chain => Self::Chain(ChainConfig::new(Vec::new())),
@@ -334,6 +353,7 @@ impl OutboundConfig {
             Self::Tuic(_) => NodeProtocol::Tuic,
             Self::Juicity(_) => NodeProtocol::Juicity,
             Self::AnyTls(_) => NodeProtocol::AnyTLS,
+            Self::Snell(_) => NodeProtocol::Snell,
             Self::Direct => NodeProtocol::Direct,
             Self::Block => NodeProtocol::Block,
             Self::Chain(_) => NodeProtocol::Chain,
@@ -351,6 +371,7 @@ impl OutboundConfig {
             Self::AnyTls(config) => Some(&config.tls),
             Self::Shadowsocks(_)
             | Self::Socks5(_)
+            | Self::Snell(_)
             | Self::Direct
             | Self::Block
             | Self::Chain(_) => None,
@@ -368,6 +389,7 @@ impl OutboundConfig {
             Self::AnyTls(config) => Some(&mut config.tls),
             Self::Shadowsocks(_)
             | Self::Socks5(_)
+            | Self::Snell(_)
             | Self::Direct
             | Self::Block
             | Self::Chain(_) => None,
@@ -416,6 +438,7 @@ impl OutboundConfig {
             Self::Vmess(config) => config.network.as_deref(),
             Self::Vless(config) => config.network.as_deref(),
             Self::AnyTls(config) => config.network.as_deref(),
+            Self::Snell(config) => config.network.as_deref(),
             _ => None,
         }
     }
@@ -438,6 +461,20 @@ impl OutboundConfig {
     pub fn vless_mut(&mut self) -> Option<&mut VlessConfig> {
         match self {
             Self::Vless(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn snell(&self) -> Option<&SnellConfig> {
+        match self {
+            Self::Snell(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn snell_mut(&mut self) -> Option<&mut SnellConfig> {
+        match self {
+            Self::Snell(config) => Some(config),
             _ => None,
         }
     }
@@ -469,6 +506,14 @@ impl OutboundConfig {
                 config.password.as_deref().unwrap_or(""),
             ]),
             Self::AnyTls(config) => identity_join(&[config.password.as_deref().unwrap_or("")]),
+            Self::Snell(config) => {
+                let version_str = config.version.map_or(String::new(), |v| v.to_string());
+                identity_join(&[
+                    config.psk.as_deref().unwrap_or(""),
+                    &version_str,
+                    config.mode.as_deref().unwrap_or(""),
+                ])
+            }
             Self::Direct | Self::Block | Self::Chain(_) => String::new(),
         }
     }
@@ -490,6 +535,7 @@ impl OutboundConfig {
                 .unwrap_or(""),
             match self {
                 Self::Hysteria2(config) => config.obfs.as_deref().unwrap_or(""),
+                Self::Snell(config) => config.obfs.as_deref().unwrap_or(""),
                 _ => "",
             },
             tls.and_then(|tls| tls.reality_public_key.as_deref())
@@ -512,6 +558,13 @@ impl OutboundConfig {
             fingerprint.push_str("|ws-headers:");
             fingerprint
                 .push_str(&serde_json::to_string(headers).expect("WebSocket headers serialize"));
+        }
+        if let Self::Snell(config) = self
+            && config.obfs.is_some()
+            && let Some(host) = &config.obfs_host
+        {
+            fingerprint.push_str("|snell-obfs-host:");
+            fingerprint.push_str(&identity_field(host));
         }
         if let Self::Vless(config) = self {
             fingerprint.push('|');

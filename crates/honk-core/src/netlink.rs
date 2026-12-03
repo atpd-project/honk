@@ -66,6 +66,7 @@ const RTM_NEWROUTE: u16 = 24;
 const RTM_GETROUTE: u16 = 26;
 const RTM_DELRULE: u16 = 33;
 const RTM_NEWRULE: u16 = 32;
+const RTM_GETRULE: u16 = 34;
 const RTM_NEWNEIGH: u16 = 28;
 
 const ARPHRD_ETHER: u16 = 1;
@@ -89,14 +90,24 @@ const IFA_LOCAL: u16 = 2;
 const RTA_DST: u16 = 1;
 const RTA_GATEWAY: u16 = 5;
 const RTA_OIF: u16 = 4;
+const RTA_PRIORITY: u16 = 6;
 const RTA_TABLE: u16 = 15;
 
 const NDA_DST: u16 = 1;
 const NDA_LLADDR: u16 = 2;
 
+const FRA_IIFNAME: u16 = 3;
+const FRA_PRIORITY: u16 = 6;
 const FRA_FWMARK: u16 = 10;
+const FRA_SUPPRESS_PREFIXLEN: u16 = 14;
 const FRA_TABLE: u16 = 15;
 const FRA_FWMASK: u16 = 16;
+const FRA_OIFNAME: u16 = 17;
+const FRA_L3MDEV: u16 = 19;
+const FRA_UID_RANGE: u16 = 20;
+const FRA_IP_PROTO: u16 = 22;
+const FRA_SPORT_RANGE: u16 = 23;
+const FRA_DPORT_RANGE: u16 = 24;
 
 const NUD_PERMANENT: u16 = 0x80;
 const RTN_UNICAST: u8 = 1;
@@ -105,7 +116,8 @@ const RTPROT_STATIC: u8 = 4;
 const RT_SCOPE_LINK: u8 = 253;
 const RT_SCOPE_UNIVERSE: u8 = 0;
 const RT_SCOPE_HOST: u8 = 254;
-const FR_ACT_TO_TBL: u8 = 1;
+const RT_TABLE_LOCAL: u32 = 255;
+pub(crate) const FR_ACT_TO_TBL: u8 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -795,10 +807,13 @@ fn parse_link_datagram(buf: &[u8], seq: u32, links: &mut Vec<LinkSnapshot>) -> i
     Ok(false)
 }
 
-fn parse_route_datagram(
+/// One `NLM_F_DUMP` reply datagram: hands each message of request `seq` to
+/// `on_message` and returns true at `NLMSG_DONE`. `NLM_F_DUMP_INTR` is
+/// `ErrorKind::Interrupted`.
+fn parse_dump_datagram(
     buf: &[u8],
     seq: u32,
-    ifindexes: &mut std::collections::HashSet<u32>,
+    mut on_message: impl FnMut(u16, &[u8]) -> io::Result<()>,
 ) -> io::Result<bool> {
     let mut off = 0usize;
     while off + 16 <= buf.len() {
@@ -815,7 +830,7 @@ fn parse_route_datagram(
         if hflags & NLM_F_DUMP_INTR != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "route dump interrupted by table change",
+                "dump interrupted by table change",
             ));
         }
         match htype {
@@ -827,39 +842,125 @@ fn parse_route_datagram(
                 let err = i32::from_ne_bytes(buf[off + 16..off + 20].try_into().unwrap());
                 return Err(io::Error::from_raw_os_error(-err));
             }
-            RTM_NEWROUTE => {
-                let msg = &buf[off + 16..off + hlen];
-                if msg.len() >= 12 {
-                    let rtm_dst_len = msg[1];
-                    let mut rtm_table = msg[4] as u32;
-                    let rtm_type = msg[7];
-                    if rtm_dst_len == 0 && rtm_type == RTN_UNICAST {
-                        let mut oif = None;
-                        let _ = for_each_attr(&msg[12..], |ty, payload| {
-                            match ty {
-                                RTA_TABLE if payload.len() == 4 => {
-                                    rtm_table = u32::from_ne_bytes(payload.try_into().unwrap());
-                                }
-                                RTA_OIF if payload.len() == 4 => {
-                                    oif = Some(u32::from_ne_bytes(payload.try_into().unwrap()));
-                                }
-                                _ => {}
-                            }
-                            Ok(())
-                        });
-                        if rtm_table != 255
-                            && let Some(idx) = oif
-                        {
-                            ifindexes.insert(idx);
-                        }
-                    }
-                }
-            }
-            _ => {}
+            _ => on_message(htype, &buf[off + 16..off + hlen])?,
         }
         off += align(hlen);
     }
     Ok(false)
+}
+
+/// A destination-length-zero route from an `RTM_GETROUTE` dump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DefaultRoute {
+    pub table: u32,
+    /// `rtm_type` (`RTN_*`).
+    pub kind: u8,
+    /// `RTA_OIF`; absent for multipath and non-unicast routes.
+    pub oif: Option<u32>,
+    /// `RTA_PRIORITY`, zero when absent.
+    pub metric: u32,
+}
+
+fn parse_default_route(msg: &[u8]) -> Option<DefaultRoute> {
+    // rtmsg: family dst_len src_len tos table protocol scope type flags(4)
+    if msg.len() < 12 || msg[1] != 0 {
+        return None;
+    }
+    let mut route = DefaultRoute {
+        table: u32::from(msg[4]),
+        kind: msg[7],
+        oif: None,
+        metric: 0,
+    };
+    // Attributes are best effort, as before: a malformed tail keeps what parsed.
+    let _ = for_each_attr(&msg[12..], |ty, payload| {
+        let Ok(value) = <[u8; 4]>::try_from(payload).map(u32::from_ne_bytes) else {
+            return Ok(());
+        };
+        match ty {
+            RTA_TABLE => route.table = value,
+            RTA_OIF => route.oif = Some(value),
+            RTA_PRIORITY => route.metric = value,
+            _ => {}
+        }
+        Ok(())
+    });
+    Some(route)
+}
+
+/// A policy-routing rule from an `RTM_GETRULE` dump.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct RuleSnapshot {
+    /// `FRA_PRIORITY`, zero when absent.
+    pub priority: u32,
+    /// `fib_rule_hdr.action` (`FR_ACT_*`).
+    pub action: u8,
+    /// `FRA_TABLE`, else the header byte.
+    pub table: u32,
+    /// `fib_rule_hdr.flags` (`FIB_RULE_*`).
+    pub flags: u32,
+    pub src_len: u8,
+    pub dst_len: u8,
+    pub tos: u8,
+    pub fwmark: u32,
+    pub fwmask: u32,
+    pub iifname: Option<String>,
+    pub oifname: Option<String>,
+    /// `FRA_UID_RANGE` as `(start, end)`, inclusive.
+    pub uid_range: Option<(u32, u32)>,
+    /// `FRA_SUPPRESS_PREFIXLEN` when set (the kernel reports -1 for unset).
+    pub suppress_prefixlen: Option<u32>,
+    /// An `l3mdev`, IP protocol or port-range selector is present.
+    pub other_selector: bool,
+}
+
+fn parse_rule(msg: &[u8]) -> io::Result<RuleSnapshot> {
+    // fib_rule_hdr: family dst_len src_len tos table res1 res2 action flags(4)
+    if msg.len() < 12 {
+        return Err(invalid_data("truncated fib_rule_hdr"));
+    }
+    let mut rule = RuleSnapshot {
+        dst_len: msg[1],
+        src_len: msg[2],
+        tos: msg[3],
+        table: u32::from(msg[4]),
+        action: msg[7],
+        flags: u32::from_ne_bytes(msg[8..12].try_into().unwrap()),
+        ..Default::default()
+    };
+    let mut mask = None;
+    for_each_attr(&msg[12..], |ty, payload| {
+        let word = <[u8; 4]>::try_from(payload).map(u32::from_ne_bytes).ok();
+        let name = || {
+            let bytes = payload.split(|&b| b == 0).next().unwrap_or_default();
+            String::from_utf8_lossy(bytes).into_owned()
+        };
+        match (ty, word) {
+            (FRA_PRIORITY, Some(value)) => rule.priority = value,
+            (FRA_TABLE, Some(value)) => rule.table = value,
+            (FRA_FWMARK, Some(value)) => rule.fwmark = value,
+            (FRA_FWMASK, Some(value)) => mask = Some(value),
+            (FRA_SUPPRESS_PREFIXLEN, Some(value)) if value != u32::MAX => {
+                rule.suppress_prefixlen = Some(value);
+            }
+            (FRA_IIFNAME, _) => rule.iifname = Some(name()),
+            (FRA_OIFNAME, _) => rule.oifname = Some(name()),
+            (FRA_UID_RANGE, _) if payload.len() == 8 => {
+                rule.uid_range = Some((
+                    u32::from_ne_bytes(payload[0..4].try_into().unwrap()),
+                    u32::from_ne_bytes(payload[4..8].try_into().unwrap()),
+                ));
+            }
+            (FRA_L3MDEV | FRA_IP_PROTO | FRA_SPORT_RANGE | FRA_DPORT_RANGE, _) => {
+                rule.other_selector = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    })?;
+    // The kernel defaults the mask to all ones when only a mark is given.
+    rule.fwmask = mask.unwrap_or(if rule.fwmark != 0 { u32::MAX } else { 0 });
+    Ok(rule)
 }
 
 impl NlSock {
@@ -894,41 +995,85 @@ impl NlSock {
         }
     }
 
+    /// Send one `NLM_F_DUMP` request with `body` after the header and hand
+    /// every reply message to `on_message` until `NLMSG_DONE`.
+    fn dump(
+        &mut self,
+        kind: u16,
+        body: &[u8],
+        mut on_message: impl FnMut(u16, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.seq += 1;
+        let seq = self.seq;
+        let mut buf = Vec::with_capacity(16 + body.len());
+        buf.extend_from_slice(&[0u8; 4]);
+        buf.extend_from_slice(&kind.to_ne_bytes());
+        buf.extend_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
+        buf.extend_from_slice(&seq.to_ne_bytes());
+        buf.extend_from_slice(&0u32.to_ne_bytes());
+        buf.extend_from_slice(body);
+        let len = buf.len() as u32;
+        buf[0..4].copy_from_slice(&len.to_ne_bytes());
+        self.send_datagram(&buf)?;
+
+        let mut resp = vec![0u8; 8192];
+        loop {
+            let n = self.recv_one(&mut resp)?;
+            if parse_dump_datagram(&resp[..n], seq, &mut on_message)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Every destination-length-zero route of `family`, from all tables.
+    pub(crate) fn dump_default_routes(&mut self, family: u8) -> io::Result<Vec<DefaultRoute>> {
+        let header = RtMsg {
+            rtm_family: family,
+            rtm_dst_len: 0,
+            rtm_src_len: 0,
+            rtm_tos: 0,
+            rtm_table: 0,
+            rtm_protocol: 0,
+            rtm_scope: 0,
+            rtm_type: 0,
+            rtm_flags: 0,
+        };
+        let mut routes = Vec::new();
+        self.dump(RTM_GETROUTE, pod_bytes(&header), |kind, msg| {
+            if kind == RTM_NEWROUTE
+                && let Some(route) = parse_default_route(msg)
+            {
+                routes.push(route);
+            }
+            Ok(())
+        })?;
+        Ok(routes)
+    }
+
+    /// Every policy-routing rule of `family`.
+    pub(crate) fn dump_rules(&mut self, family: u8) -> io::Result<Vec<RuleSnapshot>> {
+        let mut header = [0u8; 12];
+        header[0] = family;
+        let mut rules = Vec::new();
+        self.dump(RTM_GETRULE, &header, |kind, msg| {
+            if kind == RTM_NEWRULE {
+                rules.push(parse_rule(msg)?);
+            }
+            Ok(())
+        })?;
+        Ok(rules)
+    }
+
     /// Complete default route dump across non-local tables for IPv4 and IPv6.
     pub(crate) fn default_route_ifindexes(&mut self) -> io::Result<std::collections::HashSet<u32>> {
         let mut ifindexes = std::collections::HashSet::new();
         for family in [AF_INET as u8, AF_INET6 as u8] {
-            self.seq += 1;
-            let seq = self.seq;
-            let header = RtMsg {
-                rtm_family: family,
-                rtm_dst_len: 0,
-                rtm_src_len: 0,
-                rtm_tos: 0,
-                rtm_table: 0,
-                rtm_protocol: 0,
-                rtm_scope: 0,
-                rtm_type: 0,
-                rtm_flags: 0,
-            };
-            let mut buf = Vec::with_capacity(32);
-            buf.extend_from_slice(&[0u8; 4]);
-            buf.extend_from_slice(&RTM_GETROUTE.to_ne_bytes());
-            buf.extend_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
-            buf.extend_from_slice(&seq.to_ne_bytes());
-            buf.extend_from_slice(&0u32.to_ne_bytes());
-            buf.extend_from_slice(pod_bytes(&header));
-            let len = buf.len() as u32;
-            buf[0..4].copy_from_slice(&len.to_ne_bytes());
-            self.send_datagram(&buf)?;
-
-            let mut resp = vec![0u8; 8192];
-            loop {
-                let n = self.recv_one(&mut resp)?;
-                if parse_route_datagram(&resp[..n], seq, &mut ifindexes)? {
-                    break;
-                }
-            }
+            ifindexes.extend(
+                self.dump_default_routes(family)?
+                    .into_iter()
+                    .filter(|route| route.kind == RTN_UNICAST && route.table != RT_TABLE_LOCAL)
+                    .filter_map(|route| route.oif),
+            );
         }
         Ok(ifindexes)
     }

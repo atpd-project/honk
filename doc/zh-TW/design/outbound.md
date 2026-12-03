@@ -385,7 +385,8 @@ idle maintenance 負責，沒有新增協定 janitor，也不產生逐包 teleme
 的非特權 `EPERM` 環境裡，mark 應用才是 best-effort；其他錯誤都會向上傳播。
 
 訂閱和直連 UI 下載也走同樣的帶 mark TCP 撥號，之後用 Hyper HTTP/1 處理幀，並沿用
-既有的 rustls/platform-verifier TLS 策略。掛接 eBPF 之前的首次訂閱抓取也一樣。
+既有的 rustls/platform-verifier TLS 策略。Android 上的獨立二進位檔沒有 JVM 可供 platform
+verifier 使用，因此 TLS 改為信任內建的 WebPKI 根憑證，裝置上安裝的 CA 憑證不受信任。掛接 eBPF 之前的首次訂閱抓取也一樣。
 TLS 初始化失敗會返回下載錯誤，不會 panic。訂閱 URL 裡的認證資訊會轉成標記為敏感的
 Basic Authorization header；顯式設定的 Authorization 優先。同源重新導向保留認證資
 訊；host、埠或 scheme 一旦變化，認證資訊就永久移除，即使之後又跳回原始源也不會

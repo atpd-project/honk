@@ -38,13 +38,13 @@ fn server_config_impl(
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["localhost".to_string()])?;
 
-    let mut provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
+    let mut provider = tokio_rustls::rustls::crypto::ring::default_provider();
     if chacha20_only {
         // ChaCha20 first so the handshake negotiates it; AES-128 stays
         // because quinn derives QUIC initial keys from it.
         provider.cipher_suites = vec![
-            tokio_rustls::rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
-            tokio_rustls::rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+            tokio_rustls::rustls::crypto::ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+            tokio_rustls::rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256,
         ];
     }
     let mut tls_config = tokio_rustls::rustls::ServerConfig::builder_with_provider(provider.into())

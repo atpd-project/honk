@@ -133,7 +133,7 @@ impl Echoes {
                 .expect("generate inner TLS certificate");
         let tls_root = cert.der().clone();
         let tls_config = tokio_rustls::rustls::ServerConfig::builder_with_provider(
-            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+            tokio_rustls::rustls::crypto::ring::default_provider().into(),
         )
         .with_safe_default_protocol_versions()
         .expect("select inner TLS protocol versions")
@@ -416,7 +416,7 @@ async fn tls_tcp_echo(
             .add(root)
             .expect("trust inner TLS fixture certificate");
         let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(
-            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+            tokio_rustls::rustls::crypto::ring::default_provider().into(),
         )
         .with_safe_default_protocol_versions()
         .expect("select inner TLS protocol versions")

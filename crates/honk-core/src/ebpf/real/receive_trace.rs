@@ -100,6 +100,7 @@ fn attach_family(
 impl ReceiveTrace {
     #[cfg(test)]
     fn load_unattached_for_test() -> anyhow::Result<(Ebpf, Vec<u8>, Btf)> {
+        crate::raise_memlock_rlimit();
         let (data, kernel_btf) = super::btf::load_kernel()?;
         let offsets = detect(&data)
             .ok_or_else(|| anyhow::anyhow!("receive trace BTF offsets unavailable"))?;

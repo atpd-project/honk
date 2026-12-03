@@ -1,0 +1,164 @@
+name: sing-box vs honk stress comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Seconds per benchmark stage
+        required: false
+        type: string
+        default: "12"
+      concurrency:
+        description: HTTP concurrency for wrk
+        required: false
+        type: string
+        default: "128"
+      max_conns:
+        description: Concurrent keep-alive sockets for memory scaling test
+        required: false
+        type: string
+        default: "1000"
+      include_gvisor:
+        description: Also compile with_gvisor and benchmark gvisor TUN stack in Direct mode
+        required: false
+        type: boolean
+        default: false
+      singbox_repo:
+        description: sing-box Git repository URL
+        required: false
+        type: string
+        default: "https://github.com/debiansid/sing-box.git"
+      singbox_ref:
+        description: sing-box branch, tag, or commit
+        required: false
+        type: string
+        default: "testing-ebpf"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stress-compare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stress-compare:
+    name: sing-box vs honk stress comparison
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read Rust toolchains
+        id: toolchain
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.ebpf }}
+          components: rust-src, llvm-tools
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: stress-compare-${{ steps.toolchain.outputs.stable }}
+          cache-targets: false
+
+      - name: Install build & benchmark tools
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
+            clang cmake gcc iproute2 iperf3 libclang-dev llvm nginx-light nftables \
+            openssl python3-matplotlib wrk zstd
+
+      - name: Check out sing-box (${{ inputs.singbox_ref }}) & install Go + bpf-linker
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
+
+          sb_src="$RUNNER_TEMP/sing-box-src"
+          git clone --depth 1 --branch "${{ inputs.singbox_ref }}" "${{ inputs.singbox_repo }}" "$sb_src"
+          go_ver=$(awk '$1 == "go" { print $2; exit }' "$sb_src/go.mod")
+          echo "Installing Go $go_ver for sing-box (${{ inputs.singbox_ref }})"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/go.tar.gz" \
+            "https://go.dev/dl/go${go_ver}.linux-amd64.tar.gz"
+          rm -rf "$RUNNER_TEMP/go"
+          tar -xzf "$RUNNER_TEMP/go.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+          echo "SING_BOX_SRC=$sb_src" >> "$GITHUB_ENV"
+
+      - name: Build sing-box from source (with_ebpf)
+        run: |
+          set -euo pipefail
+          cd "$SING_BOX_SRC"
+          rev=$(git rev-parse --short HEAD)
+          tags="$(cat release/DEFAULT_BUILD_TAGS_OTHERS),with_ebpf"
+          if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
+            tags="$tags,with_gvisor"
+          fi
+          ldflags_shared=$(cat release/LDFLAGS)
+          CGO_ENABLED=0 GOTOOLCHAIN=local go build -v -trimpath \
+            -tags "$tags" \
+            -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${{ inputs.singbox_ref }}-$rev' $ldflags_shared -s -w -buildid=" \
+            -o "$RUNNER_TEMP/sing-box" ./cmd/sing-box
+          "$RUNNER_TEMP/sing-box" version
+          echo "SING_BOX_BIN=$RUNNER_TEMP/sing-box" >> "$GITHUB_ENV"
+
+      - name: Build eBPF object and release honk-core
+        run: |
+          set -euo pipefail
+          (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
+          cargo build --release -p honk-core --bin honk-core \
+            --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
+
+      - name: Prepare kernel networking & bpffs
+        run: |
+          set -euo pipefail
+          sudo modprobe -a tun veth sch_ingress cls_bpf nf_tables nfnetlink_queue nft_queue || true
+          if ! mountpoint -q /sys/fs/bpf; then
+            sudo mount -t bpf bpf /sys/fs/bpf
+          fi
+          stat -f -c '%T' /sys/fs/bpf
+
+      - name: Run stress comparison suite
+        run: |
+          set -euo pipefail
+          gvisor_flag=""
+          if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
+            gvisor_flag="--include-gvisor"
+          fi
+          sudo python3 ci/stress-compare.py \
+            --honk-bin "$PWD/target/release/honk-core" \
+            --singbox-bin "$SING_BOX_BIN" \
+            --out-dir "$PWD/target/stress-compare" \
+            --duration "${{ inputs.duration }}" \
+            --concurrency "${{ inputs.concurrency }}" \
+            --max-conns "${{ inputs.max_conns }}" \
+            $gvisor_flag
+          cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean bpf pins
+        if: always()
+        run: sudo rm -rf /sys/fs/bpf/stress_* /sys/fs/bpf/sing-box* || true
+
+      - name: Upload stress comparison report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stress-compare-report-${{ github.run_id }}
+          path: target/stress-compare
+          retention-days: 30

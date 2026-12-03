@@ -299,6 +299,49 @@ fn embed_ebpf_object() {
             .unwrap_or(false)
     }
 
+    /// Remove DWARF `.debug_*` / `.rel.debug_*` sections from the embedded eBPF
+    /// object when `rust-objcopy` is installed, keeping `.BTF` and `.BTF.ext`.
+    fn strip_ebpf_dwarf(channel: &str, obj: &Path) {
+        let Ok(sysroot_out) = Command::new("rustc")
+            .arg(format!("+{channel}"))
+            .args(["--print", "sysroot"])
+            .env_remove("RUSTC")
+            .output()
+        else {
+            return;
+        };
+        if !sysroot_out.status.success() {
+            return;
+        }
+        let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot_out.stdout).trim());
+        let lib_dir = sysroot.join("lib");
+        let rustlib_bin = sysroot.join("lib/rustlib");
+        let Ok(entries) = std::fs::read_dir(&rustlib_bin) else {
+            return;
+        };
+        let Some(objcopy) = entries
+            .flatten()
+            .map(|entry| entry.path().join("bin/rust-objcopy"))
+            .find(|candidate| candidate.is_file())
+        else {
+            return;
+        };
+        let ld_path = match std::env::var_os("LD_LIBRARY_PATH") {
+            Some(existing) => {
+                let mut combined = lib_dir.into_os_string();
+                combined.push(":");
+                combined.push(existing);
+                combined
+            }
+            None => lib_dir.into_os_string(),
+        };
+        let _ = Command::new(objcopy)
+            .args(["--remove-section=.debug_*", "--remove-section=.rel.debug_*"])
+            .arg(obj)
+            .env("LD_LIBRARY_PATH", ld_path)
+            .status();
+    }
+
     /// Newest mtime under `dir` (recursive). The eBPF object is built by a
     /// separate cargo invocation, so cargo's own change tracking never
     /// rebuilds it — without this check a stale object from hours ago gets
@@ -419,6 +462,7 @@ fn embed_ebpf_object() {
                      -Zbuild-std=core --target bpfel-unknown-none"
                 );
             }
+            strip_ebpf_dwarf(channel, &ebpf_target);
             if !object_has_btf(&ebpf_target) {
                 panic!(
                     "eBPF object at {} has no .BTF section — aya cannot load it. \

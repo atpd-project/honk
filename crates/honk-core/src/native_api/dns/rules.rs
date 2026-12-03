@@ -226,6 +226,7 @@ fn display(conditions: &[DnsCond]) -> String {
                     .collect(),
             ),
             DnsCond::Upstream { not, names } => render("upstream", *not, names.clone()),
+            DnsCond::ClashMode { not, names } => render("clash_mode", *not, names.clone()),
             DnsCond::Ip { not, cidrs, geoip } => render(
                 "ip",
                 *not,

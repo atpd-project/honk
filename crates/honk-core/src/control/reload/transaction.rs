@@ -510,7 +510,12 @@ impl ControlPlane {
         let new_router = if reuse_routing_state {
             current_router
         } else {
-            match Router::from_config_sharing(&new_config.routing, geo_sources, &mut shared) {
+            match Router::from_config_sharing(
+                &new_config.routing,
+                &new_config.experimental.clash_api.effective_modes(),
+                geo_sources,
+                &mut shared,
+            ) {
                 Ok(router) => router,
                 Err(error) => {
                     warn!(%error, "Failed to build new router");

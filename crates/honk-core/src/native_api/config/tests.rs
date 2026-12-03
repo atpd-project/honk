@@ -209,7 +209,14 @@ impl Fixture {
         let forwarder = Arc::new(DnsForwarder::new(
             Arc::new(NoDns),
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(16))),
-            Arc::new(DnsRouter::new_with_geo_sources(&config.dns, &geo).unwrap()),
+            Arc::new(
+                DnsRouter::new_with_geo_sources(
+                    &config.dns,
+                    &crate::routing::builtin_clash_modes(),
+                    &geo,
+                )
+                .unwrap(),
+            ),
         ));
         let resolver = DnsResolver::with_forwarder(&config.dns, Arc::clone(&forwarder)).unwrap();
         let mut control_plane = ControlPlane::new(
@@ -609,6 +616,7 @@ async fn route(fixture: &Fixture, domain: &str, ip: &str) -> String {
             process_name: None,
             mac: None,
             dscp: None,
+            clash_mode: 0,
         })
         .to_owned()
 }

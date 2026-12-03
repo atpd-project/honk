@@ -147,6 +147,7 @@ impl Planner {
             context.domain,
             context.qtype,
             context.metadata.source_ip(),
+            crate::mode::published_mode_id(),
         );
         if let Some(evidence) = evidence {
             *evidence = source;

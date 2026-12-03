@@ -73,7 +73,7 @@ impl Default for StreamSamplers {
     }
 }
 
-use crate::mode::{DatapathFlagsHandle, ModeState, SharedModeState};
+use crate::mode::{DatapathFlagsHandle, SharedModeState};
 
 pub struct ClashState {
     pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
@@ -339,11 +339,14 @@ async fn version() -> Json<serde_json::Value> {
 async fn get_configs(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value> {
     // Reload publishes settings and diagnostic provenance under this lock.
     let config = s.config.read().await;
-    let mode = s.mode_state.read().mode.clone();
+    let (mode, modes) = {
+        let state = s.mode_state.read();
+        (state.mode.clone(), state.modes().to_vec())
+    };
     let diagnostics = s.diagnostics.read().snapshot(&config.subscriptions);
     Json(serde_json::json!({
         "mode": mode,
-        "mode-list": ["Rule", "Global", "Direct"],
+        "mode-list": modes,
         "port": 0,
         "socks-port": 0,
         "mixed-port": 0,
@@ -362,7 +365,8 @@ async fn put_configs() -> StatusCode {
 }
 
 /// PATCH /configs — update specific fields; `{mode}` switches the clash
-/// mode (Rule/Global/Direct, case-insensitive) and persists it to the state db.
+/// mode (any `mode-list` entry, ASCII case-insensitive) and persists it to
+/// the state db.
 /// The body is parsed regardless of Content-Type (dashboard parity).
 async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes) -> Response {
     let body: serde_json::Value = match serde_json::from_slice(&body) {
@@ -370,10 +374,10 @@ async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes) -> Respons
         Err(e) => return error_response(StatusCode::BAD_REQUEST, &format!("invalid body: {e}")),
     };
     if let Some(mode_str) = body.get("mode").and_then(|v| v.as_str()) {
-        let Some(mode) = ModeState::normalize(mode_str) else {
+        let Some((mode, _)) = s.mode_state.read().resolve(mode_str) else {
             return error_response(
                 StatusCode::BAD_REQUEST,
-                "invalid mode (expected Rule/Global/Direct)",
+                "invalid mode (expected a mode-list entry)",
             );
         };
         #[cfg(feature = "native-api")]

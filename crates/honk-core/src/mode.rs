@@ -10,8 +10,14 @@ type SharedEbpfBackend = Arc<tokio::sync::RwLock<Box<dyn crate::ebpf::EbpfBacken
 /// Shared outbound mode; native targets retain identity rather than display names.
 #[derive(Debug, Clone)]
 pub struct ModeState {
-    /// Canonical clash mode: `"Rule"` | `"Global"` | `"Direct"`.
+    /// Canonical clash mode: a built-in (`Rule`, `Global`, `Direct`) or the
+    /// declared spelling of a custom mode.
     pub mode: String,
+    /// Index of `mode` in `modes`; published in `DATAPATH_FLAGS_MAP` and
+    /// compared by `clash_mode(...)` in both routers.
+    pub mode_id: u8,
+    /// Effective mode list, fixed for the process (`mode_list` is restart-required).
+    modes: Arc<[String]>,
     pub(crate) selection: Selection,
     #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
     pub(crate) source: ModeSource,
@@ -28,6 +34,20 @@ pub(crate) enum Selection {
 
 /// Shared routing snapshot, published only through [`DatapathFlagsHandle`].
 pub type SharedModeState = Arc<parking_lot::RwLock<ModeState>>;
+
+/// The mode ID last written to `DATAPATH_FLAGS_MAP`. DNS request routing reads
+/// it per query because its many entry points hold no `ModeState`; one process
+/// has one flags writer and a restart-fixed mode list.
+static PUBLISHED_MODE_ID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn published_mode_id() -> u8 {
+    PUBLISHED_MODE_ID.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn publish_mode(slot: &SharedModeState, mode: ModeState) {
+    PUBLISHED_MODE_ID.store(mode.mode_id, std::sync::atomic::Ordering::Relaxed);
+    *slot.write() = mode;
+}
 
 #[cfg(feature = "native-api")]
 #[cfg_attr(not(any(feature = "clash-api", test)), allow(dead_code))]
@@ -101,22 +121,58 @@ pub(crate) enum ModeOverride {
 }
 
 impl ModeState {
-    /// Create a new state; an unrecognized `mode` falls back to `Rule`.
+    /// Create a state over the built-in modes; an unrecognized `mode` falls back to `Rule`.
     pub fn new(mode: &str, global_selection: impl Into<String>) -> Self {
-        Self {
-            mode: Self::normalize(mode).unwrap_or_else(|| "Rule".to_string()),
+        Self::with_modes(
+            crate::routing::builtin_clash_modes().into(),
+            mode,
+            global_selection,
+        )
+    }
+
+    /// Create a state over the effective mode list `modes`; an unrecognized
+    /// `mode` falls back to `Rule`.
+    pub fn with_modes(
+        modes: Arc<[String]>,
+        mode: &str,
+        global_selection: impl Into<String>,
+    ) -> Self {
+        let mut state = Self {
+            mode: "Rule".to_owned(),
+            mode_id: 0,
+            modes,
             selection: Selection::Name(global_selection.into()),
             #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
             source: ModeSource::Config,
+        };
+        if let Some((name, id)) = state.resolve(mode) {
+            (state.mode, state.mode_id) = (name, id);
         }
+        state
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn native() -> Self {
+    pub(crate) fn native(modes: Arc<[String]>) -> Self {
         Self {
             selection: Selection::Target(None),
-            ..Self::new("Rule", "")
+            ..Self::with_modes(modes, "Rule", "")
         }
+    }
+
+    /// The effective mode list (`mode-list` in the Clash API).
+    pub fn modes(&self) -> &[String] {
+        &self.modes
+    }
+
+    /// Canonical spelling and id of `mode` in this state's mode list,
+    /// ASCII case-insensitive (`"global"` → `"Global"`).
+    pub fn resolve(&self, mode: &str) -> Option<(String, u8)> {
+        let id = honk_config::experimental::clash_mode_id(&self.modes, mode)?;
+        Some((self.modes[usize::from(id)].clone(), id))
+    }
+
+    fn set(&mut self, (mode, id): (String, u8)) {
+        (self.mode, self.mode_id) = (mode, id);
     }
 
     #[cfg(feature = "native-api")]
@@ -146,7 +202,7 @@ impl ModeState {
         let Selection::Target(target) = &self.selection else {
             return ModeOverride::Unchanged;
         };
-        if must || outbound == "block" || self.is_rule() {
+        if must || outbound == "block" || self.is_rule_like() {
             return ModeOverride::Unchanged;
         }
         if self.is_direct() {
@@ -162,35 +218,26 @@ impl ModeState {
         }
     }
 
-    /// Normalize a mode string to canonical case (`"global"` → `"Global"`).
-    /// Returns `None` for values outside Rule/Global/Direct.
-    pub fn normalize(mode: &str) -> Option<String> {
-        if mode.eq_ignore_ascii_case("rule") {
-            Some("Rule".to_string())
-        } else if mode.eq_ignore_ascii_case("global") {
-            Some("Global".to_string())
-        } else if mode.eq_ignore_ascii_case("direct") {
-            Some("Direct".to_string())
-        } else {
-            None
-        }
-    }
-
     /// Whether the current mode is `Direct`.
     pub fn is_direct(&self) -> bool {
-        self.mode.eq_ignore_ascii_case("direct")
+        self.mode_id == 2
     }
 
-    /// Whether the current mode is `Rule` — in `Rule` the mode override is
-    /// the identity, so the eBPF datapath may offload non-`must` `direct`
-    /// flows (subject to the domain-rule constraint).
+    /// Whether the current mode is `Rule`.
     pub fn is_rule(&self) -> bool {
-        self.mode.eq_ignore_ascii_case("rule")
+        self.mode_id == 0
     }
 
     /// Whether the current mode is `Global`.
     pub fn is_global(&self) -> bool {
-        self.mode.eq_ignore_ascii_case("global")
+        self.mode_id == 1
+    }
+
+    /// `Rule` or a custom mode: the mode override is the identity, so the
+    /// eBPF datapath may offload non-`must` `direct` flows (subject to the
+    /// domain-rule constraint).
+    pub fn is_rule_like(&self) -> bool {
+        !self.is_global() && !self.is_direct()
     }
 
     /// The mode-dependent part of the eBPF datapath policy.
@@ -211,7 +258,7 @@ impl ModeState {
         }
         if self.is_direct() {
             honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_ALL
-        } else if self.is_rule() {
+        } else if self.is_rule_like() {
             honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_RULE_DIRECT
         } else {
             0
@@ -261,7 +308,7 @@ pub(crate) async fn apply_mode_request(
 
     match request {
         ModeRequest::ClashMode(mode) => {
-            if ModeState::normalize(&mode).is_none() {
+            if flags.snapshot().resolve(&mode).is_none() {
                 return Err(ControlError::Unsupported);
             }
             flags.set_clash_mode(&mode, config, groups).await
@@ -305,7 +352,8 @@ struct DatapathFlagsState {
 
 impl DatapathFlagsState {
     fn compose(&self, mode: &ModeState) -> u32 {
-        let mut flags = mode.direct_offload_mode_bits();
+        let mut flags = mode.direct_offload_mode_bits()
+            | u32::from(mode.mode_id) << honk_ebpf_common::DATAPATH_FLAG_MODE_SHIFT;
         if self.nfqueue_enabled {
             flags |= honk_ebpf_common::DATAPATH_FLAG_NFQ_ENABLED;
             if self.nfqueue_ready {
@@ -375,11 +423,11 @@ impl DatapathFlagsHandle {
         config: &honk_config::Config,
         groups: &std::collections::HashMap<String, String>,
     ) -> anyhow::Result<ModeState> {
-        let mode = ModeState::normalize(mode).context("invalid clash mode")?;
         self.update(false, move |state, current| {
             anyhow::ensure!(state.initialized, "datapath flags are not initialized");
+            let mode = current.resolve(mode).context("invalid clash mode")?;
             if let Selection::Target(target) = &mut current.selection {
-                if mode == "Global" {
+                if mode.1 == 1 {
                     // Never replace a stale pinned identity by today's same-name object.
                     if target.is_none() {
                         *target = config
@@ -407,7 +455,7 @@ impl DatapathFlagsHandle {
                 }
                 current.source = ModeSource::Runtime;
             }
-            current.mode = mode;
+            current.set(mode);
             Ok(Persistence::Mode)
         })
         .await
@@ -471,7 +519,7 @@ impl DatapathFlagsHandle {
             state.quiescence_failed = quiescence.is_err();
         }
         inner.state = state;
-        *inner.mode_state.write() = mode.clone();
+        publish_mode(&inner.mode_state, mode.clone());
         // The flags write already fenced READY even if staged-state cleanup failed.
         quiescence?;
         #[cfg(feature = "native-api")]
@@ -552,7 +600,6 @@ impl DatapathFlagsHandle {
     }
 
     pub async fn set_mode(&self, mode: &str) -> anyhow::Result<()> {
-        let mode = ModeState::normalize(mode).context("invalid clash mode")?;
         self.update(false, move |state, current| {
             anyhow::ensure!(state.initialized, "datapath flags are not initialized");
             #[cfg(feature = "native-api")]
@@ -560,7 +607,8 @@ impl DatapathFlagsHandle {
                 !current.is_native(),
                 "native mode requires identity-aware control"
             );
-            current.mode = mode;
+            let mode = current.resolve(mode).context("invalid clash mode")?;
+            current.set(mode);
             Ok(Persistence::Mode)
         })
         .await
@@ -636,18 +684,22 @@ impl DatapathFlagsPublication<'_> {
         &mut self,
         backend: &mut dyn crate::ebpf::EbpfBackend,
     ) -> anyhow::Result<()> {
-        if !self.inner.mode_state.read().is_native() {
-            return Ok(());
-        }
+        let modes = {
+            let current = self.inner.mode_state.read();
+            if !current.is_native() {
+                return Ok(());
+            }
+            Arc::clone(&current.modes)
+        };
         anyhow::ensure!(
             self.inner.state.initialized,
             "datapath flags are not initialized"
         );
-        let mode = ModeState::native();
+        let mode = ModeState::native(modes);
         backend
             .set_datapath_flags(self.inner.state.compose(&mode))
             .context("failed to reset runtime mode")?;
-        *self.inner.mode_state.write() = mode;
+        publish_mode(&self.inner.mode_state, mode);
         Ok(())
     }
 }
@@ -752,10 +804,53 @@ mod tests {
 
     #[test]
     fn test_normalize() {
-        assert_eq!(ModeState::normalize("rule").as_deref(), Some("Rule"));
-        assert_eq!(ModeState::normalize("GLOBAL").as_deref(), Some("Global"));
-        assert_eq!(ModeState::normalize("Direct").as_deref(), Some("Direct"));
-        assert_eq!(ModeState::normalize("bogus"), None);
+        let state = ModeState::new("rule", "proxy");
+        assert_eq!(state.resolve("rule"), Some(("Rule".into(), 0)));
+        assert_eq!(state.resolve("GLOBAL"), Some(("Global".into(), 1)));
+        assert_eq!(state.resolve("Direct"), Some(("Direct".into(), 2)));
+        assert_eq!(state.resolve("bogus"), None);
+    }
+
+    fn custom(mode: &str) -> ModeState {
+        let modes = ["Rule", "Global", "Direct", "Google VPN", "AllowAds"].map(str::to_owned);
+        ModeState::with_modes(modes.into(), mode, "proxy")
+    }
+
+    #[test]
+    fn custom_modes_resolve_to_declared_spelling_and_id() {
+        let state = custom("google vpn");
+        assert_eq!((state.mode.as_str(), state.mode_id), ("Google VPN", 3));
+        assert!(state.is_rule_like() && !state.is_rule());
+        assert_eq!(state.resolve("ALLOWADS"), Some(("AllowAds".into(), 4)));
+        // An unknown startup mode falls back to Rule.
+        assert_eq!(
+            (custom("Work").mode.as_str(), custom("Work").mode_id),
+            ("Rule", 0)
+        );
+    }
+
+    #[test]
+    fn custom_modes_offload_like_rule_and_never_override() {
+        use honk_ebpf_common::{
+            DATAPATH_FLAG_MODE_SHIFT, DATAPATH_FLAG_OFFLOAD_RULE_DIRECT as RULE,
+        };
+        let state = custom("AllowAds");
+        assert_eq!(state.direct_offload_mode_bits(), RULE);
+        assert_eq!(state.override_outbound("proxy", false, true), "proxy");
+        let flags = DatapathFlagsState {
+            nfqueue_enabled: false,
+            nfqueue_ready: false,
+            trace_enabled: false,
+            vpn_gate: false,
+            vpn_ready: false,
+            initialized: true,
+            quiescence_failed: false,
+        };
+        assert_eq!(flags.compose(&state), RULE | 4 << DATAPATH_FLAG_MODE_SHIFT);
+        assert_eq!(
+            flags.compose(&custom("Direct")),
+            honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_ALL | 2 << DATAPATH_FLAG_MODE_SHIFT
+        );
     }
 
     #[test]
@@ -851,7 +946,10 @@ mod tests {
                 .all(|flags| flags & READY == 0)
         );
         handle.reopen_nfqueue().await.unwrap();
-        assert_eq!(writes.lock().last().copied(), Some(ALL | ENABLED | READY));
+        assert_eq!(
+            writes.lock().last().copied(),
+            Some(ALL | 1 << honk_ebpf_common::DATAPATH_FLAG_MODE_SHIFT | ENABLED | READY)
+        );
     }
 
     #[tokio::test]
@@ -909,7 +1007,10 @@ mod tests {
         assert_eq!(state.read().mode, "Direct");
         assert_eq!(
             writes.lock().as_slice(),
-            [RULE | ENABLED | READY, ALL | ENABLED | READY]
+            [
+                RULE | ENABLED | READY,
+                ALL | 2 << honk_ebpf_common::DATAPATH_FLAG_MODE_SHIFT | ENABLED | READY
+            ]
         );
     }
 
@@ -917,9 +1018,12 @@ mod tests {
     #[tokio::test]
     async fn trace_publication_retries_failure_without_changing_mode_or_nfqueue() {
         use honk_ebpf_common::{
-            DATAPATH_FLAG_NFQ_ENABLED as ENABLED, DATAPATH_FLAG_NFQ_READY as READY,
-            DATAPATH_FLAG_OFFLOAD_ALL as ALL, DATAPATH_FLAG_TRACE_ENABLED as TRACE,
+            DATAPATH_FLAG_MODE_SHIFT, DATAPATH_FLAG_NFQ_ENABLED as ENABLED,
+            DATAPATH_FLAG_NFQ_READY as READY, DATAPATH_FLAG_OFFLOAD_ALL as ALL,
+            DATAPATH_FLAG_TRACE_ENABLED as TRACE,
         };
+        const DIRECT: u32 = ALL | 2 << DATAPATH_FLAG_MODE_SHIFT;
+        const GLOBAL: u32 = ALL | 1 << DATAPATH_FLAG_MODE_SHIFT;
         let (handle, _, writes, backend) = flags_fixture();
         handle.initialize(true, true, false).await.unwrap();
         for (previous, desired) in [(false, true), (true, false)] {
@@ -933,12 +1037,12 @@ mod tests {
             handle.set_mode("Direct").await.unwrap();
             assert_eq!(
                 writes.lock().last().copied(),
-                Some(ALL | ENABLED | READY | if previous { TRACE } else { 0 })
+                Some(DIRECT | ENABLED | READY | if previous { TRACE } else { 0 })
             );
             handle.reconcile_kernel_trace(|| desired).await.unwrap();
             assert_eq!(
                 writes.lock().last().copied(),
-                Some(ALL | ENABLED | READY | if desired { TRACE } else { 0 })
+                Some(DIRECT | ENABLED | READY | if desired { TRACE } else { 0 })
             );
             let count = writes.lock().len();
             handle.reconcile_kernel_trace(|| desired).await.unwrap();
@@ -953,14 +1057,17 @@ mod tests {
         fenced.unwrap();
         mode.unwrap();
         handle.set_global_selection("direct".into()).await.unwrap();
-        assert_eq!(writes.lock().last().copied(), Some(ALL | ENABLED | TRACE));
+        assert_eq!(
+            writes.lock().last().copied(),
+            Some(GLOBAL | ENABLED | TRACE)
+        );
         handle.reopen_nfqueue().await.unwrap();
         assert_eq!(
             writes.lock().last().copied(),
-            Some(ALL | ENABLED | READY | TRACE)
+            Some(GLOBAL | ENABLED | READY | TRACE)
         );
         handle.disable().await.unwrap();
-        assert_eq!(writes.lock().last().copied(), Some(ALL));
+        assert_eq!(writes.lock().last().copied(), Some(GLOBAL));
         let count = writes.lock().len();
         handle.reconcile_kernel_trace(|| true).await.unwrap();
         assert_eq!(

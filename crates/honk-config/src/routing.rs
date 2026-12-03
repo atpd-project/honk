@@ -59,6 +59,9 @@ pub struct RoutingCondition {
     pub ip_version: Vec<String>,
     #[serde(default)]
     pub dscp: Vec<String>,
+    /// Active Clash mode names (`clash_mode(...)`), matched case-insensitively.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clash_mode: Vec<String>,
     /// Negated matchers (dae `!matcher(...)`): a rule matches iff every
     /// positive matcher matches and none of these do.
     #[serde(default)]
@@ -100,6 +103,8 @@ pub struct RoutingNotCondition {
     pub ip_version: Vec<String>,
     #[serde(default)]
     pub dscp: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clash_mode: Vec<String>,
 }
 
 /// Mutable view over one matcher field set. The dae parser dispatches each
@@ -120,6 +125,7 @@ pub(crate) struct ConditionFields<'a> {
     pub geosite: &'a mut Vec<String>,
     pub ip_version: &'a mut Vec<String>,
     pub dscp: &'a mut Vec<String>,
+    pub clash_mode: &'a mut Vec<String>,
 }
 
 macro_rules! fields_mut {
@@ -140,6 +146,7 @@ macro_rules! fields_mut {
             geosite: &mut $self.geosite,
             ip_version: &mut $self.ip_version,
             dscp: &mut $self.dscp,
+            clash_mode: &mut $self.clash_mode,
         }
     };
 }
@@ -174,6 +181,7 @@ impl RoutingCondition {
             ("smac", self.mac.as_slice()),
             ("ip_version", self.ip_version.as_slice()),
             ("dscp", self.dscp.as_slice()),
+            ("clash_mode", self.clash_mode.as_slice()),
         ]
         .into_iter()
         .filter(|(_, values)| !values.is_empty())
@@ -209,6 +217,7 @@ impl RoutingNotCondition {
             self.geosite.as_slice(),
             self.ip_version.as_slice(),
             self.dscp.as_slice(),
+            self.clash_mode.as_slice(),
         ]
         .into_iter()
         .all(|values| values.is_empty())
@@ -257,6 +266,7 @@ fn clash_api_rule_type(kind: &'static str) -> &'static str {
         "process" => "process-name",
         "smac" => "src-mac",
         "ip_version" => "ip-version",
+        "clash_mode" => "clash-mode",
         other => other,
     }
 }

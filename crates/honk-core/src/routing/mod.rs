@@ -103,6 +103,8 @@ pub struct ConnectionInfo {
     pub process_name: Option<String>,
     pub mac: Option<String>,
     pub dscp: Option<u8>,
+    /// Active Clash mode id, read once per flow from `ModeState`.
+    pub clash_mode: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +118,7 @@ pub(crate) struct PredicateInput<'a> {
     pub(crate) process_name: Option<&'a str>,
     pub(crate) mac: Option<&'a str>,
     pub(crate) dscp: Option<u8>,
+    pub(crate) clash_mode: Option<u8>,
 }
 
 /// Human-readable connection identity for routing debug logs.
@@ -208,6 +211,7 @@ impl Router {
                 mark: None,
                 direct_mark_index: None,
             },
+            &builtin_clash_modes(),
             &sources,
             &mut SharedMatchers::default(),
         )
@@ -218,16 +222,27 @@ impl Router {
         Self::from_config_with_geo_sources(routing, &sources)
     }
 
+    /// Built-in Clash modes only; a `clash_mode()` naming a custom mode fails.
     pub(crate) fn from_config_with_geo_sources(
         routing: &RoutingConfig,
         geo_sources: &GeoSourceSet,
     ) -> anyhow::Result<Self> {
-        Self::from_config_sharing(routing, geo_sources, &mut SharedMatchers::default())
+        Self::from_config_with_modes(routing, &builtin_clash_modes(), geo_sources)
+    }
+
+    /// `modes` is the effective Clash mode list; `clash_mode()` names compile to its ids.
+    pub(crate) fn from_config_with_modes(
+        routing: &RoutingConfig,
+        modes: &[String],
+        geo_sources: &GeoSourceSet,
+    ) -> anyhow::Result<Self> {
+        Self::from_config_sharing(routing, modes, geo_sources, &mut SharedMatchers::default())
     }
 
     /// Builds with matchers shared with the other router of the same build.
     pub(crate) fn from_config_sharing(
         routing: &RoutingConfig,
+        modes: &[String],
         geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
@@ -237,12 +252,13 @@ impl Router {
             mark: DirectMark::new(routing.default_mark),
             direct_mark_index: None,
         };
-        Self::build(&routing.rules, fallback, geo_sources, shared)
+        Self::build(&routing.rules, fallback, modes, geo_sources, shared)
     }
 
     fn build(
         rules: &[RoutingRule],
         mut fallback: RouteAction,
+        modes: &[String],
         geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
@@ -255,7 +271,15 @@ impl Router {
         for (source_index, rule) in rules.iter().enumerate() {
             let mut conditions = Vec::new();
             for not in [false, true] {
-                append_conditions(&mut conditions, not, rule, &assets, &mut registry, shared)?;
+                append_conditions(
+                    &mut conditions,
+                    not,
+                    rule,
+                    modes,
+                    &assets,
+                    &mut registry,
+                    shared,
+                )?;
             }
 
             let outbound = rule.outbound.as_str().to_owned();
@@ -501,6 +525,7 @@ impl Router {
             process_name: conn.process_name.as_deref(),
             mac: conn.mac.as_deref(),
             dscp: conn.dscp,
+            clash_mode: Some(conn.clash_mode),
         };
         !route.conditions.is_empty()
             && route
@@ -571,6 +596,7 @@ impl Router {
                     bounded_any::<BOUNDED, _>(macs, deadline, |value| *value == mac)
                 })
             }),
+            CompiledPredicate::ClashMode(ids) => input.clash_mode.map(|mode| ids.contains(&mode)),
         }
     }
 
@@ -603,10 +629,16 @@ pub struct RouteMatch<'a> {
     pub rule_payload: &'a str,
 }
 
+/// The effective Clash mode list of a configuration without custom modes.
+pub(crate) fn builtin_clash_modes() -> Vec<String> {
+    honk_config::experimental::ClashApiConfig::default().effective_modes()
+}
+
 fn append_conditions(
     conditions: &mut Vec<CompiledCondition>,
     not: bool,
     rule: &RoutingRule,
+    modes: &[String],
     assets: &GeoAssets,
     registry: &mut DomainRegistry,
     shared: &mut SharedMatchers,
@@ -635,6 +667,20 @@ fn append_conditions(
     let geosites = field!(geosite);
     let ip_versions = field!(ip_version);
     let dscps = field!(dscp);
+    let clash_modes = field!(clash_mode);
+    if !clash_modes.is_empty() {
+        let ids = clash_modes
+            .iter()
+            .map(|name| {
+                honk_config::experimental::clash_mode_id(modes, name)
+                    .ok_or_else(|| anyhow::anyhow!("unknown Clash mode '{name}'"))
+            })
+            .collect::<anyhow::Result<Vec<u8>>>()?;
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::ClashMode(ids),
+        });
+    }
     if !domains.is_empty()
         || !domain_suffixes.is_empty()
         || !domain_keywords.is_empty()

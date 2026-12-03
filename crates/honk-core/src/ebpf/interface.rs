@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::num::NonZeroU32;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
+#[cfg(test)]
+use std::os::fd::{AsRawFd, RawFd};
 
 use anyhow::Context as _;
 use honk_config::config::{default_route_interface_from, is_auto_interface};
@@ -252,6 +254,7 @@ impl OwnedLink {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn tcx_raw_fd(&self) -> Option<RawFd> {
         match self {
             Self::Tcx(fd) => Some(fd.as_raw_fd()),

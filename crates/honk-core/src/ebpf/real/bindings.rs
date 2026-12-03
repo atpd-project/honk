@@ -64,14 +64,17 @@ pub struct PreparedTcProgram {
 }
 
 impl PreparedTcProgram {
-    pub(super) fn load(bpf: &mut Ebpf, program: TcProgram) -> anyhow::Result<Self> {
-        let fd = load(bpf, program)?;
+    fn load_classifier_cached(
+        program: TcProgram,
+        classifier: &mut SchedClassifier,
+        target_cache: &super::routing::TargetBtfCache,
+    ) -> anyhow::Result<Self> {
+        let fd = load_sched_classifier(classifier, program.name())?;
         let routing = if program.routes() {
-            let classifier: &SchedClassifier = bpf
-                .program(program.name())
-                .expect("loaded TC program")
-                .try_into()?;
-            Some(super::routing::prepare_targets(classifier)?)
+            Some(super::routing::prepare_targets_cached(
+                classifier,
+                target_cache,
+            )?)
         } else {
             None
         };
@@ -81,6 +84,142 @@ impl PreparedTcProgram {
             routing,
         })
     }
+}
+
+enum VerifyTask<'a> {
+    Tc {
+        slot: usize,
+        program: TcProgram,
+        classifier: &'a mut SchedClassifier,
+    },
+    Extra {
+        name: &'static str,
+        program: &'a mut aya::programs::Program,
+    },
+}
+
+fn load_extra_program(name: &str, prog: &mut aya::programs::Program) -> anyhow::Result<()> {
+    use aya::programs::Program;
+
+    let res = match prog {
+        Program::SchedClassifier(p) => p.load(),
+        Program::CgroupSock(p) => p.load(),
+        Program::CgroupSockAddr(p) => p.load(),
+        Program::SockOps(p) => p.load(),
+        Program::SkLookup(p) => p.load(),
+        _ => anyhow::bail!("unsupported preloaded program type '{name}'"),
+    };
+    match res {
+        Ok(()) | Err(ProgramError::AlreadyLoaded) => Ok(()),
+        Err(error) => Err(anyhow::Error::new(error)),
+    }
+}
+
+/// Verify TC variants (plus optional startup cgroup/aux programs) in parallel
+/// across CPU cores so startup does not pay sequential kernel-verifier latency.
+pub(super) fn load_tc_and_extras(
+    bpf: &mut Ebpf,
+    tc_programs: &[TcProgram],
+    extras: &[&'static str],
+) -> (
+    super::programs::TcProgramBatch,
+    HashMap<&'static str, anyhow::Result<()>>,
+) {
+    let mut tc_slots: Vec<Option<anyhow::Result<PreparedTcProgram>>> =
+        (0..tc_programs.len()).map(|_| None).collect();
+    let mut tasks: Vec<VerifyTask<'_>> = Vec::with_capacity(tc_programs.len() + extras.len());
+
+    for (name, prog) in bpf.programs_mut() {
+        if let Some(slot) = tc_programs.iter().position(|p| p.name() == name) {
+            match prog.try_into() {
+                Ok(classifier) => tasks.push(VerifyTask::Tc {
+                    slot,
+                    program: tc_programs[slot],
+                    classifier,
+                }),
+                Err(error) => {
+                    tc_slots[slot] = Some(Err(anyhow::Error::new(error)));
+                }
+            }
+        } else if let Some(&extra_name) = extras.iter().find(|&&wanted| wanted == name) {
+            tasks.push(VerifyTask::Extra {
+                name: extra_name,
+                program: prog,
+            });
+        }
+    }
+
+    // Schedule the heaviest verifier jobs (routing TC classifiers, then other
+    // TC classifiers, then cgroup/aux programs) first so worker cores never
+    // start the critical-path classifier behind smaller programs.
+    tasks.sort_by_key(|task| match task {
+        VerifyTask::Tc { program, .. } if program.routes() => 0u8,
+        VerifyTask::Tc { .. } => 1u8,
+        VerifyTask::Extra { .. } => 2u8,
+    });
+
+    let task_count = tasks.len();
+    let tc_done = parking_lot::Mutex::new(&mut tc_slots);
+    let extra_done = parking_lot::Mutex::new(HashMap::with_capacity(extras.len()));
+    let target_btf_cache: super::routing::TargetBtfCache = parking_lot::Mutex::new(None);
+    let run_task = |task: VerifyTask<'_>| match task {
+        VerifyTask::Tc {
+            slot,
+            program,
+            classifier,
+        } => {
+            let res =
+                PreparedTcProgram::load_classifier_cached(program, classifier, &target_btf_cache);
+            tc_done.lock()[slot] = Some(res);
+        }
+        VerifyTask::Extra { name, program } => {
+            let res = load_extra_program(name, program);
+            extra_done.lock().insert(name, res);
+        }
+    };
+
+    if task_count <= 1 {
+        for task in tasks {
+            run_task(task);
+        }
+    } else {
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .clamp(2, 8)
+            .min(task_count);
+        let queue = parking_lot::Mutex::new(tasks.into_iter());
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    while let Some(task) = {
+                        let mut guard = queue.lock();
+                        guard.next()
+                    } {
+                        run_task(task);
+                    }
+                });
+            }
+        });
+    }
+
+    let batch = tc_programs
+        .iter()
+        .enumerate()
+        .map(|(slot, &program)| {
+            let result = tc_slots[slot].take().unwrap_or_else(|| {
+                Err(anyhow::anyhow!("TC program '{}' not found", program.name()))
+            });
+            (program, result)
+        })
+        .collect();
+    (batch, extra_done.into_inner())
+}
+
+pub(super) fn load_tc_batch(
+    bpf: &mut Ebpf,
+    programs: &[TcProgram],
+) -> super::programs::TcProgramBatch {
+    load_tc_and_extras(bpf, programs, &[]).0
 }
 
 #[derive(Default)]
@@ -99,23 +238,33 @@ impl Drop for InterfaceBindings {
 impl InterfaceBindings {
     /// Load `programs` and keep a dup of each program FD, so `apply` itself
     /// never runs the verifier. A variant needed later is added by [`Self::add`].
+    #[cfg(test)]
     pub(super) fn preload(bpf: &mut Ebpf, programs: &[TcProgram]) -> anyhow::Result<Self> {
         let mode = detect_tc_attach_mode()?;
         Self::preload_with_mode(bpf, programs, mode)
     }
 
+    #[cfg(test)]
     pub(super) fn preload_with_mode(
         bpf: &mut Ebpf,
         programs: &[TcProgram],
         mode: TcAttachMode,
+    ) -> anyhow::Result<Self> {
+        let batch = load_tc_batch(bpf, programs);
+        Self::from_preloaded(mode, batch)
+    }
+
+    pub(super) fn from_preloaded(
+        mode: TcAttachMode,
+        batch: super::programs::TcProgramBatch,
     ) -> anyhow::Result<Self> {
         let mut bindings = Self {
             mode,
             programs: Vec::new(),
             owned: Vec::new(),
         };
-        for program in programs {
-            bindings.add(PreparedTcProgram::load(bpf, *program)?);
+        for (_, prepared) in batch {
+            bindings.add(prepared?);
         }
         Ok(bindings)
     }
@@ -283,6 +432,7 @@ pub(crate) fn apply(
     let mut created: Vec<(Binding, u32, OwnedLink)> = Vec::new();
     let mut updated: Vec<(&Binding, TcProgram, OwnedLink)> = Vec::new();
 
+    let mut create_targets: Vec<&Binding> = Vec::new();
     for step in diff(&held, &plan.bindings, verify) {
         match step {
             Step::Remove(key) => report.commit.remove.push(key),
@@ -292,7 +442,7 @@ pub(crate) fn apply(
                 binding.interface.clone(),
             )),
             Step::Create(binding) => {
-                create_into(mode, &programs, binding, &mut created, &mut report);
+                create_targets.push(binding);
             }
             Step::Check { binding, link_id } => {
                 match chain_has(mode, &programs, &links, binding, binding.program, link_id) {
@@ -320,6 +470,26 @@ pub(crate) fn apply(
                     Err(error) => report.failed.push((to.clone(), error)),
                 }
             }
+        }
+    }
+
+    if create_targets.len() > 1 && mode == TcAttachMode::Tcx {
+        let results: Vec<_> = std::thread::scope(|s| {
+            let programs = &programs;
+            create_targets
+                .into_iter()
+                .map(|binding| s.spawn(move || (binding, create(mode, programs, binding))))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().expect("TC interface binding thread panicked"))
+                .collect()
+        });
+        for (binding, result) in results {
+            record_create_result(binding, result, &mut created, &mut report);
+        }
+    } else {
+        for binding in create_targets {
+            create_into(mode, &programs, binding, &mut created, &mut report);
         }
     }
 
@@ -396,12 +566,7 @@ pub(crate) fn apply(
 }
 
 /// `BPF_PROG_LOAD` (the verifier run) of one TC variant; returns a dup of its FD.
-pub(super) fn load(bpf: &mut Ebpf, program: TcProgram) -> anyhow::Result<OwnedFd> {
-    let name = program.name();
-    let classifier: &mut SchedClassifier = bpf
-        .program_mut(name)
-        .ok_or_else(|| anyhow::anyhow!("TC program '{name}' not found"))?
-        .try_into()?;
+fn load_sched_classifier(classifier: &mut SchedClassifier, name: &str) -> anyhow::Result<OwnedFd> {
     match classifier.load() {
         Ok(()) | Err(ProgramError::AlreadyLoaded) => {}
         Err(error) => anyhow::bail!("load TC program '{name}': {error}"),
@@ -421,14 +586,13 @@ fn program_fd(programs: &[(TcProgram, OwnedFd)], program: TcProgram) -> anyhow::
         .ok_or_else(|| anyhow::anyhow!("TC program {} is not preloaded", program.name()))
 }
 
-fn create_into(
-    mode: TcAttachMode,
-    programs: &[(TcProgram, OwnedFd)],
+fn record_create_result(
     binding: &Binding,
+    result: anyhow::Result<(u32, OwnedLink)>,
     created: &mut Vec<(Binding, u32, OwnedLink)>,
     report: &mut ApplyReport,
 ) -> bool {
-    match create(mode, programs, binding) {
+    match result {
         Ok((link_id, link)) => {
             created.push((binding.clone(), link_id, link));
             true
@@ -444,6 +608,16 @@ fn create_into(
             false
         }
     }
+}
+
+fn create_into(
+    mode: TcAttachMode,
+    programs: &[(TcProgram, OwnedFd)],
+    binding: &Binding,
+    created: &mut Vec<(Binding, u32, OwnedLink)>,
+    report: &mut ApplyReport,
+) -> bool {
+    record_create_result(binding, create(mode, programs, binding), created, report)
 }
 
 fn device_gone(error: &anyhow::Error) -> bool {

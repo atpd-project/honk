@@ -1,6 +1,7 @@
 //! Control plane: TPROXY accept loop, routing, proxy dial, relay, graceful shutdown.
 
 mod bootstrap;
+pub(crate) use bootstrap::PreparedControlPlane;
 mod cache;
 pub(crate) mod client;
 mod connection;

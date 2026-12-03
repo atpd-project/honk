@@ -274,7 +274,15 @@ mod tests;
 
 pub use events::*;
 pub use iface_watch::IfaceWatcher;
+#[cfg(test)]
 pub(crate) use interface_startup::start_interfaces;
+pub(crate) use interface_startup::start_interfaces_with_btf;
+
+pub(crate) type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<(Vec<u8>, aya::Btf)>>;
+
+pub(crate) fn spawn_kernel_btf_load() -> KernelBtfTask {
+    std::thread::spawn(btf::load_kernel)
+}
 use syscall::{
     bpf_lookup_batch_scan_cb, reset_udp_decision_sequence_locked,
     validate_loaded_udp_decision_sequence,
@@ -1186,8 +1194,10 @@ impl EbpfBackend for RealEbpfBackend {
                 .program_mut("tproxy_sk_lookup")
                 .ok_or_else(|| anyhow::anyhow!("tproxy_sk_lookup program not found"))?
                 .try_into()?;
-            p.load()
-                .map_err(|e| anyhow::anyhow!("load tproxy_sk_lookup: {}", e))?;
+            match p.load() {
+                Ok(()) | Err(aya::programs::ProgramError::AlreadyLoaded) => {}
+                Err(e) => return Err(anyhow::anyhow!("load tproxy_sk_lookup: {}", e)),
+            }
             let id = p
                 .attach(netns)
                 .map_err(|e| anyhow::anyhow!("attach tproxy_sk_lookup: {}", e))?;

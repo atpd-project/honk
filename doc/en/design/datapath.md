@@ -80,7 +80,7 @@ One `InterfaceBindings` owner holds the loaded TC program FDs and one FD-owned T
 
 The startup sequence is one function shared with the real-eBPF VM tests, and completes before datapath admission or READY. A variant that a later plan needs first, for example `auto` moving to a PPP or WireGuard device, is verified on a blocking thread without holding the shared backend lock. Commit attaches the routing generation active at that moment before making the variant bindable. Independent variants are attempted even when another load or extension fails. Original map FDs embedded in unloaded programs remain owned by the loader; logging and event consumers use duplicate handles, so their failure or cancellation cannot invalidate a later load.
 
-`/proc/thread-self/net/route` is read only when an entry is `auto`. A read error does not mean "no default route": at startup it is fatal, and later it is a reconcile failure that keeps the current bindings.
+`/proc/thread-self/net/route` is read only when an entry is `auto`; when its main table has no IPv4 default, the IPv4 rules and default routes are dumped over rtnetlink and walked as [`auto`](../reference/global.md#interface-semantics) describes. A read or dump error does not mean "no default route": at startup it is fatal, and later it is a reconcile failure that keeps the current bindings.
 
 The [API reference](../reference/api.md#native-api) defines the `interface_binding` degradation and its reason priority. Reconcile-level failures preserve the bindings and degradation from the most recently completed apply/commit round.
 

@@ -24,7 +24,7 @@ uname -r
 - LAN only: intercept forwarded traffic only.
 - WAN only: intercept locally originated traffic only.
 - Both: intercept forwarded and locally originated traffic.
-- `wan_interface: auto` follows the lowest-metric IPv4 default route.
+- `wan_interface: auto` follows the lowest-metric IPv4 default route, or on Android the active network's policy-routing table.
 
 ### Kernel configuration
 
@@ -311,7 +311,7 @@ global {
 }
 ```
 
-`lan_interface: auto` does not select the LAN: it selects the interface with the lowest-metric IPv4 default route, usually the WAN. Name the LAN interface explicitly.
+`lan_interface: auto` does not select the LAN: it selects the IPv4 default-route interface, usually the WAN. Name the LAN interface explicitly.
 
 This topology has a separate LAN interface. The [single-arm gateway](#single-arm-gateways) below puts the LAN and the WAN on one interface or bridge, and honk does not support that deployment.
 

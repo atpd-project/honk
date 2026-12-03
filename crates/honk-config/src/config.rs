@@ -350,18 +350,15 @@ pub fn is_auto_interface(name: &str) -> bool {
 }
 
 /// Host CIDRs (`addr/32`, `addr/128`) for every global-scoped address on
-/// `iface`. An auto entry (see [`is_auto_interface`]) resolves through the
-/// lowest-metric IPv4 default route. Missing or unresolved interfaces yield an
-/// empty list.
-fn interface_host_cidrs(iface: &str) -> Vec<String> {
+/// `iface`. An auto entry (see [`is_auto_interface`]) is `default_interface`.
+/// Missing or unresolved interfaces yield an empty list.
+fn interface_host_cidrs(iface: &str, default_interface: Option<&str>) -> Vec<String> {
     let iface = iface.trim();
-    let owned;
     let iface = if is_auto_interface(iface) {
-        owned = default_route_interface().unwrap_or_default();
-        if owned.is_empty() {
-            return Vec::new();
+        match default_interface {
+            Some(name) if !name.is_empty() => name,
+            _ => return Vec::new(),
         }
-        owned.as_str()
     } else {
         iface
     };
@@ -406,12 +403,6 @@ fn interface_host_cidrs(iface: &str) -> Vec<String> {
         libc::freeifaddrs(head);
     }
     cidrs
-}
-
-/// Interface owning the lowest-metric IPv4 default route.
-pub fn default_route_interface() -> Option<String> {
-    let text = std::fs::read_to_string("/proc/net/route").ok()?;
-    default_route_interface_from(&text)
 }
 
 /// Parse `/proc/net/route` and select a real destination/mask-zero route.
@@ -783,14 +774,15 @@ impl Config {
 
     /// Current host CIDRs on configured LAN/WAN interfaces, used to detect
     /// address changes rather than synthesize routing rules. Missing
-    /// interfaces and an unresolved `auto` entry are omitted.
-    pub fn local_direct_cidrs(&self) -> Vec<String> {
+    /// interfaces and an unresolved `auto` entry are omitted; `auto` entries
+    /// use `default_interface`, the caller's resolution.
+    pub fn local_direct_cidrs(&self, default_interface: Option<&str>) -> Vec<String> {
         let mut cidrs = Vec::new();
         for iface in &self.global.lan_interface {
-            cidrs.extend(interface_host_cidrs(iface));
+            cidrs.extend(interface_host_cidrs(iface, default_interface));
         }
         for iface in &self.global.wan_interface {
-            cidrs.extend(interface_host_cidrs(iface));
+            cidrs.extend(interface_host_cidrs(iface, default_interface));
         }
         cidrs.sort();
         cidrs.dedup();

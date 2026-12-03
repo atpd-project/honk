@@ -296,13 +296,13 @@ fn total_memory_bytes() -> Option<u64> {
     Some(kib.saturating_mul(1024))
 }
 
-/// Detect the interface used by the IPv4 default route.
+/// The interface `auto` resolves to; None when unresolved or unreadable.
 #[cfg(feature = "ebpf")]
-///
-/// Parses `/proc/net/route` and returns the interface with destination
-/// `00000000` and mask `00000000` and the lowest metric.
 fn detect_default_interface() -> Option<String> {
-    honk_config::config::default_route_interface()
+    let links = ebpf::interface::dump_links().ok()?;
+    ebpf::interface::default_route_interface(&links)
+        .ok()
+        .flatten()
 }
 
 /// Default eBPF object file embedded into the binary.

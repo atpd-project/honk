@@ -19,7 +19,10 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use anyhow::Context as _;
 use honk_config::config::{default_route_interface_from, is_auto_interface};
 
-use crate::netlink::{LinkSnapshot, NlSock};
+use crate::netlink::{
+    DefaultRoute, FAM_V4, FIB_RULE_INVERT, FR_ACT_BLACKHOLE, FR_ACT_PROHIBIT, FR_ACT_TO_TBL,
+    FR_ACT_UNREACHABLE, LinkSnapshot, NlSock, RuleSnapshot,
+};
 
 pub(crate) mod status;
 
@@ -192,8 +195,8 @@ fn refusal(root: &LinkSnapshot) -> Option<RefusedReason> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Topology {
     pub links: Vec<LinkSnapshot>,
-    /// Interface of the lowest-metric IPv4 default route; only read (and only
-    /// meaningful) when some configured entry is `auto`.
+    /// Interface of the IPv4 default route ([`default_route_interface`]); only
+    /// read (and only meaningful) when some configured entry is `auto`.
     pub default_route: Option<String>,
 }
 
@@ -396,7 +399,7 @@ pub(crate) fn dump_links() -> io::Result<Vec<LinkSnapshot>> {
 pub(crate) fn read_topology(need_default_route: bool) -> anyhow::Result<Topology> {
     let links = dump_links().context("dump links")?;
     let default_route = if need_default_route {
-        default_route(std::fs::read_to_string("/proc/thread-self/net/route"))?
+        default_route_interface(&links)?
     } else {
         None
     };
@@ -453,6 +456,118 @@ fn retry_interrupted<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> 
 fn default_route(read: io::Result<String>) -> anyhow::Result<Option<String>> {
     let text = read.context("read /proc/net/route")?;
     Ok(default_route_interface_from(&text))
+}
+
+/// Blocking: the interface `auto` resolves to. The main table's lowest-metric
+/// IPv4 default wins; without one (Android netd keeps defaults in per-network
+/// tables), [`policy_default_route`] over one rule and route dump.
+pub(crate) fn default_route_interface(links: &[LinkSnapshot]) -> anyhow::Result<Option<String>> {
+    if let Some(name) = default_route(std::fs::read_to_string("/proc/thread-self/net/route"))? {
+        return Ok(Some(name));
+    }
+    let (rules, routes) = retry_interrupted(|| {
+        let mut nl = NlSock::new()?;
+        let rules = match nl.dump_rules(FAM_V4) {
+            // A kernel without policy routing (CONFIG_FIB_RULES/IP_MULTIPLE_TABLES) has no rules.
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EOPNOTSUPP | libc::EAFNOSUPPORT)
+                ) =>
+            {
+                Vec::new()
+            }
+            rules => rules?,
+        };
+        Ok((rules, nl.dump_default_routes(FAM_V4)?))
+    })
+    .context("dump IPv4 rules and default routes")?;
+    Ok(policy_default_route(&rules, &routes, links))
+}
+
+/// Interfaces `auto` never resolves to through policy tables: honk's own
+/// links, loopback/dummy placeholders and VPN tunnels, whose tables are walked
+/// past to the underlying network. shortcut: a name heuristic (Android's clat
+/// `v4-rmnet*` is a tun and must stay eligible); extend when a tunnel slips by.
+fn excluded_from_auto(link: &LinkSnapshot) -> bool {
+    const PREFIXES: &[&str] = &["dummy", "tun", "ipsec", "wg", "warp", "tailscale"];
+    matches!(link.name.as_str(), "lo" | "dae0" | "dae0peer")
+        || PREFIXES.iter().any(|prefix| link.name.starts_with(prefix))
+        || matches!(link.kind.as_deref(), Some("dummy" | "wireguard"))
+        || link.flags & libc::IFF_LOOPBACK as u32 != 0
+}
+
+fn usable_for_auto(link: &LinkSnapshot) -> bool {
+    let running = (libc::IFF_UP | libc::IFF_LOWER_UP) as u32;
+    link.flags & running == running && !excluded_from_auto(link)
+}
+
+/// Whether `rule` selects an unmarked, uid-0 packet originated on this host.
+fn rule_matches_local_unmarked(rule: &RuleSnapshot) -> bool {
+    rule.flags & FIB_RULE_INVERT == 0
+        && rule.src_len == 0
+        && rule.dst_len == 0
+        && rule.tos == 0
+        && rule.oifname.is_none()
+        && !rule.other_selector
+        && rule.iifname.as_deref().is_none_or(|name| name == "lo")
+        && rule.fwmark & rule.fwmask == 0
+        && rule.uid_range.is_none_or(|(start, _)| start == 0)
+}
+
+/// The IPv4 default route an unmarked, uid-0, locally originated packet takes
+/// through the policy rules, skipping tables whose default leaves through an
+/// excluded or not running link. Following the rules rather than the lowest
+/// metric across tables picks the active network when several keep a
+/// default (netd moves its default-network rule on Wi-Fi/cellular switches).
+/// A matched unreachable/prohibit/blackhole rule or default ends the walk with
+/// None, as the kernel would; `throw` and `goto`/`nop` rules are passed over.
+/// shortcut: a multipath default (no `RTA_OIF`) is skipped although the kernel
+/// would use it; resolve its first hop if a policy-routed host needs one.
+pub(crate) fn policy_default_route(
+    rules: &[RuleSnapshot],
+    routes: &[DefaultRoute],
+    links: &[LinkSnapshot],
+) -> Option<String> {
+    let by_index: HashMap<u32, &LinkSnapshot> = links
+        .iter()
+        .map(|link| (link.ifindex.get(), link))
+        .collect();
+    let mut rules: Vec<&RuleSnapshot> = rules.iter().collect();
+    rules.sort_by_key(|rule| rule.priority);
+    for rule in rules
+        .into_iter()
+        .filter(|rule| rule_matches_local_unmarked(rule))
+    {
+        match rule.action {
+            FR_ACT_TO_TBL => {}
+            FR_ACT_UNREACHABLE | FR_ACT_PROHIBIT | FR_ACT_BLACKHOLE => return None,
+            _ => continue,
+        }
+        if rule.suppress_prefixlen.is_some() {
+            continue;
+        }
+        let mut defaults: Vec<&DefaultRoute> = routes
+            .iter()
+            .filter(|route| route.table == rule.table)
+            .collect();
+        defaults.sort_by_key(|route| (route.metric, route.oif));
+        for route in defaults {
+            match route.kind {
+                libc::RTN_UNICAST => {
+                    if let Some(link) = route.oif.and_then(|oif| by_index.get(&oif))
+                        && usable_for_auto(link)
+                    {
+                        return Some(link.name.clone());
+                    }
+                }
+                libc::RTN_UNREACHABLE | libc::RTN_PROHIBIT | libc::RTN_BLACKHOLE => return None,
+                libc::RTN_THROW => break,
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 struct Index<'a> {

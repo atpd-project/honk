@@ -78,7 +78,12 @@ pub(super) fn attach(bpf: &mut Ebpf, cgroup: &std::fs::File) -> Result<SockOpsLi
         .program_mut("honk_tcp_passive")
         .ok_or_else(|| anyhow!("required TCP child proof program missing"))?
         .try_into()?;
-    program.load().context("loading required TCP child proof")?;
+    match program.load() {
+        Ok(()) | Err(aya::programs::ProgramError::AlreadyLoaded) => {}
+        Err(error) => {
+            return Err(anyhow::Error::new(error).context("loading required TCP child proof"));
+        }
+    }
     let link = program.attach(cgroup, CgroupAttachMode::Single).context(
         "attaching required TCP child proof: the root cgroup sock_ops slot may be held by \
              a legacy (flags=0) program",

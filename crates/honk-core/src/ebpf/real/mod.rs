@@ -1186,8 +1186,10 @@ impl EbpfBackend for RealEbpfBackend {
                 .program_mut("tproxy_sk_lookup")
                 .ok_or_else(|| anyhow::anyhow!("tproxy_sk_lookup program not found"))?
                 .try_into()?;
-            p.load()
-                .map_err(|e| anyhow::anyhow!("load tproxy_sk_lookup: {}", e))?;
+            match p.load() {
+                Ok(()) | Err(aya::programs::ProgramError::AlreadyLoaded) => {}
+                Err(e) => return Err(anyhow::anyhow!("load tproxy_sk_lookup: {}", e)),
+            }
             let id = p
                 .attach(netns)
                 .map_err(|e| anyhow::anyhow!("attach tproxy_sk_lookup: {}", e))?;

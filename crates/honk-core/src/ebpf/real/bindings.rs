@@ -64,13 +64,12 @@ pub struct PreparedTcProgram {
 }
 
 impl PreparedTcProgram {
-    pub(super) fn load(bpf: &mut Ebpf, program: TcProgram) -> anyhow::Result<Self> {
-        let fd = load(bpf, program)?;
+    fn load_classifier(
+        program: TcProgram,
+        classifier: &mut SchedClassifier,
+    ) -> anyhow::Result<Self> {
+        let fd = load_sched_classifier(classifier, program.name())?;
         let routing = if program.routes() {
-            let classifier: &SchedClassifier = bpf
-                .program(program.name())
-                .expect("loaded TC program")
-                .try_into()?;
             Some(super::routing::prepare_targets(classifier)?)
         } else {
             None
@@ -81,6 +80,131 @@ impl PreparedTcProgram {
             routing,
         })
     }
+}
+
+enum VerifyTask<'a> {
+    Tc {
+        slot: usize,
+        program: TcProgram,
+        classifier: &'a mut SchedClassifier,
+    },
+    Extra {
+        name: &'static str,
+        program: &'a mut aya::programs::Program,
+    },
+}
+
+fn load_extra_program(name: &str, prog: &mut aya::programs::Program) -> anyhow::Result<()> {
+    use aya::programs::Program;
+
+    let res = match prog {
+        Program::SchedClassifier(p) => p.load(),
+        Program::CgroupSock(p) => p.load(),
+        Program::CgroupSockAddr(p) => p.load(),
+        Program::SockOps(p) => p.load(),
+        Program::SkLookup(p) => p.load(),
+        _ => anyhow::bail!("unsupported preloaded program type '{name}'"),
+    };
+    match res {
+        Ok(()) | Err(ProgramError::AlreadyLoaded) => Ok(()),
+        Err(error) => Err(anyhow::Error::new(error)),
+    }
+}
+
+/// Verify TC variants (plus optional startup cgroup/aux programs) in parallel
+/// across CPU cores so startup does not pay sequential kernel-verifier latency.
+pub(super) fn load_tc_and_extras(
+    bpf: &mut Ebpf,
+    tc_programs: &[TcProgram],
+    extras: &[&'static str],
+) -> (
+    super::programs::TcProgramBatch,
+    HashMap<&'static str, anyhow::Result<()>>,
+) {
+    let mut tc_slots: Vec<Option<anyhow::Result<PreparedTcProgram>>> =
+        (0..tc_programs.len()).map(|_| None).collect();
+    let mut tasks: Vec<VerifyTask<'_>> = Vec::with_capacity(tc_programs.len() + extras.len());
+
+    for (name, prog) in bpf.programs_mut() {
+        if let Some(slot) = tc_programs.iter().position(|p| p.name() == name) {
+            match prog.try_into() {
+                Ok(classifier) => tasks.push(VerifyTask::Tc {
+                    slot,
+                    program: tc_programs[slot],
+                    classifier,
+                }),
+                Err(error) => {
+                    tc_slots[slot] = Some(Err(anyhow::Error::new(error)));
+                }
+            }
+        } else if let Some(&extra_name) = extras.iter().find(|&&wanted| wanted == name) {
+            tasks.push(VerifyTask::Extra {
+                name: extra_name,
+                program: prog,
+            });
+        }
+    }
+
+    let task_count = tasks.len();
+    let tc_done = parking_lot::Mutex::new(&mut tc_slots);
+    let extra_done = parking_lot::Mutex::new(HashMap::with_capacity(extras.len()));
+    let run_task = |task: VerifyTask<'_>| match task {
+        VerifyTask::Tc {
+            slot,
+            program,
+            classifier,
+        } => {
+            let res = PreparedTcProgram::load_classifier(program, classifier);
+            tc_done.lock()[slot] = Some(res);
+        }
+        VerifyTask::Extra { name, program } => {
+            let res = load_extra_program(name, program);
+            extra_done.lock().insert(name, res);
+        }
+    };
+
+    if task_count <= 1 {
+        for task in tasks {
+            run_task(task);
+        }
+    } else {
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .clamp(2, 8)
+            .min(task_count);
+        let queue = parking_lot::Mutex::new(tasks.into_iter());
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    while let Some(task) = {
+                        let mut guard = queue.lock();
+                        guard.next()
+                    } {
+                        run_task(task);
+                    }
+                });
+            }
+        });
+    }
+
+    let batch = tc_programs
+        .iter()
+        .enumerate()
+        .map(|(slot, &program)| {
+            let result = tc_slots[slot].take().unwrap_or_else(|| {
+                Err(anyhow::anyhow!("TC program '{}' not found", program.name()))
+            });
+            (program, result)
+        })
+        .collect();
+    (batch, extra_done.into_inner())
+}
+
+pub(super) fn load_tc_batch(
+    bpf: &mut Ebpf,
+    programs: &[TcProgram],
+) -> super::programs::TcProgramBatch {
+    load_tc_and_extras(bpf, programs, &[]).0
 }
 
 #[derive(Default)]
@@ -109,13 +233,21 @@ impl InterfaceBindings {
         programs: &[TcProgram],
         mode: TcAttachMode,
     ) -> anyhow::Result<Self> {
+        let batch = load_tc_batch(bpf, programs);
+        Self::from_preloaded(mode, batch)
+    }
+
+    pub(super) fn from_preloaded(
+        mode: TcAttachMode,
+        batch: super::programs::TcProgramBatch,
+    ) -> anyhow::Result<Self> {
         let mut bindings = Self {
             mode,
             programs: Vec::new(),
             owned: Vec::new(),
         };
-        for program in programs {
-            bindings.add(PreparedTcProgram::load(bpf, *program)?);
+        for (_, prepared) in batch {
+            bindings.add(prepared?);
         }
         Ok(bindings)
     }
@@ -396,12 +528,7 @@ pub(crate) fn apply(
 }
 
 /// `BPF_PROG_LOAD` (the verifier run) of one TC variant; returns a dup of its FD.
-pub(super) fn load(bpf: &mut Ebpf, program: TcProgram) -> anyhow::Result<OwnedFd> {
-    let name = program.name();
-    let classifier: &mut SchedClassifier = bpf
-        .program_mut(name)
-        .ok_or_else(|| anyhow::anyhow!("TC program '{name}' not found"))?
-        .try_into()?;
+fn load_sched_classifier(classifier: &mut SchedClassifier, name: &str) -> anyhow::Result<OwnedFd> {
     match classifier.load() {
         Ok(()) | Err(ProgramError::AlreadyLoaded) => {}
         Err(error) => anyhow::bail!("load TC program '{name}': {error}"),

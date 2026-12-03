@@ -59,9 +59,13 @@ The five rows whose Key is `— (not settable in dae syntax)` are internal field
 | `shutdown_wait_connections` | `shutdown_wait_connections` | `false` | Opt-in business-connection grace on shutdown; see [Shutdown](#shutdown). |
 | `lan_interface` | `lan_interface` | `[]` | Comma-separated LAN interfaces whose hooks intercept forwarded traffic; see [Interface semantics](#interface-semantics). |
 | `wan_interface` | `wan_interface` | `[]` | Comma-separated WAN interfaces whose hooks intercept host-originated TCP and UDP; see [Interface semantics](#interface-semantics). |
+| `vpn_server_ip` | `vpn_server_ip` | `[]` | Destination IPs or CIDRs of VPN servers for host-originated bypass; see [VPN server bypass](#vpn-server-bypass). |
+| `vpn_server_port` | `vpn_server_port` | `[]` | Destination ports or ranges for VPN server bypass; see [VPN server bypass](#vpn-server-bypass). |
+| `vpn_server_l4proto` | `vpn_server_l4proto` | `[]` (`tcp`, `udp`) | L4 protocols for VPN server bypass (`tcp`, `udp`); see [VPN server bypass](#vpn-server-bypass). |
+| `vpn_interface_address` | `vpn_interface_address` | `[]` | Optional CIDRs narrowing automatic VPN interface readiness detection; see [VPN server bypass](#vpn-server-bypass). |
 | `auto_config_kernel_parameter` | `auto_config_kernel_parameter` | `false` | Compatibility switch for automatic sysctl setup; see [`auto_config_kernel_parameter`](#auto_config_kernel_parameter). |
 | `nfqueue_enable` | `nfqueue_enable` | Linux: `true`; Android: `false` | NFQUEUE hold for ambiguous LAN-forwarded UDP; see [`nfqueue_enable`](#nfqueue_enable). |
-| `data_dir` | `data_dir` | `"/var/lib/honk"` | Root for generated state and relative runtime assets; see [Data directory and asset paths](#data-directory-and-asset-paths). |
+| `data_dir` | `data_dir` | `"/var/lib/honk"` (Linux), `"/data/adb/honk"` (Android) | Root for generated state and relative runtime assets; see [Data directory and asset paths](#data-directory-and-asset-paths). |
 | `store_subscribe` | `store_subscribe` | `true` | Persist each last valid subscription body in `data_dir/state/honk.db` for startup recovery; reload carries active nodes without reading stored bodies. |
 | `tcp_check_url` | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | TCP/HTTP health-check URLs; see [`tcp_check_url`](#tcp_check_url). |
 | `tcp_check_http_method` | `tcp_check_http_method` | `"HEAD"` | HTTP method sent by the URL health check, such as `HEAD` or `GET`. An empty value is `HEAD`; an invalid method makes every HTTP probe fail as an invalid request. |
@@ -406,6 +410,28 @@ A refused entry binds nothing. honk logs one error per episode, naming the inter
 
 Real LAN bindings also receive an advisory [self-protection coverage check](./routing.md#explicit-local-rules). An unconfirmed result warns without rejecting startup/reload or inserting routing rules.
 
+## VPN server bypass
+
+For a VPN app running on the same host; readiness only recognizes `tun*` and `ipsec*` interfaces (for example an Android VpnService app or OpenVPN), so Linux `wg*` WireGuard interfaces and IPsec setups without an `ipsec*` XFRM interface are never detected as ready. Host-originated traffic on `wan_interface` whose destination is in `vpn_server_ip` **and** whose protocol and destination port are in `vpn_server_l4proto`/`vpn_server_port` is a VPN server flow.
+
+```dae
+global {
+    wan_interface: wlan0
+    vpn_server_ip: 203.0.113.0/24
+    vpn_server_port: 500, 4500
+    vpn_interface_address: 10.8.0.0/16
+}
+```
+
+- While the VPN is ready, new VPN server flows go direct regardless of ordinary routing rules and the Clash mode, except that a matching `must` rule or a `block` decision still wins. The gate decides in the kernel before any sniffing, so a `must` or `block` rule that matches only a sniffed domain (TLS SNI or HTTP Host) does not apply to these flows; match the VPN server by IP and port instead.
+- Otherwise routing rules apply as usual; add a rule if the handshake must use a proxy before the tunnel is up.
+- A TCP connection keeps the path chosen when it opened. UDP follows the current state, so a tunnel moves to the direct path once ready and the server sees a new source address and port; IKEv2 NAT-T and WireGuard handle this. When readiness changes, existing host UDP flows to the server are re-decided: proxied non-`must` flows on becoming ready, and only the bypass's own direct flows when readiness drops.
+- LAN-forwarded traffic is not affected.
+
+The VPN is ready while an UP `tun*` or `ipsec*` interface other than honk's own has a global unicast address (inside `vpn_interface_address` when set). A `tun*` interface becomes ready once its packet counters grow; an `ipsec*` interface while it has a default route outside the local table. Set `vpn_interface_address` on Android, where firewall or ad-block VpnService apps and Wi-Fi calling also create such interfaces. Readiness is re-sampled every 5 seconds (every second while a `tun*` interface is waiting for traffic), so a VPN that starts or stops after honk is followed. Readiness is visible in `GET /api/v1/datapath`.
+
+`vpn_server_port` is required with `vpn_server_ip` and must not include 53, which DNS handling keeps. Default routes are rejected, `vpn_server_ip` must not have more than 4096 entries, the ports times protocols must not exceed 4096, and `wan_interface` must be set. Changing any of these keys requires a restart.
+
 ## Dial modes
 
 | Mode | Sniffing | Domain verification | Routing and dial behavior |
@@ -419,7 +445,7 @@ Direct, block, `must`, and other reserved handoffs remain final and keep the ori
 
 ## Data directory and asset paths
 
-`data_dir` defaults to `/var/lib/honk`, must be an absolute non-empty path, and is installed once for the process. At startup honk creates it recursively and verifies it with a private random create-new/remove probe. If the candidate is unusable, honk falls back only to a process working directory that passes the same probe. When neither works, startup fails and reports both causes. With `--store db` or enabled native API password login, startup refuses this fallback. The legacy root is `/var/share/honk` (`LEGACY_DATA_DIR`), kept so existing artifacts stay usable. Legacy cache and subscription imports copy eligible state into `state/honk.db`. A custom `data_dir` follows the same fallback order. Absolute child paths remain unchanged.
+`data_dir` defaults to `/var/lib/honk` on Linux and `/data/adb/honk` on Android, must be an absolute non-empty path, and is installed once for the process. At startup honk creates it recursively and verifies it with a private random create-new/remove probe. If the candidate is unusable, honk falls back only to a process working directory that passes the same probe. When neither works, startup fails and reports both causes. With `--store db` or enabled native API password login, startup refuses this fallback. The legacy root is `/var/share/honk` (`LEGACY_DATA_DIR`), kept so existing artifacts stay usable. Legacy cache and subscription imports copy eligible state into `state/honk.db`. A custom `data_dir` follows the same fallback order. Absolute child paths remain unchanged.
 
 `geoip.dat` and `geosite.dat` use the first existing regular file in this exact order:
 

@@ -228,7 +228,11 @@ impl UdpPool {
         let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None)?;
         socket.set_nonblocking(true)?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        honk_outbound::util::set_mark_best_effort(&socket, honk_outbound::util::bypass_mark())?;
+        honk_outbound::util::set_mark_best_effort(
+            &socket,
+            honk_outbound::util::bypass_mark(),
+            Some(address.ip()),
+        )?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         error_queue::enable(&socket, address.is_ipv6())?;
         let unspecified = if address.is_ipv4() {

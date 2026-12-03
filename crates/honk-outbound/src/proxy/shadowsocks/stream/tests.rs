@@ -289,3 +289,149 @@ async fn tcp_carrier_samples_transport_pressure() {
         .expect("the authenticated write samples the socket");
     assert!((started..=flushed).contains(&sample.at));
 }
+
+#[tokio::test]
+async fn poll_write_pipelines_partial_flushes_without_reordering() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct PartialFlushTransport {
+        sent: Vec<u8>,
+        max_per_write: usize,
+        block_next: bool,
+    }
+
+    impl AsyncRead for PartialFlushTransport {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for PartialFlushTransport {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.block_next {
+                self.block_next = false;
+                return Poll::Pending;
+            }
+            let take = buf.len().min(self.max_per_write);
+            self.sent.extend_from_slice(&buf[..take]);
+            self.block_next = true;
+            Poll::Ready(Ok(take))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl SsTransport for PartialFlushTransport {
+        type Read = tokio::io::ReadHalf<tokio::io::DuplexStream>;
+        type Write = Self;
+
+        fn into_parts(
+            self,
+        ) -> (
+            Self::Read,
+            Self::Write,
+            crate::transport_quality::tcp::TcpPressure,
+        ) {
+            let (duplex, _) = tokio::io::duplex(64);
+            let (rd, _) = tokio::io::split(duplex);
+            (
+                rd,
+                self,
+                crate::transport_quality::tcp::TcpPressure::default(),
+            )
+        }
+
+        fn socket(_: &Self::Write) -> Option<&TcpStream> {
+            None
+        }
+    }
+
+    let conf = CipherConf::for_method(METHOD).unwrap();
+    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let c2s_salt = vec![7u8; conf.salt_len];
+    let s2c_salt = vec![9u8; conf.salt_len];
+    let (send_cipher, dummy_recv) = ciphers(&master, &c2s_salt, &s2c_salt);
+    let (verify_cipher, _) = ciphers(&master, &c2s_salt, &s2c_salt);
+
+    let transport = PartialFlushTransport {
+        sent: Vec::new(),
+        max_per_write: 16_384,
+        block_next: false,
+    };
+    let mut stream = SsStream::<PartialFlushTransport> {
+        write_half: transport,
+        pressure: crate::transport_quality::tcp::TcpPressure::default(),
+        peer_authenticated: true,
+        read_half: None,
+        send_cipher,
+        send_nonce: vec![0u8; 12],
+        send_buf: Vec::with_capacity(SEND_BUF_CAP),
+        send_off: 0,
+        recv_cipher: Some(dummy_recv),
+        recv_nonce: vec![0u8; 12],
+        recv_prologue: None,
+        recv_pending_len: None,
+        recv_buf: Vec::new(),
+        plain_start: 0,
+        plain_end: 0,
+        carry: 0,
+    };
+
+    let part1 = vec![0xABu8; 32 * 1024];
+    let part2 = vec![0xCDu8; 24 * 1024];
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+
+    // First write seals 32 KiB, flushes 16 KiB, and stops on Pending leaving ~16 KiB unsent.
+    let w1 = Pin::new(&mut stream).poll_write(&mut cx, &part1);
+    assert!(matches!(w1, Poll::Ready(Ok(n)) if n == part1.len()));
+    assert!(stream.send_buf.len() > 16_384);
+
+    // Second write drains another 16 KiB before Pending (send_off > 0), so it compacts and
+    // pipelines part2 right away without blocking until send_buf hits empty.
+    stream.write_half.block_next = false;
+    let w2 = Pin::new(&mut stream).poll_write(&mut cx, &part2);
+    assert!(matches!(w2, Poll::Ready(Ok(n)) if n == part2.len()));
+
+    // Drain remaining ciphertext through poll_flush.
+    for _ in 0..16 {
+        stream.write_half.block_next = false;
+        if Pin::new(&mut stream).poll_flush(&mut cx).is_ready() {
+            break;
+        }
+    }
+    assert!(stream.send_buf.is_empty());
+
+    let mut wire = stream.write_half.sent;
+    let mut nonce = vec![0u8; 12];
+    let mut pending_len = None;
+    let total = wire.len();
+    let (plain_len, rest) = decrypt_chunks_in_place(
+        &verify_cipher,
+        &mut nonce,
+        &mut pending_len,
+        &mut wire,
+        total,
+        conf.tag_len,
+    )
+    .unwrap();
+    assert_eq!(rest, 0);
+    let mut expected = Vec::with_capacity(part1.len() + part2.len());
+    expected.extend_from_slice(&part1);
+    expected.extend_from_slice(&part2);
+    assert_eq!(&wire[..plain_len], expected.as_slice());
+}

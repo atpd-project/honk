@@ -414,6 +414,38 @@ impl RealEbpfBackend {
         })
     }
 
+    pub(super) fn attach_tc_clsact(
+        bpf: &mut Ebpf,
+        prog: &str,
+        iface: &str,
+        ingress: bool,
+    ) -> anyhow::Result<(std::num::NonZeroU32, u32, u32, u16)> {
+        let p: &mut aya::programs::SchedClassifier = bpf
+            .program_mut(prog)
+            .ok_or_else(|| anyhow::anyhow!("prog '{}' not found", prog))?
+            .try_into()?;
+        match p.load() {
+            Ok(()) | Err(aya::programs::ProgramError::AlreadyLoaded) => {}
+            Err(e) => return Err(anyhow::anyhow!("load '{}': {}", prog, e)),
+        }
+        let fd = p.fd()?.as_fd().as_raw_fd();
+        let prog_id = p.info()?.id();
+        let ifindex = crate::netlink::NlSock::new()?.get_link(iface)?.0;
+        let ifindex_nz = std::num::NonZeroU32::new(ifindex)
+            .ok_or_else(|| anyhow::anyhow!("interface '{}' has zero ifindex", iface))?;
+        let handle = bindings::next_clsact_handle();
+        let priority = bindings::HONK_CLSACT_PRIORITY;
+        let filter_name = bindings::clsact_filter_name(prog);
+        let mut nl = crate::netlink::NlSock::new()?;
+        nl.tc_ensure_clsact(ifindex)?;
+        nl.tc_attach_bpf(ifindex, ingress, fd, &filter_name, priority, handle, true)?;
+        debug!(
+            "attached clsact '{}' to {} (ifindex={}, ingress={}, handle={:#x})",
+            prog, iface, ifindex, ingress, handle
+        );
+        Ok((ifindex_nz, prog_id, handle, priority))
+    }
+
     fn attach_tc_at(
         bpf: &mut Ebpf,
         prog: &str,
@@ -433,7 +465,13 @@ impl RealEbpfBackend {
         let name = std::ffi::CString::new(iface)
             .map_err(|e| anyhow::anyhow!("interface name '{}': {}", iface, e))?;
         let id = p
-            .attach(name.as_c_str(), dir)
+            .attach(
+                name.as_c_str(),
+                aya::programs::tc::TcAttach::Tcx {
+                    attach_type: dir,
+                    order: aya::programs::LinkOrder::default(),
+                },
+            )
             .map_err(|e| anyhow::anyhow!("attach '{}': {} (raw={:?})", prog, e, e))?;
         debug!(
             "attached '{}' to {} ({:?}) link_id={:?}",

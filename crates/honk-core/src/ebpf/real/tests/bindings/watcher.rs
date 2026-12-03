@@ -41,6 +41,8 @@ fn up_pair(netlink: &mut NlSock, name: &str, peer: &str) -> u32 {
 fn watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases() {
     private_netns(|| {
         let lab = Lab::new();
+        let link_delta =
+            usize::from(lab.snapshot().mode == crate::ebpf::interface::TcAttachMode::Tcx) * 2;
         let Lab {
             backend,
             mut netlink,
@@ -88,7 +90,7 @@ fn watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases() {
                     ),
                 ]);
                 assert_eq!(held, bound);
-                assert_eq!(held_bpf_link_count(), baseline + 2);
+                assert_eq!(held_bpf_link_count(), baseline + link_delta);
 
                 // `auto` WAN resolves onto the already-bound LAN root. Something
                 // else owns accept_ra first, so only the watcher can make it 2.
@@ -133,7 +135,7 @@ fn watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases() {
                 );
                 assert_eq!(
                     held_bpf_link_count(),
-                    baseline + 2,
+                    baseline + link_delta,
                     "reprogram must not add links"
                 );
                 assert_eq!(

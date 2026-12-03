@@ -256,22 +256,9 @@ pub(crate) fn diagnose(object: anyhow::Result<Vec<u8>>, bypass_mark: u32) -> any
         }
         Err(error) => report_check("root cgroup discovery", Err(error), &mut failures),
     }
-    match nix::net::if_::if_nametoindex("lo") {
-        Ok(ifindex) => {
-            for direction in [
-                crate::ebpf::interface::Direction::Ingress,
-                crate::ebpf::interface::Direction::Egress,
-            ] {
-                report_check(
-                    &format!("TCX {direction:?}"),
-                    super::bindings::query_chain(ifindex, direction)
-                        .map(|_| ())
-                        .map_err(Into::into),
-                    &mut failures,
-                );
-            }
-        }
-        Err(error) => report_check("loopback lookup", Err(error.into()), &mut failures),
+    match super::bindings::require_tc_attach() {
+        Ok(mode) => println!("[ok] TC attach ({mode:?})"),
+        Err(error) => report_check("TC attach", Err(error), &mut failures),
     }
     println!(
         "Unattached checks finished: {failures} failed. Routing extensions, attachment and forwarding remain untested; the normal kernel floor still applies."
@@ -290,7 +277,7 @@ pub(crate) fn run(object: &[u8], bypass_mark: u32) -> anyhow::Result<()> {
     let bpf = diagnostic_object(object, &kernel_btf)
         .context("relocate Android eBPF object against running-kernel BTF")?;
     require_cgroup_coexistence()?;
-    super::bindings::require_tcx().context("Android TCX prerequisite")?;
+    super::bindings::require_tc_attach().context("Android TC attach prerequisite")?;
     super::socket_registration::check_round_trip(
         bpf.map("SOCKET_IDENTITY")
             .context("SOCKET_IDENTITY unavailable")?,

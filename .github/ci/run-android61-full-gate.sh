@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+cd "$repo"
+source .github/ci/pins.env
+
+bash .github/ci/prepare-kernel-test-bins.sh
+
+kernel_dir="${RUNNER_TEMP:?}/kernel-android61-map"
+log_dir="${GITHUB_WORKSPACE:?}/target/vm-tests/android61-full"
+mkdir -p "$kernel_dir" "$log_dir"
+
+if ! test -f "$kernel_dir/$KERNEL_ANDROID61_MAP_IMAGE"; then
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+    -o "$kernel_dir/$KERNEL_ANDROID61_MAP_IMAGE" \
+    "$KERNEL_ANDROID61_MAP_BASE/$KERNEL_ANDROID61_MAP_IMAGE"
+fi
+if ! test -f "$kernel_dir/$KERNEL_ANDROID61_MAP_MODULES"; then
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+    -o "$kernel_dir/$KERNEL_ANDROID61_MAP_MODULES" \
+    "$KERNEL_ANDROID61_MAP_BASE/$KERNEL_ANDROID61_MAP_MODULES"
+fi
+echo "$KERNEL_ANDROID61_MAP_IMAGE_SHA256  $kernel_dir/$KERNEL_ANDROID61_MAP_IMAGE" | sha256sum -c -
+echo "$KERNEL_ANDROID61_MAP_MODULES_SHA256  $kernel_dir/$KERNEL_ANDROID61_MAP_MODULES" | sha256sum -c -
+dpkg-deb --extract "$kernel_dir/$KERNEL_ANDROID61_MAP_IMAGE" "$kernel_dir/root"
+dpkg-deb --extract "$kernel_dir/$KERNEL_ANDROID61_MAP_MODULES" "$kernel_dir/root"
+
+kvm_args=()
+if test "${HONK_CI_VNG_DISABLE_KVM:-0}" = 1; then
+  kvm_args+=(--disable-kvm)
+fi
+: > "$log_dir/summary.md"
+status=0
+vng -r "$kernel_dir/root/boot/vmlinuz-$KERNEL_ANDROID61_MAP_RELEASE" \
+  "${kvm_args[@]}" \
+  --force-9p \
+  --verbose \
+  --user root \
+  --rwdir "$GITHUB_WORKSPACE" \
+  --cpus 2 \
+  --memory 4G \
+  -- \
+  env \
+    GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+    GITHUB_STEP_SUMMARY="$log_dir/summary.md" \
+    CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+    RUST_BACKTRACE=1 \
+    HONK_CI_VM_LANE=android61-full \
+    HONK_CI_EXPECTED_KERNEL="$KERNEL_ANDROID61_MAP_RELEASE" \
+    HONK_ROUTING_TEST_OBJECT="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf" \
+    bash "$GITHUB_WORKSPACE/.github/ci/ebpf-vm-tests.sh" \
+    2>&1 | tee "$log_dir/test.log" || status=${PIPESTATUS[0]}
+printf 'Android 6.1 full guest uname: %s\n' "$KERNEL_ANDROID61_MAP_RELEASE" \
+  >> "${GITHUB_STEP_SUMMARY:?}"
+exit "$status"

@@ -149,7 +149,7 @@ map 和程式皆為匿名資源，結束時釋放。命令不建立 pin、link�
 防火牆規則，不改 sysctl 或 SELinux。netd 的五個身分掛鉤僅作資訊顯示，
 只有外部獨占 sock_ops 掛鉤會造成共存檢查失敗。
 檢查不涵蓋路由擴充、掛接或轉發，也不會繞過正常啟動的核心版本門檻
-（Android NDK 建置為 6.6，一般 Linux 為 6.12）。
+（Android NDK 建置為 6.1，一般 Linux 為 6.12）。
 
 Android 實模式只支援本機 WAN 攔截，在啟動和重新載入時拒絕 LAN 介面、正反程序
 名稱規則及非零 direct 路由標記。僅在 I/O 前登記 honk 自己的 socket，保留 netd
@@ -331,7 +331,7 @@ honk 在 probe/loading 之前就拒絕物件宣告的 `ByName` pinning：要用�
 
 未覆寫時，honk 讀 `/sys/kernel/btf/vmlinux`；不可讀時再讀 `/usr/lib/debug/boot/vmlinux`，也就是 OpenWrt 的 `vmlinux-btf` 套件。只接受原始 BTF；如果只有 ELF 格式的 debug vmlinux，先擷取它的 `.BTF` 段，再用該變數指向擷取結果。
 
-選定的 BTF 統一提供核心欄位偏移、Aya loader 的目標 BTF 和接收追蹤的函式簽章。BTF 缺失或無效時，honk 拒絕啟動。核心 argv 擷取不可用時，仍可退回執行緒的 `comm`。
+選定的 BTF 統一提供核心欄位偏移、Aya loader 的目標 BTF 和接收追蹤的函式簽章。BTF 缺失或無效時，honk 拒絕啟動。核心 argv 擷取不可用時，仍可退回執行緒的 `comm`。Android 只接受執行中核心的 `/sys/kernel/btf/vmlinux`，沒有退回：6.1 的驗證器要靠核心自帶的 BTF 才能辨識 TC 程式全域子程式的參數型別，所以建置時 `.BTF` 為空的核心（沒有 `/sys/kernel/btf`，即使 `CONFIG_DEBUG_INFO_BTF=y`）無法執行 honk。
 
 原生 UDP 接收追蹤還需要核心自帶的 BTF 和 ftrace，缺了就降級執行；外部檔案替代不了它們。
 

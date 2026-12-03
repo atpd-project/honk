@@ -44,37 +44,74 @@ if test "$HONK_CI_VM_LANE" = android66-full; then
     ebpf::real::tests::bare_load_holds_no_tracing_links \
     "$log_dir/honk-core-cgroup-link-ablation.log" cgroup-links
 fi
-"$HONK_CORE_TEST_BIN" ebpf::real::tests --ignored --test-threads=1 \
-  2>&1 | tee "$log_dir/honk-core-real.log"
-for real_test in \
-  ebpf::real::tests::bare_load_holds_no_tracing_links \
-  ebpf::real::tests::bindings::private_netns_binding_is_owned_and_detached_by_true_ifindex \
-  ebpf::real::tests::bindings::unchanged_plan_keeps_link_ids_and_leaves_foreign_hooks \
-  ebpf::real::tests::bindings::role_and_framing_change_updates_links_in_place \
-  ebpf::real::tests::bindings::watcher::watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases \
-  ebpf::real::tests::bindings::moved_device_recreated_with_same_name_and_index_is_rebound \
-  ebpf::real::tests::bindings::full_chain_fails_one_direction_and_retry_does_not_stack \
-  ebpf::real::tests::bindings::observation_follows_add_replace_remove \
-  ebpf::real::tests::bindings::failure::rejected_update_keeps_old_link_and_commits_the_healthy_direction \
-  ebpf::real::tests::bindings::failure::device_deleted_before_verified_apply_reports_failure_without_recreating \
-  ebpf::real::tests::bindings::failure::rename_after_planning_is_not_confirmed_and_update_rolls_back \
-  ebpf::real::tests::bindings::failure::device_deleted_before_attach_is_a_topology_change_not_an_attach_failure \
-  ebpf::real::tests::bindings::lazy::absent_interfaces_start_pending_then_bind_release_and_rebind \
-  ebpf::real::tests::bindings::lazy::startup_refuses_nested_entry_while_binding_the_ordinary_lan \
-  ebpf::real::tests::bindings::lazy::only_one_interface_missing_binds_the_down_one_at_startup \
-  ebpf::real::tests::bindings::lazy::startup_attach_failure_degrades_and_recovers_without_stacking \
-  ebpf::real::tests::bindings::lazy::bridge_member_leaving_releases_master_links_and_a_recreated_bridge_rebinds \
-  ebpf::real::tests::bindings::lazy::accept_ra_and_rp_filter_are_written_on_sight_for_dotted_names \
-  ebpf::real::tests::bindings::lazy::watcher_binds_on_an_event_from_the_subscription_startup_opened \
-  ebpf::real::tests::bindings::framing::gre_binds_l3_only_when_point_to_point \
-  ebpf::real::tests::bindings::framing::collect_md_gre_binds_l3 \
-  ebpf::real::tests::mandatory_helpers::mandatory_programs_call_no_probe_read_helper \
-  ebpf::real::tests::android_sockets::owned_sockets_bypass_before_tuple_publication_without_identity_hooks \
-  ebpf::real::tests::socket_identity::occupied_sock_ops_slot_refuses_startup_without_leaving_links \
-  ebpf::real::receive_trace::tests::receive_trace_family_failure_is_isolated \
-  ebpf::real::receive_trace::tests::receive_trace_registration_loss_and_successful_zero_byte \
-  ebpf::real::receive_trace::tests::receive_trace_stays_armed_between_receives \
-  ebpf::real::receive_trace::tests::receive_trace_ignores_other_processes; do
+if test "$HONK_CI_VM_LANE" = android61-full; then
+  android61_map_test=ebpf::real::android61_map_tests::typed_routing_descriptor_preserves_committed_root_on_rejection
+  test "$("$HONK_CORE_TEST_BIN" "$android61_map_test" --exact --ignored --list --format terse)" = "$android61_map_test: test"
+  "$HONK_CORE_TEST_BIN" "$android61_map_test" --exact --ignored --test-threads=1 \
+    2>&1 | tee "$log_dir/honk-core-android61-map.log"
+  for real_suite in \
+    ebpf::real::tests::bare_load_holds_no_tracing_links \
+    ebpf::real::tests::bindings::clsact \
+    ebpf::real::tests::bindings::watcher \
+    ebpf::real::tests::bindings::observation_follows_add_replace_remove \
+    ebpf::real::tests::mandatory_helpers \
+    ebpf::real::tests::android_sockets \
+    ebpf::real::tests::socket_identity \
+    ebpf::real::tests::receive_trace; do
+    "$HONK_CORE_TEST_BIN" "$real_suite" --ignored --test-threads=1 \
+      2>&1 | tee -a "$log_dir/honk-core-real.log"
+  done
+  required_real_tests=(
+    ebpf::real::tests::bare_load_holds_no_tracing_links
+    ebpf::real::tests::bindings::watcher::watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases
+    ebpf::real::tests::bindings::observation_follows_add_replace_remove
+    ebpf::real::tests::bindings::clsact::clsact_attach_replace_remove_and_foreign_preservation
+    ebpf::real::tests::bindings::clsact::clsact_moved_device_and_observation_detects_missing_filter
+    ebpf::real::tests::mandatory_helpers::mandatory_programs_call_no_probe_read_helper
+    ebpf::real::tests::android_sockets::owned_sockets_bypass_before_tuple_publication_without_identity_hooks
+    ebpf::real::tests::socket_identity::occupied_sock_ops_slot_refuses_startup_without_leaving_links
+    ebpf::real::receive_trace::tests::receive_trace_family_failure_is_isolated
+    ebpf::real::receive_trace::tests::receive_trace_registration_loss_and_successful_zero_byte
+    ebpf::real::receive_trace::tests::receive_trace_stays_armed_between_receives
+    ebpf::real::receive_trace::tests::receive_trace_ignores_other_processes
+  )
+else
+  "$HONK_CORE_TEST_BIN" ebpf::real::tests --ignored --test-threads=1 \
+    2>&1 | tee "$log_dir/honk-core-real.log"
+  required_real_tests=(
+    ebpf::real::tests::bare_load_holds_no_tracing_links
+    ebpf::real::tests::bindings::private_netns_binding_is_owned_and_detached_by_true_ifindex
+    ebpf::real::tests::bindings::unchanged_plan_keeps_link_ids_and_leaves_foreign_hooks
+    ebpf::real::tests::bindings::role_and_framing_change_updates_links_in_place
+    ebpf::real::tests::bindings::watcher::watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases
+    ebpf::real::tests::bindings::moved_device_recreated_with_same_name_and_index_is_rebound
+    ebpf::real::tests::bindings::full_chain_fails_one_direction_and_retry_does_not_stack
+    ebpf::real::tests::bindings::observation_follows_add_replace_remove
+    ebpf::real::tests::bindings::clsact::clsact_attach_replace_remove_and_foreign_preservation
+    ebpf::real::tests::bindings::clsact::clsact_moved_device_and_observation_detects_missing_filter
+    ebpf::real::tests::bindings::failure::rejected_update_keeps_old_link_and_commits_the_healthy_direction
+    ebpf::real::tests::bindings::failure::device_deleted_before_verified_apply_reports_failure_without_recreating
+    ebpf::real::tests::bindings::failure::rename_after_planning_is_not_confirmed_and_update_rolls_back
+    ebpf::real::tests::bindings::failure::device_deleted_before_attach_is_a_topology_change_not_an_attach_failure
+    ebpf::real::tests::bindings::lazy::absent_interfaces_start_pending_then_bind_release_and_rebind
+    ebpf::real::tests::bindings::lazy::startup_refuses_nested_entry_while_binding_the_ordinary_lan
+    ebpf::real::tests::bindings::lazy::only_one_interface_missing_binds_the_down_one_at_startup
+    ebpf::real::tests::bindings::lazy::startup_attach_failure_degrades_and_recovers_without_stacking
+    ebpf::real::tests::bindings::lazy::bridge_member_leaving_releases_master_links_and_a_recreated_bridge_rebinds
+    ebpf::real::tests::bindings::lazy::accept_ra_and_rp_filter_are_written_on_sight_for_dotted_names
+    ebpf::real::tests::bindings::lazy::watcher_binds_on_an_event_from_the_subscription_startup_opened
+    ebpf::real::tests::bindings::framing::gre_binds_l3_only_when_point_to_point
+    ebpf::real::tests::bindings::framing::collect_md_gre_binds_l3
+    ebpf::real::tests::mandatory_helpers::mandatory_programs_call_no_probe_read_helper
+    ebpf::real::tests::android_sockets::owned_sockets_bypass_before_tuple_publication_without_identity_hooks
+    ebpf::real::tests::socket_identity::occupied_sock_ops_slot_refuses_startup_without_leaving_links
+    ebpf::real::receive_trace::tests::receive_trace_family_failure_is_isolated
+    ebpf::real::receive_trace::tests::receive_trace_registration_loss_and_successful_zero_byte
+    ebpf::real::receive_trace::tests::receive_trace_stays_armed_between_receives
+    ebpf::real::receive_trace::tests::receive_trace_ignores_other_processes
+  )
+fi
+for real_test in "${required_real_tests[@]}"; do
   test "$("$HONK_CORE_TEST_BIN" "$real_test" --exact --ignored --list --format terse)" = "$real_test: test"
 done
 registration_test=ebpf::real::socket_registration::tests::userspace_registration_preserves_socket_lifetime_and_first_owner

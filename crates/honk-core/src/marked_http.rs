@@ -108,15 +108,28 @@ impl Client {
     /// Fallible where `reqwest::Client::new` panics: a TLS setup failure must
     /// fail the download, not the task running it.
     pub(crate) fn new() -> anyhow::Result<Self> {
-        use rustls_platform_verifier::BuilderVerifierExt;
-
         let provider = rustls::crypto::CryptoProvider::get_default()
             .cloned()
             .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
-        let mut config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_platform_verifier()?
-            .with_no_client_auth();
+        let builder = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?;
+        #[cfg(target_os = "android")]
+        let builder = {
+            // Standalone Android binaries have no JVM/Context for rustls-platform-verifier's
+            // JNI verifier; load the bundled WebPKI root CAs directly instead.
+            let mut roots = rustls::RootCertStore::empty();
+            let (valid, _) = roots.add_parsable_certificates(
+                webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned(),
+            );
+            anyhow::ensure!(valid > 0, "no WebPKI root certificates loaded");
+            builder.with_root_certificates(roots)
+        };
+        #[cfg(not(target_os = "android"))]
+        let builder = {
+            use rustls_platform_verifier::BuilderVerifierExt;
+            builder.with_platform_verifier()?
+        };
+        let mut config = builder.with_no_client_auth();
         config.alpn_protocols.push(b"http/1.1".to_vec());
         Ok(Self {
             tls: Some(TlsConnector::from(Arc::new(config))),

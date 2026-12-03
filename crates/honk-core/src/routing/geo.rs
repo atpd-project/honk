@@ -3,7 +3,11 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::Read as _;
 
-#[derive(Debug, Clone, Default)]
+pub(crate) fn normalize_geosite_selector(code: &str) -> String {
+    code.trim().to_lowercase()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct GeoRequirements {
     geosite_codes: std::collections::HashSet<String>,
     geoip_codes: std::collections::HashSet<String>,
@@ -34,7 +38,7 @@ impl GeoRequirements {
     }
 
     pub(crate) fn add_geosite(&mut self, code: &str) {
-        let code = code.trim().to_lowercase();
+        let code = normalize_geosite_selector(code);
         if !code.is_empty() {
             self.geosite_codes.insert(code);
         }
@@ -71,6 +75,18 @@ impl GeoRequirements {
             .extend(other.geosite_codes.iter().cloned());
         union.geoip_codes.extend(other.geoip_codes.iter().cloned());
         union
+    }
+
+    pub(crate) fn without_geosite(&self, drop_if: impl Fn(&str) -> bool) -> Self {
+        Self {
+            geosite_codes: self
+                .geosite_codes
+                .iter()
+                .filter(|code| !drop_if(code))
+                .cloned()
+                .collect(),
+            geoip_codes: self.geoip_codes.clone(),
+        }
     }
 }
 
@@ -528,7 +544,7 @@ impl GeoAssets {
         match &self.geosite {
             Some(index) => {
                 for code in codes {
-                    let code = code.trim().to_lowercase();
+                    let code = normalize_geosite_selector(code);
                     let (base, attr) = split_geosite_code(&code);
                     let before = out.len();
                     if let Some(cat) = index.get(&base) {
@@ -713,7 +729,7 @@ fn parse_geosite_index_inner(
     let mut bases: HashSet<String> = HashSet::with_capacity(codes.len());
     let mut attr_bases: HashSet<String> = HashSet::new();
     for c in codes {
-        let (base, attr) = split_geosite_code(&c.trim().to_lowercase());
+        let (base, attr) = split_geosite_code(&normalize_geosite_selector(c));
         if attr.is_some() {
             attr_bases.insert(base.clone());
         }

@@ -102,7 +102,7 @@ fn ensure_crypto_provider() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
 
@@ -116,7 +116,7 @@ pub(super) fn self_signed_server_config() -> (ServerConfig, rustls::RootCertStor
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert_der.clone()).expect("add root");
 
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let provider = rustls::crypto::ring::default_provider();
     let mut cfg = ServerConfig::builder_with_provider(provider.into())
         .with_safe_default_protocol_versions()
         .expect("versions")
@@ -603,7 +603,7 @@ async fn packet_dns_returns_verified_replies_via_selected_sibling_and_native_col
         pool.set_runtime_generation(generation).unwrap();
 
         let mut tls = rustls::ClientConfig::builder_with_provider(
-            rustls::crypto::aws_lc_rs::default_provider().into(),
+            rustls::crypto::ring::default_provider().into(),
         )
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -980,7 +980,7 @@ async fn tls_length_prefixed_framing_roundtrip() {
     });
 
     // Build client with roots trusting our self-signed cert.
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let provider = rustls::crypto::ring::default_provider();
     let mut client_cfg = rustls::ClientConfig::builder_with_provider(provider.into())
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -1043,7 +1043,7 @@ async fn h2_post_dns_roundtrip() {
         while conn.accept().await.is_some() {}
     });
 
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let provider = rustls::crypto::ring::default_provider();
     let mut client_cfg = rustls::ClientConfig::builder_with_provider(provider.into())
         .with_safe_default_protocol_versions()
         .unwrap()

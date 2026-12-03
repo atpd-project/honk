@@ -52,7 +52,7 @@ impl QuicUdpPeer {
         use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let mut tls = rustls::ServerConfig::builder_with_provider(
-            rustls::crypto::aws_lc_rs::default_provider().into(),
+            rustls::crypto::ring::default_provider().into(),
         )
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()

@@ -5,7 +5,7 @@ fn download_tls() -> (crate::marked_http::Client, tokio_rustls::TlsAcceptor) {
     use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let der = rustls::pki_types::CertificateDer::from(cert.cert);
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots.add(der.clone()).unwrap();
     let client = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))

@@ -764,6 +764,7 @@ impl RealEbpfBackend {
     ) -> anyhow::Result<Self> {
         kernel::require_supported()?;
         layout::validate_object(obj)?;
+        crate::raise_memlock_rlimit();
         param.tcp_daens_netns_id = crate::daens::daens_netns_id()?;
         let mut loader = EbpfLoader::new();
         loader.override_global("PARAM", &param, true);

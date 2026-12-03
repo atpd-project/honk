@@ -511,13 +511,17 @@ fn build_group_proxy_info(
 /// so a single-stack node reads as its one family.
 fn build_node_proxy_info(
     node: &Node,
+    nodes: &[Node],
     alive: &AliveDialerSet,
     registry: &honk_outbound::runtime::OutboundRuntimeRegistry,
 ) -> serde_json::Value {
+    let udp = honk_outbound::descriptor::node_carries_udp(node, |id| {
+        nodes.iter().find(|candidate| candidate.id == *id)
+    });
     let mut info = serde_json::json!({
         "name": node.name,
         "type": clash_protocol_type(node.protocol()),
-        "udp": true,
+        "udp": udp,
         "alive": alive.tcp_alive_any_measured(node.id),
         "history": [],
     });
@@ -579,7 +583,7 @@ async fn get_proxies(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value
     for node in &config.nodes {
         proxies.insert(
             node.name.clone(),
-            build_node_proxy_info(node, &s.alive_set, &registry),
+            build_node_proxy_info(node, &config.nodes, &s.alive_set, &registry),
         );
     }
     drop(registry);
@@ -615,6 +619,7 @@ async fn get_proxy(State(s): State<Arc<ClashState>>, Path(name): Path<String>) -
     if let Some(node) = config.nodes.iter().find(|n| n.name == name) {
         return Json(build_node_proxy_info(
             node,
+            &config.nodes,
             &s.alive_set,
             &s.runtime_registry.read(),
         ))
@@ -1751,7 +1756,7 @@ async fn get_proxy_providers(State(s): State<Arc<ClashState>>) -> Json<serde_jso
         let proxies: Vec<serde_json::Value> = members
             .iter()
             .map(|(tag, leaf)| {
-                let mut info = build_node_proxy_info(leaf, &s.alive_set, &registry);
+                let mut info = build_node_proxy_info(leaf, &config.nodes, &s.alive_set, &registry);
                 info["name"] = serde_json::Value::String(tag.clone());
                 info
             })

@@ -64,13 +64,17 @@ pub struct PreparedTcProgram {
 }
 
 impl PreparedTcProgram {
-    fn load_classifier(
+    fn load_classifier_cached(
         program: TcProgram,
         classifier: &mut SchedClassifier,
+        target_cache: &super::routing::TargetBtfCache,
     ) -> anyhow::Result<Self> {
         let fd = load_sched_classifier(classifier, program.name())?;
         let routing = if program.routes() {
-            Some(super::routing::prepare_targets(classifier)?)
+            Some(super::routing::prepare_targets_cached(
+                classifier,
+                target_cache,
+            )?)
         } else {
             None
         };
@@ -148,13 +152,15 @@ pub(super) fn load_tc_and_extras(
     let task_count = tasks.len();
     let tc_done = parking_lot::Mutex::new(&mut tc_slots);
     let extra_done = parking_lot::Mutex::new(HashMap::with_capacity(extras.len()));
+    let target_btf_cache: super::routing::TargetBtfCache = parking_lot::Mutex::new(None);
     let run_task = |task: VerifyTask<'_>| match task {
         VerifyTask::Tc {
             slot,
             program,
             classifier,
         } => {
-            let res = PreparedTcProgram::load_classifier(program, classifier);
+            let res =
+                PreparedTcProgram::load_classifier_cached(program, classifier, &target_btf_cache);
             tc_done.lock()[slot] = Some(res);
         }
         VerifyTask::Extra { name, program } => {
@@ -415,6 +421,7 @@ pub(crate) fn apply(
     let mut created: Vec<(Binding, u32, OwnedLink)> = Vec::new();
     let mut updated: Vec<(&Binding, TcProgram, OwnedLink)> = Vec::new();
 
+    let mut create_targets: Vec<&Binding> = Vec::new();
     for step in diff(&held, &plan.bindings, verify) {
         match step {
             Step::Remove(key) => report.commit.remove.push(key),
@@ -424,7 +431,7 @@ pub(crate) fn apply(
                 binding.interface.clone(),
             )),
             Step::Create(binding) => {
-                create_into(mode, &programs, binding, &mut created, &mut report);
+                create_targets.push(binding);
             }
             Step::Check { binding, link_id } => {
                 match chain_has(mode, &programs, &links, binding, binding.program, link_id) {
@@ -452,6 +459,26 @@ pub(crate) fn apply(
                     Err(error) => report.failed.push((to.clone(), error)),
                 }
             }
+        }
+    }
+
+    if create_targets.len() > 1 && mode == TcAttachMode::Tcx {
+        let results: Vec<_> = std::thread::scope(|s| {
+            let programs = &programs;
+            create_targets
+                .into_iter()
+                .map(|binding| s.spawn(move || (binding, create(mode, programs, binding))))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().expect("TC interface binding thread panicked"))
+                .collect()
+        });
+        for (binding, result) in results {
+            record_create_result(binding, result, &mut created, &mut report);
+        }
+    } else {
+        for binding in create_targets {
+            create_into(mode, &programs, binding, &mut created, &mut report);
         }
     }
 
@@ -548,14 +575,13 @@ fn program_fd(programs: &[(TcProgram, OwnedFd)], program: TcProgram) -> anyhow::
         .ok_or_else(|| anyhow::anyhow!("TC program {} is not preloaded", program.name()))
 }
 
-fn create_into(
-    mode: TcAttachMode,
-    programs: &[(TcProgram, OwnedFd)],
+fn record_create_result(
     binding: &Binding,
+    result: anyhow::Result<(u32, OwnedLink)>,
     created: &mut Vec<(Binding, u32, OwnedLink)>,
     report: &mut ApplyReport,
 ) -> bool {
-    match create(mode, programs, binding) {
+    match result {
         Ok((link_id, link)) => {
             created.push((binding.clone(), link_id, link));
             true
@@ -571,6 +597,16 @@ fn create_into(
             false
         }
     }
+}
+
+fn create_into(
+    mode: TcAttachMode,
+    programs: &[(TcProgram, OwnedFd)],
+    binding: &Binding,
+    created: &mut Vec<(Binding, u32, OwnedLink)>,
+    report: &mut ApplyReport,
+) -> bool {
+    record_create_result(binding, create(mode, programs, binding), created, report)
 }
 
 fn device_gone(error: &anyhow::Error) -> bool {

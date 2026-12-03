@@ -67,24 +67,54 @@ impl Target {
 }
 
 pub(super) fn prepare_targets(program: &SchedClassifier) -> anyhow::Result<[Target; 2]> {
+    let cache = parking_lot::Mutex::new(None);
+    prepare_targets_cached(program, &cache)
+}
+
+pub(super) type TargetBtfCache = parking_lot::Mutex<Option<(u32, [u32; 2], Btf)>>;
+
+pub(super) fn prepare_targets_cached(
+    program: &SchedClassifier,
+    cache: &TargetBtfCache,
+) -> anyhow::Result<[Target; 2]> {
     let info = program.info()?;
     let btf_id = info
         .btf_id()
         .ok_or_else(|| anyhow::anyhow!("routing target has no BTF"))?;
-    let kernel_btf = btf_fd_by_id(btf_id)?;
-    let bytes = btf_bytes(&kernel_btf)?;
-    let btf = Btf::parse(&bytes, Default::default())?;
-    let target = |slot_name: &str| -> anyhow::Result<Target> {
-        validate_routing_decision_abi(&bytes, slot_name)?;
-        Ok(Target {
-            fd: program.fd()?.try_clone()?,
-            function_id: btf.id_by_type_name_kind(slot_name, BtfKind::Func)?,
-            btf: btf.clone(),
-        })
+    let cached = cache
+        .lock()
+        .as_ref()
+        .and_then(|(id, fn_ids, btf)| (*id == btf_id).then(|| (*fn_ids, btf.clone())));
+    let ([fn0, fn1], btf) = match cached {
+        Some(hit) => hit,
+        None => {
+            let kernel_btf = btf_fd_by_id(btf_id)?;
+            let bytes = btf_bytes(&kernel_btf)?;
+            let raw_btf = btf::Btf::parse(&bytes).ok_or_else(|| {
+                anyhow::anyhow!("incompatible program BTF; rebuild the eBPF object")
+            })?;
+            for slot_name in ROUTING_SLOT_NAMES {
+                validate_routing_decision_abi_parsed(&raw_btf, slot_name)?;
+            }
+            let btf = Btf::parse(&bytes, Default::default())?;
+            let fn0 = btf.id_by_type_name_kind(ROUTING_SLOT_NAMES[0], BtfKind::Func)?;
+            let fn1 = btf.id_by_type_name_kind(ROUTING_SLOT_NAMES[1], BtfKind::Func)?;
+            *cache.lock() = Some((btf_id, [fn0, fn1], btf.clone()));
+            ([fn0, fn1], btf)
+        }
     };
+    let fd = program.fd()?;
     Ok([
-        target(ROUTING_SLOT_NAMES[0])?,
-        target(ROUTING_SLOT_NAMES[1])?,
+        Target {
+            fd: fd.try_clone()?,
+            function_id: fn0,
+            btf: btf.clone(),
+        },
+        Target {
+            fd: fd.try_clone()?,
+            function_id: fn1,
+            btf,
+        },
     ])
 }
 
@@ -154,10 +184,15 @@ fn btf_bytes(fd: &OwnedFd) -> anyhow::Result<Vec<u8>> {
 
 /// Validate the freplace input and output before reading or writing generated fields.
 fn validate_routing_decision_abi(data: &[u8], slot: &str) -> anyhow::Result<()> {
+    let parsed = btf::Btf::parse(data).ok_or_else(|| {
+        anyhow::anyhow!("incompatible RoutingDecision ABI for {slot}; rebuild the eBPF object")
+    })?;
+    validate_routing_decision_abi_parsed(&parsed, slot)
+}
+
+fn validate_routing_decision_abi_parsed(parsed: &btf::Btf, slot: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
-        btf::Btf::parse(data)
-            .and_then(|btf| routing_decision_layout(&btf, slot))
-            .is_some(),
+        routing_decision_layout(parsed, slot).is_some(),
         "incompatible RoutingDecision ABI for {slot}; rebuild the eBPF object"
     );
     Ok(())

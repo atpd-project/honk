@@ -202,6 +202,12 @@ impl Node {
             }
             OutboundConfig::Tuic(config) => config.uuid.as_deref(),
             OutboundConfig::Juicity(config) => config.uuid.as_deref(),
+            OutboundConfig::Shadowsocks(config) => {
+                config
+                    .validate_plugin()
+                    .map_err(|message| invalid(Some("plugin_opts"), message))?;
+                return self.validate_protocol_inner();
+            }
             OutboundConfig::Hysteria2(config) => {
                 if config
                     .port_hopping

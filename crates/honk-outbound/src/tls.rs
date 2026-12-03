@@ -146,7 +146,7 @@ pub(crate) struct TlsBatchStream {
 }
 
 const TLS_RECORD_MAX: usize = 16 * 1024;
-const TLS_WRITE_STAGE_LIMIT: usize = 256 * 1024;
+const TLS_WRITE_STAGE_LIMIT: usize = 64 * 1024;
 
 impl TlsBatchStream {
     pub(crate) fn new(inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>) -> Self {
@@ -221,11 +221,11 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
     ) -> std::task::Poll<io::Result<usize>> {
         use std::task::Poll;
         let this = self.as_mut().get_mut();
-        if this.inner.get_mut().stage_len() >= TLS_WRITE_STAGE_LIMIT {
-            std::task::ready!(this.inner.get_mut().poll_flush_stage(cx))?;
-        }
         if buf.len() <= TLS_RECORD_MAX {
             return std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
+        }
+        if this.inner.get_mut().stage_len() > 0 {
+            std::task::ready!(this.inner.get_mut().poll_flush_stage(cx))?;
         }
         this.inner.get_mut().set_staging(true);
         let guard = StageGuard(&mut this.inner);

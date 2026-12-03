@@ -172,7 +172,7 @@ impl DomainMatcher {
         suffixes: &[String],
         keywords: &[String],
         regexes: &[String],
-        geosite: &[GeositeDomain],
+        geosite_selectors: &[String],
         matchers: Vec<Arc<GeositeMatcher>>,
     ) -> anyhow::Result<(DomainMatcherKey, Self)> {
         let mut exact = Vec::with_capacity(domains.len());
@@ -202,12 +202,11 @@ impl DomainMatcher {
             .into_iter()
             .chain(suffixes.iter().cloned().map(|value| (1, value)))
             .chain(keywords.iter().cloned().map(|value| (2, value)))
-            .chain(geosite.iter().map(|domain| match domain {
-                GeositeDomain::Full(value) => (3, value.to_lowercase()),
-                GeositeDomain::Domain(value) => (4, value.to_lowercase()),
-                GeositeDomain::Keyword(value) => (5, value.clone()),
-                GeositeDomain::Regex(value) => (6, value.as_str().to_owned()),
-            }))
+            .chain(
+                geosite_selectors
+                    .iter()
+                    .map(|selector| (7, super::geo::normalize_geosite_selector(selector))),
+            )
             .collect::<Vec<_>>();
         key.sort();
         key.dedup();
@@ -263,8 +262,8 @@ pub(super) fn lowercase(domain: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Keys copy each matcher's whole expansion and are read only by interning and
-/// the policy fingerprint, so the built router keeps just `matchers`.
+/// Keys are read only by interning and the policy fingerprint, so the built
+/// router keeps just `matchers`.
 #[derive(Debug, Default)]
 pub(super) struct DomainRegistry {
     pub(super) keys: Vec<DomainMatcherKey>,

@@ -86,9 +86,20 @@ impl SharedMatchers {
     }
 
     /// One matcher per selector (a category plus its attribute filter).
-    pub(crate) fn geosite(&mut self, code: &str, domains: &[GeositeDomain]) -> Arc<GeositeMatcher> {
-        let matcher = self.geosite.entry(code.trim().to_lowercase());
-        Arc::clone(matcher.or_insert_with(|| Arc::new(GeositeMatcher::build(domains))))
+    pub(crate) fn geosite(
+        &mut self,
+        code: &str,
+        expand: impl FnOnce() -> Vec<GeositeDomain>,
+    ) -> Arc<GeositeMatcher> {
+        let matcher = self
+            .geosite
+            .entry(super::geo::normalize_geosite_selector(code));
+        Arc::clone(matcher.or_insert_with(|| Arc::new(GeositeMatcher::build(&expand()))))
+    }
+
+    pub(crate) fn has_geosite(&self, code: &str) -> bool {
+        self.geosite
+            .contains_key(&super::geo::normalize_geosite_selector(code))
     }
 
     /// DNS answer matching needs only the trie; the nets stay in this build-local registry.

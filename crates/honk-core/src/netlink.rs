@@ -23,6 +23,10 @@ use nix::sys::time::TimeVal;
 
 #[cfg(feature = "ebpf")]
 mod netns_id;
+#[cfg(feature = "ebpf")]
+mod tc;
+#[cfg(feature = "ebpf")]
+pub(crate) use tc::{HONK_FILTER_PREFIX, dump_cls_bpf_filters, tc_del_named_bpf, tc_del_owned_bpf};
 
 #[cfg(feature = "ebpf")]
 pub(crate) fn ipv6_socket_available() -> std::io::Result<bool> {

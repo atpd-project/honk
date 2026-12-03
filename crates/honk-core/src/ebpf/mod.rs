@@ -619,13 +619,14 @@ pub trait EbpfBackend: Send + Sync {
         Ok(())
     }
 
-    /// Apply the commit and return replaced or removed link FDs. The caller
-    /// must close them outside any lock: the last close takes the rtnl lock.
+    /// Apply the commit and return replaced or removed links. The caller must
+    /// drop them outside any lock: closing TCX FDs or removing clsact filters
+    /// takes the rtnl lock.
     #[cfg(feature = "ebpf")]
     fn commit_interface_bindings(
         &mut self,
         commit: interface::BindingCommit,
-    ) -> Vec<std::os::fd::OwnedFd>;
+    ) -> Vec<interface::RetiredLink>;
 
     /// Atomically publish a complete compiled routing plan into an inactive slot.
     /// Implementations stage every generation-owned fact map and program before

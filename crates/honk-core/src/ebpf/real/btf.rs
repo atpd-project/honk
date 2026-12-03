@@ -44,10 +44,16 @@ pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
 
 /// Android phase-0 accepts only the BTF exported by the running kernel.  An
 /// operator-supplied blob cannot prove that its CO-RE layout matches this boot.
+/// The verifier itself also needs it: 6.1 types a global subprogram's
+/// `__sk_buff` argument as the context only through the kernel's own BTF.
 #[cfg(target_os = "android")]
 pub(super) fn load_running_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
     let data = std::fs::read(VMLINUX_BTF_PATH)
-        .with_context(|| format!("reading running-kernel BTF from {VMLINUX_BTF_PATH}"))?;
+        .with_context(|| {
+            format!(
+                "reading running-kernel BTF from {VMLINUX_BTF_PATH}; Android needs a kernel built with working BTF (CONFIG_DEBUG_INFO_BTF and a non-empty .BTF section)"
+            )
+        })?;
     let btf = aya::Btf::parse(&data, Default::default())
         .context("parsing running-kernel BTF exported by sysfs")?;
     Ok((data, btf))

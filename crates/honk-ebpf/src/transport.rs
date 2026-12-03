@@ -140,12 +140,15 @@ fn network_header_at_eth_hlen(ctx: &TcContext, head: u32) -> u32 {
 }
 
 /// True when an Ethernet frame still carries a non-zero-VID tag (hwaccel
-/// `vlan_tci`, cleared by `vlan_do_receive` before the VLAN device's own TC).
-/// Redirecting it into daens would drop it as OTHERHOST, so the VLAN device
-/// must classify it instead. VID 0 priority tags are delivered normally.
+/// `vlan_tci`, whose stale value may remain with `vlan_present == 0` after
+/// `vlan_do_receive` on Linux 6.1). Redirecting it into daens would drop it as
+/// OTHERHOST, so the VLAN device must classify it instead. VID 0 priority tags
+/// are delivered normally.
 #[inline(always)]
 pub fn is_vlan_tagged(ctx: &TcContext, link_h_len: u32) -> bool {
-    link_h_len == ETH_HLEN && unsafe { (*raw_skb(ctx)).vlan_tci } & VLAN_VID_MASK != 0
+    link_h_len == ETH_HLEN
+        && unsafe { (*raw_skb(ctx)).vlan_present } != 0
+        && unsafe { (*raw_skb(ctx)).vlan_tci } & VLAN_VID_MASK != 0
 }
 
 /// Destinations that must never enter routing/conntrack: L2

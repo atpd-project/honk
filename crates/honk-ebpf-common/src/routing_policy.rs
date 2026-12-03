@@ -485,7 +485,10 @@ unsafe fn read_name_byte(input: &[u8], offset: usize) -> u8 {
 #[inline(always)]
 unsafe fn write_name_byte(output: &mut [u8; ROUTING_PROCESS_MAX_LEN], offset: usize, byte: u8) {
     // Linux 6.12 does not bound BPF_MOD results; check before deriving the pointer.
-    let offset = unsafe { core::ptr::read_volatile(&offset) };
+    // Masking breaks scalar-ID aliasing from `read_volatile` so Linux 6.1's
+    // verifier cannot propagate an unreachable branch bound back into `written`.
+    debug_assert!(offset <= 0x3f);
+    let offset = unsafe { core::ptr::read_volatile(&offset) } & 0x3f;
     if offset < ROUTING_PROCESS_MAX_LEN {
         unsafe { *output.as_mut_ptr().add(offset) = byte };
     }

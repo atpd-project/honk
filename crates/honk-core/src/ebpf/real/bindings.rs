@@ -15,27 +15,44 @@ use std::io;
 use std::mem::size_of;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Context as _;
 use aya::Ebpf;
 use aya::programs::{ProgramError, SchedClassifier};
 use aya_obj::generated::{
-    BPF_F_AFTER, BPF_F_REPLACE, bpf_attach_type, bpf_attr, bpf_cmd, bpf_link_info,
+    BPF_F_AFTER, BPF_F_REPLACE, bpf_attach_type, bpf_attr, bpf_cmd, bpf_link_info, bpf_prog_info,
 };
 
 use super::routing::Target;
 use super::syscall::bpf_syscall;
 use crate::ebpf::interface::{
-    ApplyReport, Binding, BindingCommit, BindingSnapshot, Direction, InterfacePlan, TcProgram,
-    Topology,
+    ApplyReport, Binding, BindingCommit, BindingSnapshot, ClsactBinding, Direction, InterfacePlan,
+    OwnedLink, RetiredLink, TcAttachMode, TcProgram, Topology,
 };
-use crate::netlink::LinkSnapshot;
+use crate::netlink::{LinkSnapshot, NlSock};
 
 #[cfg(test)]
 mod tests;
 
 /// Kernel mprog chains hold at most 64 programs.
 const CHAIN_CAPACITY: usize = 64;
+
+pub(super) const HONK_CLSACT_PRIORITY: u16 = 1;
+const HONK_CLSACT_HANDLE_BASE: u32 = 0x484b_0001;
+const HONK_CLSACT_HANDLE_SPAN: u32 = 0x0000_fffe;
+const HONK_CLSACT_FILTER_PREFIX: &str = crate::netlink::HONK_FILTER_PREFIX;
+static NEXT_CLSACT_HANDLE_OFFSET: AtomicU32 = AtomicU32::new(0);
+
+pub(super) fn next_clsact_handle() -> u32 {
+    let offset =
+        NEXT_CLSACT_HANDLE_OFFSET.fetch_add(1, Ordering::Relaxed) % HONK_CLSACT_HANDLE_SPAN;
+    HONK_CLSACT_HANDLE_BASE + offset
+}
+
+pub(super) fn clsact_filter_name(program_name: &str) -> String {
+    format!("{HONK_CLSACT_FILTER_PREFIX}{program_name}")
+}
 
 type Key = (NonZeroU32, Direction);
 
@@ -68,19 +85,43 @@ impl PreparedTcProgram {
 
 #[derive(Default)]
 pub(crate) struct InterfaceBindings {
+    mode: TcAttachMode,
     programs: Vec<PreparedTcProgram>,
-    owned: Vec<(Binding, u32, OwnedFd)>,
+    owned: Vec<(Binding, u32, OwnedLink)>,
+}
+
+impl Drop for InterfaceBindings {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl InterfaceBindings {
     /// Load `programs` and keep a dup of each program FD, so `apply` itself
     /// never runs the verifier. A variant needed later is added by [`Self::add`].
     pub(super) fn preload(bpf: &mut Ebpf, programs: &[TcProgram]) -> anyhow::Result<Self> {
-        let mut bindings = Self::default();
+        let mode = detect_tc_attach_mode()?;
+        Self::preload_with_mode(bpf, programs, mode)
+    }
+
+    pub(super) fn preload_with_mode(
+        bpf: &mut Ebpf,
+        programs: &[TcProgram],
+        mode: TcAttachMode,
+    ) -> anyhow::Result<Self> {
+        let mut bindings = Self {
+            mode,
+            programs: Vec::new(),
+            owned: Vec::new(),
+        };
         for program in programs {
             bindings.add(PreparedTcProgram::load(bpf, *program)?);
         }
         Ok(bindings)
+    }
+
+    pub(super) fn mode(&self) -> TcAttachMode {
+        self.mode
     }
 
     /// Make a loaded variant bindable. A routing target must already carry the
@@ -97,7 +138,7 @@ impl InterfaceBindings {
             .filter_map(move |program| program.routing.as_ref().map(|targets| &targets[slot]))
     }
 
-    pub(super) fn owned(&self) -> &[(Binding, u32, OwnedFd)] {
+    pub(super) fn owned(&self) -> &[(Binding, u32, OwnedLink)] {
         &self.owned
     }
 
@@ -115,28 +156,32 @@ impl InterfaceBindings {
     }
 
     pub(super) fn snapshot(&self) -> anyhow::Result<BindingSnapshot> {
-        let dup = |fd: &OwnedFd| fd.try_clone().context("duplicate TCX fd");
+        let dup_fd = |fd: &OwnedFd| fd.try_clone().context("duplicate TC program fd");
+        let dup_link = |link: &OwnedLink| link.try_clone().context("duplicate TC link");
         Ok(BindingSnapshot {
+            mode: self.mode,
             programs: self
                 .programs
                 .iter()
-                .map(|prepared| Ok((prepared.program, dup(&prepared.fd)?)))
+                .map(|prepared| Ok((prepared.program, dup_fd(&prepared.fd)?)))
                 .collect::<anyhow::Result<_>>()?,
             owned: self
                 .owned
                 .iter()
-                .map(|(binding, id, fd)| Ok((binding.clone(), *id, dup(fd)?)))
+                .map(|(binding, id, link)| Ok((binding.clone(), *id, dup_link(link)?)))
                 .collect::<anyhow::Result<_>>()?,
         })
     }
 
-    pub(super) fn commit(&mut self, commit: BindingCommit) -> Vec<OwnedFd> {
+    pub(super) fn commit(&mut self, commit: BindingCommit) -> Vec<RetiredLink> {
         commit.apply_to(&mut self.owned)
     }
 
-    /// Drops every link (detach). Program FDs stay.
+    /// Drops every link / detaches every owned `clsact` filter. Program FDs stay.
     pub(super) fn release(&mut self) {
-        self.owned.clear();
+        for (_, _, link) in self.owned.drain(..) {
+            drop(link.into_retired());
+        }
     }
 }
 
@@ -214,7 +259,11 @@ pub(crate) fn apply(
     topology: &Topology,
     verify: bool,
 ) -> ApplyReport {
-    let BindingSnapshot { programs, owned } = snapshot;
+    let BindingSnapshot {
+        mode,
+        programs,
+        owned,
+    } = snapshot;
     let held: Vec<Held> = owned
         .iter()
         .map(|(binding, link_id, _)| Held {
@@ -224,15 +273,15 @@ pub(crate) fn apply(
             interface: binding.interface.clone(),
         })
         .collect();
-    let links: HashMap<Key, OwnedFd> = owned
+    let links: HashMap<Key, OwnedLink> = owned
         .into_iter()
-        .map(|(binding, _, fd)| (binding.key(), fd))
+        .map(|(binding, _, link)| (binding.key(), link))
         .collect();
 
     let mut report = ApplyReport::default();
     // Created or updated this round; confirmed against a fresh dump below.
-    let mut created: Vec<(Binding, u32, OwnedFd)> = Vec::new();
-    let mut updated: Vec<(&Binding, u32, TcProgram)> = Vec::new();
+    let mut created: Vec<(Binding, u32, OwnedLink)> = Vec::new();
+    let mut updated: Vec<(&Binding, TcProgram, OwnedLink)> = Vec::new();
 
     for step in diff(&held, &plan.bindings, verify) {
         match step {
@@ -243,37 +292,46 @@ pub(crate) fn apply(
                 binding.interface.clone(),
             )),
             Step::Create(binding) => {
-                create_into(&programs, binding, &mut created, &mut report);
+                create_into(mode, &programs, binding, &mut created, &mut report);
             }
             Step::Check { binding, link_id } => {
-                match chain_has(binding, link_id) {
+                match chain_has(mode, &programs, &links, binding, binding.program, link_id) {
                     Ok(true) => {}
                     // The device went away or moved: the old link is dead.
-                    Ok(false) => replace_dead(&programs, binding, &mut created, &mut report),
+                    Ok(false) => replace_dead(mode, &programs, binding, &mut created, &mut report),
                     // Not proof of absence: keep the binding, never recreate.
                     Err(error) => report.failed.push((binding.clone(), error)),
                 }
             }
-            Step::Reprogram { to, from, link_id } => match chain_has(to, link_id) {
-                Ok(true) => match update(&programs, &links, to, from) {
-                    Ok(()) => updated.push((to, link_id, from)),
-                    // The old owner and program stay as they were.
+            Step::Reprogram { to, from, link_id } => {
+                match chain_has(mode, &programs, &links, to, from, link_id) {
+                    Ok(true) => match update(mode, &programs, &links, to, from) {
+                        Ok(()) => {
+                            let active = links
+                                .get(&to.key())
+                                .and_then(|l| l.try_clone().ok())
+                                .expect("checked link exists in snapshot");
+                            updated.push((to, from, active));
+                        }
+                        // The old owner and program stay as they were.
+                        Err(error) => report.failed.push((to.clone(), error)),
+                    },
+                    Ok(false) => replace_dead(mode, &programs, to, &mut created, &mut report),
                     Err(error) => report.failed.push((to.clone(), error)),
-                },
-                Ok(false) => replace_dead(&programs, to, &mut created, &mut report),
-                Err(error) => report.failed.push((to.clone(), error)),
-            },
+                }
+            }
         }
     }
 
     if !created.is_empty() || !updated.is_empty() {
         let fresh = crate::ebpf::interface::dump_links();
-        for (binding, link_id, fd) in created {
-            match confirm(&binding, link_id, &fresh, topology) {
-                Ok(true) => report.commit.add.push((binding, link_id, fd)),
+        for (binding, link_id, link) in created {
+            match confirm(mode, &programs, &binding, &link, link_id, &fresh, topology) {
+                Ok(true) => report.commit.add.push((binding, link_id, link)),
                 confirmation => {
-                    // Drop the new FD and forget any dead owner it would have
-                    // replaced. Other healthy keys are untouched.
+                    // Drop/detach the new link and forget any dead owner it would
+                    // have replaced. Other healthy keys are untouched.
+                    drop(link.into_retired());
                     if links.contains_key(&binding.key()) {
                         report.commit.remove.push(binding.key());
                     }
@@ -285,8 +343,24 @@ pub(crate) fn apply(
                 }
             }
         }
-        for (binding, link_id, from) in updated {
-            match confirm(binding, link_id, &fresh, topology) {
+        for (binding, from, active_link) in updated {
+            let link_id = match &active_link {
+                OwnedLink::Tcx(_) => held
+                    .iter()
+                    .find(|h| h.key == binding.key())
+                    .map(|h| h.link_id)
+                    .unwrap_or(0),
+                OwnedLink::Clsact(cls) => cls.handle,
+            };
+            match confirm(
+                mode,
+                &programs,
+                binding,
+                &active_link,
+                link_id,
+                &fresh,
+                topology,
+            ) {
                 Ok(true) => report.commit.reprogram.push((
                     binding.ifindex,
                     binding.direction,
@@ -301,7 +375,8 @@ pub(crate) fn apply(
                     // Restore the previous program before keeping the old owner.
                     let mut previous = binding.clone();
                     previous.program = from;
-                    if let Err(error) = update(&programs, &links, &previous, binding.program) {
+                    if let Err(error) = update(mode, &programs, &links, &previous, binding.program)
+                    {
                         // Even a failed rollback must leave the owner truthful.
                         report.commit.reprogram.push((
                             binding.ifindex,
@@ -347,14 +422,15 @@ fn program_fd(programs: &[(TcProgram, OwnedFd)], program: TcProgram) -> anyhow::
 }
 
 fn create_into(
+    mode: TcAttachMode,
     programs: &[(TcProgram, OwnedFd)],
     binding: &Binding,
-    created: &mut Vec<(Binding, u32, OwnedFd)>,
+    created: &mut Vec<(Binding, u32, OwnedLink)>,
     report: &mut ApplyReport,
 ) -> bool {
-    match create(programs, binding) {
-        Ok((link_id, fd)) => {
-            created.push((binding.clone(), link_id, fd));
+    match create(mode, programs, binding) {
+        Ok((link_id, link)) => {
+            created.push((binding.clone(), link_id, link));
             true
         }
         // The device vanished between the dump and the attach: not a failure
@@ -381,34 +457,158 @@ fn device_gone(error: &anyhow::Error) -> bool {
 /// The held link is gone from this namespace's chain. Release that owner even
 /// if creating or confirming the replacement fails.
 fn replace_dead(
+    mode: TcAttachMode,
     programs: &[(TcProgram, OwnedFd)],
     binding: &Binding,
-    created: &mut Vec<(Binding, u32, OwnedFd)>,
+    created: &mut Vec<(Binding, u32, OwnedLink)>,
     report: &mut ApplyReport,
 ) {
-    if !create_into(programs, binding, created, report) {
+    if !create_into(mode, programs, binding, created, report) {
         report.commit.remove.push(binding.key());
     }
 }
 
-fn create(programs: &[(TcProgram, OwnedFd)], binding: &Binding) -> anyhow::Result<(u32, OwnedFd)> {
+pub(super) fn program_id(fd: &OwnedFd) -> io::Result<u32> {
+    let mut info: bpf_prog_info = unsafe { core::mem::zeroed() };
+    let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
+    attr.info.bpf_fd = fd.as_raw_fd() as u32;
+    attr.info.info_len = size_of::<bpf_prog_info>() as u32;
+    attr.info.info = (&mut info as *mut bpf_prog_info) as u64;
+    unsafe { bpf_syscall(bpf_cmd::BPF_OBJ_GET_INFO_BY_FD as c_long, &mut attr) }.map_err(errno)?;
+    Ok(info.id)
+}
+
+pub(super) fn clsact_has(
+    ifindex: u32,
+    direction: Direction,
+    handle: u32,
+    priority: u16,
+    expected_program_id: u32,
+) -> io::Result<bool> {
+    let filters = crate::netlink::dump_cls_bpf_filters(ifindex, direction == Direction::Ingress)?;
+    Ok(filters.into_iter().any(|filter| {
+        filter.handle == handle
+            && filter.priority == priority
+            && filter.prog_id == expected_program_id
+    }))
+}
+
+/// clsact filters outlive a crashed process, unlike TCX links. The first attach
+/// to an interface in this process removes `honk_*` filters a previous process
+/// left; the instance lock rules out a live owner.
+// shortcut: two instances with separate runtime directories would sweep each other; upgrade to per-install TCA_COOKIE tags if that is supported.
+fn sweep_stale_clsact(ifindex: u32) -> io::Result<()> {
+    static SWEPT: parking_lot::Mutex<Vec<(u64, u32)>> = parking_lot::Mutex::new(Vec::new());
+    let key = (crate::daens::current_netns_cookie()?, ifindex);
+    let mut swept = SWEPT.lock();
+    if swept.contains(&key) {
+        return Ok(());
+    }
+    for ingress in [true, false] {
+        let removed = crate::netlink::tc_del_named_bpf(
+            ifindex,
+            ingress,
+            HONK_CLSACT_PRIORITY,
+            HONK_CLSACT_FILTER_PREFIX,
+        )?;
+        if removed > 0 {
+            tracing::warn!(
+                ifindex,
+                ingress,
+                removed,
+                "removed stale honk clsact filters"
+            );
+        }
+    }
+    swept.push(key);
+    Ok(())
+}
+
+fn attach_clsact_filter(
+    ifindex: u32,
+    direction: Direction,
+    program_fd: &OwnedFd,
+    program_name: &str,
+) -> io::Result<(u32, u16)> {
+    let ingress = direction == Direction::Ingress;
+    let filter_name = clsact_filter_name(program_name);
+    sweep_stale_clsact(ifindex)?;
+    let mut nl = NlSock::new()?;
+    nl.tc_ensure_clsact(ifindex)?;
+    for _ in 0..16 {
+        let handle = next_clsact_handle();
+        match nl.tc_attach_bpf(
+            ifindex,
+            ingress,
+            program_fd.as_raw_fd(),
+            &filter_name,
+            HONK_CLSACT_PRIORITY,
+            handle,
+            true,
+        ) {
+            Ok(()) => return Ok((handle, HONK_CLSACT_PRIORITY)),
+            Err(error) if error.raw_os_error() == Some(libc::EEXIST) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::from_raw_os_error(libc::EEXIST))
+}
+
+fn create(
+    mode: TcAttachMode,
+    programs: &[(TcProgram, OwnedFd)],
+    binding: &Binding,
+) -> anyhow::Result<(u32, OwnedLink)> {
     let program = program_fd(programs, binding.program)?;
-    let fd = link_create(program, binding.ifindex.get(), binding.direction).with_context(|| {
-        format!(
-            "attach {} to {} (ifindex {}, {:?})",
-            binding.program.name(),
-            binding.interface,
-            binding.ifindex,
-            binding.direction
-        )
-    })?;
-    let info = link_info(fd.as_raw_fd()).context("read the new TCX link")?;
-    Ok((info.id, fd))
+    match mode {
+        TcAttachMode::Tcx => {
+            let fd = link_create(program, binding.ifindex.get(), binding.direction).with_context(
+                || {
+                    format!(
+                        "attach {} to {} (ifindex {}, {:?})",
+                        binding.program.name(),
+                        binding.interface,
+                        binding.ifindex,
+                        binding.direction
+                    )
+                },
+            )?;
+            let info = link_info(fd.as_raw_fd()).context("read the new TCX link")?;
+            Ok((info.id, OwnedLink::Tcx(fd)))
+        }
+        TcAttachMode::Clsact => {
+            let (handle, priority) = attach_clsact_filter(
+                binding.ifindex.get(),
+                binding.direction,
+                program,
+                binding.program.name(),
+            )
+            .with_context(|| {
+                format!(
+                    "attach {} clsact filter to {} (ifindex {}, {:?})",
+                    binding.program.name(),
+                    binding.interface,
+                    binding.ifindex,
+                    binding.direction
+                )
+            })?;
+            Ok((
+                handle,
+                OwnedLink::Clsact(ClsactBinding {
+                    ifindex: binding.ifindex,
+                    direction: binding.direction,
+                    handle,
+                    priority,
+                }),
+            ))
+        }
+    }
 }
 
 fn update(
+    mode: TcAttachMode,
     programs: &[(TcProgram, OwnedFd)],
-    links: &HashMap<Key, OwnedFd>,
+    links: &HashMap<Key, OwnedLink>,
     to: &Binding,
     from: TcProgram,
 ) -> anyhow::Result<()> {
@@ -417,33 +617,101 @@ fn update(
     let link = links
         .get(&to.key())
         .ok_or_else(|| anyhow::anyhow!("owned link is missing from the snapshot"))?;
-    link_update(link.as_raw_fd(), new.as_raw_fd(), old.as_raw_fd()).with_context(|| {
-        format!(
-            "replace {} with {} on {} (ifindex {}, {:?})",
-            from.name(),
-            to.program.name(),
-            to.interface,
-            to.ifindex,
-            to.direction
-        )
-    })
+    match (mode, link) {
+        (TcAttachMode::Tcx, OwnedLink::Tcx(fd)) => {
+            link_update(fd.as_raw_fd(), new.as_raw_fd(), old.as_raw_fd()).with_context(|| {
+                format!(
+                    "replace {} with {} on {} (ifindex {}, {:?})",
+                    from.name(),
+                    to.program.name(),
+                    to.interface,
+                    to.ifindex,
+                    to.direction
+                )
+            })
+        }
+        (TcAttachMode::Clsact, OwnedLink::Clsact(cls)) => {
+            let filter_name = clsact_filter_name(to.program.name());
+            NlSock::new()?
+                .tc_attach_bpf(
+                    to.ifindex.get(),
+                    to.direction == Direction::Ingress,
+                    new.as_raw_fd(),
+                    &filter_name,
+                    cls.priority,
+                    cls.handle,
+                    false,
+                )
+                .with_context(|| {
+                    format!(
+                        "replace {} with {} clsact filter on {} (ifindex {}, {:?})",
+                        from.name(),
+                        to.program.name(),
+                        to.interface,
+                        to.ifindex,
+                        to.direction
+                    )
+                })
+        }
+        _ => anyhow::bail!("TC attach mode does not match held link"),
+    }
 }
 
-/// Is `link_id` on the chain of the calling thread's network namespace?
-fn chain_has(binding: &Binding, link_id: u32) -> anyhow::Result<bool> {
-    let chain = query_chain(binding.ifindex.get(), binding.direction).with_context(|| {
-        format!(
-            "verify {} (ifindex {}, {:?}): query TCX chain",
-            binding.interface, binding.ifindex, binding.direction
-        )
-    })?;
-    Ok(chain.contains_link(link_id))
+/// Is the held link / filter still on the chain of the calling thread's network namespace?
+fn chain_has(
+    mode: TcAttachMode,
+    programs: &[(TcProgram, OwnedFd)],
+    links: &HashMap<Key, OwnedLink>,
+    binding: &Binding,
+    expected_program: TcProgram,
+    link_id: u32,
+) -> anyhow::Result<bool> {
+    let link = links
+        .get(&binding.key())
+        .ok_or_else(|| anyhow::anyhow!("owned link is missing from the snapshot"))?;
+    match (mode, link) {
+        (TcAttachMode::Tcx, OwnedLink::Tcx(_)) => {
+            let chain =
+                query_chain(binding.ifindex.get(), binding.direction).with_context(|| {
+                    format!(
+                        "verify {} (ifindex {}, {:?}): query TCX chain",
+                        binding.interface, binding.ifindex, binding.direction
+                    )
+                })?;
+            Ok(chain.contains_link(link_id))
+        }
+        (TcAttachMode::Clsact, OwnedLink::Clsact(cls)) => {
+            anyhow::ensure!(
+                cls.handle == link_id,
+                "clsact handle mismatch during verification"
+            );
+            let expected_id = program_id(program_fd(programs, expected_program)?)
+                .context("read expected TC program ID")?;
+            clsact_has(
+                binding.ifindex.get(),
+                binding.direction,
+                cls.handle,
+                cls.priority,
+                expected_id,
+            )
+            .with_context(|| {
+                format!(
+                    "verify {} (ifindex {}, {:?}): query clsact filters",
+                    binding.interface, binding.ifindex, binding.direction
+                )
+            })
+        }
+        _ => anyhow::bail!("TC attach mode does not match held link"),
+    }
 }
 
 /// After a create or update: the device must still be the planned one and the
-/// link must be on its chain. `Ok(false)` means the topology moved on.
+/// link/filter must be on its chain. `Ok(false)` means the topology moved on.
 fn confirm(
+    mode: TcAttachMode,
+    programs: &[(TcProgram, OwnedFd)],
     binding: &Binding,
+    link: &OwnedLink,
     link_id: u32,
     fresh: &io::Result<Vec<LinkSnapshot>>,
     planned: &Topology,
@@ -451,16 +719,42 @@ fn confirm(
     let fresh = fresh
         .as_ref()
         .map_err(|error| anyhow::anyhow!("re-read links after attach: {error}"))?;
-    let before = planned
-        .links
-        .iter()
-        .find(|link| link.ifindex == binding.ifindex);
-    let after = fresh.iter().find(|link| link.ifindex == binding.ifindex);
+    let before = planned.links.iter().find(|l| l.ifindex == binding.ifindex);
+    let after = fresh.iter().find(|l| l.ifindex == binding.ifindex);
     match (before, after) {
         (Some(before), Some(after)) if same_device(before, after) => {}
         _ => return Ok(false),
     }
-    chain_has(binding, link_id)
+    match (mode, link) {
+        (TcAttachMode::Tcx, OwnedLink::Tcx(_)) => {
+            let chain =
+                query_chain(binding.ifindex.get(), binding.direction).with_context(|| {
+                    format!(
+                        "verify {} (ifindex {}, {:?}): query TCX chain",
+                        binding.interface, binding.ifindex, binding.direction
+                    )
+                })?;
+            Ok(chain.contains_link(link_id))
+        }
+        (TcAttachMode::Clsact, OwnedLink::Clsact(cls)) => {
+            let expected_id = program_id(program_fd(programs, binding.program)?)
+                .context("read expected TC program ID")?;
+            clsact_has(
+                binding.ifindex.get(),
+                binding.direction,
+                cls.handle,
+                cls.priority,
+                expected_id,
+            )
+            .with_context(|| {
+                format!(
+                    "verify {} (ifindex {}, {:?}): query clsact filters",
+                    binding.interface, binding.ifindex, binding.direction
+                )
+            })
+        }
+        _ => anyhow::bail!("TC attach mode does not match created link"),
+    }
 }
 
 /// Link IDs on one chain, in order; 0 marks a legacy (non-link) attachment.
@@ -565,14 +859,39 @@ pub(super) fn query_chain(ifindex: u32, direction: Direction) -> io::Result<Chai
     unreachable!("the second attempt returns")
 }
 
-#[cfg(target_os = "android")]
-pub(super) fn require_tcx() -> anyhow::Result<()> {
-    let loopback = nix::net::if_::if_nametoindex("lo").context("resolve Android loopback")?;
+fn tcx_unsupported(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL)
+    )
+}
+
+pub(super) fn detect_tc_attach_mode() -> anyhow::Result<TcAttachMode> {
+    let loopback = nix::net::if_::if_nametoindex("lo").context("resolve loopback interface")?;
+    let mut need_clsact = false;
     for direction in [Direction::Ingress, Direction::Egress] {
-        query_chain(loopback, direction)
-            .with_context(|| format!("query {:?} TCX support on Android loopback", direction))?;
+        match query_chain(loopback, direction) {
+            Ok(_) => {}
+            Err(error) if tcx_unsupported(&error) => need_clsact = true,
+            Err(error) => {
+                return Err(anyhow::Error::new(error)
+                    .context(format!("query {:?} TCX support on loopback", direction)));
+            }
+        }
     }
-    Ok(())
+    if need_clsact {
+        for direction in [Direction::Ingress, Direction::Egress] {
+            crate::netlink::dump_cls_bpf_filters(loopback, direction == Direction::Ingress)
+                .with_context(|| format!("probe {:?} clsact filter dump on loopback", direction))?;
+        }
+        return Ok(TcAttachMode::Clsact);
+    }
+    Ok(TcAttachMode::Tcx)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn require_tc_attach() -> anyhow::Result<TcAttachMode> {
+    detect_tc_attach_mode()
 }
 
 pub(super) fn commit_program_batch(

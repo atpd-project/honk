@@ -298,6 +298,7 @@ impl DnsForwarder {
                     honk_outbound::util::set_mark_best_effort(
                         socket,
                         honk_outbound::util::bypass_mark(),
+                        Some(destination.ip()),
                     )
                 }
                 #[cfg(not(any(target_os = "linux", target_os = "android")))]

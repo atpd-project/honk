@@ -1,7 +1,7 @@
 //! Low-level outbound networking helpers.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -41,15 +41,51 @@ pub fn bypass_mark() -> u32 {
         .unwrap_or(honk_ebpf_common::DAE_BYPASS_MARK)
 }
 
-/// Set `SO_MARK` best-effort. In production honk runs as root (eBPF load
-/// requires it) so the mark always applies; unprivileged environments (CI,
-/// local tests) get EPERM, where we log once and continue unmarked — the
-/// bypass is irrelevant there because no eBPF datapath is loaded.
-/// Non-EPERM errors are real failures and propagate.
+/// Interface honk's own bypass-marked sockets bind to (`SO_BINDTODEVICE`).
+/// On Android, netd's VPN uid-range rules capture root sockets and fwmarkd
+/// rewrites their mark on connect; only an `oif`-bound socket reaches the
+/// per-network rule above them. None leaves sockets unbound.
+static WAN_DEVICE: parking_lot::RwLock<Option<String>> = parking_lot::RwLock::new(None);
+
+/// Set or clear the interface for [`set_mark_best_effort`] sockets. Only
+/// honk-core's Android startup and interface watcher call this.
+pub fn set_wan_device(name: Option<&str>) {
+    let mut device = WAN_DEVICE.write();
+    if device.as_deref() != name {
+        tracing::info!(device = ?name, "outbound sockets bind to the WAN interface");
+        *device = name.map(str::to_owned);
+    }
+}
+
+/// The device for a socket marked `mark` whose peer (or local bind) address
+/// is `peer`: only honk's own bypass identity binds, and loopback never does.
+/// A `direct(mark: ...)` socket keeps its policy-route lookup.
+fn wan_device_for(device: Option<&str>, mark: u32, peer: Option<IpAddr>) -> Option<&str> {
+    if mark != bypass_mark() || peer.is_some_and(|ip| ip.to_canonical().is_loopback()) {
+        return None;
+    }
+    device
+}
+
+/// Set `SO_MARK` best-effort, then bind to the WAN device (see
+/// [`set_wan_device`]). In production honk runs as root (eBPF load requires
+/// it) so both apply; unprivileged environments (CI, local tests) get EPERM,
+/// where we log once and continue unmarked — the bypass is irrelevant there
+/// because no eBPF datapath is loaded. Non-EPERM errors are real failures and
+/// propagate, including a bind to a device that has just disappeared.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub fn set_mark_best_effort(socket: &socket2::Socket, mark: u32) -> io::Result<()> {
+pub fn set_mark_best_effort(
+    socket: &socket2::Socket,
+    mark: u32,
+    peer: Option<IpAddr>,
+) -> io::Result<()> {
     register_socket(socket)?;
-    set_mark_result_best_effort(socket.set_mark(mark))
+    set_mark_result_best_effort(socket.set_mark(mark))?;
+    let device = WAN_DEVICE.read();
+    match wan_device_for(device.as_deref(), mark, peer) {
+        Some(device) => set_mark_result_best_effort(socket.bind_device(Some(device.as_bytes()))),
+        None => Ok(()),
+    }
 }
 
 /// Apply the best-effort `SO_MARK` error contract to an already attempted
@@ -99,7 +135,7 @@ fn new_tcp_socket(addr: &SocketAddr, mark: Option<u32>) -> io::Result<socket2::S
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if let Some(mark) = mark {
-            set_mark_best_effort(&socket, mark)?;
+            set_mark_best_effort(&socket, mark, Some(addr.ip()))?;
         } else {
             register_socket(&socket)?;
         }
@@ -309,7 +345,7 @@ pub(crate) fn marked_udp_socket_with_mark(
     let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None)?;
     socket.set_nonblocking(true)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    set_mark_best_effort(&socket, mark)?;
+    set_mark_best_effort(&socket, mark, Some(bind_addr.ip()))?;
     // QUIC throughput is buffer-bound: the default 208 KiB rmem caps a
     // ~1ms-RTT path at ~2 Gbps (quic-go sets ~7 MiB and lands dae at ~3
     // Gbps). Request 8 MiB; the kernel clamps to 2×rmem_max, and honk-core
@@ -329,4 +365,33 @@ pub(crate) fn marked_udp_socket_with_mark(
 /// [`marked_udp_socket`] as a tokio socket.
 pub async fn udp_marked_bind(bind_addr: SocketAddr) -> io::Result<tokio::net::UdpSocket> {
     tokio::net::UdpSocket::from_std(marked_udp_socket(bind_addr)?)
+}
+
+#[cfg(test)]
+mod wan_device_tests {
+    use super::*;
+
+    #[test]
+    fn only_bypass_marked_sockets_off_loopback_bind_the_wan_device() {
+        let mark = bypass_mark();
+        let peer = |ip: &str| Some(ip.parse::<IpAddr>().unwrap());
+        assert_eq!(
+            wan_device_for(Some("wlan0"), mark, peer("1.1.1.1")),
+            Some("wlan0")
+        );
+        assert_eq!(
+            wan_device_for(Some("wlan0"), mark, peer("0.0.0.0")),
+            Some("wlan0")
+        );
+        assert_eq!(wan_device_for(Some("wlan0"), mark, None), Some("wlan0"));
+        for loopback in ["127.0.0.1", "127.0.0.53", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(wan_device_for(Some("wlan0"), mark, peer(loopback)), None);
+        }
+        // A `direct(mark: ...)` socket keeps its policy-route lookup.
+        assert_eq!(
+            wan_device_for(Some("wlan0"), mark ^ 0x200, peer("1.1.1.1")),
+            None
+        );
+        assert_eq!(wan_device_for(None, mark, peer("1.1.1.1")), None);
+    }
 }

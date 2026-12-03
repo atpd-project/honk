@@ -256,7 +256,7 @@ socks5://user:password@127.0.0.1:1080#local
 vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 ```
 
-空行、注释和 Shadowrocket 的 `REMARKS=`、`STATUS=` 元信息行，honk 会忽略，也不产生节点 warning。其余每行交给 `Node::from_share_link` 解析；不支持或格式错误的行会跳过并记 warning，格式错误或不受支持的 ECH 条目（例如无效的 Base64/RFC 9849 载荷、冲突的 ECH 查询参数或不受支持的 `ech=` 解析器 URL）会逐条跳过（`malformed-subscription-entry`），不会拒绝同一订阅中的正常节点。honk 不执行代理插件，所以带非空插件值的分享链接也跳过。正文里没有一个受支持的节点 URI 时，包括只有元信息的正文，honk 拒绝整个正文。规范的分享链接字段和协议见[节点参考](./nodes.md)。
+空行、注释和 Shadowrocket 的 `REMARKS=`、`STATUS=` 元信息行，honk 会忽略，也不产生节点 warning。其余每行交给 `Node::from_share_link` 解析；不支持或格式错误的行会跳过并记 warning，格式错误或不受支持的 ECH 条目（例如无效的 Base64/RFC 9849 载荷、冲突的 ECH 查询参数或不受支持的 `ech=` 解析器 URL）会逐条跳过（`malformed-subscription-entry`），不会拒绝同一订阅中的正常节点。带不受支持代理插件（除 `simple-obfs` `http`/`tls` 之外的插件）的分享链接也会跳过。正文里没有一个受支持的节点 URI 时，包括只有元信息的正文，honk 拒绝整个正文。规范的分享链接字段和协议见[节点参考](./nodes.md)。
 
 ### Clash YAML 与 JSON
 
@@ -273,7 +273,7 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | `username` | `username` | 可选 string。 |
 | `password` | `password` | 可选 string；VLESS 按下文列出的优先级取值。 |
 | `cipher` | `encryption` | 可选加密算法；VLESS 的字段优先级见下文。 |
-| `plugin`, `plugin-opts`, `plugin_opts` | — | 不支持。任一字段非空时，honk 在发布节点前跳过该条目，映射类型的 options 也拒绝。 |
+| `plugin`, `plugin-opts`, `plugin_opts` | `plugin`, `plugin_opts` | 仅 Shadowsocks 支持导入 `simple-obfs`（`obfs` / `obfs-local` / `simple-obfs`，字符串或映射形式，含 `http`/`tls` 模式及可选 `host`）；其他插件或格式错误的选项会在发布节点前跳过。 |
 | `network` | `transport` 或数据包网络 capability | Trojan/VMess/VLESS 用流传输，可取 `tcp`、`ws`、`grpc`、`xhttp`；AnyTLS 用数据包网络 capability。 |
 | `tls` | `tls` | 可选 bool。Trojan、AnyTLS、Hysteria2、TUIC 和 Juicity 默认启用 TLS，显式关闭会被拒绝。 |
 | `servername`、`server-name`、`sni` | `sni` | 空值或纯空白名称视为未指定；非空别名必须逐字节一致。 |
@@ -390,11 +390,11 @@ VLESS 字段会在派生节点身份前应用：
 
 ### SIP008 与 sing-box JSON 或 YAML
 
-SIP008 和 sing-box 正文可以是 JSON，也可以是等价的 YAML。SIP008 的 `{"servers":[...]}` 封装和裸服务器数组会导入 Shadowsocks 的 `server`、`server_port`、`method`、`password` 和 `remarks`。封装里的 `version` 必须是整数 `1` 或 `2`。空的插件字段不会导致拒绝；有效的插件配置仍不受支持。
+SIP008 和 sing-box 正文可以是 JSON，也可以是等价的 YAML。SIP008 的 `{"servers":[...]}` 封装和裸服务器数组会导入 Shadowsocks 的 `server`、`server_port`、`method`、`password` 和 `remarks`。封装里的 `version` 必须是整数 `1` 或 `2`。空的插件字段无害，且支持导入 `simple-obfs`（`obfs`/`obfs-local`/`simple-obfs`）；其余有效插件配置仍不受支持。
 
 sing-box 配置从 `outbounds` 导入受支持的条目：
 
-- 代理节点：Shadowsocks、SOCKS5、VMess、VLESS、Trojan、Hysteria2、TUIC、Juicity、AnyTLS。
+- 代理节点：Shadowsocks、SOCKS5、VMess、VLESS、Trojan、Hysteria2、TUIC、Juicity、AnyTLS、Snell。
 - 结构性条目，不属于代理节点：`selector`、`urltest`、`direct`、`block`、`dns`。
 
 TLS/SNI、REALITY、WebSocket/gRPC 升级 header、VLESS 数据包选项，以及受支持的协议调优，都会经过共用的节点构建器规范化。`Host` 以外的升级 header 同样包括在内。

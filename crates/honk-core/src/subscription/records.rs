@@ -5,6 +5,7 @@
 //! Clash key vocabulary so the common parser owns Node
 //! construction and validation.
 
+use honk_config::node::{ShadowsocksConfig, ShadowsocksPlugin, SimpleObfsMode};
 use honk_config::options::vocab::stream_transport;
 use serde_yaml::{Mapping, Value};
 
@@ -377,18 +378,54 @@ fn apply_protocol(
             });
             set_required(map, "cipher", cipher)?;
             set_required(map, "password", password)?;
-            if take_any_active(options, &["plugin", "plugin-opts", "plugin_opts"]) {
-                return Err("Shadowsocks plugins are unsupported");
-            }
-            if let Some(obfs) = take_raw(options, &["obfs"])
-                && match dialect {
-                    Dialect::Named => !obfs.trim().is_empty(),
-                    Dialect::QuantumultX => {
-                        !obfs.trim().is_empty() && !obfs.eq_ignore_ascii_case("none")
-                    }
+            let obfs = take_raw(options, &["obfs"]).and_then(|value| {
+                let trimmed = value.trim();
+                if trimmed.is_empty()
+                    || (dialect == Dialect::QuantumultX && trimmed.eq_ignore_ascii_case("none"))
+                {
+                    None
+                } else {
+                    Some(value)
                 }
-            {
-                return Err("Shadowsocks obfuscation is unsupported");
+            });
+            let plugin = take_raw(options, &["plugin"]).filter(|v| !v.trim().is_empty());
+            let plugin_opts =
+                take_raw(options, &["plugin-opts", "plugin_opts"]).filter(|v| !v.trim().is_empty());
+            if obfs.is_some() && (plugin.is_some() || plugin_opts.is_some()) {
+                return Err("conflicting Shadowsocks plugin options");
+            }
+            if let Some(obfs) = obfs {
+                let mode = match obfs.trim().to_ascii_lowercase().as_str() {
+                    "http" => SimpleObfsMode::Http,
+                    "tls" => SimpleObfsMode::Tls,
+                    _ => return Err("Shadowsocks obfuscation is unsupported"),
+                };
+                let obfs_host = take_option(options, &["obfs-host", "host"]);
+                put_str(map, "plugin", "obfs");
+                put_str(
+                    map,
+                    "plugin-opts",
+                    ShadowsocksConfig::format_simple_obfs_opts(mode, obfs_host.as_deref()),
+                );
+            } else if plugin.is_some() || plugin_opts.is_some() {
+                let probe = ShadowsocksConfig {
+                    plugin,
+                    plugin_opts,
+                    ..Default::default()
+                };
+                match probe.resolve_plugin() {
+                    Ok(ShadowsocksPlugin::SimpleObfs(_)) => {
+                        put_str(map, "plugin", probe.plugin.expect("plugin checked"));
+                        if let Some(opts) = probe.plugin_opts {
+                            put_str(map, "plugin-opts", opts);
+                        }
+                    }
+                    Ok(ShadowsocksPlugin::None) => {}
+                    Ok(ShadowsocksPlugin::Unsupported) => {
+                        return Err("Shadowsocks plugins are unsupported");
+                    }
+                    Err(reason) => return Err(reason),
+                }
             }
         }
         "socks5" => {

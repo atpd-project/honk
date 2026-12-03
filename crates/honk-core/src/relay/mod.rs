@@ -64,7 +64,7 @@ pub async fn relay_proxy(
         }
         Err(proxy) => proxy,
     };
-    splice::relay_auto(
+    splice::relay_auto_tcp(
         client,
         proxy.stream,
         client_addr,
@@ -489,6 +489,67 @@ where
     relay_outcome(result, start, client_addr, target_addr)
 }
 
+/// Relay a TCP connection between a physical `TcpStream` client and a generic proxy stream,
+/// splitting the client socket lock-free via `TcpStream::split`.
+pub(super) async fn relay_tcp_split_client<S2>(
+    client: &mut TcpStream,
+    mut proxy: S2,
+    client_addr: SocketAddr,
+    target_addr: SocketAddr,
+    progress: OptionalRelayProgress,
+) -> anyhow::Result<RelayStats>
+where
+    S2: AsyncRead + AsyncWrite + Send + Unpin,
+{
+    let start = tokio::time::Instant::now();
+    debug!("TCP relay started: {} → {}", client_addr, target_addr);
+
+    let (cr, cw) = client.split();
+    let (pr, pw) = tokio::io::split(&mut proxy);
+    let result = match progress {
+        Some(progress) => {
+            let cr = RelayIo::wrap(
+                cr,
+                progress.upload.clone(),
+                progress.outbound_upload.clone(),
+                None,
+                progress.on_transfer.clone(),
+                false,
+            );
+            let cw = RelayIo::wrap(
+                cw,
+                progress.upload,
+                progress.outbound_upload,
+                None,
+                progress.on_transfer.clone(),
+                false,
+            );
+            let pr = RelayIo::wrap(
+                pr,
+                progress.download.clone(),
+                progress.outbound_download.clone(),
+                progress.first_response,
+                progress.on_transfer.clone(),
+                true,
+            );
+            let pw = RelayIo::wrap(
+                pw,
+                progress.download,
+                progress.outbound_download,
+                None,
+                progress.on_transfer,
+                true,
+            );
+            copy_halves(cr, cw, pr, pw, None).await
+        }
+        None => copy_halves(cr, cw, pr, pw, None).await,
+    };
+
+    let _ = client.shutdown().now_or_never();
+    let _ = proxy.shutdown().now_or_never();
+    relay_outcome(result, start, client_addr, target_addr)
+}
+
 /// Copies both directions until they finish or, with an armed `park`, until
 /// one direction takes it. A parked phase shuts nothing down.
 async fn copy_phase<S1, S2>(
@@ -500,8 +561,24 @@ where
     S1: AsyncRead + AsyncWrite + Send + Unpin,
     S2: AsyncRead + AsyncWrite + Send + Unpin,
 {
-    let (mut cr, mut cw) = tokio::io::split(client);
-    let (mut pr, mut pw) = tokio::io::split(proxy);
+    let (cr, cw) = tokio::io::split(client);
+    let (pr, pw) = tokio::io::split(proxy);
+    copy_halves(cr, cw, pr, pw, park).await
+}
+
+async fn copy_halves<CR, CW, PR, PW>(
+    mut cr: CR,
+    mut cw: CW,
+    mut pr: PR,
+    mut pw: PW,
+    park: Option<&Park<'_>>,
+) -> Result<(u64, u64), RelayError>
+where
+    CR: AsyncRead + Unpin,
+    CW: AsyncWrite + Unpin,
+    PR: AsyncRead + Unpin,
+    PW: AsyncWrite + Unpin,
+{
     let upload = CopyProgress::default();
     let download = CopyProgress::default();
     let eof = tokio::sync::Notify::new();

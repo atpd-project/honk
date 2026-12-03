@@ -215,6 +215,33 @@ pub fn do_tproxy_lan_egress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     Ok(TC_ACT_UNSPEC)
 }
 
+/// New host-originated flows to a configured VPN server go direct once the VPN is ready.
+#[inline(never)]
+fn vpn_gate_direct(flags: u32, tuples: &Tuples) -> bool {
+    const REQUIRED: u32 =
+        honk_ebpf_common::DATAPATH_FLAG_VPN_GATE | honk_ebpf_common::DATAPATH_FLAG_VPN_READY;
+    if flags & REQUIRED != REQUIRED {
+        return false;
+    }
+
+    let port_key: u32 = ((tuples.five.l4proto as u32) << 16) | (tuples.five.dst_port as u32);
+    if unsafe { crate::maps::VPN_SERVER_PORT.get(&port_key) }.is_none() {
+        return false;
+    }
+
+    let bytes = tuples.five.dst_ip.as_bytes();
+    let lpm_key = aya_ebpf::btf_maps::lpm_trie::Key::new(
+        128,
+        [
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+        ],
+    );
+    crate::maps::VPN_SERVER_IP.get(&lpm_key).is_some()
+}
+
 /// WAN egress TCP handler: route new connections and cache the decision;
 /// for established flows, reuse the cached routing.
 #[inline(always)]
@@ -286,12 +313,19 @@ fn do_tproxy_wan_egress_tcp(
             Ok(result) => result,
             Err(_) => return Err(TC_ACT_SHOT),
         };
-        routing_generation = generation;
+        if decision.vpn_gate_may_override() && vpn_gate_direct(flags, tuples) {
+            outbound = OUTBOUND_DIRECT;
+            mark = 0;
+            must = false;
+            routing_generation = 0;
+        } else {
+            routing_generation = generation;
 
-        decision.apply_mode_flags(flags, tuples.five.dst_port);
-        outbound = decision.handoff_outbound();
-        mark = decision.mark;
-        must = decision.must != 0;
+            decision.apply_mode_flags(flags, tuples.five.dst_port);
+            outbound = decision.handoff_outbound();
+            mark = decision.mark;
+            must = decision.must != 0;
+        }
         let must_val = must as u8;
 
         let dscp = tuples.dscp;
@@ -684,6 +718,8 @@ fn do_tproxy_wan_egress_udp(
         true,
     );
     let flags = crate::maps::datapath_flags();
+    let routing_generation: u64;
+    let direct_mark_index: u32;
     let (mut decision, generation) = match crate::route::route(
         &mut pkt.routing_input,
         pname,
@@ -693,12 +729,22 @@ fn do_tproxy_wan_egress_udp(
         Ok(result) => result,
         Err(_) => return Err(TC_ACT_SHOT),
     };
-    let routing_generation = generation;
+    let vpn_bypass = decision.vpn_gate_may_override() && vpn_gate_direct(flags, tuples);
+    if vpn_bypass {
+        outbound = OUTBOUND_DIRECT;
+        mark = 0;
+        must = false;
+        routing_generation = 0;
+        direct_mark_index = u32::MAX;
+    } else {
+        routing_generation = generation;
 
-    decision.apply_mode_flags(flags, tuples.five.dst_port);
-    outbound = decision.handoff_outbound();
-    mark = decision.mark;
-    must = decision.must != 0;
+        decision.apply_mode_flags(flags, tuples.five.dst_port);
+        outbound = decision.handoff_outbound();
+        mark = decision.mark;
+        must = decision.must != 0;
+        direct_mark_index = decision.direct_mark_index;
+    }
     let trace_id = if outbound == OUTBOUND_BLOCK
         || (outbound == OUTBOUND_DIRECT && mark == 0 && (!dns || must))
     {
@@ -711,7 +757,9 @@ fn do_tproxy_wan_egress_udp(
         let must_u8 = must as u8;
         let pname = pid_pname_opt.map(|pid_pname| &pid_pname.pname);
         let pid = pid_pname_opt.map_or(0, |pid_pname| pid_pname.pid);
-        let routing_meta_flags = if outbound == OUTBOUND_DIRECT && mark == 0 {
+        let routing_meta_flags = if vpn_bypass {
+            ROUTING_META_FLAG_OFFLOAD | honk_ebpf_common::ROUTING_META_FLAG_VPN_BYPASS
+        } else if outbound == OUTBOUND_DIRECT && mark == 0 {
             ROUTING_META_FLAG_OFFLOAD
         } else if outbound != OUTBOUND_BLOCK {
             ROUTING_META_FLAG_WAN_USERSPACE
@@ -759,7 +807,7 @@ fn do_tproxy_wan_egress_udp(
         decision_token,
         routing_generation,
         trace_id,
-        decision.direct_mark_index,
+        direct_mark_index,
         pkt.incarnation,
     )
 }

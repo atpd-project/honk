@@ -26,9 +26,9 @@ pub use routing_policy::{
     ROUTE_TRACE_SKIPPED, ROUTE_TRACE_UNAVAILABLE, ROUTE_TRACE_VALUES, ROUTE_TRACE_VERSION,
     ROUTE_TRACE_VERSION_MASK, ROUTE_TRACE_WORDS, ROUTING_FACT_CAPACITY, ROUTING_FEATURE_DOMAIN,
     ROUTING_FEATURE_DOMAIN_REROUTE, ROUTING_FEATURE_PROCESS, ROUTING_INPUT_ALLOW_DIRECT_FINALITY,
-    ROUTING_INPUT_MAC_PRESENT, ROUTING_POLICY_ROOT_NAME, ROUTING_PROCESS_MAX_LEN,
-    ROUTING_SLOT_NAMES, RoutingDecision, RoutingInput, RoutingPolicyDescriptor, RoutingTestResult,
-    normalize_process_name,
+    ROUTING_INPUT_MAC_PRESENT, ROUTING_INPUT_MODE_MASK, ROUTING_INPUT_MODE_SHIFT,
+    ROUTING_POLICY_ROOT_NAME, ROUTING_PROCESS_MAX_LEN, ROUTING_SLOT_NAMES, RoutingDecision,
+    RoutingInput, RoutingPolicyDescriptor, RoutingTestResult, normalize_process_name,
 };
 
 pub const TASK_COMM_LEN: usize = 16;
@@ -527,8 +527,9 @@ const _: () = assert!(core::mem::offset_of!(RedirectEntry, incarnation) == 32);
 /// `lan_ingress` and `wan_egress`. Established flows retain their decision and
 /// captured witness; UDP staging re-reads only the NFQUEUE readiness fence.
 ///
-/// `DATAPATH_FLAG_OFFLOAD_RULE_DIRECT`: the effective clash mode is `Rule`
-/// (including "clash API disabled", where no mode override ever applies).
+/// `DATAPATH_FLAG_OFFLOAD_RULE_DIRECT`: the effective clash mode is `Rule` or
+/// a custom mode (including "clash API disabled", where no mode override ever
+/// applies).
 /// `lan_ingress` may offload a non-must direct result only when that same
 /// compiled decision reports `domain_final`.
 pub const DATAPATH_FLAG_OFFLOAD_RULE_DIRECT: u32 = 1 << 0;
@@ -556,6 +557,12 @@ pub const DATAPATH_FLAG_VPN_GATE: u32 = 1 << 5;
 
 /// VPN connection is ready; matching new flows go direct.
 pub const DATAPATH_FLAG_VPN_READY: u32 = 1 << 6;
+
+/// Active Clash mode id (index in the effective mode list: `Rule` 0,
+/// `Global` 1, `Direct` 2, custom modes from 3). The static routing caller
+/// copies it unchanged into `RoutingInput.flags` for `clash_mode(...)`.
+pub const DATAPATH_FLAG_MODE_SHIFT: u32 = 16;
+pub const DATAPATH_FLAG_MODE_MASK: u32 = 0xff << DATAPATH_FLAG_MODE_SHIFT;
 
 /// LPM trie key for IP/CIDR routing.
 /// Matches the kernel's `struct bpf_lpm_trie_key` layout:

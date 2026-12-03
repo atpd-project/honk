@@ -252,6 +252,7 @@ Put each complete call and action on one physical line. Incomplete nonblank line
 | `qname(geosite: cn)` | Request and response | Match domains expanded from the named geosite category; `category@attr` keeps only entries carrying that attribute. |
 | `qtype(a, aaaa, ...)` | Request and response | Match QTYPE names or a numeric `u16`. Recognized names are `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `PTR`, `SOA`, `SRV`, `HTTPS`, `SVCB`, `ANY`, and `*`. `*` is an alias for `ANY`, not a wildcard. |
 | `sip(192.168.50.1, 100.64.0.0/10, 2001:db8::/32)` | Request only | Match the logical client source against any listed IP host or CIDR. |
+| `clash_mode(Rule, 'Google VPN')` | Request only | Match the active Clash mode; names follow routing [`clash_mode(...)`](./routing.md#clash_mode). A response rule using it is omitted with `request-only-dns-condition`. |
 | `subtag(MyAirport, keyword: Air, regex: ^Paid)` | Request only | Match the subscription tags of a [node server host](#node-server-hosts) lookup: exact, `keyword:` or `regex:`, case-sensitive. |
 | `upstream(name, ...)` | Response only | Match the upstream that produced the current response. Names compare exactly and, unlike action targets, are not lowercased. |
 | `ip(192.0.2.0/24, geoip: private, ...)` | Response only | Match when any answer IP belongs to a listed CIDR or GeoIP set. |
@@ -280,6 +281,8 @@ A fully quoted `subtag` argument is an exact tag: `subtag('keyword: Air')` match
 For transparent port-53 and `dns.bind` ingress, the logical source is the socket peer. DNS resolution for an admitted TCP/UDP flow uses that flow's client address. Internal, bootstrap, prefetch, and Clash API queries have no logical source. An unknown source makes both positive and negated `sip` conditions false, so request routing continues to the next rule or fallback. `sip` is not valid in response routing.
 
 DNS `sip()` and `ip()` share one IP-or-CIDR decoder. Bare IPv4 and IPv6 addresses mean `/32` and `/128`. CIDR host bits are truncated with `dns-network-host-bits`. Malformed networks produce located `invalid-dns-network` diagnostics and omit the whole dae rule. Constructed invalid routing fails router/policy construction. Equivalent network spellings use the same policy identity without reordering or deduplicating arguments.
+
+Every request, internal and Clash API queries included, sees the mode the datapath last published. A cached answer is reused after a mode switch until it expires, as in sing-box.
 
 ### Node server hosts
 

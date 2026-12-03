@@ -707,10 +707,12 @@ fn parse_dns_conditions(
         let name = inner.sub(0, open).raw();
         if !matches!(name, "qname" | "qtype" | "sip")
             && !(is_response && matches!(name, "upstream" | "ip"))
-            && !(!is_response && name == "subtag")
+            && !(!is_response && matches!(name, "subtag" | "clash_mode"))
         {
             let code = if matches!(name, "sub" | "node" | "subnode") {
                 "unsupported-dns-condition"
+            } else if name == "clash_mode" {
+                "request-only-dns-condition"
             } else {
                 "invalid-dns-rule"
             };
@@ -777,6 +779,16 @@ fn parse_dns_conditions(
                     return Vec::new();
                 }
                 crate::dns::DnsCond::Sip { not, cidrs: args }
+            }
+            "clash_mode" => {
+                if args.is_empty() {
+                    invalid_dns_rule(diagnostics, route_kind, ordinal, "invalid-dns-rule");
+                    return Vec::new();
+                }
+                crate::dns::DnsCond::ClashMode {
+                    not,
+                    names: args.into_iter().map(|arg| arg.raw().to_owned()).collect(),
+                }
             }
             "upstream" => crate::dns::DnsCond::Upstream {
                 not,

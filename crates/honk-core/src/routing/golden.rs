@@ -24,7 +24,15 @@ pub(crate) fn connection() -> ConnectionInfo {
         process_name: None,
         mac: None,
         dscp: Some(0),
+        clash_mode: 0,
     }
+}
+
+/// The effective Clash mode list of these fixtures: ids 3 and 4 are custom.
+pub(crate) fn modes() -> Vec<String> {
+    ["Rule", "Global", "Direct", "Work", "Home"]
+        .map(String::from)
+        .to_vec()
 }
 
 fn sample(change: impl FnOnce(&mut ConnectionInfo)) -> ConnectionInfo {
@@ -223,6 +231,16 @@ pub(crate) fn fixtures() -> (Router, Vec<GoldenCase>) {
                 (sample(|c| c.dscp = Some(46)), true),
                 (sample(|c| c.dscp = Some(63)), false),
                 (sample(|c| c.dscp = None), false),
+            ],
+        ),
+        (
+            "clash_mode",
+            json!(["global", "Home"]),
+            vec![
+                (sample(|c| c.clash_mode = 1), true),
+                (sample(|c| c.clash_mode = 4), true),
+                (sample(|c| c.clash_mode = 3), false),
+                (connection(), false),
             ],
         ),
     ];
@@ -512,7 +530,7 @@ pub(crate) fn fixtures() -> (Router, Vec<GoldenCase>) {
     let mut routing = honk_config::routing::RoutingConfig::default();
     routing.rules = rules;
     (
-        Router::from_config_with_geo_sources(&routing, &sources).unwrap(),
+        Router::from_config_with_modes(&routing, &modes(), &sources).unwrap(),
         cases,
     )
 }

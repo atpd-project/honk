@@ -169,6 +169,7 @@ impl Outbounds<'_> {
             process_name: None,
             mac: None,
             dscp: None,
+            clash_mode: crate::mode::published_mode_id(),
         };
         // Reload publishes router, config, groups and runtimes under these locks, in this order.
         let router = self.router.read().await;

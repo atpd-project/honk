@@ -728,9 +728,10 @@ impl ControlPlaneHandle {
         &self,
         route: &mut RoutingDecision,
         constraint: OutboundConstraint,
+        mode: Option<crate::mode::ModeState>,
     ) -> ModeDecision {
         let decision = self
-            .mode_override(route.outbound.clone(), route.must, constraint)
+            .mode_override(route.outbound.clone(), route.must, constraint, mode)
             .await;
         if matches!(constraint, OutboundConstraint::Group) {
             route.mark = None;
@@ -740,12 +741,19 @@ impl ControlPlaneHandle {
         decision
     }
 
+    /// The mode snapshot one flow routes with: its `clash_mode()` input and
+    /// its Global/Direct override come from the same read.
+    pub(super) fn mode_snapshot(&self) -> Option<crate::mode::ModeState> {
+        self.mode_state.as_ref().map(|state| state.read().clone())
+    }
+
     /// Preserve exact native target identity until the selected generation is pinned.
     async fn mode_override(
         &self,
         outbound_name: String,
         must: bool,
         constraint: OutboundConstraint,
+        mode: Option<crate::mode::ModeState>,
     ) -> ModeDecision {
         let mut result = ModeDecision {
             name: outbound_name,
@@ -753,17 +761,20 @@ impl ControlPlaneHandle {
             #[cfg(feature = "native-api")]
             group_id: None,
         };
-        let Some(mode_state) = &self.mode_state else {
+        let Some(state) = mode else {
             return result;
         };
         if must || result.name == "block" {
             return result;
         }
-        let state = mode_state.read().clone();
         #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
         if state.is_native() {
             let config = self.config.read().await;
-            let state = mode_state.read().clone();
+            // Native targets are validated against the config read under this lock.
+            let state = self
+                .mode_state
+                .as_ref()
+                .map_or(state, |mode_state| mode_state.read().clone());
             let Some(native) = &self.native else {
                 result.name = "block".into();
                 result.constraint = OutboundConstraint::Any;

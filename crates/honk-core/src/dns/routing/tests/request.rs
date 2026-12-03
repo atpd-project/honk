@@ -439,3 +439,46 @@ fn subtag_exact_tags_are_anchored_literals_and_regex_tags_are_patterns() {
         assert_eq!(claims(tag), claimed, "{tag}");
     }
 }
+
+#[test]
+fn clash_mode_matches_the_active_mode_id_and_rejects_undeclared_names() {
+    let rules = vec![
+        rule(
+            DnsCond::ClashMode {
+                not: false,
+                names: vec!["work".into()],
+            },
+            DnsRequestAction::Upstream("work".into()),
+        ),
+        rule(
+            DnsCond::ClashMode {
+                not: true,
+                names: vec!["Rule".into()],
+            },
+            DnsRequestAction::Reject,
+        ),
+    ];
+    let mut dns = honk_config::dns::DnsConfig::default();
+    dns.routing.request = request(rules.clone());
+    let modes = ["Rule", "Global", "Direct", "Work"].map(String::from);
+    let router = DnsRouter::new_with_geo_sources(
+        &dns,
+        &modes,
+        &crate::routing::GeoSourceSet::load(&Default::default()),
+    )
+    .unwrap();
+    let select = |mode| {
+        router
+            .select_request_with_source("example.test", 1, None, mode)
+            .0
+    };
+    assert_eq!(select(3), DnsRequestDecision::Upstream("work".into()));
+    assert_eq!(select(1), DnsRequestDecision::Reject);
+    assert_eq!(select(0), DnsRequestDecision::Upstream("default".into()));
+
+    let builtins_only = DnsRouter::new(&DnsRouting {
+        request: request(rules),
+        ..Default::default()
+    });
+    assert!(builtins_only.is_err());
+}

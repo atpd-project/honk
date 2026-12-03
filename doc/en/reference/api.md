@@ -1557,7 +1557,7 @@ The table follows the router in `crates/honk-core/src/clash_api.rs`.
 | GET | `/version` | Return `honk <build-version>` (including the release tag, using the same build identity as the CLI) and Clash premium and meta capability flags. |
 | GET | `/configs` | Return the current mode, the implemented Clash-compatible configuration snapshot, and safe active-generation diagnostics under `honk-diagnostics`. |
 | PUT | `/configs` | Compatibility no-op; accepts the request and returns `204 No Content`. |
-| PATCH | `/configs` | Set `mode` to `Rule`, `Global`, or `Direct`; matching is case-insensitive. |
+| PATCH | `/configs` | Set `mode` to any `mode-list` entry: `Rule`, `Global`, `Direct` or a custom [`mode_list`](./experimental.md#clash_apimode_list) name; matching is case-insensitive. |
 | GET | `/proxies` | Return every node and group plus the synthetic `GLOBAL` selector. |
 | GET | `/proxies/{name}` | Return one node, group, or `GLOBAL` selector. |
 | PUT | `/proxies/{name}` | Select a direct member of a Selector group with `{"name":"member"}`; also mutates the synthetic `GLOBAL` selector. Automatic groups, including Score, reject writes. |
@@ -1588,7 +1588,7 @@ Each subscriber's level filter runs after the shared queue. Lagged clients skip 
 {"version":"honk <build-version>","premium":true,"meta":true}
 ```
 
-`GET /configs` also returns fixed compatibility fields that configure nothing: `mode-list: ["Rule","Global","Direct"]`, `port`, `socks-port` and `mixed-port` of 0, `allow-lan` and `ipv6` false, `bind-address: "*"`, the configured `log-level`, and `tun: {"enable":false}`.
+`GET /configs` also returns `mode-list`, the effective mode list (`Rule`, `Global`, `Direct`, then `experimental.clash_api.mode_list`), and fixed compatibility fields that configure nothing: `port`, `socks-port` and `mixed-port` of 0, `allow-lan` and `ipv6` false, `bind-address: "*"`, the configured `log-level`, and `tun: {"enable":false}`.
 
 `GET /proxies` returns `{"proxies":{"<name>":<document>}}`; `GET /proxies/{name}` returns one document. A node document has `name`, `type`, `udp: true`, `alive` and `history`. A group document has `name`, `type`, member names in `all`, its TCP choice in `now` and `history`; Score adds `scoreVerification`. `GLOBAL` has `type: "selector"`, `all` and `now` but no `history`.
 

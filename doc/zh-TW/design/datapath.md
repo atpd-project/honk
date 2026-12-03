@@ -139,7 +139,7 @@ TC 入口點是原始函式，接受 `*mut __sk_buff`，帶 `#[unsafe(no_mangle)
 | `OUTBOUND_STATS` | 直接以 `u8` 出站編號為索引的 256 項（`MAX_OUTBOUNDS`）per-CPU 陣列。每個 32-byte `OutboundStatsCounters` 值緊湊儲存 `tx_packets`、`tx_bytes`、`rx_packets`、`rx_bytes`；當前 ABI 不使用 `outbound * 4 + counter` 索引。 |
 | `LISTEN_SOCKET_MAP` | 16 槽 `SockMap`；key `0..=9` 儲存兩個 TCP 和八個 UDP 透明 listener。 |
 | `DATAPATH_STATE_MAP` | 單槽 admission 陣列。零值不改動地放行流量；非零值啟用分類與重新導向。 |
-| `DATAPATH_FLAGS_MAP` | 單槽執行時策略字，存 Rule/Direct 卸載屬性、`global.nfqueue_enable` 和 NFQUEUE ready fence。新流分類時讀它；已建立流的 direct 卸載只用快取後設資料。 |
+| `DATAPATH_FLAGS_MAP` | 單槽執行時策略字，存 Rule/Direct 卸載屬性、`global.nfqueue_enable`、NFQUEUE ready fence，以及 bit 16..23 中的目前 Clash 模式 id。新流分類時讀它；已建立流的 direct 卸載只用快取後設資料。 |
 | `SOCKET_IDENTITY` | 不複製的 `SK_STORAGE`，儲存 socket 第一次被擷取時的 PID 和執行檔 basename。儲存跟著實際 socket 的生命週期走，不受固定 hash 項數和使用者態過期清理約束。WAN TC 只查詢；cgroup 的 create/connect/sendmsg 會同步補擷缺失的身分。 |
 | `CONN_STATE_OCCUPANCY` | 兩槽 per-CPU 插入和核心刪除計數，再結合使用者態的實際刪除數估算佔用。這條路徑不再由核心刪除 tuple，所以核心刪除計數一直是零。 |
 | `AUX_OCCUPANCY` | 兩槽 per-CPU 計數器，統計 redirect 和 handoff 的插入；使用者態減去實際刪除數。 |

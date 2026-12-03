@@ -410,3 +410,46 @@ fn assembler_accepts_signed_jump_range_endpoints() {
     too_far_backward.ja(target).unwrap();
     assert!(too_far_backward.finish().is_err());
 }
+
+#[test]
+fn clash_mode_compares_the_masked_input_mode_field() {
+    let bytecode = emit(&[rule(json!({"clash_mode": ["global", "Direct"]}), "proxy")]);
+    let start = rule_start(&bytecode, 0);
+    let insns = &bytecode.insns[start..];
+    let load = (BPF_LDX | BPF_W | BPF_MEM, R0, R6, INPUT_FLAGS, 0);
+    let at = insns
+        .iter()
+        .position(|insn| fields(insn) == load)
+        .expect("mode field load");
+    let field = |id: u32| (id << ROUTING_INPUT_MODE_SHIFT) as i32;
+    assert_eq!(
+        insns[at + 1..at + 5].iter().map(fields).collect::<Vec<_>>(),
+        [
+            (
+                BPF_ALU64 | BPF_AND | BPF_K,
+                R0,
+                0,
+                0,
+                ROUTING_INPUT_MODE_MASK as i32
+            ),
+            (
+                BPF_JMP | BPF_JEQ | BPF_K,
+                R0,
+                0,
+                insns[at + 2].off,
+                field(1)
+            ),
+            (
+                BPF_JMP | BPF_JEQ | BPF_K,
+                R0,
+                0,
+                insns[at + 3].off,
+                field(2)
+            ),
+            (BPF_JMP | BPF_JA, 0, 0, insns[at + 4].off, 0),
+        ]
+    );
+    // Both ids reach the same match target; any other id falls to the miss.
+    assert_eq!(jump_target(insns, at + 2), jump_target(insns, at + 3));
+    assert_ne!(jump_target(insns, at + 3), jump_target(insns, at + 4));
+}

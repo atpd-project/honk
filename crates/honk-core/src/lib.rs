@@ -490,16 +490,12 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
                 cli.store == ConfigStore::File,
                 "mode edits the -c file; with --store db, change default_mode through the native API"
             );
-            let valid_modes = ["rule", "global", "direct"];
-            if !valid_modes.contains(&mode.as_str()) {
-                anyhow::bail!(
-                    "Invalid mode '{}'. Valid modes: {}",
-                    mode,
-                    valid_modes.join(", ")
-                );
-            }
-            let config = Config::from_file(cli.config.to_str().unwrap())?;
-            let mut config = config;
+            let mut config = Config::from_file(cli.config.to_str().unwrap())?;
+            let modes = config.experimental.clash_api.effective_modes();
+            let Some(id) = honk_config::experimental::clash_mode_id(&modes, mode) else {
+                anyhow::bail!("Invalid mode '{}'. Valid modes: {}", mode, modes.join(", "));
+            };
+            let mode = &modes[usize::from(id)];
             config.experimental.clash_api.default_mode = mode.clone();
             config.validate()?;
             config.to_file(cli.config.to_str().unwrap())?;
@@ -886,13 +882,18 @@ fn prepare_runtime_data_dir(
     prepare_runtime_data_dir_with_fallback(requested, std::env::current_dir)
 }
 
-/// A valid cached Clash mode, else `default_mode`, else `Rule`.
+/// A cached Clash mode still in `modes`, else `default_mode`, else `Rule`.
 #[cfg(feature = "clash-api")]
-fn startup_clash_mode(mode_db: Option<&state::cache::CacheDb>, default_mode: &str) -> String {
+fn startup_clash_mode(
+    mode_db: Option<&state::cache::CacheDb>,
+    modes: &[String],
+    default_mode: &str,
+) -> String {
+    let known = |mode: &str| honk_config::experimental::clash_mode_id(modes, mode).is_some();
     mode_db
         .and_then(|db| db.load_clash_mode())
-        .and_then(|mode| mode::ModeState::normalize(&mode))
-        .or_else(|| mode::ModeState::normalize(default_mode))
+        .filter(|mode| known(mode))
+        .or_else(|| known(default_mode).then(|| default_mode.to_owned()))
         .unwrap_or_else(|| "Rule".to_owned())
 }
 
@@ -1495,7 +1496,12 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let dns_geo = dns::routing::DnsRouter::geo_requirements(&config.dns);
     let geo_sources = routing::GeoSourceSet::load(&traffic_geo.union(&dns_geo));
     let mut shared = routing::SharedMatchers::default();
-    let router = routing::Router::from_config_sharing(&config.routing, &geo_sources, &mut shared)?;
+    let router = routing::Router::from_config_sharing(
+        &config.routing,
+        &config.experimental.clash_api.effective_modes(),
+        &geo_sources,
+        &mut shared,
+    )?;
     info!("Router ready with {} compiled routes", router.route_count());
     ebpf::record_pname_routing(&router, ebpf_backend.as_ref(), &degradations);
 
@@ -1510,6 +1516,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     )));
     let dns_router = std::sync::Arc::new(dns::routing::DnsRouter::new_sharing(
         &config.dns,
+        &config.experimental.clash_api.effective_modes(),
         &geo_sources,
         &mut shared,
     )?);
@@ -1664,6 +1671,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         .experimental
         .clash_api
         .clone();
+    let clash_modes: std::sync::Arc<[String]> = control_plane
+        .config_handle()
+        .read()
+        .await
+        .experimental
+        .clash_api
+        .effective_modes()
+        .into();
     let native_mode = cfg!(feature = "native-api")
         && control_plane
             .config_handle()
@@ -1674,13 +1689,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             .enabled;
     let mode_value = match native_mode {
         #[cfg(feature = "native-api")]
-        true => mode::ModeState::native(),
+        true => mode::ModeState::native(clash_modes.clone()),
         #[cfg(not(feature = "native-api"))]
         true => unreachable!("native mode needs the native-api feature"),
         false => {
             let mode_db = control_plane.mode_db();
             #[cfg(feature = "clash-api")]
-            let mode = startup_clash_mode(mode_db.as_deref(), &clash_cfg.default_mode);
+            let mode =
+                startup_clash_mode(mode_db.as_deref(), &clash_modes, &clash_cfg.default_mode);
             #[cfg(not(feature = "clash-api"))]
             let mode = "Rule".to_owned();
             let (default_selection, valid_global_selections) = {
@@ -1703,7 +1719,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                         .any(|valid| valid == selection)
                 })
                 .unwrap_or(default_selection);
-            mode::ModeState::new(&mode, global_selection)
+            mode::ModeState::with_modes(clash_modes.clone(), &mode, global_selection)
         }
     };
     let mode_state: mode::SharedModeState =

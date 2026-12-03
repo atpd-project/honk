@@ -43,6 +43,8 @@ pub enum KernelPredicate {
     Dscp(Vec<u8>),
     /// Canonical process-name bytes, without a trailing NUL.
     ProcessName(Vec<Vec<u8>>),
+    /// Active Clash mode ids, compared with `RoutingInput.flags` mode bits.
+    ClashMode(Vec<u8>),
 }
 
 impl KernelPredicate {
@@ -52,6 +54,7 @@ impl KernelPredicate {
             Self::Protocol(mask) | Self::IpVersion(mask) => *mask == 0,
             Self::Dscp(values) => values.is_empty(),
             Self::ProcessName(names) => names.is_empty(),
+            Self::ClashMode(ids) => ids.is_empty(),
             Self::Domain(_) | Self::DestinationIp(_) | Self::SourceIp(_) | Self::Mac(_) => false,
         }
     }
@@ -542,6 +545,16 @@ impl RoutingPushPlan {
                         KernelPredicate::ProcessName(
                             names.iter().map(|name| name.as_bytes().to_vec()).collect(),
                         )
+                    }
+                    CompiledPredicate::ClashMode(ids) => {
+                        anyhow::ensure!(
+                            ids.iter()
+                                .all(|id| usize::from(*id)
+                                    < honk_config::experimental::MAX_CLASH_MODES),
+                            "Clash mode id out of range in rule '{}'",
+                            route.name
+                        );
+                        KernelPredicate::ClashMode(ids.clone())
                     }
                 };
                 conditions.push(KernelCondition {

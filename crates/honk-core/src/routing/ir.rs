@@ -29,6 +29,8 @@ pub enum CompiledPredicate {
     Dscp(Vec<u8>),
     ProcessName(Vec<String>),
     Mac(Vec<[u8; 6]>),
+    /// Clash mode ids (indices in the effective mode list).
+    ClashMode(Vec<u8>),
 }
 
 /// Immutable IP matcher retaining the source nets for compiler lowering and a trie for lookup.

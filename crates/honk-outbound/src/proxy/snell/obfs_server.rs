@@ -501,7 +501,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsObfsServer<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::snell::obfs::{HttpObfs, TlsObfs};
+    use crate::proxy::obfs::{HttpObfs, TlsObfs};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]

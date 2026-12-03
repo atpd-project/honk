@@ -294,8 +294,46 @@ fn android_ca_dir() -> Option<&'static str> {
     .find(|path| Path::new(path).is_dir())
 }
 
+/// Tune Android Bionic Scudo page decay and purge free pages back to Linux.
+#[cfg(target_os = "android")]
+mod android_malloc {
+    // Documented Android Bionic <malloc.h> parameters (API 28+/33+).
+    const M_DECAY_TIME: libc::c_int = -100;
+    const M_PURGE: libc::c_int = -101;
+    const M_PURGE_ALL: libc::c_int = -104;
+
+    unsafe extern "C" {
+        fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
+    }
+
+    pub(super) fn configure_decay() {
+        // SAFETY: Bionic `mallopt` accepts fixed integer constants; unsupported options return 0.
+        unsafe {
+            mallopt(M_DECAY_TIME, 1);
+        }
+    }
+
+    pub(super) fn purge() {
+        // SAFETY: Bionic `mallopt` purges allocator caches without invalidating live allocations.
+        unsafe {
+            if mallopt(M_PURGE_ALL, 0) == 0 {
+                mallopt(M_PURGE, 0);
+            }
+        }
+    }
+}
+
+/// Return freed allocator dirty pages to the OS after startup/reload spikes on Android.
+pub(crate) fn reclaim_heap_pages() {
+    #[cfg(target_os = "android")]
+    android_malloc::purge();
+}
+
 /// Must run at process entry, before Tokio creates worker threads.
 pub fn configure_process_environment() {
+    #[cfg(target_os = "android")]
+    android_malloc::configure_decay();
+
     if !is_android_host()
         || std::env::var_os("SSL_CERT_FILE").is_some()
         || std::env::var_os("SSL_CERT_DIR").is_some()

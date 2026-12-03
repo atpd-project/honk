@@ -687,18 +687,19 @@ fn append_conditions(
         || !domain_regex.is_empty()
         || !geosites.is_empty()
     {
-        let (mut geosite_domains, mut matchers) = (Vec::new(), Vec::new());
+        let mut selectors = Vec::with_capacity(geosites.len());
+        let mut matchers = Vec::with_capacity(geosites.len());
         for code in geosites {
-            let selected = assets.geosite_domains(std::slice::from_ref(code));
-            matchers.push(shared.geosite(code, &selected));
-            geosite_domains.extend(selected);
+            matchers
+                .push(shared.geosite(code, || assets.geosite_domains(std::slice::from_ref(code))));
+            selectors.push(geo::normalize_geosite_selector(code));
         }
         let id = registry.intern(DomainMatcher::new(
             domains,
             domain_suffixes,
             domain_keywords,
             domain_regex,
-            &geosite_domains,
+            &selectors,
             matchers,
         )?)?;
         conditions.push(CompiledCondition {

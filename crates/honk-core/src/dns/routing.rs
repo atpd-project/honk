@@ -209,8 +209,9 @@ mod compiler {
             }
             DnsDomainMatcher::Geosite(code) => {
                 // `geosite_domains` already warns when a code expands to nothing.
-                let domains = assets.geosite_domains(std::slice::from_ref(code));
-                CompiledDomainMatcher::Geosite(shared.geosite(code, &domains))
+                CompiledDomainMatcher::Geosite(
+                    shared.geosite(code, || assets.geosite_domains(std::slice::from_ref(code))),
+                )
             }
         })
     }
@@ -561,7 +562,8 @@ impl DnsRouter {
         geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
-        let assets = GeoAssets::from_sources(requirements, geo_sources);
+        let uncached = requirements.without_geosite(|code| shared.has_geosite(code));
+        let assets = GeoAssets::from_sources(&uncached, geo_sources);
         let compiled = compile(request, response, modes, &assets, shared)?;
         Ok(Self {
             rule_count: compiled.request_rules.len() + compiled.response_rules.len(),

@@ -268,3 +268,8 @@ async fn a_body_may_fill_the_cap_but_not_pass_it() {
         assert_eq!(body, expected, "{}", String::from_utf8_lossy(response));
     }
 }
+
+#[test]
+fn client_new_builds_tls_config() {
+    assert!(super::Client::new().is_ok());
+}

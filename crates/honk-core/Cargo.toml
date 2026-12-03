@@ -55,7 +55,6 @@ reqwest.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 tokio-rustls.workspace = true
-rustls-platform-verifier.workspace = true
 socket2.workspace = true
 bytes.workspace = true
 pin-project-lite.workspace = true
@@ -113,6 +112,12 @@ zip = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libsystemd.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls-platform-verifier.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs.workspace = true
 
 [features]
 default = ["clash-api", "jemalloc", "rprx", "tailscale"]

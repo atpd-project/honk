@@ -100,7 +100,7 @@ fn build_tproxy_tcp(addr: SocketAddr, transparent: bool) -> anyhow::Result<std::
     let _ = transparent;
 
     socket.bind(&addr.into())?;
-    socket.listen(128)?;
+    socket.listen(4096)?;
 
     Ok(socket.into())
 }

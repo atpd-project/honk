@@ -453,6 +453,16 @@ pub(super) fn apply_protocol(
             {
                 config.plugin_opts = Some(value.clone());
             }
+            if let Some(enabled) = udp_permission(query).map_err(|_| {
+                query_error(
+                    source,
+                    &["network"],
+                    "invalid-config-value",
+                    "Shadowsocks udp must be 1/true or 0/false; repeated values must agree",
+                )
+            })? {
+                config.network = (!enabled).then(|| "tcp".to_string());
+            }
         }
         OutboundConfig::Vmess(config) if shadowrocket => {
             config.udp_over_tcp = match query.get("packetEncoding").map(String::as_str) {

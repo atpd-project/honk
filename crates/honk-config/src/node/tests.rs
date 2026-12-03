@@ -965,3 +965,45 @@ fn test_snell_obfs_identity_and_wire_roundtrip() {
         Some("example.com")
     );
 }
+
+#[test]
+fn test_shadowsocks_simple_obfs_and_network() {
+    let mut node1 = Node::from_share_link(
+        "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dexample.com#ss1",
+    )
+    .unwrap();
+    let node2 = Node::from_share_link(
+        "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=simple-obfs%3Bmode%3Dhttp%3Bhost%3Dexample.com&udp=0#ss2",
+    )
+    .unwrap();
+    assert_eq!(node1.id, node2.id);
+    assert_eq!(node2.network(), Some("tcp"));
+    assert_eq!(
+        node2.shadowsocks().unwrap().simple_obfs().unwrap(),
+        Some(SimpleObfsConfig {
+            mode: SimpleObfsMode::Http,
+            host: Some("example.com".to_string()),
+        })
+    );
+
+    // Changing obfs host or mode yields a distinct node identity without mutating credentials.
+    let node3 = Node::from_share_link(
+        "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=obfs%3Bobfs%3Dtls%3Bobfs-host%3Dother.example#ss3",
+    )
+    .unwrap();
+    assert_ne!(node1.id, node3.id);
+
+    // Malformed simple-obfs options fail validation, while unsupported plugins stay metadata.
+    node1.shadowsocks_mut().unwrap().plugin_opts = Some("obfs=invalid".into());
+    assert!(node1.validate().is_err());
+
+    let mut orphan =
+        Node::from_share_link("ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388#plain").unwrap();
+    orphan.shadowsocks_mut().unwrap().plugin_opts = Some("obfs=http".into());
+    assert!(orphan.validate().is_err());
+
+    let serialized = serde_json::to_string(&node2).unwrap();
+    let deserialized: Node = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(deserialized.network(), Some("tcp"));
+    assert_eq!(deserialized.shadowsocks(), node2.shadowsocks());
+}

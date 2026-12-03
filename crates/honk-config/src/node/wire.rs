@@ -357,7 +357,10 @@ impl FlatNode {
             self.password.is_some()
                 && matches!(
                     self.protocol,
-                    NodeProtocol::Direct | NodeProtocol::Block | NodeProtocol::Chain
+                    NodeProtocol::Direct
+                        | NodeProtocol::Block
+                        | NodeProtocol::Chain
+                        | NodeProtocol::Tailscale
                 ),
             password
         );
@@ -750,6 +753,7 @@ impl FlatNode {
             NodeProtocol::Chain => {
                 OutboundConfig::Chain(super::ChainConfig::new(std::mem::take(&mut flat.hops)))
             }
+            NodeProtocol::Tailscale => OutboundConfig::Tailscale,
         };
         if !flat.tls_alpn.is_empty() {
             return Err(semantic_error(
@@ -1003,7 +1007,7 @@ impl<'a> WireOptions<'a> {
                 wire.network = config.network.as_deref();
             }
             OutboundConfig::Chain(config) => wire.hops = Some(&config.hops),
-            OutboundConfig::Direct | OutboundConfig::Block => {}
+            OutboundConfig::Direct | OutboundConfig::Block | OutboundConfig::Tailscale => {}
         }
         if let Some(quic) = node.quic() {
             wire.quic_mtu = quic.mtu;

@@ -7,7 +7,7 @@ use crate::sysctl::{require_off, set_sysctl};
 #[cfg(feature = "ebpf")]
 use tracing::{info, warn};
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
 const SO_NETNS_COOKIE_OPT: libc::c_int = 71;
 
 /// Validated identity of the daemon-owned `dae0`/`dae0peer` pair, read once

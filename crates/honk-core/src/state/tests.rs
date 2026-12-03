@@ -619,7 +619,9 @@ fn migrates_v3_database_to_v4_and_persists_tailscale_state() {
     let payload = br#"{"machine":"k"}"#;
     save_tailscale_identity(&state, "ts-home", payload).unwrap();
     assert_eq!(
-        load_tailscale_identity(&state, "ts-home").unwrap().as_deref(),
+        load_tailscale_identity(&state, "ts-home")
+            .unwrap()
+            .as_deref(),
         Some(payload.as_slice())
     );
 }

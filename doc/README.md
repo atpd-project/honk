@@ -4,9 +4,9 @@ The **honk** design, configuration, and operations docs are in [en/](./en/) for 
 
 **honk** 的设计、配置与运维文档按语言分目录：英文在 [en/](./en/)，简体中文在 [zh/](./zh/)，正体中文（台湾）在 [zh-TW/](./zh-TW/)。三个目录结构相同。
 
-Start with the Startup guide to install honk and choose a minimal configuration, then use the Configuration guide to add routing, DNS and subscriptions. Use Reference for exact fields, Operations for deployment checks, and Migration when upgrading. The root [README.md](../README.md) gives the project overview.
+Start with the Startup guide to install honk and choose a minimal configuration, then use the Configuration guide to add routing, DNS, Tailscale and subscriptions. Use Reference for exact fields, Operations for deployment checks, and Migration when upgrading. The root [README.md](../README.md) gives the project overview.
 
-先读启动指南，完成安装并选择最小配置，再用配置指南添加路由、DNS 和订阅。查字段时看参考文档，检查部署时看运维文档，升级时看迁移说明。项目概览见仓库根目录 [README.md](../README.md)。
+先读启动指南，完成安装并选择最小配置，再用配置指南添加路由、DNS、Tailscale 和订阅。查字段时看参考文档，检查部署时看运维文档，升级时看迁移说明。项目概览见仓库根目录 [README.md](../README.md)。
 
 ## Guide / 指南
 
@@ -27,6 +27,7 @@ Field-by-field configuration and API reference. / 逐字段的配置与 API 参�
 | `group { }` | [en/reference/groups.md](./en/reference/groups.md) | [zh/reference/groups.md](./zh/reference/groups.md) | [zh-TW/reference/groups.md](./zh-TW/reference/groups.md) |
 | `routing { }` | [en/reference/routing.md](./en/reference/routing.md) | [zh/reference/routing.md](./zh/reference/routing.md) | [zh-TW/reference/routing.md](./zh-TW/reference/routing.md) |
 | `dns { }` | [en/reference/dns.md](./en/reference/dns.md) | [zh/reference/dns.md](./zh/reference/dns.md) | [zh-TW/reference/dns.md](./zh-TW/reference/dns.md) |
+| `tailscale { }` | [en/reference/tailscale.md](./en/reference/tailscale.md) | [zh/reference/tailscale.md](./zh/reference/tailscale.md) | [zh-TW/reference/tailscale.md](./zh-TW/reference/tailscale.md) |
 | `assets { }` | [en/reference/assets.md](./en/reference/assets.md) | [zh/reference/assets.md](./zh/reference/assets.md) | [zh-TW/reference/assets.md](./zh-TW/reference/assets.md) |
 | `experimental { }` | [en/reference/experimental.md](./en/reference/experimental.md) | [zh/reference/experimental.md](./zh/reference/experimental.md) | [zh-TW/reference/experimental.md](./zh-TW/reference/experimental.md) |
 | Native API, Clash API and `/stats` | [en/reference/api.md](./en/reference/api.md) | [zh/reference/api.md](./zh/reference/api.md) | [zh-TW/reference/api.md](./zh-TW/reference/api.md) |
@@ -63,6 +64,7 @@ How honk works, by subsystem. / honk 的工作原理，按子系统划分。
 | DNS subsystem | [en/design/dns.md](./en/design/dns.md) | [zh/design/dns.md](./zh/design/dns.md) | [zh-TW/design/dns.md](./zh-TW/design/dns.md) |
 | Client DNS audit over TCP syslog / 客户端 DNS TCP syslog 审计 | [en/design/dns-syslog.md](./en/design/dns-syslog.md) | [zh/design/dns-syslog.md](./zh/design/dns-syslog.md) | [zh-TW/design/dns-syslog.md](./zh-TW/design/dns-syslog.md) |
 | Outbound stack | [en/design/outbound.md](./en/design/outbound.md) | [zh/design/outbound.md](./zh/design/outbound.md) | [zh-TW/design/outbound.md](./zh-TW/design/outbound.md) |
+| Pure-Rust Tailscale | [en/design/tailscale.md](./en/design/tailscale.md) | — | — |
 | Groups, health, warm-up | [en/design/groups.md](./en/design/groups.md) | [zh/design/groups.md](./zh/design/groups.md) | [zh-TW/design/groups.md](./zh-TW/design/groups.md) |
 
 ---

@@ -356,6 +356,7 @@ const _: () = {
 macro_rules! write_volatile_zeros {
     ($base:expr, $size:expr, $word:ty; $($offset:expr),+ $(,)?) => {
         $(
+            #[allow(clippy::int_plus_one)]
             if $offset + core::mem::size_of::<$word>() <= $size {
                 $base.add($offset).cast::<$word>().write_volatile(0);
             }
@@ -447,7 +448,7 @@ pub unsafe fn zero_in_place_volatile_u32<T: Copy, const ADDRESS_MOD_4: usize>(pt
     const {
         assert!(core::mem::size_of::<T>() != 0);
         assert!(core::mem::size_of::<T>() <= 128);
-        assert!(core::mem::size_of::<T>() % 2 == 0);
+        assert!(core::mem::size_of::<T>().is_multiple_of(2));
         assert!(ADDRESS_MOD_4 == 0 || ADDRESS_MOD_4 == 2);
     }
 

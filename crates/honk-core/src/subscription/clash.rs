@@ -436,7 +436,10 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
                 Some(_) => return Err("Snell obfs mode must be off, http or tls"),
             }
         }
-        OutboundConfig::Direct | OutboundConfig::Block | OutboundConfig::Chain(_) => {
+        OutboundConfig::Direct
+        | OutboundConfig::Block
+        | OutboundConfig::Chain(_)
+        | OutboundConfig::Tailscale => {
             unreachable!()
         }
     }

@@ -103,7 +103,9 @@ impl Visitor for Overlong<'_, '_> {
             return ControlFlow::Continue(());
         };
         match node.protocol() {
-            NodeProtocol::Direct | NodeProtocol::Block => too_long(id, &[], exits),
+            NodeProtocol::Direct | NodeProtocol::Block | NodeProtocol::Tailscale => {
+                too_long(id, &[], exits)
+            }
             NodeProtocol::Chain => match node.resolved_chain_hops() {
                 Some(hops) => too_long(id, hops, exits),
                 None => ControlFlow::Continue(()),

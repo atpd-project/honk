@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::bbr::{BbrPhase, BbrState};
 use super::udp::{IPV4_UDP_HDR_LEN, IPV6_UDP_HDR_LEN, UdpFrameCodec};
 use super::wire::{
-    DecodedPacket, TCP_ACK, TCP_FIN, TCP_PSH, TCP_SYN, TcpOptions, TcpPacketSpec,
+    DecodedPacket, TCP_ACK, TCP_FIN, TCP_PSH, TCP_RST, TCP_SYN, TcpOptions, TcpPacketSpec,
     encode_tcp_packet, parse_ip_packet, seq_ge, seq_gt, seq_le, seq_lt,
 };
 use super::*;
@@ -80,8 +80,8 @@ impl SimBus {
         if cfg.force_zero_window_remaining > 0 && is_data && (tcp.flags & TCP_SYN) == 0 {
             cfg.force_zero_window_remaining -= 1;
             let p_state = self.peer.lock();
-            if let Some(p) = p_state.as_ref() {
-                if let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
+            if let Some(p) = p_state.as_ref()
+                && let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
                     src_ip: dst,
                     dst_ip: src,
                     src_port: tcp.dst_port,
@@ -92,25 +92,29 @@ impl SimBus {
                     window: 0,
                     options: &TcpOptions::default(),
                     payload: &[],
-                }) {
-                    drop(p_state);
-                    drop(cfg);
-                    tokio::spawn(async move {
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay * 2).await;
-                        }
-                        ns.deliver_inbound(&ack_pkt);
-                    });
-                    return;
-                }
+                })
+            {
+                drop(p_state);
+                drop(cfg);
+                tokio::spawn(async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay * 2).await;
+                    }
+                    ns.deliver_inbound(&ack_pkt);
+                });
+                return;
             }
-        } else if cfg.reopen_after_probes > 0 && !is_data && (tcp.flags & TCP_SYN) == 0 && (tcp.flags & TCP_FIN) == 0 {
+        } else if cfg.reopen_after_probes > 0
+            && !is_data
+            && (tcp.flags & TCP_SYN) == 0
+            && (tcp.flags & TCP_FIN) == 0
+        {
             let cnt = self.probe_seen.fetch_add(1, Ordering::Relaxed) + 1;
             if cnt >= cfg.reopen_after_probes {
                 cfg.reopen_after_probes = 0;
                 let p_state = self.peer.lock();
-                if let Some(p) = p_state.as_ref() {
-                    if let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
+                if let Some(p) = p_state.as_ref()
+                    && let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
                         src_ip: dst,
                         dst_ip: src,
                         src_port: tcp.dst_port,
@@ -121,17 +125,17 @@ impl SimBus {
                         window: 65535,
                         options: &TcpOptions::default(),
                         payload: &[],
-                    }) {
-                        drop(p_state);
-                        drop(cfg);
-                        tokio::spawn(async move {
-                            if !delay.is_zero() {
-                                tokio::time::sleep(delay * 2).await;
-                            }
-                            ns.deliver_inbound(&ack_pkt);
-                        });
-                        return;
-                    }
+                    })
+                {
+                    drop(p_state);
+                    drop(cfg);
+                    tokio::spawn(async move {
+                        if !delay.is_zero() {
+                            tokio::time::sleep(delay * 2).await;
+                        }
+                        ns.deliver_inbound(&ack_pkt);
+                    });
+                    return;
                 }
             }
         }
@@ -288,7 +292,10 @@ impl SimBus {
             }
         }
 
-        if echo_mode && !tcp.payload.is_empty() && tcp.seq == p.rcv_nxt.wrapping_sub(tcp.payload.len() as u32) {
+        if echo_mode
+            && !tcp.payload.is_empty()
+            && tcp.seq == p.rcv_nxt.wrapping_sub(tcp.payload.len() as u32)
+        {
             let seq = p.snd_nxt;
             p.snd_nxt = p.snd_nxt.wrapping_add(tcp.payload.len() as u32);
             if let Some(echo_pkt) = encode_tcp_packet(&TcpPacketSpec {
@@ -391,7 +398,10 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
         let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
         *bus.netstack.lock() = Some(ns.clone());
 
-        let mut stream = ns.dial_tcp(src_ip, dst, Duration::from_secs(2)).await.unwrap();
+        let mut stream = ns
+            .dial_tcp(src_ip, dst, Duration::from_secs(2))
+            .await
+            .unwrap();
         let payload = vec![0xab; 16 * 1024];
         stream.write_all(&payload).await.unwrap();
         stream.shutdown().await.unwrap();
@@ -413,7 +423,10 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
         });
         let ns2 = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus2.clone())));
         *bus2.netstack.lock() = Some(ns2.clone());
-        let mut s2 = ns2.dial_tcp(src_ip, dst, Duration::from_secs(2)).await.unwrap();
+        let mut s2 = ns2
+            .dial_tcp(src_ip, dst, Duration::from_secs(2))
+            .await
+            .unwrap();
         s2.write_all(b"after-peer-fin").await.unwrap();
         let mut peer_msg = Vec::new();
         s2.read_to_end(&mut peer_msg).await.unwrap();
@@ -467,7 +480,11 @@ async fn tcp_bbr_enters_probe_bw_and_paces_high_bdp_link() {
     // Simulate stabilized bottleneck ~100 KB per 80ms round (~1.25 MB/s) across 10 rounds
     for round in 0..12 {
         now += 80;
-        let delivered = if round < 4 { 40_000 + round * 15_000 } else { 100_000 };
+        let delivered = if round < 4 {
+            40_000 + round * 15_000
+        } else {
+            100_000
+        };
         bbr.on_ack(delivered, Some(80), 200_000, now);
         if bbr.phase == BbrPhase::Drain {
             saw_drain = true;
@@ -479,13 +496,16 @@ async fn tcp_bbr_enters_probe_bw_and_paces_high_bdp_link() {
             break;
         }
     }
-    assert!(saw_drain && saw_probe_bw, "expected Startup -> Drain -> ProbeBw");
+    assert!(
+        saw_drain && saw_probe_bw,
+        "expected Startup -> Drain -> ProbeBw"
+    );
     assert!(bbr.pacing_rate_bps() <= bbr.btl_bw_bps * 1.26);
 
     // 2. Live ShardedNetstack transfer over an 80ms RTT virtual-time link with periodic loss
     let bus = SimBus::new(BusConfig {
         one_way_delay: Duration::from_millis(40), // 80ms RTT
-        drop_every_n: 100, // 1% packet drop
+        drop_every_n: 100,                        // 1% packet drop
         ..Default::default()
     });
     let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
@@ -568,4 +588,462 @@ async fn udp_direct_codec_roundtrip_and_mtu_rejection() {
     // Silence unused helper warnings cleanly
     let _ = (seq_lt(1, 2), AtomicBool::new(false), VecDeque::<u8>::new());
     ns.shutdown().await;
+}
+
+#[tokio::test]
+async fn passive_tcp_accept_and_inbound_udp_reply_roundtrip() {
+    struct PipeSink {
+        peer_ns: Mutex<Option<Arc<ShardedNetstack>>>,
+    }
+
+    impl L3PacketSink for PipeSink {
+        fn send_packets(&self, pkts: &[Bytes]) -> Result<(), NetstackError> {
+            let guard = self.peer_ns.lock();
+            if let Some(peer) = guard.as_ref() {
+                for p in pkts {
+                    peer.deliver_inbound(p);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let sink_client = Arc::new(PipeSink {
+        peer_ns: Mutex::new(None),
+    });
+    let sink_server = Arc::new(PipeSink {
+        peer_ns: Mutex::new(None),
+    });
+    let (tcp_tx, mut tcp_rx) = tokio::sync::mpsc::channel(16);
+    let (udp_tx, mut udp_rx) = tokio::sync::mpsc::channel(16);
+
+    let ns_client = ShardedNetstack::new(1280, 4, sink_client.clone());
+    let ns_server = ShardedNetstack::new_with_inbound(1280, 4, sink_server.clone(), tcp_tx, udp_tx);
+    *sink_client.peer_ns.lock() = Some(ns_server.clone());
+    *sink_server.peer_ns.lock() = Some(ns_client.clone());
+
+    let client_ip = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10));
+    let exit_dst: SocketAddr = "93.184.216.34:8080".parse().unwrap();
+
+    let server_task = tokio::spawn(async move {
+        let mut conn = tcp_rx.recv().await.unwrap();
+        assert_eq!(conn.dst, exit_dst);
+        assert_eq!(conn.src.ip(), client_ip);
+        let mut buf = [0u8; 11];
+        tokio::io::AsyncReadExt::read_exact(&mut conn.stream, &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(&buf, b"hello-exit!");
+        tokio::io::AsyncWriteExt::write_all(&mut conn.stream, b"reply-exit!")
+            .await
+            .unwrap();
+        tokio::io::AsyncWriteExt::shutdown(&mut conn.stream)
+            .await
+            .unwrap();
+    });
+
+    let mut client_stream = ns_client
+        .dial_tcp(client_ip, exit_dst, Duration::from_secs(2))
+        .await
+        .unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut client_stream, b"hello-exit!")
+        .await
+        .unwrap();
+    let mut reply = [0u8; 11];
+    tokio::io::AsyncReadExt::read_exact(&mut client_stream, &mut reply)
+        .await
+        .unwrap();
+    assert_eq!(&reply, b"reply-exit!");
+    server_task.await.unwrap();
+
+    let udp_sock = ns_client.open_udp(client_ip, exit_dst).unwrap();
+    udp_sock.send(b"udp-ping").await.unwrap();
+    let inbound = udp_rx.recv().await.unwrap();
+    assert_eq!(inbound.dst, exit_dst);
+    assert_eq!(&inbound.payload[..], b"udp-ping");
+    ns_server
+        .send_udp_packet(inbound.dst, inbound.src, b"udp-pong")
+        .unwrap();
+    let pong = udp_sock.recv().await.unwrap();
+    assert_eq!(&pong[..], b"udp-pong");
+
+    ns_client.shutdown().await;
+    ns_server.shutdown().await;
+}
+
+#[derive(Default)]
+struct CaptureSink {
+    pkts: Mutex<Vec<Bytes>>,
+}
+
+impl L3PacketSink for CaptureSink {
+    fn send_packets(&self, pkts: &[Bytes]) -> Result<(), NetstackError> {
+        self.pkts.lock().extend_from_slice(pkts);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SegInfo {
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    window_scale: Option<u8>,
+}
+
+impl CaptureSink {
+    fn segments(&self) -> Vec<SegInfo> {
+        self.pkts
+            .lock()
+            .iter()
+            .filter_map(|p| match parse_ip_packet(p) {
+                Some(DecodedPacket::Tcp { tcp, .. }) => Some(SegInfo {
+                    seq: tcp.seq,
+                    ack: tcp.ack,
+                    flags: tcp.flags,
+                    window_scale: tcp.options.window_scale,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+const H_CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1));
+const H_PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2));
+const H_PEER_ISS: u32 = 7_000;
+
+fn peer_segment(local_port: u16, seq: u32, ack: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+    encode_tcp_packet(&TcpPacketSpec {
+        src_ip: H_PEER,
+        dst_ip: H_CLIENT,
+        src_port: 80,
+        dst_port: local_port,
+        seq,
+        ack,
+        flags,
+        window: 65535,
+        options: &TcpOptions::default(),
+        payload,
+    })
+    .unwrap()
+}
+
+async fn wait_for(sink: &CaptureSink, pred: impl Fn(&SegInfo) -> bool) -> SegInfo {
+    for _ in 0..2000 {
+        if let Some(s) = sink.segments().into_iter().rev().find(|s| pred(s)) {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("expected segment never emitted");
+}
+
+/// Dial through a capture sink and complete the handshake by hand; returns (stream, client ISS).
+async fn hand_established(
+    ns: &Arc<ShardedNetstack>,
+    sink: &CaptureSink,
+) -> (NetstackTcpStream, u32) {
+    let ns2 = ns.clone();
+    let dial = tokio::spawn(async move {
+        ns2.dial_tcp(
+            H_CLIENT,
+            SocketAddr::new(H_PEER, 80),
+            Duration::from_secs(5),
+        )
+        .await
+    });
+    let syn = wait_for(sink, |s| s.flags == TCP_SYN).await;
+    let port = {
+        let pkts = sink.pkts.lock();
+        match parse_ip_packet(&pkts[0]) {
+            Some(DecodedPacket::Tcp { tcp, .. }) => tcp.src_port,
+            _ => unreachable!(),
+        }
+    };
+    ns.deliver_inbound(&peer_segment(
+        port,
+        H_PEER_ISS,
+        syn.seq.wrapping_add(1),
+        TCP_SYN | TCP_ACK,
+        &[],
+    ));
+    match dial.await.unwrap() {
+        Ok(stream) => (stream, syn.seq),
+        Err(e) => panic!("dial failed: {e}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn syn_is_unscaled_and_retries_are_bounded() {
+    let sink = Arc::new(CaptureSink::default());
+    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let err = ns
+        .dial_tcp(
+            H_CLIENT,
+            SocketAddr::new(H_PEER, 80),
+            Duration::from_secs(120),
+        )
+        .await
+        .err()
+        .expect("dial must fail");
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    let segs = sink.segments();
+    let syns = segs.iter().filter(|s| s.flags == TCP_SYN).count();
+    assert_eq!(syns, 7, "one SYN plus six bounded retries");
+    assert!(
+        segs.iter()
+            .all(|s| s.flags != TCP_SYN || s.window_scale == Some(0))
+    );
+    assert_eq!(ns.active_timer_count(), 0);
+    ns.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_fin_is_retransmitted_until_acked() {
+    let sink = Arc::new(CaptureSink::default());
+    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let (mut stream, iss) = hand_established(&ns, &sink).await;
+    let port = stream.local_port();
+    let shutdown = tokio::spawn(async move {
+        stream.shutdown().await.unwrap();
+        stream
+    });
+    let fin_seq = iss.wrapping_add(1);
+    wait_for(&sink, |s| s.flags & TCP_FIN != 0).await;
+    sink.pkts.lock().clear();
+    // First FIN is "lost"; the RTO path must send it again.
+    let again = wait_for(&sink, |s| s.flags & TCP_FIN != 0).await;
+    assert_eq!(again.seq, fin_seq);
+    ns.deliver_inbound(&peer_segment(
+        port,
+        H_PEER_ISS.wrapping_add(1),
+        fin_seq.wrapping_add(1),
+        TCP_ACK,
+        &[],
+    ));
+    let _stream = shutdown.await.unwrap();
+    ns.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rst_requires_exact_sequence() {
+    let sink = Arc::new(CaptureSink::default());
+    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let (mut stream, iss) = hand_established(&ns, &sink).await;
+    let port = stream.local_port();
+    let rcv_nxt = H_PEER_ISS.wrapping_add(1);
+    sink.pkts.lock().clear();
+    ns.deliver_inbound(&peer_segment(
+        port,
+        rcv_nxt.wrapping_add(1000),
+        0,
+        TCP_RST,
+        &[],
+    ));
+    let challenge = wait_for(&sink, |s| s.flags == TCP_ACK).await;
+    assert_eq!(challenge.ack, rcv_nxt);
+    stream.write_all(b"still-alive").await.unwrap();
+    wait_for(&sink, |s| {
+        s.seq == iss.wrapping_add(1) && s.flags & TCP_PSH != 0
+    })
+    .await;
+
+    ns.deliver_inbound(&peer_segment(port, rcv_nxt, 0, TCP_RST, &[]));
+    let mut buf = [0u8; 4];
+    let err = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+    ns.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unknown_tuple_gets_reset_and_shutdown_after_reset_completes() {
+    let sink = Arc::new(CaptureSink::default());
+    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let (mut stream, _) = hand_established(&ns, &sink).await;
+    let port = stream.local_port();
+    ns.deliver_inbound(&peer_segment(
+        port,
+        H_PEER_ISS.wrapping_add(1),
+        0,
+        TCP_RST,
+        &[],
+    ));
+    let err = tokio::time::timeout(Duration::from_secs(1), stream.shutdown())
+        .await
+        .expect("poll_shutdown must not hang after RST")
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+
+    sink.pkts.lock().clear();
+    ns.deliver_inbound(&peer_segment(port, 1, 4242, TCP_ACK, b"x"));
+    let rst = wait_for(&sink, |s| s.flags & TCP_RST != 0).await;
+    assert_eq!(rst.seq, 4242);
+    ns.shutdown().await;
+}
+
+#[tokio::test]
+async fn udp_socket_only_accepts_its_connected_peer() {
+    let sink = Arc::new(CaptureSink::default());
+    let (tcp_tx, _tcp_rx) = tokio::sync::mpsc::channel(4);
+    let (udp_tx, mut udp_rx) = tokio::sync::mpsc::channel(4);
+    let ns = ShardedNetstack::new_with_inbound(1280, 1, sink.clone(), tcp_tx, udp_tx);
+    let peer = SocketAddr::new(H_PEER, 53);
+    let sock = ns.open_udp(H_CLIENT, peer).unwrap();
+    let local = SocketAddr::new(H_CLIENT, sock.local_port());
+    let intruder = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 9)), 53);
+
+    let forged =
+        UdpFrameCodec::encode(intruder.ip(), intruder.port(), local, 1280, b"forged").unwrap();
+    ns.deliver_inbound(&forged);
+    let genuine = UdpFrameCodec::encode(peer.ip(), peer.port(), local, 1280, b"genuine").unwrap();
+    ns.deliver_inbound(&genuine);
+
+    assert_eq!(&sock.recv().await.unwrap()[..], b"genuine");
+    let fallback = udp_rx.recv().await.unwrap();
+    assert_eq!(fallback.src, intruder);
+}
+
+#[test]
+fn ipv4_fragments_are_not_parsed() {
+    let dst = SocketAddr::new(H_CLIENT, 9);
+    let mut pkt = UdpFrameCodec::encode(H_PEER, 9, dst, 1280, b"frag")
+        .unwrap()
+        .to_vec();
+    assert!(parse_ip_packet(&pkt).is_some());
+    pkt[6] = 0x20; // MF, clearing DF
+    pkt[10] = 0;
+    pkt[11] = 0;
+    let ck = super::wire::ipv4_header_checksum(&pkt[..20]);
+    pkt[10..12].copy_from_slice(&ck.to_be_bytes());
+    assert!(parse_ip_packet(&pkt).is_none());
+}
+
+#[test]
+fn out_of_order_reassembly_is_bounded() {
+    let mut ring = super::ring::RecvRing::new(0, 65_535);
+    for i in 0..1000u32 {
+        ring.insert_segment(10 + i * 2, b"x", false);
+    }
+    assert_eq!(ring.advertised_window(), 65_535 - 64);
+    let mut ring = super::ring::RecvRing::new(0, 100);
+    let out = ring.insert_segment(1 + 500, b"", true);
+    assert!(!out.fin_reached);
+    ring.insert_segment(1, b"abc", false);
+    assert!(!ring.is_eof(), "FIN beyond the window must be ignored");
+}
+
+#[tokio::test(start_paused = true)]
+async fn syn_ack_window_is_not_scaled() {
+    let sink = Arc::new(CaptureSink::default());
+    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns2 = ns.clone();
+    let dial = tokio::spawn(async move {
+        ns2.dial_tcp(
+            H_CLIENT,
+            SocketAddr::new(H_PEER, 80),
+            Duration::from_secs(5),
+        )
+        .await
+    });
+    let syn = wait_for(&sink, |s| s.flags == TCP_SYN).await;
+    let port = match parse_ip_packet(&sink.pkts.lock()[0]) {
+        Some(DecodedPacket::Tcp { tcp, .. }) => tcp.src_port,
+        _ => unreachable!(),
+    };
+    let syn_ack = encode_tcp_packet(&TcpPacketSpec {
+        src_ip: H_PEER,
+        dst_ip: H_CLIENT,
+        src_port: 80,
+        dst_port: port,
+        seq: H_PEER_ISS,
+        ack: syn.seq.wrapping_add(1),
+        flags: TCP_SYN | TCP_ACK,
+        window: 1000,
+        options: &TcpOptions {
+            mss: Some(1200),
+            window_scale: Some(7),
+            ..Default::default()
+        },
+        payload: &[],
+    })
+    .unwrap();
+    ns.deliver_inbound(&syn_ack);
+    let mut stream = dial.await.unwrap().unwrap();
+    sink.pkts.lock().clear();
+    let _writer = tokio::spawn(async move {
+        let _ = stream.write_all(&[0u8; 16 * 1024]).await;
+        stream
+    });
+    // Short of any RTO, so only the first flight is counted.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let sent: usize = sink
+        .pkts
+        .lock()
+        .iter()
+        .filter_map(|p| match parse_ip_packet(p) {
+            Some(DecodedPacket::Tcp { tcp, .. }) => Some(tcp.payload.len()),
+            _ => None,
+        })
+        .sum();
+    assert!(sent <= 1000, "sent {sent} bytes into a 1000-byte window");
+    ns.shutdown().await;
+}
+
+#[test]
+fn pacer_is_not_limited_to_one_segment_per_millisecond() {
+    let mss = 1240;
+    let mut bbr = BbrState::new(mss, 0);
+    let mut sent = 0usize;
+    for now_ms in 0..100 {
+        while bbr.check_and_consume_pacing(mss, now_ms).is_none() {
+            sent += 1;
+        }
+    }
+    let expected = bbr.pacing_rate_bps() * 0.1 / mss as f64;
+    assert!(
+        sent as f64 >= expected * 0.9,
+        "sent {sent}, rate allows {expected:.0}"
+    );
+}
+
+#[test]
+fn duplicate_segments_are_acked_again() {
+    let mut ring = super::ring::RecvRing::new(0, 1000);
+    assert!(ring.insert_segment(1, b"abc", false).ack_needed);
+    assert!(ring.insert_segment(1, b"abc", false).ack_needed);
+}
+
+#[test]
+fn rto_retransmits_a_fully_sacked_flight() {
+    let mut ring = super::ring::SendRing::new(0, 4096);
+    ring.push_data(b"abcdef");
+    let (seq, data) = ring.take_new_segment(6, 0).unwrap();
+    let end = seq.wrapping_add(data.len() as u32);
+    ring.on_ack(seq, &[(seq, end)], 1, 0);
+    assert!(ring.next_retransmit(1000, 100).is_none());
+    ring.on_rto();
+    assert_eq!(ring.next_retransmit(1000, 100).map(|(s, _)| s), Some(seq));
+}
+
+#[tokio::test]
+async fn dial_after_shutdown_fails_immediately() {
+    let ns = ShardedNetstack::new(1280, 1, Arc::new(CaptureSink::default()));
+    ns.shutdown().await;
+    let err = tokio::time::timeout(
+        Duration::from_secs(1),
+        ns.dial_tcp(
+            H_CLIENT,
+            SocketAddr::new(H_PEER, 80),
+            Duration::from_secs(30),
+        ),
+    )
+    .await
+    .expect("dial must not wait for its connect timeout")
+    .err()
+    .expect("dial after shutdown must fail");
+    assert_eq!(err.kind(), io::ErrorKind::NotConnected);
 }

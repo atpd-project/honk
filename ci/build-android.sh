@@ -11,7 +11,7 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 target=aarch64-linux-android
 api_level=${ANDROID_API_LEVEL:-29}
-features=${HONK_ANDROID_FEATURES:-ebpf,rprx,clash-api,native-api}
+features=${HONK_ANDROID_FEATURES:-ebpf,rprx,clash-api,native-api,tailscale}
 
 : "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to Android NDK r29}"
 toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -55,7 +55,7 @@ export STRIP_aarch64_linux_android="$strip"
 export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$repo_root/ci/android-ndk-toolchain.cmake"
 # rustc drives clang directly, so name both archives from the NDK's static libc++ linker script.
 export BORING_BSSL_RUST_CPPLIB=c++_static
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-lc++abi"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-lc++abi -C link-arg=-Wl,--icf=all"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 
 cd "$repo_root"

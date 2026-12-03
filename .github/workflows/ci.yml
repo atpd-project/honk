@@ -3,9 +3,15 @@ name: CI
 on:
   push:
     branches: [main, dev]
+    paths-ignore:
+      - "ci/stress-compare.py"
+      - ".github/workflows/stress-compare.yml"
   pull_request:
     branches: [main, dev]
     types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths-ignore:
+      - "ci/stress-compare.py"
+      - ".github/workflows/stress-compare.yml"
   workflow_dispatch:
     inputs:
       ebpf:
@@ -72,8 +78,10 @@ jobs:
               - 'config.min.dae'
               - 'example.dae'
               - 'ci/**'
+              - '!ci/stress-compare.py'
               - '.github/ci/pins.env'
               - '.github/workflows/**'
+              - '!.github/workflows/stress-compare.yml'
               - 'Justfile'
               - '.config/**'
               - '.cargo/**'

@@ -55,6 +55,7 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
     ├── honk-config           # Config schema + dae-syntax parser + share links (workspace member)
     ├── honk-ebpf-common      # no_std shared eBPF/userspace types (workspace member)
     ├── honk-nfqueue          # Raw-netlink NFQUEUE 320 + owned nftables table/chain (workspace member)
+    ├── honk-tailscale        # Pure-Rust Tailscale/Headscale client engine (workspace member)
     ├── honk-outbound         # Proxy handlers, groups, health checks (workspace member)
     ├── honk-core             # eBPF proxy engine, library + `honk-core` binary (workspace member)
     ├── honk-tool             # `honk-tool` CLI toolbox: `sub` subscription/node probing (workspace member)
@@ -122,7 +123,9 @@ The root `rust-toolchain.toml` pins the host compiler; `crates/honk-ebpf/rust-to
 
 ## Current validation guidance
 
-Repository status is current command output and CI; dated pass counts are history. `just test-routing` and `just test-netns` use the same complete pre-provisioned disposable-VM gate. Prepare the `routing-test` object, toolchain and VM environment as `honk-real-ebpf-tests` documents; that skill also names the host shortcuts that do not count as running the gate.
+**GitHub Actions CI first (no local test runs on constrained hosts):** Do **not** run `cargo test`, `cargo nextest`, heavy `cargo clippy --all-targets`, `musl` container builds, or VM eBPF tests locally. Push the branch and execute verification on GitHub Actions instead (`.github/workflows/ci.yml` automatically on `main`/`dev` PRs, or on any feature branch via `gh workflow run ci.yml --ref <branch> -f full=true -f ebpf=true`; cross-compile Android portability via `gh workflow run android.yml --ref <branch>`; optional official-peer loopback / nightly fuzz via `weekly.yml`), then record the workflow run URL and exact job conclusions in your summary/PR. Local commands stay limited to lightweight git/file inspections and, when load allows, `cargo fmt --all -- --check`.
+
+Repository status is current command output and CI; dated pass counts are history. The commands below document what CI (or a high-spec workstation/VM) runs. `just test-routing` and `just test-netns` use the same complete pre-provisioned disposable-VM gate. Prepare the `routing-test` object, toolchain and VM environment as `honk-real-ebpf-tests` documents; that skill also names the host shortcuts that do not count as running the gate.
 
 DNS syslog auditing is a default-off `dns-syslog` feature, independent of API
 features. Builds without it use zero-sized audit hooks and reject enabled audit
@@ -218,7 +221,7 @@ Applies to code comments, docs, PR and issue text.
 ## Testing instructions
 
 - **A new test must fail without the change.** Remove the production hunk, run it, read the failure; a test that passes either way is not evidence. Read what already covers the behaviour first; several deliberate oddities here are pinned by one test (see Intentional designs). A deletion needs no test of its own. Multi-hunk changes: Change workflow, Ablation.
-- **Say which gates you ran and which you did not.** Running a subset is fine; reporting no limits after running a subset is not.
+- **Say which gates you ran and which you did not.** Running a subset—or delegating the suite to GitHub Actions CI (`.github/workflows/ci.yml`)—is fine; reporting no limits after running a subset is not, and CI-delegated verification must cite the workflow run URL and exact job results rather than unverified local claims.
 - A flaky test counts as a failure: Change workflow, Flaky tests.
 - `cargo test --all`: unprivileged default workspace unit/integration suites using mock eBPF/loopback where appropriate. `just test-routing` and dependent `just test-netns` share the full isolated floor-kernel VM gate, including routing goldens, failed-publication preservation, real NFQUEUE/eBPF and guarded root-cgroup fixtures.
 - Test locations: `.agents/rules/test-locations.md`.

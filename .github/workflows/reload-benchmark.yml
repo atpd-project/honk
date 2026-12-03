@@ -17,8 +17,6 @@ on:
       - ".github/ci/pins.env"
       - "ci/compare-reload-benchmark.py"
       - "ci/test-compare-reload-benchmark.py"
-  schedule:
-    - cron: "23 4 * * 1"
   workflow_dispatch:
 
 permissions:

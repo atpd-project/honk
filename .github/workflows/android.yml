@@ -3,18 +3,81 @@ name: Android NDK build
 on:
   push:
     branches: [android]
+    tags: ["v*", "android-*"]
+  pull_request:
+    branches: [android]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "ci/build-android.sh"
+      - "ci/test-android-*"
+      - "ci/android-ebpf-*"
+      - ".github/ci/**"
+      - ".github/workflows/android.yml"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional tag name to publish an Android GitHub Release
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  changes:
+    name: detect Android-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+        id: filter
+        with:
+          filters: |
+            android:
+              - "crates/**"
+              - "Cargo.toml"
+              - "Cargo.lock"
+              - "rust-toolchain.toml"
+              - ".cargo/**"
+              - "ci/build-android.sh"
+              - "ci/test-android-*"
+              - "ci/android-ebpf-*"
+              - ".github/ci/**"
+              - ".github/workflows/android.yml"
+      - name: Decide whether to run Android jobs
+        id: decide
+        if: always()
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" != "push" ]] || [[ "${{ github.ref }}" == refs/tags/* ]] || [[ "${{ steps.filter.outcome }}" != "success" ]] || [[ "${{ steps.filter.outputs.android }}" == "true" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test-runtime:
     name: test Android runtime portability
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -36,8 +99,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: android-runtime-tests
-          cache-on-failure: true
+          key: android-runtime-tests-${{ steps.toolchain.outputs.stable }}-v2
+          cache-targets: false
 
       - name: Install boring-sys build dependencies
         shell: bash
@@ -103,6 +166,8 @@ jobs:
 
   build-ebpf:
     name: build same-revision eBPF object
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -150,6 +215,11 @@ jobs:
           set -euo pipefail
           cargo build --release -Zbuild-std=core --target bpfel-unknown-none
           object=target/bpfel-unknown-none/release/honk-ebpf
+          sysroot=$(rustc +"$EBPF_TOOLCHAIN" --print sysroot)
+          objcopy=$(find "$sysroot" -name rust-objcopy -type f | head -n 1)
+          test -n "$objcopy"
+          LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            "$objcopy" --remove-section='.debug_*' --remove-section='.rel.debug_*' "$object"
           readelf -S "$object" | grep -q '\.BTF'
           printf '%s' "$EBPF_TOOLCHAIN" > "${object}.toolchain"
 
@@ -415,7 +485,7 @@ jobs:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
-      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api
+      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -515,3 +585,35 @@ jobs:
           path: dist/honk-android-arm64.tar.gz
           retention-days: 7
           if-no-files-found: error
+
+  release:
+    name: publish Android release
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    needs: [test-runtime, build-android, test-ebpf-vm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: honk-android-arm64
+          path: release-dist
+
+      - name: Write SHA256SUMS
+        working-directory: release-dist
+        run: sha256sum honk-android-arm64.tar.gz > SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: ${{ inputs.release_tag || github.ref_name }} (Android arm64)
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ contains(inputs.release_tag || github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            release-dist/honk-android-arm64.tar.gz
+            release-dist/SHA256SUMS
+          fail_on_unmatched_files: true

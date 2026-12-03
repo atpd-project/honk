@@ -34,6 +34,14 @@ pub const ROUTE_FACT_PRESENT_SHIFT: u32 = 16;
 pub const ROUTING_INPUT_MAC_PRESENT: u32 = 1;
 /// Rule-mode permission captured by the static caller, never a second map read.
 pub const ROUTING_INPUT_ALLOW_DIRECT_FINALITY: u32 = 1 << 1;
+/// Active Clash mode id, copied from the same `DATAPATH_FLAGS_MAP` snapshot at
+/// the same bit position.
+pub const ROUTING_INPUT_MODE_SHIFT: u32 = crate::DATAPATH_FLAG_MODE_SHIFT;
+pub const ROUTING_INPUT_MODE_MASK: u32 = crate::DATAPATH_FLAG_MODE_MASK;
+const _: () = assert!(
+    ROUTING_INPUT_MODE_MASK & (ROUTING_INPUT_MAC_PRESENT | ROUTING_INPUT_ALLOW_DIRECT_FINALITY)
+        == 0
+);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +57,8 @@ pub struct RoutingInput {
     pub dscp: u32,
     pub is_wan: u32,
     pub pname_len: u32,
-    /// MAC provenance and captured direct-finality permission.
+    /// MAC provenance, captured direct-finality permission, and the active
+    /// Clash mode id in bits 16..23.
     pub flags: u32,
 }
 

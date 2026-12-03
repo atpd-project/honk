@@ -426,6 +426,129 @@ pub(crate) fn save_tailscale_identity(
         .map_err(sql)
 }
 
+/// Public-key-only metadata extracted from `<data_dir>/state/honk.db` for offline inspection.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TailscalePublicKeySummary {
+    pub name: String,
+    pub updated_at: i64,
+    pub node_id: Option<u64>,
+    pub machine_public: Option<String>,
+    pub node_public: Option<String>,
+    pub disco_public: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct PersistedPublicKeyPair {
+    public: [u8; 32],
+}
+
+#[derive(serde::Deserialize)]
+struct PersistedPublicIdentity {
+    machine: PersistedPublicKeyPair,
+    node: PersistedPublicKeyPair,
+    disco: PersistedPublicKeyPair,
+    #[serde(default)]
+    node_id: Option<u64>,
+}
+
+fn format_prefixed_hex(prefix: &str, key: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(prefix.len() + 64);
+    out.push_str(prefix);
+    for byte in key {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Inspects persisted Tailscale identities read-only without exposing private key scalars.
+/// Returns `Ok(Vec::new())` when `<data_dir>/state/honk.db` does not exist yet.
+pub fn inspect_tailscale_state(
+    data_dir: &Path,
+) -> Result<Vec<TailscalePublicKeySummary>, StateError> {
+    let parent = match open(data_dir, DIR_FLAGS, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::ENOENT) => return Ok(Vec::new()),
+        Err(error) => return Err(path_error(Target::StateDir, error)),
+    };
+    let directory = match openat(&parent, STATE_DIR, DIR_FLAGS, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::ENOENT) => return Ok(Vec::new()),
+        Err(Errno::ENOTDIR)
+            if nix::sys::stat::fstatat(
+                &parent,
+                STATE_DIR,
+                nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFLNK) =>
+        {
+            return Err(Refusal::new(Target::StateDir, Rule::Symlink).into());
+        }
+        Err(error) => return Err(path_error(Target::StateDir, error)),
+    };
+    private(&directory, Target::StateDir)?;
+    let directory =
+        Flock::lock(directory, FlockArg::LockSharedNonblock).map_err(|(_, error)| match error {
+            Errno::EWOULDBLOCK => StateError::Locked,
+            _ => StateError::Unavailable,
+        })?;
+    let file = match openat(
+        &*directory,
+        DB_FILE,
+        OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::ENOENT) => return Ok(Vec::new()),
+        Err(error) => return Err(path_error(Target::Database, error)),
+    };
+    private(&file, Target::Database)?;
+    let metadata = file.metadata().map_err(|_| StateError::Unavailable)?;
+    let identity = (metadata.dev(), metadata.ino());
+    drop(file);
+
+    let path = resolved(&directory)?.join(DB_FILE);
+    let connection = open_checked(&path, identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(BUSY_TIMEOUT).map_err(sql)?;
+    if pragma(&connection, "application_id")? != APPLICATION_ID
+        || pragma(&connection, "user_version")? < 4
+    {
+        return Ok(Vec::new());
+    }
+
+    let mut stmt = connection
+        .prepare("SELECT name, updated_at, record FROM tailscale_state ORDER BY name")
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let name: String = row.get(0)?;
+            let updated_at: i64 = row.get(1)?;
+            let record: Vec<u8> = row.get(2)?;
+            let parsed = serde_json::from_slice::<PersistedPublicIdentity>(&record).ok();
+            Ok(TailscalePublicKeySummary {
+                name,
+                updated_at,
+                node_id: parsed.as_ref().and_then(|id| id.node_id),
+                machine_public: parsed
+                    .as_ref()
+                    .map(|id| format_prefixed_hex("mkey:", &id.machine.public)),
+                node_public: parsed
+                    .as_ref()
+                    .map(|id| format_prefixed_hex("nodekey:", &id.node.public)),
+                disco_public: parsed
+                    .as_ref()
+                    .map(|id| format_prefixed_hex("discokey:", &id.disco.public)),
+            })
+        })
+        .map_err(sql)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(sql)?);
+    }
+    Ok(out)
+}
+
 /// Returns up to `VACUUM_PAGES` free pages to the filesystem. The pragma
 /// frees pages as it is stepped, so it is stepped to the end.
 pub(crate) fn incremental_vacuum(connection: &Connection) -> rusqlite::Result<()> {

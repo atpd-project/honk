@@ -250,6 +250,8 @@ pub struct ControlPlane {
     #[cfg(feature = "ebpf")]
     iface_watcher: Option<crate::ebpf::real::IfaceWatcher>,
     vpn_watcher: Option<vpn_ready::VpnWatcher>,
+    #[cfg(feature = "tailscale")]
+    tailscale_manager: Option<Arc<crate::tailscale::TailscaleManager>>,
 }
 
 pub(in crate::control) use retirement_worker::spawn_retirement_worker;
@@ -436,6 +438,19 @@ impl ControlPlane {
         self.subscriptions = Some(subscriptions);
     }
 
+    #[cfg(feature = "tailscale")]
+    pub(crate) fn set_tailscale_manager(
+        &mut self,
+        manager: Arc<crate::tailscale::TailscaleManager>,
+    ) {
+        self.tailscale_manager = Some(manager);
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub fn tailscale_manager(&self) -> Option<&Arc<crate::tailscale::TailscaleManager>> {
+        self.tailscale_manager.as_ref()
+    }
+
     pub(crate) fn shutdown_intent(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.shutdown_requested)
     }
@@ -463,6 +478,10 @@ impl ControlPlane {
         let mut outbound_name_to_id = std::collections::HashMap::new();
         outbound_name_to_id.insert("direct".into(), OutboundIndex::Direct as u8);
         outbound_name_to_id.insert("block".into(), OutboundIndex::Block as u8);
+        // A Tailscale instance is a node, not a group slot; userspace resolves it.
+        for ts in &config.tailscales {
+            outbound_name_to_id.insert(ts.name.clone(), OutboundIndex::ControlPlaneRouting as u8);
+        }
         anyhow::ensure!(
             config.groups.len()
                 <= (OutboundIndex::MustRules as usize - OutboundIndex::UserBase as usize),

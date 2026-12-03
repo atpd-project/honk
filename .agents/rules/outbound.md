@@ -49,3 +49,9 @@ A group-exit `Route` borrows the captured generation's physical hop runtimes. It
 Configured chains with a Trojan or eligible VMess UoT v2 exit can share a source association under the existing source key, with one receiver and the creator's admitted path, health family and generation. Reused endpoint views keep their per-flow Score. Tunneled VLESS uses a per-flow transport. A one-hop collapse keeps the selecting view's path evidence.
 
 Routed UDP captures its ordered path and health scope before setup and rechecks them at bind and first send. Charge physical faults to the carrier or framing operation that failed, and next-hop refusals to the ordered prefix. Deduplicate shared causes within that operation or prefix, UDP domain and health family. Unattributed failures settle the affected flow. Positive evidence requires a delivered UDP reply. Active recovery requires a validated DNS reply from an explicitly configured same-family target through the original path. Removing that path ends its active checks.
+
+### Pure-Rust Tailscale outbound (`honk-tailscale`)
+
+- `crates/honk-tailscale` (`#![forbid(unsafe_code)]`) implements TS2021 Noise-over-H2 control, DERP relay, STUN/Disco hole-punching, `gotatun` WireGuard, and a sharded safe-Rust userspace netstack (TCP+BBR / direct UDP) with zero host TUN device (`tailscale0`).
+- `honk-outbound/src/proxy/tailscale.rs` registers `TailscaleHandler` (`TcpOutbound`, `PacketOutbound`, `ProbeableOutbound`) behind the default-on `tailscale` feature; `honk-core/src/tailscale/` injects persistent/ephemeral `NodeIdentity` from `honk.db` schema v4 (`tailscale_state`) and `CoreTailscaleTransport` using `honk_outbound::util::{connect_marked_addr, udp_marked_bind}` (`bypass_mark()` invariant so eBPF never re-captures TS2021/DERP/STUN/WG sockets).
+- Startup never blocks on control registration; dials and probes fail closed until `SelfNode` and `MapResponse` readiness is established.

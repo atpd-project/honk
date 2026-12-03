@@ -377,6 +377,7 @@ scp target/x86_64-unknown-linux-musl/release/honk-tool root@GATEWAY:/tmp/
 | `diagnose` | 执行只读的引擎、网络设施、map 和 API 健康检查。 |
 | `geosite` | 列出、检查和反向搜索 `geosite.dat`。 |
 | `geoip` | 列出、检查和最长前缀搜索 `geoip.dat`。 |
+| `tailscale` | 查询 Native API 状态、切换或清除 `exit_node`、触发 `reauth`，或离线检查 `honk.db` 公钥。 |
 
 二进制提供 `-h`/`--help` 和 `-v`/`--version`。每个命令族和操作也都有帮助信息。
 
@@ -663,6 +664,23 @@ honk-tool geoip [--file PATH] lookup <ip>
 | `geosite show`、`geosite find` | `CATEGORY KIND VALUE [@ATTR ...]`，`KIND` 为 `domain`、`full`、`keyword` 或 `regexp` |
 | `geoip list` | `CODE CIDR_COUNT` |
 | `geoip show`、`geoip lookup` | `CODE CIDR` |
+
+### `tailscale`
+
+```text
+honk-tool tailscale status [--api URL] [--secret TOKEN] [--config PATH] [--json]
+honk-tool tailscale set-exit-node <NAME> <EXIT_NODE> [--api URL] [--secret TOKEN] [--json]
+honk-tool tailscale set-exit-node <NAME> --clear [--api URL] [--secret TOKEN] [--json]
+honk-tool tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
+```
+
+| 键 | 默认值 / 环境变量 | 行为 |
+| --- | --- | --- |
+| `--api URL` | `http://127.0.0.1:9527`（`HONK_NATIVE_API`） | Native API 监听器的基础 HTTP URL。 |
+| `--secret TOKEN` | `HONK_NATIVE_API_SECRET` | 通过 `Authorization: Bearer <TOKEN>` 传递的 Bearer 凭据。 |
+| `--config PATH` | 省略 | `status` 的只读离线模式：解析 `<PATH>`（`advertise_tags`、`exit_node`、`control_url`）并读取 `<data_dir>/state/honk.db` 中的公钥（`machine_public`、`node_public`、`disco_public`），不调用 API 也不输出 `auth_key` 或私钥标量。 |
+| `--clear` | `false` | 在 `set-exit-node` 中清除 `exit_node`（`{"exit_node": null}`）。 |
+| `--json` | `false` | 输出机器可读的 JSON 而非人类可读摘要。 |
 
 ## 版本与兼容性
 

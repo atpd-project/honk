@@ -165,6 +165,7 @@ pub struct ProxyRegistry {
     /// The chain handler, also registered for `NodeProtocol::Chain`, for
     /// routes through group exits, which have no protocol entry of their own.
     chain: Option<Arc<ChainHandler>>,
+    tailscale: Option<Arc<super::tailscale::TailscaleHandler>>,
 }
 
 /// What a runtime-pinned dial goes through: a node of the generation, or a
@@ -180,6 +181,7 @@ impl ProxyRegistry {
         Self {
             entries: Vec::new(),
             chain: None,
+            tailscale: None,
         }
     }
 
@@ -291,6 +293,13 @@ impl ProxyRegistry {
                 .with_warmable(juicity.clone())
                 .with_probeable(juicity),
         );
+        let tailscale = Arc::new(super::tailscale::TailscaleHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::Tailscale, tailscale.clone())
+                .with_packet(tailscale.clone())
+                .with_probeable(tailscale.clone()),
+        );
+        registry.tailscale = Some(tailscale);
         registry.register_chain();
         for entry in &registry.entries {
             entry.validate_consistency();
@@ -866,6 +875,22 @@ impl ProxyRegistry {
             .packet
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("UDP not supported for protocol {}", protocol.as_str()))
+    }
+
+    pub fn register_tailscale_backend(
+        &self,
+        name: impl Into<String>,
+        backend: Arc<dyn super::tailscale::TailscaleOutboundBackend>,
+    ) {
+        if let Some(handler) = &self.tailscale {
+            handler.register(name, backend);
+        }
+    }
+
+    pub fn remove_tailscale_backend(&self, name: &str) {
+        if let Some(handler) = &self.tailscale {
+            handler.remove(name);
+        }
     }
 
     pub fn handler_count(&self) -> usize {

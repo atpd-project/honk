@@ -44,6 +44,9 @@ listener 默认关闭，要在配置里显式启用 [`experimental.native_api`](
 | GET | `/api/v1/runtime/memory` | 返回实际进程 RSS，以及可读的 cgroup v2 内存事实。 |
 | GET | `/api/v1/runtime/traffic/history`、`/api/v1/runtime/memory/history` | 可选 `window_seconds`、`max_points`，默认 600，范围 1–600。 |
 | GET / PUT | `/api/v1/x-honk/runtime/mode` | 失败响应的契约尚未完整固定，因此一律返回 `404 capability_not_supported`。 |
+| GET | `/api/v1/x-honk/tailscale` | 返回纯 Rust Tailscale/Headscale 实例实时快照、就绪态、`AuthURL`、`exit_node` 状态与对端路由。 |
+| PUT | `/api/v1/x-honk/tailscale/{name}/exit-node` | 原子切换或清除指定实例当前激活的 `exit_node` 选择器（`{"exit_node": string \| null}`）。 |
+| POST | `/api/v1/x-honk/tailscale/{name}/reauth` | 触发指定运行中实例立即轮换 `NodeKey` 并向控制面重新注册。 |
 | GET / PATCH | `/api/v1/runtime/settings` | 原子读取或合并受支持的日志、DNS 日志和流留存设置。 |
 | GET | `/api/v1/datapath?detail=summary\|full` | 有界的后端观测，默认 `summary`。 |
 | POST | `/api/v1/probes` | 对节点或组做有界的 TCP、HTTP、DNS 测量。 |
@@ -797,6 +800,35 @@ JSON 转义会让修订比源文件本身更大。单个修订的 JSON 超过 16
 - `POST /config/revisions/{n}/activate` 用于数据库模式，要求可写。它接受空正文或 `{}`，`Idempotency-Key` 可选。它会校验并激活修订 `n`，再记录成 origin 为 `activate` 的新修订。`store.recorded` 为 true 时，激活当前修订不会产生变更。未知的 `n` 返回 `404 resource_not_found`。
 
 文件模式下，import 和修订路由返回 `404 capability_not_supported`。
+
+### Tailscale 状态
+
+`GET /api/v1/x-honk/tailscale` 需要调用方认证，并拒绝未知查询参数。它返回 `{"instances": [...]}`（当 `honk-core` 未启用 `tailscale` feature 或未配置 `tailscale { ... }` 实例时返回 `{"instances": []}`）。`instances` 中每个对象包含：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `name` | string | 已配置的 `tailscale` 实例名。 |
+| `control_url` | string | 已配置的协调服务器基础 URL。 |
+| `ephemeral` | bool | 密钥是否仅驻留内存并注册为临时节点。 |
+| `accept_routes` | bool | 是否接收对端通告的非默认子网路由。 |
+| `detour` | string 或 null | 用于 TCP underlay 流量的已配置出站 detour 标签。 |
+| `exit_node` | string 或 null | 已配置的 Exit Node 选择器（IP 字面量、FQDN 或短主机名）。 |
+| `exit_node_active` | bool | 当匹配 `exit_node` 的已连接对端提供默认路由时为 `true`。 |
+| `advertise_exit_node` | bool | 是否向对端通告默认出口路由（`0.0.0.0/0`、`::/0`）并转发入站流量。 |
+| `advertise_routes` | string 数组 | 通过 `Hostinfo.RoutableIPs` 通告给对端的子网 CIDR 列表。 |
+| `advertise_tags` | string 数组 | 通过 `Hostinfo.RequestTags` 请求的 ACL 标签（`tag:...`）列表。 |
+| `ready` | bool | 当 `SelfNode` 与初始 `MapSnapshot` 对端已安装就绪时为 `true`。 |
+| `auth_url` | string 或 null | 认证尚未完成时的待交互登录 URL。 |
+| `self_ips` | string 数组 | 分配给本节点的尾网 IPv4/IPv6 地址。 |
+| `observed_endpoints` | string 数组 | STUN 观测并上报至控制面的公网 `IP:port` 端点列表。 |
+| `peers` | object 数组 | 已知对端列表（含 `id`、`name`、`online`、`addresses`、`allowed_ips`、`route`、`direct_rtt_ms`）。 |
+
+- `PUT /api/v1/x-honk/tailscale/{name}/exit-node` 接受严格 JSON `{"exit_node": string | null}`（`Content-Type: application/json`），要求引擎正在运行，成功后返回更新后的实例快照（`200 OK`）。未知实例返回 `404 resource_not_found`；在 `advertise_exit_node` 启用期间选择 `exit_node` 返回 `409 state_conflict`；针对已加载的对端映射匹配到未知或有歧义的选择器时返回 `422 unsupported_value`，且不改动当前已激活的 `exit_node`。
+- `POST /api/v1/x-honk/tailscale/{name}/reauth` 要求引擎正在运行，向运行中的 TS2021 会话发出信号以轮换 `NodeKey`（提交 `OldNodeKey`）并重新注册；成功后返回 `{"name": "<name>", "reauth_requested": true}`（`200 OK`），未知实例返回 `404 resource_not_found`。
+
+当 `honk-core` 未开启 `tailscale` feature 构建时，上述两个修改接口均返回 `404 capability_not_supported`。
+
+参阅 [Tailscale 配置参考](./tailscale.md) 与 [Tailscale 架构设计](../../en/design/tailscale.md)。
 
 要恢复文件模式：
 

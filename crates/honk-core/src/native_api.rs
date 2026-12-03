@@ -82,6 +82,8 @@ pub struct NativeState {
     control_tx: tokio::sync::mpsc::Sender<crate::control::ControlCommand>,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
     proxy_registry: Arc<crate::proxy::ProxyRegistry>,
+    #[cfg(feature = "tailscale")]
+    tailscale_manager: Option<Arc<crate::tailscale::TailscaleManager>>,
     phase: watch::Receiver<EnginePhase>,
     healthy: Arc<AtomicBool>,
     #[cfg(test)]
@@ -190,6 +192,8 @@ impl NativeState {
             control_tx: control.command_sender(),
             runtime_registry: control.runtime_registry(),
             proxy_registry: control.proxy_registry(),
+            #[cfg(feature = "tailscale")]
+            tailscale_manager: control.tailscale_manager().cloned(),
             started_at,
             started,
             config,
@@ -1004,5 +1008,179 @@ mod tests {
             let parsed = chrono::DateTime::parse_from_rfc3339(observed).unwrap();
             assert_eq!(observed, timestamp(parsed.into()));
         }
+    }
+
+    #[tokio::test]
+    async fn x_honk_tailscale_status_endpoint_reports_instances() {
+        use tower::ServiceExt as _;
+
+        let state = state().await;
+        let app = router(state).layer(axum::Extension(Peer("127.0.0.1".parse().unwrap())));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/x-honk/tailscale")
+                    .header("host", "127.0.0.1:9527")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(body["instances"].is_array());
+    }
+
+    #[cfg(feature = "tailscale")]
+    #[tokio::test]
+    async fn x_honk_tailscale_exit_node_and_reauth_routes() {
+        use tower::ServiceExt as _;
+
+        let mut cfg = Config::default();
+        cfg.global.nfqueue_enable = false;
+        cfg.experimental.native_api.enabled = true;
+        cfg.experimental.native_api.allow_anonymous_loopback = true;
+        cfg.tailscales
+            .push(honk_config::tailscale::TailscaleConfig {
+                name: "ts0".into(),
+                control_url: "http://127.0.0.1:9".into(),
+                auth_key: None,
+                ephemeral: true,
+                hostname: Some("honk-api-test".into()),
+                accept_routes: false,
+                exit_node: Some("old-exit".into()),
+                advertise_exit_node: false,
+                advertise_routes: Vec::new(),
+                advertise_tags: vec!["tag:api".into()],
+                detour: None,
+                id: honk_config::tailscale::TailscaleConfig::derive_id(
+                    "ts0",
+                    "http://127.0.0.1:9",
+                    Some("honk-api-test"),
+                    true,
+                    None,
+                ),
+            });
+        cfg.ensure_builtin_nodes();
+        let manager = crate::tailscale::TailscaleManager::start_all_with_transport(
+            &cfg,
+            None,
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|ts| {
+                Arc::new(crate::tailscale::CoreTailscaleTransport::new(
+                    ts.detour.clone(),
+                ))
+            }),
+        )
+        .await
+        .unwrap();
+
+        let resolver = crate::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let forwarder = resolver.forwarder();
+        let mut control = ControlPlane::new(
+            cfg,
+            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            crate::routing::Router::new(&[], "direct").unwrap(),
+            Arc::new(crate::proxy::ProxyRegistry::default_resolver().unwrap()),
+            resolver,
+            forwarder,
+        )
+        .unwrap();
+        control.set_tailscale_manager(Arc::clone(&manager));
+        let state = Arc::new(
+            NativeState::new(
+                &mut control,
+                "127.0.0.1:9527".parse().unwrap(),
+                SystemTime::now(),
+                Instant::now(),
+            )
+            .await
+            .unwrap(),
+        );
+        control.publish_phase(EnginePhase::Running);
+        let app = router(state).layer(axum::Extension(Peer("127.0.0.1".parse().unwrap())));
+
+        // 1. PUT exit-node updates the live handle and GET reflects it + advertise_tags.
+        let put_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::PUT)
+                    .uri("/api/v1/x-honk/tailscale/ts0/exit-node")
+                    .header("host", "127.0.0.1:9527")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"exit_node":"exit-new"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status(), StatusCode::OK);
+        let updated: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(put_resp.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated["exit_node"], "exit-new");
+        assert_eq!(updated["advertise_tags"], serde_json::json!(["tag:api"]));
+
+        // 2. Reject unknown JSON field and unknown instance cleanly.
+        let bad_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::PUT)
+                    .uri("/api/v1/x-honk/tailscale/ts0/exit-node")
+                    .header("host", "127.0.0.1:9527")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"exit_node":null,"extra":1}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 3. POST reauth succeeds for known live instance and 404s for missing instance.
+        let reauth_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri("/api/v1/x-honk/tailscale/ts0/reauth")
+                    .header("host", "127.0.0.1:9527")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reauth_resp.status(), StatusCode::OK);
+        let reauth_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(reauth_resp.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reauth_body["reauth_requested"], true);
+
+        let missing_resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri("/api/v1/x-honk/tailscale/missing/reauth")
+                    .header("host", "127.0.0.1:9527")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+
+        manager.shutdown().await;
     }
 }

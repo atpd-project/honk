@@ -216,6 +216,39 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
             resource(get(unsupported).put(unsupported), &["GET", "PUT"]),
         )
         .route(
+            "/api/v1/x-honk/tailscale",
+            resource(
+                get(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        respond(tailscale_status(&state, &uri, &id), id)
+                    },
+                ),
+                &["GET"],
+            ),
+        )
+        .route(
+            "/api/v1/x-honk/tailscale/{name}/exit-node",
+            resource(
+                put(
+                    |State(state): App, Extension(id): Id, request: Request| async move {
+                        respond(tailscale_set_exit_node(&state, request, &id).await, id)
+                    },
+                ),
+                &["PUT"],
+            ),
+        )
+        .route(
+            "/api/v1/x-honk/tailscale/{name}/reauth",
+            resource(
+                post(
+                    |State(state): App, Extension(id): Id, request: Request| async move {
+                        respond(tailscale_reauth(&state, request, &id).await, id)
+                    },
+                ),
+                &["POST"],
+            ),
+        )
+        .route(
             "/api/v1/datapath",
             resource(
                 get(
@@ -725,4 +758,180 @@ async fn unsupported(Extension(id): Id) -> Response {
         &id,
     )
     .into_response()
+}
+
+fn tailscale_status(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
+    parse_query(uri, &[], id)?;
+    #[cfg(feature = "tailscale")]
+    let instances: Vec<serde_json::Value> = state
+        .tailscale_manager
+        .as_ref()
+        .map(|manager| {
+            manager
+                .snapshots()
+                .into_iter()
+                .map(|snap| serde_json::to_value(snap).expect("TailscaleStatusSnapshot serializes"))
+                .collect()
+        })
+        .unwrap_or_default();
+    #[cfg(not(feature = "tailscale"))]
+    let instances: Vec<serde_json::Value> = {
+        let _ = state;
+        Vec::new()
+    };
+    Ok(Json(serde_json::json!({ "instances": instances })).into_response())
+}
+
+#[cfg(feature = "tailscale")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TailscaleExitNodeBody {
+    exit_node: Option<String>,
+}
+
+#[cfg(feature = "tailscale")]
+fn tailscale_instance_name<'a>(
+    path: &'a str,
+    suffix: &str,
+    id: &RequestId,
+) -> Result<&'a str, ApiError> {
+    let prefix = path.strip_suffix(suffix).ok_or_else(|| {
+        error(
+            StatusCode::NOT_FOUND,
+            ErrorCode::ResourceNotFound,
+            "Tailscale instance not found",
+            id,
+        )
+    })?;
+    let name = path_id(prefix);
+    if name.is_empty() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            "Tailscale instance name must not be empty",
+            id,
+        ));
+    }
+    Ok(name)
+}
+
+#[cfg(feature = "tailscale")]
+fn map_tailscale_error(err: crate::tailscale::TailscaleControlError, id: &RequestId) -> ApiError {
+    use crate::tailscale::TailscaleControlError;
+
+    let (status, code, msg) = match err {
+        TailscaleControlError::NotFound(_) => (
+            StatusCode::NOT_FOUND,
+            ErrorCode::ResourceNotFound,
+            "Tailscale instance not found",
+        ),
+        TailscaleControlError::InvalidInput(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::UnsupportedValue,
+            "Invalid or unavailable Tailscale exit_node selector",
+        ),
+        TailscaleControlError::Conflict(_) => (
+            StatusCode::CONFLICT,
+            ErrorCode::StateConflict,
+            "Cannot select exit_node while advertise_exit_node is enabled",
+        ),
+        TailscaleControlError::Unavailable(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::TemporarilyUnavailable,
+            "Tailscale control session is unavailable",
+        ),
+    };
+    error(status, code, msg, id)
+}
+
+#[cfg(feature = "tailscale")]
+async fn tailscale_set_exit_node(
+    state: &NativeState,
+    request: Request,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    parse_query(request.uri(), &[], id)?;
+    state.require_running()?;
+    config::json_type(&request)?;
+    let name = tailscale_instance_name(request.uri().path(), "/exit-node", id)?.to_owned();
+    let bytes = super::body::buffered(request.into_body()).await;
+    let body: TailscaleExitNodeBody = super::body::decode(&bytes, || {
+        error(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            "Request body must be JSON object {\"exit_node\": string | null}",
+            id,
+        )
+    })?;
+    let Some(manager) = state.tailscale_manager.as_ref() else {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            ErrorCode::ResourceNotFound,
+            "No Tailscale instances are configured",
+            id,
+        ));
+    };
+    let updated = manager
+        .set_exit_node(&name, body.exit_node)
+        .map_err(|err| map_tailscale_error(err, id))?;
+    Ok(
+        Json(serde_json::to_value(updated).expect("TailscaleStatusSnapshot serializes"))
+            .into_response(),
+    )
+}
+
+#[cfg(not(feature = "tailscale"))]
+async fn tailscale_set_exit_node(
+    _state: &NativeState,
+    _request: Request,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    Err(error(
+        StatusCode::NOT_FOUND,
+        ErrorCode::CapabilityNotSupported,
+        "Capability is not supported",
+        id,
+    ))
+}
+
+#[cfg(feature = "tailscale")]
+async fn tailscale_reauth(
+    state: &NativeState,
+    request: Request,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    parse_query(request.uri(), &[], id)?;
+    state.require_running()?;
+    let name = tailscale_instance_name(request.uri().path(), "/reauth", id)?.to_owned();
+    let Some(manager) = state.tailscale_manager.as_ref() else {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            ErrorCode::ResourceNotFound,
+            "No Tailscale instances are configured",
+            id,
+        ));
+    };
+    manager
+        .trigger_reauth(&name)
+        .await
+        .map_err(|err| map_tailscale_error(err, id))?;
+    Ok(Json(serde_json::json!({
+        "name": name,
+        "reauth_requested": true,
+    }))
+    .into_response())
+}
+
+#[cfg(not(feature = "tailscale"))]
+async fn tailscale_reauth(
+    _state: &NativeState,
+    _request: Request,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    Err(error(
+        StatusCode::NOT_FOUND,
+        ErrorCode::CapabilityNotSupported,
+        "Capability is not supported",
+        id,
+    ))
 }

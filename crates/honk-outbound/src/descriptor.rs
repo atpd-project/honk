@@ -233,6 +233,15 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         generation_runtime: GenerationRuntime::None,
         share_link_schemes: &[],
     },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Tailscale,
+        supports_udp: always,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &[],
+    },
 ];
 
 /// How a node's UDP leaves: over its own protocol, or tunneled by `exit`,

@@ -343,6 +343,8 @@ impl ControlPlane {
             #[cfg(feature = "ebpf")]
             iface_watcher: None,
             vpn_watcher: None,
+            #[cfg(feature = "tailscale")]
+            tailscale_manager: None,
         };
 
         // interrupt_connections: when a group's selected node changes, close

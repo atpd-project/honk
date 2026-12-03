@@ -13,7 +13,7 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::L3PacketSink;
@@ -33,10 +33,19 @@ const PERSIST_INITIAL_MS: u64 = 25;
 const TIME_WAIT_MS: u64 = 50;
 const FIN_WAIT2_ORPHAN_GRACE_MS: u64 = 2000;
 const SERVICE_YIELD_PASS_LIMIT: usize = 32;
+/// `MAX_RECV_BUF` fits an unscaled window; advertising a nonzero shift would let peers overrun it.
+const OUR_WSCALE: u8 = 0;
+const MAX_SYN_RETRIES: u8 = 6;
+const MAX_RTO_RETRIES: u8 = 8;
+const MAX_RTO_BACKOFF_MS: u64 = 60_000;
+const MAX_HALF_OPEN_PER_SHARD: usize = 256;
+const MAX_QUEUED_INBOUND: usize = 4096;
+const EPHEMERAL_PORT_BASE: u16 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TcpState {
     SynSent,
+    SynReceived,
     Established,
     FinWait1,
     FinWait2,
@@ -45,6 +54,15 @@ enum TcpState {
     CloseWait,
     LastAck,
     Closed,
+}
+
+type TcpTuple = (IpAddr, u16, IpAddr, u16);
+
+/// An accepted inbound userspace TCP stream created by a remote peer's `SYN`.
+pub struct InboundTcpConn {
+    pub src: SocketAddr,
+    pub dst: SocketAddr,
+    pub stream: NetstackTcpStream,
 }
 
 #[derive(Default)]
@@ -62,17 +80,18 @@ struct ConnIo {
 }
 
 struct ConnShared {
+    conn_id: u64,
     local_port: u16,
     dst: SocketAddr,
     io: Mutex<ConnIo>,
     notify_shard: Arc<Notify>,
     wake_flag: Arc<AtomicBool>,
-    pending_ports: Arc<Mutex<Vec<u16>>>,
+    pending_conns: Arc<Mutex<Vec<u64>>>,
 }
 
 impl ConnShared {
     fn signal_shard(&self) {
-        self.pending_ports.lock().push(self.local_port);
+        self.pending_conns.lock().push(self.conn_id);
         self.wake_flag.store(true, Ordering::Release);
         self.notify_shard.notify_one();
     }
@@ -113,12 +132,15 @@ impl AsyncRead for NetstackTcpStream {
     ) -> Poll<io::Result<()>> {
         let mut io = self.shared.io.lock();
         if !io.read_buf.is_empty() {
-            let was_full = io.read_buf.len() >= MAX_RECV_BUF;
-            let take = buf.remaining().min(io.read_buf.len());
-            for _ in 0..take {
-                buf.put_slice(&[io.read_buf.pop_front().unwrap()]);
-            }
-            if was_full && io.read_buf.len() <= MAX_RECV_BUF / 2 {
+            let before = io.read_buf.len();
+            let take = buf.remaining().min(before);
+            let (front, back) = io.read_buf.as_slices();
+            let from_front = take.min(front.len());
+            buf.put_slice(&front[..from_front]);
+            buf.put_slice(&back[..take - from_front]);
+            io.read_buf.drain(..take);
+            // Announce the window once per descent through half, however small the reads.
+            if before > MAX_RECV_BUF / 2 && io.read_buf.len() <= MAX_RECV_BUF / 2 {
                 io.window_reopened = true;
                 drop(io);
                 self.shared.signal_shard();
@@ -175,6 +197,9 @@ impl AsyncWrite for NetstackTcpStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut io = self.shared.io.lock();
+        if let Some(kind) = io.err {
+            return Poll::Ready(Err(io::Error::from(kind)));
+        }
         if !io.write_shutdown {
             io.write_shutdown = true;
             io.write_waker = Some(cx.waker().clone());
@@ -184,9 +209,6 @@ impl AsyncWrite for NetstackTcpStream {
         }
         if io.fin_acked {
             return Poll::Ready(Ok(()));
-        }
-        if let Some(kind) = io.err {
-            return Poll::Ready(Err(io::Error::from(kind)));
         }
         io.write_waker = Some(cx.waker().clone());
         Poll::Pending
@@ -207,25 +229,33 @@ enum ShardCmd {
 pub(crate) struct TcpShard {
     notify: Arc<Notify>,
     wake_flag: Arc<AtomicBool>,
-    pending_ports: Arc<Mutex<Vec<u16>>>,
+    pending_conns: Arc<Mutex<Vec<u64>>>,
     cmds: Mutex<VecDeque<ShardCmd>>,
     next_port: AtomicU16,
+    closed: AtomicBool,
     active_timers: Arc<std::sync::atomic::AtomicUsize>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl TcpShard {
-    pub(crate) fn spawn(shard_idx: usize, shard_count: usize, mtu: u16, sink: Arc<dyn L3PacketSink>) -> Arc<Self> {
+    pub(crate) fn spawn(
+        shard_idx: usize,
+        shard_count: usize,
+        mtu: u16,
+        sink: Arc<dyn L3PacketSink>,
+        accept_tx: Option<mpsc::Sender<InboundTcpConn>>,
+    ) -> Arc<Self> {
         let notify = Arc::new(Notify::new());
         let wake_flag = Arc::new(AtomicBool::new(false));
-        let pending_ports = Arc::new(Mutex::new(Vec::new()));
+        let pending_conns = Arc::new(Mutex::new(Vec::new()));
         let active_timers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let shard = Arc::new(Self {
             notify,
             wake_flag,
-            pending_ports,
+            pending_conns,
             cmds: Mutex::new(VecDeque::new()),
             next_port: AtomicU16::new(40000 + (shard_idx as u16) * 1000),
+            closed: AtomicBool::new(false),
             active_timers,
             task: Mutex::new(None),
         });
@@ -236,6 +266,7 @@ impl TcpShard {
             shard_count,
             mtu,
             sink,
+            accept_tx,
         ));
         *shard.task.lock() = Some(handle);
         shard
@@ -243,7 +274,7 @@ impl TcpShard {
 
     pub(crate) fn alloc_port(&self, _shard_idx: usize) -> u16 {
         let p = self.next_port.fetch_add(1, Ordering::Relaxed);
-        if p < 1024 { 40000 } else { p }
+        EPHEMERAL_PORT_BASE + p % (u16::MAX - EPHEMERAL_PORT_BASE + 1)
     }
 
     pub(crate) fn enqueue_dial(
@@ -253,19 +284,35 @@ impl TcpShard {
         dst: SocketAddr,
     ) -> oneshot::Receiver<io::Result<NetstackTcpStream>> {
         let (tx, rx) = oneshot::channel();
-        self.cmds.lock().push_back(ShardCmd::Dial {
-            src_ip,
-            local_port,
-            dst,
-            ready_tx: tx,
-        });
+        {
+            let mut cmds = self.cmds.lock();
+            if self.closed.load(Ordering::Acquire) {
+                let _ = tx.send(Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "netstack shut down",
+                )));
+                return rx;
+            }
+            cmds.push_back(ShardCmd::Dial {
+                src_ip,
+                local_port,
+                dst,
+                ready_tx: tx,
+            });
+        }
         self.wake_flag.store(true, Ordering::Release);
         self.notify.notify_one();
         rx
     }
 
     pub(crate) fn enqueue_inbound(&self, pkt: Bytes) {
-        self.cmds.lock().push_back(ShardCmd::Inbound(pkt));
+        {
+            let mut cmds = self.cmds.lock();
+            if self.closed.load(Ordering::Acquire) || cmds.len() >= MAX_QUEUED_INBOUND {
+                return;
+            }
+            cmds.push_back(ShardCmd::Inbound(pkt));
+        }
         self.wake_flag.store(true, Ordering::Release);
         self.notify.notify_one();
     }
@@ -275,7 +322,11 @@ impl TcpShard {
     }
 
     pub(crate) async fn shutdown(&self) {
-        self.cmds.lock().push_back(ShardCmd::Shutdown);
+        {
+            let mut cmds = self.cmds.lock();
+            self.closed.store(true, Ordering::Release);
+            cmds.push_back(ShardCmd::Shutdown);
+        }
         self.wake_flag.store(true, Ordering::Release);
         self.notify.notify_one();
         let handle = self.task.lock().take();
@@ -286,6 +337,7 @@ impl TcpShard {
 }
 
 struct TcpConn {
+    conn_id: u64,
     local_port: u16,
     src_ip: IpAddr,
     dst: SocketAddr,
@@ -300,6 +352,8 @@ struct TcpConn {
     fin_seq: Option<u32>,
     orphan_dropped: bool,
     persist_backoff_ms: u64,
+    syn_retries: u8,
+    rto_retries: u8,
     dial_tx: Option<oneshot::Sender<io::Result<NetstackTcpStream>>>,
     shared: Arc<ConnShared>,
     syn_timer: Option<TimerId>,
@@ -344,7 +398,7 @@ impl TcpConn {
         payload: &[u8],
         out: &mut Vec<Bytes>,
     ) {
-        let win = if self.state == TcpState::SynSent {
+        let win = if matches!(self.state, TcpState::SynSent | TcpState::SynReceived) {
             MAX_RECV_BUF as u16
         } else {
             self.advertised_window()
@@ -382,6 +436,109 @@ impl TcpConn {
     }
 }
 
+impl TcpConn {
+    fn backed_off_rto_ms(&self) -> u64 {
+        let base = self.bbr.rto().as_millis() as u64;
+        (base << self.rto_retries.min(16)).min(MAX_RTO_BACKOFF_MS)
+    }
+}
+
+fn syn_options(mss: usize) -> TcpOptions {
+    TcpOptions {
+        mss: Some(mss as u16),
+        window_scale: Some(OUR_WSCALE),
+        sack_permitted: true,
+        ..Default::default()
+    }
+}
+
+/// Fail the connection locally: wake the stream with `kind`, fail a pending dial, and mark it for pruning.
+fn fail_conn(conn: &mut TcpConn, wheel: &mut TimerWheel, kind: io::ErrorKind) {
+    conn.state = TcpState::Closed;
+    conn.clear_all_timers(wheel);
+    if let Some(dial_tx) = conn.dial_tx.take() {
+        let _ = dial_tx.send(Err(io::Error::from(kind)));
+    }
+    let mut io = conn.shared.io.lock();
+    io.err = Some(kind);
+    if let Some(w) = io.read_waker.take() {
+        w.wake();
+    }
+    if let Some(w) = io.write_waker.take() {
+        w.wake();
+    }
+}
+
+fn abort_conn(
+    conn: &mut TcpConn,
+    wheel: &mut TimerWheel,
+    kind: io::ErrorKind,
+    out: &mut Vec<Bytes>,
+) {
+    conn.emit_segment(
+        conn.send_ring.nxt,
+        conn.recv_ring.rcv_nxt,
+        TCP_RST | TCP_ACK,
+        TcpOptions::default(),
+        &[],
+        out,
+    );
+    fail_conn(conn, wheel, kind);
+}
+
+/// RFC 9293 §3.10.7.1 reset for a segment that matches no connection.
+fn emit_reset_for_unknown(
+    local: IpAddr,
+    remote: IpAddr,
+    tcp: &ParsedTcp<'_>,
+    out: &mut Vec<Bytes>,
+) {
+    let (seq, ack, flags) = if (tcp.flags & TCP_ACK) != 0 {
+        (tcp.ack, 0, TCP_RST)
+    } else {
+        let mut len = tcp.payload.len() as u32;
+        if (tcp.flags & TCP_SYN) != 0 {
+            len += 1;
+        }
+        if (tcp.flags & TCP_FIN) != 0 {
+            len += 1;
+        }
+        (0, tcp.seq.wrapping_add(len), TCP_RST | TCP_ACK)
+    };
+    if let Some(pkt) = encode_tcp_packet(&TcpPacketSpec {
+        src_ip: local,
+        dst_ip: remote,
+        src_port: tcp.dst_port,
+        dst_port: tcp.src_port,
+        seq,
+        ack,
+        flags,
+        window: 0,
+        options: &TcpOptions::default(),
+        payload: &[],
+    }) {
+        out.push(Bytes::from(pkt));
+    }
+}
+
+/// Move in-order bytes from the reassembly ring into the stream buffer and publish EOF.
+fn deliver_ready(conn: &mut TcpConn) {
+    let mut io = conn.shared.io.lock();
+    let space = MAX_RECV_BUF.saturating_sub(io.read_buf.len());
+    let avail = conn.recv_ring.readable_len().min(space);
+    if avail > 0 {
+        let mut tmp = vec![0u8; avail];
+        let n = conn.recv_ring.drain_ready(&mut tmp);
+        io.read_buf.extend(&tmp[..n]);
+    }
+    if conn.recv_ring.is_eof() {
+        io.remote_eof = true;
+    }
+    if let Some(w) = io.read_waker.take() {
+        w.wake();
+    }
+}
+
 fn default_mss(src_ip: IpAddr, mtu: u16) -> usize {
     let hdr = if src_ip.is_ipv6() { 60 } else { 40 };
     usize::from(mtu).saturating_sub(hdr).max(256)
@@ -399,10 +556,13 @@ async fn run_shard_loop(
     _shard_count: usize,
     mtu: u16,
     sink: Arc<dyn L3PacketSink>,
+    accept_tx: Option<mpsc::Sender<InboundTcpConn>>,
 ) {
     let epoch = tokio::time::Instant::now();
     let mut wheel = TimerWheel::new(0);
-    let mut conns: HashMap<u16, TcpConn> = HashMap::new();
+    let mut conns: HashMap<u64, TcpConn> = HashMap::new();
+    let mut by_tuple: HashMap<TcpTuple, u64> = HashMap::new();
+    let mut next_conn_id: u64 = 1;
     let mut out_batch: Vec<Bytes> = Vec::with_capacity(TX_BATCH_LIMIT);
     let mut continuous_passes = 0usize;
 
@@ -417,6 +577,7 @@ async fn run_shard_loop(
         for cmd in cmds {
             match cmd {
                 ShardCmd::Shutdown => {
+                    by_tuple.clear();
                     for (_, mut c) in conns.drain() {
                         c.clear_all_timers(&mut wheel);
                         let mut io = c.shared.io.lock();
@@ -439,17 +600,26 @@ async fn run_shard_loop(
                     dst,
                     ready_tx,
                 } => {
+                    let tuple = (src_ip, local_port, dst.ip(), dst.port());
+                    if by_tuple.contains_key(&tuple) {
+                        let _ = ready_tx.send(Err(io::Error::from(io::ErrorKind::AddrInUse)));
+                        continue;
+                    }
+                    let conn_id = next_conn_id;
+                    next_conn_id = next_conn_id.wrapping_add(1).max(1);
                     let iss = random_iss();
                     let mss = default_mss(src_ip, mtu);
                     let shared = Arc::new(ConnShared {
+                        conn_id,
                         local_port,
                         dst,
                         io: Mutex::new(ConnIo::default()),
                         notify_shard: shard.notify.clone(),
                         wake_flag: shard.wake_flag.clone(),
-                        pending_ports: shard.pending_ports.clone(),
+                        pending_conns: shard.pending_conns.clone(),
                     });
                     let mut conn = TcpConn {
+                        conn_id,
                         local_port,
                         src_ip,
                         dst,
@@ -464,6 +634,8 @@ async fn run_shard_loop(
                         fin_seq: None,
                         orphan_dropped: false,
                         persist_backoff_ms: PERSIST_INITIAL_MS,
+                        syn_retries: 0,
+                        rto_retries: 0,
                         dial_tx: Some(ready_tx),
                         shared,
                         syn_timer: None,
@@ -473,45 +645,121 @@ async fn run_shard_loop(
                         timewait_timer: None,
                         orphan_timer: None,
                     };
-                    conn.emit_segment(
-                        iss,
-                        0,
-                        TCP_SYN,
-                        TcpOptions {
-                            mss: Some(mss as u16),
-                            window_scale: Some(4),
-                            sack_permitted: true,
-                            ..Default::default()
-                        },
-                        &[],
-                        &mut out_batch,
-                    );
+                    conn.emit_segment(iss, 0, TCP_SYN, syn_options(mss), &[], &mut out_batch);
                     conn.syn_timer = Some(wheel.schedule(
                         now_ms + SYN_RTO_MS,
-                        u64::from(local_port),
+                        conn_id,
                         TimerKind::SynRetransmit,
                     ));
-                    conns.insert(local_port, conn);
+                    by_tuple.insert(tuple, conn_id);
+                    conns.insert(conn_id, conn);
                 }
                 ShardCmd::Inbound(pkt) => {
                     if let Some(super::wire::DecodedPacket::Tcp { src, dst, tcp }) =
                         super::wire::parse_ip_packet(&pkt)
-                        && let Some(conn) = conns.get_mut(&tcp.dst_port)
-                        && src == conn.dst.ip()
-                        && dst == conn.src_ip
-                        && tcp.src_port == conn.dst.port()
                     {
-                        handle_inbound_tcp(conn, &tcp, now_ms, mtu, &mut wheel, &mut out_batch);
-                        flush_conn_tx(conn, now_ms, &mut wheel, &mut out_batch);
+                        let tuple = (dst, tcp.dst_port, src, tcp.src_port);
+                        if let Some(&conn_id) = by_tuple.get(&tuple)
+                            && let Some(conn) = conns.get_mut(&conn_id)
+                        {
+                            handle_inbound_tcp(
+                                conn,
+                                &tcp,
+                                now_ms,
+                                mtu,
+                                &mut wheel,
+                                &mut out_batch,
+                                accept_tx.as_ref(),
+                            );
+                            flush_conn_tx(conn, now_ms, &mut wheel, &mut out_batch);
+                        } else if (tcp.flags & (TCP_SYN | TCP_ACK)) == TCP_SYN
+                            && (tcp.flags & TCP_RST) == 0
+                            && accept_tx.is_some()
+                        {
+                            let half_open = conns
+                                .values()
+                                .filter(|c| c.state == TcpState::SynReceived)
+                                .count();
+                            if half_open >= MAX_HALF_OPEN_PER_SHARD {
+                                continue;
+                            }
+                            let conn_id = next_conn_id;
+                            next_conn_id = next_conn_id.wrapping_add(1).max(1);
+                            let iss = random_iss();
+                            let peer_addr = SocketAddr::new(src, tcp.src_port);
+                            let mss = tcp
+                                .options
+                                .mss
+                                .map(usize::from)
+                                .unwrap_or_else(|| default_mss(dst, mtu))
+                                .min(default_mss(dst, mtu))
+                                .max(256);
+                            let snd_wscale = tcp.options.window_scale.unwrap_or(0);
+                            // RFC 7323 §2.2: a SYN's window field is never scaled.
+                            let snd_wnd = usize::from(tcp.window);
+                            let shared = Arc::new(ConnShared {
+                                conn_id,
+                                local_port: tcp.dst_port,
+                                dst: peer_addr,
+                                io: Mutex::new(ConnIo::default()),
+                                notify_shard: shard.notify.clone(),
+                                wake_flag: shard.wake_flag.clone(),
+                                pending_conns: shard.pending_conns.clone(),
+                            });
+                            let mut conn = TcpConn {
+                                conn_id,
+                                local_port: tcp.dst_port,
+                                src_ip: dst,
+                                dst: peer_addr,
+                                state: TcpState::SynReceived,
+                                iss,
+                                mss,
+                                snd_wnd,
+                                snd_wscale,
+                                send_ring: SendRing::new(iss, MAX_SEND_BUF),
+                                recv_ring: RecvRing::new(tcp.seq, MAX_RECV_BUF),
+                                bbr: BbrState::new(mss, now_ms),
+                                fin_seq: None,
+                                orphan_dropped: false,
+                                persist_backoff_ms: PERSIST_INITIAL_MS,
+                                syn_retries: 0,
+                                rto_retries: 0,
+                                dial_tx: None,
+                                shared,
+                                syn_timer: None,
+                                rto_timer: None,
+                                persist_timer: None,
+                                pacing_timer: None,
+                                timewait_timer: None,
+                                orphan_timer: None,
+                            };
+                            conn.emit_segment(
+                                iss,
+                                tcp.seq.wrapping_add(1),
+                                TCP_SYN | TCP_ACK,
+                                syn_options(mss),
+                                &[],
+                                &mut out_batch,
+                            );
+                            conn.syn_timer = Some(wheel.schedule(
+                                now_ms + SYN_RTO_MS,
+                                conn_id,
+                                TimerKind::SynRetransmit,
+                            ));
+                            by_tuple.insert(tuple, conn_id);
+                            conns.insert(conn_id, conn);
+                        } else if (tcp.flags & TCP_RST) == 0 {
+                            emit_reset_for_unknown(dst, src, &tcp, &mut out_batch);
+                        }
                     }
                 }
             }
         }
 
         // 2. Drain coalesced stream write/window wakeups
-        let io_ports: Vec<u16> = shard.pending_ports.lock().drain(..).collect();
-        for port in io_ports {
-            if let Some(conn) = conns.get_mut(&port) {
+        let io_conns: Vec<u64> = shard.pending_conns.lock().drain(..).collect();
+        for conn_id in io_conns {
+            if let Some(conn) = conns.get_mut(&conn_id) {
                 let (reopened, dropped) = {
                     let mut io = conn.shared.io.lock();
                     let w = io.window_reopened;
@@ -525,12 +773,13 @@ async fn run_shard_loop(
                     {
                         conn.orphan_timer = Some(wheel.schedule(
                             now_ms + FIN_WAIT2_ORPHAN_GRACE_MS,
-                            u64::from(port),
+                            conn_id,
                             TimerKind::OrphanGrace,
                         ));
                     }
                 }
                 if reopened {
+                    deliver_ready(conn);
                     conn.emit_ack(&mut out_batch);
                 }
                 flush_conn_tx(conn, now_ms, &mut wheel, &mut out_batch);
@@ -538,38 +787,53 @@ async fn run_shard_loop(
         }
 
         // 3. Advance 1ms timer wheel
-        for (conn_key, kind, timer_id) in wheel.advance_to(now_ms) {
-            let port = conn_key as u16;
-            let Some(conn) = conns.get_mut(&port) else {
+        for (conn_id, kind, timer_id) in wheel.advance_to(now_ms) {
+            let Some(conn) = conns.get_mut(&conn_id) else {
                 continue;
             };
             match kind {
                 TimerKind::SynRetransmit if conn.syn_timer == Some(timer_id) => {
                     conn.syn_timer = None;
-                    if conn.state == TcpState::SynSent {
-                        conn.emit_segment(
-                            conn.iss,
-                            0,
-                            TCP_SYN,
-                            TcpOptions {
-                                mss: Some(conn.mss as u16),
-                                window_scale: Some(4),
-                                sack_permitted: true,
-                                ..Default::default()
-                            },
-                            &[],
-                            &mut out_batch,
-                        );
-                        conn.syn_timer = Some(wheel.schedule(
-                            now_ms + SYN_RTO_MS,
-                            conn_key,
-                            TimerKind::SynRetransmit,
-                        ));
+                    if !matches!(conn.state, TcpState::SynSent | TcpState::SynReceived) {
+                        continue;
                     }
+                    if conn.syn_retries >= MAX_SYN_RETRIES {
+                        abort_conn(conn, &mut wheel, io::ErrorKind::TimedOut, &mut out_batch);
+                        continue;
+                    }
+                    conn.syn_retries += 1;
+                    let (ack, flags) = if conn.state == TcpState::SynSent {
+                        (0, TCP_SYN)
+                    } else {
+                        (conn.recv_ring.rcv_nxt, TCP_SYN | TCP_ACK)
+                    };
+                    conn.emit_segment(
+                        conn.iss,
+                        ack,
+                        flags,
+                        syn_options(conn.mss),
+                        &[],
+                        &mut out_batch,
+                    );
+                    conn.syn_timer = Some(wheel.schedule(
+                        now_ms + (SYN_RTO_MS << conn.syn_retries),
+                        conn_id,
+                        TimerKind::SynRetransmit,
+                    ));
                 }
                 TimerKind::Retransmit if conn.rto_timer == Some(timer_id) => {
                     conn.rto_timer = None;
-                    let rto_ms = conn.bbr.rto().as_millis() as u64;
+                    if conn.send_ring.in_flight_bytes() == 0 {
+                        continue;
+                    }
+                    if conn.rto_retries >= MAX_RTO_RETRIES {
+                        abort_conn(conn, &mut wheel, io::ErrorKind::TimedOut, &mut out_batch);
+                        continue;
+                    }
+                    let rto_ms = conn.backed_off_rto_ms();
+                    // Count every expiry, so a peer that never ACKs reaches the abort.
+                    conn.rto_retries += 1;
+                    conn.send_ring.on_rto();
                     if let Some((seq, data)) = conn.send_ring.next_retransmit(now_ms, rto_ms) {
                         conn.emit_segment(
                             seq,
@@ -579,16 +843,10 @@ async fn run_shard_loop(
                             &data,
                             &mut out_batch,
                         );
-                    }
-                    if conn.send_ring.in_flight_bytes() > 0 {
-                        conn.rto_timer = Some(wheel.schedule(
-                            now_ms + rto_ms,
-                            conn_key,
-                            TimerKind::Retransmit,
-                        ));
                     } else if let Some(fs) = conn.fin_seq
-                        && !conn.shared.io.lock().fin_acked
+                        && conn.send_ring.una == fs
                     {
+                        // The FIN occupies sequence space but has no `sent` entry, so resend it here.
                         conn.emit_segment(
                             fs,
                             conn.recv_ring.rcv_nxt,
@@ -597,12 +855,12 @@ async fn run_shard_loop(
                             &[],
                             &mut out_batch,
                         );
-                        conn.rto_timer = Some(wheel.schedule(
-                            now_ms + rto_ms,
-                            conn_key,
-                            TimerKind::Retransmit,
-                        ));
                     }
+                    conn.rto_timer = Some(wheel.schedule(
+                        now_ms + conn.backed_off_rto_ms(),
+                        conn_id,
+                        TimerKind::Retransmit,
+                    ));
                 }
                 TimerKind::ZeroWindowPersist if conn.persist_timer == Some(timer_id) => {
                     conn.persist_timer = None;
@@ -621,7 +879,7 @@ async fn run_shard_loop(
                         conn.persist_backoff_ms = (conn.persist_backoff_ms * 2).min(200);
                         conn.persist_timer = Some(wheel.schedule(
                             now_ms + conn.persist_backoff_ms,
-                            conn_key,
+                            conn_id,
                             TimerKind::ZeroWindowPersist,
                         ));
                     }
@@ -646,6 +904,7 @@ async fn run_shard_loop(
         conns.retain(|_, c| {
             if c.state == TcpState::Closed {
                 c.clear_all_timers(&mut wheel);
+                by_tuple.remove(&(c.src_ip, c.local_port, c.dst.ip(), c.dst.port()));
                 false
             } else {
                 true
@@ -693,20 +952,22 @@ fn handle_inbound_tcp(
     mtu: u16,
     wheel: &mut TimerWheel,
     out_batch: &mut Vec<Bytes>,
+    accept_tx: Option<&mpsc::Sender<InboundTcpConn>>,
 ) {
     if (tcp.flags & TCP_RST) != 0 {
-        conn.state = TcpState::Closed;
-        conn.clear_all_timers(wheel);
-        if let Some(dial_tx) = conn.dial_tx.take() {
-            let _ = dial_tx.send(Err(io::Error::from(io::ErrorKind::ConnectionReset)));
-        }
-        let mut io = conn.shared.io.lock();
-        io.err = Some(io::ErrorKind::ConnectionReset);
-        if let Some(w) = io.read_waker.take() {
-            w.wake();
-        }
-        if let Some(w) = io.write_waker.take() {
-            w.wake();
+        // RFC 9293 §3.10.7 / RFC 5961 §3: only an exact-sequence RST resets; in-window ones get a challenge ACK.
+        let acceptable = if conn.state == TcpState::SynSent {
+            (tcp.flags & TCP_ACK) != 0 && tcp.ack == conn.iss.wrapping_add(1)
+        } else if tcp.seq == conn.recv_ring.rcv_nxt {
+            true
+        } else {
+            if (tcp.seq.wrapping_sub(conn.recv_ring.rcv_nxt) as usize) < MAX_RECV_BUF {
+                conn.emit_ack(out_batch);
+            }
+            false
+        };
+        if acceptable {
+            fail_conn(conn, wheel, io::ErrorKind::ConnectionReset);
         }
         return;
     }
@@ -719,7 +980,8 @@ fn handle_inbound_tcp(
                 wheel.cancel(id);
             }
             conn.snd_wscale = tcp.options.window_scale.unwrap_or(0);
-            conn.snd_wnd = usize::from(tcp.window) << conn.snd_wscale;
+            // RFC 7323 §2.2: a SYN-ACK's window field is never scaled.
+            conn.snd_wnd = usize::from(tcp.window);
             conn.mss = tcp
                 .options
                 .mss
@@ -737,6 +999,48 @@ fn handle_inbound_tcp(
             }
         }
         return;
+    }
+
+    if conn.state == TcpState::SynReceived {
+        if (tcp.flags & TCP_SYN) != 0 && (tcp.flags & TCP_ACK) == 0 {
+            conn.emit_segment(
+                conn.iss,
+                conn.recv_ring.rcv_nxt,
+                TCP_SYN | TCP_ACK,
+                syn_options(conn.mss),
+                &[],
+                out_batch,
+            );
+            return;
+        }
+        if (tcp.flags & TCP_ACK) != 0 && tcp.ack == conn.iss.wrapping_add(1) {
+            if let Some(id) = conn.syn_timer.take() {
+                wheel.cancel(id);
+            }
+            conn.snd_wnd = usize::from(tcp.window) << conn.snd_wscale;
+            conn.state = TcpState::Established;
+            let accepted = InboundTcpConn {
+                src: conn.dst,
+                dst: SocketAddr::new(conn.src_ip, conn.local_port),
+                stream: NetstackTcpStream {
+                    shared: conn.shared.clone(),
+                },
+            };
+            if accept_tx.is_none_or(|tx| tx.try_send(accepted).is_err()) {
+                conn.state = TcpState::Closed;
+                conn.emit_segment(
+                    conn.send_ring.nxt,
+                    conn.recv_ring.rcv_nxt,
+                    TCP_RST | TCP_ACK,
+                    TcpOptions::default(),
+                    &[],
+                    out_batch,
+                );
+                return;
+            }
+        } else {
+            return;
+        }
     }
 
     conn.snd_wnd = usize::from(tcp.window) << conn.snd_wscale;
@@ -760,6 +1064,7 @@ fn handle_inbound_tcp(
         );
 
         if outcome.newly_acked > 0 {
+            conn.rto_retries = 0;
             if let Some(w) = conn.shared.io.lock().write_waker.take() {
                 w.wake();
             }
@@ -806,7 +1111,7 @@ fn handle_inbound_tcp(
                     if conn.orphan_dropped && conn.orphan_timer.is_none() {
                         conn.orphan_timer = Some(wheel.schedule(
                             now_ms + FIN_WAIT2_ORPHAN_GRACE_MS,
-                            u64::from(conn.local_port),
+                            conn.conn_id,
                             TimerKind::OrphanGrace,
                         ));
                     }
@@ -815,7 +1120,7 @@ fn handle_inbound_tcp(
                     conn.state = if conn.state == TcpState::Closing {
                         conn.timewait_timer = Some(wheel.schedule(
                             now_ms + TIME_WAIT_MS,
-                            u64::from(conn.local_port),
+                            conn.conn_id,
                             TimerKind::TimeWait,
                         ));
                         TcpState::TimeWait
@@ -831,22 +1136,8 @@ fn handle_inbound_tcp(
     let is_fin = (tcp.flags & TCP_FIN) != 0;
     let recv_outcome = conn.recv_ring.insert_segment(tcp.seq, tcp.payload, is_fin);
 
-    // Move contiguous bytes into shared read_buf
     if conn.recv_ring.readable_len() > 0 || recv_outcome.fin_reached {
-        let mut io = conn.shared.io.lock();
-        let space = MAX_RECV_BUF.saturating_sub(io.read_buf.len());
-        let avail = conn.recv_ring.readable_len().min(space);
-        if avail > 0 {
-            let mut tmp = vec![0u8; avail];
-            let n = conn.recv_ring.drain_ready(&mut tmp);
-            io.read_buf.extend(&tmp[..n]);
-        }
-        if conn.recv_ring.is_eof() {
-            io.remote_eof = true;
-        }
-        if let Some(w) = io.read_waker.take() {
-            w.wake();
-        }
+        deliver_ready(conn);
     }
 
     if recv_outcome.fin_reached {
@@ -858,11 +1149,8 @@ fn handle_inbound_tcp(
                 if let Some(old) = conn.timewait_timer.take() {
                     wheel.cancel(old);
                 }
-                conn.timewait_timer = Some(wheel.schedule(
-                    now_ms + TIME_WAIT_MS,
-                    u64::from(conn.local_port),
-                    TimerKind::TimeWait,
-                ));
+                conn.timewait_timer =
+                    Some(wheel.schedule(now_ms + TIME_WAIT_MS, conn.conn_id, TimerKind::TimeWait));
             }
             _ => {}
         }
@@ -879,10 +1167,7 @@ fn flush_conn_tx(
     wheel: &mut TimerWheel,
     out_batch: &mut Vec<Bytes>,
 ) {
-    if !matches!(
-        conn.state,
-        TcpState::Established | TcpState::CloseWait
-    ) {
+    if !matches!(conn.state, TcpState::Established | TcpState::CloseWait) {
         return;
     }
 
@@ -908,7 +1193,7 @@ fn flush_conn_tx(
         if conn.persist_timer.is_none() {
             conn.persist_timer = Some(wheel.schedule(
                 now_ms + conn.persist_backoff_ms,
-                u64::from(conn.local_port),
+                conn.conn_id,
                 TimerKind::ZeroWindowPersist,
             ));
         }
@@ -929,7 +1214,7 @@ fn flush_conn_tx(
             if conn.pacing_timer.is_none() {
                 conn.pacing_timer = Some(wheel.schedule(
                     wait_until.max(now_ms + 1),
-                    u64::from(conn.local_port),
+                    conn.conn_id,
                     TimerKind::Pacing,
                 ));
             }
@@ -947,11 +1232,8 @@ fn flush_conn_tx(
             out_batch,
         );
         if conn.rto_timer.is_none() {
-            conn.rto_timer = Some(wheel.schedule(
-                now_ms + rto_ms,
-                u64::from(conn.local_port),
-                TimerKind::Retransmit,
-            ));
+            conn.rto_timer =
+                Some(wheel.schedule(now_ms + rto_ms, conn.conn_id, TimerKind::Retransmit));
         }
         if out_batch.len() >= TX_BATCH_LIMIT {
             break;
@@ -976,11 +1258,8 @@ fn flush_conn_tx(
             other => other,
         };
         if conn.rto_timer.is_none() {
-            conn.rto_timer = Some(wheel.schedule(
-                now_ms + rto_ms,
-                u64::from(conn.local_port),
-                TimerKind::Retransmit,
-            ));
+            conn.rto_timer =
+                Some(wheel.schedule(now_ms + rto_ms, conn.conn_id, TimerKind::Retransmit));
         }
     }
 }

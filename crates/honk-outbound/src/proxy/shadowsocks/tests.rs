@@ -853,3 +853,77 @@ async fn shared_source_dispatch_builds_a_shadowsocks_association() {
         .unwrap();
     assert!(n > b"hi".len());
 }
+
+#[tokio::test]
+async fn test_dial_tcp_legacy_simple_obfs_http_and_tls() {
+    for (mode, use_tls) in [("http", false), ("tls", true)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (server, _) = listener.accept().await.unwrap();
+            if use_tls {
+                mock_legacy_tcp_server(
+                    crate::proxy::snell::obfs_server::TlsObfsServer::new(server),
+                    &TCP_TARGET_HEADER,
+                )
+                .await;
+            } else {
+                mock_legacy_tcp_server(
+                    crate::proxy::snell::obfs_server::HttpObfsServer::new(server),
+                    &TCP_TARGET_HEADER,
+                )
+                .await;
+            }
+        });
+
+        let mut node = Node {
+            name: format!("test-ss-obfs-{mode}"),
+            address: server_addr.ip().to_string(),
+            port: server_addr.port(),
+            outbound: honk_config::node::OutboundConfig::Shadowsocks(
+                honk_config::node::ShadowsocksConfig {
+                    encryption: Some("aes-128-gcm".into()),
+                    password: Some("test-password".into()),
+                    plugin: Some("simple-obfs".into()),
+                    plugin_opts: Some(format!("obfs={mode};obfs-host=cloudfront.com")),
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        };
+        node.id = node.derive_id();
+        let handler = ShadowsocksHandler::new();
+        let target: SocketAddr = TCP_TARGET.parse().unwrap();
+        let mut stream = handler
+            .dial(&node, target, None, std::time::Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_legacy_bulk_echo(&mut stream.stream).await;
+    }
+}
+
+#[tokio::test]
+async fn test_ss_network_tcp_disables_udp_and_rejects_unsupported_plugin() {
+    let mut node = legacy_node("127.0.0.1:8388".parse().unwrap(), "aes-128-gcm");
+    node.shadowsocks_mut().unwrap().network = Some("tcp".into());
+    assert!(!(crate::descriptor::descriptor(
+        honk_config::types::NodeProtocol::SS
+    )
+    .supports_udp)(&node));
+    let target: SocketAddr = "198.51.100.1:53".parse().unwrap();
+    assert!(
+        ShadowsocksHandler::udp_transport(&node, target, None, STEP)
+            .await
+            .is_err()
+    );
+
+    let mut unsupported = legacy_node("127.0.0.1:8388".parse().unwrap(), "aes-128-gcm");
+    unsupported.shadowsocks_mut().unwrap().plugin = Some("v2ray-plugin".into());
+    unsupported.shadowsocks_mut().unwrap().plugin_opts = Some("tls".into());
+    assert!(
+        ShadowsocksHandler::new()
+            .dial(&unsupported, TCP_TARGET.parse().unwrap(), None, STEP)
+            .await
+            .is_err()
+    );
+}

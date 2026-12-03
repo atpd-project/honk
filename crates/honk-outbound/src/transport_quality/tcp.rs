@@ -121,6 +121,10 @@ impl ObservedTcp {
         self.stage.len() - self.stage_off
     }
 
+    pub(crate) fn is_staging(&self) -> bool {
+        self.staging
+    }
+
     pub(crate) fn poll_flush_stage(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.stage_off < self.stage.len() {
             let n = match Pin::new(&mut self.inner).poll_write(cx, &self.stage[self.stage_off..]) {

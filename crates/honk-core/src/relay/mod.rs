@@ -296,8 +296,10 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RelayIo<S> {
 /// [`splice::DRAIN_DEADLINE`] for why the drain must be bounded.
 const DRAIN_DEADLINE: std::time::Duration = splice::DRAIN_DEADLINE;
 
-// A saturated read fits one AnyTLS frame without a one-byte tail.
-const RELAY_BUF_SIZE: usize = u16::MAX as usize;
+// 8 × Shadowsocks max chunk (0x3FFF = 16,383) = 131,064 (~128 KiB): eliminates
+// trailing 3-byte SS chunks and halves copy syscalls on bulk streams while
+// TLS batches ~8 records and AnyTLS splits cleanly at u16::MAX.
+const RELAY_BUF_SIZE: usize = 8 * 0x3fff;
 // Idle and chatty flows keep this small buffer; one saturated read marks a
 // bulk flow, which uses the full frame size until an idle check window passes.
 const RELAY_BUF_MIN: usize = 8 * 1024;
@@ -698,8 +700,8 @@ mod tests {
             }
         }
 
-        let payload: Vec<u8> = (0..3 * u16::MAX as usize).map(|n| n as u8).collect();
-        for limit in [u16::MAX as usize, 4093] {
+        let payload: Vec<u8> = (0..3 * RELAY_BUF_SIZE).map(|n| n as u8).collect();
+        for limit in [RELAY_BUF_SIZE, 4093] {
             let mut source = payload.as_slice();
             let mut writer = FramedWriter {
                 bytes: Vec::new(),
@@ -721,7 +723,7 @@ mod tests {
             assert_eq!(writer.bytes, payload);
             let len = payload.len() as u64;
             assert_eq!(progress.snapshot(), (len, len));
-            if limit == u16::MAX as usize {
+            if limit == RELAY_BUF_SIZE {
                 // One small frame while the flow proves itself bulk, then full ones.
                 let sizes = &writer.sizes;
                 assert_eq!(sizes[0], RELAY_BUF_MIN);

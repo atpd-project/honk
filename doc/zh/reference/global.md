@@ -38,7 +38,7 @@ global {
 
 所有字段都可省略，省略时使用表中的默认值。启用 DNS 审计时，`syslog_addr` 必填。
 
-以下字段需重启才能改动：`tproxy_port`、`tproxy_port_protect`、`pprof_port`、`so_mark_from_dae`、`log_level`、`log_file`（解析后的实际目标变化时）、`syslog_addr`、`syslog_dns_enabled`、`syslog_cee_enabled`、`syslog_hostname`、`syslog_app_name`、`lan_interface`、`wan_interface`、`auto_config_kernel_parameter`、`nfqueue_enable`（启动时确实降级的情况除外）、`data_dir`、`store_subscribe`，以及 [reload 健康检查与 TLS 模式](#reload-健康检查与-tls-模式) 列出的健康检查输入。reload 若改动健康检查输入会被拒绝，当前生效配置保持不变。
+以下字段需重启才能改动：`tproxy_port`、`tproxy_port_protect`、`pprof_port`、`so_mark_from_dae`、`log_level`、`log_file`（解析后的实际目标变化时）、`syslog_addr`、`syslog_dns_enabled`、`syslog_cee_enabled`、`syslog_hostname`、`syslog_app_name`、`lan_interface`、`wan_interface`、`vpn_server_ip`、`vpn_server_port`、`vpn_server_l4proto`、`vpn_interface_address`、`auto_config_kernel_parameter`、`nfqueue_enable`（启动时确实降级的情况除外）、`data_dir`、`store_subscribe`，以及 [reload 健康检查与 TLS 模式](#reload-健康检查与-tls-模式) 列出的健康检查输入。reload 若改动健康检查输入会被拒绝，当前生效配置保持不变。
 
 Key 栏为 `—（dae 语法中不可配置）` 的五行是 dae 语法无法设置的内部字段。
 
@@ -59,9 +59,13 @@ Key 栏为 `—（dae 语法中不可配置）` 的五行是 dae 语法无法设
 | `shutdown_wait_connections` | `shutdown_wait_connections` | `false` | 退出时给业务连接的宽限等待；见[关闭](#关闭)。 |
 | `lan_interface` | `lan_interface` | `[]` | 逗号分隔的 LAN 网卡，其 hook 拦截转发流量；见[网卡语义](#网卡语义)。 |
 | `wan_interface` | `wan_interface` | `[]` | 逗号分隔的 WAN 网卡，其 hook 拦截本机发起的 TCP/UDP；见[网卡语义](#网卡语义)。 |
+| `vpn_server_ip` | `vpn_server_ip` | `[]` | 本机发起的 VPN 服务端绕过目标 IP 或 CIDR；为空时禁用该门控。参见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)。 |
+| `vpn_server_port` | `vpn_server_port` | `[]` | VPN 服务端直连绕过的目标端口或端口范围。配置 `vpn_server_ip` 时为必填；未配置时必须为空。参见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)。 |
+| `vpn_server_l4proto` | `vpn_server_l4proto` | `[]`（`tcp` 与 `udp`） | VPN 服务端直连绕过的传输层协议（`tcp`、`udp`）。默认为两者均启用。参见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)。 |
+| `vpn_interface_address` | `vpn_interface_address` | `[]` | 用于收敛自动 VPN 接口就绪判定的可选 CIDR 列表。参见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)。 |
 | `auto_config_kernel_parameter` | `auto_config_kernel_parameter` | `false` | sysctl 自动设置的兼容开关；见 [`auto_config_kernel_parameter`](#auto_config_kernel_parameter)。 |
 | `nfqueue_enable` | `nfqueue_enable` | Linux：`true`；Android：`false` | 把有歧义的 LAN 转发 UDP 留在 NFQUEUE；见 [`nfqueue_enable`](#nfqueue_enable)。 |
-| `data_dir` | `data_dir` | `"/var/lib/honk"` | 生成状态和相对运行时资源的根目录；见[数据目录与资源路径](#数据目录与资源路径)。 |
+| `data_dir` | `data_dir` | Linux 为 `"/var/lib/honk"`，Android 为 `"/data/adb/honk"` | 生成状态和相对运行时资源的根目录；见[数据目录与资源路径](#数据目录与资源路径)。 |
 | `store_subscribe` | `store_subscribe` | `true` | 将每个订阅最近一次有效正文持久化到 `data_dir/state/honk.db`，仅供启动恢复；reload 沿用活动节点，不读取已存正文。 |
 | `tcp_check_url` | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | TCP/HTTP 健康检查 URL；见 [`tcp_check_url`](#tcp_check_url)。 |
 | `tcp_check_http_method` | `tcp_check_http_method` | `"HEAD"` | URL 健康检查使用的 HTTP 方法，例如 `HEAD` 或 `GET`。空值按 `HEAD` 处理；无效方法会让每次 HTTP 探测都因请求无效而失败。 |
@@ -406,6 +410,28 @@ IP6GRE 如果只有单播 remote、没有显式 local 地址，可能不带 `IFF
 
 真实 LAN 绑定还会执行提示性的[自保覆盖检查](./routing.md#显式本地路由)。无法确认时只记 warning，不拒绝启动或 reload，也不插入路由规则。
 
+## VPN 服务端直连绕过
+
+用于本机运行的 VPN 应用；就绪判定仅识别 `tun*` 和 `ipsec*` 接口（例如 Android VpnService 应用或 OpenVPN），因此 Linux `wg*` WireGuard 接口以及没有 `ipsec*` XFRM 接口的 IPsec 配置绝不会被检测为就绪。`wan_interface` 上本机发起、目标地址属于 `vpn_server_ip` **且** 协议与目标端口属于 `vpn_server_l4proto`/`vpn_server_port` 的流量，视为 VPN 服务端流量。
+
+```dae
+global {
+    wan_interface: wlan0
+    vpn_server_ip: 203.0.113.0/24
+    vpn_server_port: 500, 4500
+    vpn_interface_address: 10.8.0.0/16
+}
+```
+
+- VPN 就绪时，新的 VPN 服务端连接无论普通路由规则和 Clash 模式为何都直接直连，但匹配的 `must` 规则或 `block` 决策仍然优先。该判定在内核中、任何嗅探之前完成，因此只靠嗅探出的域名（TLS SNI 或 HTTP Host）才能匹配的 `must` 或 `block` 规则对这些连接不生效；请改用 IP 和端口匹配 VPN 服务端。
+- 未就绪时照常按路由规则处理；若隧道建立前的握手需要走代理，请添加相应规则。
+- TCP 连接保持建立时选定的路径。UDP 跟随当前状态：就绪后隧道切换到直连路径，服务端会看到新的源地址和端口，IKEv2 NAT-T 与 WireGuard 能处理这种变化。就绪状态变化时，现存到服务端的本机 UDP 流会重新决策：变为就绪时重新决策走代理的非 `must` 流，就绪失效时只重新决策由该绕过产生的直连流。
+- 不影响 LAN 转发流量。
+
+当存在非 honk 自身的、处于 UP 状态且拥有全局单播地址（设置 `vpn_interface_address` 时须落在其中）的 `tun*` 或 `ipsec*` 接口时，视为 VPN 就绪。`tun*` 接口在其收发包计数增长后就绪；`ipsec*` 接口在拥有非 local 表的默认路由期间就绪。Android 上防火墙、广告拦截等 VpnService 应用以及 Wi-Fi 通话也会创建此类接口，建议设置 `vpn_interface_address`。就绪状态每 5 秒重新采样一次（当 `tun*` 接口正在等待流量时每秒采样一次），因此在 honk 启动之后启动或停止的 VPN 也能被跟踪。就绪状态可在 `GET /api/v1/datapath` 中查看。
+
+配置 `vpn_server_ip` 时必须设置 `vpn_server_port`，且不得包含 DNS 处理保留的 53 端口。默认路由会被拒绝，`vpn_server_ip` 不得超过 4096 项，端口数乘以协议数不得超过 4096，并且必须设置 `wan_interface`。修改这些键需要重启。
+
 ## 拨号模式
 
 | 模式 | 嗅探 | 域名校验 | 路由与拨号行为 |
@@ -419,7 +445,7 @@ IP6GRE 如果只有单播 remote、没有显式 local 地址，可能不带 `IFF
 
 ## 数据目录与资源路径
 
-`data_dir` 默认为 `/var/lib/honk`，必须是非空绝对路径，并在进程内只设置一次。启动时 honk 会递归创建目录，再用一个私有随机文件做 create-new/remove 探测。候选目录不可用时，只有通过同一探测的进程工作目录能作为回退；两者都不可用时，启动失败并报告两项原因。使用 `--store db` 或启用原生 API 密码登录时，启动过程不允许这种回退。旧根目录是 `/var/share/honk`，也称 `LEGACY_DATA_DIR`，用于复用已有资源。旧缓存和订阅导入会把符合条件的状态复制到 `state/honk.db`。即使使用自定义 `data_dir`，也遵循相同的回退顺序。绝对的子路径保持原样。
+`data_dir` 在 Linux 上默认为 `/var/lib/honk`，在 Android 上默认为 `/data/adb/honk`，必须是非空绝对路径，并在进程内只设置一次。启动时 honk 会递归创建目录，再用一个私有随机文件做 create-new/remove 探测。候选目录不可用时，只有通过同一探测的进程工作目录能作为回退；两者都不可用时，启动失败并报告两项原因。使用 `--store db` 或启用原生 API 密码登录时，启动过程不允许这种回退。旧根目录是 `/var/share/honk`，也称 `LEGACY_DATA_DIR`，用于复用已有资源。旧缓存和订阅导入会把符合条件的状态复制到 `state/honk.db`。即使使用自定义 `data_dir`，也遵循相同的回退顺序。绝对的子路径保持原样。
 
 `geoip.dat` 和 `geosite.dat` 严格使用以下顺序中第一个已存在的普通文件：
 

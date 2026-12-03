@@ -342,6 +342,7 @@ impl ControlPlane {
             clash_publication_pause: parking_lot::Mutex::new(None),
             #[cfg(feature = "ebpf")]
             iface_watcher: None,
+            vpn_watcher: None,
         };
 
         // interrupt_connections: when a group's selected node changes, close

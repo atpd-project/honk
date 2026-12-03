@@ -311,16 +311,16 @@ impl ControlPlane {
         // The caller holds reload_lock; never retain Config's guard while awaiting Router.
         let config = self.config.read().await.clone();
         let planned_config = Arc::clone(&config);
-        let interfaces = match tokio::task::spawn_blocking(move || {
+        let (interfaces, default_interface) = match tokio::task::spawn_blocking(move || {
             crate::ebpf::interface::read_and_plan(
                 &planned_config.global.lan_interface,
                 &planned_config.global.wan_interface,
             )
-            .map(|(_, plan)| plan.lan_roots)
+            .map(|(topology, plan)| (plan.lan_roots, topology.default_route))
         })
         .await
         {
-            Ok(Ok(interfaces)) => interfaces,
+            Ok(Ok(resolved)) => resolved,
             result => {
                 debug!(
                     ?result,
@@ -332,7 +332,7 @@ impl ControlPlane {
         if interfaces.is_empty() {
             return;
         }
-        let addresses = config.local_direct_cidrs();
+        let addresses = config.local_direct_cidrs(default_interface.as_deref());
         let router = self.router.read().await;
         let unconfirmed: Vec<_> = addresses
             .into_iter()

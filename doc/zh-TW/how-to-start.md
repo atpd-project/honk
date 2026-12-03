@@ -24,7 +24,7 @@ uname -r
 - 只設定 LAN：只代理轉送流量。
 - 只設定 WAN：只代理本機流量。
 - 兩者都設定：同時代理轉送和本機流量。
-- `wan_interface: auto` 跟隨 metric 最低的 IPv4 預設路由。
+- `wan_interface: auto` 跟隨 metric 最低的 IPv4 預設路由；在 Android 上跟隨目前作用中網路的策略路由表。
 
 ### 核心設定
 
@@ -311,7 +311,7 @@ global {
 }
 ```
 
-`lan_interface: auto` 不會選中 LAN：它選擇的是 IPv4 預設路由 metric 最低的介面，通常就是 WAN。要明確寫出 LAN 介面。
+`lan_interface: auto` 不會選中 LAN：它選擇的是 IPv4 預設路由所在的介面，通常就是 WAN。要明確寫出 LAN 介面。
 
 這種部署有獨立的 LAN 介面。下一節的[單臂部署](#單臂閘道器)把 LAN 和 WAN 放在同一個介面或橋接器上，honk 不支援那種部署。
 

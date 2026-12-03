@@ -799,3 +799,235 @@ fn commit_replaces_existing_add_and_ignores_missing_removals() {
     assert!(cls_commit.apply_to(&mut cls_owned).is_empty());
     assert_eq!(cls_owned[0].0.program, WanIngressL3);
 }
+
+const UP: u32 = (libc::IFF_UP | libc::IFF_LOWER_UP) as u32;
+const WLAN0: u32 = 1047;
+const RMNET: u32 = 1034;
+const DUMMY0: u32 = 1002;
+const IPSEC57: u32 = 1090;
+const WLAN0_LOCAL: u32 = 1048;
+const LEGACY_SYSTEM: u32 = 98;
+const LEGACY_NETWORK: u32 = 99;
+const LOCAL_NETWORK: u32 = 97;
+const MAIN: u32 = 254;
+
+fn lookup(priority: u32, table: u32) -> RuleSnapshot {
+    RuleSnapshot {
+        priority,
+        action: FR_ACT_TO_TBL,
+        table,
+        ..Default::default()
+    }
+}
+
+fn marked(mut rule: RuleSnapshot, fwmark: u32, fwmask: u32) -> RuleSnapshot {
+    rule.fwmark = fwmark;
+    rule.fwmask = fwmask;
+    rule
+}
+
+fn from_lo(mut rule: RuleSnapshot) -> RuleSnapshot {
+    rule.iifname = Some("lo".into());
+    rule
+}
+
+fn uids(mut rule: RuleSnapshot, start: u32, end: u32) -> RuleSnapshot {
+    rule.uid_range = Some((start, end));
+    rule
+}
+
+fn unicast(table: u32, oif: u32, metric: u32) -> DefaultRoute {
+    DefaultRoute {
+        table,
+        kind: libc::RTN_UNICAST,
+        oif: Some(oif),
+        metric,
+    }
+}
+
+/// `ip rule` on a Pixel 7 Pro (Android 16) on Wi-Fi, one rule per kind.
+fn android_wifi_rules(default_network: u32) -> Vec<RuleSnapshot> {
+    let mut oif_dummy = from_lo(uids(lookup(11_000, DUMMY0), 0, 0));
+    oif_dummy.oifname = Some("dummy0".into());
+    let mut oif_wlan = from_lo(lookup(17_000, WLAN0));
+    oif_wlan.oifname = Some("wlan0".into());
+    let mut to_dns = lookup(12_400, WLAN0);
+    to_dns.dst_len = 32;
+    vec![
+        lookup(0, 255),
+        marked(lookup(10_000, LEGACY_SYSTEM), 0xc_0000, 0xd_0000),
+        oif_dummy,
+        to_dns,
+        lookup(12_500, MAIN),
+        uids(
+            from_lo(marked(lookup(15_040, WLAN0), 0x1_0064, 0x1_ffff)),
+            10_125,
+            10_125,
+        ),
+        from_lo(marked(lookup(16_000, WLAN0), 0x1_0064, 0x1_ffff)),
+        oif_wlan,
+        marked(lookup(18_000, LEGACY_SYSTEM), 0, 0x1_0000),
+        marked(lookup(19_000, LEGACY_NETWORK), 0, 0x1_0000),
+        marked(lookup(20_000, LOCAL_NETWORK), 0, 0x1_0000),
+        from_lo(marked(lookup(23_000, WLAN0), 0x64, 0x1_ffff)),
+        uids(
+            from_lo(marked(lookup(25_000, WLAN0 + 1), 0, 0x1_0000)),
+            10_125,
+            10_125,
+        ),
+        uids(
+            from_lo(marked(lookup(29_040, WLAN0), 0, 0xffff)),
+            10_125,
+            10_125,
+        ),
+        from_lo(marked(lookup(31_000, default_network), 0, 0xffff)),
+        RuleSnapshot {
+            priority: 32_000,
+            action: FR_ACT_UNREACHABLE,
+            ..Default::default()
+        },
+    ]
+}
+
+fn android_links() -> Vec<LinkSnapshot> {
+    vec![
+        link(2, "dummy0").kind("dummy").flags(UP),
+        link(34, "rmnet_data1").arphrd(519).flags(UP),
+        link(47, "wlan0").flags(UP),
+        link(90, "ipsec57").arphrd(libc::ARPHRD_NONE).flags(UP),
+    ]
+}
+
+fn android_routes() -> Vec<DefaultRoute> {
+    vec![
+        unicast(WLAN0, 47, 0),
+        unicast(DUMMY0, 2, 0),
+        unicast(RMNET, 34, 0),
+    ]
+}
+
+#[test]
+fn auto_follows_the_android_default_network_rule() {
+    let (routes, links) = (android_routes(), android_links());
+    let wifi = policy_default_route(&android_wifi_rules(WLAN0), &routes, &links);
+    assert_eq!(wifi.as_deref(), Some("wlan0"));
+    // A Wi-Fi to cellular switch only moves the 31000 rule; both tables keep a default.
+    let cellular = policy_default_route(&android_wifi_rules(RMNET), &routes, &links);
+    assert_eq!(cellular.as_deref(), Some("rmnet_data1"));
+}
+
+#[test]
+fn auto_walks_past_vpn_and_dummy_tables_to_the_underlying_network() {
+    // Google VPN on a Pixel: the 27000 VPN rule also captures uid 0.
+    let mut rules = android_wifi_rules(WLAN0);
+    rules.push(from_lo(marked(lookup(26_000, WLAN0_LOCAL), 0, 0x1_0000)));
+    rules.push(uids(
+        from_lo(marked(lookup(27_000, IPSEC57), 0, 0x3_0000)),
+        0,
+        99_999,
+    ));
+    rules.push(lookup(30_000, DUMMY0));
+    let mut routes = android_routes();
+    routes.push(unicast(IPSEC57, 90, 0));
+    let links = android_links();
+    assert_eq!(
+        policy_default_route(&rules, &routes, &links).as_deref(),
+        Some("wlan0")
+    );
+
+    // dummy0 alone is no WAN.
+    let routes = [unicast(DUMMY0, 2, 0)];
+    assert_eq!(policy_default_route(&rules, &routes, &links), None);
+}
+
+#[test]
+fn auto_skips_links_that_are_not_running() {
+    let rules = [lookup(100, WLAN0), lookup(200, RMNET)];
+    let routes = android_routes();
+    let mut links = android_links();
+    links[2] = link(47, "wlan0").flags(libc::IFF_UP as u32);
+    assert_eq!(
+        policy_default_route(&rules, &routes, &links).as_deref(),
+        Some("rmnet_data1")
+    );
+}
+
+#[test]
+fn auto_stops_where_the_kernel_would() {
+    let routes = android_routes();
+    let links = android_links();
+    let unreachable = RuleSnapshot {
+        priority: 50,
+        action: FR_ACT_UNREACHABLE,
+        ..Default::default()
+    };
+    let rules = [unreachable, lookup(100, WLAN0)];
+    assert_eq!(policy_default_route(&rules, &routes, &links), None);
+
+    // An unreachable default stops the walk; a throw default passes to the next rule.
+    let rules = [lookup(100, 7), lookup(200, WLAN0)];
+    let stop = DefaultRoute {
+        table: 7,
+        kind: libc::RTN_UNREACHABLE,
+        oif: None,
+        metric: 0,
+    };
+    let mut blocked = routes.clone();
+    blocked.push(stop);
+    assert_eq!(policy_default_route(&rules, &blocked, &links), None);
+    let mut thrown = routes.clone();
+    thrown.push(DefaultRoute {
+        kind: libc::RTN_THROW,
+        ..stop
+    });
+    thrown.push(unicast(7, 34, 10));
+    assert_eq!(
+        policy_default_route(&rules, &thrown, &links).as_deref(),
+        Some("wlan0")
+    );
+}
+
+#[test]
+fn auto_ignores_rules_an_unmarked_root_packet_does_not_match() {
+    let routes = android_routes();
+    let links = android_links();
+    let mut suppressed = lookup(10, RMNET);
+    suppressed.suppress_prefixlen = Some(0);
+    let mut inverted = lookup(20, RMNET);
+    inverted.flags = FIB_RULE_INVERT;
+    let mut foreign_iif = lookup(30, RMNET);
+    foreign_iif.iifname = Some("wlan0".into());
+    let mut port = lookup(40, RMNET);
+    port.other_selector = true;
+    let mut goto = lookup(50, RMNET);
+    goto.action = 2;
+    let rules = [
+        suppressed,
+        inverted,
+        foreign_iif,
+        port,
+        goto,
+        marked(lookup(60, RMNET), 0x64, u32::MAX),
+        uids(lookup(70, RMNET), 1000, 99_999),
+        lookup(100, WLAN0),
+    ];
+    assert_eq!(
+        policy_default_route(&rules, &routes, &links).as_deref(),
+        Some("wlan0")
+    );
+}
+
+#[test]
+fn auto_breaks_ties_in_a_table_by_metric_then_ifindex() {
+    let links = [
+        link(3, "eth1").flags(UP),
+        link(4, "eth0").flags(UP),
+        link(5, "eth2").flags(UP),
+    ];
+    let routes = [unicast(1, 5, 100), unicast(1, 4, 50), unicast(1, 3, 50)];
+    let rules = [lookup(1, 1)];
+    assert_eq!(
+        policy_default_route(&rules, &routes, &links).as_deref(),
+        Some("eth1")
+    );
+}

@@ -259,6 +259,9 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<io::Result<()>> {
+        if !self.inner.get_ref().is_staging() && self.inner.get_ref().stage_len() == 0 {
+            return std::task::Poll::Ready(Ok(()));
+        }
         std::pin::Pin::new(&mut self.inner).poll_flush(cx)
     }
 

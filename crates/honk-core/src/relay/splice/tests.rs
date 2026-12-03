@@ -131,7 +131,7 @@ fn test_full_duplex_pipe_resource_bound() {
     );
     assert!(
         client_to_upstream.capacity + upstream_to_client.capacity <= 2 * PIPE_SIZE,
-        "full-duplex splice relay exceeds its 128 KiB pipe-page bound"
+        "full-duplex splice relay exceeds its pipe-page bound"
     );
 }
 

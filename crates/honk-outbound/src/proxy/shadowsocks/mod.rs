@@ -859,6 +859,16 @@ pub(crate) fn seal_chunks_into(
     out: &mut Vec<u8>,
 ) -> anyhow::Result<()> {
     out.clear();
+    seal_chunks_append(cipher, nonce, payload, out)
+}
+
+/// Seal `payload` as Shadowsocks chunks, appending onto `out`.
+pub(crate) fn seal_chunks_append(
+    cipher: &AeadCipher,
+    nonce: &mut [u8],
+    payload: &[u8],
+    out: &mut Vec<u8>,
+) -> anyhow::Result<()> {
     let mut offset = 0;
     while offset < payload.len() {
         let end = (offset + CHUNK_MAX_LEN).min(payload.len());

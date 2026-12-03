@@ -16,8 +16,8 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use super::{
-    AeadCipher, CipherConf, RELAY_BATCH, decrypt_chunks_in_place, hkdf_sha1_derive,
-    seal_chunks_into,
+    AeadCipher, CHUNK_MAX_LEN, CipherConf, RELAY_BATCH, decrypt_chunks_in_place, hkdf_sha1_derive,
+    seal_chunks_append, seal_chunks_into,
 };
 
 /// Send/recv batch buffers (64KB batch + chunk/tag overhead). Sized to keep
@@ -391,29 +391,47 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.as_mut().get_mut();
-        // Flush pending ciphertext first; only then take new plaintext.
-        match this.poll_flush_ciphertext(cx) {
-            Poll::Ready(Ok(())) => {}
+        // Flush pending ciphertext first; if only part of the buffer drained
+        // before WouldBlock, compact the tail and pipeline up to SEND_BUF_CAP.
+        let flush_pending = match this.poll_flush_ciphertext(cx) {
+            Poll::Ready(Ok(())) => false,
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-            Poll::Pending => return Poll::Pending,
+            Poll::Pending => {
+                if this.send_off == 0 {
+                    return Poll::Pending;
+                }
+                let remaining = this.send_buf.len() - this.send_off;
+                this.send_buf.copy_within(this.send_off.., 0);
+                this.send_buf.truncate(remaining);
+                this.send_off = 0;
+                true
+            }
+        };
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
         }
-        // Take as much of the caller's buffer as the batch buffer holds.
-        // Once sealed, the bytes are OWNED by the stream (they flush via
-        // poll_flush / later writes), so returning Ok(n) here honors the
-        // AsyncWrite contract — unlike the previous version, which could
-        // return Pending after already consuming plaintext (advancing the
-        // nonce and writing partial ciphertext). After the flush above the
-        // buffer is empty, so non-empty writes are always fully accepted.
-        let accepted = buf.len().min(SEND_BUF_CAP - this.send_buf.len());
-        seal_chunks_into(
+        let room = SEND_BUF_CAP.saturating_sub(this.send_buf.len());
+        let chunk_overhead = 2 + 2 * this.tag_len();
+        let max_chunks = (room / CHUNK_MAX_LEN).saturating_add(1);
+        let max_plain = room.saturating_sub(max_chunks * chunk_overhead);
+        if max_plain < 1024 && flush_pending {
+            return Poll::Pending;
+        }
+        let accepted = buf.len().min(max_plain);
+        if accepted == 0 {
+            return Poll::Pending;
+        }
+        seal_chunks_append(
             &this.send_cipher,
             &mut this.send_nonce,
             &buf[..accepted],
             &mut this.send_buf,
         )
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        // Best-effort immediate flush; unwritten ciphertext stays buffered.
-        let _ = this.poll_flush_ciphertext(cx);
+        if !flush_pending {
+            // Best-effort immediate flush; unwritten ciphertext stays buffered.
+            let _ = this.poll_flush_ciphertext(cx);
+        }
         Poll::Ready(Ok(accepted))
     }
 

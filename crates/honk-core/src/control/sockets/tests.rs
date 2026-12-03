@@ -829,6 +829,7 @@ fn accepted_client_sockets_detect_a_vanished_peer() {
     let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (accepted, _) = listener.accept().unwrap();
 
+    assert!(accepted.nodelay().unwrap(), "TCP_NODELAY must be enabled");
     let socket = socket2::SockRef::from(&accepted);
     assert!(socket.keepalive().unwrap(), "probes must be enabled");
     let silence = socket.tcp_keepalive_time().unwrap()

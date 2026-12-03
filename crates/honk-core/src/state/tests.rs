@@ -50,7 +50,7 @@ fn pragmas_read_back_on_a_fresh_and_a_reopened_file() {
         ("page_size", "Integer(4096)"),
         ("auto_vacuum", "Integer(2)"),
         ("application_id", "Integer(1752133227)"),
-        ("user_version", "Integer(3)"),
+        ("user_version", "Integer(4)"),
     ]
     .into_iter()
     .map(|(name, value)| (name, value.to_owned()))
@@ -570,9 +570,9 @@ fn tables_of_disabled_owners_are_cleared_and_strict_tables_kept() {
 #[test]
 fn older_databases_upgrade() {
     for downgrade in [
-        "DROP TABLE geodata_status; DROP TABLE geodata_settings; PRAGMA user_version = 1;",
-        "DROP TABLE geodata_status; INSERT INTO geodata_settings (id, record) VALUES (1, '{}'); PRAGMA user_version = 1;",
-        "DROP TABLE geodata_status; INSERT INTO geodata_settings (id, record) VALUES (1, '{}'); PRAGMA user_version = 2;",
+        "DROP TABLE tailscale_state; DROP TABLE geodata_status; DROP TABLE geodata_settings; PRAGMA user_version = 1;",
+        "DROP TABLE tailscale_state; DROP TABLE geodata_status; INSERT INTO geodata_settings (id, record) VALUES (1, '{}'); PRAGMA user_version = 1;",
+        "DROP TABLE tailscale_state; DROP TABLE geodata_status; INSERT INTO geodata_settings (id, record) VALUES (1, '{}'); PRAGMA user_version = 2;",
     ] {
         let directory = tempfile::tempdir().unwrap();
         drop(StateDb::open(directory.path()).unwrap());
@@ -601,4 +601,25 @@ fn older_databases_upgrade() {
             .unwrap();
         assert_eq!(status, 0);
     }
+}
+
+#[test]
+fn migrates_v3_database_to_v4_and_persists_tailscale_state() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(StateDb::open(directory.path()).unwrap());
+    let connection = Connection::open(db_path(directory.path())).unwrap();
+    connection
+        .execute_batch("DROP TABLE IF EXISTS tailscale_state; PRAGMA user_version = 3;")
+        .unwrap();
+    drop(connection);
+
+    let state = StateDb::open(directory.path()).unwrap();
+    assert_eq!(pragma(&state.strict(), "user_version"), Ok(SCHEMA_VERSION));
+    assert_eq!(load_tailscale_identity(&state, "ts-home").unwrap(), None);
+    let payload = br#"{"machine":"k"}"#;
+    save_tailscale_identity(&state, "ts-home", payload).unwrap();
+    assert_eq!(
+        load_tailscale_identity(&state, "ts-home").unwrap().as_deref(),
+        Some(payload.as_slice())
+    );
 }

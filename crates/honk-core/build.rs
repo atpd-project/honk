@@ -25,6 +25,36 @@ fn git_output(args: &[&str]) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+fn resolve_version() -> String {
+    // Release tags carry a leading `v`, while the embedded version string omits it
+    // (and appends `-<short_hash>` when ahead of the nearest `v*` tag, matching sing-box).
+    if let Some(tag) = std::env::var("GITHUB_REF")
+        .ok()
+        .and_then(|reference| reference.strip_prefix("refs/tags/").map(str::to_string))
+        .filter(|tag| !tag.is_empty())
+    {
+        return tag.strip_prefix('v').unwrap_or(&tag).to_string();
+    }
+    if let Some(exact_tag) = git_output(&["describe", "--tags", "--exact-match", "--match", "v*"]) {
+        return exact_tag
+            .strip_prefix('v')
+            .unwrap_or(&exact_tag)
+            .to_string();
+    }
+    let short_commit = git_output(&["rev-parse", "--short", "HEAD"]);
+    if let Some(nearest_tag) = git_output(&["describe", "--tags", "--abbrev=0", "--match", "v*"]) {
+        let base = nearest_tag.strip_prefix('v').unwrap_or(&nearest_tag);
+        return match short_commit {
+            Some(hash) => format!("{base}-{hash}"),
+            None => base.to_string(),
+        };
+    }
+    match short_commit {
+        Some(hash) => format!("{}-{hash}", env!("CARGO_PKG_VERSION")),
+        None => env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
 fn emit_version() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=GITHUB_REF");
@@ -45,13 +75,7 @@ fn emit_version() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
-    // A release ref disambiguates multiple tags pointing at the same commit.
-    let version = std::env::var("GITHUB_REF")
-        .ok()
-        .and_then(|reference| reference.strip_prefix("refs/tags/").map(str::to_string))
-        .filter(|tag| !tag.is_empty())
-        .or_else(|| git_output(&["describe", "--tags", "--always", "--match", "v*"]))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let version = resolve_version();
     println!("cargo:rustc-env=HONK_VERSION={version}");
     // The commit and target triple identify a build precisely when the version is a tag.
     let revision = git_output(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_default();

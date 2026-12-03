@@ -684,7 +684,7 @@ honk-tool tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 
 ## 版本与兼容性
 
-CLI 和 Clash API 共用构建时确定的版本号。发布构建用 GitHub 标签名。本地 Git 构建用 `git describe --tags --always --match 'v*'`，结果是标签，或者最近标签加提交距离和 hash。没有可用的 Git 元数据时，用 Cargo 包版本。运行时不依赖 Git。
+CLI 和 Clash API 共用构建时确定的版本号。发布构建会去掉 GitHub 标签名前导 `v`（例如标签 `v0.1.0-beta.8` 输出为 `0.1.0-beta.8`）。本地 Git 构建在恰好位于 `v*` 标签上时去掉前导 `v`，领先于最近 `v*` 标签时格式化为 `<最近标签去掉v>-<短hash>`。没有可用的 Git 元数据时，使用 Cargo 包版本（若已知 `HEAD` 则附带 `-<短hash>`）。运行时不依赖 Git。
 
 `honk-tool` 报告的构建版本和 `honk-core` 相同。honk-core、`honk-tool` 和 BPF 对象的版本要匹配；honk 会按[数据路径 ABI 契约](../design/datapath.md#map-清单)拒绝不兼容的对象和 pinned handoff 布局。
 

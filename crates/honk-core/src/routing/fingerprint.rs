@@ -12,7 +12,7 @@ pub(super) fn policy(
     geo_fingerprint: [u8; 32],
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
-    hash.update(b"honk.routing-policy.v2\0");
+    hash.update(b"honk.routing-policy.v3\0");
     let mut encoder = Encoder { hash: &mut hash };
     encode_action(&mut encoder, fallback);
     encoder.fixed(&geo_fingerprint);
@@ -166,10 +166,7 @@ fn encode_domain_key(encoder: &mut Encoder<'_>, key: &DomainMatcherKey) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routing::{
-        IpMatcher, PortRange,
-        domain::{DomainMatcher, GeositeDomain},
-    };
+    use crate::routing::{IpMatcher, PortRange, domain::DomainMatcher};
     use std::sync::Arc;
 
     fn route(condition: CompiledPredicate) -> CompiledRoute {
@@ -249,27 +246,27 @@ mod tests {
 
     #[test]
     fn semantic_encoder_preserves_domain_class_tags_and_registry_order() {
-        let geosite = |domain| {
-            DomainMatcher::new(&[], &[], &[], &[], &[domain], Vec::new())
+        let geosite = |selector: &str| {
+            DomainMatcher::new(&[], &[], &[], &[], &[selector.to_owned()], Vec::new())
                 .unwrap()
                 .0
         };
         let (ordinary, _) =
             DomainMatcher::new(&[], &[], &["example.com".into()], &[], &[], Vec::new()).unwrap();
-        let keyword = geosite(GeositeDomain::Keyword("example.com".into()));
+        let site_a = geosite("example.com");
         assert_ne!(
             digest(&[], std::slice::from_ref(&ordinary)),
-            digest(&[], std::slice::from_ref(&keyword))
+            digest(&[], std::slice::from_ref(&site_a))
         );
 
-        let full = geosite(GeositeDomain::Full("example.com".into()));
+        let site_b = geosite("other.com");
         assert_ne!(
-            digest(&[], std::slice::from_ref(&keyword)),
-            digest(&[], &[full])
+            digest(&[], std::slice::from_ref(&site_a)),
+            digest(&[], &[site_b])
         );
         assert_ne!(
-            digest(&[], &[ordinary.clone(), keyword.clone()]),
-            digest(&[], &[keyword, ordinary]),
+            digest(&[], &[ordinary.clone(), site_a.clone()]),
+            digest(&[], &[site_a, ordinary]),
         );
     }
 

@@ -971,6 +971,65 @@ fn geosite_selectors_share_one_matcher_across_routing_and_dns() {
 }
 
 #[test]
+fn dns_router_sharing_skips_cached_geosite_selectors_without_changing_identity() {
+    use crate::dns::routing::DnsRouter;
+
+    let config = honk_config::parser::parse_dae_config(
+        "dns {\n upstream {\n u: 'udp://127.0.0.1:53'\n }\n routing { request {\n\
+         qname(geosite:LAB) -> u\n fallback: asis\n } } }\n\
+         routing {\n domain(geosite:lab) -> direct\n fallback: fb\n }",
+    )
+    .unwrap();
+    let sources = GeoSourceSet::from_bytes(geosite_payload(&[("lab", "one.test")]), Vec::new());
+    let mut shared = SharedMatchers::default();
+    let _router = Router::from_config_sharing(
+        &config.routing,
+        &builtin_clash_modes(),
+        &sources,
+        &mut shared,
+    )
+    .unwrap();
+
+    assert!(shared.has_geosite("LAB"));
+    assert!(!shared.has_geosite("lab@ads"));
+
+    let mut mixed = GeoRequirements::default();
+    mixed.add_geosite("lab");
+    mixed.add_geosite("lab@ads");
+    let mut expected_remaining = GeoRequirements::default();
+    expected_remaining.add_geosite("lab@ads");
+    assert_eq!(
+        mixed.without_geosite(|code| shared.has_geosite(code)),
+        expected_remaining
+    );
+
+    let shared_dns =
+        DnsRouter::new_sharing(&config.dns, &builtin_clash_modes(), &sources, &mut shared).unwrap();
+    let fresh_dns = DnsRouter::new_sharing(
+        &config.dns,
+        &builtin_clash_modes(),
+        &sources,
+        &mut SharedMatchers::default(),
+    )
+    .unwrap();
+
+    assert_eq!(shared_dns.geo_fingerprint(), fresh_dns.geo_fingerprint());
+    assert_eq!(
+        shared_dns.geo_requirements_snapshot(),
+        fresh_dns.geo_requirements_snapshot()
+    );
+    assert_eq!(shared_dns.select_upstream("one.test"), "u");
+    assert_eq!(
+        shared_dns.select_upstream("one.test"),
+        fresh_dns.select_upstream("one.test")
+    );
+    assert_eq!(
+        shared_dns.select_upstream("other.test"),
+        fresh_dns.select_upstream("other.test")
+    );
+}
+
+#[test]
 fn test_must_flag_on_rule() {
     let rules = vec![RoutingRule {
         name: "must-rule".into(),
@@ -1246,27 +1305,58 @@ fn test_geosite_matcher_semantics() {
     assert!(!GeositeMatcher::default().matches("example.com"));
 }
 
+fn geosite_payload(entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut dat = Vec::new();
+    for (code, domain) in entries {
+        let mut dom = Vec::new();
+        dom.extend_from_slice(&[8, 3, 18, domain.len() as u8]);
+        dom.extend_from_slice(domain.as_bytes());
+        let mut entry = Vec::new();
+        entry.extend_from_slice(&[10, code.len() as u8]);
+        entry.extend_from_slice(code.as_bytes());
+        entry.extend_from_slice(&[18, dom.len() as u8]);
+        entry.extend_from_slice(&dom);
+        dat.extend_from_slice(&[10, entry.len() as u8]);
+        dat.extend_from_slice(&entry);
+    }
+    dat
+}
+
 #[test]
-fn geosite_matchers_intern_on_exact_expansions() {
-    use GeositeDomain::{Domain, Full, Keyword};
-    let mut registry = DomainRegistry::default();
-    let mut intern = |domains: Vec<GeositeDomain>| {
-        registry
-            .intern(DomainMatcher::new(&[], &[], &[], &[], &domains, Vec::new()).unwrap())
-            .unwrap()
+fn geosite_matchers_intern_on_selectors() {
+    let sources = GeoSourceSet::from_bytes(
+        geosite_payload(&[("alpha", "same.test"), ("beta", "same.test")]),
+        Vec::new(),
+    );
+    let rule = |name: &str, code: &str| RoutingRule {
+        name: name.into(),
+        condition: RoutingCondition {
+            geosite: vec![code.into()],
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("direct".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
     };
-    let base = intern(vec![Domain("Example.COM".into()), Keyword("Tube".into())]);
-    let normalized = intern(vec![
-        Keyword("Tube".into()),
-        Domain("example.com".into()),
-        Domain("EXAMPLE.com".into()),
-    ]);
-    let kind = intern(vec![Full("example.com".into()), Keyword("Tube".into())]);
-    let keyword_case = intern(vec![Domain("example.com".into()), Keyword("tube".into())]);
-    assert_eq!(base, normalized);
-    assert_ne!(base, kind);
-    assert_ne!(base, keyword_case);
-    assert_ne!(kind, keyword_case);
+    let mut routing = honk_config::routing::RoutingConfig::default();
+    routing.rules = vec![
+        rule("first", "alpha"),
+        rule("second", " ALPHA "),
+        rule("third", "beta"),
+    ];
+    let router =
+        Router::from_config_with_modes(&routing, &builtin_clash_modes(), &sources).unwrap();
+    let domain_id =
+        |route_index: usize| match &router.compiled_routes()[route_index].conditions[0].predicate {
+            CompiledPredicate::Domain(id) => *id,
+            other => panic!("expected domain predicate, got {other:?}"),
+        };
+    assert_eq!(domain_id(0), domain_id(1));
+    // Predicates key by normalized selector, so distinct selectors with identical
+    // expansions do not share a domain id.
+    assert_ne!(domain_id(0), domain_id(2));
+    assert_eq!(router.domain_predicate_count(), 2);
 }
 
 #[test]
@@ -1304,12 +1394,12 @@ fn compact_domain_set_handles_duplicates_ordering_and_boundaries() {
 }
 
 #[test]
-fn geosite_policy_fingerprint_covers_the_exact_expansion() {
-    use_repo_geo_assets();
-    let rules = vec![RoutingRule {
-        name: "geosite-cn-direct".into(),
+fn geosite_policy_fingerprint_covers_selector_and_geo_source() {
+    let mut routing = honk_config::routing::RoutingConfig::default();
+    routing.rules = vec![RoutingRule {
+        name: "geosite-lab-direct".into(),
         condition: RoutingCondition {
-            geosite: vec!["cn".into()],
+            geosite: vec!["lab".into()],
             ..Default::default()
         },
         outbound: RoutingOutbound::Simple("direct".into()),
@@ -1317,26 +1407,41 @@ fn geosite_policy_fingerprint_covers_the_exact_expansion() {
         must: false,
         mark: 0,
     }];
-    let router = Router::new(&rules, "proxy").unwrap();
-    let requirements = GeoRequirements::for_traffic(&rules);
-    let sources = GeoSourceSet::load(&requirements);
-    let (exact, _) = DomainMatcher::new(
-        &[],
-        &[],
-        &[],
-        &[],
-        &GeoAssets::from_sources(&requirements, &sources).geosite_domains(&["cn".into()]),
-        Vec::new(),
-    )
-    .unwrap();
-    assert!(!exact.is_empty());
+    let payload_a = geosite_payload(&[("lab", "one.test")]);
+    let payload_b = geosite_payload(&[("lab", "two.test")]);
+    let sources_a = GeoSourceSet::from_bytes(payload_a.clone(), Vec::new());
+    let sources_a_copy = GeoSourceSet::from_bytes(payload_a, Vec::new());
+    let sources_b = GeoSourceSet::from_bytes(payload_b, Vec::new());
+
+    let router_a =
+        Router::from_config_with_modes(&routing, &builtin_clash_modes(), &sources_a).unwrap();
+    let router_a_copy =
+        Router::from_config_with_modes(&routing, &builtin_clash_modes(), &sources_a_copy).unwrap();
+    let router_b =
+        Router::from_config_with_modes(&routing, &builtin_clash_modes(), &sources_b).unwrap();
+
     assert_eq!(
-        router.policy_fingerprint(),
+        router_a.policy_fingerprint(),
+        router_a_copy.policy_fingerprint()
+    );
+    assert_ne!(router_a.policy_fingerprint(), router_b.policy_fingerprint());
+
+    let (alpha_key, _) =
+        DomainMatcher::new(&[], &[], &[], &[], &["alpha".to_owned()], Vec::new()).unwrap();
+    let (beta_key, _) =
+        DomainMatcher::new(&[], &[], &[], &[], &["beta".to_owned()], Vec::new()).unwrap();
+    assert_ne!(
         fingerprint::policy(
-            &router.routes.routes,
-            std::slice::from_ref(&exact),
-            &router.fallback,
-            router.routes.geo_fingerprint,
+            &router_a.routes.routes,
+            &[alpha_key],
+            &router_a.fallback,
+            router_a.routes.geo_fingerprint,
+        ),
+        fingerprint::policy(
+            &router_a.routes.routes,
+            &[beta_key],
+            &router_a.fallback,
+            router_a.routes.geo_fingerprint,
         )
     );
 }
@@ -1747,6 +1852,25 @@ fn shared_matchers_intern_exact_ordered_lists_among_many_distinct_ones() {
     let mut rebuilt = SharedMatchers::default();
     rebuilt.offer(&first);
     assert!(Arc::ptr_eq(&first[7], &rebuilt.ip(list(7))));
+}
+
+#[test]
+fn shared_matchers_geosite_skips_closure_on_cache_hit() {
+    let mut shared = SharedMatchers::default();
+    let first_called = std::cell::Cell::new(false);
+    let first = shared.geosite("Example", || {
+        first_called.set(true);
+        vec![GeositeDomain::Full("a.example".into())]
+    });
+    assert!(first_called.get());
+
+    let second_called = std::cell::Cell::new(false);
+    let second = shared.geosite(" EXAMPLE ", || {
+        second_called.set(true);
+        panic!("cached geosite selector must not invoke expand closure");
+    });
+    assert!(!second_called.get());
+    assert!(Arc::ptr_eq(&first, &second));
 }
 
 #[test]

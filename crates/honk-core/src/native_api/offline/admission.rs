@@ -42,10 +42,12 @@ impl CapturedConfig {
         let hosts = hosts
             .parse()
             .map_err(|cause| dependency_error(source, "dns", cause))?;
-        let router = Router::from_config_with_modes(
+        let mut shared = crate::routing::SharedMatchers::default();
+        let router = Router::from_config_sharing(
             &config.routing,
             &config.experimental.clash_api.effective_modes(),
             &geo,
+            &mut shared,
         )
         .map_err(|_| {
             error(
@@ -63,10 +65,11 @@ impl CapturedConfig {
                 "routing configuration cannot be compiled",
             )
         })?;
-        DnsRouter::new_with_geo_sources(
+        DnsRouter::new_sharing(
             &config.dns,
             &config.experimental.clash_api.effective_modes(),
             &geo,
+            &mut shared,
         )
         .map_err(|_| {
             error(

@@ -131,6 +131,11 @@ flags used for enforcement, not a second map read. The input remains 128 bytes;
 the loader rejects older external eBPF objects whose last member is still
 `mac_present`. Rebuild those objects before using this userspace compiler.
 
+Bits 16..23 of `RoutingInput.flags` carry the active Clash mode id, copied by
+the static caller from the same `DATAPATH_FLAGS_MAP` snapshot, where the mode
+publisher writes them at the same bit position. Generated `clash_mode(...)`
+code masks that field and compares ids, so a mode switch needs no republish.
+
 `domain_final` means a later domain routing observation cannot change this
 phase's route under its dial mode. That holds when the policy has no domain
 predicates, when domain rerouting is disabled, or when a complete learned-domain

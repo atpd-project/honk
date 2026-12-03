@@ -433,6 +433,7 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
             "192.0.2.2:53000".parse()?,
             "udp",
             None,
+            0,
         );
         for (setting, must, expected_id, slot) in [
             ("Rule", false, chain_id, base),
@@ -466,7 +467,11 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
                 )
                 .await;
             let decision = handle
-                .apply_mode_override(&mut route, OutboundConstraint::Group)
+                .apply_mode_override(
+                    &mut route,
+                    OutboundConstraint::Group,
+                    handle.mode_snapshot(),
+                )
                 .await;
             let active = handle.config.read().await;
             let plan = resolve_outbound_plan_for_target(
@@ -976,7 +981,11 @@ async fn udp_handoff_revalidates_the_original_group_after_a_mode_replacement() -
             native_route: None,
         };
         handle
-            .apply_mode_override(&mut route, OutboundConstraint::Group)
+            .apply_mode_override(
+                &mut route,
+                OutboundConstraint::Group,
+                handle.mode_snapshot(),
+            )
             .await
     };
 

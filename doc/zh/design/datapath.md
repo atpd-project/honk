@@ -139,7 +139,7 @@ TC 入口点是原始函数，接受 `*mut __sk_buff`，带 `#[unsafe(no_mangle)
 | `OUTBOUND_STATS` | 直接以 `u8` 出站编号为索引的 256 项（`MAX_OUTBOUNDS`）per-CPU 数组。每个 32-byte `OutboundStatsCounters` 值紧凑保存 `tx_packets`、`tx_bytes`、`rx_packets`、`rx_bytes`；当前 ABI 不使用 `outbound * 4 + counter` 索引。 |
 | `LISTEN_SOCKET_MAP` | 16 槽 `SockMap`；key `0..=9` 保存两个 TCP 和八个 UDP 透明 listener。 |
 | `DATAPATH_STATE_MAP` | 单槽 admission 数组。零值不改动地放行流量；非零值启用分类与重定向。 |
-| `DATAPATH_FLAGS_MAP` | 单槽运行时策略字：Rule/Direct 卸载属性、VPN 门控位 `DATAPATH_FLAG_VPN_GATE`（bit 5，门控已配置）与 `DATAPATH_FLAG_VPN_READY`（bit 6，VPN 就绪），以及 `global.nfqueue_enable` 与 NFQUEUE ready 栅栏。新流分类读取它；已建立流的 direct 卸载使用缓存元数据。 |
+| `DATAPATH_FLAGS_MAP` | 单槽运行时策略字：Rule/Direct 卸载属性、VPN 门控位 `DATAPATH_FLAG_VPN_GATE`（bit 5，门控已配置）与 `DATAPATH_FLAG_VPN_READY`（bit 6，VPN 就绪），`global.nfqueue_enable` 与 NFQUEUE ready 栅栏，以及 bit 16..23 中的当前 Clash 模式 id。新流分类读取它；已建立流的 direct 卸载使用缓存元数据。 |
 | `VPN_SERVER_IP` | LPM trie，4096 项，IPv4 存为 `::ffff:` 映射地址，来自 `global.vpn_server_ip` 的 VPN 服务端目的地址。 |
 | `VPN_SERVER_PORT` | Hash map，u32 键 `(l4proto << 16) | port`（主机字节序端口）映射到 u8，4096 项，来自 `vpn_server_port` x `vpn_server_l4proto`。 |
 | `SOCKET_IDENTITY` | 不克隆的 `SK_STORAGE`，保存 socket 第一次被捕获时的 PID 和可执行文件 basename。存储跟着实际 socket 的生命周期走，不受固定 hash 项数和用户态过期清理约束。WAN TC 只查询；cgroup 的 create/connect/sendmsg 会同步补捕缺失的身份。 |

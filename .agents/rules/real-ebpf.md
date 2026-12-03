@@ -29,6 +29,9 @@ and direct-finality permission captured from the caller's Rule-mode flags.
 Only domain-independent live prefixes may use that permission; Global retains
 its previous handoff/sniff authority. Keep the 128-byte input/328-byte witness
 sizes and reject old `mac_present` objects through nested-input BTF validation.
+Bits 16..23 carry the Clash mode id from the same flags snapshot
+(`ROUTING_INPUT_MODE_*` equals `DATAPATH_FLAG_MODE_*`); `routing_test` reads it
+from `DATAPATH_FLAGS_MAP`, so VM cases set the map per mode.
 
 Native routing keeps domain resolution in the prologue for `domain_final`.
 Complete positive/negative port conditions precede the other conditions within

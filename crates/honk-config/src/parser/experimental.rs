@@ -16,6 +16,7 @@ const CLASH_API_KEYS: &[&str] = &[
     "external_ui_download_detour",
     "secret",
     "default_mode",
+    "mode_list",
 ];
 const CACHE_FILE_KEYS: &[&str] = &["enabled", "path", "cache_id", "store_fakeip", "store_dns"];
 const UDP_NFQUEUE_KEYS: &[&str] = &["enabled"];
@@ -250,6 +251,10 @@ pub(super) fn parse_experimental_section(
                     if let Some(value) = values.get("default_mode").map(|text| text.unquote().raw())
                     {
                         config.clash_api.default_mode = value.to_owned();
+                    }
+                    if let Some(text) = values.get("mode_list") {
+                        config.clash_api.mode_list =
+                            list_value(*text, ListOptions::NEW, diagnostics);
                     }
                 }
                 "cache_file" => {

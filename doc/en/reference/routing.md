@@ -45,6 +45,7 @@ routing {
 | `mac(...)` | Matches the source MAC address as `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff`, `aabb.ccdd.eeff` or `aabbccddeeff`, in any case. | `mac` |
 | `ipversion(...)` | Matches `4`/`ipv4` or `6`/`ipv6`, in any case. | `ip_version` |
 | `dscp(...)` | Matches a decimal or `0x`/`0X`-prefixed hexadecimal DSCP value; packets carry values `0` to `63`. | `dscp` |
+| [`clash_mode(...)`](#clash_mode) | Matches the active Clash mode by name. | `clash_mode` |
 
 Every positive field has a matching list under `RoutingCondition.not`, where the parser sends `!matcher(...)`. Within one field, listed values are alternatives.
 
@@ -93,6 +94,25 @@ routing {
     pname(NetworkManager, systemd-resolved) && l4proto(udp) && dport(53) -> direct(must)
 }
 ```
+
+### clash_mode
+
+`clash_mode(...)` matches when the active Clash mode is any listed name, as sing-box's `clash_mode` rule item does. Names are `Rule`, `Global`, `Direct` or an [`experimental.clash_api.mode_list`](./experimental.md#clash_apimode_list) entry, compared ASCII case-insensitively; another name fails validation with `unknown-clash-mode`.
+
+```dae
+experimental {
+    clash_api {
+        mode_list: 'Google VPN'
+    }
+}
+routing {
+    clash_mode('Google VPN') && dip(geoip: google) -> direct
+    !clash_mode('Google VPN') && dip(geoip: google) -> proxy
+    fallback: proxy
+}
+```
+
+The eBPF datapath and userspace evaluate the same mode: a mode switch through the Clash API applies to new flows at once without republishing rules. An established flow keeps its decision. The built-in `Global` and `Direct` overrides still apply after rule evaluation, so `clash_mode(Direct) -> proxy` is still sent direct, unlike in sing-box; custom modes have no override.
 
 ## Rule grammar
 

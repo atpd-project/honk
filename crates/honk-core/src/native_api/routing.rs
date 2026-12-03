@@ -120,6 +120,7 @@ impl TraceInput {
             process_name: self.pname.as_deref(),
             mac: None,
             dscp: self.dscp,
+            clash_mode: None,
         }
     }
 }

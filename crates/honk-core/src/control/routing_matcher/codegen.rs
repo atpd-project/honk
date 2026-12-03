@@ -16,7 +16,8 @@ use honk_ebpf_common::{
     ROUTE_TRACE_MATCHED, ROUTE_TRACE_NOT_MATCHED, ROUTE_TRACE_OVERFLOW, ROUTE_TRACE_VALUES,
     ROUTE_TRACE_VERSION, ROUTE_TRACE_WORDS, ROUTING_FACT_CAPACITY, ROUTING_FEATURE_DOMAIN,
     ROUTING_FEATURE_DOMAIN_REROUTE, ROUTING_FEATURE_PROCESS, ROUTING_INPUT_ALLOW_DIRECT_FINALITY,
-    ROUTING_INPUT_MAC_PRESENT, ROUTING_PROCESS_MAX_LEN, RoutingDecision, RoutingInput,
+    ROUTING_INPUT_MAC_PRESENT, ROUTING_INPUT_MODE_MASK, ROUTING_INPUT_MODE_SHIFT,
+    ROUTING_PROCESS_MAX_LEN, RoutingDecision, RoutingInput,
 };
 
 const R0: u8 = 0;
@@ -478,6 +479,12 @@ fn validate_plan(plan: &RoutingPushPlan) -> anyhow::Result<()> {
                     "emitted process matcher exceeds {ROUTING_PROCESS_MAX_LEN} bytes"
                 ),
                 KernelPredicate::Dscp(_) => {}
+                KernelPredicate::ClashMode(ids) => ensure!(
+                    ids.iter()
+                        .all(|id| u32::from(*id)
+                            <= ROUTING_INPUT_MODE_MASK >> ROUTING_INPUT_MODE_SHIFT),
+                    "emitted Clash mode id exceeds the mode field"
+                ),
             }
         }
     }
@@ -667,6 +674,15 @@ fn emit_predicate(
         }
         KernelPredicate::ProcessName(names) => {
             emit_process_names(asm, names, on_true, on_false)?;
+        }
+        KernelPredicate::ClashMode(ids) => {
+            asm.ldx_w(R0, R6, INPUT_FLAGS)?;
+            asm.and_imm(R0, ROUTING_INPUT_MODE_MASK as i32)?;
+            for id in ids {
+                let field = u32::from(*id) << ROUTING_INPUT_MODE_SHIFT;
+                asm.jump(BPF_JEQ, R0, field as i32, on_true)?;
+            }
+            asm.ja(on_false)?;
         }
     }
     Ok(())

@@ -524,6 +524,13 @@ pub enum DnsCond {
         /// Tag matchers (OR-ed within).
         tags: Vec<DnsTagMatcher>,
     },
+    /// Request only: match the active Clash mode name (case-insensitive).
+    ClashMode {
+        /// Negate this condition.
+        not: bool,
+        /// Mode names (OR-ed within).
+        names: Vec<String>,
+    },
     /// Response only: match the upstream that produced the answer.
     Upstream {
         /// Negate this condition.

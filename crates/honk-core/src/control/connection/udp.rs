@@ -291,6 +291,7 @@ impl ControlPlaneHandle {
             .map(|owner| owner.name());
         let group_owner =
             handoff_group.is_some() || matches!(&raw_dns_route, Some(RawDnsRoute::Group(_)));
+        let mode = self.mode_snapshot();
         let mut route = if let Some(raw_dns_route) = &raw_dns_route {
             let (outbound, mark) = match raw_dns_route {
                 RawDnsRoute::Group(name) => (name.to_string(), None),
@@ -315,6 +316,7 @@ impl ControlPlaneHandle {
                 client_addr,
                 "udp",
                 handoff.as_ref(),
+                mode.as_ref().map_or(0, |mode| mode.mode_id),
             );
             self.prepare_routing(
                 dial_mode,
@@ -337,7 +339,7 @@ impl ControlPlaneHandle {
             OutboundConstraint::Any
         };
         let mode_decision = self
-            .apply_mode_override(&mut route, routed_constraint)
+            .apply_mode_override(&mut route, routed_constraint, mode)
             .await;
         let outbound_name = mode_decision.name;
         let mode_constraint = mode_decision.constraint;

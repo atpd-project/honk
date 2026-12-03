@@ -153,7 +153,11 @@ async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &s
     let ebpf_datapath_flags_writes = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
     let mut mock_ebpf = honk_core::ebpf::mock::MockEbpfBackend::new();
     mock_ebpf.datapath_flags_writes = ebpf_datapath_flags_writes.clone();
-    let mode_state = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "proxy")));
+    let mode_state = Arc::new(parking_lot::RwLock::new(ModeState::with_modes(
+        config.experimental.clash_api.effective_modes().into(),
+        "Rule",
+        "proxy",
+    )));
     let mut control = honk_core::control::ControlPlane::new(
         config,
         Box::new(mock_ebpf),
@@ -1258,15 +1262,18 @@ async fn test_mode_switch_updates_datapath_flags() {
     let client = http_client();
 
     use honk_ebpf_common::{
-        DATAPATH_FLAG_OFFLOAD_ALL as OFFLOAD_ALL, DATAPATH_FLAG_OFFLOAD_RULE_DIRECT as OFFLOAD_RULE,
+        DATAPATH_FLAG_MODE_SHIFT as SHIFT, DATAPATH_FLAG_OFFLOAD_ALL as OFFLOAD_ALL,
+        DATAPATH_FLAG_OFFLOAD_RULE_DIRECT as OFFLOAD_RULE,
     };
+    const GLOBAL: u32 = 1 << SHIFT;
+    const DIRECT: u32 = OFFLOAD_ALL | 2 << SHIFT;
 
     let writes = || app.ebpf_datapath_flags_writes.lock().clone();
     assert_eq!(writes(), vec![OFFLOAD_RULE]);
 
     for (mode, expect_flags) in [
-        ("global", 0),
-        ("direct", OFFLOAD_ALL),
+        ("global", GLOBAL),
+        ("direct", DIRECT),
         ("rule", OFFLOAD_RULE),
     ] {
         let resp = client
@@ -1278,7 +1285,7 @@ async fn test_mode_switch_updates_datapath_flags() {
         assert_eq!(resp.status(), 204);
         assert_eq!(writes().last().copied(), Some(expect_flags));
     }
-    assert_eq!(writes(), vec![OFFLOAD_RULE, 0, OFFLOAD_ALL, OFFLOAD_RULE]);
+    assert_eq!(writes(), vec![OFFLOAD_RULE, GLOBAL, DIRECT, OFFLOAD_RULE]);
 
     // An invalid mode must not touch the datapath flags.
     let resp = client
@@ -1288,7 +1295,72 @@ async fn test_mode_switch_updates_datapath_flags() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 400);
-    assert_eq!(writes(), vec![OFFLOAD_RULE, 0, OFFLOAD_ALL, OFFLOAD_RULE]);
+    assert_eq!(writes(), vec![OFFLOAD_RULE, GLOBAL, DIRECT, OFFLOAD_RULE]);
+}
+
+/// A custom mode lists after the built-ins, switches like Rule (same offload,
+/// no override) and carries its id to the datapath flags.
+#[tokio::test]
+async fn test_custom_mode_list_switch_and_flags() {
+    let mut config = test_config();
+    config.experimental.clash_api.mode_list = vec!["Rule".into(), "Work".into(), "Home".into()];
+    let app = spawn_app_with_config(config, "", "").await;
+    let client = http_client();
+    use honk_ebpf_common::{
+        DATAPATH_FLAG_MODE_SHIFT as SHIFT, DATAPATH_FLAG_OFFLOAD_RULE_DIRECT as OFFLOAD_RULE,
+    };
+
+    let body: serde_json::Value = client
+        .get(app.url("/configs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        body["mode-list"],
+        serde_json::json!(["Rule", "Global", "Direct", "Work", "Home"])
+    );
+
+    let resp = client
+        .patch(app.url("/configs"))
+        .json(&serde_json::json!({"mode": "home"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+    assert_eq!(app.state.mode_state.read().mode, "Home");
+    assert_eq!(
+        app.ebpf_datapath_flags_writes.lock().last().copied(),
+        Some(OFFLOAD_RULE | 4 << SHIFT)
+    );
+    assert_eq!(
+        app.state
+            .mode_state
+            .read()
+            .override_outbound("proxy", false, true),
+        "proxy"
+    );
+
+    let resp = client
+        .patch(app.url("/configs"))
+        .json(&serde_json::json!({"mode": "Office"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(app.state.mode_state.read().mode, "Home");
+
+    let reopened = CacheDb::open(Arc::new(StateDb::open(&app.data_dir).unwrap())).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while reopened.load_clash_mode().as_deref() != Some("Home") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "state db point-write durability bound exceeded"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]

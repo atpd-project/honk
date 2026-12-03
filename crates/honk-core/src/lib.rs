@@ -1279,6 +1279,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
+    #[cfg(all(target_os = "android", feature = "ebpf"))]
+    honk_outbound::util::set_wan_device(detect_default_interface().as_deref());
 
     #[cfg(feature = "ebpf")]
     let bpf_object_bytes = if cli.mock_ebpf {

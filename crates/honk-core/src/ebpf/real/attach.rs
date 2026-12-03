@@ -35,17 +35,21 @@ impl RealEbpfBackend {
         kernel::require_supported()?;
         layout::validate_object(obj)?;
         crate::raise_memlock_rlimit();
-        let (kernel_data, kernel_btf) = btf::load_kernel()?;
+        let btf_task = std::thread::spawn(btf::load_kernel);
+        let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
+        let tcp_daens_netns_cookie = crate::daens::daens_netns_cookie()?;
+        let ipv6_sockets_available =
+            u8::from(crate::netlink::ipv6_socket_available().context("probe IPv6 socket family")?);
+        let tc_attach_mode = bindings::detect_tc_attach_mode()?;
+        let (kernel_data, kernel_btf) = btf_task
+            .join()
+            .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
         let process_name_offsets = process_name::detect(&kernel_data);
         let pname_mode = if cfg!(target_os = "android") {
             process_name::PnameCaptureMode::Comm
         } else {
             process_name::select_capture_mode(obj, &kernel_btf, process_name_offsets)
         };
-        let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
-        let tcp_daens_netns_cookie = crate::daens::daens_netns_cookie()?;
-        let ipv6_sockets_available =
-            u8::from(crate::netlink::ipv6_socket_available().context("probe IPv6 socket family")?);
 
         info!("Loading eBPF programs ({} bytes)", obj.len());
         let (dae0_ifindex, dae0peer_ifindex, dae0peer_mac) =
@@ -221,8 +225,8 @@ impl RealEbpfBackend {
             .map_err(|error| anyhow::anyhow!("required socket identity capture: {error}"))?;
         let cgroup_file = std::fs::File::open(&cgroup_path)
             .map_err(|e| anyhow::anyhow!("open cgroup {}: {}", cgroup_path, e))?;
-        if !cfg!(target_os = "android") {
-            let (create_name, cg_addr_names) = match pname_mode {
+        let cgroup_names = if !cfg!(target_os = "android") {
+            Some(match pname_mode {
                 process_name::PnameCaptureMode::Argv0 => (
                     "tproxy_wan_cg_sock_create",
                     [
@@ -241,16 +245,49 @@ impl RealEbpfBackend {
                         "tproxy_wan_cg_sendmsg6_comm",
                     ],
                 ),
-            };
+            })
+        } else {
+            None
+        };
+        let mut extra_preload: Vec<&'static str> = vec![
+            "honk_tcp_passive",
+            "dae0_ingress",
+            "dae0peer_ingress",
+            "tproxy_sk_lookup",
+        ];
+        if let Some((create_name, cg_addr_names)) = cgroup_names {
+            extra_preload.push(create_name);
+            extra_preload.extend_from_slice(&cg_addr_names);
+        }
+        let (tc_batch, mut extra_results) =
+            bindings::load_tc_and_extras(&mut bpf, programs, &extra_preload);
+        if let Some((create_name, cg_addr_names)) = cgroup_names {
+            if let Some(Err(error)) = extra_results.remove(create_name) {
+                return Err(anyhow::anyhow!(
+                    "required socket identity program {create_name} load: {error}"
+                ));
+            }
+            for name in cg_addr_names {
+                if let Some(Err(error)) = extra_results.remove(name) {
+                    return Err(anyhow::anyhow!(
+                        "required socket identity program {name} load: {error}"
+                    ));
+                }
+            }
             let p: &mut aya::programs::CgroupSock = bpf
                 .program_mut(create_name)
                 .and_then(|p| p.try_into().ok())
                 .ok_or_else(|| {
                     anyhow::anyhow!("required socket identity program {} not found", create_name)
                 })?;
-            p.load().map_err(|error| {
-                anyhow::anyhow!("required socket identity program {create_name} load: {error}")
-            })?;
+            match p.load() {
+                Ok(()) | Err(aya::programs::ProgramError::AlreadyLoaded) => {}
+                Err(error) => {
+                    return Err(anyhow::anyhow!(
+                        "required socket identity program {create_name} load: {error}"
+                    ));
+                }
+            }
             #[cfg(target_os = "android")]
             let attach_mode = aya::programs::CgroupAttachMode::AllowMultiple;
             #[cfg(not(target_os = "android"))]
@@ -266,9 +303,14 @@ impl RealEbpfBackend {
                     .ok_or_else(|| {
                         anyhow::anyhow!("required socket identity program {} not found", name)
                     })?;
-                p.load().map_err(|error| {
-                    anyhow::anyhow!("required socket identity program {name} load: {error}")
-                })?;
+                match p.load() {
+                    Ok(()) | Err(aya::programs::ProgramError::AlreadyLoaded) => {}
+                    Err(error) => {
+                        return Err(anyhow::anyhow!(
+                            "required socket identity program {name} load: {error}"
+                        ));
+                    }
+                }
                 #[cfg(target_os = "android")]
                 let attach_mode = aya::programs::CgroupAttachMode::AllowMultiple;
                 #[cfg(not(target_os = "android"))]
@@ -299,7 +341,7 @@ impl RealEbpfBackend {
             .map_err(|e| anyhow::anyhow!("OUTBOUND_CONNECTIVITY_MAP init: {e}"))?;
         }
 
-        let bindings = bindings::InterfaceBindings::preload(&mut bpf, programs)?;
+        let bindings = bindings::InterfaceBindings::from_preloaded(tc_attach_mode, tc_batch)?;
 
         info!("eBPF loaded and attached");
 

@@ -113,10 +113,7 @@ impl ProgramLoader {
         let loader = Arc::clone(self);
         Box::new(move || {
             let mut object = loader.object.lock();
-            programs
-                .into_iter()
-                .map(|program| (program, PreparedTcProgram::load(&mut object, program)))
-                .collect()
+            super::bindings::load_tc_batch(&mut object, &programs)
         })
     }
 

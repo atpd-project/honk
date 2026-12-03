@@ -74,101 +74,143 @@ fn netns_with_daens_restores_namespace() {
     assert_eq!(before, after);
 }
 
-const RTM_GETRULE: u16 = 34;
-const NLM_F_DUMP: u16 = 0x300;
-const NLMSG_DONE: u16 = 3;
-
-/// Dump (fwmark, fwmask, table) of every rule in the current namespace.
-fn rule_dump(nl: &mut NlSock) -> io::Result<Vec<(u32, u32, u32)>> {
-    nl.seq += 1;
-    let seq = nl.seq;
-    let mut buf = Vec::with_capacity(32);
-    buf.extend_from_slice(&[0u8; 4]);
-    buf.extend_from_slice(&RTM_GETRULE.to_ne_bytes());
-    buf.extend_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
-    buf.extend_from_slice(&seq.to_ne_bytes());
-    buf.extend_from_slice(&0u32.to_ne_bytes());
-    buf.extend_from_slice(&[0u8; 12]); // fib_rule_hdr
-    let len = buf.len() as u32;
-    buf[0..4].copy_from_slice(&len.to_ne_bytes());
-    nl.send_datagram(&buf)?;
-    let mut out = Vec::new();
-    let mut resp = vec![0u8; 8192];
-    'outer: loop {
-        let n = nl.recv_one(&mut resp)?;
-        let mut off = 0usize;
-        while off + 16 <= n {
-            let hlen = u32::from_ne_bytes(resp[off..off + 4].try_into().unwrap()) as usize;
-            let htype = u16::from_ne_bytes(resp[off + 4..off + 6].try_into().unwrap());
-            let hflags = u16::from_ne_bytes(resp[off + 6..off + 8].try_into().unwrap());
-            let hseq = u32::from_ne_bytes(resp[off + 8..off + 12].try_into().unwrap());
-            if hlen < 16 || off + hlen > n {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "malformed netlink message header",
-                ));
-            }
-            if hseq == seq {
-                if hflags & NLM_F_DUMP_INTR != 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "rule dump interrupted by table change",
-                    ));
-                }
-                match htype {
-                    NLMSG_DONE => break 'outer,
-                    NLMSG_ERROR => {
-                        if hlen < 20 {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "short NLMSG_ERROR",
-                            ));
-                        }
-                        let err = i32::from_ne_bytes(resp[off + 16..off + 20].try_into().unwrap());
-                        if err != 0 {
-                            return Err(io::Error::from_raw_os_error(-err));
-                        }
-                        break 'outer;
-                    }
-                    RTM_NEWRULE if hlen >= 16 + 12 => {
-                        let hdr = &resp[off + 16..off + hlen];
-                        let mut table = u32::from(hdr[4]);
-                        let mut mark = 0u32;
-                        let mut mask = 0u32;
-                        let mut aoff = 12;
-                        while aoff + 4 <= hdr.len() {
-                            let alen = u16::from_ne_bytes(hdr[aoff..aoff + 2].try_into().unwrap())
-                                as usize;
-                            let atype =
-                                u16::from_ne_bytes(hdr[aoff + 2..aoff + 4].try_into().unwrap());
-                            if alen < 4 || aoff + alen > hdr.len() {
-                                break;
-                            }
-                            let payload = &hdr[aoff + 4..aoff + alen];
-                            if payload.len() == 4 {
-                                let v = u32::from_ne_bytes(payload.try_into().unwrap());
-                                match atype {
-                                    FRA_FWMARK => mark = v,
-                                    FRA_FWMASK => mask = v,
-                                    FRA_TABLE => table = v,
-                                    _ => {}
-                                }
-                            }
-                            aoff += align(alen);
-                        }
-                        out.push((mark, mask, table));
-                    }
-                    _ => {}
-                }
-            }
-            let next = align(hlen);
-            if next == 0 {
-                break;
-            }
-            off += next;
-        }
+fn rule_message(header: [u8; 12], attrs: &[(u16, Attr)]) -> Vec<u8> {
+    let mut msg = header.to_vec();
+    for (ty, attr) in attrs {
+        put_attr(&mut msg, *ty, attr);
     }
-    Ok(out)
+    msg
+}
+
+#[test]
+fn rule_parser_reads_wide_tables_and_selectors() {
+    // netd's per-network table 1003 leaves RT_TABLE_COMPAT (252) in the header.
+    let mut header = [0u8; 12];
+    header[0] = FAM_V4;
+    header[4] = 252;
+    header[7] = FR_ACT_TO_TBL;
+    let uid_range = [0u32, 99_999]
+        .iter()
+        .flat_map(|v| v.to_ne_bytes())
+        .collect();
+    let msg = rule_message(
+        header,
+        &[
+            (FRA_PRIORITY, Attr::U32(13_000)),
+            (FRA_TABLE, Attr::U32(1003)),
+            (FRA_FWMARK, Attr::U32(0)),
+            (FRA_FWMASK, Attr::U32(0x2_0000)),
+            (FRA_IIFNAME, Attr::Str("lo".into())),
+            (FRA_UID_RANGE, Attr::Bytes(uid_range)),
+            (FRA_SUPPRESS_PREFIXLEN, Attr::U32(u32::MAX)),
+        ],
+    );
+    let rule = parse_rule(&msg).unwrap();
+    assert_eq!(
+        rule,
+        RuleSnapshot {
+            priority: 13_000,
+            action: FR_ACT_TO_TBL,
+            table: 1003,
+            fwmask: 0x2_0000,
+            iifname: Some("lo".into()),
+            uid_range: Some((0, 99_999)),
+            ..Default::default()
+        }
+    );
+
+    // A mark without a mask matches all bits; a suppressor and a port range are kept.
+    let msg = rule_message(
+        header,
+        &[
+            (FRA_FWMARK, Attr::U32(0x64)),
+            (FRA_SUPPRESS_PREFIXLEN, Attr::U32(0)),
+            (FRA_DPORT_RANGE, Attr::U32(0x0035_0035)),
+        ],
+    );
+    let rule = parse_rule(&msg).unwrap();
+    assert_eq!((rule.fwmark, rule.fwmask), (0x64, u32::MAX));
+    assert_eq!(rule.suppress_prefixlen, Some(0));
+    assert!(rule.other_selector);
+    assert_eq!(rule.table, 252);
+    assert!(parse_rule(&header[..8]).is_err());
+}
+
+#[test]
+fn default_route_parser_keeps_table_type_oif_and_metric() {
+    let rtmsg = |dst_len: u8, kind: u8| {
+        let mut msg = vec![FAM_V4, dst_len, 0, 0, 252, 4, 0, kind];
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        msg
+    };
+    let mut msg = rtmsg(0, RTN_UNICAST);
+    put_attr(&mut msg, RTA_TABLE, &Attr::U32(1021));
+    put_attr(&mut msg, RTA_OIF, &Attr::U32(21));
+    put_attr(&mut msg, RTA_PRIORITY, &Attr::U32(5));
+    put_attr(&mut msg, RTA_GATEWAY, &Attr::Bytes(vec![192, 168, 90, 1]));
+    assert_eq!(
+        parse_default_route(&msg),
+        Some(DefaultRoute {
+            table: 1021,
+            kind: RTN_UNICAST,
+            oif: Some(21),
+            metric: 5,
+        })
+    );
+    let unreachable = rtmsg(0, 7);
+    assert_eq!(
+        parse_default_route(&unreachable),
+        Some(DefaultRoute {
+            table: 252,
+            kind: 7,
+            oif: None,
+            metric: 0,
+        })
+    );
+    assert_eq!(parse_default_route(&rtmsg(24, RTN_UNICAST)), None);
+}
+
+#[test]
+fn dump_datagram_walks_messages_until_done() {
+    let message = |kind: u16, seq: u32, payload: &[u8]| {
+        let mut buf = ((16 + payload.len()) as u32).to_ne_bytes().to_vec();
+        buf.extend_from_slice(&kind.to_ne_bytes());
+        buf.extend_from_slice(&0u16.to_ne_bytes());
+        buf.extend_from_slice(&seq.to_ne_bytes());
+        buf.extend_from_slice(&0u32.to_ne_bytes());
+        buf.extend_from_slice(payload);
+        buf.resize(align(buf.len()), 0);
+        buf
+    };
+    let mut datagram = message(RTM_NEWRULE, 7, &[0u8; 12]);
+    datagram.extend(message(RTM_NEWRULE, 7, &[0u8; 12]));
+    let mut seen = Vec::new();
+    assert!(
+        !parse_dump_datagram(&datagram, 7, |kind, msg| {
+            seen.push((kind, msg.len()));
+            Ok(())
+        })
+        .unwrap()
+    );
+    assert_eq!(seen, [(RTM_NEWRULE, 12), (RTM_NEWRULE, 12)]);
+    datagram.extend(message(NLMSG_DONE, 7, &0i32.to_ne_bytes()));
+    assert!(parse_dump_datagram(&datagram, 7, |_, _| Ok(())).unwrap());
+    let error = message(NLMSG_ERROR, 7, &(-libc::EPERM).to_ne_bytes());
+    assert_eq!(
+        parse_dump_datagram(&error, 7, |_, _| Ok(()))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EPERM)
+    );
+}
+
+/// (fwmark, fwmask, table) of every IPv4 rule in the current namespace.
+fn rule_dump(nl: &mut NlSock) -> io::Result<Vec<(u32, u32, u32)>> {
+    Ok(nl
+        .dump_rules(FAM_V4)?
+        .into_iter()
+        .map(|rule| (rule.fwmark, rule.fwmask, rule.table))
+        .collect())
 }
 
 /// Root-only roundtrip over every NlSock op the engine uses. Run with:

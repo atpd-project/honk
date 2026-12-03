@@ -862,9 +862,10 @@ impl EbpfBackend for MockEbpfBackend {
         let owned = self
             .bound_interfaces
             .iter()
-            .map(|(binding, id, fd)| Ok((binding.clone(), *id, fd.try_clone()?)))
+            .map(|(binding, id, link)| Ok((binding.clone(), *id, link.try_clone()?)))
             .collect::<std::io::Result<_>>()?;
         Ok(ebpf::interface::BindingSnapshot {
+            mode: ebpf::interface::TcAttachMode::Tcx,
             programs: Vec::new(),
             owned,
         })
@@ -886,7 +887,7 @@ impl EbpfBackend for MockEbpfBackend {
     fn commit_interface_bindings(
         &mut self,
         commit: ebpf::interface::BindingCommit,
-    ) -> Vec<std::os::fd::OwnedFd> {
+    ) -> Vec<ebpf::interface::RetiredLink> {
         self.binding_commits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         commit.apply_to(&mut self.bound_interfaces)

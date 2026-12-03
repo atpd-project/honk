@@ -729,8 +729,6 @@ fn local_ip_interface_never_names_a_refused_root() {
 
 #[test]
 fn commit_replaces_existing_add_and_ignores_missing_removals() {
-    use std::os::fd::AsRawFd;
-
     use Direction::{Egress, Ingress};
     use TcProgram::{LanEgressL2, LanIngressL2, WanEgressL2, WanIngressL3};
 
@@ -740,12 +738,12 @@ fn commit_replaces_existing_add_and_ignores_missing_removals() {
         program,
         interface: format!("v{index}"),
     };
-    let fd = || -> OwnedFd { std::fs::File::open("/dev/null").unwrap().into() };
+    let fd = || -> OwnedLink { OwnedLink::Tcx(std::fs::File::open("/dev/null").unwrap().into()) };
 
     let old = binding(2, Ingress, LanIngressL2);
     let other = binding(3, Egress, LanEgressL2);
     let mut owned = vec![(old.clone(), 10, fd()), (other.clone(), 11, fd())];
-    let first_fd = owned[0].2.as_raw_fd();
+    let first_fd = owned[0].2.tcx_raw_fd().unwrap();
     let updated = binding(2, Ingress, WanIngressL3);
     let commit = BindingCommit {
         add: vec![(updated.clone(), 12, fd())],
@@ -762,7 +760,7 @@ fn commit_replaces_existing_add_and_ignores_missing_removals() {
     );
     let closed = commit.apply_to(&mut owned);
     assert_eq!(closed.len(), 1);
-    assert_eq!(closed[0].as_raw_fd(), first_fd);
+    assert_eq!(closed[0].tcx_raw_fd(), Some(first_fd));
     assert_eq!(owned.len(), 2);
     assert_eq!(owned[0].0, updated);
     assert_eq!(owned[0].1, 12);
@@ -782,4 +780,22 @@ fn commit_replaces_existing_add_and_ignores_missing_removals() {
     assert_eq!(owned.len(), 1);
     assert_eq!(owned[0].0.key(), other.key());
     assert!(BindingCommit::default().is_empty());
+
+    let cls_binding = binding(4, Ingress, LanIngressL2);
+    let cls = ClsactBinding {
+        ifindex: cls_binding.ifindex,
+        direction: Ingress,
+        handle: 0x484b_0001,
+        priority: 1,
+    };
+    let cloned = OwnedLink::Clsact(cls).try_clone().unwrap();
+    assert!(cloned.tcx_raw_fd().is_none());
+    drop(cloned);
+    let mut cls_owned = vec![(cls_binding.clone(), cls.handle, OwnedLink::Clsact(cls))];
+    let cls_commit = BindingCommit {
+        reprogram: vec![(cls_binding.ifindex, Ingress, WanIngressL3)],
+        ..BindingCommit::default()
+    };
+    assert!(cls_commit.apply_to(&mut cls_owned).is_empty());
+    assert_eq!(cls_owned[0].0.program, WanIngressL3);
 }

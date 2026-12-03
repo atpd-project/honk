@@ -1,11 +1,12 @@
 use super::*;
-use crate::ebpf::interface::{Binding, Direction};
+use crate::ebpf::interface::{Binding, Direction, OwnedLink};
 use crate::ebpf::{
     DatapathAttachment, DatapathCheck, DatapathKind, DatapathObservation, DatapathObservationError,
     DatapathProgram, MAX_DATAPATH_ATTACHMENTS, MAX_DATAPATH_PROGRAMS, VpnServerBypassObservation,
 };
 use aya::maps::IterableMap;
 use aya::programs::{ProgramError, links::FdLink};
+use std::os::fd::AsRawFd;
 
 impl RealEbpfBackend {
     pub(super) fn observe_backend(&self) -> DatapathObservation {
@@ -109,8 +110,8 @@ impl RealEbpfBackend {
         let bound = owned
             .iter()
             .take(MAX_DATAPATH_ATTACHMENTS)
-            .map(|(binding, link_id, fd)| {
-                observe_binding(binding, *link_id, fd.as_raw_fd(), &result.loaded_programs)
+            .map(|(binding, link_id, link)| {
+                observe_binding(binding, *link_id, link, &result.loaded_programs)
             })
             .chain(dae0)
             .collect::<Vec<_>>();
@@ -139,64 +140,131 @@ impl RealEbpfBackend {
     }
 }
 
-/// An owned interface binding: the held link must be the one the owner
-/// recorded, on the same interface index, and on that interface's chain.
+/// An owned interface binding: the held link or clsact filter must match the
+/// recorded program on that interface's chain.
 fn observe_binding(
     binding: &Binding,
     link_id: u32,
-    link: RawFd,
+    link: &OwnedLink,
     programs: &[DatapathProgram],
 ) -> anyhow::Result<DatapathAttachment> {
-    let info = bindings::link_info(link)?;
-    anyhow::ensure!(
-        info.id == link_id
-            && info.ifindex == binding.ifindex.get()
-            && info.attach_type == bindings::tcx_attach_type(binding.direction),
-        "interface identity changed during observation"
-    );
-    let program = programs
-        .iter()
-        .find(|program| program.id == info.program_id)
-        .ok_or_else(|| anyhow::anyhow!("hook program is not owned"))?;
-    let verified = bindings::query_chain(binding.ifindex.get(), binding.direction)
-        .map_err(|error| anyhow::anyhow!("query TCX chain: {error}"))?
-        .contains_link(link_id);
-    Ok(DatapathAttachment {
-        program: program.name.clone(),
-        interface: binding.interface.clone(),
-        egress: binding.direction == Direction::Egress,
-        state: if verified {
-            DatapathCheck::Verified
-        } else {
-            DatapathCheck::Absent
-        },
-    })
+    match link {
+        OwnedLink::Tcx(fd) => {
+            let info = bindings::link_info(fd.as_raw_fd())?;
+            anyhow::ensure!(
+                info.id == link_id
+                    && info.ifindex == binding.ifindex.get()
+                    && info.attach_type == bindings::tcx_attach_type(binding.direction),
+                "interface identity changed during observation"
+            );
+            let program = programs
+                .iter()
+                .find(|program| program.id == info.program_id)
+                .ok_or_else(|| anyhow::anyhow!("hook program is not owned"))?;
+            let verified = bindings::query_chain(binding.ifindex.get(), binding.direction)
+                .map_err(|error| anyhow::anyhow!("query TCX chain: {error}"))?
+                .contains_link(link_id);
+            Ok(DatapathAttachment {
+                program: program.name.clone(),
+                interface: binding.interface.clone(),
+                egress: binding.direction == Direction::Egress,
+                state: if verified {
+                    DatapathCheck::Verified
+                } else {
+                    DatapathCheck::Absent
+                },
+            })
+        }
+        OwnedLink::Clsact(cls) => {
+            anyhow::ensure!(
+                cls.handle == link_id
+                    && cls.ifindex == binding.ifindex
+                    && cls.direction == binding.direction,
+                "clsact binding identity mismatch during observation"
+            );
+            let program_name = binding.program.name();
+            let program = programs
+                .iter()
+                .find(|program| program.name == program_name)
+                .ok_or_else(|| anyhow::anyhow!("hook program is not owned"))?;
+            let verified = bindings::clsact_has(
+                binding.ifindex.get(),
+                binding.direction,
+                cls.handle,
+                cls.priority,
+                program.id,
+            )
+            .map_err(|error| anyhow::anyhow!("query clsact filters: {error}"))?;
+            Ok(DatapathAttachment {
+                program: program.name.clone(),
+                interface: binding.interface.clone(),
+                egress: binding.direction == Direction::Egress,
+                state: if verified {
+                    DatapathCheck::Verified
+                } else {
+                    DatapathCheck::Absent
+                },
+            })
+        }
+    }
 }
 
-/// The dae0 ingress link is an Aya link: its IDs come from Aya, the chain from
-/// the same private query.
+/// The dae0 ingress link: TCX FdLink or netlink clsact filter.
 fn observe_dae0(
-    link: &aya::programs::tc::SchedClassifierLink,
+    link: &InternalTcLink,
     programs: &[DatapathProgram],
 ) -> anyhow::Result<DatapathAttachment> {
     let ifindex = nix::net::if_::if_nametoindex("dae0")?;
-    let fd: &FdLink = link.try_into()?;
-    let info = fd.info()?;
-    let program = programs
-        .iter()
-        .find(|program| program.id == info.program_id())
-        .ok_or_else(|| anyhow::anyhow!("hook program is not owned"))?;
-    let verified = bindings::query_chain(ifindex, Direction::Ingress)
-        .map_err(|error| anyhow::anyhow!("query TCX chain: {error}"))?
-        .contains_link(info.id());
-    Ok(DatapathAttachment {
-        program: program.name.clone(),
-        interface: "dae0".to_owned(),
-        egress: false,
-        state: if verified {
-            DatapathCheck::Verified
-        } else {
-            DatapathCheck::Absent
-        },
-    })
+    match link {
+        InternalTcLink::Tcx(link) => {
+            let fd: &FdLink = link.try_into()?;
+            let info = fd.info()?;
+            let program = programs
+                .iter()
+                .find(|program| program.id == info.program_id())
+                .ok_or_else(|| anyhow::anyhow!("hook program is not owned"))?;
+            let verified = bindings::query_chain(ifindex, Direction::Ingress)
+                .map_err(|error| anyhow::anyhow!("query TCX chain: {error}"))?
+                .contains_link(info.id());
+            Ok(DatapathAttachment {
+                program: program.name.clone(),
+                interface: "dae0".to_owned(),
+                egress: false,
+                state: if verified {
+                    DatapathCheck::Verified
+                } else {
+                    DatapathCheck::Absent
+                },
+            })
+        }
+        InternalTcLink::Clsact {
+            ifindex: held_ifindex,
+            prog_id,
+            handle,
+            priority,
+            ..
+        } => {
+            anyhow::ensure!(
+                ifindex == held_ifindex.get(),
+                "dae0 ifindex changed during observation"
+            );
+            let program = programs
+                .iter()
+                .find(|program| program.id == *prog_id)
+                .ok_or_else(|| anyhow::anyhow!("hook program is not owned"))?;
+            let verified =
+                bindings::clsact_has(ifindex, Direction::Ingress, *handle, *priority, *prog_id)
+                    .map_err(|error| anyhow::anyhow!("query clsact filters: {error}"))?;
+            Ok(DatapathAttachment {
+                program: program.name.clone(),
+                interface: "dae0".to_owned(),
+                egress: false,
+                state: if verified {
+                    DatapathCheck::Verified
+                } else {
+                    DatapathCheck::Absent
+                },
+            })
+        }
+    }
 }

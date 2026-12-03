@@ -203,9 +203,9 @@ jobs:
           - lane: floor
             timeout: 45
             command: .github/ci/run-vm-gate.sh floor
-          - lane: android61-map
-            timeout: 15
-            command: .github/ci/run-android61-map-gate.sh
+          - lane: android61-full
+            timeout: 65
+            command: .github/ci/run-android61-full-gate.sh
     env:
       CARGO_BUILD_JOBS: 2
       CARGO_PROFILE_TEST_DEBUG: 0

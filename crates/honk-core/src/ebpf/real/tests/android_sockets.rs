@@ -4,8 +4,9 @@ use honk_outbound::util::SocketRegistrar as _;
 use std::time::Duration;
 
 #[test]
-#[ignore = "requires disposable VM, root, TCX and an eBPF object"]
+#[ignore = "requires disposable VM, root, and an eBPF object"]
 fn owned_sockets_bypass_before_tuple_publication_without_identity_hooks() {
+    use crate::ebpf::interface::{ClsactBinding, Direction, OwnedLink, TcAttachMode};
     kernel::require_supported().unwrap();
     let expected = std::env::var("HONK_CI_EXPECTED_KERNEL").unwrap();
     assert_eq!(
@@ -19,6 +20,7 @@ fn owned_sockets_bypass_before_tuple_publication_without_identity_hooks() {
         let mut netlink = crate::netlink::NlSock::new().unwrap();
         let (lo, _) = netlink.get_link("lo").unwrap();
         netlink.set_link_up(lo, true).unwrap();
+        let mode = crate::ebpf::real::bindings::detect_tc_attach_mode().unwrap();
         let param = DaeParam {
             control_plane_pid: std::process::id(),
             dae_socket_mark: DAE_BYPASS_MARK,
@@ -52,16 +54,45 @@ fn owned_sockets_bypass_before_tuple_publication_without_identity_hooks() {
             .unwrap()
             .try_into()
             .unwrap();
-        let id = program
-            .attach(
-                c"lo",
-                aya::programs::tc::TcAttach::Tcx {
-                    attach_type: aya::programs::TcAttachType::Egress,
-                    order: Default::default(),
-                },
-            )
-            .unwrap();
-        let _link = program.take_link(id).unwrap();
+        let _tc_guard: Box<dyn std::any::Any> = match mode {
+            TcAttachMode::Tcx => {
+                let id = program
+                    .attach(
+                        c"lo",
+                        aya::programs::tc::TcAttach::Tcx {
+                            attach_type: aya::programs::TcAttachType::Egress,
+                            order: Default::default(),
+                        },
+                    )
+                    .unwrap();
+                Box::new(program.take_link(id).unwrap())
+            }
+            TcAttachMode::Clsact => {
+                let fd = program.fd().unwrap().as_fd().as_raw_fd();
+                let handle = crate::ebpf::real::bindings::next_clsact_handle();
+                netlink.tc_ensure_clsact(lo).unwrap();
+                netlink
+                    .tc_attach_bpf(
+                        lo,
+                        false,
+                        fd,
+                        "honk_wan_egress_l2",
+                        crate::ebpf::real::bindings::HONK_CLSACT_PRIORITY,
+                        handle,
+                        true,
+                    )
+                    .unwrap();
+                Box::new(
+                    OwnedLink::Clsact(ClsactBinding {
+                        ifindex: std::num::NonZeroU32::new(lo).unwrap(),
+                        direction: Direction::Egress,
+                        handle,
+                        priority: crate::ebpf::real::bindings::HONK_CLSACT_PRIORITY,
+                    })
+                    .into_retired(),
+                )
+            }
+        };
         let mut received = [0u8; 8];
         let sender =
             socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
@@ -106,8 +137,8 @@ fn owned_sockets_bypass_before_tuple_publication_without_identity_hooks() {
         let (_accepted6, _) = tcp6.accept().unwrap();
         assert_unpublished(&backend);
 
-        // A downstream SHOT distinguishes terminating PASS from TCX NEXT.
-        let sentinel = append_drop_sentinel(lo);
+        // A downstream SHOT distinguishes terminating PASS from TCX/clsact NEXT.
+        let sentinel = append_drop_sentinel(lo, mode);
         sender
             .send_to(b"final", &udp.local_addr().unwrap().into())
             .unwrap();
@@ -224,7 +255,11 @@ fn publish_fallback(backend: &mut RealEbpfBackend, fallback: &str) {
     backend.publish_routing_plan(&plan, &[]).unwrap();
 }
 
-fn append_drop_sentinel(ifindex: u32) -> std::os::fd::OwnedFd {
+fn append_drop_sentinel(
+    ifindex: u32,
+    mode: crate::ebpf::interface::TcAttachMode,
+) -> Box<dyn std::any::Any> {
+    use crate::ebpf::interface::{ClsactBinding, Direction, OwnedLink, TcAttachMode};
     use aya_obj::generated::{BPF_F_AFTER, bpf_attach_type, bpf_attr, bpf_cmd, bpf_prog_type};
     use std::os::fd::FromRawFd as _;
     let program = raw_bpf::load_program(
@@ -235,13 +270,43 @@ fn append_drop_sentinel(ifindex: u32) -> std::os::fd::OwnedFd {
         ],
     )
     .unwrap();
-    let mut create: bpf_attr = unsafe { core::mem::zeroed() };
-    create.link_create.__bindgen_anon_1.prog_fd = program.as_raw_fd() as u32;
-    create.link_create.__bindgen_anon_2.target_ifindex = ifindex;
-    create.link_create.attach_type = bpf_attach_type::BPF_TCX_EGRESS as u32;
-    create.link_create.flags = BPF_F_AFTER;
-    let link = unsafe { syscall::bpf_syscall(bpf_cmd::BPF_LINK_CREATE as _, &mut create) }.unwrap();
-    unsafe { std::os::fd::OwnedFd::from_raw_fd(link as i32) }
+    match mode {
+        TcAttachMode::Tcx => {
+            let mut create: bpf_attr = unsafe { core::mem::zeroed() };
+            create.link_create.__bindgen_anon_1.prog_fd = program.as_raw_fd() as u32;
+            create.link_create.__bindgen_anon_2.target_ifindex = ifindex;
+            create.link_create.attach_type = bpf_attach_type::BPF_TCX_EGRESS as u32;
+            create.link_create.flags = BPF_F_AFTER;
+            let link = unsafe { syscall::bpf_syscall(bpf_cmd::BPF_LINK_CREATE as _, &mut create) }
+                .unwrap();
+            Box::new(unsafe { std::os::fd::OwnedFd::from_raw_fd(link as i32) })
+        }
+        TcAttachMode::Clsact => {
+            let priority = crate::ebpf::real::bindings::HONK_CLSACT_PRIORITY + 1;
+            let handle = 0x484b_ff01;
+            let mut nl = crate::netlink::NlSock::new().unwrap();
+            nl.tc_ensure_clsact(ifindex).unwrap();
+            nl.tc_attach_bpf(
+                ifindex,
+                false,
+                program.as_raw_fd(),
+                "drop_sentinel",
+                priority,
+                handle,
+                true,
+            )
+            .unwrap();
+            Box::new(
+                OwnedLink::Clsact(ClsactBinding {
+                    ifindex: std::num::NonZeroU32::new(ifindex).unwrap(),
+                    direction: Direction::Egress,
+                    handle,
+                    priority,
+                })
+                .into_retired(),
+            )
+        }
+    }
 }
 
 fn assert_unpublished(backend: &RealEbpfBackend) {

@@ -56,12 +56,10 @@ impl RealEbpfBackend {
         let (kernel_data, kernel_btf) = btf_task
             .join()
             .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
-        let process_name_offsets = process_name::detect(&kernel_data);
-        let pname_mode = if cfg!(target_os = "android") {
-            process_name::PnameCaptureMode::Comm
-        } else {
-            process_name::select_capture_mode(obj, &kernel_btf, process_name_offsets)
-        };
+        let parsed_btf = btf::Btf::parse(&kernel_data);
+        let process_name_offsets = parsed_btf.as_ref().and_then(process_name::detect_from_btf);
+        #[cfg(feature = "native-api")]
+        let receive_trace_offsets = parsed_btf.as_ref().and_then(receive_trace::detect_from_btf);
 
         info!("Loading eBPF programs ({} bytes)", obj.len());
         let (dae0_ifindex, dae0peer_ifindex, dae0peer_mac) =
@@ -99,24 +97,6 @@ impl RealEbpfBackend {
             }
         };
 
-        let dae_param = DaeParam {
-            tproxy_port: tproxy_port.to_be() as u32,
-            dae0_ifindex,
-            wan_ifindex,
-            dae0peer_mac,
-            use_redirect_peer,
-            has_bpf_get_current_task: matches!(pname_mode, process_name::PnameCaptureMode::Argv0)
-                as u8,
-            dae_socket_mark: honk_outbound::util::bypass_mark(),
-            control_plane_pid: std::process::id(),
-            tcp_daens_netns_id,
-            local_ip,
-            ..Default::default()
-        };
-        debug!(
-            "PARAM: port={} dae0_ifindex={} local_ip={:#x}",
-            tproxy_port, dae0_ifindex, local_ip
-        );
         std::fs::create_dir_all(pin_root)?;
         let sequence_pin = pin_root.join(UDP_DECISION_SEQUENCE_MAP);
         if sequence_pin.try_exists()? {
@@ -129,38 +109,6 @@ impl RealEbpfBackend {
         // A stale pin must never hide a generation-owned map. Persistent
         // allocators are opened separately because generation reuse is forbidden.
         let _ = std::fs::remove_file(pin_root.join("LISTEN_SOCKET_MAP"));
-        let mut loader = EbpfLoader::new();
-        #[cfg(target_os = "android")]
-        loader.override_global("ANDROID_SOCKET_OWNERSHIP", &1u8, true);
-        loader
-            .btf(&kernel_btf)
-            .override_global("PARAM", &dae_param, true)
-            .override_global("WAN_IFINDEX", &wan_ifindex, true)
-            .override_global("DAE0PEER_IFINDEX", &dae0peer_ifindex, true)
-            .override_global("TCP_DAENS_NETNS_COOKIE", &tcp_daens_netns_cookie, true)
-            .override_global("IPV6_SOCKETS_AVAILABLE", &ipv6_sockets_available, true)
-            .map_pin_path(UDP_DECISION_SEQUENCE_MAP, sequence_pin.as_path());
-        if matches!(pname_mode, process_name::PnameCaptureMode::Argv0)
-            && let Some(offsets) = process_name_offsets.as_ref()
-        {
-            loader
-                .override_global("TASK_MM_OFFSET", &offsets.task_mm, true)
-                .override_global("MM_ARG_START_OFFSET", &offsets.mm_arg_start, true);
-        }
-        #[cfg(feature = "native-api")]
-        let receive_trace_offsets = receive_trace::detect(&kernel_data);
-        #[cfg(feature = "native-api")]
-        if let Some(offsets) = &receive_trace_offsets {
-            offsets.configure(&mut loader);
-        }
-        let mut bpf = loader.load(obj)?;
-        layout::validate_loaded_maps(&bpf)?;
-        layout::validate_socket_identity(&bpf)?;
-        syscall::validate_udp_decision_sequence_fd(syscall::map_raw_fd(
-            bpf.map(UDP_DECISION_SEQUENCE_MAP)
-                .ok_or_else(|| anyhow::anyhow!("UDP decision sequence map unavailable"))?,
-        ))?;
-        let retained_maps = programs::retain_consumer_maps(&mut bpf)?;
         for name in [
             "COOKIE_PID_MAP",
             "UDP_DECISION_EPOCH",
@@ -176,7 +124,138 @@ impl RealEbpfBackend {
                     .context(format!("remove obsolete eBPF map pin {name}")));
             }
         }
-        let retirement_grace_inner = retirement::init_retirement_grace(&mut bpf)?;
+
+        // Optimistically load once with Argv0 on Linux when task/mm offsets exist,
+        // avoiding a duplicate full ELF/BTF parse+load just to probe two helpers.
+        // Only if cgroup verification rejects those helpers do we fall back once to Comm.
+        let initial_pname_mode = if cfg!(target_os = "android") || process_name_offsets.is_none() {
+            process_name::PnameCaptureMode::Comm
+        } else {
+            process_name::PnameCaptureMode::Argv0
+        };
+        let mut pname_mode = initial_pname_mode;
+        let (
+            mut bpf,
+            retained_maps,
+            retirement_grace_inner,
+            tc_batch,
+            mut extra_results,
+            cgroup_names,
+        ) = loop {
+            let dae_param = DaeParam {
+                tproxy_port: tproxy_port.to_be() as u32,
+                dae0_ifindex,
+                wan_ifindex,
+                dae0peer_mac,
+                use_redirect_peer,
+                has_bpf_get_current_task: matches!(
+                    pname_mode,
+                    process_name::PnameCaptureMode::Argv0
+                ) as u8,
+                dae_socket_mark: honk_outbound::util::bypass_mark(),
+                control_plane_pid: std::process::id(),
+                tcp_daens_netns_id,
+                local_ip,
+                ..Default::default()
+            };
+            debug!(
+                "PARAM: port={} dae0_ifindex={} local_ip={:#x}",
+                tproxy_port, dae0_ifindex, local_ip
+            );
+
+            let mut loader = EbpfLoader::new();
+            #[cfg(target_os = "android")]
+            loader.override_global("ANDROID_SOCKET_OWNERSHIP", &1u8, true);
+            loader
+                .btf(&kernel_btf)
+                .override_global("PARAM", &dae_param, true)
+                .override_global("WAN_IFINDEX", &wan_ifindex, true)
+                .override_global("DAE0PEER_IFINDEX", &dae0peer_ifindex, true)
+                .override_global("TCP_DAENS_NETNS_COOKIE", &tcp_daens_netns_cookie, true)
+                .override_global("IPV6_SOCKETS_AVAILABLE", &ipv6_sockets_available, true)
+                .map_pin_path(UDP_DECISION_SEQUENCE_MAP, sequence_pin.as_path());
+            if matches!(pname_mode, process_name::PnameCaptureMode::Argv0)
+                && let Some(offsets) = process_name_offsets.as_ref()
+            {
+                loader
+                    .override_global("TASK_MM_OFFSET", &offsets.task_mm, true)
+                    .override_global("MM_ARG_START_OFFSET", &offsets.mm_arg_start, true);
+            }
+            #[cfg(feature = "native-api")]
+            if let Some(offsets) = &receive_trace_offsets {
+                offsets.configure(&mut loader);
+            }
+            let mut bpf = loader.load(obj)?;
+            layout::validate_loaded_maps(&bpf)?;
+            layout::validate_socket_identity(&bpf)?;
+            syscall::validate_udp_decision_sequence_fd(syscall::map_raw_fd(
+                bpf.map(UDP_DECISION_SEQUENCE_MAP)
+                    .ok_or_else(|| anyhow::anyhow!("UDP decision sequence map unavailable"))?,
+            ))?;
+            let retained_maps = programs::retain_consumer_maps(&mut bpf)?;
+            let retirement_grace_inner = retirement::init_retirement_grace(&mut bpf)?;
+
+            let cgroup_names = if !cfg!(target_os = "android") {
+                Some(match pname_mode {
+                    process_name::PnameCaptureMode::Argv0 => (
+                        "tproxy_wan_cg_sock_create",
+                        [
+                            "tproxy_wan_cg_connect4",
+                            "tproxy_wan_cg_connect6",
+                            "tproxy_wan_cg_sendmsg4",
+                            "tproxy_wan_cg_sendmsg6",
+                        ],
+                    ),
+                    process_name::PnameCaptureMode::Comm => (
+                        "tproxy_wan_cg_sock_create_comm",
+                        [
+                            "tproxy_wan_cg_connect4_comm",
+                            "tproxy_wan_cg_connect6_comm",
+                            "tproxy_wan_cg_sendmsg4_comm",
+                            "tproxy_wan_cg_sendmsg6_comm",
+                        ],
+                    ),
+                })
+            } else {
+                None
+            };
+            let mut extra_preload: Vec<&'static str> = vec![
+                "honk_tcp_passive",
+                "dae0_ingress",
+                "dae0peer_ingress",
+                "tproxy_sk_lookup",
+            ];
+            if let Some((create_name, cg_addr_names)) = cgroup_names {
+                extra_preload.push(create_name);
+                extra_preload.extend_from_slice(&cg_addr_names);
+            }
+            let (tc_batch, extra_results) =
+                bindings::load_tc_and_extras(&mut bpf, programs, &extra_preload);
+            if !cfg!(target_os = "android")
+                && pname_mode == process_name::PnameCaptureMode::Argv0
+                && (extra_results
+                    .get("tproxy_wan_cg_sock_create")
+                    .is_some_and(Result::is_err)
+                    || extra_results
+                        .get("tproxy_wan_cg_connect4")
+                        .is_some_and(Result::is_err))
+            {
+                debug!(
+                    "kernel argv capture unsupported in cgroup verifier; retrying with thread comm"
+                );
+                pname_mode = process_name::PnameCaptureMode::Comm;
+                continue;
+            }
+            break (
+                bpf,
+                retained_maps,
+                retirement_grace_inner,
+                tc_batch,
+                extra_results,
+                cgroup_names,
+            );
+        };
+
         let mut pinned_maps = StartupPins {
             root: pin_root,
             names: Vec::new(),
@@ -237,42 +316,6 @@ impl RealEbpfBackend {
             .map_err(|error| anyhow::anyhow!("required socket identity capture: {error}"))?;
         let cgroup_file = std::fs::File::open(&cgroup_path)
             .map_err(|e| anyhow::anyhow!("open cgroup {}: {}", cgroup_path, e))?;
-        let cgroup_names = if !cfg!(target_os = "android") {
-            Some(match pname_mode {
-                process_name::PnameCaptureMode::Argv0 => (
-                    "tproxy_wan_cg_sock_create",
-                    [
-                        "tproxy_wan_cg_connect4",
-                        "tproxy_wan_cg_connect6",
-                        "tproxy_wan_cg_sendmsg4",
-                        "tproxy_wan_cg_sendmsg6",
-                    ],
-                ),
-                process_name::PnameCaptureMode::Comm => (
-                    "tproxy_wan_cg_sock_create_comm",
-                    [
-                        "tproxy_wan_cg_connect4_comm",
-                        "tproxy_wan_cg_connect6_comm",
-                        "tproxy_wan_cg_sendmsg4_comm",
-                        "tproxy_wan_cg_sendmsg6_comm",
-                    ],
-                ),
-            })
-        } else {
-            None
-        };
-        let mut extra_preload: Vec<&'static str> = vec![
-            "honk_tcp_passive",
-            "dae0_ingress",
-            "dae0peer_ingress",
-            "tproxy_sk_lookup",
-        ];
-        if let Some((create_name, cg_addr_names)) = cgroup_names {
-            extra_preload.push(create_name);
-            extra_preload.extend_from_slice(&cg_addr_names);
-        }
-        let (tc_batch, mut extra_results) =
-            bindings::load_tc_and_extras(&mut bpf, programs, &extra_preload);
         if let Some((create_name, cg_addr_names)) = cgroup_names {
             if let Some(Err(error)) = extra_results.remove(create_name) {
                 return Err(anyhow::anyhow!(

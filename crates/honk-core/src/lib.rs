@@ -1489,6 +1489,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 
     #[cfg(feature = "ebpf")]
     let _dae0_guard;
+    #[cfg(feature = "ebpf")]
+    let mut daens_setup_task: Option<std::thread::JoinHandle<anyhow::Result<()>>> = None;
     if !mock_mode && !cfg!(target_os = "android") {
         // QUIC socket headroom: the default 208 KiB rmem/wmem caps a
         // ~1ms-RTT QUIC path at ~2 Gbps (setsockopt is clamped to 2×max).
@@ -1524,6 +1526,12 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 dae0_setup.ifindex()
             );
             _dae0_guard = Some(guard);
+            // Overlap dae0peer netns migration + daens route/sysctl setup with
+            // kernel BTF parsing and eBPF verification; ifindex stays invariant
+            // because the new netns contains only `lo`.
+            daens_setup_task = Some(std::thread::spawn(move || {
+                daens::setup_daens_namespace(startup_tproxy_mark, startup_tproxy_port)
+            }));
             let bpf_object_bytes = bpf_object_bytes
                 .as_deref()
                 .expect("real eBPF startup has phase-0 object bytes");
@@ -1568,23 +1576,17 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     if !mock_mode {
         #[cfg(feature = "ebpf")]
         {
-            // Attach dae0_ingress on dae0 (host namespace) first, while
-            // dae0peer is still in the host namespace as well.
+            // Attach dae0_ingress on dae0 in the host namespace, then ensure the
+            // concurrent daens namespace setup succeeded before attaching sk_lookup
+            // and dae0peer_ingress inside daens.
             ebpf_backend.attach_dae0_programs()?;
             info!("dae0 programs attached");
 
-            // Move dae0peer into daens and install the daens policy routing.
-            // The process itself never leaves the host netns; daens exists
-            // only as (a) the delivery environment for redirected packets
-            // (policy routing + sk_lookup + bpf_sk_assign), (b) the place
-            // where the dae0peer TC filter must be attached, and (c) the
-            // home of the TPROXY listener sockets and the DNS/UDP reply
-            // sockets (Go dae "listen and serve in dae netns" / "anyfrom"
-            // semantics).  Listener bind and reply-socket creation enter
-            // daens through scoped `with_daens_netns` switches; accepted
-            // connections are then handled — and upstream dials made — from
-            // ordinary host-netns worker threads.
-            daens::setup_daens_namespace(startup_tproxy_mark, startup_tproxy_port)?;
+            if let Some(handle) = daens_setup_task.take() {
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))??;
+            }
             info!("dae0peer moved to daens netns");
 
             // Attach the sk_lookup program in daens (scoped switch inside

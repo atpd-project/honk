@@ -83,6 +83,7 @@ fn build_tproxy_tcp(addr: SocketAddr, transparent: bool) -> anyhow::Result<std::
     socket.set_nonblocking(true)?;
     socket.set_cloexec(true)?;
     socket.set_reuse_address(true)?;
+    socket.set_tcp_nodelay(true)?;
     set_client_keepalive(&socket)?;
     if domain == Domain::IPV6 {
         // Keep the v6 listener v6-only so it does not conflict with the v4 listener.

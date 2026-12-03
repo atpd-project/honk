@@ -400,6 +400,9 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    if park.is_none() {
+        return copy_way_pipelined(rd, wr, progress, eof, upload).await;
+    }
     let read_error = |error| RelayError::new(error, upload);
     let write_error = |error| RelayError::new(error, !upload);
     // Sniffing or protocol setup may already have buffered bytes before the
@@ -464,6 +467,189 @@ where
                 buffer = vec![0; RELAY_BUF_SIZE];
             }
         }
+    }
+    wr.flush().await.map_err(write_error)?;
+    wr.shutdown().await.map_err(write_error)
+}
+
+/// Pipelined copy for unparked relays: drains backpressured writes from `out_buf`
+/// while reading/decrypting ahead into `in_buf` inside a single `poll_fn`, and
+/// avoids allocating `out_buf` until a write actually backpressures.
+async fn copy_way_pipelined<R, W>(
+    rd: &mut R,
+    wr: &mut W,
+    progress: &CopyProgress,
+    eof: &tokio::sync::Notify,
+    upload: bool,
+) -> Result<(), RelayError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    use std::pin::Pin;
+    use std::task::Poll;
+
+    let read_error = |error| RelayError::new(error, upload);
+    let write_error = |error| RelayError::new(error, !upload);
+    wr.flush().await.map_err(write_error)?;
+    {
+        let mut in_buf = vec![0; RELAY_BUF_MIN];
+        let mut in_len = 0usize;
+        let mut out_buf: Vec<u8> = Vec::new();
+        let mut out_pos = 0usize;
+        let mut out_len = 0usize;
+        let mut idle_shrink: Option<IdleShrink> = None;
+        let mut read_total = 0u64;
+        let mut write_total = 0u64;
+        let mut need_flush = false;
+        let mut eof_seen = false;
+        let mut promote_bulk = false;
+        let mut pending_read_err: Option<RelayError> = None;
+
+        std::future::poll_fn(|cx| {
+            loop {
+                // 1. Drain any staged backpressured chunk first.
+                while out_pos < out_len {
+                    match Pin::new(&mut *wr).poll_write(cx, &out_buf[out_pos..out_len]) {
+                        Poll::Ready(Ok(0)) => {
+                            return Poll::Ready(Err(write_error(
+                                std::io::ErrorKind::WriteZero.into(),
+                            )));
+                        }
+                        Poll::Ready(Ok(written)) => {
+                            need_flush = true;
+                            out_pos += written;
+                            write_total += written as u64;
+                            progress.written.store(write_total, Ordering::Relaxed);
+                        }
+                        Poll::Ready(Err(error)) => return Poll::Ready(Err(write_error(error))),
+                        Poll::Pending => break,
+                    }
+                }
+                if out_pos == out_len {
+                    out_pos = 0;
+                    out_len = 0;
+                }
+
+                // 2. If `out_buf` is drained and `in_buf` has read bytes, write or swap.
+                if out_len == 0 && in_len > 0 {
+                    if in_buf.len() >= RELAY_BUF_SIZE && out_buf.len() >= RELAY_BUF_SIZE {
+                        std::mem::swap(&mut in_buf, &mut out_buf);
+                        out_pos = 0;
+                        out_len = in_len;
+                        in_len = 0;
+                        continue;
+                    }
+                    let mut staged_pos = 0usize;
+                    while staged_pos < in_len {
+                        match Pin::new(&mut *wr).poll_write(cx, &in_buf[staged_pos..in_len]) {
+                            Poll::Ready(Ok(0)) => {
+                                return Poll::Ready(Err(write_error(
+                                    std::io::ErrorKind::WriteZero.into(),
+                                )));
+                            }
+                            Poll::Ready(Ok(written)) => {
+                                need_flush = true;
+                                staged_pos += written;
+                                write_total += written as u64;
+                                progress.written.store(write_total, Ordering::Relaxed);
+                            }
+                            Poll::Ready(Err(error)) => return Poll::Ready(Err(write_error(error))),
+                            Poll::Pending => {
+                                let rem = in_len - staged_pos;
+                                if out_buf.len() < in_buf.len() {
+                                    out_buf.resize(in_buf.len(), 0);
+                                }
+                                out_buf[..rem].copy_from_slice(&in_buf[staged_pos..in_len]);
+                                out_pos = 0;
+                                out_len = rem;
+                                in_len = 0;
+                                break;
+                            }
+                        }
+                    }
+                    if out_len == 0 {
+                        in_len = 0;
+                    }
+                }
+
+                if out_len == 0 && in_len == 0 {
+                    if let Some(error) = pending_read_err.take() {
+                        return Poll::Ready(Err(error));
+                    }
+                    if eof_seen {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+
+                if promote_bulk && in_len == 0 {
+                    in_buf = vec![0; RELAY_BUF_SIZE];
+                    promote_bulk = false;
+                }
+
+                // 3. Read ahead from `rd` into `in_buf` (even while `out_buf` waits on `wr`).
+                while !eof_seen && pending_read_err.is_none() && in_len < in_buf.len() {
+                    let mut chunk = tokio::io::ReadBuf::new(&mut in_buf[in_len..]);
+                    match Pin::new(&mut *rd).poll_read(cx, &mut chunk) {
+                        Poll::Ready(Ok(())) => {
+                            let nread = chunk.filled().len();
+                            if nread == 0 {
+                                eof_seen = true;
+                                eof.notify_one();
+                                break;
+                            }
+                            in_len += nread;
+                            read_total += nread as u64;
+                            progress.read.store(read_total, Ordering::Relaxed);
+                            if in_len == in_buf.len() && in_buf.len() < RELAY_BUF_SIZE {
+                                promote_bulk = true;
+                            }
+                            // When `wr` is ready (no `out_buf` backlog), flush short reads right away
+                            // instead of probing `rd` for an extra `Pending` before sending requests.
+                            if out_len == 0 {
+                                break;
+                            }
+                        }
+                        Poll::Ready(Err(error)) => {
+                            if out_len == 0 && in_len == 0 {
+                                return Poll::Ready(Err(read_error(error)));
+                            }
+                            pending_read_err = Some(read_error(error));
+                            break;
+                        }
+                        Poll::Pending => break,
+                    }
+                }
+
+                // 4. Write newly read data immediately if `out_buf` is free, else flush/sleep.
+                if out_len == 0 && in_len > 0 {
+                    continue;
+                }
+                if out_len == 0 && in_len == 0 {
+                    if let Some(error) = pending_read_err.take() {
+                        return Poll::Ready(Err(error));
+                    }
+                    if eof_seen {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                if need_flush && out_len == 0 {
+                    match Pin::new(&mut *wr).poll_flush(cx) {
+                        Poll::Ready(Ok(())) => need_flush = false,
+                        Poll::Ready(Err(error)) => return Poll::Ready(Err(write_error(error))),
+                        Poll::Pending => return Poll::Pending,
+                    }
+                }
+                if out_len == 0 && in_len == 0 {
+                    poll_idle_shrink(&mut idle_shrink, &mut in_buf, read_total, cx);
+                    if in_buf.len() <= RELAY_BUF_MIN && !out_buf.is_empty() {
+                        out_buf = Vec::new();
+                    }
+                }
+                return Poll::Pending;
+            }
+        })
+        .await?;
     }
     wr.flush().await.map_err(write_error)?;
     wr.shutdown().await.map_err(write_error)
@@ -588,6 +774,39 @@ where
     PR: AsyncRead + Unpin,
     PW: AsyncWrite + Unpin,
 {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU8;
+    use std::task::{Poll, Waker};
+
+    const C2P_READY: u8 = 1 << 0;
+    const P2C_READY: u8 = 1 << 1;
+
+    struct HalfWakeState {
+        ready: AtomicU8,
+        parent: parking_lot::Mutex<Option<Waker>>,
+    }
+
+    struct HalfWaker {
+        bit: u8,
+        state: Arc<HalfWakeState>,
+    }
+
+    impl std::task::Wake for HalfWaker {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            let prev = self.state.ready.fetch_or(self.bit, Ordering::AcqRel);
+            if prev == 0 {
+                let waker = self.state.parent.lock().clone();
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            }
+        }
+    }
+
     let upload = CopyProgress::default();
     let download = CopyProgress::default();
     let eof = tokio::sync::Notify::new();
@@ -595,19 +814,62 @@ where
     let p2c = copy_way(&mut pr, &mut cw, &download, &eof, false, park);
     tokio::pin!(c2p, p2c);
     let parked = || park.is_some_and(Park::taken);
-    let copy = async {
-        tokio::select! {
-            result = &mut c2p => {
-                result?;
-                if !parked() { p2c.await?; }
-            }
-            result = &mut p2c => {
-                result?;
-                if !parked() { c2p.await?; }
+    let state = Arc::new(HalfWakeState {
+        ready: AtomicU8::new(C2P_READY | P2C_READY),
+        parent: parking_lot::Mutex::new(None),
+    });
+    let waker_c2p = Waker::from(Arc::new(HalfWaker {
+        bit: C2P_READY,
+        state: Arc::clone(&state),
+    }));
+    let waker_p2c = Waker::from(Arc::new(HalfWaker {
+        bit: P2C_READY,
+        state: Arc::clone(&state),
+    }));
+    let mut c2p_done = false;
+    let mut p2c_done = false;
+    let copy = std::future::poll_fn(|cx| {
+        {
+            let mut parent = state.parent.lock();
+            if parent.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
+                *parent = Some(cx.waker().clone());
             }
         }
-        Ok::<(), RelayError>(())
-    };
+        let mut spins = 0u8;
+        loop {
+            let bits = state.ready.swap(0, Ordering::AcqRel);
+            if bits == 0 {
+                return Poll::Pending;
+            }
+            if (bits & C2P_READY) != 0 && !c2p_done {
+                let mut cx_c2p = std::task::Context::from_waker(&waker_c2p);
+                if let Poll::Ready(result) = c2p.as_mut().poll(&mut cx_c2p) {
+                    result?;
+                    c2p_done = true;
+                    if p2c_done || parked() {
+                        return Poll::Ready(Ok::<(), RelayError>(()));
+                    }
+                }
+            }
+            if (bits & P2C_READY) != 0 && !p2c_done {
+                let mut cx_p2c = std::task::Context::from_waker(&waker_p2c);
+                if let Poll::Ready(result) = p2c.as_mut().poll(&mut cx_p2c) {
+                    result?;
+                    p2c_done = true;
+                    if c2p_done || parked() {
+                        return Poll::Ready(Ok::<(), RelayError>(()));
+                    }
+                }
+            }
+            spins += 1;
+            if spins >= 2 {
+                if state.ready.load(Ordering::Acquire) != 0 {
+                    cx.waker().wake_by_ref();
+                }
+                return Poll::Pending;
+            }
+        }
+    });
     let cutoff = async {
         // Reset the idle budget only for byte movement at the copy boundary.
         eof.notified().await;

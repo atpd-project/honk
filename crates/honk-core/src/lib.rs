@@ -213,6 +213,75 @@ fn raise_nofile_rlimit() -> anyhow::Result<usize> {
         .min(control::MAX_EFFECTIVE_NOFILE))
 }
 
+#[cfg(feature = "ebpf")]
+fn apply_memlock_rlimit<T, E, G, S>(
+    infinity: T,
+    get_limit: G,
+    mut set_limit: S,
+) -> Result<Option<String>, String>
+where
+    T: Copy + Ord + std::fmt::Display,
+    E: std::fmt::Display,
+    G: FnOnce() -> Result<(T, T), E>,
+    S: FnMut(T, T) -> Result<(), E>,
+{
+    let (soft, hard) = get_limit().map_err(|error| {
+        format!("Failed to read MEMLOCK rlimit ({error}); continuing with kernel defaults")
+    })?;
+    if soft == infinity && hard == infinity {
+        return Ok(None);
+    }
+    match set_limit(infinity, infinity) {
+        Ok(()) => Ok(Some(format!(
+            "Raised MEMLOCK rlimit to unlimited (was soft={soft}, hard={hard})"
+        ))),
+        Err(unlim_err) if soft < hard && hard != infinity => match set_limit(hard, hard) {
+            Ok(()) => Err(format!(
+                "Failed to raise MEMLOCK rlimit to unlimited ({unlim_err}); raised soft limit to hard={hard}"
+            )),
+            Err(hard_err) => Err(format!(
+                "Failed to raise MEMLOCK rlimit from soft={soft}, hard={hard} ({hard_err}); continuing with existing limit"
+            )),
+        },
+        Err(error) => Err(format!(
+            "Failed to raise MEMLOCK rlimit to unlimited ({error}; soft={soft}, hard={hard}); continuing with existing limit"
+        )),
+    }
+}
+
+/// Best-effort raise `RLIMIT_MEMLOCK` once per process before loading eBPF
+/// programs or maps so hosts with tight shell defaults (such as 64 KiB on
+/// rooted Android) do not fail map creation on kernels accounting locked pages
+/// against `RLIMIT_MEMLOCK`. Returns any warning message so callers running
+/// before tracing initialization (such as `android-check`) can surface it.
+#[cfg(feature = "ebpf")]
+pub(crate) fn raise_memlock_rlimit() -> Option<&'static str> {
+    use std::sync::OnceLock;
+
+    use nix::sys::resource::{RLIM_INFINITY, Resource, getrlimit, setrlimit};
+
+    static MEMLOCK_WARNING: OnceLock<Option<String>> = OnceLock::new();
+    MEMLOCK_WARNING
+        .get_or_init(|| {
+            match apply_memlock_rlimit(
+                RLIM_INFINITY,
+                || getrlimit(Resource::RLIMIT_MEMLOCK),
+                |soft, hard| setrlimit(Resource::RLIMIT_MEMLOCK, soft, hard),
+            ) {
+                Ok(Some(message)) => {
+                    info!("{message}");
+                    None
+                }
+                Ok(None) => None,
+                Err(warning) => {
+                    warn!("{warning}");
+                    Some(warning)
+                }
+            }
+        })
+        .as_deref()
+}
+
 // ponytail: MemTotal ignores cgroup memory.max; read it if limited containers appear.
 fn total_memory_bytes() -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
@@ -497,6 +566,9 @@ fn android_check(cli: &Cli, so_mark: u32) -> anyhow::Result<()> {
             }),
             None => Ok(DEFAULT_BPF_OBJECT.to_vec()),
         };
+        if let Some(warning) = raise_memlock_rlimit() {
+            eprintln!("[warn] {warning}");
+        }
         ebpf::real::android_check(object, so_mark)
     }
     #[cfg(not(all(feature = "ebpf", target_os = "android")))]
@@ -1225,6 +1297,11 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         })
     };
+
+    #[cfg(feature = "ebpf")]
+    if bpf_object_bytes.is_some() {
+        raise_memlock_rlimit();
+    }
 
     #[cfg(all(feature = "ebpf", target_os = "android"))]
     if let Some(object) = bpf_object_bytes.as_deref() {
@@ -1956,6 +2033,99 @@ mod startup_lifecycle_tests {
         // The reset's own failure is the cause, not the corruption.
         assert_eq!(issue.reason, "in_use");
         drop(held);
+    }
+
+    #[cfg(feature = "ebpf")]
+    #[test]
+    fn memlock_rlimit_raises_android_cap_and_falls_back_on_eperm() {
+        use std::cell::Cell;
+
+        let infinity = u64::MAX;
+
+        // Already unlimited is a zero-syscall no-op.
+        let attempts = Cell::new(0usize);
+        let outcome = super::apply_memlock_rlimit(
+            infinity,
+            || Ok::<_, &str>((infinity, infinity)),
+            |_, _| {
+                attempts.set(attempts.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(attempts.get(), 0);
+        assert_eq!(outcome, Ok(None));
+
+        // getrlimit failure skips setrlimit and surfaces a warning.
+        let get_err_attempts = Cell::new(0usize);
+        let get_err = super::apply_memlock_rlimit(
+            infinity,
+            || Err::<(u64, u64), _>("EFAULT"),
+            |_, _| {
+                get_err_attempts.set(get_err_attempts.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(get_err_attempts.get(), 0);
+        assert!(get_err.is_err());
+
+        // Typical rooted Android shell 64 KiB soft/hard cap lifts to unlimited.
+        let mut recorded = Vec::new();
+        let lifted = super::apply_memlock_rlimit(
+            infinity,
+            || Ok::<_, &str>((65_536, 65_536)),
+            |soft, hard| {
+                recorded.push((soft, hard));
+                Ok(())
+            },
+        );
+        assert_eq!(recorded, vec![(infinity, infinity)]);
+        assert!(matches!(lifted, Ok(Some(_))));
+
+        // Without CAP_SYS_RESOURCE, fall back from unlimited to raising soft -> hard.
+        let mut fallback = Vec::new();
+        let raised_to_hard = super::apply_memlock_rlimit(
+            infinity,
+            || Ok::<_, &str>((65_536, 1_048_576)),
+            |soft, hard| {
+                fallback.push((soft, hard));
+                if soft == infinity {
+                    Err("EPERM")
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(fallback, vec![(infinity, infinity), (1_048_576, 1_048_576)]);
+        assert!(raised_to_hard.is_err());
+
+        // When raising soft -> hard also fails, report the error without retrying further.
+        let mut both_fail = Vec::new();
+        let fallback_err = super::apply_memlock_rlimit(
+            infinity,
+            || Ok::<_, &str>((65_536, 1_048_576)),
+            |soft, hard| {
+                both_fail.push((soft, hard));
+                Err("EPERM")
+            },
+        );
+        assert_eq!(
+            both_fail,
+            vec![(infinity, infinity), (1_048_576, 1_048_576)]
+        );
+        assert!(fallback_err.is_err());
+
+        // Equal non-unlimited soft/hard limits skip the redundant fallback attempt.
+        let mut equal_fail = Vec::new();
+        let equal_err = super::apply_memlock_rlimit(
+            infinity,
+            || Ok::<_, &str>((65_536, 65_536)),
+            |soft, hard| {
+                equal_fail.push((soft, hard));
+                Err("EPERM")
+            },
+        );
+        assert_eq!(equal_fail, vec![(infinity, infinity)]);
+        assert!(equal_err.is_err());
     }
 
     #[test]

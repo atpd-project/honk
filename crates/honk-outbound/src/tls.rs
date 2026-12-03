@@ -146,7 +146,7 @@ pub(crate) struct TlsBatchStream {
 }
 
 const TLS_RECORD_MAX: usize = 16 * 1024;
-const TLS_WRITE_STAGE_LIMIT: usize = 128 * 1024;
+const TLS_WRITE_STAGE_LIMIT: usize = 256 * 1024;
 
 impl TlsBatchStream {
     pub(crate) fn new(inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>) -> Self {
@@ -221,7 +221,7 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
     ) -> std::task::Poll<io::Result<usize>> {
         use std::task::Poll;
         let this = self.as_mut().get_mut();
-        if this.inner.get_mut().stage_len() > 0 {
+        if this.inner.get_mut().stage_len() >= TLS_WRITE_STAGE_LIMIT {
             std::task::ready!(this.inner.get_mut().poll_flush_stage(cx))?;
         }
         if buf.len() <= TLS_RECORD_MAX {
@@ -658,10 +658,14 @@ pub async fn discover_ech_config(domain: &str) -> Option<Vec<u8>> {
 /// cert store (~0.8 MiB of C heap) and `set_verify_cert_store` would only
 /// override it for verification, leaving that copy resident. Replacing the
 /// store itself frees the copy and shares the process-wide one.
-fn base_builder(skip_cert_verify: bool) -> anyhow::Result<boring::ssl::SslConnectorBuilder> {
+fn base_builder(
+    skip_cert_verify: bool,
+    read_ahead: bool,
+) -> anyhow::Result<boring::ssl::SslConnectorBuilder> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     builder.set_min_proto_version(Some(SslVersion::TLS1_2))?;
     builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
+    builder.set_read_ahead(read_ahead);
     builder.set_cert_store(root_store()?);
     builder.set_verify(if skip_cert_verify {
         SslVerifyMode::NONE
@@ -678,6 +682,7 @@ fn base_builder(skip_cert_verify: bool) -> anyhow::Result<boring::ssl::SslConnec
 struct ConnectorKey {
     reality: bool,
     skip_verify: bool,
+    read_ahead: bool,
     pin: Option<[u8; 32]>,
     alpn: Option<Vec<u8>>,
     chrome: bool,
@@ -809,15 +814,17 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
     };
     let alpn_wire = custom_alpn.as_deref().or(default_alpn);
     let skip_verify = tls.skip_cert_verify || pin.is_some();
+    let read_ahead = node.vless().is_none_or(|vless| !vless.is_vision());
     let key = ConnectorKey {
         reality: false,
         skip_verify,
+        read_ahead,
         pin,
         alpn: alpn_wire.map(<[u8]>::to_vec),
         chrome,
     };
     let connector = shared_connector(key, || {
-        let mut builder = base_builder(skip_verify)?;
+        let mut builder = base_builder(skip_verify, read_ahead)?;
         if let Some(pin) = pin {
             builder.set_custom_verify_callback(SslVerifyMode::PEER, pin_sha256_custom_verify(pin));
         }
@@ -849,12 +856,13 @@ pub fn build_dns_connector(
     let key = ConnectorKey {
         reality: false,
         skip_verify: skip_cert_verify,
+        read_ahead: true,
         pin: None,
         alpn: (!alpn_wire.is_empty()).then(|| alpn_wire.to_vec()),
         chrome,
     };
     let connector = shared_connector(key, || {
-        let mut builder = base_builder(skip_cert_verify)?;
+        let mut builder = base_builder(skip_cert_verify, true)?;
         if chrome {
             apply_chrome_ctx(&mut builder)?;
         }
@@ -903,12 +911,13 @@ pub fn build_reality_connector(chrome: bool) -> anyhow::Result<SslConnector> {
     let key = ConnectorKey {
         reality: true,
         skip_verify: true,
+        read_ahead: false,
         pin: None,
         alpn: None,
         chrome,
     };
     shared_connector(key, || {
-        let mut builder = base_builder(true)?;
+        let mut builder = base_builder(true, false)?;
         builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
         if chrome {
             apply_chrome_ctx(&mut builder)?;

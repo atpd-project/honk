@@ -20,11 +20,12 @@ use super::{
     seal_chunks_append, seal_chunks_into,
 };
 
-/// Send/recv batch buffers (128 KiB aligned batch + chunk/tag overhead), allocated
+/// Send/recv batch buffers (256 KiB aligned batch + chunk/tag overhead), allocated
 /// lazily so idle connections keep near-zero staging memory while bulk streams
-/// flush 8 full AEAD chunks in a single socket write.
-const SEND_BUF_CAP: usize = RELAY_BATCH + 8192;
-const RECV_BUF_CAP: usize = RELAY_BATCH + 8192;
+/// flush 16 full AEAD chunks in a single socket write.
+const SEND_BUF_CAP: usize = RELAY_BATCH + 16_384;
+const RECV_BUF_CAP: usize = RELAY_BATCH + 16_384;
+const RECV_BATCH_READ_LIMIT: usize = RELAY_BATCH + 16 * (2 + 2 * 16);
 
 /// Legacy and 2022 response prologues run on the read path because servers may wait for payload.
 type PrologueFuture<R> = Pin<
@@ -314,9 +315,13 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             this.ensure_recv_buf(RECV_BUF_CAP);
             let mut filled = 0usize;
             let mut eof = false;
+            let batch_cap = this
+                .recv_buf
+                .len()
+                .min(RECV_BATCH_READ_LIMIT.max(out.remaining() + 512));
             loop {
                 let end = this.carry + filled;
-                if end >= this.recv_buf.len() {
+                if end >= batch_cap {
                     break; // batch full
                 }
                 let read_half = this.read_half.as_mut().expect("prologue completed");

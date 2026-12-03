@@ -328,14 +328,19 @@ fn capture_preserves_every_golden_decision_before_and_after_dns_override() {
         for (compiled, capture) in [(false, false), (false, true), (true, false), (true, true)] {
             plan.enable_trace(compiled);
             backend.publish_routing_plan(&plan, &[]).unwrap();
-            backend
-                .set_datapath_flags(if capture {
+            for case in &cases {
+                let trace = if capture {
                     DATAPATH_FLAG_TRACE_ENABLED
                 } else {
                     0
-                })
-                .unwrap();
-            for case in &cases {
+                };
+                backend
+                    .set_datapath_flags(
+                        trace
+                            | u32::from(case.connection.clash_mode)
+                                << honk_ebpf_common::DATAPATH_FLAG_MODE_SHIFT,
+                    )
+                    .unwrap();
                 let packet = input(&case.connection);
                 let key = crate::ebpf::maps::ip_addr_to_lpm_key(case.connection.dst_ip);
                 let bitmap = case

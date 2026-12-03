@@ -52,7 +52,11 @@ async fn native_mode_and_target_publish_once_and_failure_preserves_both() {
     let config = config();
     let catalog = Catalog::new(&config);
     let identity = catalog.snapshot();
-    let (flags, backend) = owner(ModeState::native(), None).await;
+    let (flags, backend) = owner(
+        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        None,
+    )
+    .await;
     let first = flags
         .set_clash_mode("Global", &config, &identity.groups)
         .await
@@ -65,7 +69,7 @@ async fn native_mode_and_target_publish_once_and_failure_preserves_both() {
     assert_eq!(backend.read().await.datapath_flags_write_log().len(), 2);
     assert_eq!(
         backend.read().await.datapath_flags_write_log()[1],
-        ENABLED | READY
+        ENABLED | READY | 1 << honk_ebpf_common::DATAPATH_FLAG_MODE_SHIFT
     );
     let before = flags.snapshot();
     backend
@@ -97,13 +101,18 @@ async fn native_mode_and_target_publish_once_and_failure_preserves_both() {
 #[tokio::test]
 async fn concurrent_fence_and_atomic_mode_write_never_reopen_nfqueue() {
     use honk_ebpf_common::{
-        DATAPATH_FLAG_NFQ_ENABLED as ENABLED, DATAPATH_FLAG_NFQ_READY as READY,
-        DATAPATH_FLAG_OFFLOAD_ALL as ALL,
+        DATAPATH_FLAG_MODE_SHIFT, DATAPATH_FLAG_NFQ_ENABLED as ENABLED,
+        DATAPATH_FLAG_NFQ_READY as READY, DATAPATH_FLAG_OFFLOAD_ALL as ALL,
     };
+    const DIRECT: u32 = ALL | 2 << DATAPATH_FLAG_MODE_SHIFT;
     let config = config();
     let catalog = Catalog::new(&config);
     let identity = catalog.snapshot();
-    let (flags, backend) = owner(ModeState::native(), None).await;
+    let (flags, backend) = owner(
+        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        None,
+    )
+    .await;
     let (mode, fence) = tokio::join!(
         flags.set_clash_mode("Direct", &config, &identity.groups),
         flags.fence_nfqueue(),
@@ -117,7 +126,7 @@ async fn concurrent_fence_and_atomic_mode_write_never_reopen_nfqueue() {
             .datapath_flags_write_log()
             .last()
             .copied(),
-        Some(ALL | ENABLED)
+        Some(DIRECT | ENABLED)
     );
     flags
         .set_clash_mode("Global", &config, &identity.groups)
@@ -130,7 +139,7 @@ async fn concurrent_fence_and_atomic_mode_write_never_reopen_nfqueue() {
             .datapath_flags_write_log()
             .last()
             .copied(),
-        Some(ENABLED)
+        Some(1 << DATAPATH_FLAG_MODE_SHIFT | ENABLED)
     );
     assert_eq!(
         backend
@@ -157,7 +166,11 @@ async fn refresh_retains_identity_and_missing_or_recreated_targets_fail_closed()
     );
     config.nodes[1].name = "chosen".into();
     let catalog = Catalog::new(&config);
-    let (flags, _) = owner(ModeState::native(), None).await;
+    let (flags, _) = owner(
+        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        None,
+    )
+    .await;
     let chosen = config.nodes[1].id;
     flags
         .set_clash_global_selection("chosen".into(), &config, &catalog.snapshot().groups)
@@ -240,7 +253,11 @@ async fn explicit_activation_reset_is_transactional_and_keeps_the_fence() {
     };
     let config = config();
     let catalog = Catalog::new(&config);
-    let (flags, backend) = owner(ModeState::native(), None).await;
+    let (flags, backend) = owner(
+        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        None,
+    )
+    .await;
     flags.reconcile_kernel_trace(|| true).await.unwrap();
     flags
         .set_clash_mode("Direct", &config, &catalog.snapshot().groups)
@@ -285,7 +302,11 @@ async fn native_clash_mutations_do_not_restore_or_persist_legacy_mode_cache() {
     db.save_clash_global("old-choice");
     let config = config();
     let catalog = Catalog::new(&config);
-    let (native, _) = owner(ModeState::native(), Some(db.clone())).await;
+    let (native, _) = owner(
+        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        Some(db.clone()),
+    )
+    .await;
     assert!(native.snapshot().is_rule());
     assert_eq!(native.snapshot().source, ModeSource::Config);
     native
@@ -326,7 +347,11 @@ async fn native_clash_mutations_do_not_restore_or_persist_legacy_mode_cache() {
 async fn unknown_mode_target_never_mutates_the_owner() {
     let config = config();
     let catalog = Catalog::new(&config);
-    let (flags, backend) = owner(ModeState::native(), None).await;
+    let (flags, backend) = owner(
+        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        None,
+    )
+    .await;
     assert!(
         flags
             .set_clash_global_selection("missing".into(), &config, &catalog.snapshot().groups)
@@ -341,12 +366,17 @@ async fn unknown_mode_target_never_mutates_the_owner() {
 #[tokio::test]
 async fn incomplete_fence_blocks_mode_ready_resurrection_and_explicit_reopen() {
     use honk_ebpf_common::{
-        DATAPATH_FLAG_NFQ_ENABLED as ENABLED, DATAPATH_FLAG_NFQ_READY as READY,
-        DATAPATH_FLAG_OFFLOAD_ALL as ALL,
+        DATAPATH_FLAG_MODE_SHIFT, DATAPATH_FLAG_NFQ_ENABLED as ENABLED,
+        DATAPATH_FLAG_NFQ_READY as READY, DATAPATH_FLAG_OFFLOAD_ALL as ALL,
     };
+    const DIRECT: u32 = ALL | 2 << DATAPATH_FLAG_MODE_SHIFT;
     let config = config();
     let catalog = Catalog::new(&config);
-    let (flags, backend) = owner(ModeState::native(), None).await;
+    let (flags, backend) = owner(
+        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        None,
+    )
+    .await;
     backend.write().await.arm_quiesce_fault();
     assert!(flags.fence_nfqueue().await.is_err());
     flags
@@ -360,7 +390,7 @@ async fn incomplete_fence_blocks_mode_ready_resurrection_and_explicit_reopen() {
             .datapath_flags_write_log()
             .last()
             .copied(),
-        Some(ALL | ENABLED)
+        Some(DIRECT | ENABLED)
     );
     let written = backend.read().await.datapath_flags_write_log().len();
     assert!(flags.reopen_nfqueue().await.is_err());
@@ -377,6 +407,6 @@ async fn incomplete_fence_blocks_mode_ready_resurrection_and_explicit_reopen() {
             .datapath_flags_write_log()
             .last()
             .copied(),
-        Some(ALL | ENABLED | READY)
+        Some(DIRECT | ENABLED | READY)
     );
 }

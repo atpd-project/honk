@@ -132,6 +132,10 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
             encoder.tag(9);
             encoder.list(macs, |encoder, mac| encoder.fixed(mac));
         }
+        CompiledPredicate::ClashMode(ids) => {
+            encoder.tag(10);
+            encoder.list(ids, |encoder, id| encoder.u8(*id));
+        }
     }
 }
 

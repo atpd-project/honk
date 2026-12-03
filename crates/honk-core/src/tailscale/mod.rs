@@ -387,6 +387,7 @@ impl CoreInboundForwarder {
             process_name: None,
             mac: None,
             dscp: None,
+            clash_mode: crate::mode::published_mode_id(),
         };
         let router = outbounds.router.read().await;
         let (action, _) = router.route_action(&info);

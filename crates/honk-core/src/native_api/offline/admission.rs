@@ -42,7 +42,12 @@ impl CapturedConfig {
         let hosts = hosts
             .parse()
             .map_err(|cause| dependency_error(source, "dns", cause))?;
-        let router = Router::from_config_with_geo_sources(&config.routing, &geo).map_err(|_| {
+        let router = Router::from_config_with_modes(
+            &config.routing,
+            &config.experimental.clash_api.effective_modes(),
+            &geo,
+        )
+        .map_err(|_| {
             error(
                 source,
                 "routing",
@@ -58,7 +63,12 @@ impl CapturedConfig {
                 "routing configuration cannot be compiled",
             )
         })?;
-        DnsRouter::new_with_geo_sources(&config.dns, &geo).map_err(|_| {
+        DnsRouter::new_with_geo_sources(
+            &config.dns,
+            &config.experimental.clash_api.effective_modes(),
+            &geo,
+        )
+        .map_err(|_| {
             error(
                 source,
                 "dns",

@@ -1059,6 +1059,7 @@ impl Config {
 
     fn validate_globals_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {
         self.experimental.native_api.validate_detailed(source)?;
+        self.validate_clash_modes_detailed(source)?;
         if self.global.syslog_dns_enabled
             && !self
                 .global
@@ -1274,6 +1275,121 @@ impl Config {
     fn valid_download_detour(&self, detour: &str) -> bool {
         matches!(detour, "" | Self::BUILTIN_DIRECT_NODE | "routing")
             || self.groups.iter().any(|group| group.name == detour)
+    }
+
+    /// Custom Clash mode declarations, `default_mode`, and every mode a
+    /// `clash_mode(...)` traffic or DNS request condition names.
+    fn validate_clash_modes_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {
+        use crate::experimental::{
+            BUILTIN_CLASH_MODES, MAX_CLASH_MODE_NAME_LEN, MAX_CLASH_MODES, clash_mode_id,
+        };
+        let api = &self.experimental.clash_api;
+        let mode_list = || {
+            SettingPath::new("experimental")
+                .field("clash_api")
+                .field("mode_list")
+        };
+        let mut custom: Vec<&str> = Vec::new();
+        for (index, name) in api.mode_list.iter().enumerate() {
+            let name = name.trim();
+            if name.is_empty()
+                || name.len() > MAX_CLASH_MODE_NAME_LEN
+                || name.chars().any(char::is_control)
+            {
+                return Err(config_validation_error(
+                    source,
+                    mode_list().index(index + 1),
+                    "invalid-clash-mode",
+                    "a Clash mode name must be non-empty, at most 64 bytes and free of control characters",
+                ));
+            }
+            if BUILTIN_CLASH_MODES
+                .iter()
+                .any(|builtin| builtin.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            if custom.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+                return Err(config_validation_error(
+                    source,
+                    mode_list().index(index + 1),
+                    "duplicate-clash-mode",
+                    "Clash mode names must be unique, ignoring ASCII case",
+                ));
+            }
+            custom.push(name);
+        }
+        if BUILTIN_CLASH_MODES.len() + custom.len() > MAX_CLASH_MODES {
+            return Err(config_validation_error(
+                source,
+                mode_list(),
+                "too-many-clash-modes",
+                "at most 61 custom Clash modes may be declared",
+            ));
+        }
+        let modes = api.effective_modes();
+        if clash_mode_id(&modes, &api.default_mode).is_none() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("experimental")
+                    .field("clash_api")
+                    .field("default_mode"),
+                "unknown-clash-mode",
+                "default_mode must be Rule, Global, Direct or a mode_list entry",
+            ));
+        }
+        let unknown = |names: &[String]| {
+            names
+                .iter()
+                .any(|name| clash_mode_id(&modes, name).is_none())
+        };
+        for (index, rule) in self.routing.rules.iter().enumerate() {
+            if unknown(&rule.condition.clash_mode) || unknown(&rule.condition.not.clash_mode) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("routing").field("rules").index(index + 1),
+                    "unknown-clash-mode",
+                    "clash_mode() names a mode that is neither built in nor in mode_list",
+                ));
+            }
+        }
+        for (index, rule) in self.dns.routing.request.rules.iter().enumerate() {
+            let names_unknown = rule.conditions.iter().any(|condition| {
+                matches!(condition, crate::dns::DnsCond::ClashMode { names, .. } if unknown(names))
+            });
+            if names_unknown {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("dns")
+                        .field("routing")
+                        .field("request")
+                        .field("rules")
+                        .index(index + 1),
+                    "unknown-clash-mode",
+                    "clash_mode() names a mode that is neither built in nor in mode_list",
+                ));
+            }
+        }
+        // dae input omits such rules at parse time; structured input reaches here.
+        for (index, rule) in self.dns.routing.response.rules.iter().enumerate() {
+            if rule
+                .conditions
+                .iter()
+                .any(|condition| matches!(condition, crate::dns::DnsCond::ClashMode { .. }))
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("dns")
+                        .field("routing")
+                        .field("response")
+                        .field("rules")
+                        .index(index + 1),
+                    "request-only-dns-condition",
+                    "clash_mode() is valid only in DNS request rules",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn validate_references_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {

@@ -52,6 +52,7 @@ mod compiler {
     pub(super) fn compile(
         request: &DnsRequestRouting,
         response: &DnsResponseRouting,
+        modes: &[String],
         assets: &GeoAssets,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<CompiledRouting> {
@@ -60,7 +61,7 @@ mod compiler {
             .iter()
             .map(|rule| {
                 Ok(CompiledRequestRule {
-                    conditions: compile_conditions(&rule.conditions, assets, shared, true)?,
+                    conditions: compile_conditions(&rule.conditions, modes, assets, shared, true)?,
                     action: rule.action.clone(),
                     #[cfg(feature = "native-api")]
                     source_conditions: rule.conditions.clone(),
@@ -72,7 +73,7 @@ mod compiler {
             .iter()
             .map(|rule| {
                 Ok(CompiledResponseRule {
-                    conditions: compile_conditions(&rule.conditions, assets, shared, false)?,
+                    conditions: compile_conditions(&rule.conditions, modes, assets, shared, false)?,
                     action: rule.action.clone(),
                     #[cfg(feature = "native-api")]
                     source_conditions: rule.conditions.clone(),
@@ -103,13 +104,15 @@ mod compiler {
                 DnsCond::Sip { .. }
                 | DnsCond::Qtype { .. }
                 | DnsCond::Upstream { .. }
-                | DnsCond::Subtag { .. } => {}
+                | DnsCond::Subtag { .. }
+                | DnsCond::ClashMode { .. } => {}
             }
         }
     }
 
     fn compile_conditions(
         conditions: &[DnsCond],
+        modes: &[String],
         assets: &GeoAssets,
         shared: &mut SharedMatchers,
         allow_sip: bool,
@@ -152,6 +155,19 @@ mod compiler {
                         not: *not,
                         pattern: compile_tag_matchers(tags)?,
                     })
+                }
+                DnsCond::ClashMode { not, names } => {
+                    if !allow_sip {
+                        anyhow::bail!("DNS clash_mode() condition is request-only");
+                    }
+                    let ids = names
+                        .iter()
+                        .map(|name| {
+                            honk_config::experimental::clash_mode_id(modes, name)
+                                .ok_or_else(|| anyhow::anyhow!("unknown Clash mode {name:?}"))
+                        })
+                        .collect::<anyhow::Result<_>>()?;
+                    Ok(CompiledCond::ClashMode { not: *not, ids })
                 }
                 DnsCond::Upstream { not, names } => Ok(CompiledCond::Upstream {
                     not: *not,
@@ -288,6 +304,10 @@ mod matcher {
             not: bool,
             pattern: regex::Regex,
         },
+        ClashMode {
+            not: bool,
+            ids: Vec<u8>,
+        },
         Ip {
             not: bool,
             trie: Arc<BinaryLpmTrie>,
@@ -299,6 +319,7 @@ mod matcher {
         qtype: u16,
         source_ip: Option<IpAddr>,
         subscriptions: Option<&'a [String]>,
+        clash_mode: Option<u8>,
         answer_ips: &'a [IpAddr],
         from_upstream: &'a str,
     }
@@ -309,12 +330,18 @@ mod matcher {
     }
 
     impl<'a> Evaluation<'a> {
-        pub(super) fn request(domain: &'a str, qtype: u16, source_ip: Option<IpAddr>) -> Self {
+        pub(super) fn request(
+            domain: &'a str,
+            qtype: u16,
+            source_ip: Option<IpAddr>,
+            clash_mode: u8,
+        ) -> Self {
             Self {
                 domain,
                 qtype,
                 source_ip,
                 subscriptions: None,
+                clash_mode: Some(clash_mode),
                 answer_ips: &[],
                 from_upstream: "",
             }
@@ -322,12 +349,17 @@ mod matcher {
 
         /// A node server host lookup: the qname and the node's subscription
         /// tags, without a client or query type.
-        pub(super) fn node_host(domain: &'a str, subscriptions: &'a [String]) -> Self {
+        pub(super) fn node_host(
+            domain: &'a str,
+            subscriptions: &'a [String],
+            clash_mode: u8,
+        ) -> Self {
             Self {
                 domain,
                 qtype: 0,
                 source_ip: None,
                 subscriptions: Some(subscriptions),
+                clash_mode: Some(clash_mode),
                 answer_ips: &[],
                 from_upstream: "",
             }
@@ -339,6 +371,7 @@ mod matcher {
                 qtype,
                 source_ip: None,
                 subscriptions: None,
+                clash_mode: None,
                 answer_ips: context.answer_ips,
                 from_upstream: context.from_upstream,
             }
@@ -374,6 +407,13 @@ mod matcher {
                         return false;
                     };
                     (subscriptions.iter().any(|tag| pattern.is_match(tag)), *not)
+                }
+                CompiledCond::ClashMode { not, ids } => {
+                    let Some(mode) = value.clash_mode else {
+                        observe(index, false);
+                        return false;
+                    };
+                    (ids.contains(&mode), *not)
                 }
                 CompiledCond::Upstream { not, names } => {
                     (names.iter().any(|name| name == value.from_upstream), *not)
@@ -451,6 +491,7 @@ impl DnsRouter {
         Self::build(
             &request,
             &config.response,
+            &crate::routing::builtin_clash_modes(),
             fixed_domain_ttl,
             &requirements,
             &sources,
@@ -465,6 +506,7 @@ impl DnsRouter {
         Self::build(
             &request,
             &dns_config.routing.response,
+            &crate::routing::builtin_clash_modes(),
             &dns_config.fixed_domain_ttl,
             &requirements,
             &sources,
@@ -479,14 +521,21 @@ impl DnsRouter {
 
     pub(crate) fn new_with_geo_sources(
         dns_config: &DnsConfig,
+        modes: &[String],
         geo_sources: &GeoSourceSet,
     ) -> anyhow::Result<Self> {
-        Self::new_sharing(dns_config, geo_sources, &mut SharedMatchers::default())
+        Self::new_sharing(
+            dns_config,
+            modes,
+            geo_sources,
+            &mut SharedMatchers::default(),
+        )
     }
 
     /// Builds with matchers shared with the traffic router of the same build.
     pub(crate) fn new_sharing(
         dns_config: &DnsConfig,
+        modes: &[String],
         geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
@@ -495,6 +544,7 @@ impl DnsRouter {
         Self::build(
             &request,
             &dns_config.routing.response,
+            modes,
             &dns_config.fixed_domain_ttl,
             &requirements,
             geo_sources,
@@ -505,13 +555,14 @@ impl DnsRouter {
     fn build(
         request: &honk_config::dns::DnsRequestRouting,
         response: &DnsResponseRouting,
+        modes: &[String],
         fixed_domain_ttl: &HashMap<String, u32>,
         requirements: &GeoRequirements,
         geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
         let assets = GeoAssets::from_sources(requirements, geo_sources);
-        let compiled = compile(request, response, &assets, shared)?;
+        let compiled = compile(request, response, modes, &assets, shared)?;
         Ok(Self {
             rule_count: compiled.request_rules.len() + compiled.response_rules.len(),
             request_rules: compiled.request_rules,
@@ -534,7 +585,8 @@ impl DnsRouter {
         qtype: u16,
         source_ip: Option<IpAddr>,
     ) -> DnsRequestDecision {
-        self.select_request_with_source(domain, qtype, source_ip).0
+        self.select_request_with_source(domain, qtype, source_ip, crate::mode::published_mode_id())
+            .0
     }
 
     #[cfg_attr(not(feature = "native-api"), allow(clippy::unused_enumerate_index))]
@@ -543,8 +595,9 @@ impl DnsRouter {
         domain: &str,
         qtype: u16,
         source_ip: Option<IpAddr>,
+        clash_mode: u8,
     ) -> (DnsRequestDecision, crate::dns::outcome::RouteSource) {
-        let evaluation = Evaluation::request(domain, qtype, source_ip);
+        let evaluation = Evaluation::request(domain, qtype, source_ip, clash_mode);
         let mut capture =
             crate::observe::flows::dns::RuleCapture::request(domain, qtype, source_ip);
         for (_index, rule) in self.request_rules.iter().enumerate() {
@@ -737,7 +790,7 @@ impl DnsRouter {
     }
 
     pub(crate) fn select_upstream_normalized(&self, domain: &str) -> &str {
-        let evaluation = Evaluation::request(domain, 1, None);
+        let evaluation = Evaluation::request(domain, 1, None, crate::mode::published_mode_id());
         for rule in &self.request_rules {
             if eval_conditions(&rule.conditions, &evaluation) {
                 return request_action_name(&rule.action, false);
@@ -766,7 +819,8 @@ impl DnsRouter {
         domain: &str,
         subscriptions: &[String],
     ) -> Option<&str> {
-        let evaluation = Evaluation::node_host(domain, subscriptions);
+        let evaluation =
+            Evaluation::node_host(domain, subscriptions, crate::mode::published_mode_id());
         self.request_rules
             .iter()
             .filter(|rule| {

@@ -631,6 +631,13 @@ fn four_mode_golden_policies() {
             if input.dst_port == 53 && expected.must == 0 {
                 expected.outbound = OutboundIndex::ControlPlaneRouting as u32;
             }
+            // routing_test takes the active Clash mode from the flags map.
+            backend
+                .set_datapath_flags(
+                    u32::from(case.connection.clash_mode)
+                        << honk_ebpf_common::DATAPATH_FLAG_MODE_SHIFT,
+                )
+                .unwrap();
             let actual = backend.run_routing_test(&input).unwrap();
             assert_eq!(actual.status, 0, "{:?}/{}", mode, case.label);
             assert_eq!(actual.decision, expected, "{:?}/{}", mode, case.label);

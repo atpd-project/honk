@@ -1413,6 +1413,7 @@ mod scan_tests {
             process_name: None,
             mac: None,
             dscp: None,
+            clash_mode: 0,
         };
         assert_eq!(router.route(&connection("old.example")), "block");
         assert_eq!(router.route(&connection("new.example")), "direct");
@@ -1915,6 +1916,7 @@ mod scan_tests {
             process_name: None,
             mac: None,
             dscp: None,
+            clash_mode: 0,
         };
 
         assert_eq!(
@@ -1948,8 +1950,12 @@ mod scan_tests {
             }],
             action: honk_config::dns::DnsResponseAction::Reject,
         }];
-        let dns_router =
-            crate::dns::routing::DnsRouter::new_with_geo_sources(&dns, &sources).unwrap();
+        let dns_router = crate::dns::routing::DnsRouter::new_with_geo_sources(
+            &dns,
+            &crate::routing::builtin_clash_modes(),
+            &sources,
+        )
+        .unwrap();
         assert_eq!(
             dns_router.select_request("blocked.example", 1),
             crate::dns::routing::DnsRequestDecision::Reject

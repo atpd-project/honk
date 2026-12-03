@@ -215,6 +215,10 @@ pub(crate) fn restart_required_changes(
     if old_api.default_mode != new_api.default_mode {
         changed.push(field!("experimental.clash_api.default_mode"));
     }
+    // Mode IDs index this list in routing rules and the kernel flags.
+    if old_api.effective_modes() != new_api.effective_modes() {
+        changed.push(field!("experimental.clash_api.mode_list"));
+    }
     if current.experimental.native_api != candidate.experimental.native_api {
         changed.push(field!("experimental.native_api"));
     }

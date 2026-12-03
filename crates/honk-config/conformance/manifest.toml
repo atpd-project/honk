@@ -1944,7 +1944,7 @@ unknown_sections = 0
 
 [[case]]
 id = "honk-doc-en-reference-routing-01"
-source = { file = "doc/en/reference/routing.md", fence = 5 }
+source = { file = "doc/en/reference/routing.md", fence = 6 }
 wrap = ""
 layer = "structure"
 honk = "accept"
@@ -1955,7 +1955,7 @@ unknown_sections = 0
 
 [[case]]
 id = "honk-doc-en-reference-routing-02"
-source = { file = "doc/en/reference/routing.md", fence = 7 }
+source = { file = "doc/en/reference/routing.md", fence = 8 }
 wrap = "routing"
 layer = "structure"
 honk = "accept"
@@ -1979,7 +1979,7 @@ reason = "honk accepts its documented dialect; the pinned dae parser rejects thi
 
 [[case]]
 id = "honk-doc-en-reference-routing-marks"
-source = { file = "doc/en/reference/routing.md", fence = 6 }
+source = { file = "doc/en/reference/routing.md", fence = 7 }
 wrap = ""
 layer = "typed:direct_marks_decode_decimal_hex_must_and_fallback"
 honk = "accept"
@@ -2408,7 +2408,7 @@ unknown_sections = 0
 
 [[case]]
 id = "honk-doc-zh-reference-routing-01"
-source = { file = "doc/zh/reference/routing.md", fence = 5 }
+source = { file = "doc/zh/reference/routing.md", fence = 6 }
 wrap = ""
 layer = "structure"
 honk = "accept"
@@ -2419,7 +2419,7 @@ unknown_sections = 0
 
 [[case]]
 id = "honk-doc-zh-reference-routing-02"
-source = { file = "doc/zh/reference/routing.md", fence = 7 }
+source = { file = "doc/zh/reference/routing.md", fence = 8 }
 wrap = "routing"
 layer = "structure"
 honk = "accept"
@@ -2443,7 +2443,7 @@ reason = "honk accepts its documented dialect; the pinned dae parser rejects thi
 
 [[case]]
 id = "honk-doc-zh-reference-routing-marks"
-source = { file = "doc/zh/reference/routing.md", fence = 6 }
+source = { file = "doc/zh/reference/routing.md", fence = 7 }
 wrap = ""
 layer = "typed:direct_marks_decode_decimal_hex_must_and_fallback"
 honk = "accept"

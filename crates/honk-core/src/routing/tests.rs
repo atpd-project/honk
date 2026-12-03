@@ -92,6 +92,7 @@ fn test_empty_router() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
 
     assert_eq!(router.route(&conn), "direct");
@@ -124,6 +125,7 @@ fn test_domain_suffix_route() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
 
     assert_eq!(router.route(&conn), "proxy");
@@ -166,6 +168,7 @@ fn test_sniffed_domain_miss_falls_through_to_ip_rule() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
 
     assert_eq!(router.route(&conn), "direct");
@@ -197,6 +200,7 @@ fn test_ip_cidr_route() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
 
     let public_conn = ConnectionInfo {
@@ -209,6 +213,7 @@ fn test_ip_cidr_route() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
 
     assert_eq!(router.route(&private_conn), "direct");
@@ -241,6 +246,7 @@ fn test_port_route() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
 
     let ssh_conn = ConnectionInfo {
@@ -253,6 +259,7 @@ fn test_port_route() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
 
     assert_eq!(router.route(&web_conn), "proxy");
@@ -298,6 +305,7 @@ fn test_priority_ordering() {
         process_name: None,
         mac: None,
         dscp: None,
+        clash_mode: 0,
     };
 
     // Should match the higher-priority rule (priority 0)
@@ -348,6 +356,7 @@ fn test_geosite_cn_route() {
             process_name: None,
             mac: None,
             dscp: None,
+            clash_mode: 0,
         };
         assert_eq!(router.route(&conn), "direct", "failed for {}", domain);
     }
@@ -384,6 +393,7 @@ fn make_conn(process_name: Option<&str>, mac: Option<&str>) -> ConnectionInfo {
         process_name: process_name.map(|s| s.to_string()),
         mac: mac.map(|s| s.to_string()),
         dscp: None,
+        clash_mode: 0,
     }
 }
 
@@ -788,11 +798,19 @@ fn equal_ip_networks_share_one_matcher_across_routing_and_dns() {
         .union(&DnsRouter::geo_requirements(&config.dns));
     let sources = GeoSourceSet::load(&requirements);
     let mut shared = SharedMatchers::default();
-    let router = Router::from_config_sharing(&config.routing, &sources, &mut shared).unwrap();
-    let dns = DnsRouter::new_sharing(&config.dns, &sources, &mut shared).unwrap();
+    let router = Router::from_config_sharing(
+        &config.routing,
+        &builtin_clash_modes(),
+        &sources,
+        &mut shared,
+    )
+    .unwrap();
+    let dns =
+        DnsRouter::new_sharing(&config.dns, &builtin_clash_modes(), &sources, &mut shared).unwrap();
     drop(shared);
     let unshared_router = Router::from_config_with_geo_sources(&config.routing, &sources).unwrap();
-    let unshared_dns = DnsRouter::new_with_geo_sources(&config.dns, &sources).unwrap();
+    let unshared_dns =
+        DnsRouter::new_with_geo_sources(&config.dns, &builtin_clash_modes(), &sources).unwrap();
 
     let routed: Vec<_> = router
         .compiled_routes()
@@ -890,11 +908,19 @@ fn geosite_selectors_share_one_matcher_across_routing_and_dns() {
         .union(&DnsRouter::geo_requirements(&config.dns));
     let sources = GeoSourceSet::load(&requirements);
     let mut shared = SharedMatchers::default();
-    let router = Router::from_config_sharing(&config.routing, &sources, &mut shared).unwrap();
-    let dns = DnsRouter::new_sharing(&config.dns, &sources, &mut shared).unwrap();
+    let router = Router::from_config_sharing(
+        &config.routing,
+        &builtin_clash_modes(),
+        &sources,
+        &mut shared,
+    )
+    .unwrap();
+    let dns =
+        DnsRouter::new_sharing(&config.dns, &builtin_clash_modes(), &sources, &mut shared).unwrap();
     drop(shared);
     let unshared_router = Router::from_config_with_geo_sources(&config.routing, &sources).unwrap();
-    let unshared_dns = DnsRouter::new_with_geo_sources(&config.dns, &sources).unwrap();
+    let unshared_dns =
+        DnsRouter::new_with_geo_sources(&config.dns, &builtin_clash_modes(), &sources).unwrap();
 
     let [cn, games_cn, games, private] = router.geosite_matchers()[..] else {
         panic!("expected four routing geosite selectors");
@@ -1392,6 +1418,7 @@ mod negation {
             process_name: None,
             mac: None,
             dscp: None,
+            clash_mode: 0,
         }
     }
 
@@ -1641,6 +1668,7 @@ fn bare_ip_in_dip_sip_parses_as_host_route() {
             process_name: None,
             mac: None,
             dscp: None,
+            clash_mode: 0,
         };
         router.route(&conn).to_string()
     };
@@ -1685,4 +1713,28 @@ fn shared_matchers_intern_exact_ordered_lists_among_many_distinct_ones() {
     let mut rebuilt = SharedMatchers::default();
     rebuilt.offer(&first);
     assert!(Arc::ptr_eq(&first[7], &rebuilt.ip(list(7))));
+}
+
+#[test]
+fn clash_mode_ids_reach_the_policy_fingerprint_and_reject_undeclared_names() {
+    let modes = ["Rule", "Global", "Direct", "Work", "Home"].map(String::from);
+    let fingerprint = |name: &str| {
+        let mut routing = honk_config::routing::RoutingConfig::default();
+        routing.rules = vec![RoutingRule {
+            name: "mode".into(),
+            condition: RoutingCondition {
+                clash_mode: vec![name.into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        }];
+        Router::from_config_with_modes(&routing, &modes, &GeoSourceSet::load(&Default::default()))
+            .map(|router| router.policy_fingerprint())
+    };
+    let work = fingerprint("Work").unwrap();
+    assert_ne!(work, fingerprint("Home").unwrap());
+    assert!(fingerprint("Office").is_err());
 }

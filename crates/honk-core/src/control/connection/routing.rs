@@ -56,6 +56,7 @@ pub(super) fn build_connection_info(
     client_addr: std::net::SocketAddr,
     protocol: &'static str,
     handoff: Option<&HandoffResult>,
+    clash_mode: u8,
 ) -> ConnectionInfo {
     ConnectionInfo {
         domain,
@@ -67,6 +68,7 @@ pub(super) fn build_connection_info(
         process_name: handoff.and_then(|ho| ho.process_name()),
         mac: handoff.and_then(|ho| ho.mac_address()),
         dscp: handoff.map(|ho| ho.dscp),
+        clash_mode,
     }
 }
 
@@ -484,6 +486,7 @@ mod native_tests {
             "127.0.0.1:1234".parse().unwrap(),
             "tcp",
             Some(&handoff),
+            0,
         );
         let _router = handle.router.write().await;
         let decision = tokio::time::timeout(

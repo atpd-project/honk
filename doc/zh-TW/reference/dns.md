@@ -252,6 +252,7 @@ upstream {
 | `qname(geosite: cn)` | Request 與 response | 匹配指定 geosite 類別展開出來的網域；`category@attr` 只保留帶該屬性的條目。 |
 | `qtype(a, aaaa, ...)` | Request 與 response | 匹配 QTYPE 名稱或數字 `u16`。可識別名稱為 `A`、`AAAA`、`CNAME`、`MX`、`TXT`、`NS`、`PTR`、`SOA`、`SRV`、`HTTPS`、`SVCB`、`ANY` 和 `*`。`*` 是 `ANY` 的別名，不是萬用字元。 |
 | `sip(192.168.50.1, 100.64.0.0/10, 2001:db8::/32)` | 僅 request | 把邏輯用戶端來源和列出的任一個 IP 主機位址或 CIDR 匹配。 |
+| `clash_mode(Rule, 'Google VPN')` | 僅 request | 匹配目前的 Clash 模式；名稱規則同路由的 [`clash_mode(...)`](./routing.md#clash_mode)。在 response 規則中使用時，整條規則被省略並報 `request-only-dns-condition`。 |
 | `subtag(MyAirport, keyword: Air, regex: ^Paid)` | 僅 request | 匹配[節點伺服器網域](#節點伺服器網域)查詢所屬訂閱的 tag：精確值、`keyword:` 或 `regex:`，區分大小寫。 |
 | `upstream(name, ...)` | 僅 response | 匹配產生目前應答的上游。名稱精確比較，且不像動作目標那樣轉為小寫。 |
 | `ip(192.0.2.0/24, geoip: private, ...)` | 僅 response | 任一應答 IP 屬於所列 CIDR 或 GeoIP 集時匹配。 |
@@ -280,6 +281,8 @@ dns {
 透明 53 埠和 `dns.bind` 入口的邏輯來源是 socket peer。為已通過 admission 的 TCP/UDP 流做 DNS 解析時，邏輯來源是這條流的用戶端位址。內部查詢、bootstrap 查詢、prefetch 和 Clash API 查詢都沒有邏輯來源。來源未知時，正向和取反的 `sip` 條件都是 false，請求路由繼續看下一條規則或 fallback。response 路由不接受 `sip`。
 
 DNS 的 `sip()` 和 `ip()` 共用同一個 IP/CIDR 解碼器。裸 IPv4 和 IPv6 位址分別表示 `/32` 和 `/128`；honk 會把 CIDR 裡的主機位清零，並產生 `dns-network-host-bits` warning。無效網路會產生帶位置的 `invalid-dns-network` 診斷，整條 dae 規則被省略；用程式碼建構的無效路由則在路由器或策略建構時失敗。等價的網路寫法使用相同的策略識別碼，引數順序不變，重複引數也不會刪除。
+
+包括內部查詢和 Clash API 查詢在內，每個請求看到的都是資料路徑最近發布的模式。與 sing-box 一樣，模式切換後，已快取的回應在過期前繼續使用。
 
 ### 節點伺服器網域
 

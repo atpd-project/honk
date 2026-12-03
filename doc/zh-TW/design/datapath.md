@@ -82,7 +82,7 @@ LAN TCP 與非 DNS UDP 在 bond 上被攔截時，`REDIRECT_TRACK` 記下 master
 
 啟動序列只有一份實作，真實 eBPF VM 測試用的也是它。序列在資料路徑 admission 或 READY 之前結束。之後某個計畫第一次需要的變體在阻塞執行緒上驗證，不持有共享後端鎖；`auto` 切換到 PPP 或 WireGuard 裝置就是例子。提交時先掛上當時有效的路由 generation，再把變體釋出為可繫結。一個變體載入或擴充失敗，不影響其他獨立變體的嘗試。載入器始終持有未載入程式中嵌入的原始 map FD，日誌和事件消費者拿的是副本，因此它們失敗或取消不會讓後續載入失效。
 
-只有某項為 `auto` 時才讀 `/proc/thread-self/net/route`。讀取錯誤不等於「沒有預設路由」：啟動階段它是致命錯誤，之後算 reconcile 失敗，保留現有繫結。
+只有某項為 `auto` 時才讀 `/proc/thread-self/net/route`；main 表沒有 IPv4 預設路由時，再經 rtnetlink 轉存 IPv4 規則和預設路由，依 `auto` 的說明走訪。讀取或轉存錯誤不等於「沒有預設路由」：啟動階段它是致命錯誤，之後算 reconcile 失敗，保留現有繫結。
 
 [API 參考](../reference/api.md#原生-api)定義 `interface_binding` 降級與原因優先順序。reconcile 失敗時，繫結和降級保持最近一輪已完成 apply/commit 的結果。
 

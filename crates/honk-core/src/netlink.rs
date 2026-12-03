@@ -118,6 +118,10 @@ const RT_SCOPE_UNIVERSE: u8 = 0;
 const RT_SCOPE_HOST: u8 = 254;
 const RT_TABLE_LOCAL: u32 = 255;
 pub(crate) const FR_ACT_TO_TBL: u8 = 1;
+pub(crate) const FR_ACT_BLACKHOLE: u8 = 6;
+pub(crate) const FR_ACT_UNREACHABLE: u8 = 7;
+pub(crate) const FR_ACT_PROHIBIT: u8 = 8;
+pub(crate) const FIB_RULE_INVERT: u32 = 0x2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

@@ -639,7 +639,7 @@ fn cross_impl_initial_keys_match_rustls() {
 
     // rustls client session (only initial keys are used).
     let mut rustls_cfg = tokio_rustls::rustls::ClientConfig::builder_with_provider(
-        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+        tokio_rustls::rustls::crypto::ring::default_provider().into(),
     )
     .with_safe_default_protocol_versions()
     .unwrap()

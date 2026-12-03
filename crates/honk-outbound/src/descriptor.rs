@@ -104,7 +104,7 @@ fn trojan_pool_ready_streams(node: &Node) -> bool {
 static DESCRIPTORS: &[ProtocolDescriptor] = &[
     ProtocolDescriptor {
         protocol: NodeProtocol::SS,
-        supports_udp: always,
+        supports_udp: network_allows_udp,
         pool_ready_streams: never,
         pool_bare_tcp: always,
         supports_warm: no_warm,

@@ -12,7 +12,17 @@ fn kernel_program(lab: &Lab, ifindex: u32, direction: Direction) -> u32 {
         .iter()
         .find(|h| (h.binding.ifindex.get(), h.binding.direction) == (ifindex, direction))
         .expect("owned binding");
-    owner::link_info(held.link.as_raw_fd()).unwrap().program_id
+    match &held.link {
+        OwnedLink::Tcx(fd) => owner::link_info(fd.as_raw_fd()).unwrap().program_id,
+        OwnedLink::Clsact(cls) => {
+            crate::netlink::dump_cls_bpf_filters(ifindex, direction == Direction::Ingress)
+                .unwrap()
+                .into_iter()
+                .find(|f| f.handle == cls.handle && f.priority == cls.priority)
+                .expect("clsact filter")
+                .prog_id
+        }
+    }
 }
 
 #[test]

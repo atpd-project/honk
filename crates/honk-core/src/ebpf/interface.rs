@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::num::NonZeroU32;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
 use anyhow::Context as _;
 use honk_config::config::{default_route_interface_from, is_auto_interface};
@@ -217,17 +217,94 @@ pub(crate) struct InterfacePlan {
     pub bound: Vec<(String, Vec<NonZeroU32>)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TcAttachMode {
+    #[default]
+    Tcx,
+    Clsact,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClsactBinding {
+    pub ifindex: NonZeroU32,
+    pub direction: Direction,
+    pub handle: u32,
+    pub priority: u16,
+}
+
+/// Non-owning handle stored inside [`BindingSnapshot`] / `InterfaceBindings`.
+/// Cloning into a snapshot duplicates a TCX FD or copies `clsact` identifiers
+/// without detaching the live filter when the snapshot drops.
+#[derive(Debug)]
+pub(crate) enum OwnedLink {
+    Tcx(OwnedFd),
+    Clsact(ClsactBinding),
+}
+
+impl OwnedLink {
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        match self {
+            Self::Tcx(fd) => fd.try_clone().map(Self::Tcx),
+            Self::Clsact(cls) => Ok(Self::Clsact(*cls)),
+        }
+    }
+
+    pub(crate) fn tcx_raw_fd(&self) -> Option<RawFd> {
+        match self {
+            Self::Tcx(fd) => Some(fd.as_raw_fd()),
+            Self::Clsact(_) => None,
+        }
+    }
+
+    pub(crate) fn into_retired(self) -> RetiredLink {
+        RetiredLink(self)
+    }
+}
+
+/// Removed or replaced binding returned from [`BindingCommit::apply_to`].
+/// Dropping a retired link closes TCX FDs or deletes the owned `clsact` filter.
+#[derive(Debug)]
+pub struct RetiredLink(OwnedLink);
+
+impl RetiredLink {
+    #[cfg(test)]
+    pub(crate) fn tcx_raw_fd(&self) -> Option<RawFd> {
+        self.0.tcx_raw_fd()
+    }
+}
+
+impl Drop for RetiredLink {
+    fn drop(&mut self) {
+        if let OwnedLink::Clsact(cls) = self.0
+            && let Err(error) = crate::netlink::tc_del_owned_bpf(
+                cls.ifindex.get(),
+                cls.direction == Direction::Ingress,
+                cls.priority,
+                cls.handle,
+            )
+        {
+            tracing::warn!(
+                ifindex = cls.ifindex.get(),
+                handle = cls.handle,
+                %error,
+                "failed to delete owned clsact filter"
+            );
+        }
+    }
+}
+
 /// What the owner holds; moved into the apply step.
 #[derive(Debug, Default)]
 pub struct BindingSnapshot {
+    pub(crate) mode: TcAttachMode,
     pub(crate) programs: Vec<(TcProgram, OwnedFd)>,
-    /// `(binding, link id, dup of the link fd)`.
-    pub(crate) owned: Vec<(Binding, u32, OwnedFd)>,
+    /// `(binding, link or filter id, held link)`.
+    pub(crate) owned: Vec<(Binding, u32, OwnedLink)>,
 }
 
 #[derive(Debug, Default)]
 pub struct BindingCommit {
-    pub(crate) add: Vec<(Binding, u32, OwnedFd)>,
+    pub(crate) add: Vec<(Binding, u32, OwnedLink)>,
     pub(crate) remove: Vec<(NonZeroU32, Direction)>,
     pub(crate) reprogram: Vec<(NonZeroU32, Direction, TcProgram)>,
     /// Retained keys whose link now has another name (same ifindex).
@@ -260,15 +337,16 @@ impl BindingCommit {
         owned
     }
 
-    /// Apply to an owner's `(binding, link id, link fd)` table: removals, then
+    /// Apply to an owner's `(binding, link id, link)` table: removals, then
     /// reprograms and renames, then adds. An add for an existing
     /// `(ifindex, direction)` replaces it; a removal, reprogram or rename of a
-    /// missing key is ignored. Returns the replaced or removed FDs.
-    pub(crate) fn apply_to(self, owned: &mut Vec<(Binding, u32, OwnedFd)>) -> Vec<OwnedFd> {
+    /// missing key is ignored. Returns the replaced or removed links for
+    /// off-lock teardown.
+    pub(crate) fn apply_to(self, owned: &mut Vec<(Binding, u32, OwnedLink)>) -> Vec<RetiredLink> {
         let mut closed = Vec::new();
         for gone in self.remove {
             if let Some(at) = owned.iter().position(|(b, ..)| b.key() == gone) {
-                closed.push(owned.swap_remove(at).2);
+                closed.push(owned.swap_remove(at).2.into_retired());
             }
         }
         for (ifindex, direction, program) in self.reprogram {
@@ -289,7 +367,7 @@ impl BindingCommit {
         }
         for added in self.add {
             if let Some(at) = owned.iter().position(|(b, ..)| b.key() == added.0.key()) {
-                closed.push(std::mem::replace(&mut owned[at], added).2);
+                closed.push(std::mem::replace(&mut owned[at], added).2.into_retired());
             } else {
                 owned.push(added);
             }

@@ -53,7 +53,7 @@ def main():
         result = build()
         output = result.stdout + result.stderr
         assert result.returncode == 101, "wrong target selection did not fail compilation"
-        assert "E0080" in output and "Android kernel floor must be 6.6" in output
+        assert "E0080" in output and "Android kernel floor must be 6.1" in output
         print("Confirmed Linux-only target selection fails the Android floor assertion", flush=True)
         KERNEL.write_bytes(kernel_bytes)
 

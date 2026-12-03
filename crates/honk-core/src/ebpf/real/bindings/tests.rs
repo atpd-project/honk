@@ -192,3 +192,15 @@ fn only_a_vanished_device_is_not_an_attach_failure() {
         "TC program is not preloaded"
     )));
 }
+
+#[test]
+fn clsact_detection_helpers_classify_unsupported_tcx_errnos() {
+    for code in [libc::ENOSYS, libc::EOPNOTSUPP, libc::EINVAL] {
+        assert!(tcx_unsupported(&io::Error::from_raw_os_error(code)));
+    }
+    assert!(!tcx_unsupported(&io::Error::from_raw_os_error(
+        libc::ENODEV
+    )));
+    assert_eq!(clsact_filter_name("lan_ingress_l2"), "honk_lan_ingress_l2");
+    assert_ne!(next_clsact_handle(), next_clsact_handle());
+}

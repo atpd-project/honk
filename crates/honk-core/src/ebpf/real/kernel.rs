@@ -1,13 +1,13 @@
 const fn platform_floor(is_android: bool) -> (u32, u32, u32) {
-    if is_android { (6, 6, 0) } else { (6, 12, 0) }
+    if is_android { (6, 1, 0) } else { (6, 12, 0) }
 }
 
 const MINIMUM_KERNEL: (u32, u32, u32) = platform_floor(cfg!(target_os = "android"));
 
 #[cfg(target_os = "android")]
 const _: () = assert!(
-    MINIMUM_KERNEL.0 == 6 && MINIMUM_KERNEL.1 == 6 && MINIMUM_KERNEL.2 == 0,
-    "Android kernel floor must be 6.6"
+    MINIMUM_KERNEL.0 == 6 && MINIMUM_KERNEL.1 == 1 && MINIMUM_KERNEL.2 == 0,
+    "Android kernel floor must be 6.1"
 );
 #[cfg(not(target_os = "android"))]
 const _: () = assert!(
@@ -52,13 +52,15 @@ fn test_floor(
     expected: Option<&str>,
     actual: Option<&str>,
 ) -> (u32, u32, u32) {
-    if lane == Some("android66-full")
-        && expected == Some("6.6.0-060600-generic")
-        && actual.map(str::trim) == expected
-    {
-        (6, 6, 0)
-    } else {
-        fallback
+    let actual = actual.map(str::trim);
+    match (lane, expected, actual) {
+        (Some("android66-full"), Some("6.6.0-060600-generic"), Some("6.6.0-060600-generic")) => {
+            (6, 6, 0)
+        }
+        (Some("android61-full"), Some("6.1.0-060100-generic"), Some("6.1.0-060100-generic")) => {
+            (6, 1, 0)
+        }
+        _ => fallback,
     }
 }
 
@@ -67,26 +69,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lower_floor_requires_the_exact_android66_guest() {
-        let release = "6.6.0-060600-generic";
-        let guest_floor = test_floor(
+    fn lower_floor_requires_the_exact_android_guest() {
+        let release66 = "6.6.0-060600-generic";
+        let release61 = "6.1.0-060100-generic";
+        let guest66_floor = test_floor(
             platform_floor(false),
             Some("android66-full"),
-            Some(release),
+            Some(release66),
             Some("6.6.0-060600-generic\n"),
         );
-        assert!(require_version((6, 5, 255), guest_floor).is_err());
-        assert!(require_version((6, 6, 0), guest_floor).is_ok());
-        assert!(require_version((6, 11, 255), guest_floor).is_ok());
-        assert!(require_version((6, 12, 0), guest_floor).is_ok());
+        assert!(require_version((6, 5, 255), guest66_floor).is_err());
+        assert!(require_version((6, 6, 0), guest66_floor).is_ok());
+
+        let guest61_floor = test_floor(
+            platform_floor(false),
+            Some("android61-full"),
+            Some(release61),
+            Some("6.1.0-060100-generic\n"),
+        );
+        assert!(require_version((6, 0, 255), guest61_floor).is_err());
+        assert!(require_version((6, 1, 0), guest61_floor).is_ok());
+        assert!(require_version((6, 12, 0), guest61_floor).is_ok());
+
         for (lane, expected, actual) in [
-            (None, Some(release), Some(release)),
-            (Some("floor"), Some(release), Some(release)),
-            (Some("android66-full"), None, Some(release)),
+            (None, Some(release66), Some(release66)),
+            (Some("floor"), Some(release66), Some(release66)),
+            (Some("android66-full"), None, Some(release66)),
             (Some("android66-full"), Some(""), Some("")),
             (Some("android66-full"), Some("6.6.118"), Some("6.6.118")),
-            (Some("android66-full"), Some(release), None),
-            (Some("android66-full"), Some(release), Some("6.6.0-other")),
+            (Some("android66-full"), Some(release66), None),
+            (Some("android66-full"), Some(release66), Some("6.6.0-other")),
+            (Some("android61-full"), None, Some(release61)),
+            (Some("android61-full"), Some("6.1.145"), Some("6.1.145")),
+            (Some("android61-full"), Some(release61), Some("6.1.0-other")),
         ] {
             for android in [false, true] {
                 let fallback = platform_floor(android);
@@ -95,8 +110,8 @@ mod tests {
                     floor, fallback,
                     "{android}/{lane:?}/{expected:?}/{actual:?}"
                 );
-                assert!(require_version((6, 5, 255), floor).is_err());
-                assert_eq!(require_version((6, 6, 0), floor).is_ok(), android);
+                assert!(require_version((6, 0, 255), floor).is_err());
+                assert_eq!(require_version((6, 1, 0), floor).is_ok(), android);
                 assert_eq!(require_version((6, 11, 255), floor).is_ok(), android);
                 assert!(require_version((6, 12, 0), floor).is_ok());
             }
@@ -104,15 +119,21 @@ mod tests {
     }
 
     #[test]
-    fn android_floor_accepts_66_and_rejects_65() {
+    fn android_floor_accepts_61_and_rejects_60() {
         let floor = platform_floor(true);
-        assert!(require_version((6, 5, 255), floor).is_err());
+        assert!(require_version((6, 0, 255), floor).is_err());
         assert!(
-            require_version((6, 6, 0), floor).is_ok(),
-            "Android must admit 6.6.0"
+            require_version((6, 1, 0), floor).is_ok(),
+            "Android must admit 6.1.0"
         );
-        assert_eq!(floor, (6, 6, 0));
-        for version in [(6, 6, 118), (6, 11, 255), (6, 12, 0), (7, 0, 0)] {
+        assert_eq!(floor, (6, 1, 0));
+        for version in [
+            (6, 1, 145),
+            (6, 6, 118),
+            (6, 11, 255),
+            (6, 12, 0),
+            (7, 0, 0),
+        ] {
             assert!(require_version(version, floor).is_ok(), "{version:?}");
         }
     }
@@ -121,7 +142,14 @@ mod tests {
     fn linux_floor_keeps_its_inclusive_612_boundary() {
         let floor = platform_floor(false);
         assert_eq!(floor, (6, 12, 0));
-        for version in [(6, 5, 255), (6, 6, 0), (6, 6, 118), (6, 11, 255)] {
+        for version in [
+            (6, 0, 255),
+            (6, 1, 0),
+            (6, 5, 255),
+            (6, 6, 0),
+            (6, 6, 118),
+            (6, 11, 255),
+        ] {
             assert!(require_version(version, floor).is_err(), "{version:?}");
         }
         assert!(require_version((6, 12, 0), floor).is_ok());
@@ -132,7 +160,7 @@ mod tests {
     #[test]
     fn production_floor_matches_the_target() {
         #[cfg(target_os = "android")]
-        assert_eq!(MINIMUM_KERNEL, (6, 6, 0));
+        assert_eq!(MINIMUM_KERNEL, (6, 1, 0));
         #[cfg(not(target_os = "android"))]
         assert_eq!(MINIMUM_KERNEL, (6, 12, 0));
     }

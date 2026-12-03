@@ -71,8 +71,8 @@ pub struct RealEbpfBackend {
     /// cgroup connect4/6 + sendmsg4/6 links; same lifetime rule as above.
     cgroup_sock_addr_links: Vec<aya::programs::cgroup_sock_addr::CgroupSockAddrLink>,
     pname_mode: process_name::PnameCaptureMode,
-    dae0_ingress_link: Option<aya::programs::tc::SchedClassifierLink>,
-    dae0peer_ingress_link: Option<aya::programs::tc::SchedClassifierLink>,
+    dae0_ingress_link: Option<InternalTcLink>,
+    dae0peer_ingress_link: Option<InternalTcLink>,
     sk_lookup_link: Option<aya::programs::sk_lookup::SkLookupLink>,
     listeners_published: bool,
     /// Background task that flushes aya-log ring-buffer records.
@@ -116,6 +116,53 @@ fn detect_cgroup_path() -> anyhow::Result<String> {
         }
     }
     anyhow::bail!("cgroup2 not mounted")
+}
+
+pub(super) enum InternalTcLink {
+    Tcx(aya::programs::tc::SchedClassifierLink),
+    Clsact {
+        ifindex: std::num::NonZeroU32,
+        prog_id: u32,
+        handle: u32,
+        priority: u16,
+        in_daens: bool,
+    },
+}
+
+impl Drop for InternalTcLink {
+    fn drop(&mut self) {
+        if let Self::Clsact {
+            ifindex,
+            handle,
+            priority,
+            in_daens,
+            ..
+        } = *self
+        {
+            let detach = || {
+                if let Err(error) =
+                    crate::netlink::tc_del_owned_bpf(ifindex.get(), true, priority, handle)
+                {
+                    tracing::warn!(
+                        ifindex = ifindex.get(),
+                        handle,
+                        %error,
+                        "failed to delete internal clsact filter"
+                    );
+                }
+            };
+            if in_daens {
+                if crate::daens::DAENS_READY.load(std::sync::atomic::Ordering::Acquire) {
+                    let _ = crate::daens::with_daens_netns("detach clsact internal hook", || {
+                        detach();
+                        Ok(())
+                    });
+                }
+            } else {
+                detach();
+            }
+        }
+    }
 }
 
 impl RealEbpfBackend {
@@ -585,7 +632,7 @@ impl EbpfBackend for RealEbpfBackend {
     fn commit_interface_bindings(
         &mut self,
         commit: super::interface::BindingCommit,
-    ) -> Vec<std::os::fd::OwnedFd> {
+    ) -> Vec<super::interface::RetiredLink> {
         self.bindings.commit(commit)
     }
 
@@ -1040,18 +1087,39 @@ impl EbpfBackend for RealEbpfBackend {
 
     fn attach_dae0_programs(&mut self) -> anyhow::Result<()> {
         // Both LAN and WAN-only deployments need this link to deliver proxied replies.
-        let id = Self::attach_tc(self.startup_object_mut()?, "dae0_ingress", "dae0")
-            .map_err(|error| anyhow::anyhow!("attach dae0_ingress: {error}"))?;
-        let program: &mut aya::programs::SchedClassifier = self
-            .startup_object_mut()?
-            .program_mut("dae0_ingress")
-            .ok_or_else(|| anyhow::anyhow!("dae0_ingress program disappeared"))?
-            .try_into()?;
-        self.dae0_ingress_link = Some(
-            program
-                .take_link(id)
-                .map_err(|error| anyhow::anyhow!("take dae0_ingress link: {error}"))?,
-        );
+        let link = match self.bindings.mode() {
+            super::interface::TcAttachMode::Tcx => {
+                let id = Self::attach_tc(self.startup_object_mut()?, "dae0_ingress", "dae0")
+                    .map_err(|error| anyhow::anyhow!("attach dae0_ingress: {error}"))?;
+                let program: &mut aya::programs::SchedClassifier = self
+                    .startup_object_mut()?
+                    .program_mut("dae0_ingress")
+                    .ok_or_else(|| anyhow::anyhow!("dae0_ingress program disappeared"))?
+                    .try_into()?;
+                InternalTcLink::Tcx(
+                    program
+                        .take_link(id)
+                        .map_err(|error| anyhow::anyhow!("take dae0_ingress link: {error}"))?,
+                )
+            }
+            super::interface::TcAttachMode::Clsact => {
+                let (ifindex, prog_id, handle, priority) = Self::attach_tc_clsact(
+                    self.startup_object_mut()?,
+                    "dae0_ingress",
+                    "dae0",
+                    true,
+                )
+                .map_err(|error| anyhow::anyhow!("attach dae0_ingress clsact: {error}"))?;
+                InternalTcLink::Clsact {
+                    ifindex,
+                    prog_id,
+                    handle,
+                    priority,
+                    in_daens: false,
+                }
+            }
+        };
+        self.dae0_ingress_link = Some(link);
         info!("dae0_ingress attached and link held");
 
         Ok(())
@@ -1060,22 +1128,45 @@ impl EbpfBackend for RealEbpfBackend {
     fn attach_dae0peer_ingress(&mut self) -> anyhow::Result<()> {
         // dae0peer lives in the daens namespace; enter it with a scoped
         // `with_daens_netns` switch for the attach (the process otherwise
-        // stays in the host netns). Interface names for the TCX link resolve
-        // in the attaching thread's netns; the link handle persists after
-        // switching back to the host netns.
+        // stays in the host netns). Interface names resolve in the attaching
+        // thread's netns; TCX link handles persist after switching back, while
+        // clsact links re-enter daens in Drop when detaching.
+        let mode = self.bindings.mode();
         crate::daens::with_daens_netns("attach dae0peer_ingress", move || {
-            let id = Self::attach_tc(self.startup_object_mut()?, "dae0peer_ingress", "dae0peer")
-                .map_err(|error| anyhow::anyhow!("attach dae0peer_ingress: {error}"))?;
-            let program: &mut aya::programs::SchedClassifier = self
-                .startup_object_mut()?
-                .program_mut("dae0peer_ingress")
-                .ok_or_else(|| anyhow::anyhow!("dae0peer_ingress program disappeared"))?
-                .try_into()?;
-            self.dae0peer_ingress_link = Some(
-                program
-                    .take_link(id)
-                    .map_err(|error| anyhow::anyhow!("take dae0peer_ingress link: {error}"))?,
-            );
+            let link = match mode {
+                super::interface::TcAttachMode::Tcx => {
+                    let id =
+                        Self::attach_tc(self.startup_object_mut()?, "dae0peer_ingress", "dae0peer")
+                            .map_err(|error| anyhow::anyhow!("attach dae0peer_ingress: {error}"))?;
+                    let program: &mut aya::programs::SchedClassifier = self
+                        .startup_object_mut()?
+                        .program_mut("dae0peer_ingress")
+                        .ok_or_else(|| anyhow::anyhow!("dae0peer_ingress program disappeared"))?
+                        .try_into()?;
+                    InternalTcLink::Tcx(
+                        program.take_link(id).map_err(|error| {
+                            anyhow::anyhow!("take dae0peer_ingress link: {error}")
+                        })?,
+                    )
+                }
+                super::interface::TcAttachMode::Clsact => {
+                    let (ifindex, prog_id, handle, priority) = Self::attach_tc_clsact(
+                        self.startup_object_mut()?,
+                        "dae0peer_ingress",
+                        "dae0peer",
+                        true,
+                    )
+                    .map_err(|error| anyhow::anyhow!("attach dae0peer_ingress clsact: {error}"))?;
+                    InternalTcLink::Clsact {
+                        ifindex,
+                        prog_id,
+                        handle,
+                        priority,
+                        in_daens: true,
+                    }
+                }
+            };
+            self.dae0peer_ingress_link = Some(link);
             info!("dae0peer_ingress attached and link held");
             Ok(())
         })

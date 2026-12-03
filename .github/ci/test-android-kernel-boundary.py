@@ -7,11 +7,11 @@ import subprocess
 
 SOURCE = Path("crates/honk-core/src/ebpf/real/kernel.rs")
 COMMON = ["cargo", "test", "--locked", "-p", "honk-core", "--lib", "--features", "ebpf,native-api"]
-TEST = "ebpf::real::kernel::tests::android_floor_accepts_66_and_rejects_65"
+TEST = "ebpf::real::kernel::tests::android_floor_accepts_61_and_rejects_60"
 TESTS = {
     TEST,
     "ebpf::real::kernel::tests::linux_floor_keeps_its_inclusive_612_boundary",
-    "ebpf::real::kernel::tests::lower_floor_requires_the_exact_android66_guest",
+    "ebpf::real::kernel::tests::lower_floor_requires_the_exact_android_guest",
     "ebpf::real::kernel::tests::production_floor_matches_the_target",
 }
 
@@ -35,7 +35,7 @@ def check_suite():
 def main():
     original = SOURCE.read_bytes()
     source = original.decode()
-    before = "if is_android { (6, 6, 0) }"
+    before = "if is_android { (6, 1, 0) }"
     assert source.count(before) == 1, "ambiguous Android kernel floor"
     check_suite()
     try:
@@ -44,7 +44,7 @@ def main():
         output = result.stdout + result.stderr
         assert result.returncode == 101
         assert "test result: FAILED. 0 passed; 1 failed;" in output
-        assert "Android must admit 6.6.0" in output
+        assert "Android must admit 6.1.0" in output
         print("Confirmed the old Android kernel boundary fails the regression", flush=True)
     finally:
         SOURCE.write_bytes(original)

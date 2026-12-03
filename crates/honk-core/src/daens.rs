@@ -481,29 +481,35 @@ pub(crate) fn daens_netns_id() -> anyhow::Result<i32> {
 #[cfg(feature = "ebpf")]
 pub(crate) fn daens_netns_cookie() -> anyhow::Result<u64> {
     use anyhow::Context as _;
-    use std::os::fd::AsRawFd as _;
 
     with_daens_netns("read daens netns cookie", || {
-        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)
-            .context("create daens cookie probe socket")?;
-        let mut cookie = 0u64;
-        let mut length = size_of::<u64>() as libc::socklen_t;
-        // SAFETY: `cookie` and `length` outlive the call and describe a u64 option value.
-        let result = unsafe {
-            libc::getsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_SOCKET,
-                SO_NETNS_COOKIE_OPT,
-                (&raw mut cookie).cast(),
-                &mut length,
-            )
-        };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error())
-                .context("SO_NETNS_COOKIE (Linux 5.14 or newer required)");
-        }
-        Ok(cookie)
+        current_netns_cookie().context("SO_NETNS_COOKIE (Linux 5.14 or newer required)")
     })
+}
+
+/// `SO_NETNS_COOKIE` of the calling thread's network namespace; unlike an inode
+/// number it is never reused while the system runs.
+#[cfg(feature = "ebpf")]
+pub(crate) fn current_netns_cookie() -> std::io::Result<u64> {
+    use std::os::fd::AsRawFd as _;
+
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)?;
+    let mut cookie = 0u64;
+    let mut length = size_of::<u64>() as libc::socklen_t;
+    // SAFETY: `cookie` and `length` outlive the call and describe a u64 option value.
+    let result = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            SO_NETNS_COOKIE_OPT,
+            (&raw mut cookie).cast(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(cookie)
 }
 
 /// Run `f` with the calling thread temporarily switched into the `daens`

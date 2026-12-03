@@ -296,10 +296,10 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RelayIo<S> {
 /// [`splice::DRAIN_DEADLINE`] for why the drain must be bounded.
 const DRAIN_DEADLINE: std::time::Duration = splice::DRAIN_DEADLINE;
 
-// 8 × Shadowsocks max chunk (0x3FFF = 16,383) = 131,064 (~128 KiB): eliminates
-// trailing 3-byte SS chunks and halves copy syscalls on bulk streams while
-// TLS batches ~8 records and AnyTLS splits cleanly at u16::MAX.
-const RELAY_BUF_SIZE: usize = 8 * 0x3fff;
+// 16 × Shadowsocks max chunk (0x3FFF = 16,383) = 262,128 (~256 KiB):
+// eliminates trailing 3-byte SS chunks and halves copy syscalls on bulk
+// streams while TLS batches ~16 records and idle flows stay at RELAY_BUF_MIN.
+const RELAY_BUF_SIZE: usize = 16 * 0x3fff;
 // Idle and chatty flows keep this small buffer; one saturated read marks a
 // bulk flow, which uses the full frame size until an idle check window passes.
 const RELAY_BUF_MIN: usize = 8 * 1024;
@@ -409,6 +409,7 @@ where
         let mut buffer = vec![0; RELAY_BUF_MIN];
         let mut idle_shrink: Option<IdleShrink> = None;
         let mut n = 0;
+        let mut need_flush = false;
         loop {
             if park.is_some_and(|park| park.take(upload)) {
                 return Ok(());
@@ -426,12 +427,17 @@ where
                         Poll::Ready(result.map(|()| chunk.filled().len()).map_err(read_error))
                     }
                     Poll::Pending => {
-                        // copy_buf waits here without flushing buffered protocol writes.
-                        let flushed = Pin::new(&mut *wr).poll_flush(cx);
-                        if let Some(park) = park {
-                            park.set_waiting(upload, matches!(flushed, Poll::Ready(Ok(()))));
+                        if need_flush {
+                            // copy_buf waits here without flushing buffered protocol writes.
+                            let flushed = Pin::new(&mut *wr).poll_flush(cx);
+                            if let Some(park) = park {
+                                park.set_waiting(upload, matches!(flushed, Poll::Ready(Ok(()))));
+                            }
+                            ready!(flushed).map_err(write_error)?;
+                            need_flush = false;
+                        } else if let Some(park) = park {
+                            park.set_waiting(upload, true);
                         }
-                        ready!(flushed).map_err(write_error)?;
                         poll_idle_shrink(&mut idle_shrink, &mut buffer, n, cx);
                         Poll::Pending
                     }
@@ -449,6 +455,7 @@ where
                 if written == 0 {
                     return Err(write_error(std::io::ErrorKind::WriteZero.into()));
                 }
+                need_flush = true;
                 rest = &rest[written..];
                 n += written as u64;
                 progress.written.store(n, Ordering::Relaxed);

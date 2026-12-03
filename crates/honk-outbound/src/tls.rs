@@ -131,6 +131,145 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for BatchRead<S> {
     }
 }
 
+/// TLS stream wrapper over [`crate::transport_quality::tcp::ObservedTcp`] that:
+/// - avoids a redundant `EAGAIN` `recv` after short, self-contained TLS records
+///   when BoringSSL holds no buffered plaintext; and
+/// - coalesces bulk (`> 16 KiB`) TLS record writes into one `TcpStream` write.
+#[derive(Debug)]
+pub(crate) struct TlsBatchStream {
+    inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>,
+    pending_error: Option<io::Error>,
+}
+
+const TLS_RECORD_MAX: usize = 16 * 1024;
+const TLS_WRITE_STAGE_LIMIT: usize = 128 * 1024;
+
+impl TlsBatchStream {
+    pub(crate) fn new(inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>) -> Self {
+        Self {
+            inner,
+            pending_error: None,
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for TlsBatchStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        use std::task::Poll;
+        let start = buf.filled().len();
+        loop {
+            if buf.remaining() == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            if let Some(error) = self.pending_error.take() {
+                return Poll::Ready(Err(error));
+            }
+            let before = buf.filled().len();
+            match std::pin::Pin::new(&mut self.inner).poll_read(cx, buf) {
+                Poll::Ready(Ok(())) => {
+                    let read = buf.filled().len() - before;
+                    if read == 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                    // Self-contained HTTP/RPC responses sit inside a single
+                    // short TLS record; return on the first recv unless full
+                    // bulk records are streaming.
+                    if before == start && read < 16_000 && self.inner.ssl().pending() == 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => {
+                    if buf.filled().len() > start {
+                        self.pending_error = Some(error);
+                        return Poll::Ready(Ok(()));
+                    }
+                    return Poll::Ready(Err(error));
+                }
+                Poll::Pending => {
+                    return if buf.filled().len() > start {
+                        Poll::Ready(Ok(()))
+                    } else {
+                        Poll::Pending
+                    };
+                }
+            }
+        }
+    }
+}
+
+struct StageGuard<'a>(&'a mut TlsStream<crate::transport_quality::tcp::ObservedTcp>);
+
+impl Drop for StageGuard<'_> {
+    fn drop(&mut self) {
+        self.0.get_mut().set_staging(false);
+    }
+}
+
+impl tokio::io::AsyncWrite for TlsBatchStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        use std::task::Poll;
+        let this = self.as_mut().get_mut();
+        if this.inner.get_mut().stage_len() > 0 {
+            std::task::ready!(this.inner.get_mut().poll_flush_stage(cx))?;
+        }
+        if buf.len() <= TLS_RECORD_MAX {
+            return std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
+        }
+        this.inner.get_mut().set_staging(true);
+        let guard = StageGuard(&mut this.inner);
+        let mut written = 0usize;
+        let mut terminal = None;
+        while written < buf.len() && guard.0.get_mut().stage_len() < TLS_WRITE_STAGE_LIMIT {
+            match std::pin::Pin::new(&mut *guard.0).poll_write(cx, &buf[written..]) {
+                Poll::Ready(Ok(0)) => break,
+                Poll::Ready(Ok(n)) => written += n,
+                Poll::Ready(Err(e)) => {
+                    terminal = Some(Err(e));
+                    break;
+                }
+                Poll::Pending => {
+                    terminal = Some(Ok(()));
+                    break;
+                }
+            }
+        }
+        drop(guard);
+        if written > 0 {
+            if let Poll::Ready(Err(e)) = this.inner.get_mut().poll_flush_stage(cx) {
+                return Poll::Ready(Err(e));
+            }
+            return Poll::Ready(Ok(written));
+        }
+        match terminal {
+            Some(Err(e)) => Poll::Ready(Err(e)),
+            Some(Ok(())) => Poll::Pending,
+            None => Poll::Ready(Ok(0)),
+        }
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 // Chrome's TLS 1.3 signature-algorithm list (order matters).
 pub(crate) const CHROME_SIGALGS: &str = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
      ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:\

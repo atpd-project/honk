@@ -847,8 +847,9 @@ impl MultiTargetTransport for SsUdpTransport {
 
 /// Steady-state relay read batch (64KB = 4 chunks): batched seal/decrypt
 /// without the per-connection memory cost of the old 256KB draft — see
-/// stream.rs for why it is not larger.
-pub(crate) const RELAY_BATCH: usize = 64 * 1024;
+/// Maximum plaintext payload accepted in one bulk stream batch (8 × 0x3FFF).
+/// Aligned to `CHUNK_MAX_LEN` so saturated reads never emit a tiny tail chunk.
+pub(crate) const RELAY_BATCH: usize = 8 * CHUNK_MAX_LEN;
 
 /// Seal `payload` as Shadowsocks chunks into `out` (cleared first). One
 /// allocation-free pass in steady state.
@@ -869,6 +870,8 @@ pub(crate) fn seal_chunks_append(
     payload: &[u8],
     out: &mut Vec<u8>,
 ) -> anyhow::Result<()> {
+    let chunks = payload.len().div_ceil(CHUNK_MAX_LEN);
+    out.reserve(payload.len() + chunks * (2 + 2 * cipher.tag_len()));
     let mut offset = 0;
     while offset < payload.len() {
         let end = (offset + CHUNK_MAX_LEN).min(payload.len());

@@ -190,6 +190,8 @@ impl BpfJanitor {
             interval.tick().await;
 
             let mut state = tick::TickState::new(tokio::time::Instant::now());
+            #[cfg(target_os = "android")]
+            let mut ticks: u64 = 0;
 
             info!(
                 "BPF janitor: started (tick={}s; conn-state sweep is watermark-driven)",
@@ -225,6 +227,14 @@ impl BpfJanitor {
                 if let Err(error) = self.tick(&mut state, now, now_ns).await {
                     error!(error = %format_args!("{error:#}"), "BPF janitor: tick failed");
                     return;
+                }
+                #[cfg(target_os = "android")]
+                {
+                    ticks = ticks.wrapping_add(1);
+                    // Reclaim Scudo pages right after initial probe/subscription settle (~30s) and every 60s.
+                    if ticks == 15 || ticks.is_multiple_of(30) {
+                        crate::platform::reclaim_heap_pages();
+                    }
                 }
             }
         })

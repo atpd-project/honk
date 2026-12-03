@@ -1014,6 +1014,7 @@ impl ControlPlane {
         self.datapath_healthy
             .store(true, std::sync::atomic::Ordering::Release);
         self.stop_reload_rejection_if_healthy(drain);
+        crate::platform::reclaim_heap_pages();
         Ok(ReloadOutcome::Committed {
             generation: generation.get(),
         })

@@ -49,6 +49,7 @@ pub(super) fn load_mandatory(program: &mut aya::programs::Program) -> anyhow::Re
 
 pub(super) fn diagnostic_object(object: &[u8], btf: &aya::Btf) -> anyhow::Result<aya::Ebpf> {
     super::layout::validate_object(object)?;
+    crate::raise_memlock_rlimit();
     let param = honk_ebpf_common::DaeParam {
         has_bpf_get_current_task: 0,
         tcp_daens_netns_id: 0,

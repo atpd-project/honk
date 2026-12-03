@@ -152,7 +152,7 @@ pub(crate) async fn maybe_tls_wrap(
     connect_timeout: std::time::Duration,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     match maybe_tls_wrap_concrete(node, tcp, connect_timeout).await? {
-        MaybeTls::Tls(stream) => Ok(Box::new(crate::tls::BatchRead::new(stream))),
+        MaybeTls::Tls(stream) => Ok(Box::new(crate::tls::TlsBatchStream::new(stream))),
         MaybeTls::Plain(stream) => Ok(stream),
     }
 }

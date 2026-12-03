@@ -77,7 +77,7 @@ impl std::os::fd::AsRawFd for ObservedTcp {
     }
 }
 
-const STAGE_RESERVE: usize = 256 * 1024 + 4096;
+const STAGE_RESERVE: usize = 64 * 1024 + 4096;
 
 impl ObservedTcp {
     pub(crate) fn new(inner: TcpStream) -> Self {

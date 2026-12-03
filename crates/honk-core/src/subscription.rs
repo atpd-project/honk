@@ -164,14 +164,11 @@ impl<'a> AdmissionOwner<'a> {
         match kind {
             IndexedOutcomeKind::Node(node) => {
                 if node.shadowsocks().is_some_and(|config| {
-                    config
-                        .plugin
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty())
-                        || config
-                            .plugin_opts
-                            .as_deref()
-                            .is_some_and(|value| !value.trim().is_empty())
+                    !matches!(
+                        config.resolve_plugin(),
+                        Ok(honk_config::node::ShadowsocksPlugin::None
+                            | honk_config::node::ShadowsocksPlugin::SimpleObfs(_))
+                    )
                 }) {
                     self.emit_indexed(
                         "unsupported-subscription-entry",

@@ -4,7 +4,9 @@ mod fields;
 pub(super) mod options;
 mod xhttp;
 
-use honk_config::node::{Node, OutboundConfig};
+use honk_config::node::{
+    Node, OutboundConfig, ShadowsocksConfig, ShadowsocksPlugin, SimpleObfsMode,
+};
 use honk_config::options::vocab::{optional_flow, packet_network, xhttp_stream_transport};
 use honk_config::types::NodeProtocol;
 use serde_yaml::Mapping;
@@ -141,12 +143,14 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         return Err("XHTTP options require a stream protocol");
     }
 
-    reject_active_unless(
-        mapping,
-        &["plugin", "plugin-opts", "plugin_opts"],
-        false,
-        "proxy plugins are unsupported",
-    )?;
+    if protocol != NodeProtocol::SS {
+        reject_active_unless(
+            mapping,
+            &["plugin", "plugin-opts", "plugin_opts"],
+            false,
+            "proxy plugins are unsupported",
+        )?;
+    }
     if !supports_tls(protocol)
         && has_active_for_key(
             mapping,
@@ -230,7 +234,8 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
     let udp = yaml_bool_alias(mapping, &["udp"])?;
     let udp_restrictable = matches!(
         protocol,
-        NodeProtocol::Trojan
+        NodeProtocol::SS
+            | NodeProtocol::Trojan
             | NodeProtocol::VMess
             | NodeProtocol::VLess
             | NodeProtocol::AnyTLS
@@ -322,6 +327,7 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
         OutboundConfig::Shadowsocks(config) => {
             config.password = password;
             config.encryption = cipher;
+            apply_shadowsocks_plugin(mapping, config)?;
         }
         OutboundConfig::Socks5(config) => {
             config.username = username;
@@ -445,6 +451,96 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
     }
     Ok(())
 }
+
+fn apply_shadowsocks_plugin(
+    mapping: &Mapping,
+    config: &mut ShadowsocksConfig,
+) -> Result<(), &'static str> {
+    let plugin = yaml_text_alias(mapping, &["plugin"])?;
+    let mut selected_opts = None;
+    for key in ["plugin-opts", "plugin_opts"] {
+        let Some(value) = yaml_value(mapping, key).filter(|value| yaml_active(value)) else {
+            continue;
+        };
+        if let Some(previous) = selected_opts {
+            if previous != value {
+                return Err("plugin-opts aliases must agree");
+            }
+        } else {
+            selected_opts = Some(value);
+        }
+    }
+    let Some(plugin) = plugin else {
+        if selected_opts.is_some() {
+            return Err("proxy plugins are unsupported");
+        }
+        return Ok(());
+    };
+    if !matches!(
+        plugin.trim().to_ascii_lowercase().as_str(),
+        "obfs" | "obfs-local" | "simple-obfs"
+    ) {
+        return Err("proxy plugins are unsupported");
+    }
+    config.plugin = Some(plugin);
+    config.plugin_opts = match selected_opts {
+        None => None,
+        Some(serde_yaml::Value::String(value)) => Some(value.clone()),
+        Some(serde_yaml::Value::Mapping(opts)) => Some(clash_simple_obfs_mapping_to_opts(opts)?),
+        Some(_) => return Err("plugin-opts must be a string or mapping"),
+    };
+    match config.resolve_plugin() {
+        Ok(ShadowsocksPlugin::SimpleObfs(_)) => Ok(()),
+        Ok(ShadowsocksPlugin::None | ShadowsocksPlugin::Unsupported) => {
+            Err("proxy plugins are unsupported")
+        }
+        Err(reason) => Err(reason),
+    }
+}
+
+fn clash_simple_obfs_mapping_to_opts(opts: &Mapping) -> Result<String, &'static str> {
+    let mut mode = None;
+    let mut host: Option<String> = None;
+    for (key, value) in opts {
+        let key = key.as_str().ok_or("plugin-opts key must be a string")?;
+        if matches!(value, serde_yaml::Value::Null) {
+            continue;
+        }
+        match key.trim().to_ascii_lowercase().as_str() {
+            "mode" | "obfs" => {
+                let text = yaml_text(value)?.ok_or("simple-obfs mode must be a string")?;
+                let parsed = match text.trim().to_ascii_lowercase().as_str() {
+                    "http" => SimpleObfsMode::Http,
+                    "tls" => SimpleObfsMode::Tls,
+                    _ => return Err("shadowsocks: simple-obfs mode must be http or tls"),
+                };
+                if mode.is_some_and(|existing| existing != parsed) {
+                    return Err("shadowsocks: conflicting simple-obfs modes");
+                }
+                mode = Some(parsed);
+            }
+            "host" | "obfs-host" => {
+                let text = yaml_text(value)?;
+                if let Some(trimmed) = text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    if host.as_deref().is_some_and(|existing| existing != trimmed) {
+                        return Err("shadowsocks: conflicting simple-obfs hosts");
+                    }
+                    host = Some(trimmed.to_string());
+                }
+            }
+            _ => return Err("unsupported Shadowsocks simple-obfs option"),
+        }
+    }
+    let mode = mode.ok_or("shadowsocks: simple-obfs requires obfs mode (http or tls)")?;
+    Ok(ShadowsocksConfig::format_simple_obfs_opts(
+        mode,
+        host.as_deref(),
+    ))
+}
 fn resolve_anytls_network(
     mapping: &Mapping,
     udp: Option<bool>,
@@ -493,6 +589,7 @@ fn apply_stream(mapping: &Mapping, node: &mut Node, udp: Option<bool>) -> Result
         if let Some(udp) = udp {
             let network = if udp { "tcp,udp" } else { "tcp" }.to_string();
             match &mut node.outbound {
+                OutboundConfig::Shadowsocks(config) => config.network = Some(network),
                 OutboundConfig::Trojan(config) => config.network = Some(network),
                 // A general UDP capability claim does not opt a VMess peer into UoT.
                 OutboundConfig::Vmess(config) if !udp => config.network = Some(network),

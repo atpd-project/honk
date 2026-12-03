@@ -306,7 +306,7 @@ fn test_parse_subscription_keeps_valid_sibling_after_intrinsic_rejection() {
 }
 
 #[test]
-fn test_parse_subscription_skips_proxy_plugins() {
+fn test_parse_subscription_skips_unsupported_proxy_plugins_and_admits_simple_obfs() {
     let clash = Subscription {
         sub_type: SubscriptionType::Clash,
         ..Default::default()
@@ -314,7 +314,7 @@ fn test_parse_subscription_skips_proxy_plugins() {
     let clash_nodes = parse_subscription_content(
         &clash,
         r#"proxies:
-  - name: obfs
+  - name: obfs-http
     type: ss
     server: ss.example
     port: 8388
@@ -324,6 +324,16 @@ fn test_parse_subscription_skips_proxy_plugins() {
     plugin-opts:
       mode: http
       host: mask.example
+    udp: false
+  - name: v2ray
+    type: ss
+    server: ss2.example
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+    plugin: v2ray-plugin
+    plugin-opts:
+      mode: websocket
   - name: plain
     type: socks5
     server: 127.0.0.1
@@ -331,8 +341,14 @@ fn test_parse_subscription_skips_proxy_plugins() {
 "#,
     )
     .unwrap();
-    assert_eq!(clash_nodes.len(), 1);
-    assert_eq!(clash_nodes[0].name, "plain");
+    assert_eq!(clash_nodes.len(), 2);
+    assert_eq!(clash_nodes[0].name, "obfs-http");
+    assert_eq!(clash_nodes[0].network(), Some("tcp"));
+    assert_eq!(
+        clash_nodes[0].shadowsocks().unwrap().plugin_opts.as_deref(),
+        Some("obfs=http;obfs-host=mask.example")
+    );
+    assert_eq!(clash_nodes[1].name, "plain");
 
     let simple = Subscription {
         sub_type: SubscriptionType::Simple,
@@ -341,13 +357,16 @@ fn test_parse_subscription_skips_proxy_plugins() {
     let simple_nodes = parse_subscription_content(
         &simple,
         concat!(
-            "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=obfs-local%3Bobfs%3Dhttp#obfs\n",
+            "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=obfs-local%3Bobfs%3Dhttp&udp=0#obfs\n",
+            "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=v2ray-plugin%3Btls#v2ray\n",
             "socks5://127.0.0.1:1080#plain"
         ),
     )
     .unwrap();
-    assert_eq!(simple_nodes.len(), 1);
-    assert_eq!(simple_nodes[0].name, "plain");
+    assert_eq!(simple_nodes.len(), 2);
+    assert_eq!(simple_nodes[0].name, "obfs");
+    assert_eq!(simple_nodes[0].network(), Some("tcp"));
+    assert_eq!(simple_nodes[1].name, "plain");
 }
 
 #[tokio::test]

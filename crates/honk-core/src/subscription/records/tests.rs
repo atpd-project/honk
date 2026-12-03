@@ -680,3 +680,40 @@ fn b4_record_repeated_duration_cannot_hide_invalid_claim() {
         B4_RECORD_DURATION_CONFLICT.replace("mhop=1s,hop_interval=2s", "mhop=bad,mhop=1s");
     assert!(parse_records_subscription(&invalid, None).is_err());
 }
+
+#[test]
+fn record_imports_shadowsocks_simple_obfs_and_udp_restriction() {
+    let nodes = parse_records_subscription(
+        concat!(
+            "ss-surge = ss, 1.2.3.4, 8388, encrypt-method=aes-128-gcm, password=secret, obfs=http, obfs-host=mask.example, udp-relay=false\n",
+            "shadowsocks=5.6.7.8:8389, method=aes-128-gcm, password=secret, obfs=tls, obfs-host=bing.com, udp-relay=false, tag=ss-qx\n",
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].network(), Some("tcp"));
+    assert_eq!(
+        nodes[0].shadowsocks().unwrap().simple_obfs().unwrap(),
+        Some(honk_config::node::SimpleObfsConfig {
+            mode: honk_config::node::SimpleObfsMode::Http,
+            host: Some("mask.example".into()),
+        })
+    );
+    assert_eq!(nodes[1].network(), Some("tcp"));
+    assert_eq!(
+        nodes[1].shadowsocks().unwrap().simple_obfs().unwrap(),
+        Some(honk_config::node::SimpleObfsConfig {
+            mode: honk_config::node::SimpleObfsMode::Tls,
+            host: Some("bing.com".into()),
+        })
+    );
+
+    assert!(
+        parse_records_subscription(
+            "bad-plugin = ss, 1.2.3.4, 8388, encrypt-method=aes-128-gcm, password=secret, plugin=v2ray-plugin, plugin-opts=tls",
+            None,
+        )
+        .is_err()
+    );
+}

@@ -738,4 +738,46 @@ mod tests {
             assert!(parse_json_subscription(Value::Mapping(body), None).is_err());
         }
     }
+
+    #[test]
+    fn sing_box_imports_shadowsocks_simple_obfs_and_network_tcp() {
+        let nodes = parse_json_subscription(
+            json(
+                r#"{"outbounds":[
+                  {"type":"shadowsocks","tag":"obfs-tcp","server":"ss.example","server_port":8388,"method":"aes-128-gcm","password":"secret","plugin":"obfs-local","plugin_opts":"obfs=tls;obfs-host=bing.com","network":"tcp"}
+                ]}"#,
+            ),
+            None,
+        )
+        .unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].network(), Some("tcp"));
+        assert_eq!(
+            nodes[0].shadowsocks().unwrap().simple_obfs().unwrap(),
+            Some(honk_config::node::SimpleObfsConfig {
+                mode: honk_config::node::SimpleObfsMode::Tls,
+                host: Some("bing.com".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn sing_box_imports_snell_v6() {
+        let nodes = parse_json_subscription(
+            json(
+                r#"{"outbounds":[
+                  {"type":"snell","tag":"hk-snell","server":"47.243.190.87","server_port":27081,"psk":"secret","version":6,"reuse":true,"mode":""}
+                ]}"#,
+            ),
+            None,
+        )
+        .unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "hk-snell");
+        assert_eq!(nodes[0].protocol(), honk_config::types::NodeProtocol::Snell);
+        let snell = nodes[0].snell().unwrap();
+        assert_eq!(snell.version, Some(6));
+        assert_eq!(snell.reuse, Some(true));
+        assert_eq!(snell.mode, None);
+    }
 }

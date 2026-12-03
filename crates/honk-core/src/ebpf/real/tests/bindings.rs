@@ -11,8 +11,8 @@ use super::super::bindings as owner;
 use super::*;
 use crate::ebpf::EbpfBackend;
 use crate::ebpf::interface::{
-    Binding, BindingSnapshot, Direction, InterfacePlan, TcProgram, Topology,
-    plan as plan_interfaces, read_topology,
+    Binding, BindingSnapshot, Direction, InterfacePlan, OwnedLink, TcAttachMode, TcProgram,
+    Topology, plan as plan_interfaces, read_topology,
 };
 use crate::netlink::NlSock;
 use aya_obj::generated::{
@@ -46,11 +46,10 @@ fn attach_type(direction: Direction) -> u32 {
     kind as u32
 }
 
-/// Link IDs on a chain of the calling thread's namespace, in kernel order.
+/// Link IDs or `clsact` handles on the calling thread's namespace, in kernel order.
 fn chain(ifindex: u32, direction: Direction) -> Vec<u32> {
-    owner::query_chain(ifindex, direction)
+    RealEbpfBackend::test_interface_chain(ifindex, direction)
         .unwrap_or_else(|error| panic!("query chain of {ifindex} {direction:?}: {error}"))
-        .links
 }
 
 fn has_errno(error: &anyhow::Error, errno: i32) -> bool {
@@ -119,7 +118,7 @@ impl Round {
 struct Held {
     binding: Binding,
     id: u32,
-    link: OwnedFd,
+    link: OwnedLink,
 }
 
 struct Lab {
@@ -129,9 +128,20 @@ struct Lab {
 
 impl Lab {
     fn new() -> Self {
-        let mut backend = RealEbpfBackend::load_routing_test_fixture(
+        Self::new_with_mode(None)
+    }
+
+    fn new_clsact() -> Self {
+        Self::new_with_mode(Some(TcAttachMode::Clsact))
+    }
+
+    fn new_with_mode(tc_mode: Option<TcAttachMode>) -> Self {
+        let mut backend = RealEbpfBackend::load_routing_test_fixture_with_mode(
             crate::DEFAULT_BPF_OBJECT,
             DaeParam::default(),
+            &TcProgram::ALL,
+            false,
+            tc_mode,
         )
         .expect("load embedded production object");
         // Loads every TC variant and binds nothing.
@@ -265,28 +275,58 @@ fn assert_truthful(held: &[Held], programs: &BTreeMap<TcProgram, u32>) {
             program,
             ref interface,
         } = held.binding;
-        let info = owner::link_info(held.link.as_raw_fd()).unwrap();
         let what = format!("{interface} ({ifindex}, {direction:?})");
-        assert_eq!(info.id, held.id, "{what}: link id");
-        assert_eq!(info.ifindex, ifindex.get(), "{what}: link ifindex");
-        assert_eq!(
-            info.attach_type,
-            attach_type(direction),
-            "{what}: attach type"
-        );
-        assert_eq!(
-            info.program_id,
-            programs[&program],
-            "{what}: kernel link runs another program than {}",
-            program.name()
-        );
-        let links = chain(ifindex.get(), direction);
-        assert_eq!(
-            links.iter().filter(|id| **id == held.id).count(),
-            1,
-            "{what}: link {} is not exactly once on chain {links:?}",
-            held.id
-        );
+        match &held.link {
+            OwnedLink::Tcx(fd) => {
+                let info = owner::link_info(fd.as_raw_fd()).unwrap();
+                assert_eq!(info.id, held.id, "{what}: link id");
+                assert_eq!(info.ifindex, ifindex.get(), "{what}: link ifindex");
+                assert_eq!(
+                    info.attach_type,
+                    attach_type(direction),
+                    "{what}: attach type"
+                );
+                assert_eq!(
+                    info.program_id,
+                    programs[&program],
+                    "{what}: kernel link runs another program than {}",
+                    program.name()
+                );
+                let links = chain(ifindex.get(), direction);
+                assert_eq!(
+                    links.iter().filter(|id| **id == held.id).count(),
+                    1,
+                    "{what}: link {} is not exactly once on chain {links:?}",
+                    held.id
+                );
+            }
+            OwnedLink::Clsact(cls) => {
+                assert_eq!(cls.handle, held.id, "{what}: clsact handle");
+                assert_eq!(cls.ifindex, ifindex, "{what}: clsact ifindex");
+                assert_eq!(cls.direction, direction, "{what}: clsact direction");
+                let filters = crate::netlink::dump_cls_bpf_filters(
+                    ifindex.get(),
+                    direction == Direction::Ingress,
+                )
+                .unwrap();
+                let matches: Vec<_> = filters
+                    .iter()
+                    .filter(|f| f.handle == cls.handle && f.priority == cls.priority)
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "{what}: clsact filter {:#x} not once in {filters:?}",
+                    cls.handle
+                );
+                assert_eq!(
+                    matches[0].prog_id,
+                    programs[&program],
+                    "{what}: clsact filter runs wrong program for {}",
+                    program.name()
+                );
+            }
+        }
     }
 }
 
@@ -313,6 +353,7 @@ async fn kernel_held(ebpf: &RwLock<Box<dyn EbpfBackend>>) -> Vec<Held> {
     held
 }
 
+mod clsact;
 mod failure;
 mod framing;
 mod lazy;
@@ -345,7 +386,11 @@ fn private_netns_binding_is_owned_and_detached_by_true_ifindex() {
         let egress = owned[&(ifindex, Direction::Egress)].1;
         assert_eq!(chain(ifindex, Direction::Ingress), [ingress]);
         assert_eq!(chain(ifindex, Direction::Egress), [egress]);
-        assert_eq!(held_bpf_link_count(), baseline + 2);
+        let expected_links = match crate::ebpf::real::bindings::detect_tc_attach_mode().unwrap() {
+            crate::ebpf::interface::TcAttachMode::Tcx => baseline + 2,
+            crate::ebpf::interface::TcAttachMode::Clsact => baseline,
+        };
+        assert_eq!(held_bpf_link_count(), expected_links);
 
         // The plan no longer wants the device: the owner detaches by true ifindex.
         let round = lab.round(&[], &[]);
@@ -572,7 +617,7 @@ fn moved_device_recreated_with_same_name_and_index_is_rebound() {
         // The held link FD still claims this ifindex; only the namespace-local
         // chain tells the two devices apart.
         for held in lab.held() {
-            let info = owner::link_info(held.link.as_raw_fd()).unwrap();
+            let info = owner::link_info(held.link.tcx_raw_fd().expect("tcx link")).unwrap();
             assert_eq!(info.ifindex, ifindex, "link info is ambiguous by design");
         }
         assert!(chain(ifindex, Direction::Ingress).is_empty());

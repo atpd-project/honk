@@ -3,7 +3,6 @@ use crate::ebpf::DomainRouteWriteError;
 #[cfg(test)]
 use crate::ebpf::interface::TcProgram;
 use crate::ebpf::maps::DOMAIN_MAP_CAPACITY;
-#[cfg(any(target_os = "android", test))]
 use anyhow::Context as _;
 use aya::maps::{ArrayOfMaps as AyaArrayOfMaps, IterableMap};
 use aya::programs::{ProgramFd, SchedClassifier};
@@ -437,7 +436,6 @@ fn lpm_fd(map: &RoutingLpm) -> RawFd {
     map.map().fd().as_fd().as_raw_fd()
 }
 
-#[cfg(any(target_os = "android", test))]
 fn routing_descriptor_btf_bytes() -> Vec<u8> {
     let mut strings = vec![0u8];
     let mut add_string = |value: &str| -> u32 {
@@ -501,7 +499,6 @@ fn routing_descriptor_btf_bytes() -> Vec<u8> {
     bytes
 }
 
-#[cfg(any(target_os = "android", test))]
 pub(super) fn create_btf_routing_descriptor() -> anyhow::Result<RoutingDescriptor> {
     let btf =
         load_btf(&routing_descriptor_btf_bytes()).context("load RoutingPolicyDescriptor BTF")?;
@@ -607,10 +604,7 @@ impl RealEbpfBackend {
         &mut self,
         value: RoutingPolicyDescriptor,
     ) -> anyhow::Result<RoutingDescriptor> {
-        #[cfg(target_os = "android")]
         let mut descriptor = create_btf_routing_descriptor()?;
-        #[cfg(not(target_os = "android"))]
-        let mut descriptor = RoutingDescriptor::create(1, 0)?;
         descriptor.set(0, &value, 0)?;
         let root = self
             .maps_mut()?
@@ -758,9 +752,25 @@ impl RealEbpfBackend {
 
     pub(crate) fn load_routing_test_fixture_profile(
         obj: &[u8],
+        param: DaeParam,
+        programs: &[TcProgram],
+        android_socket_ownership: bool,
+    ) -> anyhow::Result<Self> {
+        Self::load_routing_test_fixture_with_mode(
+            obj,
+            param,
+            programs,
+            android_socket_ownership,
+            None,
+        )
+    }
+
+    pub(crate) fn load_routing_test_fixture_with_mode(
+        obj: &[u8],
         mut param: DaeParam,
         programs: &[TcProgram],
         android_socket_ownership: bool,
+        tc_mode: Option<crate::ebpf::interface::TcAttachMode>,
     ) -> anyhow::Result<Self> {
         kernel::require_supported()?;
         layout::validate_object(obj)?;
@@ -775,7 +785,10 @@ impl RealEbpfBackend {
         let retained_maps = programs::retain_consumer_maps(&mut bpf)?;
         let retirement_grace_inner = retirement::init_retirement_grace(&mut bpf)?;
         let tcp_live_pins = tcp_binding::take_live_pins(&mut bpf)?;
-        let bindings = bindings::InterfaceBindings::preload(&mut bpf, programs)?;
+        let bindings = match tc_mode {
+            Some(mode) => bindings::InterfaceBindings::preload_with_mode(&mut bpf, programs, mode)?,
+            None => bindings::InterfaceBindings::preload(&mut bpf, programs)?,
+        };
         let routing_test_targets = prepare_test_target(&mut bpf)?;
         let (programs, maps) = programs::ProgramLoader::new(
             bpf,
@@ -828,7 +841,20 @@ impl RealEbpfBackend {
         ifindex: u32,
         direction: crate::ebpf::interface::Direction,
     ) -> std::io::Result<Vec<u32>> {
-        Ok(bindings::query_chain(ifindex, direction)?.links)
+        match bindings::detect_tc_attach_mode().map_err(std::io::Error::other)? {
+            crate::ebpf::interface::TcAttachMode::Tcx => {
+                Ok(bindings::query_chain(ifindex, direction)?.links)
+            }
+            crate::ebpf::interface::TcAttachMode::Clsact => {
+                Ok(crate::netlink::dump_cls_bpf_filters(
+                    ifindex,
+                    direction == crate::ebpf::interface::Direction::Ingress,
+                )?
+                .into_iter()
+                .map(|filter| filter.handle)
+                .collect())
+            }
+        }
     }
 
     pub(crate) fn test_local_ip(lan: &[&str], wan: &[&str]) -> u32 {

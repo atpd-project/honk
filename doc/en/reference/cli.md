@@ -154,7 +154,7 @@ links, namespaces, routes or firewall rules and changes no sysctls or SELinux
 settings. The five netd identity hooks are informational; only an exclusive
 foreign sock_ops hook is a coexistence failure. It does not
 test routing extensions, attachment or forwarding, and does not bypass the
-normal runtime kernel floor (Android NDK builds: 6.6; ordinary Linux: 6.12).
+normal runtime kernel floor (Android NDK builds: 6.1; ordinary Linux: 6.12).
 
 Android real startup supports device-local WAN interception only. It rejects
 LAN interfaces, positive/negative process-name rules and nonzero direct routing
@@ -339,7 +339,7 @@ Object-declared `ByName` pinning is refused before probe/loading: rebuild with u
 
 Without an override, honk reads `/sys/kernel/btf/vmlinux`. If that file is unreadable, it reads `/usr/lib/debug/boot/vmlinux` (OpenWrt's `vmlinux-btf` package). Only raw BTF is accepted. For an ELF debug vmlinux, extract its `.BTF` section and point the override at it.
 
-The selected BTF supplies kernel-field offsets, the Aya loader target and receive-trace function signatures. Missing or invalid BTF refuses startup. If kernel argv capture is unavailable, honk can still fall back to the thread `comm`.
+The selected BTF supplies kernel-field offsets, the Aya loader target and receive-trace function signatures. Missing or invalid BTF refuses startup. If kernel argv capture is unavailable, honk can still fall back to the thread `comm`. Android accepts only the running kernel's `/sys/kernel/btf/vmlinux` and has no fallback: on 6.1 the verifier needs the kernel's own BTF to type the TC programs' global subprogram arguments, so a kernel whose build left `.BTF` empty (no `/sys/kernel/btf`, even with `CONFIG_DEBUG_INFO_BTF=y`) cannot run honk.
 
 Native UDP receive tracing additionally needs the in-kernel BTF and ftrace, and degrades without them. An external file does not replace them.
 

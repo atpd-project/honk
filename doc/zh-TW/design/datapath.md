@@ -58,7 +58,7 @@ LAN TCP 與非 DNS UDP 在 bond 上被攔截時，`REDIRECT_TRACK` 記下 master
 
 `lan_ingress` 分類轉送的用戶端流量，`wan_egress` 另外分類主機自己建立的流量。拓撲提供獨立方向時，反向 ingress/egress hook 只更新既有連線狀態。TCP 狀態只由正向 SYN 發布：反向的純 SYN 既不建立也不更新它。
 
-在 Linux 6.12+ 上，honk 把介面 hook 建成 FD 持有的 TCX BPF link，排在既有 TCX 程式之後。啟動、重新繫結和關閉只釋放自己的 link。honk 不會建立或刪除實體介面上的 `clsact` qdisc 和舊式 filter；用不到的遺留項請手動刪除。啟動時 honk 重建遺留的 `dae0`/`dae0peer` 對。核心選項見[開始使用](../how-to-start.md#核心設定)。
+在 Linux 6.12+ 上，honk 把介面 hook 建成 FD 持有的 TCX BPF link，排在既有 TCX 程式之後。啟動、重新繫結和關閉只釋放自己的 link。honk 不會建立或刪除實體介面上的 `clsact` qdisc 和舊式 filter；用不到的遺留項請手動刪除。在沒有 TCX 的核心上（例如 Android 6.1），honk 改為在優先級 1 掛載名為 `honk_*` 的 direct-action `cls_bpf` filter；缺少 `clsact` qdisc 時會建立，但從不刪除它。這些 filter 在行程崩潰後仍然存在，因此每個介面的首次掛載會刪除上一個行程在該優先級遺留的 `honk_*` filter；重新繫結和關閉只在 honk 所用 handle 上的 filter 仍是 `honk_*` filter 時才刪除它。啟動時 honk 重建遺留的 `dae0`/`dae0peer` 對。核心選項見[開始使用](../how-to-start.md#核心設定)。
 
 不寫 mark、也不受所有權 guard 保護的直通出口返回 `TC_ACT_UNSPEC`（`-1`，在 TCX 等同 `NEXT`），讓後續的 TCX 程式繼續執行；反向重新整理和跳過 DNS 都屬於這類出口。在最低支援的核心上，`TC_ACT_PIPE` 不能當作繼續動作。會寫 mark 的路徑返回 `TC_ACT_OK`（`0`，在 TCX 等同 `PASS`），鏈到此為止；這類路徑包括明確寫零的 WAN 路徑，以及 LAN classified/pending 和 WAN 精確 socket-mark/classified 的所有權 guard。
 

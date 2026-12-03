@@ -9,12 +9,14 @@ fn require_legacy_guest(
     actual: &str,
     initial_netns: bool,
 ) -> anyhow::Result<()> {
+    let matches_guest = match (lane, expected, actual.trim()) {
+        (Some("android66-full"), Some("6.6.0-060600-generic"), "6.6.0-060600-generic") => true,
+        (Some("android61-full"), Some("6.1.0-060100-generic"), "6.1.0-060100-generic") => true,
+        _ => false,
+    };
     anyhow::ensure!(
-        lane == Some("android66-full")
-            && expected == Some("6.6.0-060600-generic")
-            && actual.trim() == "6.6.0-060600-generic"
-            && initial_netns,
-        "global optmem fault injection requires the exact disposable Android 6.6 guest in init_net"
+        matches_guest && initial_netns,
+        "global optmem fault injection requires the exact disposable Android 6.1/6.6 guest in init_net"
     );
     Ok(())
 }
@@ -90,7 +92,9 @@ mod tests {
     #[test]
     fn legacy_global_control_requires_every_guest_marker_and_init_net() {
         let release = "6.6.0-060600-generic";
+        let release61 = "6.1.0-060100-generic";
         require_legacy_guest(Some("android66-full"), Some(release), release, true).unwrap();
+        require_legacy_guest(Some("android61-full"), Some(release61), release61, true).unwrap();
         for (lane, expected, actual, initial) in [
             (None, Some(release), release, true),
             (Some("floor"), Some(release), release, true),

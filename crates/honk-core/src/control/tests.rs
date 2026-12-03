@@ -5215,8 +5215,8 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 let direct_stats = control.stats.udp_snapshot().nfqueue;
                 anyhow::ensure!(direct_stats.direct_accepted == 1);
                 anyhow::ensure!(direct_stats.proxy_copied == 0);
-                // This sentinel uses legacy TC filters; production attaches only TCX links.
-                aya::programs::tc::qdisc_add_clsact(c"honk-wan0")?;
+                // Run the sentinel strictly after honk's priority-1 clsact/TCX hook.
+                crate::netlink::NlSock::new()?.tc_ensure_clsact(wan)?;
                 let tc_status = std::process::Command::new("tc")
                     .args([
                         "filter",
@@ -5225,7 +5225,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                         "honk-wan0",
                         "egress",
                         "pref",
-                        "1",
+                        "2",
                         "matchall",
                         "action",
                         "drop",
@@ -5243,7 +5243,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                     "honk terminated the TC chain before a later classifier"
                 );
                 let tc_status = std::process::Command::new("tc")
-                    .args(["filter", "del", "dev", "honk-wan0", "egress", "pref", "1"])
+                    .args(["filter", "del", "dev", "honk-wan0", "egress", "pref", "2"])
                     .status()?;
                 anyhow::ensure!(tc_status.success(), "failed to remove classic TC sentinel");
 

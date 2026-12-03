@@ -30,7 +30,7 @@ mod stream;
 
 use async_trait::async_trait;
 use hkdf::Hkdf;
-use honk_config::node::Node;
+use honk_config::node::{Node, ShadowsocksConfig, ShadowsocksPlugin, SimpleObfsMode};
 use rand::Rng;
 use sha1::Sha1;
 use std::fmt;
@@ -42,6 +42,7 @@ use tokio::net::TcpStream;
 use tracing::debug;
 
 use super::addr;
+use super::obfs::{HttpObfs, TlsObfs};
 use super::packet::send_with_admission_check;
 use super::{
     AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketTransport, PreparedUdpTransport,
@@ -393,6 +394,49 @@ impl ShadowsocksHandler {
             target_domain: target_domain.map(|s| s.to_string()),
         })
     }
+
+    async fn start_node_relay<S: stream::SsTransport + AsyncReadWrite>(
+        &self,
+        node: &Node,
+        server: S,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+    ) -> anyhow::Result<ProxyStream> {
+        let config = node.shadowsocks().unwrap();
+        let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
+        let password = config.password.as_deref().unwrap_or("");
+        let obfs = supported_simple_obfs(config)?;
+        let header = addr::encode_address(target, target_domain)?;
+        match obfs {
+            None => {
+                self.start_relay(method, password, server, header, target, target_domain)
+                    .await
+            }
+            Some(obfs) => {
+                let host = obfs.host.unwrap_or_else(|| node.host().to_string());
+                let wrapped: Box<dyn AsyncReadWrite> = match obfs.mode {
+                    SimpleObfsMode::Http => Box::new(HttpObfs::new(server, host, node.port)?),
+                    SimpleObfsMode::Tls => Box::new(TlsObfs::new(server, host)?),
+                };
+                self.start_relay(method, password, wrapped, header, target, target_domain)
+                    .await
+            }
+        }
+    }
+}
+
+fn supported_simple_obfs(
+    config: &ShadowsocksConfig,
+) -> anyhow::Result<Option<honk_config::node::SimpleObfsConfig>> {
+    match config.resolve_plugin() {
+        Ok(ShadowsocksPlugin::None) => Ok(None),
+        Ok(ShadowsocksPlugin::SimpleObfs(obfs)) => Ok(Some(obfs)),
+        Ok(ShadowsocksPlugin::Unsupported) => anyhow::bail!(
+            "Shadowsocks plugin '{}' is unsupported",
+            config.plugin.as_deref().unwrap_or("")
+        ),
+        Err(reason) => anyhow::bail!("{reason}"),
+    }
 }
 
 #[async_trait]
@@ -407,22 +451,22 @@ impl TcpOutbound for ShadowsocksHandler {
         let config = node.shadowsocks().unwrap();
         let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
         let password = config.password.as_deref().unwrap_or("");
-        // Validate the cipher/key material up front so dial fails fast.
+        // Validate the cipher/key material and plugin up front so dial fails fast.
         if is_2022_method(method) {
             Ss2022Method::new(method, password)?;
         } else {
             CipherConf::for_method(method)?;
         }
+        supported_simple_obfs(config)?;
 
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("Shadowsocks: connecting to {} for target {}", addr, target);
         let server = crate::util::connect_proxy(&addr, connect_timeout).await?;
 
-        let header = addr::encode_address(target, target_domain)?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
-        self.start_relay(method, password, server, header, target, target_domain)
+        self.start_node_relay(node, server, target, target_domain)
             .await
     }
 
@@ -434,14 +478,10 @@ impl TcpOutbound for ShadowsocksHandler {
         server: TcpStream,
         _connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
-        let config = node.shadowsocks().unwrap();
-        let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
-        let password = config.password.as_deref().unwrap_or("");
-        let header = addr::encode_address(target, target_domain)?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
-        self.start_relay(method, password, server, header, target, target_domain)
+        self.start_node_relay(node, server, target, target_domain)
             .await
     }
 
@@ -453,11 +493,7 @@ impl TcpOutbound for ShadowsocksHandler {
         target_domain: Option<&str>,
         _options: TunnelDialOptions,
     ) -> anyhow::Result<ProxyStream> {
-        let config = runtime.node.shadowsocks().unwrap();
-        let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
-        let password = config.password.as_deref().unwrap_or("");
-        let header = addr::encode_address(target, target_domain)?;
-        self.start_relay(method, password, carrier, header, target, target_domain)
+        self.start_node_relay(&runtime.node, carrier, target, target_domain)
             .await
     }
 }
@@ -506,6 +542,9 @@ impl ShadowsocksHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<SsUdpTransport> {
+        if !crate::descriptor::network_allows_udp(node) {
+            anyhow::bail!("Shadowsocks UDP disabled by node network setting");
+        }
         let config = node.shadowsocks().unwrap();
         let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
         let password = config.password.as_deref().unwrap_or("");

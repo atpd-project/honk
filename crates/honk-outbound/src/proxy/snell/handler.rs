@@ -9,10 +9,10 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tracing::debug;
 
-use super::obfs::{HttpObfs, TlsObfs};
 use super::protocol::{Snell, UDP_REQUEST, connect_request, write_header, write_udp_header};
 use super::udp::SnellUdpTransport;
 use super::v6::{SnellV6Mode, V6Codec};
+use crate::proxy::obfs::{HttpObfs, TlsObfs};
 use crate::proxy::{
     AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketTransport, PreparedUdpTransport,
     ProbeableOutbound, ProxyStream, SharedSourceOutbound, TcpOutbound, WarmRequirement,

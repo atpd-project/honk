@@ -34,6 +34,7 @@ impl RealEbpfBackend {
     ) -> anyhow::Result<Self> {
         kernel::require_supported()?;
         layout::validate_object(obj)?;
+        crate::raise_memlock_rlimit();
         let (kernel_data, kernel_btf) = btf::load_kernel()?;
         let process_name_offsets = process_name::detect(&kernel_data);
         let pname_mode = if cfg!(target_os = "android") {

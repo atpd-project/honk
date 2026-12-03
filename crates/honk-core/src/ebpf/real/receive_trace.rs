@@ -34,8 +34,13 @@ impl ReceiveTraceOffsets {
     }
 }
 
+#[cfg(test)]
 pub(super) fn detect(data: &[u8]) -> Option<ReceiveTraceOffsets> {
     let btf = OffsetBtf::parse(data)?;
+    detect_from_btf(&btf)
+}
+
+pub(super) fn detect_from_btf(btf: &OffsetBtf<'_>) -> Option<ReceiveTraceOffsets> {
     let common = btf.member_offset("sock", "__sk_common")?;
     let cookie = common.checked_add(btf.sized_member_offset("sock_common", "skc_cookie", 8)?)?;
     Some(ReceiveTraceOffsets {

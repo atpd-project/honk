@@ -66,6 +66,7 @@ impl Target {
     }
 }
 
+#[cfg(test)]
 pub(super) fn prepare_targets(program: &SchedClassifier) -> anyhow::Result<[Target; 2]> {
     let cache = parking_lot::Mutex::new(None);
     prepare_targets_cached(program, &cache)
@@ -183,6 +184,7 @@ fn btf_bytes(fd: &OwnedFd) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Validate the freplace input and output before reading or writing generated fields.
+#[cfg(test)]
 fn validate_routing_decision_abi(data: &[u8], slot: &str) -> anyhow::Result<()> {
     let parsed = btf::Btf::parse(data).ok_or_else(|| {
         anyhow::anyhow!("incompatible RoutingDecision ABI for {slot}; rebuild the eBPF object")

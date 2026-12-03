@@ -194,6 +194,10 @@ pub(crate) fn setup_daens_namespace(tproxy_mark: u32, tproxy_port: u16) -> anyho
         // whose socket is bound to the namespace it was created in.
         let (lo, _) = n.get_link("lo").context("lo in daens")?;
         let (peer, peer_mac) = n.get_link("dae0peer").context("dae0peer in daens")?;
+        anyhow::ensure!(
+            peer == peer_idx,
+            "dae0peer ifindex changed across netns move ({peer_idx} -> {peer})"
+        );
         n.set_link_up(lo, true).context("lo up")?;
         n.set_link_up(peer, true).context("dae0peer up")?;
         let ipv6 = netlink::ipv6_socket_available().context("probe IPv6 family in daens")?;

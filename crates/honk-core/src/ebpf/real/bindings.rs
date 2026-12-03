@@ -149,6 +149,15 @@ pub(super) fn load_tc_and_extras(
         }
     }
 
+    // Schedule the heaviest verifier jobs (routing TC classifiers, then other
+    // TC classifiers, then cgroup/aux programs) first so worker cores never
+    // start the critical-path classifier behind smaller programs.
+    tasks.sort_by_key(|task| match task {
+        VerifyTask::Tc { program, .. } if program.routes() => 0u8,
+        VerifyTask::Tc { .. } => 1u8,
+        VerifyTask::Extra { .. } => 2u8,
+    });
+
     let task_count = tasks.len();
     let tc_done = parking_lot::Mutex::new(&mut tc_slots);
     let extra_done = parking_lot::Mutex::new(HashMap::with_capacity(extras.len()));
@@ -229,11 +238,13 @@ impl Drop for InterfaceBindings {
 impl InterfaceBindings {
     /// Load `programs` and keep a dup of each program FD, so `apply` itself
     /// never runs the verifier. A variant needed later is added by [`Self::add`].
+    #[cfg(test)]
     pub(super) fn preload(bpf: &mut Ebpf, programs: &[TcProgram]) -> anyhow::Result<Self> {
         let mode = detect_tc_attach_mode()?;
         Self::preload_with_mode(bpf, programs, mode)
     }
 
+    #[cfg(test)]
     pub(super) fn preload_with_mode(
         bpf: &mut Ebpf,
         programs: &[TcProgram],

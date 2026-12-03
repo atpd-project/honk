@@ -1,8 +1,13 @@
-use super::btf::Btf;
+#[cfg(test)]
 use aya::EbpfLoader;
+#[cfg(test)]
 use aya::programs::{CgroupSock, CgroupSockAddr};
+#[cfg(test)]
 use honk_ebpf_common::DaeParam;
+#[cfg(test)]
 use std::convert::TryInto;
+
+use super::btf::Btf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PnameCaptureMode {
@@ -13,6 +18,7 @@ pub(super) enum PnameCaptureMode {
 /// Select a mode by loading the actual cgroup programs, not by trusting a
 /// helper probe. Some kernels recognize helpers globally but reject them for
 /// cgroup programs during verification.
+#[cfg(test)]
 pub(super) fn select_capture_mode(
     obj: &[u8],
     kernel_btf: &aya::Btf,
@@ -32,6 +38,7 @@ pub(super) fn select_capture_mode(
     PnameCaptureMode::Comm
 }
 
+#[cfg(test)]
 fn probe_pair(
     obj: &[u8],
     kernel_btf: &aya::Btf,
@@ -79,12 +86,17 @@ pub(super) struct ProcessNameOffsets {
     pub mm_arg_start: u32,
 }
 
-pub(super) fn detect(data: &[u8]) -> Option<ProcessNameOffsets> {
-    let btf = Btf::parse(data)?;
+pub(super) fn detect_from_btf(btf: &Btf<'_>) -> Option<ProcessNameOffsets> {
     Some(ProcessNameOffsets {
         task_mm: btf.member_offset("task_struct", "mm")?,
         mm_arg_start: btf.member_offset("mm_struct", "arg_start")?,
     })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn detect(data: &[u8]) -> Option<ProcessNameOffsets> {
+    let btf = Btf::parse(data)?;
+    detect_from_btf(&btf)
 }
 
 #[cfg(test)]

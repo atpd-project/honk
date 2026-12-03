@@ -1,0 +1,150 @@
+//! Safe-Rust sharded userspace TCP+BBR and direct UDP networking engine.
+
+pub mod bbr;
+pub mod ring;
+pub mod tcp;
+pub mod udp;
+pub mod wheel;
+pub mod wire;
+
+#[cfg(test)]
+mod tests;
+
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use thiserror::Error;
+
+use tcp::TcpShard;
+use udp::UdpTable;
+use wire::{DecodedPacket, parse_ip_packet};
+
+pub use tcp::NetstackTcpStream;
+pub use udp::NetstackUdpSocket;
+
+#[derive(Debug, Error)]
+pub enum NetstackError {
+    #[error("payload size {len} exceeds MTU limit {max}")]
+    InvalidSize { len: usize, max: usize },
+    #[error("address family mismatch between source and destination")]
+    AddressFamilyMismatch,
+    #[error("netstack packet sink closed")]
+    SinkClosed,
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// Outbound L3 IP packet sink fed in batches by [`ShardedNetstack`].
+pub trait L3PacketSink: Send + Sync + 'static {
+    fn send_packets(&self, pkts: &[Bytes]) -> Result<(), NetstackError>;
+}
+
+/// Destination-sharded userspace TCP/IP + direct UDP engine.
+pub struct ShardedNetstack {
+    pub mtu: u16,
+    pub shard_count: usize,
+    pub sink: Arc<dyn L3PacketSink>,
+    shards: Vec<Arc<TcpShard>>,
+    udp_table: Arc<UdpTable>,
+}
+
+impl ShardedNetstack {
+    /// Construct a new netstack with configured `mtu` (1280 for Tailscale), `shard_count`, and `sink`.
+    pub fn new(mtu: u16, shard_count: usize, sink: Arc<dyn L3PacketSink>) -> Arc<Self> {
+        let count = shard_count.max(1);
+        let mut shards = Vec::with_capacity(count);
+        for idx in 0..count {
+            shards.push(TcpShard::spawn(idx, count, mtu, sink.clone()));
+        }
+        Arc::new(Self {
+            mtu,
+            shard_count: count,
+            sink,
+            shards,
+            udp_table: Arc::new(UdpTable::new()),
+        })
+    }
+
+    fn select_shard(&self, local_port: u16, remote: SocketAddr) -> usize {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix(&mut h, &local_port.to_le_bytes());
+        match remote.ip() {
+            IpAddr::V4(ip) => mix(&mut h, &ip.octets()),
+            IpAddr::V6(ip) => mix(&mut h, &ip.octets()),
+        }
+        mix(&mut h, &remote.port().to_le_bytes());
+        (h as usize) % self.shard_count
+    }
+
+    /// Demux an inbound L3 IPv4/IPv6 packet into the owning TCP shard or direct UDP socket.
+    pub fn deliver_inbound(&self, pkt: &[u8]) {
+        match parse_ip_packet(pkt) {
+            Some(DecodedPacket::Tcp { src, tcp, .. }) => {
+                let shard_idx =
+                    self.select_shard(tcp.dst_port, SocketAddr::new(src, tcp.src_port));
+                self.shards[shard_idx].enqueue_inbound(Bytes::copy_from_slice(pkt));
+            }
+            Some(DecodedPacket::Udp { udp, .. }) => {
+                self.udp_table.deliver(udp.dst_port, udp.payload);
+            }
+            None => {}
+        }
+    }
+
+    /// Actively dial a remote tailnet TCP endpoint.
+    pub async fn dial_tcp(
+        &self,
+        src_ip: IpAddr,
+        dst: SocketAddr,
+        timeout: Duration,
+    ) -> io::Result<NetstackTcpStream> {
+        if src_ip.is_ipv4() != dst.ip().is_ipv4() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TCP dial address family mismatch",
+            ));
+        }
+        let local_port = self.shards[0].alloc_port(0);
+        let shard_idx = self.select_shard(local_port, dst);
+        let rx = self.shards[shard_idx].enqueue_dial(src_ip, local_port, dst);
+        tokio::time::timeout(timeout, rx)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP dial handshake timed out"))?
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "TCP shard dropped dial"))?
+    }
+
+    /// Open a direct-framed UDP socket bound to `(src_ip, ephemeral_port) -> dst`.
+    pub fn open_udp(
+        &self,
+        src_ip: IpAddr,
+        dst: SocketAddr,
+    ) -> Result<NetstackUdpSocket, NetstackError> {
+        if src_ip.is_ipv4() != dst.ip().is_ipv4() {
+            return Err(NetstackError::AddressFamilyMismatch);
+        }
+        Ok(self
+            .udp_table
+            .alloc(src_ip, dst, self.mtu, self.sink.clone()))
+    }
+
+    /// Total active TCP timer entries across all shards (for leak verification).
+    pub fn active_timer_count(&self) -> usize {
+        self.shards.iter().map(|s| s.active_timer_count()).sum()
+    }
+
+    /// Gracefully shut down all TCP shard tasks and UDP tables.
+    pub async fn shutdown(&self) {
+        for shard in &self.shards {
+            shard.shutdown().await;
+        }
+    }
+}

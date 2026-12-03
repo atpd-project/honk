@@ -1,0 +1,355 @@
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use bytes::Bytes;
+use parking_lot::Mutex;
+use tokio::io::AsyncWriteExt as _;
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::control::{AuthEvent, ControlEvent, DerpMap, DnsMapConfig, MapSnapshot, PeerInfo};
+use crate::keys::NodeIdentity;
+use crate::netstack::wire::{
+    DecodedPacket, TCP_ACK, TCP_FIN, TCP_PSH, TCP_SYN, TcpOptions, TcpPacketSpec,
+    encode_tcp_packet, parse_ip_packet, seq_gt, seq_le,
+};
+use crate::netstack::{L3PacketSink, NetstackError, ShardedNetstack};
+use crate::transport::MarkedDirectTransport;
+use crate::wg::{WgInboundAction, WgRouter};
+
+#[tokio::test]
+async fn dial_before_ready_fails_closed() {
+    let transport = Arc::new(MarkedDirectTransport::new(0x100, None));
+    let (engine, handle, tx) =
+        TailscaleEngine::from_manual_snapshot_for_tests(NodeIdentity::generate(), transport, None);
+    assert!(!handle.is_ready());
+    let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2)), 80);
+    assert!(handle.dial_tcp(dst, Duration::from_secs(1)).await.is_err());
+    assert!(handle.open_udp(dst).await.is_err());
+
+    // Even when AuthURL is emitted, dials must fail closed without falling back to direct
+    tx.send(ControlEvent::Auth(AuthEvent::NeedsInteractiveAuth {
+        url: "https://login.tailscale.com/a/pending".into(),
+    }))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        handle.auth_url().as_deref(),
+        Some("https://login.tailscale.com/a/pending")
+    );
+    assert!(!handle.is_ready());
+    assert!(handle.dial_tcp(dst, Duration::from_secs(1)).await.is_err());
+
+    // Install MapSnapshot -> ready flips true and MagicDNS resolves immediately
+    let peer_id = NodeIdentity::generate();
+    tx.send(ControlEvent::Map(MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        peers: vec![PeerInfo {
+            id: 1,
+            node_key: peer_id.node.public,
+            disco_key: None,
+            name: "nas.tailnet.ts.net.".into(),
+            addresses: vec!["100.64.0.2/32".parse().unwrap()],
+            allowed_ips: vec!["100.64.0.2/32".parse().unwrap()],
+            endpoints: Vec::new(),
+            home_derp: Some(1),
+            online: true,
+        }],
+        derp_map: DerpMap::default(),
+        dns_config: Some(DnsMapConfig {
+            magic_dns_suffix: Some("tailnet.ts.net".into()),
+            domains: vec!["tailnet.ts.net".into()],
+            hosts: [("nas.tailnet.ts.net".into(), vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2))])]
+                .into_iter()
+                .collect(),
+        }),
+    }))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(handle.is_ready());
+    assert_eq!(handle.self_ips(), vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))]);
+    assert_eq!(
+        handle.resolve_magic_dns("nas", 1),
+        Some(MagicDnsAnswer::Records {
+            ips: vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2))],
+            ptr_names: Vec::new(),
+        })
+    );
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
+    let id_a = NodeIdentity::generate();
+    let id_b = NodeIdentity::generate();
+    let ip_a: IpAddr = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1));
+    let ip_b: IpAddr = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2));
+
+    let wg_a = Arc::new(WgRouter::new(id_a.node.private, 1280));
+    let wg_b = Arc::new(WgRouter::new(id_b.node.private, 1280));
+
+    wg_a.sync_peers(&[PeerInfo {
+        id: 2,
+        node_key: id_b.node.public,
+        disco_key: None,
+        name: "b.ts.net.".into(),
+        addresses: vec!["100.64.0.2/32".parse().unwrap()],
+        allowed_ips: vec!["100.64.0.2/32".parse().unwrap()],
+        endpoints: Vec::new(),
+        home_derp: Some(1),
+        online: true,
+    }]);
+    wg_b.sync_peers(&[PeerInfo {
+        id: 1,
+        node_key: id_a.node.public,
+        disco_key: None,
+        name: "a.ts.net.".into(),
+        addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        allowed_ips: vec!["100.64.0.1/32".parse().unwrap()],
+        endpoints: Vec::new(),
+        home_derp: Some(1),
+        online: true,
+    }]);
+
+    let (bus_a_to_b_tx, mut bus_a_to_b_rx) = mpsc::unbounded_channel::<Bytes>();
+    let (bus_b_to_a_tx, mut bus_b_to_a_rx) = mpsc::unbounded_channel::<Bytes>();
+
+    struct RouterSink {
+        wg: Arc<WgRouter>,
+        tx: mpsc::UnboundedSender<Bytes>,
+    }
+    impl L3PacketSink for RouterSink {
+        fn send_packets(&self, pkts: &[Bytes]) -> Result<(), NetstackError> {
+            for (_peer, wg_pkt) in self.wg.encapsulate_batch(pkts) {
+                let _ = self.tx.send(wg_pkt);
+            }
+            Ok(())
+        }
+    }
+
+    let ns_a = ShardedNetstack::new(
+        1280,
+        4,
+        Arc::new(RouterSink {
+            wg: wg_a.clone(),
+            tx: bus_a_to_b_tx.clone(),
+        }),
+    );
+
+    // Peer B echo responder sitting behind Peer B's gotatun::noise::Tunn!
+    let peer_b_received_tcp = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let peer_b_received_udp = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let tcp_state = Arc::new(Mutex::new((0x2000_0000u32, 0u32, BTreeMap::<u32, Vec<u8>>::new())));
+    let drop_ctr = Arc::new(AtomicUsize::new(0));
+    let drop_enabled = Arc::new(AtomicBool::new(true));
+
+    let wg_b_task = wg_b.clone();
+    let b_to_a = bus_b_to_a_tx.clone();
+    let b_tcp_rec = peer_b_received_tcp.clone();
+    let b_udp_rec = peer_b_received_udp.clone();
+    let tcp_st = tcp_state.clone();
+    let drop_flag = drop_enabled.clone();
+    let key_a_pub = id_a.node.public;
+    let task_b = tokio::spawn(async move {
+        let mut reorder_slot: Option<Bytes> = None;
+        while let Some(wg_pkt) = bus_a_to_b_rx.recv().await {
+            let n = drop_ctr.fetch_add(1, Ordering::Relaxed);
+            // Impair WireGuard TCP data packets (drop 1 out of 25 + reorder pairs)
+            if drop_flag.load(Ordering::Relaxed) && wg_pkt.first() == Some(&4) && n % 25 == 7 {
+                continue;
+            }
+            let batch = if drop_flag.load(Ordering::Relaxed)
+                && wg_pkt.first() == Some(&4)
+                && n % 25 == 11
+                && reorder_slot.is_none()
+            {
+                reorder_slot = Some(wg_pkt);
+                continue;
+            } else if let Some(prev) = reorder_slot.take() {
+                vec![wg_pkt, prev]
+            } else {
+                vec![wg_pkt]
+            };
+
+            for pkt in batch {
+                for action in wg_b_task.decapsulate_incoming(Some(key_a_pub), &pkt) {
+                    match action {
+                        WgInboundAction::ReplyToPeer { packet, .. } => {
+                            let _ = b_to_a.send(packet);
+                        }
+                        WgInboundAction::DeliverToNetstack(plain) => {
+                            match parse_ip_packet(&plain) {
+                                Some(DecodedPacket::Udp { src, dst, udp }) => {
+                                    b_udp_rec.lock().push(udp.payload.to_vec());
+                                    if let Ok(reply_l3) = crate::netstack::udp::UdpFrameCodec::encode(
+                                        dst,
+                                        udp.dst_port,
+                                        SocketAddr::new(src, udp.src_port),
+                                        1280,
+                                        udp.payload,
+                                    ) {
+                                        for (_, wg_out) in wg_b_task.encapsulate_batch(&[reply_l3]) {
+                                            let _ = b_to_a.send(wg_out);
+                                        }
+                                    }
+                                }
+                                Some(DecodedPacket::Tcp { src, dst, tcp }) => {
+                                    let mut st = tcp_st.lock();
+                                    let mut replies = Vec::new();
+                                    if (tcp.flags & TCP_SYN) != 0 {
+                                        st.0 = 0x2000_0001;
+                                        st.1 = tcp.seq.wrapping_add(1);
+                                        if let Some(synack) = encode_tcp_packet(&TcpPacketSpec {
+                                            src_ip: dst,
+                                            dst_ip: src,
+                                            src_port: tcp.dst_port,
+                                            dst_port: tcp.src_port,
+                                            seq: 0x2000_0000,
+                                            ack: st.1,
+                                            flags: TCP_SYN | TCP_ACK,
+                                            window: 65535,
+                                            options: &TcpOptions {
+                                                mss: Some(1220),
+                                                sack_permitted: true,
+                                                ..Default::default()
+                                            },
+                                            payload: &[],
+                                        }) {
+                                            replies.push(Bytes::from(synack));
+                                        }
+                                    } else {
+                                        let mut ack_needed = false;
+                                        if !tcp.payload.is_empty() {
+                                            ack_needed = true;
+                                            if tcp.seq == st.1 {
+                                                let mut rec = b_tcp_rec.lock();
+                                                rec.extend_from_slice(tcp.payload);
+                                                st.1 = st.1.wrapping_add(tcp.payload.len() as u32);
+                                                loop {
+                                                    let nk = st.2.keys().copied().find(|&k| seq_le(k, st.1));
+                                                    let Some(k) = nk else { break };
+                                                    let seg = st.2.remove(&k).unwrap();
+                                                    let skip = st.1.wrapping_sub(k) as usize;
+                                                    if skip < seg.len() {
+                                                        rec.extend_from_slice(&seg[skip..]);
+                                                        st.1 = st.1.wrapping_add((seg.len() - skip) as u32);
+                                                    }
+                                                }
+                                            } else if seq_gt(tcp.seq, st.1) {
+                                                st.2.insert(tcp.seq, tcp.payload.to_vec());
+                                            }
+                                        }
+                                        let mut resp_flags = TCP_ACK;
+                                        if (tcp.flags & TCP_FIN) != 0 && st.1 == tcp.seq.wrapping_add(tcp.payload.len() as u32) {
+                                            st.1 = st.1.wrapping_add(1);
+                                            resp_flags |= TCP_FIN;
+                                            ack_needed = true;
+                                        }
+                                        if ack_needed {
+                                            let seq = st.0;
+                                            if (resp_flags & TCP_FIN) != 0 {
+                                                st.0 = st.0.wrapping_add(1);
+                                            }
+                                            if let Some(ack_pkt) = encode_tcp_packet(&TcpPacketSpec {
+                                                src_ip: dst,
+                                                dst_ip: src,
+                                                src_port: tcp.dst_port,
+                                                dst_port: tcp.src_port,
+                                                seq,
+                                                ack: st.1,
+                                                flags: resp_flags,
+                                                window: 65535,
+                                                options: &TcpOptions::default(),
+                                                payload: &[],
+                                            }) {
+                                                replies.push(Bytes::from(ack_pkt));
+                                            }
+                                        }
+                                    }
+                                    for (_, wg_out) in wg_b_task.encapsulate_batch(&replies) {
+                                        let _ = b_to_a.send(wg_out);
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let wg_a_task = wg_a.clone();
+    let ns_a_task = ns_a.clone();
+    let a_to_b = bus_a_to_b_tx.clone();
+    let key_b_pub = id_b.node.public;
+    let task_a = tokio::spawn(async move {
+        while let Some(wg_pkt) = bus_b_to_a_rx.recv().await {
+            for action in wg_a_task.decapsulate_incoming(Some(key_b_pub), &pkt_slice(&wg_pkt)) {
+                match action {
+                    WgInboundAction::ReplyToPeer { packet, .. } => {
+                        let _ = a_to_b.send(packet);
+                    }
+                    WgInboundAction::DeliverToNetstack(plain) => {
+                        ns_a_task.deliver_inbound(&plain);
+                    }
+                }
+            }
+        }
+    });
+
+    // 1. Transfer 512 KiB TCP over gotatun + stack_go
+    let mut tcp_stream = ns_a
+        .dial_tcp(ip_a, SocketAddr::new(ip_b, 9000), Duration::from_secs(5))
+        .await
+        .unwrap();
+    let tcp_payload: Vec<u8> = (0..(512 * 1024)).map(|i| (i % 241) as u8).collect();
+    tcp_stream.write_all(&tcp_payload).await.unwrap();
+    tcp_stream.shutdown().await.unwrap();
+    assert_eq!(*peer_b_received_tcp.lock(), tcp_payload);
+
+    // 2. Transfer 64 UDP datagrams over gotatun + stack_go direct UDP (disable loss so 64/64 complete)
+    drop_enabled.store(false, Ordering::Relaxed);
+    let udp_sock = ns_a.open_udp(ip_a, SocketAddr::new(ip_b, 5353)).unwrap();
+    for i in 0..64u8 {
+        let msg = vec![i; 128];
+        udp_sock.send(&msg).await.unwrap();
+        let echoed = tokio::time::timeout(Duration::from_secs(2), udp_sock.recv())
+            .await
+            .expect("UDP echo timeout")
+            .unwrap();
+        assert_eq!(&echoed[..], &msg[..]);
+    }
+    assert_eq!(peer_b_received_udp.lock().len(), 64);
+
+    // 3. Anti-spoof verification: Peer B sends an encrypted packet with spoofed src IP 100.64.99.99
+    let spoofed_ip = IpAddr::V4(Ipv4Addr::new(100, 64, 99, 99));
+    let spoofed_l3 = crate::netstack::udp::UdpFrameCodec::encode(
+        spoofed_ip,
+        1234,
+        SocketAddr::new(ip_a, udp_sock.local_port()),
+        1280,
+        b"spoofed",
+    )
+    .unwrap();
+    // Temporarily allowPeer B to encapsulate spoofed src for ip_a dst
+    let encrypted = wg_b.encapsulate_batch(&[spoofed_l3]);
+    assert_eq!(encrypted.len(), 1);
+    let actions = wg_a.decapsulate_incoming(Some(id_b.node.public), &encrypted[0].1);
+    assert!(actions.is_empty(), "spoofed L3 packet must not reach netstack");
+    assert_eq!(wg_a.anti_spoof_drops(), 1);
+    let _ = (TCP_PSH, b"keep-import-used");
+
+    ns_a.shutdown().await;
+    task_a.abort();
+    task_b.abort();
+}
+
+fn pkt_slice(b: &Bytes) -> &[u8] {
+    b.as_ref()
+}

@@ -20,6 +20,7 @@ pub(crate) struct InterfaceHandoff {
 
 /// Fails only when the topology cannot be read (after the bounded dump retry),
 /// the default route cannot be read for an `auto` entry, or `load` fails.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_interfaces(
     obj: &[u8],
@@ -31,6 +32,32 @@ pub(crate) async fn start_interfaces(
     degradations: &Degradations,
     read_topology: impl Fn(bool) -> anyhow::Result<Topology>,
 ) -> anyhow::Result<(RealEbpfBackend, InterfaceHandoff)> {
+    start_interfaces_with_btf(
+        obj,
+        pin_root,
+        tproxy_port,
+        dae0,
+        lan,
+        wan,
+        degradations,
+        read_topology,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_interfaces_with_btf(
+    obj: &[u8],
+    pin_root: &Path,
+    tproxy_port: u16,
+    dae0: &crate::daens::Dae0Setup,
+    lan: &[String],
+    wan: &[String],
+    degradations: &Degradations,
+    read_topology: impl Fn(bool) -> anyhow::Result<Topology>,
+    preloaded_btf: Option<super::KernelBtfTask>,
+) -> anyhow::Result<(RealEbpfBackend, InterfaceHandoff)> {
     let subscription = super::iface_watch::subscribe(degradations);
     let mut state = InterfaceState::default();
     let mut topology = read_topology(interface::any_auto(lan, wan)).map_err(|error| {
@@ -38,13 +65,14 @@ pub(crate) async fn start_interfaces(
     })?;
     let mut plan = interface::plan(lan, wan, &topology);
     write_sysctls(&mut state, &plan, &topology);
-    let mut backend = RealEbpfBackend::load(
+    let mut backend = RealEbpfBackend::load_with_btf(
         obj,
         pin_root,
         tproxy_port,
         dae0,
         interface::local_ip(&plan),
         &interface::initial_programs(&plan, !lan.is_empty()),
+        preloaded_btf,
     )
     .await?;
 

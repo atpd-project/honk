@@ -274,7 +274,15 @@ mod tests;
 
 pub use events::*;
 pub use iface_watch::IfaceWatcher;
+#[cfg(test)]
 pub(crate) use interface_startup::start_interfaces;
+pub(crate) use interface_startup::start_interfaces_with_btf;
+
+pub(crate) type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<(Vec<u8>, aya::Btf)>>;
+
+pub(crate) fn spawn_kernel_btf_load() -> KernelBtfTask {
+    std::thread::spawn(btf::load_kernel)
+}
 use syscall::{
     bpf_lookup_batch_scan_cb, reset_udp_decision_sequence_locked,
     validate_loaded_udp_decision_sequence,

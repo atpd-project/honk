@@ -3,7 +3,7 @@ use honk_ebpf_common::conn::BpfStatsKey;
 
 /// The documented per-CPU budget (doc/en/design/datapath.md), deliberately not
 /// imported from production so a drifting value fails these tests.
-const NEW_FLOW_LIMIT_PER_CPU_SECOND: u16 = 1024;
+const NEW_FLOW_LIMIT_PER_CPU_SECOND: u16 = 8192;
 
 fn monotonic_ns() -> u64 {
     let mut time: libc::timespec = unsafe { mem::zeroed() };
@@ -91,8 +91,11 @@ fn lan_source_over_the_new_flow_limit_is_dropped_before_any_state_is_published()
             let admitted = state_counts(&backend);
             let before_limited = limited(&backend);
             for (index, kind) in kinds.into_iter().enumerate() {
-                // TCP/ordinary UDP are new tuples; UDP/53 repeats its admitted tuple.
-                assert_eq!(attempt(attacker, 2, kind), TC_ACT_SHOT);
+                // Use fresh uncached tuples past the budget so all three admission paths drop.
+                assert_eq!(
+                    attempt(attacker, NEW_FLOW_LIMIT_PER_CPU_SECOND + index as u16, kind),
+                    TC_ACT_SHOT
+                );
                 assert_eq!(limited(&backend), before_limited + index as u64 + 1);
             }
             assert_eq!(
@@ -100,7 +103,7 @@ fn lan_source_over_the_new_flow_limit_is_dropped_before_any_state_is_published()
                 admitted,
                 "family {family}: rejected attempts must leave no conn or handoff state"
             );
-            for (index, kind) in [(0, (IPPROTO_TCP, 443, 0x10)), (1, kinds[1])] {
+            for (index, kind) in [(0, (IPPROTO_TCP, 443, 0x10)), (1, kinds[1]), (2, kinds[2])] {
                 assert_eq!(
                     attempt(attacker, index, kind),
                     TC_ACT_REDIRECT,

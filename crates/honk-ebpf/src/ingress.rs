@@ -891,13 +891,16 @@ fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict 
         None => return Err(TC_ACT_SHOT),
     };
 
-    // Counts the first packet of every UDP flow and each stateless UDP/53 packet.
-    if crate::new_flow_limit::exceeded(&pkt.tuples.five.src_ip) {
-        return Err(TC_ACT_SHOT);
-    }
-
     let flags = crate::maps::datapath_flags();
     let short_lived_udp = crate::contrack::is_short_lived_udp_traffic(&pkt.tuples.five);
+    // Repeated stateless UDP/53 queries on a cached tuple refresh REDIRECT_TRACK
+    // in place without allocating map entries (raw must DNS skips ROUTING_HANDOFF_MAP).
+    let cached_stateless_dns = short_lived_udp
+        && crate::flow::redirect_identity(&RedirectTuple::from_tuples(&pkt.tuples.five))
+            .is_some_and(|id| id.incarnation == 0 && id.decision_token == 0);
+    if !cached_stateless_dns && crate::new_flow_limit::exceeded(&pkt.tuples.five.src_ip) {
+        return Err(TC_ACT_SHOT);
+    }
     if !short_lived_udp {
         if let Some(incarnation) =
             crate::contrack::udp::claim_udp_preparing(&pkt.tuples.five, &pkt.ethh.src_addr)

@@ -257,15 +257,15 @@ UDP53 stays outside ordinary UDP conn-state and decision-token allocation. Fragm
 
 ### Per-source new-flow limit
 
-Each LAN source has an always-on, nonconfigurable budget of 1024 new-flow attempts/s/CPU, counted in fixed one-second windows. A new-flow attempt is one of:
+Each LAN source has an always-on, nonconfigurable budget of 8192 new-flow attempts/s/CPU, counted in fixed one-second windows. A new-flow attempt is one of:
 
 - a pure TCP SYN, including a retransmission;
 - the first ordinary UDP packet of an uncached flow;
-- any routed UDP packet with either port 53.
+- any routed UDP packet with either port 53 whose tuple is not already cached in `REDIRECT_TRACK`.
 
-Direct and proxied flows share this budget, as do all clients behind one NAT-router or access-point source address; each IPv6 address is its own source. Excess attempts drop before state allocation, increment `new_flow_rate_limited` in `honk-tool bpf stats`, and trigger a janitor WARN when the counter grows. Local-service reply learning shares the budget without dropping requests; see [reverse learning](#reverse-udp-learning-and-conn-pressure). LRU eviction forgets recent counts. Host-originated WAN traffic, cached-flow auxiliary rebuilds and many spoofed or rotating source addresses are not covered.
+Direct and proxied flows share this budget, as do all clients behind one NAT-router or access-point source address; each IPv6 address is its own source. Excess attempts drop before state allocation, increment `new_flow_rate_limited` in `honk-tool bpf stats`, and trigger a janitor WARN when the counter grows. Local-service reply learning shares the budget without dropping requests; see [reverse learning](#reverse-udp-learning-and-conn-pressure). LRU eviction forgets recent counts. Host-originated WAN traffic, cached-flow auxiliary rebuilds, cached stateless UDP/53 refreshes and many spoofed or rotating source addresses are not covered.
 
-Because the window is per CPU, the effective ceiling is the CPU count times 1024/s. The budget slows but does not bound one source's use of the shared auxiliary maps. One CPU's budget lets a single host fill `REDIRECT_TRACK` with UDP flows; that map holds 65,536 entries with a 120-second idle expiry. If its flows spread over three or more CPUs, it can fill `ROUTING_HANDOFF` with new flows of either protocol; that map holds 65,536 entries with a 30-second expiry. Janitor pressure cadence and reclamation are the backstop, and a full map is counted by `redirect_track_insert_failure` / `routing_handoff_insert_failure`.
+Because the window is per CPU, the effective ceiling is the CPU count times 8192/s. The budget slows but does not bound one source's use of the shared auxiliary maps: one CPU's budget can fill `REDIRECT_TRACK` (65,536 entries, 120-second idle expiry) or `ROUTING_HANDOFF` (65,536 entries, 30-second expiry). Janitor pressure cadence and reclamation are the backstop, and a full map is counted by `redirect_track_insert_failure` / `routing_handoff_insert_failure`.
 
 ### Fragments of redirected datagrams
 

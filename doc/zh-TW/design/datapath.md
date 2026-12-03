@@ -248,9 +248,9 @@ UDP53 不建立一般 UDP conn-state 或 decision token。LAN 查詢分片需要
 
 ### 單源新流限制
 
-每個 LAN 源位址都有始終開啟、不可設定的預算：每 CPU 每秒 1024 次新流嘗試，按固定的一秒視窗計。計數範圍包括純 TCP SYN，含重傳；未快取流的第一個一般 UDP 封包；以及任一埠為 53 的每個被路由 UDP 封包。direct 流和代理流共用這份預算；同一個 NAT 路由器或存取點後面的所有用戶端也共用；每個 IPv6 位址各算一個源。超額的嘗試在分配狀態前丟棄，並計入 `honk-tool bpf stats` 的 `new_flow_rate_limited`；計數成長時 janitor 記 WARN。本機服務回覆學習也用這份預算，但請求不會被丟棄，見[反向學習](#反向-udp-學習與-conn-壓力)。LRU 淘汰會忘掉近期計數。限制不覆蓋主機發起的 WAN 流量、已快取流的輔助項重建，以及大量偽造或輪換的源位址。
+每個 LAN 源位址都有始終開啟、不可設定的預算：每 CPU 每秒 8192 次新流嘗試，按固定的一秒視窗計。計數範圍包括純 TCP SYN，含重傳；未快取流的第一個一般 UDP 封包；以及未在 `REDIRECT_TRACK` 中快取的任一埠為 53 的被路由 UDP 封包。direct 流和代理流共用這份預算；同一個 NAT 路由器或存取點後面的所有用戶端也共用；每個 IPv6 位址各算一個源。超額的嘗試在分配狀態前丟棄，並計入 `honk-tool bpf stats` 的 `new_flow_rate_limited`；計數成長時 janitor 記 WARN。本機服務回覆學習也用這份預算，但請求不會被丟棄，見[反向學習](#反向-udp-學習與-conn-壓力)。LRU 淘汰會忘掉近期計數。限制不覆蓋主機發起的 WAN 流量、已快取流的輔助項重建、已快取無狀態 UDP/53 元組的原地重新整理，以及大量偽造或輪換的源位址。
 
-視窗按 CPU 計，所以有效上限是 CPU 數乘以 1024/s。這份預算只減緩、並不限制單個源佔用共享輔助 map：一個 CPU 的預算就夠一臺主機用 UDP 流佔滿 `REDIRECT_TRACK`，該 map 有 65,536 項、空閒 120 秒過期；流量分散到 3 個及以上 CPU 時，可以用任一協定的新流佔滿 `ROUTING_HANDOFF`，它有 65,536 項、30 秒過期。janitor 的壓力節奏和回收是最後防線；map 寫滿由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 計數。
+視窗按 CPU 計，所以有效上限是 CPU 數乘以 8192/s。這份預算只減緩、並不限制單個源佔用共享輔助 map：一個 CPU 的預算即可在突發下填滿 65,536 項的 `REDIRECT_TRACK`（空閒 120 秒過期）或 `ROUTING_HANDOFF`（30 秒過期）。janitor 的壓力節奏和回收是最後防線；map 寫滿由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 計數。
 
 ### 重新導向封包的分片
 

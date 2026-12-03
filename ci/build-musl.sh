@@ -168,9 +168,18 @@ git_mounts=()
 if git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   host_rev=$(git -C "$repo_root" rev-parse --short=12 HEAD)
   if [[ "${GITHUB_REF:-}" == refs/tags/* && -n "${GITHUB_REF#refs/tags/}" ]]; then
-    expected_version="${GITHUB_REF#refs/tags/}"
+    tag="${GITHUB_REF#refs/tags/}"
+    expected_version="${tag#v}"
+  elif exact_tag=$(git -C "$repo_root" describe --tags --exact-match --match 'v*' 2>/dev/null); then
+    expected_version="${exact_tag#v}"
   else
-    expected_version=$(git -C "$repo_root" describe --tags --always --match 'v*')
+    short_commit=$(git -C "$repo_root" rev-parse --short HEAD)
+    if nearest_tag=$(git -C "$repo_root" describe --tags --abbrev=0 --match 'v*' 2>/dev/null); then
+      expected_version="${nearest_tag#v}-${short_commit}"
+    else
+      pkg_version=$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && $1=="version"{gsub(/[" ]/,"",$3); print $3; exit}' "$repo_root/Cargo.toml")
+      expected_version="${pkg_version}-${short_commit}"
+    fi
   fi
   git_common_dir=$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)
   git_dir=$(git -C "$repo_root" rev-parse --path-format=absolute --git-dir)

@@ -692,7 +692,7 @@ honk-tool tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 
 ## Version and compatibility
 
-The CLI and Clash API share a build-time version. Release builds use the GitHub tag name. Local Git builds use `git describe --tags --always --match 'v*'`, which gives the tag, or the nearest tag plus commit distance and hash. Without usable Git metadata, the Cargo package version is used. Git is not required at runtime.
+The CLI and Clash API share a build-time version. Release builds strip the leading `v` from the GitHub tag name (such as `0.1.0-beta.8` for tag `v0.1.0-beta.8`). Local Git builds strip the leading `v` on an exact `v*` tag, or format `<nearest_tag>-<short_hash>` when ahead of the nearest `v*` tag. Without usable Git metadata, the Cargo package version (plus `-<short_hash>` when `HEAD` is known) is used. Git is not required at runtime.
 
 `honk-tool` reports the same build version as `honk-core`. Use matching `honk-core`, `honk-tool`, and BPF object versions; incompatible objects and pinned handoff layouts are rejected under the [datapath ABI contract](../design/datapath.md#map-inventory).
 

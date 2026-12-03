@@ -1521,6 +1521,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         &mut shared,
     )?);
     drop((geo_sources, shared));
+    platform::reclaim_heap_pages();
     // Keep a concrete Arc so we can attach SharedGroupManager after the
     // control plane builds it (same cell traffic dials use).
     let dns_upstream_pool = std::sync::Arc::new(

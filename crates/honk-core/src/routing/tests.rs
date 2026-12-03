@@ -1270,6 +1270,40 @@ fn geosite_matchers_intern_on_exact_expansions() {
 }
 
 #[test]
+fn domain_matcher_matches_literal_and_glob_domains_without_regex_for_literals() {
+    let domains = vec![
+        "exact.example.com".to_owned(),
+        "*.glob.example".to_owned(),
+        "host?.local".to_owned(),
+    ];
+    let (key, matcher) = DomainMatcher::new(&domains, &[], &[], &[], &[], Vec::new()).unwrap();
+    assert!(matcher.matches("exact.example.com"));
+    assert!(!matcher.matches("sub.exact.example.com"));
+    assert!(!matcher.matches("EXACT.example.com"));
+    assert!(matcher.matches("a.glob.example"));
+    assert!(matcher.matches("host1.local"));
+    assert!(!matcher.matches("host12.local"));
+    assert!(key.contains(&(0, r"^exact\.example\.com$".to_owned())));
+}
+
+#[test]
+fn compact_domain_set_handles_duplicates_ordering_and_boundaries() {
+    let domains = vec![
+        GeositeDomain::Full("z.example".into()),
+        GeositeDomain::Full("a.example".into()),
+        GeositeDomain::Full("A.EXAMPLE".into()),
+        GeositeDomain::Domain("sub.example".into()),
+        GeositeDomain::Domain("SUB.EXAMPLE".into()),
+    ];
+    let matcher = GeositeMatcher::build(&domains);
+    assert!(matcher.matches("a.example"));
+    assert!(matcher.matches("Z.EXAMPLE"));
+    assert!(!matcher.matches("m.example"));
+    assert!(matcher.matches("deep.sub.example"));
+    assert!(!matcher.matches("notsub.example"));
+}
+
+#[test]
 fn geosite_policy_fingerprint_covers_the_exact_expansion() {
     use_repo_geo_assets();
     let rules = vec![RoutingRule {

@@ -27,6 +27,7 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         "tuic" => NodeProtocol::Tuic,
         "juicity" => NodeProtocol::Juicity,
         "anytls" => NodeProtocol::AnyTLS,
+        "snell" => NodeProtocol::Snell,
         "selector" | "urltest" | "direct" | "block" | "dns" => {
             return Ok(NormalizedEntry::Profile(
                 "sing-box non-proxy profile outbound",
@@ -78,9 +79,9 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         NodeProtocol::Tuic => normalize_tuic(source, proxy),
         NodeProtocol::Juicity => normalize_juicity(source, proxy),
         NodeProtocol::AnyTLS => normalize_anytls(source, proxy),
+        NodeProtocol::Snell => normalize_snell(source, proxy),
         NodeProtocol::Direct
         | NodeProtocol::Block
-        | NodeProtocol::Snell
         | NodeProtocol::Chain
         | NodeProtocol::Tailscale => {
             unreachable!()
@@ -100,7 +101,7 @@ fn normalize_shadowsocks(mut source: Mapping, mut proxy: Mapping) -> Result<Mapp
         ],
     )?;
     move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
-    reject_packet_network(&mut source)?;
+    normalize_packet_network(&mut source, &mut proxy)?;
     reject_enabled(
         &mut source,
         "udp_over_tcp",
@@ -338,6 +339,34 @@ fn normalize_anytls(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, 
         "sing-box AnyTLS multiplex settings are unsupported",
     )?;
     normalize_tls(&mut source, &mut proxy)?;
+    Ok(proxy)
+}
+
+fn normalize_snell(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
+    move_credential_strings(&mut source, &mut proxy, &[("psk", "psk")])?;
+    if let Some(version) = source.remove("version")
+        && !matches!(version, Value::Null)
+    {
+        put(&mut proxy, "version", version);
+    }
+    if let Some(reuse) = source.remove("reuse")
+        && !matches!(reuse, Value::Null)
+    {
+        put(&mut proxy, "reuse", reuse);
+    }
+    if let Some(mode) = take_optional_string(&mut source, "mode")?
+        && !mode.trim().is_empty()
+    {
+        put(&mut proxy, "mode", Value::String(mode));
+    }
+    if let Some(obfs_opts) = source
+        .remove("obfs_opts")
+        .or_else(|| source.remove("obfs-opts"))
+        && !matches!(obfs_opts, Value::Null)
+    {
+        put(&mut proxy, "obfs-opts", obfs_opts);
+    }
+    normalize_packet_network(&mut source, &mut proxy)?;
     Ok(proxy)
 }
 

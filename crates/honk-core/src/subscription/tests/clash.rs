@@ -1413,3 +1413,50 @@ fn clash_hysteria2_ports_only_and_ports_with_mport_preserve_identity_and_reuse()
     assert!(reused.contains(&with_mport.id));
     assert!(Arc::ptr_eq(&original, &next.get(&with_mport.id).unwrap()));
 }
+
+#[test]
+fn clash_imports_shadowsocks_simple_obfs_and_udp_restriction() {
+    let yaml = r#"proxies:
+  - name: flowercloud-obfs
+    type: ss
+    server: 6ed68gz8-2ad3.aws-agent.com
+    port: 10014
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: http
+      host: 61ba37b21e.m.ctrip.com
+    udp: false
+  - name: bad-obfs-mode
+    type: ss
+    server: ss.example
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: quic
+  - name: unsupported-plugin
+    type: ss
+    server: ss.example
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+    plugin: v2ray-plugin
+    plugin-opts:
+      mode: websocket
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 1);
+    let node = &nodes[0];
+    assert_eq!(node.name, "flowercloud-obfs");
+    assert_eq!(node.network(), Some("tcp"));
+    assert_eq!(
+        node.shadowsocks().unwrap().simple_obfs().unwrap(),
+        Some(honk_config::node::SimpleObfsConfig {
+            mode: honk_config::node::SimpleObfsMode::Http,
+            host: Some("61ba37b21e.m.ctrip.com".into()),
+        })
+    );
+}

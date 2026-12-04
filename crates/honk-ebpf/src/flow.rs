@@ -60,6 +60,15 @@ pub fn redirect_snapshot(key: &RedirectTuple) -> Option<RedirectEntry> {
     Some(unsafe { snapshot(REDIRECT_TRACK.get_ptr_mut(key)?) })
 }
 
+#[inline(always)]
+pub fn copy_redirect_snapshot(key: &RedirectTuple, out: &mut RedirectEntry) -> bool {
+    let Some(ptr) = REDIRECT_TRACK.get_ptr_mut(key) else {
+        return false;
+    };
+    unsafe { locked_read(ptr, |value| copy_payload(out, value)) };
+    true
+}
+
 pub struct ConnLifecycle {
     pub incarnation: u64,
     pub last_seen_ns: u64,

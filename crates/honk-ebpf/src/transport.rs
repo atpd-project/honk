@@ -1,10 +1,13 @@
-use crate::ctx::raw_skb;
+use crate::ctx::{raw_skb, tc_context};
 use crate::maps::PARSE_CTX_MAP;
 use aya_ebpf::{
     bindings::{__be16, __be32, bpf_hdr_start_off::BPF_HDR_START_NET},
     programs::TcContext,
 };
-use aya_ebpf_bindings::helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative};
+use aya_ebpf_bindings::{
+    bindings::__sk_buff,
+    helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative},
+};
 use core::{ffi::c_long, mem, ptr};
 use honk_ebpf_common::{
     Tuples,
@@ -77,6 +80,13 @@ pub struct ParsedPacket {
     pub trace_id: u32,
     pub frag_id: u32,
     pub incarnation: u64,
+    pub handoff_pid: u32,
+    pub direct_mark_index: u32,
+    pub wan_routing_meta: u64,
+    pub wan_routing_generation: u64,
+    pub wan_decision_token: u32,
+    pub handoff_pname: [u8; honk_ebpf_common::TASK_COMM_LEN],
+    pub handoff_mac: [u8; 6],
 }
 
 /// Malformed packet: invalid header, bad length, too many extension headers.
@@ -583,44 +593,12 @@ impl ParseTransportExt for ParseTransportCtx {
             self.ihl = (mem::size_of::<Ipv6Hdr>() / 4) as u8;
             offset += mem::size_of::<Ipv6Hdr>() as u32;
 
-            let mut nexthdr = ipv6h.next_hdr;
-
-            for _ in 0..IPV6_MAX_EXTENSIONS {
-                if nexthdr == IPPROTO_NONE {
-                    return Err(ERR_MALFORMED);
-                }
-                if nexthdr == IPPROTO_FRAGMENT {
-                    let fragh_ptr = unsafe { data.add(offset as usize) as *const FragHdr };
-                    if unsafe { data.add(offset as usize + mem::size_of::<FragHdr>()) } > data_end {
-                        return Err(ERR_FALLBACK);
-                    }
-                    let fragh = unsafe { &*fragh_ptr };
-                    nexthdr = fragh.nexthdr;
-                    self.l4proto = nexthdr;
-                    self.frag_id = u32::from_be(fragh.identification);
-                    offset += mem::size_of::<FragHdr>() as u32;
-                    let frag_off = u16::from_be(fragh.frag_off);
-                    self.is_fragmented |= (frag_off & 0x0001) as u8;
-                    if frag_off & 0xFFF8 != 0 {
-                        return Err(PARSE_FRAGMENT as c_long);
-                    }
-                    continue;
-                }
-                if !is_extension_header(nexthdr) {
-                    break;
-                }
-                let ext_hdr = unsafe { data.add(offset as usize) };
-                if unsafe { data.add(offset as usize + 2) } > data_end {
-                    return Err(ERR_FALLBACK);
-                }
-                nexthdr = unsafe { *ext_hdr };
-                let hdr_ext_len = unsafe { *ext_hdr.add(1) };
-                offset += ipv6_optlen(hdr_ext_len);
-                self.l4proto = nexthdr;
-            }
-
-            if is_extension_header(nexthdr) {
+            let nexthdr = ipv6h.next_hdr;
+            if nexthdr == IPPROTO_NONE {
                 return Err(ERR_MALFORMED);
+            }
+            if is_extension_header(nexthdr) {
+                return Err(ERR_FALLBACK);
             }
 
             self.l4proto = nexthdr;
@@ -661,7 +639,10 @@ impl ParseTransportExt for ParseTransportCtx {
     #[inline(always)]
     fn parse(&mut self, ctx: &TcContext, link_h_len: u32) -> Result<(), c_long> {
         match self.parse_fast(ctx, link_h_len) {
-            Err(ERR_FALLBACK) => self.parse_slow(ctx, link_h_len),
+            Err(ERR_FALLBACK) => {
+                let ret = unsafe { honk_parse_slow(raw_skb(ctx), link_h_len) } as c_long;
+                if ret == 0 { Ok(()) } else { Err(ret) }
+            }
             other => other,
         }
     }
@@ -692,6 +673,25 @@ impl ParseTransportExt for ParseTransportCtx {
             }
             _ => {}
         }
+    }
+}
+
+/// Shared cold-path packet parser for fragmented/non-linear skbs and IPv6
+/// extension chains that exceed the linear fast-pull header window.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_parse_slow(ctx: *mut __sk_buff, link_h_len: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let Some(ptr) = PARSE_CTX_MAP.get_ptr_mut(0) else {
+        return ERR_MALFORMED as i32;
+    };
+    let tctx = unsafe { &mut *ptr };
+    match tctx.parse_slow(&ctx, link_h_len) {
+        Ok(()) => 0,
+        Err(code) => code as i32,
     }
 }
 

@@ -195,25 +195,60 @@ pub fn refresh_redirect(
     Ok(true)
 }
 
+#[inline(never)]
+unsafe fn refresh_client_reply(
+    redirect_key: *const RedirectTuple,
+    entry: *const RedirectEntry,
+    now: u64,
+) {
+    let mut client_key = unsafe { *redirect_key };
+    client_key.dst_ip.u6_addr64 = [0, 0];
+    client_key.dst_port = 0;
+    let mut client_entry = unsafe { *entry };
+    client_entry.last_seen_ns = now;
+    client_entry.decision_token = 0;
+    client_entry.incarnation = 0;
+    let _ = CLIENT_REPLY_TRACK.insert(&client_key, &client_entry, 0);
+}
+
 #[inline(always)]
 pub fn reverse_redirect(
     key: &TuplesKey,
     redirect_key: &RedirectTuple,
     now: u64,
-) -> Result<Option<RedirectEntry>, i32> {
+    out: &mut RedirectEntry,
+) -> Result<bool, i32> {
     if tuple_retiring(key) {
         return Err(IDENTITY_MISMATCH);
     }
-    let Some(snapshot) = redirect_snapshot(redirect_key) else {
-        return Ok(None);
-    };
-    let identity = AuxiliaryIdentity {
-        incarnation: snapshot.incarnation,
-        last_seen_ns: snapshot.last_seen_ns,
-        decision_token: snapshot.decision_token,
-    };
-    touch_redirect(key, redirect_key, &identity, now)?;
-    Ok(Some(snapshot))
+    if !crate::flow::copy_redirect_snapshot(redirect_key, out) {
+        return Ok(false);
+    }
+    if now.saturating_sub(out.last_seen_ns) < AUXILIARY_MAP_REFRESH_INTERVAL_NS {
+        return Ok(true);
+    }
+    let ptr = REDIRECT_TRACK
+        .get_ptr_mut(redirect_key)
+        .ok_or(IDENTITY_MISMATCH)?;
+    unsafe { bpf_spin_lock(&mut (*ptr).lock) };
+    let current = unsafe { &mut (*ptr).value };
+    let owned =
+        current.incarnation == out.incarnation && current.decision_token == out.decision_token;
+    let refreshed =
+        owned && now.saturating_sub(current.last_seen_ns) >= AUXILIARY_MAP_REFRESH_INTERVAL_NS;
+    let renew_client = refreshed && current.from_wan == 0;
+    if refreshed {
+        current.last_seen_ns = now;
+        out.last_seen_ns = now;
+    }
+    unsafe { bpf_spin_unlock(&mut (*ptr).lock) };
+    if !owned {
+        return Err(IDENTITY_MISMATCH);
+    }
+    if renew_client && key.l4proto == crate::transport::IPPROTO_UDP && key.dst_port != 53 {
+        unsafe { refresh_client_reply(redirect_key, out, now) };
+    }
+    Ok(true)
 }
 
 #[inline(always)]
@@ -417,27 +452,42 @@ pub fn publish_handoff(
 
 /// How one packet may touch an auxiliary map element.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum AuxPrep {
     /// Sole fresh-SYN publisher; may replace the stable element.
-    Publish,
+    Publish = 0,
     /// Refresh a live owner, inserting when absent.
-    Refresh,
+    Refresh = 1,
     /// Retransmitted SYN: the complete original publication must already exist.
-    Existing,
+    Existing = 2,
     /// Established TCP and UDP Proxy: userspace needs no tuple handoff.
-    RedirectOnly,
+    RedirectOnly = 3,
 }
 
 impl AuxPrep {
     #[inline(always)]
-    pub fn tcp(syn: &crate::contrack::tcp::TcpPublisher) -> Self {
-        if syn.is_fresh() {
-            Self::Publish
-        } else if syn.syn == TcpSyn::NonSyn {
-            Self::RedirectOnly
-        } else {
-            Self::Existing
+    pub const fn from_u32(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Publish),
+            1 => Some(Self::Refresh),
+            2 => Some(Self::Existing),
+            3 => Some(Self::RedirectOnly),
+            _ => None,
         }
+    }
+
+    #[inline(always)]
+    pub const fn from_syn(syn: TcpSyn) -> Self {
+        match syn {
+            TcpSyn::Fresh => Self::Publish,
+            TcpSyn::NonSyn => Self::RedirectOnly,
+            TcpSyn::Cached => Self::Existing,
+        }
+    }
+
+    #[inline(always)]
+    pub fn tcp(syn: &crate::contrack::tcp::TcpPublisher) -> Self {
+        Self::from_syn(syn.syn)
     }
 
     #[inline(always)]

@@ -1,6 +1,6 @@
 # Tailscale 設定參考
 
-`tailscale { ... }` 以 dae 語法設定純 Rust、零 TUN 的 Tailscale 與 Headscale 用戶端執行個體。每個執行個體完全在 honk 使用者空間執行（`honk-tailscale`：`ts2021` Noise over HTTP/2 控制面、DERP 中繼、STUN/Disco 打洞、`gotatun` WireGuard 與 safe-Rust 分片使用者空間協定堆疊），不建立核心 `tailscale0` TUN 介面，也不修改主機路由表。
+`tailscale { ... }` 以 dae 語法設定純 Rust、零 TUN 的 Tailscale 與 Headscale 用戶端執行個體。每個執行個體完全在 honk 使用者空間執行（`honk-tailscale`：`ts2021` Noise over HTTP/2 控制面、DERP 中繼、STUN/Disco 打洞、混合 ML-KEM-768 / 經典 WireGuard 與 safe-Rust 分片使用者空間協定堆疊），不建立核心 `tailscale0` TUN 介面，也不修改主機路由表。
 
 ## 範例
 

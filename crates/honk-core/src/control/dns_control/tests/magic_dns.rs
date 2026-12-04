@@ -143,6 +143,7 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
             endpoints: vec![],
             home_derp: Some(1),
             online: true,
+            hybrid: false,
         }],
         derp_map: DerpMap::default(),
         dns_config: Some(DnsMapConfig {

@@ -283,23 +283,100 @@ pub(crate) struct KernelBtfPreload {
     process_name_offsets: Option<process_name::ProcessNameOffsets>,
     #[cfg(feature = "native-api")]
     receive_trace_offsets: Option<receive_trace::ReceiveTraceOffsets>,
+    prevalidated_object: Option<(usize, usize)>,
 }
 
 pub(crate) type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<KernelBtfPreload>>;
 
+struct DetectedOffsets {
+    process_name: Option<process_name::ProcessNameOffsets>,
+    #[cfg(feature = "native-api")]
+    receive_trace: Option<receive_trace::ReceiveTraceOffsets>,
+}
+
+fn detect_kernel_offsets(kernel_data: &[u8]) -> DetectedOffsets {
+    let Some(parsed_btf) = btf::Btf::parse(kernel_data) else {
+        return DetectedOffsets {
+            process_name: None,
+            #[cfg(feature = "native-api")]
+            receive_trace: None,
+        };
+    };
+    #[cfg(feature = "native-api")]
+    {
+        let [task_struct, mm_struct, sock, sock_common, sk_buff] =
+            parsed_btf.find_structs(["task_struct", "mm_struct", "sock", "sock_common", "sk_buff"]);
+        DetectedOffsets {
+            process_name: process_name::detect_from_cursors(&parsed_btf, task_struct, mm_struct),
+            receive_trace: receive_trace::detect_from_cursors(
+                &parsed_btf,
+                sock,
+                sock_common,
+                sk_buff,
+            ),
+        }
+    }
+    #[cfg(not(feature = "native-api"))]
+    {
+        let [task_struct, mm_struct] = parsed_btf.find_structs(["task_struct", "mm_struct"]);
+        DetectedOffsets {
+            process_name: process_name::detect_from_cursors(&parsed_btf, task_struct, mm_struct),
+        }
+    }
+}
+
 pub(crate) fn spawn_kernel_btf_load() -> KernelBtfTask {
-    std::thread::spawn(|| {
-        let (kernel_data, kernel_btf) = btf::load_kernel()?;
-        let parsed_btf = btf::Btf::parse(&kernel_data);
-        let process_name_offsets = parsed_btf.as_ref().and_then(process_name::detect_from_btf);
-        #[cfg(feature = "native-api")]
-        let receive_trace_offsets = parsed_btf.as_ref().and_then(receive_trace::detect_from_btf);
+    spawn_kernel_btf_load_with_object(None)
+}
+
+pub(crate) fn spawn_kernel_btf_load_with_object(obj: Option<&'static [u8]>) -> KernelBtfTask {
+    std::thread::spawn(move || {
+        #[cfg(target_os = "android")]
+        let (kernel_data, kernel_btf) = btf::load_running_kernel()?;
+        #[cfg(not(target_os = "android"))]
+        let kernel_data = btf::read_kernel_bytes()?;
+
+        #[cfg(not(target_os = "android"))]
+        let (kernel_btf, offsets, prevalidated_object) = std::thread::scope(|s| {
+            let btf_handle = s.spawn(|| {
+                use anyhow::Context as _;
+                aya::Btf::parse(&kernel_data, Default::default())
+                    .context("parsing selected kernel BTF")
+            });
+            let offsets = detect_kernel_offsets(&kernel_data);
+            let prevalidated_object = match obj {
+                Some(obj) => {
+                    layout::validate_object(obj)?;
+                    Some((obj.as_ptr() as usize, obj.len()))
+                }
+                None => None,
+            };
+            let kernel_btf = btf_handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("aya BTF parser thread panicked"))??;
+            anyhow::Ok((kernel_btf, offsets, prevalidated_object))
+        })?;
+
+        #[cfg(target_os = "android")]
+        let (offsets, prevalidated_object) = {
+            let offsets = detect_kernel_offsets(&kernel_data);
+            let prevalidated_object = match obj {
+                Some(obj) => {
+                    layout::validate_object(obj)?;
+                    Some((obj.as_ptr() as usize, obj.len()))
+                }
+                None => None,
+            };
+            (offsets, prevalidated_object)
+        };
+
         drop(kernel_data);
         Ok(KernelBtfPreload {
             kernel_btf,
-            process_name_offsets,
+            process_name_offsets: offsets.process_name,
             #[cfg(feature = "native-api")]
-            receive_trace_offsets,
+            receive_trace_offsets: offsets.receive_trace,
+            prevalidated_object,
         })
     })
 }

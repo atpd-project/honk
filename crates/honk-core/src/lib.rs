@@ -42,6 +42,7 @@ pub mod sniffing;
 pub mod state;
 pub mod stats;
 pub mod subscription;
+#[cfg(any(feature = "ebpf", test))]
 mod sysctl;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
@@ -1173,7 +1174,11 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // Everything else in `run` drops before it.
     let _instance_lock = instance_lock(mock_mode)?;
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
-    let btf_preload = (!mock_mode).then(ebpf::real::spawn_kernel_btf_load);
+    let btf_preload = (!mock_mode).then(|| {
+        ebpf::real::spawn_kernel_btf_load_with_object(
+            cli.bpf_object.is_none().then_some(DEFAULT_BPF_OBJECT),
+        )
+    });
     #[cfg(all(feature = "ebpf", target_os = "android"))]
     let btf_preload: Option<ebpf::real::KernelBtfTask> = None;
     #[cfg(feature = "native-api")]
@@ -1501,21 +1506,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let _dae0_guard;
     #[cfg(feature = "ebpf")]
     let mut daens_setup_task: Option<std::thread::JoinHandle<anyhow::Result<()>>> = None;
-    if !mock_mode && !cfg!(target_os = "android") {
-        // QUIC socket headroom: the default 208 KiB rmem/wmem caps a
-        // ~1ms-RTT QUIC path at ~2 Gbps (setsockopt is clamped to 2×max).
-        // Raise the ceiling so the 8 MiB SO_RCVBUF/SO_SNDBUF requests in
-        // honk-outbound's marked_udp_socket actually land. Best-effort —
-        // caps, not allocations.
-        for (key, val) in [
-            ("net.core.rmem_max", "16777216"),
-            ("net.core.wmem_max", "16777216"),
-        ] {
-            if let Err(e) = sysctl::set_sysctl(key, val) {
-                warn!("failed to set {}={}: {}", key, val, e);
-            }
-        }
-    }
 
     #[cfg(feature = "ebpf")]
     let mut interface_handoff = None;
@@ -1540,6 +1530,17 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             // kernel BTF parsing and eBPF verification; ifindex stays invariant
             // because the new netns contains only `lo`.
             daens_setup_task = Some(std::thread::spawn(move || {
+                if !cfg!(target_os = "android") {
+                    // QUIC socket headroom: best-effort caps, overlapped with eBPF load.
+                    for (key, val) in [
+                        ("net.core.rmem_max", "16777216"),
+                        ("net.core.wmem_max", "16777216"),
+                    ] {
+                        if let Err(e) = sysctl::set_sysctl(key, val) {
+                            warn!("failed to set {}={}: {}", key, val, e);
+                        }
+                    }
+                }
                 daens::setup_daens_namespace(startup_tproxy_mark, startup_tproxy_port)
             }));
             let bpf_object_bytes = bpf_object_bytes

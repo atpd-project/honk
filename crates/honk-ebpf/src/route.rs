@@ -125,7 +125,7 @@ pub unsafe extern "C" fn honk_normalize_process_name(
     if input.is_null() || output.is_null() {
         return 0;
     }
-    unsafe { (*output).fill(0) };
+    unsafe { zero_routing_process_name(output) };
     let mut state = Default::default();
     for _ in 0..16 {
         if unsafe { honk_normalize_process_step(&mut state, input, output) } != 0 {

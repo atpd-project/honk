@@ -174,7 +174,9 @@ use logging::{
     LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi, console_log_layer,
     resolved_log_file_path,
 };
-use state::startup::{claim_state, open_state_db};
+#[cfg(test)]
+use state::startup::open_state_db;
+use state::startup::{DeferredClaimSpec, claim_state, claim_state_with_spec, spawn_open_state_db};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info, warn};
@@ -440,7 +442,7 @@ pub enum ConfigStore {
 pub fn preload_startup_btf(cli: &Cli) {
     #[cfg(feature = "ebpf")]
     if cli.command.is_none() && !cli.mock_ebpf && cli.bpf_object.is_none() {
-        ebpf::real::preload_default_btf(DEFAULT_BPF_OBJECT);
+        ebpf::real::preload_default_btf(DEFAULT_BPF_OBJECT, Some(&cli.data_dir));
     }
     #[cfg(not(feature = "ebpf"))]
     let _ = cli;
@@ -1186,8 +1188,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let _instance_lock = instance_lock(mock_mode)?;
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
     let btf_preload = (!mock_mode).then(|| {
-        ebpf::real::spawn_kernel_btf_load_with_object(
+        ebpf::real::spawn_kernel_btf_load_with_object_and_cache(
             cli.bpf_object.is_none().then_some(DEFAULT_BPF_OBJECT),
+            Some(&cli.data_dir),
         )
     });
     #[cfg(all(feature = "ebpf", target_os = "android"))]
@@ -1377,13 +1380,20 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Option<daens::Dae0Guard>,
         Option<std::thread::JoinHandle<anyhow::Result<()>>>,
     ) = (None, None);
-    let (state_db, state_reset) =
-        open_state_db(&cli, &config, honk_config::paths::data_dir(), &degradations)?;
     #[cfg(feature = "native-api")]
-    let state_db = database
-        .as_ref()
-        .map(|database| database.store.state())
-        .or(state_db);
+    let db_store_state = database.as_ref().map(|database| database.store.state());
+    #[cfg(not(feature = "native-api"))]
+    let db_store_state: Option<Arc<state::StateDb>> = None;
+    let state_db_task = if db_store_state.is_none() {
+        spawn_open_state_db(
+            &cli,
+            &config,
+            honk_config::paths::data_dir().to_path_buf(),
+            Arc::clone(&degradations),
+        )
+    } else {
+        None
+    };
     let legacy_cache = {
         let (path, cache_id) = config.experimental.cache_file.legacy_cache_file();
         let config_dir = cli.config.parent();
@@ -1472,17 +1482,40 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     if let Some(database) = database.as_mut() {
         database.record()?;
     }
-    let claimed = claim_state(
-        state_db,
-        state_reset,
-        &config,
-        honk_config::paths::data_dir(),
-        subscription::legacy_store_roots(),
-        &degradations,
-    );
-    let state_db = claimed.state_db;
     let deferred_subscriptions = cfg!(target_os = "android") && !mock_mode;
-    let mut subscription_inputs = Some((claimed.subscriptions, diagnostics));
+    let strict_state_db =
+        cli.store == ConfigStore::Db || config.experimental.native_api.password_auth;
+    let defer_state_claim = db_store_state.is_none()
+        && state_db_task.is_some()
+        && !strict_state_db
+        && (deferred_subscriptions || config.subscriptions.is_empty());
+    let (state_db, claimed_subscriptions, deferred_state_claim) = if defer_state_claim {
+        (
+            None,
+            None,
+            Some((
+                state_db_task.expect("checked above"),
+                DeferredClaimSpec::from_config(&config),
+            )),
+        )
+    } else {
+        let (opened_db, state_reset) = match state_db_task {
+            Some(task) => task
+                .join()
+                .map_err(|_| anyhow::anyhow!("state database loader thread panicked"))??,
+            None => (None, false),
+        };
+        let claimed = claim_state(
+            db_store_state.or(opened_db),
+            state_reset,
+            &config,
+            honk_config::paths::data_dir(),
+            subscription::legacy_store_roots(),
+            &degradations,
+        );
+        (claimed.state_db, claimed.subscriptions, None)
+    };
+    let mut subscription_inputs = Some((claimed_subscriptions, diagnostics));
     let mut prepared_subscriptions = if deferred_subscriptions {
         None
     } else {
@@ -1579,6 +1612,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 ebpf::interface::read_topology,
                 btf_preload,
                 daens_setup_task.take(),
+                Some(honk_config::paths::data_dir()),
             )
             .await?;
             interface_handoff = Some(handoff);
@@ -1594,13 +1628,35 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     #[cfg(feature = "ebpf")]
     let mut ebpf_backend = ebpf_backend;
 
+    let (state_db, deferred_subscriptions_store) = if let Some((task, spec)) = deferred_state_claim
+    {
+        let (opened_db, state_reset) = task
+            .join()
+            .map_err(|_| anyhow::anyhow!("state database loader thread panicked"))??;
+        let claimed = claim_state_with_spec(
+            opened_db,
+            state_reset,
+            &spec,
+            honk_config::paths::data_dir(),
+            subscription::legacy_store_roots(),
+            &degradations,
+        );
+        (claimed.state_db, claimed.subscriptions)
+    } else {
+        (state_db, None)
+    };
+
     // First-fetch tasks may outlive the startup grace period. The Android
     // registrar must therefore exist before any subscription opens a socket.
     let (mut subscription_supervisor, startup_diagnostics) =
-        if let Some(prepared) = prepared_subscriptions.take() {
+        if let Some(mut prepared) = prepared_subscriptions.take() {
+            if deferred_subscriptions_store.is_some() {
+                prepared.0.set_store(deferred_subscriptions_store);
+            }
             prepared
         } else {
             let (store, diagnostics) = subscription_inputs.take().unwrap();
+            let store = deferred_subscriptions_store.or(store);
             let cfg = deferred_config
                 .as_mut()
                 .expect("deferred subscriptions retain mutable startup config");

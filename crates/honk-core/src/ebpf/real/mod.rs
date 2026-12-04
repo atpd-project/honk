@@ -325,11 +325,37 @@ fn detect_kernel_offsets(kernel_data: &[u8]) -> DetectedOffsets {
     }
 }
 
+static EARLY_BTF_PRELOAD: parking_lot::Mutex<Option<(usize, usize, KernelBtfTask)>> =
+    parking_lot::Mutex::new(None);
+
+pub(crate) fn preload_default_btf(obj: &'static [u8]) {
+    let mut guard = EARLY_BTF_PRELOAD.lock();
+    if guard.is_none() {
+        *guard = Some((
+            obj.as_ptr() as usize,
+            obj.len(),
+            spawn_kernel_btf_task(Some(obj)),
+        ));
+    }
+}
+
 pub(crate) fn spawn_kernel_btf_load() -> KernelBtfTask {
     spawn_kernel_btf_load_with_object(None)
 }
 
 pub(crate) fn spawn_kernel_btf_load_with_object(obj: Option<&'static [u8]>) -> KernelBtfTask {
+    if let Some(obj) = obj
+        && let Some((ptr, len, task)) = EARLY_BTF_PRELOAD.lock().take()
+    {
+        if ptr == obj.as_ptr() as usize && len == obj.len() {
+            return task;
+        }
+        drop(task);
+    }
+    spawn_kernel_btf_task(obj)
+}
+
+fn spawn_kernel_btf_task(obj: Option<&'static [u8]>) -> KernelBtfTask {
     std::thread::spawn(move || {
         #[cfg(target_os = "android")]
         let (kernel_data, kernel_btf) = btf::load_running_kernel()?;

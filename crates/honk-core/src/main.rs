@@ -43,18 +43,19 @@ fn main() -> anyhow::Result<()> {
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
     disable_transparent_huge_pages()?;
 
+    let cli = Cli::parse();
+    honk_core::preload_startup_btf(&cli);
+
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     #[cfg(target_os = "android")]
     builder.worker_threads(
         std::thread::available_parallelism().map_or(4, |cpus| cpus.get().clamp(2, 4)),
     );
     let runtime = builder.enable_all().build()?;
-    block_on_worker(&runtime, async_main())
+    block_on_worker(&runtime, async_main(cli))
 }
 
-async fn async_main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-
+async fn async_main(cli: Cli) -> anyhow::Result<()> {
     if cli.command.is_some() {
         return honk_core::handle_clash_command(&cli).await;
     }

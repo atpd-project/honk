@@ -80,8 +80,6 @@ jobs:
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
-      CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -100,7 +98,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: android-runtime-tests-${{ steps.toolchain.outputs.stable }}-v2
-          cache-targets: false
+          cache-on-failure: true
 
       - name: Install boring-sys build dependencies
         shell: bash
@@ -342,13 +340,32 @@ jobs:
           echo "KVM unavailable on this runner; using virtme-ng software emulation"
           echo "HONK_CI_VNG_DISABLE_KVM=1" >> "$GITHUB_ENV"
 
+      - name: Read download cache keys
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "geo=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
+          echo "tools=$BPF_LINKER_SHA256-$VIRTME_NG_SHA256" >> "$GITHUB_OUTPUT"
+          echo "kernel=$KERNEL_FLOOR_IMAGE_SHA256-$KERNEL_FLOOR_MODULES_SHA256" >> "$GITHUB_OUTPUT"
+          echo "android61_map=$KERNEL_ANDROID61_MAP_IMAGE_SHA256-$KERNEL_ANDROID61_MAP_MODULES_SHA256" >> "$GITHUB_OUTPUT"
+          echo "android66_verifier=$KERNEL_ANDROID66_VERIFIER_IMAGE_SHA256-$KERNEL_ANDROID66_VERIFIER_MODULES_SHA256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-cache
+          key: android-tools-${{ steps.pins.outputs.tools }}
+
       - name: Install pinned virtme-ng
         shell: bash
         run: |
           set -euo pipefail
           source .github/ci/pins.env
-          wheel="$RUNNER_TEMP/${VIRTME_NG_WHEEL_URL##*/}"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$wheel" "$VIRTME_NG_WHEEL_URL"
+          tool_cache="$RUNNER_TEMP/tool-cache"
+          mkdir -p "$tool_cache"
+          wheel="$tool_cache/${VIRTME_NG_WHEEL_URL##*/}"
+          test -f "$wheel" || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$wheel" "$VIRTME_NG_WHEEL_URL"
           echo "$VIRTME_NG_SHA256  $wheel" | sha256sum -c -
           /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/virtme-ng"
           "$RUNNER_TEMP/virtme-ng/bin/pip" --disable-pip-version-check install --no-deps "$wheel"
@@ -359,23 +376,15 @@ jobs:
         run: |
           set -euo pipefail
           source .github/ci/pins.env
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
-            -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+          tool_cache="$RUNNER_TEMP/tool-cache"
+          mkdir -p "$tool_cache"
+          archive="$tool_cache/bpf-linker.tar.zst"
+          test -f "$archive" || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$archive" \
             "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
-          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
+          echo "$BPF_LINKER_SHA256  $archive" | sha256sum -c -
+          zstd -dc "$archive" | tar -xf - -C "$CARGO_HOME/bin"
           bpf-linker --version
-
-      - name: Read download cache keys
-        id: pins
-        shell: bash
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "geo=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
-          echo "kernel=$KERNEL_FLOOR_IMAGE_SHA256-$KERNEL_FLOOR_MODULES_SHA256" >> "$GITHUB_OUTPUT"
-          echo "android61_map=$KERNEL_ANDROID61_MAP_IMAGE_SHA256-$KERNEL_ANDROID61_MAP_MODULES_SHA256" >> "$GITHUB_OUTPUT"
-          echo "android66_verifier=$KERNEL_ANDROID66_VERIFIER_IMAGE_SHA256-$KERNEL_ANDROID66_VERIFIER_MODULES_SHA256" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -513,14 +522,21 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+          key: android-ndk-${{ runner.os }}-${{ env.ANDROID_NDK_VERSION }}
+
       - name: Install build dependencies and Android NDK
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build
-          sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
           ndk_root="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          if [ ! -d "${ndk_root}/toolchains" ]; then
+            sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
+          fi
           test -d "$ndk_root"
           echo "ANDROID_NDK_HOME=$ndk_root" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ndk_root" >> "$GITHUB_ENV"

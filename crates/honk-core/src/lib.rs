@@ -42,7 +42,7 @@ pub mod sniffing;
 pub mod state;
 pub mod stats;
 pub mod subscription;
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(feature = "ebpf")]
 mod sysctl;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;

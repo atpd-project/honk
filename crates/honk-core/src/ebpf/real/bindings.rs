@@ -256,7 +256,10 @@ pub(super) fn load_tc_and_extras_with_prebind(
             let (tx, rx) = std::sync::mpsc::channel::<PrebindMsg>();
             let handle = std::thread::Builder::new()
                 .name("honk-prebind".into())
-                .spawn(move || run_prebind_loop(ctx, rx))
+                .spawn(move || {
+                    raise_thread_priority();
+                    run_prebind_loop(ctx, rx)
+                })
                 .expect("spawn eBPF prebind thread");
             let pending = PendingPrebind {
                 handle: Some(handle),
@@ -331,11 +334,6 @@ pub(super) fn load_tc_and_extras_with_prebind(
             std::thread::scope(|ws| {
                 for _ in 0..workers {
                     ws.spawn(move || {
-                        // One worker per CPU otherwise starves the binder until a
-                        // worker exits; nice applies to this thread alone on Linux.
-                        unsafe {
-                            libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 5)
-                        };
                         while let Some(task) = {
                             let mut guard = queue_ref.lock();
                             guard.next()
@@ -541,6 +539,15 @@ fn dispatch<'scope>(
     } else {
         done.push(job());
     }
+}
+
+/// One verify worker per CPU otherwise starves the binder until a worker
+/// exits. The binder and the attach threads it spawns (which inherit its nice)
+/// mostly sleep on rtnl, so the boost costs the verifier little; without
+/// `CAP_SYS_NICE` it is skipped.
+fn raise_thread_priority() {
+    // Linux applies nice to the calling thread alone.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, -5) };
 }
 
 fn elapsed_ms(t0: std::time::Instant) -> f64 {

@@ -278,10 +278,30 @@ pub use iface_watch::IfaceWatcher;
 pub(crate) use interface_startup::start_interfaces;
 pub(crate) use interface_startup::start_interfaces_with_btf;
 
-pub(crate) type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<(Vec<u8>, aya::Btf)>>;
+pub(crate) struct KernelBtfPreload {
+    pub(super) kernel_btf: aya::Btf,
+    pub(super) process_name_offsets: Option<process_name::ProcessNameOffsets>,
+    #[cfg(feature = "native-api")]
+    pub(super) receive_trace_offsets: Option<receive_trace::ReceiveTraceOffsets>,
+}
+
+pub(crate) type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<KernelBtfPreload>>;
 
 pub(crate) fn spawn_kernel_btf_load() -> KernelBtfTask {
-    std::thread::spawn(btf::load_kernel)
+    std::thread::spawn(|| {
+        let (kernel_data, kernel_btf) = btf::load_kernel()?;
+        let parsed_btf = btf::Btf::parse(&kernel_data);
+        let process_name_offsets = parsed_btf.as_ref().and_then(process_name::detect_from_btf);
+        #[cfg(feature = "native-api")]
+        let receive_trace_offsets = parsed_btf.as_ref().and_then(receive_trace::detect_from_btf);
+        drop(kernel_data);
+        Ok(KernelBtfPreload {
+            kernel_btf,
+            process_name_offsets,
+            #[cfg(feature = "native-api")]
+            receive_trace_offsets,
+        })
+    })
 }
 use syscall::{
     bpf_lookup_batch_scan_cb, reset_udp_decision_sequence_locked,

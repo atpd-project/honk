@@ -302,6 +302,51 @@ pub(super) fn validate_map_layout(
     Ok(())
 }
 
+pub(super) fn update_array_batch_u64(fd: RawFd, count: u32, value: u64) -> std::io::Result<bool> {
+    if count == 0 {
+        return Ok(true);
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct BatchAttr {
+        in_batch: u64,
+        out_batch: u64,
+        keys: u64,
+        values: u64,
+        count: u32,
+        map_fd: u32,
+        elem_flags: u64,
+        flags: u64,
+    }
+    let keys: Vec<u32> = (0..count).collect();
+    let values = vec![value; count as usize];
+    let mut attr = BatchAttr {
+        keys: keys.as_ptr() as u64,
+        values: values.as_ptr() as u64,
+        count,
+        map_fd: fd as u32,
+        ..Default::default()
+    };
+    let ret = unsafe {
+        libc::syscall(
+            libc::SYS_bpf,
+            BPF_MAP_UPDATE_BATCH as c_long,
+            &mut attr as *mut BatchAttr,
+            core::mem::size_of::<BatchAttr>() as u32,
+        )
+    };
+    if ret >= 0 {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(code) if code == libc::EINVAL || code == libc::ENOSYS || code == libc::EOPNOTSUPP => {
+            Ok(false)
+        }
+        _ => Err(err),
+    }
+}
+
 /// Streaming lookup-batch variant that keeps memory bounded to one chunk.
 pub fn bpf_lookup_batch_scan_cb<K: Pod, V: Pod>(
     bpf: &super::programs::KernelMaps,

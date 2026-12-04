@@ -41,11 +41,23 @@ pub enum TcpSyn {
     Cached = 2,
 }
 
+impl TcpSyn {
+    #[inline(always)]
+    pub fn from_u32(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::NonSyn),
+            1 => Some(Self::Fresh),
+            2 => Some(Self::Cached),
+            _ => None,
+        }
+    }
+}
+
 /// The NOEXIST claim spans classification and the final tuple-map access.
 pub struct TcpPublisher {
     key: core::ptr::NonNull<TuplesKey>,
     pub incarnation: u64,
-    expected_incarnation: u64,
+    pub(crate) expected_incarnation: u64,
     pub syn: TcpSyn,
     claimed: u8,
 }
@@ -513,6 +525,57 @@ pub fn commit_tcp_intercept(key: &TuplesKey, syn_isn: u32, incarnation: u64) -> 
     owned
 }
 
+#[inline(always)]
+fn mark_tcp_seen_inner(
+    key: &TuplesKey,
+    tcph: &TcpHdr,
+    outbound: Option<&u8>,
+    mark: Option<&u32>,
+    must: Option<&u8>,
+    mac: Option<&[u8; 6]>,
+    dscp: u8,
+    pname: Option<&[u8; 16]>,
+    pid: u32,
+    trace_id: u32,
+    syn: TcpSyn,
+    incarnation: u64,
+    expected_incarnation: u64,
+) -> Option<&'static mut ConnState> {
+    let zero: u32 = 0;
+    let args = unsafe { CONNTRACK_ARGS_MAP.get_ptr_mut(zero).map(|ptr| &mut *ptr)? };
+
+    // Build routing tuple (all three must be present for routing to be set).
+    let routing = match (outbound, mark, must) {
+        (Some(o), Some(mk), Some(ms)) => Some((o, mk, ms)),
+        _ => None,
+    };
+
+    args.set(dscp, pid, routing, mac, pname);
+    args.trace_id = trace_id;
+    if syn != TcpSyn::NonSyn {
+        if syn != TcpSyn::Fresh && args.has_routing() {
+            return None;
+        }
+        args.incarnation = incarnation;
+        args.tcp_syn_isn = u32::from_be_bytes(tcph.seq);
+    }
+
+    let key_ptr: *const TuplesKey = key;
+    let args_ptr: *mut ConntrackArgs = args;
+    let result = __mark_tcp_seen(
+        key_ptr,
+        syn,
+        tcph.fin() != 0 || tcph.rst() != 0,
+        args_ptr,
+        expected_incarnation,
+    );
+    if result.is_null() {
+        None
+    } else {
+        Some(unsafe { &mut *result })
+    }
+}
+
 /// Thin inline wrapper: populates the per-CPU `CONNTRACK_ARGS_MAP` scratch
 /// and delegates to [`__mark_tcp_seen`].
 #[inline(always)]
@@ -529,42 +592,93 @@ pub fn mark_tcp_seen(
     trace_id: u32,
     syn: &TcpPublisher,
 ) -> Option<&'static mut ConnState> {
-    let zero: u32 = 0;
-    let args = unsafe { CONNTRACK_ARGS_MAP.get_ptr_mut(zero).map(|ptr| &mut *ptr)? };
-
-    // Build routing tuple (all three must be present for routing to be set).
-    let routing = match (outbound, mark, must) {
-        (Some(o), Some(mk), Some(ms)) => Some((o, mk, ms)),
-        _ => None,
-    };
-
-    args.set(dscp, pid, routing, mac, pname);
-    args.trace_id = trace_id;
     if is_new_tcp_connection(tcph) == (syn.syn == TcpSyn::NonSyn) {
         return None;
     }
-    let mut expected_incarnation = 0;
-    if syn.syn != TcpSyn::NonSyn {
-        if !syn.is_fresh() && args.has_routing() {
-            return None;
-        }
-        args.incarnation = syn.incarnation;
-        args.tcp_syn_isn = u32::from_be_bytes(tcph.seq);
-        expected_incarnation = syn.expected_incarnation;
-    }
-
-    let key_ptr: *const TuplesKey = key;
-    let args_ptr: *mut ConntrackArgs = args;
-    let result = __mark_tcp_seen(
-        key_ptr,
-        syn.syn,
-        tcph.fin() != 0 || tcph.rst() != 0,
-        args_ptr,
-        expected_incarnation,
-    );
-    if result.is_null() {
-        None
+    let expected_incarnation = if syn.syn != TcpSyn::NonSyn {
+        syn.expected_incarnation
     } else {
-        Some(unsafe { &mut *result })
+        0
+    };
+    mark_tcp_seen_inner(
+        key,
+        tcph,
+        outbound,
+        mark,
+        must,
+        mac,
+        dscp,
+        pname,
+        pid,
+        trace_id,
+        syn.syn,
+        syn.incarnation,
+        expected_incarnation,
+    )
+}
+
+/// Cached/non-SYN TCP helper invoked from [`honk_wan_egress_tcp_cached`] while
+/// `TcpPublisher` stays alive on the caller's stack.
+#[inline(always)]
+pub fn mark_cached_tcp_seen(
+    key: &TuplesKey,
+    tcph: &TcpHdr,
+    syn: TcpSyn,
+    incarnation: u64,
+) -> Option<&'static mut ConnState> {
+    if is_new_tcp_connection(tcph) == (syn == TcpSyn::NonSyn) || syn == TcpSyn::Fresh {
+        return None;
     }
+    mark_tcp_seen_inner(
+        key,
+        tcph,
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        0,
+        0,
+        syn,
+        incarnation,
+        0,
+    )
+}
+
+/// Fresh-SYN publication helper invoked while `TcpPublisher` stays alive on
+/// the caller's stack to retain the `TCP_PUBLISHING` claim.
+#[inline(always)]
+pub fn mark_fresh_tcp_seen(
+    key: &TuplesKey,
+    tcph: &TcpHdr,
+    outbound: Option<&u8>,
+    mark: Option<&u32>,
+    must: Option<&u8>,
+    mac: Option<&[u8; 6]>,
+    dscp: u8,
+    pname: Option<&[u8; 16]>,
+    pid: u32,
+    trace_id: u32,
+    incarnation: u64,
+    expected_incarnation: u64,
+) -> Option<&'static mut ConnState> {
+    if !is_new_tcp_connection(tcph) {
+        return None;
+    }
+    mark_tcp_seen_inner(
+        key,
+        tcph,
+        outbound,
+        mark,
+        must,
+        mac,
+        dscp,
+        pname,
+        pid,
+        trace_id,
+        TcpSyn::Fresh,
+        incarnation,
+        expected_incarnation,
+    )
 }

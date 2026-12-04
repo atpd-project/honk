@@ -161,6 +161,7 @@ pub(super) fn load_tc_and_extras(
     let task_count = tasks.len();
     let tc_done = parking_lot::Mutex::new(&mut tc_slots);
     let extra_done = parking_lot::Mutex::new(HashMap::with_capacity(extras.len()));
+    let timings = parking_lot::Mutex::new(Vec::<(&'static str, f64)>::with_capacity(task_count));
     let target_btf_cache: super::routing::TargetBtfCache = parking_lot::Mutex::new(None);
     let run_task = |task: VerifyTask<'_>| match task {
         VerifyTask::Tc {
@@ -168,12 +169,20 @@ pub(super) fn load_tc_and_extras(
             program,
             classifier,
         } => {
+            let t0 = std::time::Instant::now();
             let res =
                 PreparedTcProgram::load_classifier_cached(program, classifier, &target_btf_cache);
+            timings
+                .lock()
+                .push((program.name(), t0.elapsed().as_secs_f64() * 1000.0));
             tc_done.lock()[slot] = Some(res);
         }
         VerifyTask::Extra { name, program } => {
+            let t0 = std::time::Instant::now();
             let res = load_extra_program(name, program);
+            timings
+                .lock()
+                .push((name, t0.elapsed().as_secs_f64() * 1000.0));
             extra_done.lock().insert(name, res);
         }
     };
@@ -200,6 +209,18 @@ pub(super) fn load_tc_and_extras(
                 });
             }
         });
+    }
+
+    let timings = timings.into_inner();
+    if let Some((slowest_prog, slowest_ms)) =
+        timings.iter().max_by(|a, b| a.1.total_cmp(&b.1)).copied()
+    {
+        tracing::info!(
+            slowest_prog,
+            slowest_ms = format_args!("{slowest_ms:.1}"),
+            programs = task_count,
+            "eBPF parallel verification finished"
+        );
     }
 
     let batch = tc_programs
@@ -1119,6 +1140,67 @@ impl super::RealEbpfBackend {
         })
     }
 
+    /// Startup bind overlapped with `dae0`/`daens`/`sk_lookup` setup.
+    pub(crate) fn bind_interfaces_with_daens(
+        &mut self,
+        plan: &InterfacePlan,
+        topology: &Topology,
+        daens_setup: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    ) -> anyhow::Result<ApplyReport> {
+        let Some(handle) = daens_setup else {
+            return Ok(self.bind_interfaces(plan, topology));
+        };
+        use crate::ebpf::EbpfBackend as _;
+
+        let finish_daens = |this: &mut Self| -> anyhow::Result<()> {
+            this.attach_dae0_programs()?;
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))??;
+            this.attach_sk_lookup()?;
+            this.attach_dae0peer_ingress()?;
+            Ok(())
+        };
+
+        if let Err(error) = self.load_tc_programs(&self.bindings.missing(plan)) {
+            tracing::warn!("load TC programs for the interface plan: {error:#}");
+        }
+        let snapshot = match self.bindings.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                finish_daens(self)?;
+                return Ok(Self::snapshot_failure_report(plan, error));
+            }
+        };
+        let (mut report, daens_res) = std::thread::scope(|s| {
+            let apply_handle = s.spawn(|| apply(snapshot, plan, topology, false));
+            let daens_res = finish_daens(self);
+            let report = apply_handle
+                .join()
+                .expect("TC interface binding thread panicked");
+            (report, daens_res)
+        });
+        drop(self.bindings.commit(std::mem::take(&mut report.commit)));
+        daens_res?;
+        Ok(report)
+    }
+
+    fn snapshot_failure_report(plan: &InterfacePlan, error: anyhow::Error) -> ApplyReport {
+        ApplyReport {
+            failed: plan
+                .bindings
+                .iter()
+                .map(|binding| {
+                    (
+                        binding.clone(),
+                        anyhow::anyhow!("snapshot interface bindings: {error:#}"),
+                    )
+                })
+                .collect(),
+            ..ApplyReport::default()
+        }
+    }
+
     /// Startup bind, before the backend is shared, using the watcher's apply.
     pub(crate) fn bind_interfaces(
         &mut self,
@@ -1130,21 +1212,7 @@ impl super::RealEbpfBackend {
         }
         let snapshot = match self.bindings.snapshot() {
             Ok(snapshot) => snapshot,
-            Err(error) => {
-                return ApplyReport {
-                    failed: plan
-                        .bindings
-                        .iter()
-                        .map(|binding| {
-                            (
-                                binding.clone(),
-                                anyhow::anyhow!("snapshot interface bindings: {error:#}"),
-                            )
-                        })
-                        .collect(),
-                    ..ApplyReport::default()
-                };
-            }
+            Err(error) => return Self::snapshot_failure_report(plan, error),
         };
         let mut report = apply(snapshot, plan, topology, false);
         drop(self.bindings.commit(std::mem::take(&mut report.commit)));

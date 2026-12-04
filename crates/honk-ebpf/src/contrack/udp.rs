@@ -267,6 +267,7 @@ pub fn renew_udp_reply(
 }
 
 /// Returns an invocation-local snapshot after publication, never a map payload pointer.
+#[inline(never)]
 fn __mark_udp_seen(
     key: *const TuplesKey,
     is_wan_ingress_direction: u8,

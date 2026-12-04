@@ -1478,28 +1478,18 @@ unsafe fn honk_dae0_resolve_reply(
     unsafe { crate::contrack::init_reversed_tuples(&pkt.tuples.five, canonical_slot.as_mut_ptr()) };
     let canonical = unsafe { &*canonical_slot.as_ptr() };
     let now = unsafe { bpf_ktime_get_ns() };
-    let mut lc_snapshot = crate::flow::ConnLifecycle {
-        incarnation: 0,
-        last_seen_ns: 0,
-        state: 0,
-    };
-    let has_lc = match crate::contrack::available_tuple_lifecycle(canonical, Some(now)) {
-        Ok(Some(lc)) => {
-            lc_snapshot = lc;
-            true
-        }
-        Ok(None) => false,
-        Err(()) => return DAE0_REPLY_SHOT,
+    let Ok(lc_snapshot) = crate::contrack::available_tuple_lifecycle(canonical, Some(now)) else {
+        return DAE0_REPLY_SHOT;
     };
     let redirect_tuple = RedirectTuple::from_tuples(&pkt.tuples.five).reverse();
 
     match unsafe { honk_dae0_reverse_redirect(canonical, &redirect_tuple, now, entry) } {
         DAE0_REPLY_HIT => {
-            if has_lc
+            if let Some(lc_snapshot) = &lc_snapshot
                 && pkt.l4proto == IPPROTO_UDP
                 && !crate::contrack::is_short_lived_udp_traffic(canonical)
             {
-                unsafe { honk_dae0_renew_udp(canonical, &lc_snapshot, entry, now) };
+                unsafe { honk_dae0_renew_udp(canonical, lc_snapshot, entry, now) };
             }
             DAE0_REPLY_HIT
         }

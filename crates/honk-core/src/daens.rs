@@ -11,7 +11,7 @@ use tracing::{info, warn};
 const SO_NETNS_COOKIE_OPT: libc::c_int = 71;
 
 /// Validated identity of the daemon-owned `dae0`/`dae0peer` pair, read once
-/// over netlink right after creation (both ends still in the host namespace).
+/// over netlink right after creation, each end in its own namespace.
 /// The datapath PARAM is built only from this, so a zero ifindex or MAC never
 /// reaches the kernel.
 #[cfg(feature = "ebpf")]
@@ -49,6 +49,7 @@ impl Dae0Setup {
 
     /// Read through the netlink socket's own namespace, never sysfs (whose
     /// view is per-mount and ignores a scoped setns).
+    #[cfg(test)]
     fn read_links(nl: &mut netlink::NlSock, dae0: &str, peer: &str) -> anyhow::Result<Self> {
         use anyhow::Context as _;
         let (ifindex, _) = nl.get_link(dae0).with_context(|| format!("read {dae0}"))?;
@@ -56,8 +57,21 @@ impl Dae0Setup {
         Self::new(ifindex, peer_ifindex, peer_mac)
     }
 
+    #[cfg(test)]
     pub(crate) fn read(nl: &mut netlink::NlSock) -> anyhow::Result<Self> {
         Self::read_links(nl, "dae0", "dae0peer")
+    }
+
+    /// `dae0` from the host namespace, `dae0peer` from daens.
+    fn read_split(nl: &mut netlink::NlSock) -> anyhow::Result<Self> {
+        use anyhow::Context as _;
+        let (ifindex, _) = nl.get_link("dae0").context("read dae0")?;
+        let (peer_ifindex, peer_mac) = with_daens_netns("read dae0peer", || {
+            netlink::NlSock::new()?
+                .get_link("dae0peer")
+                .context("read dae0peer in daens")
+        })?;
+        Self::new(ifindex, peer_ifindex, peer_mac)
     }
 }
 
@@ -106,23 +120,21 @@ pub(crate) fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     }
 
     // FD-owned namespace (unshare + held FD, compat bind-mount inside).
-    create_daens_namespace()?;
+    let daens = create_daens_namespace()?;
 
     let mut nl = netlink::NlSock::new().map_err(|e| anyhow::anyhow!("netlink: {e}"))?;
     let link_kind = nl
-        .add_link_pair("dae0", "dae0peer")
+        .add_link_pair_in("dae0", "dae0peer", Some(daens))
         .map_err(|e| anyhow::anyhow!("failed to add dae0 link pair: {e}"))?;
     info!(kind = ?link_kind, "Created dae0/dae0peer link pair");
 
-    let setup = Dae0Setup::read(&mut nl)?;
-    let (dae0_idx, peer_idx) = (setup.ifindex(), setup.peer_ifindex());
+    let setup = Dae0Setup::read_split(&mut nl)?;
+    let dae0_idx = setup.ifindex();
 
-    // These are datapath-critical: a "successful" startup without them is
-    // worse than a loud failure.
+    // Datapath-critical: a "successful" startup without it is worse than a
+    // loud failure. `setup_daens_namespace` brings dae0peer up inside daens.
     nl.set_link_up(dae0_idx, true)
         .map_err(|e| anyhow::anyhow!("bring dae0 up: {e}"))?;
-    nl.set_link_up(peer_idx, true)
-        .map_err(|e| anyhow::anyhow!("bring dae0peer up: {e}"))?;
 
     for (key, val) in [
         ("net.ipv4.conf.dae0.rp_filter", "0"),
@@ -273,13 +285,7 @@ pub(crate) fn setup_daens_namespace(tproxy_mark: u32, tproxy_port: u16) -> anyho
     // Host-side dae0 MAC: the L2 next-hop for the daens default route.
     let dae0_mac = netlink::mac_of("dae0").map_err(|e| anyhow::anyhow!("read dae0 MAC: {e}"))?;
     let dae0_idx = netlink::ifindex_of("dae0")?;
-    let peer_idx = netlink::ifindex_of("dae0peer")?;
-
-    // Move dae0peer into daens (BPF programs are already attached).
     let mut nl = NlSock::new().map_err(|e| anyhow::anyhow!("netlink: {e}"))?;
-    nl.set_link_netns_fd(peer_idx, daens_fd()?)
-        .map_err(|e| anyhow::anyhow!("move dae0peer to daens: {e}"))?;
-    info!("Moved dae0peer to daens");
 
     let host_v4: std::net::Ipv4Addr = DAENS_HOST_IP.parse().unwrap();
     let peer_v4: std::net::Ipv4Addr = DAENS_PEER_IP.parse().unwrap();
@@ -297,10 +303,6 @@ pub(crate) fn setup_daens_namespace(tproxy_mark: u32, tproxy_port: u16) -> anyho
         // whose socket is bound to the namespace it was created in.
         let (lo, _) = n.get_link("lo").context("lo in daens")?;
         let (peer, peer_mac) = n.get_link("dae0peer").context("dae0peer in daens")?;
-        anyhow::ensure!(
-            peer == peer_idx,
-            "dae0peer ifindex changed across netns move ({peer_idx} -> {peer})"
-        );
         n.set_link_up(lo, true).context("lo up")?;
         n.set_link_up(peer, true).context("dae0peer up")?;
         let ipv6 = netlink::ipv6_socket_available().context("probe IPv6 family in daens")?;
@@ -780,8 +782,7 @@ fn is_mountpoint(path: &str) -> bool {
 }
 
 /// Fixture for production-load tests: a real `dae0`/`dae0peer` pair in the
-/// caller's (disposable) network namespace, read through the same validated
-/// path as startup. Dropping the guard deletes the pair.
+/// caller's (disposable) network namespace, validated as at startup. Dropping the guard deletes the pair.
 #[cfg(all(test, feature = "ebpf"))]
 pub(crate) fn create_test_dae0_pair() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     let mut nl = netlink::NlSock::new()?;

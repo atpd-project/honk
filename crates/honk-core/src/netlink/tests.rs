@@ -241,13 +241,15 @@ fn netns_link_addr_route_rule_neigh_roundtrip() {
     .unwrap();
 
     let result = (|| -> io::Result<()> {
-        let kind = nl.add_link_pair("honkt0", "honkt1")?;
+        let kind = nl.add_link_pair_in("honkt0", "honkt1", Some(&peer_ns))?;
         eprintln!("created {kind:?} link pair");
         let (idx, _mac) = nl.get_link("honkt0")?;
         nl.set_link_up(idx, true)?;
-        let (peer_idx, _) = nl.get_link("honkt1")?;
-        nl.set_link_up(peer_idx, true)?;
-        nl.set_link_netns_fd(peer_idx, &peer_ns)?;
+        assert_eq!(
+            nl.get_link("honkt1").map(|_| ()).unwrap_err().kind(),
+            io::ErrorKind::NotFound,
+            "the peer was created outside its namespace"
+        );
         nl.addr_op(true, idx, FAM_V4, &[10, 254, 99, 1], 32)?;
         nl.add_route(
             FAM_V4,

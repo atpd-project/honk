@@ -232,17 +232,15 @@ pub(super) fn load_tc_and_extras_with_prebind(
         }
     }
 
-    // Schedule the heaviest verifier jobs first, followed by other TC programs
-    // and internal dae0 hooks so binder overlaps early attachments with heavy verifies.
+    // TCX attaches serialize on rtnl, one RCU grace period each, so the binder
+    // queue must start early: the tiny dae0peer hook verifies first, then the
+    // heaviest verifies, then the remaining hooks the binder attaches meanwhile.
     tasks.sort_by_key(|task| match task {
-        VerifyTask::Tc { program, .. } if program.routes() => 0u8,
-        VerifyTask::Tc { .. } => 1u8,
-        VerifyTask::Extra { name, .. }
-            if *name == "dae0_ingress" || *name == "dae0peer_ingress" =>
-        {
-            2u8
-        }
-        VerifyTask::Extra { .. } => 3u8,
+        VerifyTask::Extra { name, .. } if *name == "dae0peer_ingress" => 0u8,
+        VerifyTask::Tc { program, .. } if program.routes() => 1u8,
+        VerifyTask::Extra { name, .. } if *name == "dae0_ingress" => 2u8,
+        VerifyTask::Tc { .. } => 3u8,
+        VerifyTask::Extra { .. } => 4u8,
     });
 
     let task_count = tasks.len();

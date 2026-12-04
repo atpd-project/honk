@@ -53,13 +53,15 @@ impl RealEbpfBackend {
         let ipv6_sockets_available =
             u8::from(crate::netlink::ipv6_socket_available().context("probe IPv6 socket family")?);
         let tc_attach_mode = bindings::detect_tc_attach_mode()?;
-        let (kernel_data, kernel_btf) = btf_task
+        let btf_wait_t0 = std::time::Instant::now();
+        let preloaded = btf_task
             .join()
             .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
-        let parsed_btf = btf::Btf::parse(&kernel_data);
-        let process_name_offsets = parsed_btf.as_ref().and_then(process_name::detect_from_btf);
+        let btf_wait_ms = btf_wait_t0.elapsed().as_secs_f64() * 1000.0;
+        let kernel_btf = preloaded.kernel_btf;
+        let process_name_offsets = preloaded.process_name_offsets;
         #[cfg(feature = "native-api")]
-        let receive_trace_offsets = parsed_btf.as_ref().and_then(receive_trace::detect_from_btf);
+        let receive_trace_offsets = preloaded.receive_trace_offsets;
 
         info!("Loading eBPF programs ({} bytes)", obj.len());
         let (dae0_ifindex, dae0peer_ifindex, dae0peer_mac) =
@@ -134,6 +136,8 @@ impl RealEbpfBackend {
             process_name::PnameCaptureMode::Argv0
         };
         let mut pname_mode = initial_pname_mode;
+        let mut elf_load_ms = 0.0f64;
+        let mut verify_ms = 0.0f64;
         let (
             mut bpf,
             retained_maps,
@@ -185,7 +189,9 @@ impl RealEbpfBackend {
             if let Some(offsets) = &receive_trace_offsets {
                 offsets.configure(&mut loader);
             }
+            let elf_t0 = std::time::Instant::now();
             let mut bpf = loader.load(obj)?;
+            elf_load_ms += elf_t0.elapsed().as_secs_f64() * 1000.0;
             layout::validate_loaded_maps(&bpf)?;
             layout::validate_socket_identity(&bpf)?;
             syscall::validate_udp_decision_sequence_fd(syscall::map_raw_fd(
@@ -229,8 +235,10 @@ impl RealEbpfBackend {
                 extra_preload.push(create_name);
                 extra_preload.extend_from_slice(&cg_addr_names);
             }
+            let verify_t0 = std::time::Instant::now();
             let (tc_batch, extra_results) =
                 bindings::load_tc_and_extras(&mut bpf, programs, &extra_preload);
+            verify_ms += verify_t0.elapsed().as_secs_f64() * 1000.0;
             if !cfg!(target_os = "android")
                 && pname_mode == process_name::PnameCaptureMode::Argv0
                 && (extra_results
@@ -256,6 +264,7 @@ impl RealEbpfBackend {
             );
         };
 
+        let pin_t0 = std::time::Instant::now();
         let mut pinned_maps = StartupPins {
             root: pin_root,
             names: Vec::new(),
@@ -286,6 +295,7 @@ impl RealEbpfBackend {
                 debug!("pinned '{}'", name);
             }
         }
+        let pin_ms = pin_t0.elapsed().as_secs_f64() * 1000.0;
         let event_map = bpf
             .take_map("EVENT_RINGBUF")
             .ok_or_else(|| anyhow::anyhow!("required EVENT_RINGBUF map not found"))?;
@@ -385,20 +395,41 @@ impl RealEbpfBackend {
         // This map is updated by health checks; until then we must not drop
         // proxy-bound traffic. Skipping entries here marks every outbound
         // dead, so an insert error aborts startup.
-        for index in 0..honk_ebpf_common::MAX_OUTBOUNDS * 6 {
-            set_array_value(
-                bpf.map_mut("OUTBOUND_CONNECTIVITY_MAP")
-                    .ok_or_else(|| anyhow::anyhow!("OUTBOUND_CONNECTIVITY_MAP unavailable"))?,
-                "OUTBOUND_CONNECTIVITY_MAP",
-                index,
-                &1u64,
-            )
-            .map_err(|e| anyhow::anyhow!("OUTBOUND_CONNECTIVITY_MAP init: {e}"))?;
+        let conn_init_t0 = std::time::Instant::now();
+        let connectivity_map = bpf
+            .map_mut("OUTBOUND_CONNECTIVITY_MAP")
+            .ok_or_else(|| anyhow::anyhow!("OUTBOUND_CONNECTIVITY_MAP unavailable"))?;
+        let conn_entries = honk_ebpf_common::MAX_OUTBOUNDS * 6;
+        if !syscall::update_array_batch_u64(
+            syscall::map_raw_fd(connectivity_map),
+            conn_entries,
+            1u64,
+        )
+        .map_err(|e| anyhow::anyhow!("OUTBOUND_CONNECTIVITY_MAP batch init: {e}"))?
+        {
+            for index in 0..conn_entries {
+                set_array_value(
+                    bpf.map_mut("OUTBOUND_CONNECTIVITY_MAP")
+                        .ok_or_else(|| anyhow::anyhow!("OUTBOUND_CONNECTIVITY_MAP unavailable"))?,
+                    "OUTBOUND_CONNECTIVITY_MAP",
+                    index,
+                    &1u64,
+                )
+                .map_err(|e| anyhow::anyhow!("OUTBOUND_CONNECTIVITY_MAP init: {e}"))?;
+            }
         }
+        let conn_init_ms = conn_init_t0.elapsed().as_secs_f64() * 1000.0;
 
         let bindings = bindings::InterfaceBindings::from_preloaded(tc_attach_mode, tc_batch)?;
 
-        info!("eBPF loaded and attached");
+        info!(
+            btf_wait_ms = format_args!("{btf_wait_ms:.1}"),
+            elf_load_ms = format_args!("{elf_load_ms:.1}"),
+            verify_ms = format_args!("{verify_ms:.1}"),
+            pin_ms = format_args!("{pin_ms:.1}"),
+            conn_init_ms = format_args!("{conn_init_ms:.1}"),
+            "eBPF loaded and attached"
+        );
 
         // Consumer handles are duplicates; the loader retains the original relocation FDs.
         // Wait on the ringbuf fd with AsyncFd (official aya-log 0.4 pattern).

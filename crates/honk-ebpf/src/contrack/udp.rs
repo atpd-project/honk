@@ -32,14 +32,25 @@ pub fn claim_udp_preparing(key: &TuplesKey, mac: &[u8; 6]) -> Option<u64> {
         return None;
     }
     let incarnation = allocate_flow_incarnation()?;
-    let mut state: ConnState = unsafe { core::mem::zeroed() };
+    let slot = conntrack_output()?;
+    unsafe {
+        (&raw mut (*slot).lock_val).write_volatile(0);
+        (&raw mut (*slot).padding).write_volatile(0);
+    }
+    let output = unsafe { &raw mut (*slot).value };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(output) };
+    let state = unsafe { &mut *output };
     state.state = UdpDecisionState::Preparing as u8;
     state.incarnation = incarnation;
     state.last_seen_ns = unsafe { bpf_ktime_get_ns() };
     state.mac.copy_from_slice(mac);
 
     if CONN_STATE_MAP
-        .insert(key, &FlowMapValue::new(state), BPF_NOEXIST as u64)
+        .insert(
+            key,
+            unsafe { &*slot.cast::<FlowMapValue<ConnState>>() },
+            BPF_NOEXIST as u64,
+        )
         .is_ok()
     {
         occupancy_add(OCCUPANCY_INSERTS);
@@ -122,7 +133,7 @@ pub fn populate_udp_conn_state(
     decision_token: u32,
     incarnation: u64,
 ) {
-    *conn = unsafe { core::mem::zeroed() };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(conn) };
     conn.state = state as u8;
     conn.decision_token = decision_token;
     conn.incarnation = incarnation;
@@ -291,14 +302,15 @@ fn __mark_udp_seen(
 
     // Build the immutable publication in the existing invocation snapshot, not on
     // the WAN classifier's near-limit stack. No map element is touched before claim.
-    let Some(slot) = conntrack_output() else {
-        return core::ptr::null_mut();
-    };
-    let output = unsafe { &raw mut (*slot).value };
     let mac = if args.has_mac() { args.mac } else { [0; 6] };
     let Some(incarnation) = claim_udp_preparing(key, &mac) else {
         return core::ptr::null_mut();
     };
+    let Some(slot) = conntrack_output() else {
+        abort_udp_preparing(key, incarnation, 0);
+        return core::ptr::null_mut();
+    };
+    let output = unsafe { &raw mut (*slot).value };
     let has_rt = args.has_routing();
 
     unsafe { honk_ebpf_common::conn::zero_in_place_volatile(output) };
@@ -408,8 +420,9 @@ pub fn local_udp_reply_seen(key: &TuplesKey) -> bool {
     if super::is_short_lived_udp_traffic(key) {
         return false;
     }
-    let mut reversed = TuplesKey::default();
-    super::copy_reversed_tuples(key, &mut reversed);
+    let mut reversed = core::mem::MaybeUninit::<TuplesKey>::uninit();
+    unsafe { super::init_reversed_tuples(key, reversed.as_mut_ptr()) };
+    let reversed = unsafe { reversed.assume_init() };
     lookup_udp_seen(&reversed).is_some_and(|state| state.is_wan_ingress_direction != 0)
 }
 

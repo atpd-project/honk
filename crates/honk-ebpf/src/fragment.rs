@@ -12,17 +12,21 @@ use honk_ebpf_common::conn::{FRAGMENT_VERDICT_TTL_NS, FragmentKey, FragmentVerdi
 
 #[inline(always)]
 fn key(pkt: &ParsedPacket) -> FragmentKey {
-    let mut key: FragmentKey = unsafe { mem::zeroed() };
-    key.src_ip = pkt.tuples.five.src_ip;
-    key.dst_ip = pkt.tuples.five.dst_ip;
-    key.id = pkt.frag_id;
-    // RFC 8200 reassembles on source, destination and identification alone. A
-    // later fragment stops at the Fragment header, so after extension headers
-    // its parsed protocol differs from the first fragment's.
-    if key.src_ip.is_v4_mapped() {
-        key.l4proto = pkt.tuples.five.l4proto;
+    let mut key_slot = mem::MaybeUninit::<FragmentKey>::uninit();
+    unsafe {
+        honk_ebpf_common::conn::zero_in_place_volatile(key_slot.as_mut_ptr());
+        let key = &mut *key_slot.as_mut_ptr();
+        key.src_ip = pkt.tuples.five.src_ip;
+        key.dst_ip = pkt.tuples.five.dst_ip;
+        key.id = pkt.frag_id;
+        // RFC 8200 reassembles on source, destination and identification alone. A
+        // later fragment stops at the Fragment header, so after extension headers
+        // its parsed protocol differs from the first fragment's.
+        if key.src_ip.is_v4_mapped() {
+            key.l4proto = pkt.tuples.five.l4proto;
+        }
+        key_slot.assume_init()
     }
-    key
 }
 
 /// True for a non-first fragment of a datagram whose first fragment was

@@ -21,7 +21,7 @@ pub fn send_dae_event(
         return -1;
     };
     let e: &mut DaeEvent = unsafe {
-        reservation.as_mut_ptr().write_bytes(0, 1);
+        honk_ebpf_common::conn::zero_in_place_volatile(reservation.as_mut_ptr());
         reservation.assume_init_mut()
     };
 

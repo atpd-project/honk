@@ -51,7 +51,7 @@ use crate::{
     sk,
     transport::{
         ETH_HLEN, ETH_P_IP, ETH_P_IPV6, IPPROTO_TCP, IPPROTO_UDP, PARSE_FRAGMENT, PASS_UNSUPPORTED,
-        is_vlan_tagged, parse_packet, udp_has_quic_long_header,
+        is_vlan_tagged, parse_packet,
     },
 };
 const AF_INET: u8 = 2;
@@ -1030,7 +1030,9 @@ fn lan_ingress_udp_pre(ctx: &TcContext) -> Verdict {
         if crate::contrack::udp::local_udp_reply_seen(&pkt.tuples.five) {
             return pass_through_classified(ctx);
         }
-        let mut tuple: bpf_sock_tuple = unsafe { mem::zeroed() };
+        let mut tuple_slot = mem::MaybeUninit::<bpf_sock_tuple>::uninit();
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(tuple_slot.as_mut_ptr()) };
+        let mut tuple = unsafe { tuple_slot.assume_init() };
         let tuple_size = if pkt.ethh.ether_type == ETH_P_IP.to_be() {
             unsafe {
                 tuple.__bindgen_anon_1.ipv4.daddr = pkt.tuples.five.dst_ip.u6_addr32[3];
@@ -1153,7 +1155,12 @@ fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict 
                 || control_plane_routing
                 || (preliminary_proxy
                     && domain_can_change
-                    && udp_has_quic_long_header(ctx, link_h_len, pkt)));
+                    && (unsafe {
+                        crate::transport::honk_udp_has_quic_long_header(
+                            raw_skb(ctx),
+                            u32::from(link_h_len == ETH_HLEN),
+                        )
+                    } != 0)));
 
         if stage_required && flags & DATAPATH_FLAG_NFQ_ENABLED != 0 {
             let current_nfq_flags = crate::maps::datapath_flags();

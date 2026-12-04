@@ -76,7 +76,11 @@ fn exit(sk: *const u8, result: Result<i32, i32>) {
         batch.lost = 1;
         return;
     };
-    if length < 0 {
+    // Test bit 31 via a volatile 32-bit read so LLVM emits `and 0x80000000; jne`
+    // rather than `lsh 32; arsh 32; jsgt`, which mishandles -EAGAIN on Linux 6.1.
+    let raw_len_slot = length as u32;
+    let raw_length = unsafe { core::ptr::read_volatile(&raw_len_slot) };
+    if raw_length & 0x8000_0000 != 0 {
         batch.candidate.valid = 0;
         return;
     }

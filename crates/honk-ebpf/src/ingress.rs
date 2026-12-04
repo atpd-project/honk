@@ -1394,8 +1394,88 @@ fn udp_assign_key(ctx: &TcContext, marker: u32) -> Option<u32> {
     })
 }
 
-// #[inline(never)]: standalone program, no deep call chain.
+const DAE0_REPLY_SHOT: i32 = -2;
+const DAE0_REPLY_UNSPEC: i32 = -1;
+const DAE0_REPLY_HIT: i32 = 0;
+const DAE0_REPLY_CLIENT: i32 = 1;
+
 #[inline(never)]
+unsafe fn honk_dae0_renew_udp(
+    canonical: *const TuplesKey,
+    snapshot: *const crate::flow::ConnLifecycle,
+    entry: *const RedirectEntry,
+    now: u64,
+) {
+    crate::contrack::udp::renew_udp_reply(
+        unsafe { &*canonical },
+        unsafe { &*snapshot },
+        unsafe { &*entry },
+        now,
+    );
+}
+
+#[inline(never)]
+unsafe fn honk_dae0_client_reply(
+    pkt_ptr: *const ParsedPacket,
+    redirect_tuple: *const RedirectTuple,
+    entry_out: *mut RedirectEntry,
+) -> bool {
+    match client_reply_entry(unsafe { &*pkt_ptr }, unsafe { *redirect_tuple }) {
+        Some(client_entry) => {
+            unsafe { *entry_out = client_entry };
+            true
+        }
+        None => false,
+    }
+}
+
+#[inline(never)]
+unsafe fn honk_dae0_resolve_reply(
+    pkt_ptr: *const ParsedPacket,
+    entry_out: *mut RedirectEntry,
+) -> i32 {
+    let pkt = unsafe { &*pkt_ptr };
+    let entry = unsafe { &mut *entry_out };
+    let mut canonical: TuplesKey = unsafe { mem::zeroed() };
+    crate::contrack::copy_reversed_tuples(&pkt.tuples.five, &mut canonical);
+    let now = unsafe { bpf_ktime_get_ns() };
+    let mut lc_snapshot = crate::flow::ConnLifecycle {
+        incarnation: 0,
+        last_seen_ns: 0,
+        state: 0,
+    };
+    let has_lc = match crate::contrack::available_tuple_lifecycle(&canonical, Some(now)) {
+        Ok(Some(lc)) => {
+            lc_snapshot = lc;
+            true
+        }
+        Ok(None) => false,
+        Err(()) => return DAE0_REPLY_SHOT,
+    };
+    let redirect_tuple = RedirectTuple::from_tuples(&pkt.tuples.five).reverse();
+
+    match crate::auxiliary::reverse_redirect(&canonical, &redirect_tuple, now, entry) {
+        Ok(true) => {
+            if has_lc
+                && pkt.l4proto == IPPROTO_UDP
+                && !crate::contrack::is_short_lived_udp_traffic(&canonical)
+            {
+                unsafe { honk_dae0_renew_udp(&canonical, &lc_snapshot, entry, now) };
+            }
+            DAE0_REPLY_HIT
+        }
+        Ok(false) => {
+            if unsafe { honk_dae0_client_reply(pkt_ptr, &redirect_tuple, entry_out) } {
+                DAE0_REPLY_CLIENT
+            } else {
+                DAE0_REPLY_UNSPEC
+            }
+        }
+        Err(_) => DAE0_REPLY_SHOT,
+    }
+}
+
+#[inline(always)]
 fn do_tproxy_dae0_ingress(ctx: &TcContext) -> Verdict {
     // Parse the complete reply tuple, then reverse it into the original
     // redirect direction.  Address-only keys alias concurrent TCP/UDP flows
@@ -1407,32 +1487,14 @@ fn do_tproxy_dae0_ingress(ctx: &TcContext) -> Verdict {
     if parse_packet(ctx, ETH_HLEN, pkt) != 0 {
         return Err(TC_ACT_UNSPEC);
     }
-    let mut canonical: TuplesKey = unsafe { mem::zeroed() };
-    crate::contrack::copy_reversed_tuples(&pkt.tuples.five, &mut canonical);
-    let now = unsafe { bpf_ktime_get_ns() };
-    let lifecycle = crate::contrack::available_tuple_lifecycle(&canonical, Some(now))
-        .map_err(|_| TC_ACT_SHOT)?;
-    let redirect_tuple = RedirectTuple::from_tuples(&pkt.tuples.five).reverse();
 
-    let entry = match crate::auxiliary::reverse_redirect(&canonical, &redirect_tuple, now)
-        .map_err(|_| TC_ACT_SHOT)?
-    {
-        Some(entry) => {
-            crate::stats::count_rx(ctx, entry.outbound);
-            if pkt.l4proto == IPPROTO_UDP
-                && !crate::contrack::is_short_lived_udp_traffic(&canonical)
-                && let Some(snapshot) = lifecycle.as_ref()
-            {
-                crate::contrack::udp::renew_udp_reply(&canonical, snapshot, &entry, now);
-            }
-            entry
-        }
-        // No outbound owns this reply, so it is not counted against one.
-        None => match client_reply_entry(pkt, redirect_tuple) {
-            Some(entry) => entry,
-            None => return Err(TC_ACT_UNSPEC),
-        },
-    };
+    let mut entry: RedirectEntry = unsafe { mem::zeroed() };
+    match unsafe { honk_dae0_resolve_reply(pkt, &mut entry) } {
+        DAE0_REPLY_HIT => crate::stats::count_rx(ctx, entry.outbound),
+        DAE0_REPLY_CLIENT => {}
+        DAE0_REPLY_SHOT => return Err(TC_ACT_SHOT),
+        _ => return Err(TC_ACT_UNSPEC),
+    }
 
     // Restore the original LAN framing and redirect to its interface.
     //

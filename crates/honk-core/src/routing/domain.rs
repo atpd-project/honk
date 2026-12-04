@@ -18,13 +18,13 @@ pub(crate) enum GeositeDomain {
 /// Packs all unique domains into two heap allocations (`bytes` + `ends`) rather
 /// than one heap-allocated `String` and hash slot per domain.
 #[derive(Debug, Clone, Default)]
-struct CompactDomainSet {
+pub(crate) struct CompactDomainSet {
     bytes: Box<[u8]>,
     ends: Box<[u32]>,
 }
 
 impl CompactDomainSet {
-    fn from_vec(mut items: Vec<String>) -> Self {
+    pub(crate) fn from_vec(mut items: Vec<String>) -> Self {
         if items.is_empty() {
             return Self::default();
         }
@@ -47,11 +47,11 @@ impl CompactDomainSet {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.ends.is_empty()
     }
 
-    fn contains(&self, domain: &str) -> bool {
+    pub(crate) fn contains(&self, domain: &str) -> bool {
         let needle = domain.as_bytes();
         let mut lo = 0usize;
         let mut hi = self.ends.len();
@@ -71,6 +71,75 @@ impl CompactDomainSet {
         }
         false
     }
+
+    /// Dot-boundary suffix walk: check the host itself, then each parent label.
+    pub(crate) fn contains_dot_suffix(&self, domain: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let mut d = domain;
+        loop {
+            if self.contains(d) {
+                return true;
+            }
+            match d.find('.') {
+                Some(i) => d = &d[i + 1..],
+                None => break,
+            }
+        }
+        false
+    }
+}
+
+/// Many regex predicates combined into one `RegexSet` automaton so per-pattern
+/// engine and thread-cache overhead is paid once instead of per entry.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CompiledRegexSet {
+    set: Option<regex::RegexSet>,
+    overflow: Box<[Regex]>,
+}
+
+impl CompiledRegexSet {
+    pub(crate) fn build<'a>(patterns: impl IntoIterator<Item = &'a str>) -> anyhow::Result<Self> {
+        let collected: Vec<&'a str> = patterns.into_iter().collect();
+        if collected.is_empty() {
+            return Ok(Self::default());
+        }
+        if let Ok(set) = regex::RegexSet::new(&collected) {
+            return Ok(Self {
+                set: Some(set),
+                overflow: Box::new([]),
+            });
+        }
+        // Fallback if combined RegexSet exceeds size limits: compile individually.
+        let overflow = collected
+            .into_iter()
+            .map(|p| {
+                Regex::new(p).map_err(|error| anyhow::anyhow!("Invalid regex '{}': {}", p, error))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?
+            .into_boxed_slice();
+        Ok(Self {
+            set: None,
+            overflow,
+        })
+    }
+
+    pub(crate) fn is_match_bounded<const BOUNDED: bool>(
+        &self,
+        domain: &str,
+        deadline: Option<std::time::Instant>,
+    ) -> bool {
+        if BOUNDED && deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            return false;
+        }
+        self.set.as_ref().is_some_and(|set| set.is_match(domain))
+            || bounded_any::<BOUNDED, _>(&self.overflow, deadline, |re| re.is_match(domain))
+    }
+
+    pub(crate) fn is_match(&self, domain: &str) -> bool {
+        self.is_match_bounded::<false>(domain, None)
+    }
 }
 
 /// Fast matcher over a compiled geosite domain list.
@@ -88,8 +157,8 @@ pub(crate) struct GeositeMatcher {
     suffix: CompactDomainSet,
     /// Case-sensitive substring automaton for keywords.
     keyword_ac: Option<aho_corasick::AhoCorasick>,
-    /// Full regular expressions (matched against the original domain).
-    regex: Vec<Regex>,
+    /// Combined regular expressions (matched against the original domain).
+    regex: CompiledRegexSet,
 }
 
 impl GeositeMatcher {
@@ -97,16 +166,26 @@ impl GeositeMatcher {
         let mut full = Vec::new();
         let mut suffix = Vec::new();
         let mut keywords: Vec<&str> = Vec::new();
-        let mut regex = Vec::new();
+        let mut regex_patterns: Vec<&str> = Vec::new();
         for d in domains {
             match d {
                 GeositeDomain::Full(v) => full.push(v.to_lowercase()),
                 GeositeDomain::Domain(v) => suffix.push(v.to_lowercase()),
                 GeositeDomain::Keyword(v) => keywords.push(v.as_str()),
-                GeositeDomain::Regex(re) => regex.push(re.clone()),
+                GeositeDomain::Regex(re) => regex_patterns.push(re.as_str()),
             }
         }
-        regex.shrink_to_fit();
+        let regex = CompiledRegexSet::build(regex_patterns).unwrap_or_else(|_| CompiledRegexSet {
+            set: None,
+            overflow: domains
+                .iter()
+                .filter_map(|d| match d {
+                    GeositeDomain::Regex(re) => Some(re.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        });
         Self {
             full: CompactDomainSet::from_vec(full),
             suffix: CompactDomainSet::from_vec(suffix),
@@ -127,28 +206,15 @@ impl GeositeMatcher {
         lower: &str,
         deadline: Option<std::time::Instant>,
     ) -> bool {
-        if self.full.contains(lower) {
+        if self.full.contains(lower) || self.suffix.contains_dot_suffix(lower) {
             return true;
-        }
-        // Dot-boundary suffix walk: check the host itself, then each parent.
-        if !self.suffix.is_empty() {
-            let mut d = lower;
-            loop {
-                if self.suffix.contains(d) {
-                    return true;
-                }
-                match d.find('.') {
-                    Some(i) => d = &d[i + 1..],
-                    None => break,
-                }
-            }
         }
         if let Some(ac) = &self.keyword_ac
             && ac.is_match(domain)
         {
             return true;
         }
-        bounded_any::<BOUNDED, _>(&self.regex, deadline, |re| re.is_match(domain))
+        self.regex.is_match_bounded::<BOUNDED>(domain, deadline)
     }
 }
 
@@ -159,11 +225,11 @@ pub(super) type DomainMatcherKey = Vec<(u8, String)>;
 #[derive(Debug, Clone)]
 pub(super) struct DomainMatcher {
     exact: CompactDomainSet,
-    patterns: Vec<Regex>,
-    suffixes: Vec<String>,
-    keywords: Vec<String>,
+    patterns: CompiledRegexSet,
+    suffixes: Box<[Box<str>]>,
+    keywords: Box<[Box<str>]>,
     /// One matcher per configured selector, matched as their union.
-    pub(super) geosite: Vec<Arc<GeositeMatcher>>,
+    pub(super) geosite: Box<[Arc<GeositeMatcher>]>,
 }
 
 impl DomainMatcher {
@@ -176,28 +242,30 @@ impl DomainMatcher {
         matchers: Vec<Arc<GeositeMatcher>>,
     ) -> anyhow::Result<(DomainMatcherKey, Self)> {
         let mut exact = Vec::with_capacity(domains.len());
-        let mut patterns = Vec::with_capacity(regexes.len());
+        let mut pattern_strings = Vec::with_capacity(regexes.len() + domains.len());
         let mut pattern_keys = Vec::with_capacity(regexes.len() + domains.len());
         for pattern in regexes {
+            // Validate individually so invalid regexes keep their exact error diagnostic.
             let compiled = Regex::new(pattern)
                 .map_err(|error| anyhow::anyhow!("Invalid regex '{}': {}", pattern, error))?;
             pattern_keys.push((0, compiled.as_str().to_owned()));
-            patterns.push(compiled);
+            pattern_strings.push(pattern.clone());
         }
         for wildcard in domains {
             if wildcard.contains(['*', '?']) {
-                let compiled = Regex::new(&glob_to_regex(wildcard)).map_err(|error| {
+                let re_str = glob_to_regex(wildcard);
+                let compiled = Regex::new(&re_str).map_err(|error| {
                     anyhow::anyhow!("Invalid pattern '{}': {}", wildcard, error)
                 })?;
                 pattern_keys.push((0, compiled.as_str().to_owned()));
-                patterns.push(compiled);
+                pattern_strings.push(re_str);
             } else {
                 // Keep exact fingerprint key compatibility while avoiding a Regex DFA per literal.
                 pattern_keys.push((0, glob_to_regex(wildcard)));
                 exact.push(wildcard.to_owned());
             }
         }
-        patterns.shrink_to_fit();
+        let patterns = CompiledRegexSet::build(pattern_strings.iter().map(String::as_str))?;
         let mut key = pattern_keys
             .into_iter()
             .chain(suffixes.iter().cloned().map(|value| (1, value)))
@@ -215,9 +283,9 @@ impl DomainMatcher {
             Self {
                 exact: CompactDomainSet::from_vec(exact),
                 patterns,
-                suffixes: suffixes.to_vec(),
-                keywords: keywords.to_vec(),
-                geosite: matchers,
+                suffixes: suffixes.iter().map(|s| s.as_str().into()).collect(),
+                keywords: keywords.iter().map(|s| s.as_str().into()).collect(),
+                geosite: matchers.into_boxed_slice(),
             },
         ))
     }
@@ -232,14 +300,12 @@ impl DomainMatcher {
         deadline: Option<std::time::Instant>,
     ) -> bool {
         (!self.exact.is_empty() && self.exact.contains(domain))
-            || bounded_any::<BOUNDED, _>(&self.patterns, deadline, |pattern| {
-                pattern.is_match(domain)
-            })
+            || self.patterns.is_match_bounded::<BOUNDED>(domain, deadline)
             || bounded_any::<BOUNDED, _>(&self.suffixes, deadline, |suffix| {
-                domain.ends_with(suffix)
+                domain.ends_with(suffix.as_ref())
             })
             || bounded_any::<BOUNDED, _>(&self.keywords, deadline, |keyword| {
-                domain.contains(keyword)
+                domain.contains(keyword.as_ref())
             })
             || (!self.geosite.is_empty() && {
                 let lower = lowercase(domain);

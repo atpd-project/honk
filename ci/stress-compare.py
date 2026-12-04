@@ -1114,41 +1114,47 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
             lines.append(f"| {label} | {t_d} | {h_d} | {m_d} |")
 
     # Mermaid charts (GitHub renders xychart-beta natively in step summaries)
-    labels_q = ", ".join(f'"{r["name"]}"' for r in results)
+    short_labels = {
+        "honk_direct": "honk direct",
+        "singbox_ebpf_socket_assign_direct": "sb sock direct",
+        "singbox_ebpf_packet_rewrite_direct": "sb pkt direct",
+        "singbox_tun_go_direct": "sb tun direct",
+        "singbox_tun_gvisor_direct": "sb gvisor direct",
+        "honk_vless_tls": "honk vless",
+        "singbox_ebpf_vless_tls": "sb ebpf vless",
+        "singbox_tun_go_vless_tls": "sb tun vless",
+        "honk_ss_aead": "honk ss",
+        "singbox_ebpf_ss_aead": "sb ebpf ss",
+        "singbox_tun_go_ss_aead": "sb tun ss",
+        "honk_snell_v6": "honk snell6",
+        "singbox_ebpf_snell_v6": "sb ebpf snell6",
+        "singbox_tun_go_snell_v6": "sb tun snell6",
+    }
+    labels_q = ", ".join(f'"{short_labels.get(r["name"], r["name"])}"' for r in results)
     tcp_vals = ", ".join(str(r.get("tcp_8stream", {}).get("gbps", 0)) for r in results)
     tcp_ymax = max(5, int(math.ceil(max((r.get("tcp_8stream", {}).get("gbps", 0) for r in results), default=5) * 1.25)))
     hwm_vals = ", ".join(str(r.get("overall_peak_hwm_mib", 0)) for r in results)
+    hwm_ymax = max(100, int(max((r.get("overall_peak_hwm_mib", 0) for r in results), default=50) * 1.25))
     http_vals = ", ".join(str(r.get("http_keepalive", {}).get("rps", 0)) for r in results)
+    http_ymax = max(1000, int(max((r.get("http_keepalive", {}).get("rps", 0) for r in results), default=1000) * 1.2))
 
-    lines += [
-        "",
-        "## Visual Charts",
-        "",
-        "```mermaid",
-        "xychart-beta",
-        '  title "8-Stream TCP Throughput (Gbps, higher is better)"',
-        f"  x-axis [{labels_q}]",
-        f'  y-axis "Gbps" 0 --> {tcp_ymax}',
-        f"  bar [{tcp_vals}]",
-        "```",
-        "",
-        "```mermaid",
-        "xychart-beta",
-        '  title "Peak Physical Memory VmHWM (MiB, lower is better)"',
-        f"  x-axis [{labels_q}]",
-        f"  y-axis \"MiB\" 0 --> {max(100, int(max((r.get('overall_peak_hwm_mib', 0) for r in results), default=50) * 1.25))}",
-        f"  bar [{hwm_vals}]",
-        "```",
-        "",
-        "```mermaid",
-        "xychart-beta",
-        '  title "HTTP Keep-Alive Throughput (Req/sec, higher is better)"',
-        f"  x-axis [{labels_q}]",
-        f"  y-axis \"Req/sec\" 0 --> {max(1000, int(max((r.get('http_keepalive', {}).get('rps', 0) for r in results), default=1000) * 1.2))}",
-        f"  bar [{http_vals}]",
-        "```",
-        "",
+    lines += ["", "## Visual Charts", ""]
+    charts = [
+        ("8-Stream TCP Throughput (Gbps, higher is better)", "Gbps", tcp_ymax, tcp_vals),
+        ("Peak Physical Memory VmHWM (MiB, lower is better)", "MiB", hwm_ymax, hwm_vals),
+        ("HTTP Keep-Alive Throughput (Req/sec, higher is better)", "Req/sec", http_ymax, http_vals),
     ]
+    for title, unit, ymax, vals in charts:
+        lines += [
+            "```mermaid",
+            "xychart-beta horizontal",
+            f'  title "{title}"',
+            f"  x-axis [{labels_q}]",
+            f'  y-axis "{unit}" 0 --> {ymax}',
+            f"  bar [{vals}]",
+            "```",
+            "",
+        ]
     return "\n".join(lines)
 
 
@@ -1157,6 +1163,7 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+        from matplotlib.ticker import FuncFormatter
     except ImportError:
         return
 
@@ -1174,6 +1181,7 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
 
     axes[0, 1].barh(names, [s.get("http_keepalive", {}).get("rps", 0) for s in scenarios], color="#2ca02c")
     axes[0, 1].set_title("HTTP Keep-Alive RPS")
+    axes[0, 1].xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{int(x / 1000)}k" if x >= 1000 else str(int(x))))
     axes[0, 1].invert_yaxis()
 
     axes[1, 0].barh(names, [s.get("http_keepalive", {}).get("p99_ms", 0) for s in scenarios], color="#ff7f0e")

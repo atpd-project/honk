@@ -558,7 +558,19 @@ impl ControlPlane {
             }
             slot.send((packet, guard, epoch));
         });
-        let (service, listener_fatal) = match honk_nfqueue::NfqueueService::start(callback) {
+        let started = if let Some(prebind) = self.nfqueue_prebind.take() {
+            let prepared = tokio::task::spawn_blocking(move || prebind.join())
+                .await
+                .map_err(|error| anyhow::anyhow!("join NFQUEUE prebind task: {error}"))?
+                .map_err(|_| anyhow::anyhow!("NFQUEUE prebind thread panicked"))?;
+            match prepared {
+                Ok(prepared) => honk_nfqueue::NfqueueService::start_prepared(prepared, callback),
+                Err(error) => Err(error),
+            }
+        } else {
+            honk_nfqueue::NfqueueService::start(callback)
+        };
+        let (service, listener_fatal) = match started {
             Ok(runtime) => runtime,
             Err(error) => {
                 self.pending_udp_verdicts = None;

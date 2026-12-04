@@ -78,7 +78,7 @@ jobs:
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
-            clang cmake gcc iproute2 iperf3 libclang-dev llvm nginx-light nftables \
+            bpftool clang cmake gcc iproute2 iperf3 libclang-dev llvm nginx-light nftables \
             openssl python3-matplotlib wrk zstd
 
       - name: Check out sing-box (${{ inputs.singbox_ref }}) & install Go + bpf-linker

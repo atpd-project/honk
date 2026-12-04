@@ -10,8 +10,13 @@ async fn startup_adopts_early_lru_maps() {
     let (_dae0, mut backend) = load_bare(&pin_root).await;
     {
         let bpf = backend.bpf().unwrap();
+        let maps = backend.maps().unwrap();
         let btf_id = |name: &str| {
-            let map = bpf.map(name).unwrap_or_else(|| panic!("{name} not loaded"));
+            // Startup moves most maps out of the object into the backend.
+            let map = maps
+                .get(name)
+                .or_else(|| bpf.map(name))
+                .unwrap_or_else(|| panic!("{name} not loaded"));
             syscall::raw_map_info(syscall::map_raw_fd(map))
                 .unwrap_or_else(|error| panic!("{name} info: {error}"))
                 .btf_id

@@ -42,6 +42,7 @@ pub(crate) async fn start_interfaces(
         degradations,
         read_topology,
         None,
+        None,
     )
     .await
 }
@@ -57,6 +58,7 @@ pub(crate) async fn start_interfaces_with_btf(
     degradations: &Degradations,
     read_topology: impl Fn(bool) -> anyhow::Result<Topology>,
     preloaded_btf: Option<super::KernelBtfTask>,
+    daens_setup: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
 ) -> anyhow::Result<(RealEbpfBackend, InterfaceHandoff)> {
     let subscription = super::iface_watch::subscribe(degradations);
     let mut state = InterfaceState::default();
@@ -77,7 +79,7 @@ pub(crate) async fn start_interfaces_with_btf(
     .await?;
 
     let bind_t0 = std::time::Instant::now();
-    let mut report = backend.bind_interfaces(&plan, &topology);
+    let mut report = backend.bind_interfaces_with_daens(&plan, &topology, daens_setup)?;
     if report.topology_changed {
         match read_topology(interface::any_auto(lan, wan)) {
             Ok(current) => {

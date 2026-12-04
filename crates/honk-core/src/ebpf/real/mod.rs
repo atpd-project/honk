@@ -279,10 +279,10 @@ pub(crate) use interface_startup::start_interfaces;
 pub(crate) use interface_startup::start_interfaces_with_btf;
 
 pub(crate) struct KernelBtfPreload {
-    pub(super) kernel_btf: aya::Btf,
-    pub(super) process_name_offsets: Option<process_name::ProcessNameOffsets>,
+    kernel_btf: aya::Btf,
+    process_name_offsets: Option<process_name::ProcessNameOffsets>,
     #[cfg(feature = "native-api")]
-    pub(super) receive_trace_offsets: Option<receive_trace::ReceiveTraceOffsets>,
+    receive_trace_offsets: Option<receive_trace::ReceiveTraceOffsets>,
 }
 
 pub(crate) type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<KernelBtfPreload>>;
@@ -1114,6 +1114,9 @@ impl EbpfBackend for RealEbpfBackend {
     }
 
     fn attach_dae0_programs(&mut self) -> anyhow::Result<()> {
+        if self.dae0_ingress_link.is_some() {
+            return Ok(());
+        }
         // Both LAN and WAN-only deployments need this link to deliver proxied replies.
         let link = match self.bindings.mode() {
             super::interface::TcAttachMode::Tcx => {
@@ -1154,6 +1157,9 @@ impl EbpfBackend for RealEbpfBackend {
     }
 
     fn attach_dae0peer_ingress(&mut self) -> anyhow::Result<()> {
+        if self.dae0peer_ingress_link.is_some() {
+            return Ok(());
+        }
         // dae0peer lives in the daens namespace; enter it with a scoped
         // `with_daens_netns` switch for the attach (the process otherwise
         // stays in the host netns). Interface names resolve in the attaching
@@ -1201,6 +1207,9 @@ impl EbpfBackend for RealEbpfBackend {
     }
 
     fn attach_sk_lookup(&mut self) -> anyhow::Result<()> {
+        if self.sk_lookup_link.is_some() {
+            return Ok(());
+        }
         // The sk_lookup program attaches to the daens namespace; run the
         // whole attach inside a scoped `with_daens_netns` switch (the process
         // otherwise stays in the host netns).  The TPROXY listener sockets

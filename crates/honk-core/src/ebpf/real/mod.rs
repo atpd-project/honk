@@ -301,6 +301,8 @@ mod retirement;
 mod routing;
 #[cfg(any(target_os = "android", test))]
 mod socket_registration;
+#[cfg(not(target_os = "android"))]
+mod startup_cache;
 pub(crate) mod syscall;
 mod tcp_binding;
 #[cfg(test)]
@@ -313,11 +315,21 @@ pub(crate) use interface_startup::start_interfaces;
 pub(crate) use interface_startup::start_interfaces_with_btf;
 
 pub(crate) struct KernelBtfPreload {
-    kernel_btf: aya::Btf,
+    kernel_btf: Option<aya::Btf>,
     process_name_offsets: Option<process_name::ProcessNameOffsets>,
     #[cfg(feature = "native-api")]
     receive_trace_offsets: Option<receive_trace::ReceiveTraceOffsets>,
     prevalidated_object: Option<(usize, usize)>,
+    #[cfg(not(target_os = "android"))]
+    cache_dir: Option<PathBuf>,
+    #[cfg(not(target_os = "android"))]
+    obj_sha256: Option<[u8; 32]>,
+    #[cfg(not(target_os = "android"))]
+    vmlinux_stat: Option<startup_cache::VmlinuxStat>,
+    #[cfg(not(target_os = "android"))]
+    cached_pname_mode: Option<process_name::PnameCaptureMode>,
+    #[cfg(not(target_os = "android"))]
+    cached_use_redirect_peer: Option<bool>,
 }
 
 pub(crate) type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<KernelBtfPreload>>;
@@ -328,22 +340,15 @@ struct DetectedOffsets {
     receive_trace: Option<receive_trace::ReceiveTraceOffsets>,
 }
 
-fn detect_kernel_offsets(kernel_data: &[u8]) -> DetectedOffsets {
-    let Some(parsed_btf) = btf::Btf::parse(kernel_data) else {
-        return DetectedOffsets {
-            process_name: None,
-            #[cfg(feature = "native-api")]
-            receive_trace: None,
-        };
-    };
+fn detect_kernel_offsets_from_btf(parsed_btf: &btf::Btf<'_>) -> DetectedOffsets {
     #[cfg(feature = "native-api")]
     {
         let [task_struct, mm_struct, sock, sock_common, sk_buff] =
             parsed_btf.find_structs(["task_struct", "mm_struct", "sock", "sock_common", "sk_buff"]);
         DetectedOffsets {
-            process_name: process_name::detect_from_cursors(&parsed_btf, task_struct, mm_struct),
+            process_name: process_name::detect_from_cursors(parsed_btf, task_struct, mm_struct),
             receive_trace: receive_trace::detect_from_cursors(
-                &parsed_btf,
+                parsed_btf,
                 sock,
                 sock_common,
                 sk_buff,
@@ -354,30 +359,50 @@ fn detect_kernel_offsets(kernel_data: &[u8]) -> DetectedOffsets {
     {
         let [task_struct, mm_struct] = parsed_btf.find_structs(["task_struct", "mm_struct"]);
         DetectedOffsets {
-            process_name: process_name::detect_from_cursors(&parsed_btf, task_struct, mm_struct),
+            process_name: process_name::detect_from_cursors(parsed_btf, task_struct, mm_struct),
         }
     }
+}
+
+#[cfg(target_os = "android")]
+fn detect_kernel_offsets(kernel_data: &[u8]) -> DetectedOffsets {
+    let Some(parsed_btf) = btf::Btf::parse(kernel_data) else {
+        return DetectedOffsets {
+            process_name: None,
+            #[cfg(feature = "native-api")]
+            receive_trace: None,
+        };
+    };
+    detect_kernel_offsets_from_btf(&parsed_btf)
 }
 
 static EARLY_BTF_PRELOAD: parking_lot::Mutex<Option<(usize, usize, KernelBtfTask)>> =
     parking_lot::Mutex::new(None);
 
-pub(crate) fn preload_default_btf(obj: &'static [u8]) {
+pub(crate) fn preload_default_btf(obj: &'static [u8], cache_dir: Option<&Path>) {
     let mut guard = EARLY_BTF_PRELOAD.lock();
     if guard.is_none() {
         *guard = Some((
             obj.as_ptr() as usize,
             obj.len(),
-            spawn_kernel_btf_task(Some(obj)),
+            spawn_kernel_btf_task(Some(obj), cache_dir.map(Path::to_path_buf)),
         ));
     }
 }
 
 pub(crate) fn spawn_kernel_btf_load() -> KernelBtfTask {
-    spawn_kernel_btf_load_with_object(None)
+    spawn_kernel_btf_load_with_object_and_cache(None, None)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn spawn_kernel_btf_load_with_object(obj: Option<&'static [u8]>) -> KernelBtfTask {
+    spawn_kernel_btf_load_with_object_and_cache(obj, None)
+}
+
+pub(crate) fn spawn_kernel_btf_load_with_object_and_cache(
+    obj: Option<&'static [u8]>,
+    cache_dir: Option<&Path>,
+) -> KernelBtfTask {
     if let Some(obj) = obj
         && let Some((ptr, len, task)) = EARLY_BTF_PRELOAD.lock().take()
     {
@@ -386,36 +411,99 @@ pub(crate) fn spawn_kernel_btf_load_with_object(obj: Option<&'static [u8]>) -> K
         }
         drop(task);
     }
-    spawn_kernel_btf_task(obj)
+    spawn_kernel_btf_task(obj, cache_dir.map(Path::to_path_buf))
 }
 
-fn spawn_kernel_btf_task(obj: Option<&'static [u8]>) -> KernelBtfTask {
+fn spawn_kernel_btf_task(obj: Option<&'static [u8]>, cache_dir: Option<PathBuf>) -> KernelBtfTask {
+    #[cfg(target_os = "android")]
+    let _ = cache_dir;
     std::thread::spawn(move || {
         #[cfg(target_os = "android")]
         let (kernel_data, kernel_btf) = btf::load_running_kernel()?;
-        #[cfg(not(target_os = "android"))]
-        let kernel_data = btf::read_kernel_bytes()?;
 
         #[cfg(not(target_os = "android"))]
-        let (kernel_btf, offsets, prevalidated_object) = std::thread::scope(|s| {
-            let btf_handle = s.spawn(|| {
-                use anyhow::Context as _;
-                aya::Btf::parse(&kernel_data, Default::default())
-                    .context("parsing selected kernel BTF")
-            });
-            let offsets = detect_kernel_offsets(&kernel_data);
-            let prevalidated_object = match obj {
-                Some(obj) => {
-                    layout::validate_object(obj)?;
-                    Some((obj.as_ptr() as usize, obj.len()))
-                }
-                None => None,
+        {
+            let needs_kernel_btf = obj.is_none_or(layout::object_has_core_relos);
+            let vmlinux_stat = if !needs_kernel_btf {
+                startup_cache::vmlinux_stat()
+            } else {
+                None
             };
-            let kernel_btf = btf_handle
-                .join()
-                .map_err(|_| anyhow::anyhow!("aya BTF parser thread panicked"))??;
-            anyhow::Ok((kernel_btf, offsets, prevalidated_object))
-        })?;
+            let obj_sha256 = if !needs_kernel_btf {
+                obj.map(startup_cache::object_sha256)
+            } else {
+                None
+            };
+            if let (Some(dir), Some(vstat), Some(digest)) =
+                (cache_dir.as_deref(), vmlinux_stat, obj_sha256.as_ref())
+                && let Some(cached) = startup_cache::try_load(dir, vstat, digest)
+            {
+                return Ok(KernelBtfPreload {
+                    kernel_btf: None,
+                    process_name_offsets: cached.process_name_offsets,
+                    #[cfg(feature = "native-api")]
+                    receive_trace_offsets: cached.receive_trace_offsets,
+                    prevalidated_object: obj.map(|bytes| (bytes.as_ptr() as usize, bytes.len())),
+                    cache_dir,
+                    obj_sha256,
+                    vmlinux_stat,
+                    cached_pname_mode: cached.pname_mode,
+                    cached_use_redirect_peer: cached.use_redirect_peer,
+                });
+            }
+
+            let (kernel_btf, offsets, prevalidated_object) = std::thread::scope(|s| {
+                let obj_handle = obj.map(|obj| {
+                    s.spawn(move || {
+                        layout::validate_object(obj)?;
+                        anyhow::Ok((obj.as_ptr() as usize, obj.len()))
+                    })
+                });
+                let kernel_data = btf::read_kernel_bytes()?;
+                let (kernel_btf, offsets) = if needs_kernel_btf {
+                    let kernel_ref = &kernel_data;
+                    std::thread::scope(|inner| {
+                        let btf_handle = inner.spawn(|| {
+                            use anyhow::Context as _;
+                            aya::Btf::parse(kernel_ref, Default::default())
+                                .context("parsing selected kernel BTF")
+                        });
+                        let parsed_btf = btf::Btf::parse(kernel_ref)
+                            .ok_or_else(|| anyhow::anyhow!("parsing selected kernel BTF"))?;
+                        let offsets = detect_kernel_offsets_from_btf(&parsed_btf);
+                        let kernel_btf = btf_handle
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("aya BTF parser thread panicked"))??;
+                        anyhow::Ok((Some(kernel_btf), offsets))
+                    })?
+                } else {
+                    let parsed_btf = btf::Btf::parse(&kernel_data)
+                        .ok_or_else(|| anyhow::anyhow!("parsing selected kernel BTF"))?;
+                    (None, detect_kernel_offsets_from_btf(&parsed_btf))
+                };
+                drop(kernel_data);
+                let prevalidated_object =
+                    match obj_handle {
+                        Some(handle) => Some(handle.join().map_err(|_| {
+                            anyhow::anyhow!("eBPF object validator thread panicked")
+                        })??),
+                        None => None,
+                    };
+                anyhow::Ok((kernel_btf, offsets, prevalidated_object))
+            })?;
+            return Ok(KernelBtfPreload {
+                kernel_btf,
+                process_name_offsets: offsets.process_name,
+                #[cfg(feature = "native-api")]
+                receive_trace_offsets: offsets.receive_trace,
+                prevalidated_object,
+                cache_dir,
+                obj_sha256,
+                vmlinux_stat,
+                cached_pname_mode: None,
+                cached_use_redirect_peer: None,
+            });
+        }
 
         #[cfg(target_os = "android")]
         let (offsets, prevalidated_object) = {
@@ -430,14 +518,17 @@ fn spawn_kernel_btf_task(obj: Option<&'static [u8]>) -> KernelBtfTask {
             (offsets, prevalidated_object)
         };
 
-        drop(kernel_data);
-        Ok(KernelBtfPreload {
-            kernel_btf,
-            process_name_offsets: offsets.process_name,
-            #[cfg(feature = "native-api")]
-            receive_trace_offsets: offsets.receive_trace,
-            prevalidated_object,
-        })
+        #[cfg(target_os = "android")]
+        {
+            drop(kernel_data);
+            Ok(KernelBtfPreload {
+                kernel_btf: Some(kernel_btf),
+                process_name_offsets: offsets.process_name,
+                #[cfg(feature = "native-api")]
+                receive_trace_offsets: offsets.receive_trace,
+                prevalidated_object,
+            })
+        }
     })
 }
 use syscall::{

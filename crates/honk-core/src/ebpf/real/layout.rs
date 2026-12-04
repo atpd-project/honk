@@ -605,4 +605,107 @@ mod tests {
         data[handoff_offset..handoff_offset + 4].copy_from_slice(&328u32.to_le_bytes());
         assert!(validate(&data).is_err());
     }
+
+    #[test]
+    fn core_relo_detector_handles_empty_nonzero_and_malformed_objects() {
+        fn build_elf(btf_ext: Option<&[u8]>) -> Vec<u8> {
+            let shstr = match btf_ext {
+                Some(_) => b"\0.shstrtab\0.BTF.ext\0".to_vec(),
+                None => b"\0.shstrtab\0".to_vec(),
+            };
+            let shnum: u16 = if btf_ext.is_some() { 3 } else { 2 };
+            let mut elf = vec![0u8; 64];
+            elf[0..4].copy_from_slice(b"\x7fELF");
+            elf[4] = 2;
+            elf[5] = 1;
+            let shstr_off = elf.len() as u64;
+            elf.extend_from_slice(&shstr);
+            let ext_off = elf.len() as u64;
+            if let Some(ext) = btf_ext {
+                elf.extend_from_slice(ext);
+            }
+            let shoff = elf.len() as u64;
+            elf[40..48].copy_from_slice(&shoff.to_le_bytes());
+            elf[58..60].copy_from_slice(&64u16.to_le_bytes());
+            elf[60..62].copy_from_slice(&shnum.to_le_bytes());
+            elf[62..64].copy_from_slice(&1u16.to_le_bytes());
+            let mut push_sh = |name: u32, off: u64, size: u64| {
+                let mut sh = [0u8; 64];
+                sh[0..4].copy_from_slice(&name.to_le_bytes());
+                sh[24..32].copy_from_slice(&off.to_le_bytes());
+                sh[32..40].copy_from_slice(&size.to_le_bytes());
+                elf.extend_from_slice(&sh);
+            };
+            push_sh(0, 0, 0);
+            push_sh(1, shstr_off, shstr.len() as u64);
+            if let Some(ext) = btf_ext {
+                push_sh(11, ext_off, ext.len() as u64);
+            }
+            elf
+        }
+
+        let mut ext_zero = [0u8; 32];
+        ext_zero[0..2].copy_from_slice(&0xeb9fu16.to_le_bytes());
+        ext_zero[4..8].copy_from_slice(&32u32.to_le_bytes());
+        assert!(!object_has_core_relos(&build_elf(Some(&ext_zero))));
+        assert!(!object_has_core_relos(&build_elf(None)));
+
+        let mut ext_one = ext_zero;
+        ext_one[28..32].copy_from_slice(&16u32.to_le_bytes());
+        assert!(object_has_core_relos(&build_elf(Some(&ext_one))));
+        assert!(object_has_core_relos(b"not-an-elf"));
+    }
+}
+
+/// Returns whether `obj` carries CO-RE relocations in `.BTF.ext`.
+/// Fails closed (`true`) when ELF or `.BTF.ext` headers cannot be verified.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(super) fn object_has_core_relos(obj: &[u8]) -> bool {
+    object_has_core_relos_inner(obj).unwrap_or(true)
+}
+
+fn object_has_core_relos_inner(obj: &[u8]) -> Option<bool> {
+    let ehdr = obj.get(..64)?;
+    if &ehdr[0..4] != b"\x7fELF" || ehdr[4] != 2 || ehdr[5] != 1 {
+        return None;
+    }
+    let e_shoff = u64::from_le_bytes(ehdr[40..48].try_into().ok()?) as usize;
+    let e_shentsize = u16::from_le_bytes(ehdr[58..60].try_into().ok()?) as usize;
+    let e_shnum = u16::from_le_bytes(ehdr[60..62].try_into().ok()?) as usize;
+    let e_shstrndx = u16::from_le_bytes(ehdr[62..64].try_into().ok()?) as usize;
+    if e_shentsize < 64 || e_shnum == 0 || e_shnum >= 0xff00 || e_shstrndx >= e_shnum {
+        return None;
+    }
+    let shdr_at = |idx: usize| -> Option<&[u8]> {
+        let start = e_shoff.checked_add(idx.checked_mul(e_shentsize)?)?;
+        obj.get(start..start.checked_add(64)?)
+    };
+    let shstr_hdr = shdr_at(e_shstrndx)?;
+    let str_off = u64::from_le_bytes(shstr_hdr[24..32].try_into().ok()?) as usize;
+    let str_size = u64::from_le_bytes(shstr_hdr[32..40].try_into().ok()?) as usize;
+    let shstr = obj.get(str_off..str_off.checked_add(str_size)?)?;
+    for idx in 0..e_shnum {
+        let sh = shdr_at(idx)?;
+        let name_off = u32::from_le_bytes(sh[0..4].try_into().ok()?) as usize;
+        let tail = shstr.get(name_off..)?;
+        let end = tail.iter().position(|&b| b == 0)?;
+        if &tail[..end] == b".BTF.ext" {
+            let sec_off = u64::from_le_bytes(sh[24..32].try_into().ok()?) as usize;
+            let sec_size = u64::from_le_bytes(sh[32..40].try_into().ok()?) as usize;
+            let sec = obj.get(sec_off..sec_off.checked_add(sec_size)?)?;
+            if sec.len() < 8 || u16::from_le_bytes(sec[0..2].try_into().ok()?) != 0xeb9f {
+                return None;
+            }
+            let hdr_len = u32::from_le_bytes(sec[4..8].try_into().ok()?) as usize;
+            if !(8..=sec.len()).contains(&hdr_len) {
+                return None;
+            }
+            if hdr_len < 32 {
+                return Some(false);
+            }
+            let core_relo_len = u32::from_le_bytes(sec[28..32].try_into().ok()?);
+            return Some(core_relo_len != 0);
+        }
+    }
+    Some(false)
 }

@@ -16,7 +16,7 @@ use super::btf::Btf as OffsetBtf;
 
 const SO_COOKIE_OPT: libc::c_int = 57;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReceiveTraceOffsets {
     cookie: u32,
     priority: u32,
@@ -25,6 +25,21 @@ pub(super) struct ReceiveTraceOffsets {
 }
 
 impl ReceiveTraceOffsets {
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn from_cached(cookie: u32, priority: u32, mark: u32) -> Self {
+        Self {
+            cookie,
+            priority,
+            mark,
+            owner: std::process::id(),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn raw_offsets(&self) -> (u32, u32, u32) {
+        (self.cookie, self.priority, self.mark)
+    }
+
     pub(super) fn configure<'a>(&'a self, loader: &mut EbpfLoader<'a>) {
         loader
             .override_global("RECEIVE_SOCK_COOKIE_OFFSET", &self.cookie, true)

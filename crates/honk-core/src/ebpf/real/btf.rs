@@ -6,12 +6,12 @@ use std::ops::Range;
 pub(super) const BTF_HEADER_LEN: usize = 24;
 
 // Only raw BTF parses here; an ELF debug vmlinux needs HONK_VMLINUX_BTF pointed at its extracted `.BTF`.
-const VMLINUX_BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
+pub(super) const VMLINUX_BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
 // OpenWrt's vmlinux-btf package installs a detached raw BTF blob here for kernels built without BTF.
 #[cfg(not(target_os = "android"))]
-const VMLINUX_BTF_FALLBACK_PATH: &str = "/usr/lib/debug/boot/vmlinux";
+pub(super) const VMLINUX_BTF_FALLBACK_PATH: &str = "/usr/lib/debug/boot/vmlinux";
 #[cfg(not(target_os = "android"))]
-const VMLINUX_BTF_ENV: &str = "HONK_VMLINUX_BTF";
+pub(super) const VMLINUX_BTF_ENV: &str = "HONK_VMLINUX_BTF";
 
 #[cfg(not(target_os = "android"))]
 pub(super) fn read_kernel_bytes() -> anyhow::Result<Vec<u8>> {

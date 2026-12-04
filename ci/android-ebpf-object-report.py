@@ -56,8 +56,8 @@ GLOBAL_FAMILIES = (
 LIBC_CALLS = ("memset", "memcpy", "memmove")
 FORBIDDEN_REACHABLE_FUNCTIONS = ("zero_in_place_volatile",)
 
-# Cycle-rank baseline from android@792b0c7e; libc ceilings from android@de1e6948,
-# where every remaining memset call was a byte loop the verifier walked.
+# Cycle-rank baseline from android@792b0c7e. No memset: bpf-linker lowers every
+# one to a byte loop the verifier walks.
 # Negative offsets also occur in acyclic layouts and are reported separately.
 # These static proxies do not predict verifier instruction budgets.
 OBJECT_SHAPE_CEILINGS = {
@@ -70,7 +70,7 @@ OBJECT_SHAPE_CEILINGS = {
     "wan_egress_l2": (15, 0, 0, 7),
     "wan_egress_l3": (15, 0, 0, 7),
     "dae0peer_ingress": (0, 0, 0, 0),
-    "dae0_ingress": (11, 1, 0, 6),
+    "dae0_ingress": (11, 0, 0, 6),
 }
 
 

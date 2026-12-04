@@ -331,6 +331,11 @@ pub(super) fn load_tc_and_extras_with_prebind(
             std::thread::scope(|ws| {
                 for _ in 0..workers {
                     ws.spawn(move || {
+                        // One worker per CPU otherwise starves the binder until a
+                        // worker exits; nice applies to this thread alone on Linux.
+                        unsafe {
+                            libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 5)
+                        };
                         while let Some(task) = {
                             let mut guard = queue_ref.lock();
                             guard.next()

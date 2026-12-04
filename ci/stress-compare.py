@@ -963,12 +963,50 @@ def cleanup_proxy_ns() -> None:
 
 
 BPF_SYSCALL_RE = re.compile(r"bpf\((BPF_[A-Z_]+),(.*)\) += (-?\d+).*<([\d.]+)>$")
+STRACE_LINE_RE = re.compile(r"^(\d+) +([\d.]+) +(.*)$")
+UNFINISHED = " <unfinished ...>"
+RESUMED = "<... bpf resumed>"
+
+
+def parse_bpf_strace(text: str) -> list[dict[str, Any]]:
+    """bpf(2) calls from `strace -f -ttt -T`, joining calls split across threads."""
+    pending: dict[str, tuple[float, str]] = {}
+    calls: list[dict[str, Any]] = []
+    prog_names: dict[str, str] = {}
+    for line in text.splitlines():
+        m = STRACE_LINE_RE.match(line)
+        if not m:
+            continue
+        tid, start, rest = m.group(1), float(m.group(2)), m.group(3)
+        if rest.endswith(UNFINISHED):
+            pending[tid] = (start, rest[: -len(UNFINISHED)])
+            continue
+        if rest.startswith(RESUMED):
+            if tid not in pending:
+                continue
+            start, head = pending.pop(tid)
+            rest = head + rest[len(RESUMED):]
+        m = BPF_SYSCALL_RE.search(rest)
+        if not m:
+            continue
+        cmd_name, args, ret, secs = m.group(1), m.group(2), m.group(3), float(m.group(4))
+        name = re.search(r'(?:map_name|prog_name)="([^"]*)"', args)
+        label = name.group(1) if name else ""
+        if cmd_name == "BPF_PROG_LOAD" and not ret.startswith("-"):
+            prog_names[ret] = label
+        if cmd_name == "BPF_LINK_CREATE":
+            fields = dict(re.findall(r"\b(prog_fd|target_fd|target_ifindex|attach_type)=([\w]+)", args))
+            prog = prog_names.get(fields.get("prog_fd", ""), "fd" + fields.get("prog_fd", "?"))
+            target = fields.get("target_ifindex") or fields.get("target_fd", "?")
+            label = f"{prog}->{fields.get('attach_type', '?')}@{target}"
+        calls.append({"tid": tid, "start": start, "cmd": cmd_name, "label": label, "ret": ret, "secs": secs})
+    return sorted(calls, key=lambda c: c["start"])
 
 
 def profile_honk_bpf_syscalls(cmd: list[str], workdir: Path) -> None:
-    """One extra honk cold start under strace, timing each bpf(2) call by map/program name."""
+    """One extra honk cold start under strace, timing each bpf(2) call by map/program/link target."""
     log_path = workdir / "honk_bpf_profile.log"
-    trace_path = workdir / "honk_bpf_profile.strace"
+    trace_path = workdir / "honk_bpf_profile_strace.log"
     with open(log_path, "w") as log_fh:
         proc = subprocess.Popen(ns_cmd("ns_proxy", cmd), stdout=log_fh, stderr=subprocess.STDOUT, text=True)
         try:
@@ -981,21 +1019,24 @@ def profile_honk_bpf_syscalls(cmd: list[str], workdir: Path) -> None:
                 proc.kill()
                 proc.wait()
             cleanup_proxy_ns()
+    calls = parse_bpf_strace(trace_path.read_text())
     totals: dict[str, list[float]] = {}
-    calls: list[tuple[float, str, str]] = []
-    for line in trace_path.read_text().splitlines():
-        m = BPF_SYSCALL_RE.search(line)
-        if not m:
-            continue
-        cmd_name, args, secs = m.group(1), m.group(2), float(m.group(4))
-        name = re.search(r'(?:map_name|prog_name)="([^"]*)"', args)
-        totals.setdefault(cmd_name, []).append(secs)
-        calls.append((secs, cmd_name, name.group(1) if name else ""))
+    for call in calls:
+        totals.setdefault(call["cmd"], []).append(call["secs"])
     print(f"bpf-profile: cold_start_ms={ready_ms:.1f} (under strace)", flush=True)
     for cmd_name, secs in sorted(totals.items(), key=lambda kv: -sum(kv[1])):
         print(f"bpf-profile: {cmd_name} n={len(secs)} total_ms={sum(secs) * 1000:.2f}", flush=True)
-    for secs, cmd_name, name in sorted(calls, reverse=True)[:25]:
-        print(f"bpf-profile: top {cmd_name} {name or '-'} ms={secs * 1000:.2f}", flush=True)
+    for call in sorted(calls, key=lambda c: -c["secs"])[:25]:
+        print(f"bpf-profile: top {call['cmd']} {call['label'] or '-'} ms={call['secs'] * 1000:.2f}", flush=True)
+    if calls:
+        t0 = calls[0]["start"]
+        for call in calls:
+            if call["cmd"] in ("BPF_PROG_LOAD", "BPF_LINK_CREATE", "BPF_BTF_LOAD") or call["secs"] >= 0.001:
+                print(
+                    f"bpf-profile: at={(call['start'] - t0) * 1000:7.2f} ms={call['secs'] * 1000:6.2f} "
+                    f"tid={call['tid']} {call['cmd']} {call['label'] or '-'} = {call['ret']}",
+                    flush=True,
+                )
 
 
 def benchmark_scenario(
@@ -1339,7 +1380,8 @@ def main() -> int:
             "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
             "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
             "rm -rf /sys/fs/bpf/stress_profile && mkdir -p /sys/fs/bpf/stress_profile; "
-            f"exec strace -f --seccomp-bpf -T -e trace=bpf -o '{workdir / 'honk_bpf_profile.strace'}' "
+            "export RUST_LOG=info,honk_core::ebpf::real::bindings=debug; "
+            f"exec strace -f --seccomp-bpf -ttt -T -e trace=bpf -o '{workdir / 'honk_bpf_profile_strace.log'}' "
             f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
             "--bpf-pin-root /sys/fs/bpf/stress_profile",
         ]

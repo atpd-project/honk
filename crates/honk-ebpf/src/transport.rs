@@ -77,6 +77,13 @@ pub struct ParsedPacket {
     pub trace_id: u32,
     pub frag_id: u32,
     pub incarnation: u64,
+    pub handoff_pid: u32,
+    pub direct_mark_index: u32,
+    pub wan_routing_meta: u64,
+    pub wan_routing_generation: u64,
+    pub wan_decision_token: u32,
+    pub handoff_pname: [u8; honk_ebpf_common::TASK_COMM_LEN],
+    pub handoff_mac: [u8; 6],
 }
 
 /// Malformed packet: invalid header, bad length, too many extension headers.

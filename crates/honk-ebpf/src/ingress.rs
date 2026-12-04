@@ -1430,6 +1430,25 @@ unsafe fn honk_dae0_client_reply(
 }
 
 #[inline(never)]
+unsafe fn honk_dae0_reverse_redirect(
+    key: *const TuplesKey,
+    redirect_tuple: *const RedirectTuple,
+    now: u64,
+    entry_out: *mut RedirectEntry,
+) -> i32 {
+    match crate::auxiliary::reverse_redirect(
+        unsafe { &*key },
+        unsafe { &*redirect_tuple },
+        now,
+        unsafe { &mut *entry_out },
+    ) {
+        Ok(true) => DAE0_REPLY_HIT,
+        Ok(false) => DAE0_REPLY_CLIENT,
+        Err(_) => DAE0_REPLY_SHOT,
+    }
+}
+
+#[inline(never)]
 unsafe fn honk_dae0_resolve_reply(
     pkt_ptr: *const ParsedPacket,
     entry_out: *mut RedirectEntry,
@@ -1454,8 +1473,8 @@ unsafe fn honk_dae0_resolve_reply(
     };
     let redirect_tuple = RedirectTuple::from_tuples(&pkt.tuples.five).reverse();
 
-    match crate::auxiliary::reverse_redirect(&canonical, &redirect_tuple, now, entry) {
-        Ok(true) => {
+    match unsafe { honk_dae0_reverse_redirect(&canonical, &redirect_tuple, now, entry) } {
+        DAE0_REPLY_HIT => {
             if has_lc
                 && pkt.l4proto == IPPROTO_UDP
                 && !crate::contrack::is_short_lived_udp_traffic(&canonical)
@@ -1464,14 +1483,14 @@ unsafe fn honk_dae0_resolve_reply(
             }
             DAE0_REPLY_HIT
         }
-        Ok(false) => {
+        DAE0_REPLY_CLIENT => {
             if unsafe { honk_dae0_client_reply(pkt_ptr, &redirect_tuple, entry_out) } {
                 DAE0_REPLY_CLIENT
             } else {
                 DAE0_REPLY_UNSPEC
             }
         }
-        Err(_) => DAE0_REPLY_SHOT,
+        _ => DAE0_REPLY_SHOT,
     }
 }
 

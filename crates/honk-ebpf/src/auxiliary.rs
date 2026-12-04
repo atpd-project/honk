@@ -195,6 +195,22 @@ pub fn refresh_redirect(
     Ok(true)
 }
 
+#[inline(never)]
+unsafe fn refresh_client_reply(
+    redirect_key: *const RedirectTuple,
+    entry: *const RedirectEntry,
+    now: u64,
+) {
+    let mut client_key = unsafe { *redirect_key };
+    client_key.dst_ip.u6_addr64 = [0, 0];
+    client_key.dst_port = 0;
+    let mut client_entry = unsafe { *entry };
+    client_entry.last_seen_ns = now;
+    client_entry.decision_token = 0;
+    client_entry.incarnation = 0;
+    let _ = CLIENT_REPLY_TRACK.insert(&client_key, &client_entry, 0);
+}
+
 #[inline(always)]
 pub fn reverse_redirect(
     key: &TuplesKey,
@@ -208,12 +224,30 @@ pub fn reverse_redirect(
     if !crate::flow::copy_redirect_snapshot(redirect_key, out) {
         return Ok(false);
     }
-    let identity = AuxiliaryIdentity {
-        incarnation: out.incarnation,
-        last_seen_ns: out.last_seen_ns,
-        decision_token: out.decision_token,
-    };
-    touch_redirect(key, redirect_key, &identity, now)?;
+    if now.saturating_sub(out.last_seen_ns) < AUXILIARY_MAP_REFRESH_INTERVAL_NS {
+        return Ok(true);
+    }
+    let ptr = REDIRECT_TRACK
+        .get_ptr_mut(redirect_key)
+        .ok_or(IDENTITY_MISMATCH)?;
+    unsafe { bpf_spin_lock(&mut (*ptr).lock) };
+    let current = unsafe { &mut (*ptr).value };
+    let owned =
+        current.incarnation == out.incarnation && current.decision_token == out.decision_token;
+    let refreshed =
+        owned && now.saturating_sub(current.last_seen_ns) >= AUXILIARY_MAP_REFRESH_INTERVAL_NS;
+    let renew_client = refreshed && current.from_wan == 0;
+    if refreshed {
+        current.last_seen_ns = now;
+        out.last_seen_ns = now;
+    }
+    unsafe { bpf_spin_unlock(&mut (*ptr).lock) };
+    if !owned {
+        return Err(IDENTITY_MISMATCH);
+    }
+    if renew_client && key.l4proto == crate::transport::IPPROTO_UDP && key.dst_port != 53 {
+        unsafe { refresh_client_reply(redirect_key, out, now) };
+    }
     Ok(true)
 }
 

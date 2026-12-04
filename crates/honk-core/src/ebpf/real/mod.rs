@@ -120,6 +120,7 @@ fn detect_cgroup_path() -> anyhow::Result<String> {
 
 pub(super) enum InternalTcLink {
     Tcx(aya::programs::tc::SchedClassifierLink),
+    TcxFd(std::os::fd::OwnedFd),
     Clsact {
         ifindex: std::num::NonZeroU32,
         prog_id: u32,
@@ -127,6 +128,39 @@ pub(super) enum InternalTcLink {
         priority: u16,
         in_daens: bool,
     },
+}
+
+pub(super) fn attach_internal_tc_fd(
+    mode: super::interface::TcAttachMode,
+    fd: &std::os::fd::OwnedFd,
+    prog_name: &str,
+    ifindex: u32,
+    in_daens: bool,
+) -> anyhow::Result<InternalTcLink> {
+    match mode {
+        super::interface::TcAttachMode::Tcx => {
+            let link_fd = bindings::link_create(fd, ifindex, super::interface::Direction::Ingress)?;
+            Ok(InternalTcLink::TcxFd(link_fd))
+        }
+        super::interface::TcAttachMode::Clsact => {
+            let ifindex_nz = std::num::NonZeroU32::new(ifindex)
+                .ok_or_else(|| anyhow::anyhow!("{prog_name} interface has zero ifindex"))?;
+            let prog_id = bindings::program_id(fd)?;
+            let (handle, priority) = bindings::attach_clsact_filter(
+                ifindex,
+                super::interface::Direction::Ingress,
+                fd,
+                prog_name,
+            )?;
+            Ok(InternalTcLink::Clsact {
+                ifindex: ifindex_nz,
+                prog_id,
+                handle,
+                priority,
+                in_daens,
+            })
+        }
+    }
 }
 
 impl Drop for InternalTcLink {

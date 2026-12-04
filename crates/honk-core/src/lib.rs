@@ -1365,6 +1365,18 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     report_detailed_diagnostics(&diagnostics);
     info!(directory = %honk_config::paths::data_dir().display(), "Runtime data directory configured");
     let degradations = Arc::new(degradations::Degradations::default());
+    #[cfg(all(feature = "ebpf", not(target_os = "android")))]
+    let (mut _dae0_guard, daens_cfg_tx, mut daens_setup_task) = if !mock_mode {
+        let (pending, tx, handle) = daens::spawn_startup_daens()?;
+        (Some(pending), Some(tx), Some(handle))
+    } else {
+        (None, None, None)
+    };
+    #[cfg(all(feature = "ebpf", target_os = "android"))]
+    let (mut _dae0_guard, mut daens_setup_task): (
+        Option<daens::Dae0Guard>,
+        Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    ) = (None, None);
     let (state_db, state_reset) =
         open_state_db(&cli, &config, honk_config::paths::data_dir(), &degradations)?;
     #[cfg(feature = "native-api")]
@@ -1501,6 +1513,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         config.global.wan_interface.clone(),
     );
     let startup_tproxy_mark = config.global.tproxy_mark;
+    #[cfg(all(feature = "ebpf", not(target_os = "android")))]
+    if let Some(tx) = daens_cfg_tx {
+        let _ = tx.send((startup_tproxy_mark, startup_tproxy_port));
+    }
     let mut deferred_config = None;
     let control_plane_prep = if !mock_mode && prepared_subscriptions.is_some() {
         Some(tokio::spawn(prepare_control_plane_inputs(
@@ -1514,11 +1530,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     };
 
     #[cfg(feature = "ebpf")]
-    let _dae0_guard;
-    #[cfg(feature = "ebpf")]
-    let mut daens_setup_task: Option<std::thread::JoinHandle<anyhow::Result<()>>> = None;
-
-    #[cfg(feature = "ebpf")]
     let mut interface_handoff = None;
     let ebpf_backend: Box<dyn ebpf::EbpfBackend> = if cli.mock_ebpf {
         #[cfg(feature = "ebpf")]
@@ -1530,38 +1541,38 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     } else {
         #[cfg(feature = "ebpf")]
         {
-            // PARAM.dae0_ifindex must describe the pair before eBPF load.
-            let (guard, dae0_setup) = daens::create_dae0_link()?;
-            info!(
-                "dae0 link created before eBPF load (ifindex={})",
-                dae0_setup.ifindex()
-            );
-            _dae0_guard = Some(guard);
-            // Overlap dae0peer netns migration + daens route/sysctl setup with
-            // kernel BTF parsing and eBPF verification; ifindex stays invariant
-            // because the new netns contains only `lo`.
-            daens_setup_task = Some(std::thread::spawn(move || {
-                if !cfg!(target_os = "android") {
-                    // QUIC socket headroom: best-effort caps, overlapped with eBPF load.
-                    for (key, val) in [
-                        ("net.core.rmem_max", "16777216"),
-                        ("net.core.wmem_max", "16777216"),
-                    ] {
-                        if let Err(e) = sysctl::set_sysctl(key, val) {
-                            warn!("failed to set {}={}: {}", key, val, e);
-                        }
-                    }
-                }
-                daens::setup_daens_namespace(startup_tproxy_mark, startup_tproxy_port)
-            }));
             let bpf_object_bytes = bpf_object_bytes
                 .as_deref()
                 .expect("real eBPF startup has phase-0 object bytes");
+            #[cfg(target_os = "android")]
+            let (guard, dae0_setup) = {
+                let (guard, dae0_setup) = daens::create_dae0_link()?;
+                info!(
+                    "dae0 link created before eBPF load (ifindex={})",
+                    dae0_setup.ifindex()
+                );
+                daens_setup_task = Some(std::thread::spawn(move || {
+                    daens::setup_daens_namespace(startup_tproxy_mark, startup_tproxy_port)
+                }));
+                (guard, dae0_setup)
+            };
+            #[cfg(target_os = "android")]
+            {
+                _dae0_guard = Some(guard);
+            }
+            #[cfg(not(target_os = "android"))]
+            let dae0_source = daens::Dae0Source::Pending(
+                _dae0_guard
+                    .as_mut()
+                    .expect("real eBPF startup initialized pending dae0 guard"),
+            );
+            #[cfg(target_os = "android")]
+            let dae0_source = daens::Dae0Source::Ready(&dae0_setup);
             let (backend, handoff) = ebpf::real::start_interfaces_with_btf(
                 bpf_object_bytes,
                 &cli.bpf_pin_root,
                 startup_tproxy_port,
-                &dae0_setup,
+                dae0_source,
                 &startup_lan_interface,
                 &startup_wan_interface,
                 &degradations,

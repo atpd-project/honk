@@ -417,6 +417,8 @@ impl ControlPlane {
             shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "clash-api")]
             ui_download: Arc::new(tokio::sync::Mutex::new(None)),
+            #[cfg(feature = "clash-api")]
+            clash_api_ready: None,
             active_routing_plan: Arc::new(parking_lot::RwLock::new(initial_routing_plan)),
             #[cfg(feature = "reload-bench-counters")]
             reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),

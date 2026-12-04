@@ -712,9 +712,14 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
             "curl", "-fsS", "--max-time", "1", "http://127.0.0.1:19090/version",
         ]), check=False)
         if api.returncode == 0:
+            probe_t = time.monotonic()
             r = run_cmd(ns_cmd("ns_client", [
                 "curl", "-fsS", "--max-time", "1", f"http://{TARGET_IP}/small.bin",
             ]), check=False)
+            # Readiness probes that reach the data path, for cold-start diagnosis.
+            print(f"ready-probe {log_path.stem}: t={(probe_t - t0) * 1000:.1f}ms "
+                  f"rc={r.returncode} took={(time.monotonic() - probe_t) * 1000:.1f}ms "
+                  f"err={r.stderr.strip()[-120:]!r}", flush=True)
             if r.returncode == 0 and "honk-singbox-stress-payload" in r.stdout and proc.poll() is None:
                 return (time.monotonic() - t0) * 1000.0
         time.sleep(0.01)

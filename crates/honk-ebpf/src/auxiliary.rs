@@ -417,18 +417,30 @@ pub fn publish_handoff(
 
 /// How one packet may touch an auxiliary map element.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum AuxPrep {
     /// Sole fresh-SYN publisher; may replace the stable element.
-    Publish,
+    Publish = 0,
     /// Refresh a live owner, inserting when absent.
-    Refresh,
+    Refresh = 1,
     /// Retransmitted SYN: the complete original publication must already exist.
-    Existing,
+    Existing = 2,
     /// Established TCP and UDP Proxy: userspace needs no tuple handoff.
-    RedirectOnly,
+    RedirectOnly = 3,
 }
 
 impl AuxPrep {
+    #[inline(always)]
+    pub const fn from_u32(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Publish),
+            1 => Some(Self::Refresh),
+            2 => Some(Self::Existing),
+            3 => Some(Self::RedirectOnly),
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     pub fn tcp(syn: &crate::contrack::tcp::TcpPublisher) -> Self {
         if syn.is_fresh() {

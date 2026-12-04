@@ -82,11 +82,11 @@ pub(super) fn prepare_targets_cached(
     let btf_id = info
         .btf_id()
         .ok_or_else(|| anyhow::anyhow!("routing target has no BTF"))?;
-    let cached = cache
-        .lock()
+    let mut guard = cache.lock();
+    let ([fn0, fn1], btf) = match guard
         .as_ref()
-        .and_then(|(id, fn_ids, btf)| (*id == btf_id).then(|| (*fn_ids, btf.clone())));
-    let ([fn0, fn1], btf) = match cached {
+        .and_then(|(id, fn_ids, btf)| (*id == btf_id).then(|| (*fn_ids, btf.clone())))
+    {
         Some(hit) => hit,
         None => {
             let kernel_btf = btf_fd_by_id(btf_id)?;
@@ -100,10 +100,11 @@ pub(super) fn prepare_targets_cached(
             let btf = Btf::parse(&bytes, Default::default())?;
             let fn0 = btf.id_by_type_name_kind(ROUTING_SLOT_NAMES[0], BtfKind::Func)?;
             let fn1 = btf.id_by_type_name_kind(ROUTING_SLOT_NAMES[1], BtfKind::Func)?;
-            *cache.lock() = Some((btf_id, [fn0, fn1], btf.clone()));
+            *guard = Some((btf_id, [fn0, fn1], btf.clone()));
             ([fn0, fn1], btf)
         }
     };
+    drop(guard);
     let fd = program.fd()?;
     Ok([
         Target {

@@ -32,40 +32,55 @@ impl RealEbpfBackend {
         local_ip: u32,
         programs: &[crate::ebpf::interface::TcProgram],
     ) -> anyhow::Result<Self> {
-        Self::load_with_btf(obj, pin_root, tproxy_port, dae0, local_ip, programs, None).await
+        Self::load_with_btf(
+            obj,
+            pin_root,
+            tproxy_port,
+            crate::daens::Dae0Source::Ready(dae0),
+            local_ip,
+            programs,
+            None,
+            None,
+            None,
+        )
+        .await
+        .map(|(backend, _)| backend)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn load_with_btf(
         obj: &[u8],
         pin_root: &Path,
         tproxy_port: u16,
-        dae0: &crate::daens::Dae0Setup,
+        mut dae0: crate::daens::Dae0Source<'_>,
         local_ip: u32,
         programs: &[crate::ebpf::interface::TcProgram],
         preloaded_btf: Option<super::KernelBtfTask>,
-    ) -> anyhow::Result<Self> {
+        prebind_plan: Option<(
+            &crate::ebpf::interface::InterfacePlan,
+            Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+        )>,
+        cache_dir: Option<&Path>,
+    ) -> anyhow::Result<(Self, Option<bindings::StartupPrebindResult>)> {
+        #[cfg(target_os = "android")]
+        let _ = cache_dir;
         kernel::require_supported()?;
-        layout::validate_object(obj)?;
         crate::raise_memlock_rlimit();
         let btf_task = preloaded_btf.unwrap_or_else(super::spawn_kernel_btf_load);
-        let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
-        let tcp_daens_netns_cookie = crate::daens::daens_netns_cookie()?;
         let ipv6_sockets_available =
             u8::from(crate::netlink::ipv6_socket_available().context("probe IPv6 socket family")?);
         let tc_attach_mode = bindings::detect_tc_attach_mode()?;
-        let btf_wait_t0 = std::time::Instant::now();
-        let preloaded = btf_task
-            .join()
-            .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
-        let btf_wait_ms = btf_wait_t0.elapsed().as_secs_f64() * 1000.0;
-        let kernel_btf = preloaded.kernel_btf;
-        let process_name_offsets = preloaded.process_name_offsets;
-        #[cfg(feature = "native-api")]
-        let receive_trace_offsets = preloaded.receive_trace_offsets;
+
+        let dae0_setup = dae0.resolve()?;
+        let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
+        let tcp_daens_netns_cookie = crate::daens::daens_netns_cookie()?;
 
         info!("Loading eBPF programs ({} bytes)", obj.len());
-        let (dae0_ifindex, dae0peer_ifindex, dae0peer_mac) =
-            (dae0.ifindex(), dae0.peer_ifindex(), dae0.peer_mac());
+        let (dae0_ifindex, dae0peer_ifindex, dae0peer_mac) = (
+            dae0_setup.ifindex(),
+            dae0_setup.peer_ifindex(),
+            dae0_setup.peer_mac(),
+        );
         let wan_ifindex = 0u32;
         // Enable bpf_redirect_peer on kernels >= 6.8, and also on backported
         // LTS kernels that received the CVE-2024-37959 fix:
@@ -98,6 +113,33 @@ impl RealEbpfBackend {
                 0u8
             }
         };
+
+        let btf_wait_t0 = std::time::Instant::now();
+        let preloaded = btf_task
+            .join()
+            .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
+        let btf_wait_ms = btf_wait_t0.elapsed().as_secs_f64() * 1000.0;
+        if preloaded.prevalidated_object != Some((obj.as_ptr() as usize, obj.len())) {
+            layout::validate_object(obj)?;
+        }
+        let kernel_btf = preloaded.kernel_btf;
+        let process_name_offsets = preloaded.process_name_offsets;
+        #[cfg(feature = "native-api")]
+        let receive_trace_offsets = preloaded.receive_trace_offsets;
+        #[cfg(not(target_os = "android"))]
+        let (
+            save_cache_dir,
+            cache_obj_sha,
+            cache_vmlinux,
+            cached_pname_mode,
+            cached_use_redirect_peer,
+        ) = (
+            cache_dir.map(Path::to_path_buf).or(preloaded.cache_dir),
+            preloaded.obj_sha256,
+            preloaded.vmlinux_stat,
+            preloaded.cached_pname_mode,
+            preloaded.cached_use_redirect_peer,
+        );
 
         std::fs::create_dir_all(pin_root)?;
         let sequence_pin = pin_root.join(UDP_DECISION_SEQUENCE_MAP);
@@ -133,11 +175,22 @@ impl RealEbpfBackend {
         let initial_pname_mode = if cfg!(target_os = "android") || process_name_offsets.is_none() {
             process_name::PnameCaptureMode::Comm
         } else {
-            process_name::PnameCaptureMode::Argv0
+            #[cfg(not(target_os = "android"))]
+            {
+                cached_pname_mode.unwrap_or(process_name::PnameCaptureMode::Argv0)
+            }
+            #[cfg(target_os = "android")]
+            {
+                process_name::PnameCaptureMode::Argv0
+            }
         };
+        let mut early_pins = Some(early_maps::EarlyPins::take(pin_root));
         let mut pname_mode = initial_pname_mode;
         let mut elf_load_ms = 0.0f64;
         let mut verify_ms = 0.0f64;
+        let mut prebind_input = prebind_plan;
+        let mut saved_daens_res: Option<anyhow::Result<()>> = None;
+        let mut saved_daens_handle: Option<std::thread::JoinHandle<anyhow::Result<()>>> = None;
         let (
             mut bpf,
             retained_maps,
@@ -145,6 +198,7 @@ impl RealEbpfBackend {
             tc_batch,
             mut extra_results,
             cgroup_names,
+            prebound,
         ) = loop {
             let dae_param = DaeParam {
                 tproxy_port: tproxy_port.to_be() as u32,
@@ -167,11 +221,16 @@ impl RealEbpfBackend {
                 tproxy_port, dae0_ifindex, local_ip
             );
 
+            // Only the first attempt reuses the early maps; a retry creates its own.
+            let pins = early_pins.take().unwrap_or_default();
             let mut loader = EbpfLoader::new();
+            pins.configure(&mut loader);
             #[cfg(target_os = "android")]
             loader.override_global("ANDROID_SOCKET_OWNERSHIP", &1u8, true);
+            if let Some(kernel_btf) = &kernel_btf {
+                loader.btf(kernel_btf);
+            }
             loader
-                .btf(&kernel_btf)
                 .override_global("PARAM", &dae_param, true)
                 .override_global("WAN_IFINDEX", &wan_ifindex, true)
                 .override_global("DAE0PEER_IFINDEX", &dae0peer_ifindex, true)
@@ -192,6 +251,8 @@ impl RealEbpfBackend {
             let elf_t0 = std::time::Instant::now();
             let mut bpf = loader.load(obj)?;
             elf_load_ms += elf_t0.elapsed().as_secs_f64() * 1000.0;
+            drop(loader);
+            drop(pins);
             layout::validate_loaded_maps(&bpf)?;
             layout::validate_socket_identity(&bpf)?;
             syscall::validate_udp_decision_sequence_fd(syscall::map_raw_fd(
@@ -235,9 +296,23 @@ impl RealEbpfBackend {
                 extra_preload.push(create_name);
                 extra_preload.extend_from_slice(&cg_addr_names);
             }
+            let prebind_ctx =
+                prebind_input
+                    .take()
+                    .map(|(plan, daens_setup)| bindings::StartupPrebindPlan {
+                        mode: tc_attach_mode,
+                        dae0_ifindex,
+                        dae0peer_ifindex,
+                        plan,
+                        daens_setup,
+                    });
             let verify_t0 = std::time::Instant::now();
-            let (tc_batch, extra_results) =
-                bindings::load_tc_and_extras(&mut bpf, programs, &extra_preload);
+            let (tc_batch, extra_results, prebound) = bindings::load_tc_and_extras_with_prebind(
+                &mut bpf,
+                programs,
+                &extra_preload,
+                prebind_ctx,
+            );
             verify_ms += verify_t0.elapsed().as_secs_f64() * 1000.0;
             if !cfg!(target_os = "android")
                 && pname_mode == process_name::PnameCaptureMode::Argv0
@@ -248,12 +323,27 @@ impl RealEbpfBackend {
                         .get("tproxy_wan_cg_connect4")
                         .is_some_and(Result::is_err))
             {
+                if let Some(mut pre) = prebound {
+                    saved_daens_res = pre.daens_setup_result.take();
+                    saved_daens_handle = pre.daens_setup_remaining.take();
+                }
                 debug!(
                     "kernel argv capture unsupported in cgroup verifier; retrying with thread comm"
                 );
                 pname_mode = process_name::PnameCaptureMode::Comm;
                 continue;
             }
+            let prebound = prebound.or_else(|| {
+                if saved_daens_res.is_some() || saved_daens_handle.is_some() {
+                    Some(bindings::StartupPrebindResult {
+                        daens_setup_result: saved_daens_res.take(),
+                        daens_setup_remaining: saved_daens_handle.take(),
+                        ..Default::default()
+                    })
+                } else {
+                    None
+                }
+            });
             break (
                 bpf,
                 retained_maps,
@@ -261,6 +351,7 @@ impl RealEbpfBackend {
                 tc_batch,
                 extra_results,
                 cgroup_names,
+                prebound,
             );
         };
 
@@ -430,6 +521,32 @@ impl RealEbpfBackend {
             conn_init_ms = format_args!("{conn_init_ms:.1}"),
             "eBPF loaded and attached"
         );
+        if let Some(kernel_btf) = kernel_btf {
+            let _ = std::thread::Builder::new()
+                .name("honk-btf-drop".into())
+                .spawn(move || drop(kernel_btf));
+        }
+        #[cfg(not(target_os = "android"))]
+        if let Some(dir) = save_cache_dir
+            && !layout::object_has_core_relos(obj)
+            && (cached_pname_mode != Some(pname_mode)
+                || cached_use_redirect_peer != Some(use_redirect_peer != 0))
+        {
+            let vstat = cache_vmlinux.or_else(super::startup_cache::vmlinux_stat);
+            let obj_sha = cache_obj_sha.unwrap_or_else(|| super::startup_cache::object_sha256(obj));
+            if let Some(vstat) = vstat {
+                let entry = super::startup_cache::CachedStartup {
+                    process_name_offsets,
+                    #[cfg(feature = "native-api")]
+                    receive_trace_offsets,
+                    pname_mode: Some(pname_mode),
+                    use_redirect_peer: Some(use_redirect_peer != 0),
+                };
+                let _ = std::thread::Builder::new()
+                    .name("honk-cache-save".into())
+                    .spawn(move || super::startup_cache::save(&dir, vstat, &obj_sha, &entry));
+            }
+        }
 
         // Consumer handles are duplicates; the loader retains the original relocation FDs.
         // Wait on the ringbuf fd with AsyncFd (official aya-log 0.4 pattern).
@@ -499,47 +616,50 @@ impl RealEbpfBackend {
         let (expiry_tx, expiry_rx) = tokio::sync::mpsc::channel(RETIRE_BATCH_CAPACITY);
         let event_flush_handle = Some(tokio::spawn(consume_dae_events(event_fd, expiry_tx)));
 
-        Ok(Self {
-            maps: Some(maps),
-            programs: Some(programs),
-            #[cfg(test)]
-            routing_test_targets,
-            pin_root: pin_root.to_path_buf(),
-            pinned_maps: std::mem::take(&mut pinned_maps.names),
-            bindings,
-            cgroup_sock_links,
-            cgroup_sock_addr_links,
-            #[cfg(target_os = "android")]
-            socket_registration: Some(socket_registration),
-            pname_mode,
-            dae0_ingress_link: None,
-            dae0peer_ingress_link: None,
-            sk_lookup_link: None,
-            listeners_published: false,
-            log_flush_handle,
-            event_flush_handle,
-            expiry_hints: Some(expiry_rx),
-            retirement_grace_inner,
-            retirement_owner: 0,
-            retirement_failed: false,
-            #[cfg(test)]
-            retirement_faults: Default::default(),
-            tcp_proof_link: Some(tcp_proof_link),
-            cap_lookup_batch: BatchCapability::new(),
-            cap_flow_lookup_batch: BatchCapability::new(),
-            tcp_live_pins,
-            routing_generation: None,
-            routing_slot: 0,
-            routing_generation_counter: 0,
-            routing_generation_sequence,
-            next_trace_policy: 0,
-            #[cfg(feature = "native-api")]
-            trace_dictionaries: Default::default(),
-            udp_staging_quiesce_incomplete: false,
-            aux_deletes: Default::default(),
-            vpn_gate_enabled: false,
-            vpn_bypass_interface: None,
-        })
+        Ok((
+            Self {
+                maps: Some(maps),
+                programs: Some(programs),
+                #[cfg(test)]
+                routing_test_targets,
+                pin_root: pin_root.to_path_buf(),
+                pinned_maps: std::mem::take(&mut pinned_maps.names),
+                bindings,
+                cgroup_sock_links,
+                cgroup_sock_addr_links,
+                #[cfg(target_os = "android")]
+                socket_registration: Some(socket_registration),
+                pname_mode,
+                dae0_ingress_link: None,
+                dae0peer_ingress_link: None,
+                sk_lookup_link: None,
+                listeners_published: false,
+                log_flush_handle,
+                event_flush_handle,
+                expiry_hints: Some(expiry_rx),
+                retirement_grace_inner,
+                retirement_owner: 0,
+                retirement_failed: false,
+                #[cfg(test)]
+                retirement_faults: Default::default(),
+                tcp_proof_link: Some(tcp_proof_link),
+                cap_lookup_batch: BatchCapability::new(),
+                cap_flow_lookup_batch: BatchCapability::new(),
+                tcp_live_pins,
+                routing_generation: None,
+                routing_slot: 0,
+                routing_generation_counter: 0,
+                routing_generation_sequence,
+                next_trace_policy: 0,
+                #[cfg(feature = "native-api")]
+                trace_dictionaries: Default::default(),
+                udp_staging_quiesce_incomplete: false,
+                aux_deletes: Default::default(),
+                vpn_gate_enabled: false,
+                vpn_bypass_interface: None,
+            },
+            prebound,
+        ))
     }
 
     pub(super) fn attach_tc_clsact(

@@ -120,6 +120,7 @@ fn detect_cgroup_path() -> anyhow::Result<String> {
 
 pub(super) enum InternalTcLink {
     Tcx(aya::programs::tc::SchedClassifierLink),
+    TcxFd(std::os::fd::OwnedFd),
     Clsact {
         ifindex: std::num::NonZeroU32,
         prog_id: u32,
@@ -127,6 +128,39 @@ pub(super) enum InternalTcLink {
         priority: u16,
         in_daens: bool,
     },
+}
+
+pub(super) fn attach_internal_tc_fd(
+    mode: super::interface::TcAttachMode,
+    fd: &std::os::fd::OwnedFd,
+    prog_name: &str,
+    ifindex: u32,
+    in_daens: bool,
+) -> anyhow::Result<InternalTcLink> {
+    match mode {
+        super::interface::TcAttachMode::Tcx => {
+            let link_fd = bindings::link_create(fd, ifindex, super::interface::Direction::Ingress)?;
+            Ok(InternalTcLink::TcxFd(link_fd))
+        }
+        super::interface::TcAttachMode::Clsact => {
+            let ifindex_nz = std::num::NonZeroU32::new(ifindex)
+                .ok_or_else(|| anyhow::anyhow!("{prog_name} interface has zero ifindex"))?;
+            let prog_id = bindings::program_id(fd)?;
+            let (handle, priority) = bindings::attach_clsact_filter(
+                ifindex,
+                super::interface::Direction::Ingress,
+                fd,
+                prog_name,
+            )?;
+            Ok(InternalTcLink::Clsact {
+                ifindex: ifindex_nz,
+                prog_id,
+                handle,
+                priority,
+                in_daens,
+            })
+        }
+    }
 }
 
 impl Drop for InternalTcLink {
@@ -250,6 +284,7 @@ mod android61_map_tests;
 mod attach;
 mod bindings;
 mod btf;
+mod early_maps;
 mod events;
 mod iface_watch;
 mod interface_startup;
@@ -267,6 +302,8 @@ mod retirement;
 mod routing;
 #[cfg(any(target_os = "android", test))]
 mod socket_registration;
+#[cfg(not(target_os = "android"))]
+mod startup_cache;
 pub(crate) mod syscall;
 mod tcp_binding;
 #[cfg(test)]
@@ -279,28 +316,221 @@ pub(crate) use interface_startup::start_interfaces;
 pub(crate) use interface_startup::start_interfaces_with_btf;
 
 pub(crate) struct KernelBtfPreload {
-    pub(super) kernel_btf: aya::Btf,
-    pub(super) process_name_offsets: Option<process_name::ProcessNameOffsets>,
+    kernel_btf: Option<aya::Btf>,
+    process_name_offsets: Option<process_name::ProcessNameOffsets>,
     #[cfg(feature = "native-api")]
-    pub(super) receive_trace_offsets: Option<receive_trace::ReceiveTraceOffsets>,
+    receive_trace_offsets: Option<receive_trace::ReceiveTraceOffsets>,
+    prevalidated_object: Option<(usize, usize)>,
+    #[cfg(not(target_os = "android"))]
+    cache_dir: Option<PathBuf>,
+    #[cfg(not(target_os = "android"))]
+    obj_sha256: Option<[u8; 32]>,
+    #[cfg(not(target_os = "android"))]
+    vmlinux_stat: Option<startup_cache::VmlinuxStat>,
+    #[cfg(not(target_os = "android"))]
+    cached_pname_mode: Option<process_name::PnameCaptureMode>,
+    #[cfg(not(target_os = "android"))]
+    cached_use_redirect_peer: Option<bool>,
 }
 
 pub(crate) type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<KernelBtfPreload>>;
 
-pub(crate) fn spawn_kernel_btf_load() -> KernelBtfTask {
-    std::thread::spawn(|| {
-        let (kernel_data, kernel_btf) = btf::load_kernel()?;
-        let parsed_btf = btf::Btf::parse(&kernel_data);
-        let process_name_offsets = parsed_btf.as_ref().and_then(process_name::detect_from_btf);
-        #[cfg(feature = "native-api")]
-        let receive_trace_offsets = parsed_btf.as_ref().and_then(receive_trace::detect_from_btf);
-        drop(kernel_data);
-        Ok(KernelBtfPreload {
-            kernel_btf,
-            process_name_offsets,
+struct DetectedOffsets {
+    process_name: Option<process_name::ProcessNameOffsets>,
+    #[cfg(feature = "native-api")]
+    receive_trace: Option<receive_trace::ReceiveTraceOffsets>,
+}
+
+fn detect_kernel_offsets_from_btf(parsed_btf: &btf::Btf<'_>) -> DetectedOffsets {
+    #[cfg(feature = "native-api")]
+    {
+        let [task_struct, mm_struct, sock, sock_common, sk_buff] =
+            parsed_btf.find_structs(["task_struct", "mm_struct", "sock", "sock_common", "sk_buff"]);
+        DetectedOffsets {
+            process_name: process_name::detect_from_cursors(parsed_btf, task_struct, mm_struct),
+            receive_trace: receive_trace::detect_from_cursors(
+                parsed_btf,
+                sock,
+                sock_common,
+                sk_buff,
+            ),
+        }
+    }
+    #[cfg(not(feature = "native-api"))]
+    {
+        let [task_struct, mm_struct] = parsed_btf.find_structs(["task_struct", "mm_struct"]);
+        DetectedOffsets {
+            process_name: process_name::detect_from_cursors(parsed_btf, task_struct, mm_struct),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn detect_kernel_offsets(kernel_data: &[u8]) -> DetectedOffsets {
+    let Some(parsed_btf) = btf::Btf::parse(kernel_data) else {
+        return DetectedOffsets {
+            process_name: None,
             #[cfg(feature = "native-api")]
-            receive_trace_offsets,
-        })
+            receive_trace: None,
+        };
+    };
+    detect_kernel_offsets_from_btf(&parsed_btf)
+}
+
+static EARLY_BTF_PRELOAD: parking_lot::Mutex<Option<(usize, usize, KernelBtfTask)>> =
+    parking_lot::Mutex::new(None);
+
+pub(crate) fn preload_default_btf(obj: &'static [u8], cache_dir: Option<&Path>) {
+    let mut guard = EARLY_BTF_PRELOAD.lock();
+    if guard.is_none() {
+        *guard = Some((
+            obj.as_ptr() as usize,
+            obj.len(),
+            spawn_kernel_btf_task(Some(obj), cache_dir.map(Path::to_path_buf)),
+        ));
+    }
+}
+
+pub(crate) fn spawn_kernel_btf_load() -> KernelBtfTask {
+    spawn_kernel_btf_load_with_object_and_cache(None, None)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn spawn_kernel_btf_load_with_object(obj: Option<&'static [u8]>) -> KernelBtfTask {
+    spawn_kernel_btf_load_with_object_and_cache(obj, None)
+}
+
+pub(crate) fn spawn_kernel_btf_load_with_object_and_cache(
+    obj: Option<&'static [u8]>,
+    cache_dir: Option<&Path>,
+) -> KernelBtfTask {
+    if let Some(obj) = obj
+        && let Some((ptr, len, task)) = EARLY_BTF_PRELOAD.lock().take()
+    {
+        if ptr == obj.as_ptr() as usize && len == obj.len() {
+            return task;
+        }
+        drop(task);
+    }
+    spawn_kernel_btf_task(obj, cache_dir.map(Path::to_path_buf))
+}
+
+fn spawn_kernel_btf_task(obj: Option<&'static [u8]>, cache_dir: Option<PathBuf>) -> KernelBtfTask {
+    #[cfg(target_os = "android")]
+    let _ = cache_dir;
+    early_maps::spawn();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "android")]
+        let (kernel_data, kernel_btf) = btf::load_running_kernel()?;
+
+        #[cfg(not(target_os = "android"))]
+        {
+            let needs_kernel_btf = obj.is_none_or(layout::object_has_core_relos);
+            let vmlinux_stat = if !needs_kernel_btf {
+                startup_cache::vmlinux_stat()
+            } else {
+                None
+            };
+            let obj_sha256 = if !needs_kernel_btf {
+                obj.map(startup_cache::object_sha256)
+            } else {
+                None
+            };
+            if let (Some(dir), Some(vstat), Some(digest)) =
+                (cache_dir.as_deref(), vmlinux_stat, obj_sha256.as_ref())
+                && let Some(cached) = startup_cache::try_load(dir, vstat, digest)
+            {
+                return Ok(KernelBtfPreload {
+                    kernel_btf: None,
+                    process_name_offsets: cached.process_name_offsets,
+                    #[cfg(feature = "native-api")]
+                    receive_trace_offsets: cached.receive_trace_offsets,
+                    prevalidated_object: obj.map(|bytes| (bytes.as_ptr() as usize, bytes.len())),
+                    cache_dir,
+                    obj_sha256,
+                    vmlinux_stat,
+                    cached_pname_mode: cached.pname_mode,
+                    cached_use_redirect_peer: cached.use_redirect_peer,
+                });
+            }
+
+            let (kernel_btf, offsets, prevalidated_object) = std::thread::scope(|s| {
+                let obj_handle = obj.map(|obj| {
+                    s.spawn(move || {
+                        layout::validate_object(obj)?;
+                        anyhow::Ok((obj.as_ptr() as usize, obj.len()))
+                    })
+                });
+                let kernel_data = btf::read_kernel_bytes()?;
+                let (kernel_btf, offsets) = if needs_kernel_btf {
+                    let kernel_ref = &kernel_data;
+                    std::thread::scope(|inner| {
+                        let btf_handle = inner.spawn(|| {
+                            use anyhow::Context as _;
+                            aya::Btf::parse(kernel_ref, Default::default())
+                                .context("parsing selected kernel BTF")
+                        });
+                        let parsed_btf = btf::Btf::parse(kernel_ref)
+                            .ok_or_else(|| anyhow::anyhow!("parsing selected kernel BTF"))?;
+                        let offsets = detect_kernel_offsets_from_btf(&parsed_btf);
+                        let kernel_btf = btf_handle
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("aya BTF parser thread panicked"))??;
+                        anyhow::Ok((Some(kernel_btf), offsets))
+                    })?
+                } else {
+                    let parsed_btf = btf::Btf::parse(&kernel_data)
+                        .ok_or_else(|| anyhow::anyhow!("parsing selected kernel BTF"))?;
+                    (None, detect_kernel_offsets_from_btf(&parsed_btf))
+                };
+                drop(kernel_data);
+                let prevalidated_object =
+                    match obj_handle {
+                        Some(handle) => Some(handle.join().map_err(|_| {
+                            anyhow::anyhow!("eBPF object validator thread panicked")
+                        })??),
+                        None => None,
+                    };
+                anyhow::Ok((kernel_btf, offsets, prevalidated_object))
+            })?;
+            return Ok(KernelBtfPreload {
+                kernel_btf,
+                process_name_offsets: offsets.process_name,
+                #[cfg(feature = "native-api")]
+                receive_trace_offsets: offsets.receive_trace,
+                prevalidated_object,
+                cache_dir,
+                obj_sha256,
+                vmlinux_stat,
+                cached_pname_mode: None,
+                cached_use_redirect_peer: None,
+            });
+        }
+
+        #[cfg(target_os = "android")]
+        let (offsets, prevalidated_object) = {
+            let offsets = detect_kernel_offsets(&kernel_data);
+            let prevalidated_object = match obj {
+                Some(obj) => {
+                    layout::validate_object(obj)?;
+                    Some((obj.as_ptr() as usize, obj.len()))
+                }
+                None => None,
+            };
+            (offsets, prevalidated_object)
+        };
+
+        #[cfg(target_os = "android")]
+        {
+            drop(kernel_data);
+            Ok(KernelBtfPreload {
+                kernel_btf: Some(kernel_btf),
+                process_name_offsets: offsets.process_name,
+                #[cfg(feature = "native-api")]
+                receive_trace_offsets: offsets.receive_trace,
+                prevalidated_object,
+            })
+        }
     })
 }
 use syscall::{
@@ -1114,6 +1344,9 @@ impl EbpfBackend for RealEbpfBackend {
     }
 
     fn attach_dae0_programs(&mut self) -> anyhow::Result<()> {
+        if self.dae0_ingress_link.is_some() {
+            return Ok(());
+        }
         // Both LAN and WAN-only deployments need this link to deliver proxied replies.
         let link = match self.bindings.mode() {
             super::interface::TcAttachMode::Tcx => {
@@ -1154,6 +1387,9 @@ impl EbpfBackend for RealEbpfBackend {
     }
 
     fn attach_dae0peer_ingress(&mut self) -> anyhow::Result<()> {
+        if self.dae0peer_ingress_link.is_some() {
+            return Ok(());
+        }
         // dae0peer lives in the daens namespace; enter it with a scoped
         // `with_daens_netns` switch for the attach (the process otherwise
         // stays in the host netns). Interface names resolve in the attaching
@@ -1201,6 +1437,9 @@ impl EbpfBackend for RealEbpfBackend {
     }
 
     fn attach_sk_lookup(&mut self) -> anyhow::Result<()> {
+        if self.sk_lookup_link.is_some() {
+            return Ok(());
+        }
         // The sk_lookup program attaches to the daens namespace; run the
         // whole attach inside a scoped `with_daens_netns` switch (the process
         // otherwise stays in the host netns).  The TPROXY listener sockets

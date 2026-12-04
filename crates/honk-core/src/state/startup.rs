@@ -16,19 +16,23 @@ use crate::{Cli, ConfigStore, degradations, state, subscription};
 /// Unless the db is strict, a db that is unavailable, unsafe or locked by
 /// `admin reset` leaves honk running without persistence; a newer schema or a
 /// foreign file still refuses startup, because only that binary can use it.
-pub(crate) fn open_state_db(
-    cli: &Cli,
-    config: &Config,
+fn state_db_requirement(cli: &Cli, config: &Config) -> (bool, bool) {
+    let strict = cli.store == ConfigStore::Db || config.experimental.native_api.password_auth;
+    let needed = cli.store != ConfigStore::Db
+        && (config.experimental.cache_file.stores_selections()
+            || config.global.store_subscribe
+            || config.experimental.native_api.enabled
+            || config.experimental.native_api.password_auth);
+    (strict, needed)
+}
+
+fn open_state_db_inner(
+    strict: bool,
+    needed: bool,
     data_dir: &std::path::Path,
     degradations: &degradations::Degradations,
 ) -> anyhow::Result<(Option<Arc<state::StateDb>>, bool)> {
-    let strict = cli.store == ConfigStore::Db || config.experimental.native_api.password_auth;
-    if cli.store == ConfigStore::Db
-        || !(config.experimental.cache_file.stores_selections()
-            || config.global.store_subscribe
-            || config.experimental.native_api.enabled
-            || config.experimental.native_api.password_auth)
-    {
+    if !needed {
         return Ok((None, false));
     }
     match state::StateDb::open(data_dir) {
@@ -48,6 +52,40 @@ pub(crate) fn open_state_db(
         }
         Err(error) => Err(anyhow::anyhow!("state database: {error}")),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn open_state_db(
+    cli: &Cli,
+    config: &Config,
+    data_dir: &std::path::Path,
+    degradations: &degradations::Degradations,
+) -> anyhow::Result<(Option<Arc<state::StateDb>>, bool)> {
+    let (strict, needed) = state_db_requirement(cli, config);
+    open_state_db_inner(strict, needed, data_dir, degradations)
+}
+
+pub(crate) type StateDbOpenTask =
+    std::thread::JoinHandle<anyhow::Result<(Option<Arc<state::StateDb>>, bool)>>;
+
+pub(crate) fn spawn_open_state_db(
+    cli: &Cli,
+    config: &Config,
+    data_dir: PathBuf,
+    degradations: Arc<degradations::Degradations>,
+) -> Option<StateDbOpenTask> {
+    let (strict, needed) = state_db_requirement(cli, config);
+    if !needed {
+        return None;
+    }
+    Some(
+        std::thread::Builder::new()
+            .name("honk-state-db".into())
+            .spawn(move || open_state_db_inner(strict, true, &data_dir, &degradations))
+            .unwrap_or_else(|error| {
+                std::thread::spawn(move || Err(anyhow::anyhow!("spawn state db thread: {error}")))
+            }),
+    )
 }
 
 /// Moves a corrupt, non-strict state db aside; any failure, including another
@@ -110,6 +148,28 @@ pub(crate) struct ClaimedState {
     pub(crate) subscriptions: Option<subscription::SubscriptionStore>,
 }
 
+pub(crate) struct DeferredClaimSpec {
+    owners: state::ActiveOwners,
+    store_subscribe: bool,
+    subscriptions: Vec<honk_config::subscription::Subscription>,
+}
+
+impl DeferredClaimSpec {
+    pub(crate) fn from_config(config: &Config) -> Self {
+        let experimental = &config.experimental;
+        Self {
+            owners: state::ActiveOwners {
+                cache: experimental.cache_file.stores_selections(),
+                dns: experimental.cache_file.stores_dns(),
+                clash: clash_owner_active(config),
+                subscriptions: config.global.store_subscribe,
+            },
+            store_subscribe: config.global.store_subscribe,
+            subscriptions: config.subscriptions.clone(),
+        }
+    }
+}
+
 /// Whether the Clash API owns the persisted mode and GLOBAL rows.
 pub(crate) fn clash_owner_active(config: &Config) -> bool {
     let experimental = &config.experimental;
@@ -131,36 +191,41 @@ pub(crate) fn claim_state(
     legacy_roots: impl IntoIterator<Item = PathBuf>,
     degradations: &degradations::Degradations,
 ) -> ClaimedState {
+    let spec = DeferredClaimSpec::from_config(config);
+    claim_state_with_spec(state_db, reset, &spec, data_dir, legacy_roots, degradations)
+}
+
+pub(crate) fn claim_state_with_spec(
+    state_db: Option<Arc<state::StateDb>>,
+    reset: bool,
+    spec: &DeferredClaimSpec,
+    data_dir: &std::path::Path,
+    legacy_roots: impl IntoIterator<Item = PathBuf>,
+    degradations: &degradations::Degradations,
+) -> ClaimedState {
     let state_db = if reset {
         reset_non_strict(data_dir, degradations)
     } else {
         state_db
     };
-    if let Some(state) = state_db.as_ref() {
-        let experimental = &config.experimental;
-        let owners = state::ActiveOwners {
-            cache: experimental.cache_file.stores_selections(),
-            dns: experimental.cache_file.stores_dns(),
-            clash: clash_owner_active(config),
-            subscriptions: config.global.store_subscribe,
-        };
-        if let Err(error) = state::clear_inactive(state, owners) {
-            warn!(%error, "state database: clearing tables of disabled owners failed");
-        }
+    if let Some(state) = state_db.as_ref()
+        && let Err(error) = state::clear_inactive(state, spec.owners)
+    {
+        warn!(%error, "state database: clearing tables of disabled owners failed");
     }
-    let subscriptions = match state_db.as_ref().filter(|_| config.global.store_subscribe) {
+    let subscriptions = match state_db.as_ref().filter(|_| spec.store_subscribe) {
         Some(state) => {
             if let Some(legacy) = subscription::LegacySubscriptionStore::import(
                 state,
                 legacy_roots,
-                &config.subscriptions,
+                &spec.subscriptions,
             ) {
                 legacy.remove();
             }
             Some(subscription::SubscriptionStore::new(Arc::clone(state)))
         }
         None => {
-            if config.global.store_subscribe {
+            if spec.store_subscribe {
                 debug!("Subscription store unavailable; continuing without persistence");
             }
             None

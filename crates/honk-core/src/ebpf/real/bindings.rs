@@ -98,11 +98,23 @@ enum VerifyTask<'a> {
     },
 }
 
-fn load_extra_program(name: &str, prog: &mut aya::programs::Program) -> anyhow::Result<()> {
+fn load_extra_program(
+    name: &str,
+    prog: &mut aya::programs::Program,
+) -> anyhow::Result<Option<OwnedFd>> {
     use aya::programs::Program;
 
+    let mut tc_fd = None;
     let res = match prog {
-        Program::SchedClassifier(p) => p.load(),
+        Program::SchedClassifier(p) => {
+            let r = p.load();
+            if matches!(r, Ok(()) | Err(ProgramError::AlreadyLoaded))
+                && (name == "dae0_ingress" || name == "dae0peer_ingress")
+            {
+                tc_fd = Some(p.fd()?.as_fd().try_clone_to_owned()?);
+            }
+            r
+        }
         Program::CgroupSock(p) => p.load(),
         Program::CgroupSockAddr(p) => p.load(),
         Program::SockOps(p) => p.load(),
@@ -110,9 +122,34 @@ fn load_extra_program(name: &str, prog: &mut aya::programs::Program) -> anyhow::
         _ => anyhow::bail!("unsupported preloaded program type '{name}'"),
     };
     match res {
-        Ok(()) | Err(ProgramError::AlreadyLoaded) => Ok(()),
+        Ok(()) | Err(ProgramError::AlreadyLoaded) => Ok(tc_fd),
         Err(error) => Err(anyhow::Error::new(error)),
     }
+}
+
+pub(super) struct StartupPrebindPlan<'a> {
+    pub mode: TcAttachMode,
+    pub dae0_ifindex: u32,
+    pub dae0peer_ifindex: u32,
+    pub plan: &'a InterfacePlan,
+    pub daens_setup: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+}
+
+#[derive(Default)]
+pub(super) struct StartupPrebindResult {
+    pub dae0_ingress_link: Option<anyhow::Result<super::InternalTcLink>>,
+    pub dae0peer_ingress_link: Option<anyhow::Result<super::InternalTcLink>>,
+    pub daens_setup_result: Option<anyhow::Result<()>>,
+    pub daens_setup_remaining: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    pub created: Vec<(Binding, u32, OwnedLink)>,
+    pub failed: Vec<(Binding, anyhow::Error)>,
+    pub topology_changed: bool,
+}
+
+enum PrebindMsg {
+    Tc(TcProgram, OwnedFd),
+    Dae0Ingress(OwnedFd),
+    Dae0PeerIngress(OwnedFd),
 }
 
 /// Verify TC variants (plus optional startup cgroup/aux programs) in parallel
@@ -124,6 +161,20 @@ pub(super) fn load_tc_and_extras(
 ) -> (
     super::programs::TcProgramBatch,
     HashMap<&'static str, anyhow::Result<()>>,
+) {
+    let (batch, extra, _) = load_tc_and_extras_with_prebind(bpf, tc_programs, extras, None);
+    (batch, extra)
+}
+
+pub(super) fn load_tc_and_extras_with_prebind(
+    bpf: &mut Ebpf,
+    tc_programs: &[TcProgram],
+    extras: &[&'static str],
+    prebind: Option<StartupPrebindPlan<'_>>,
+) -> (
+    super::programs::TcProgramBatch,
+    HashMap<&'static str, anyhow::Result<()>>,
+    Option<StartupPrebindResult>,
 ) {
     let mut tc_slots: Vec<Option<anyhow::Result<PreparedTcProgram>>> =
         (0..tc_programs.len()).map(|_| None).collect();
@@ -149,57 +200,125 @@ pub(super) fn load_tc_and_extras(
         }
     }
 
-    // Schedule the heaviest verifier jobs (routing TC classifiers, then other
-    // TC classifiers, then cgroup/aux programs) first so worker cores never
-    // start the critical-path classifier behind smaller programs.
+    // Schedule the heaviest verifier jobs first, followed by other TC programs
+    // and internal dae0 hooks so binder overlaps early attachments with heavy verifies.
     tasks.sort_by_key(|task| match task {
         VerifyTask::Tc { program, .. } if program.routes() => 0u8,
         VerifyTask::Tc { .. } => 1u8,
-        VerifyTask::Extra { .. } => 2u8,
+        VerifyTask::Extra { name, .. }
+            if *name == "dae0_ingress" || *name == "dae0peer_ingress" =>
+        {
+            2u8
+        }
+        VerifyTask::Extra { .. } => 3u8,
     });
 
     let task_count = tasks.len();
     let tc_done = parking_lot::Mutex::new(&mut tc_slots);
     let extra_done = parking_lot::Mutex::new(HashMap::with_capacity(extras.len()));
+    let timings = parking_lot::Mutex::new(Vec::<(&'static str, f64)>::with_capacity(task_count));
     let target_btf_cache: super::routing::TargetBtfCache = parking_lot::Mutex::new(None);
-    let run_task = |task: VerifyTask<'_>| match task {
-        VerifyTask::Tc {
-            slot,
-            program,
-            classifier,
-        } => {
-            let res =
-                PreparedTcProgram::load_classifier_cached(program, classifier, &target_btf_cache);
-            tc_done.lock()[slot] = Some(res);
-        }
-        VerifyTask::Extra { name, program } => {
-            let res = load_extra_program(name, program);
-            extra_done.lock().insert(name, res);
-        }
-    };
+    let prebind_result = std::thread::scope(|s| {
+        let (tx, binder_handle) = if let Some(ctx) = prebind {
+            let (tx, rx) = std::sync::mpsc::channel::<PrebindMsg>();
+            let handle = s.spawn(move || run_prebind_loop(ctx, rx));
+            (Some(tx), Some(handle))
+        } else {
+            (None, None)
+        };
 
-    if task_count <= 1 {
-        for task in tasks {
-            run_task(task);
-        }
-    } else {
-        let workers = std::thread::available_parallelism()
-            .map_or(4, |n| n.get())
-            .clamp(2, 8)
-            .min(task_count);
-        let queue = parking_lot::Mutex::new(tasks.into_iter());
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(|| {
-                    while let Some(task) = {
-                        let mut guard = queue.lock();
-                        guard.next()
-                    } {
-                        run_task(task);
+        let run_task =
+            |task: VerifyTask<'_>, tx: Option<&std::sync::mpsc::Sender<PrebindMsg>>| match task {
+                VerifyTask::Tc {
+                    slot,
+                    program,
+                    classifier,
+                } => {
+                    let t0 = std::time::Instant::now();
+                    let res = PreparedTcProgram::load_classifier_cached(
+                        program,
+                        classifier,
+                        &target_btf_cache,
+                    );
+                    timings
+                        .lock()
+                        .push((program.name(), t0.elapsed().as_secs_f64() * 1000.0));
+                    if let (Some(tx), Ok(prepared)) = (tx, &res)
+                        && let Ok(fd) = prepared.fd.try_clone()
+                    {
+                        let _ = tx.send(PrebindMsg::Tc(program, fd));
                     }
-                });
+                    tc_done.lock()[slot] = Some(res);
+                }
+                VerifyTask::Extra { name, program } => {
+                    let t0 = std::time::Instant::now();
+                    let res = load_extra_program(name, program);
+                    timings
+                        .lock()
+                        .push((name, t0.elapsed().as_secs_f64() * 1000.0));
+                    let extra_res = match res {
+                        Ok(Some(fd)) => {
+                            if let Some(tx) = tx {
+                                let msg = if name == "dae0_ingress" {
+                                    Some(PrebindMsg::Dae0Ingress(fd))
+                                } else if name == "dae0peer_ingress" {
+                                    Some(PrebindMsg::Dae0PeerIngress(fd))
+                                } else {
+                                    None
+                                };
+                                if let Some(msg) = msg {
+                                    let _ = tx.send(msg);
+                                }
+                            }
+                            Ok(())
+                        }
+                        Ok(None) => Ok(()),
+                        Err(err) => Err(err),
+                    };
+                    extra_done.lock().insert(name, extra_res);
+                }
+            };
+
+        if task_count <= 1 {
+            for task in tasks {
+                run_task(task, tx.as_ref());
             }
-        });
+        } else {
+            let workers = std::thread::available_parallelism()
+                .map_or(4, |n| n.get())
+                .clamp(2, 8)
+                .min(task_count);
+            let queue = parking_lot::Mutex::new(tasks.into_iter());
+            let tx_ref = tx.as_ref();
+            let queue_ref = &queue;
+            let run_task_ref = &run_task;
+            std::thread::scope(|ws| {
+                for _ in 0..workers {
+                    ws.spawn(move || {
+                        while let Some(task) = {
+                            let mut guard = queue_ref.lock();
+                            guard.next()
+                        } {
+                            run_task_ref(task, tx_ref);
+                        }
+                    });
+                }
+            });
+        }
+        drop(tx);
+        binder_handle.map(|handle| handle.join().expect("eBPF prebind thread panicked"))
+    });
+
+    let timings = timings.into_inner();
+    if let Some((slowest_prog, slowest_ms)) =
+        timings.iter().max_by(|a, b| a.1.total_cmp(&b.1)).copied()
+    {
+        tracing::info!(
+            slowest_prog,
+            slowest_ms = format_args!("{slowest_ms:.1}"),
+            programs = task_count,
+            "eBPF parallel verification finished"
+        );
     }
 
     let batch = tc_programs
@@ -212,7 +331,77 @@ pub(super) fn load_tc_and_extras(
             (program, result)
         })
         .collect();
-    (batch, extra_done.into_inner())
+    (batch, extra_done.into_inner(), prebind_result)
+}
+
+fn run_prebind_loop(
+    mut ctx: StartupPrebindPlan<'_>,
+    rx: std::sync::mpsc::Receiver<PrebindMsg>,
+) -> StartupPrebindResult {
+    let mut result = StartupPrebindResult::default();
+    let mut report = ApplyReport::default();
+    let mut daens_setup = ctx.daens_setup.take();
+    let has_daens = daens_setup.is_some();
+
+    for msg in rx {
+        match msg {
+            PrebindMsg::Dae0Ingress(fd) if has_daens => {
+                let link = super::attach_internal_tc_fd(
+                    ctx.mode,
+                    &fd,
+                    "dae0_ingress",
+                    ctx.dae0_ifindex,
+                    false,
+                )
+                .map_err(|error| error.context("attach dae0_ingress"));
+                if link.is_ok() {
+                    tracing::info!("dae0_ingress attached and link held");
+                }
+                result.dae0_ingress_link = Some(link);
+            }
+            PrebindMsg::Dae0PeerIngress(fd) if has_daens => {
+                if let Some(handle) = daens_setup.take() {
+                    let res = handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))
+                        .and_then(|inner| inner);
+                    result.daens_setup_result = Some(res);
+                }
+                if result.daens_setup_result.as_ref().is_none_or(Result::is_ok) {
+                    let link = crate::daens::with_daens_netns("attach dae0peer_ingress", || {
+                        super::attach_internal_tc_fd(
+                            ctx.mode,
+                            &fd,
+                            "dae0peer_ingress",
+                            ctx.dae0peer_ifindex,
+                            true,
+                        )
+                    })
+                    .map_err(|error| error.context("attach dae0peer_ingress"));
+                    if link.is_ok() {
+                        tracing::info!("dae0peer_ingress attached and link held");
+                    }
+                    result.dae0peer_ingress_link = Some(link);
+                }
+            }
+            PrebindMsg::Tc(program, fd) => {
+                for binding in ctx.plan.bindings.iter().filter(|b| b.program == program) {
+                    record_create_result(
+                        binding,
+                        create_with_fd(ctx.mode, &fd, binding),
+                        &mut result.created,
+                        &mut report,
+                    );
+                }
+            }
+            PrebindMsg::Dae0Ingress(_) | PrebindMsg::Dae0PeerIngress(_) => {}
+        }
+    }
+
+    result.daens_setup_remaining = daens_setup;
+    result.failed = report.failed;
+    result.topology_changed = report.topology_changed;
+    result
 }
 
 pub(super) fn load_tc_batch(
@@ -408,6 +597,20 @@ pub(crate) fn apply(
     topology: &Topology,
     verify: bool,
 ) -> ApplyReport {
+    apply_with_prebound(snapshot, plan, topology, verify, None)
+}
+
+pub(super) fn apply_with_prebound(
+    snapshot: BindingSnapshot,
+    plan: &InterfacePlan,
+    topology: &Topology,
+    verify: bool,
+    prebound: Option<(
+        Vec<(Binding, u32, OwnedLink)>,
+        Vec<(Binding, anyhow::Error)>,
+        bool,
+    )>,
+) -> ApplyReport {
     let BindingSnapshot {
         mode,
         programs,
@@ -430,6 +633,20 @@ pub(crate) fn apply(
     let mut report = ApplyReport::default();
     // Created or updated this round; confirmed against a fresh dump below.
     let mut created: Vec<(Binding, u32, OwnedLink)> = Vec::new();
+    let mut prebound_keys: Vec<Key> = Vec::new();
+    if let Some((pre_created, pre_failed, pre_topo_changed)) = prebound {
+        for (binding, link_id, link) in pre_created {
+            prebound_keys.push(binding.key());
+            created.push((binding, link_id, link));
+        }
+        for (binding, error) in pre_failed {
+            prebound_keys.push(binding.key());
+            report.failed.push((binding, error));
+        }
+        if pre_topo_changed {
+            report.topology_changed = true;
+        }
+    }
     let mut updated: Vec<(&Binding, TcProgram, OwnedLink)> = Vec::new();
 
     let mut create_targets: Vec<&Binding> = Vec::new();
@@ -442,7 +659,9 @@ pub(crate) fn apply(
                 binding.interface.clone(),
             )),
             Step::Create(binding) => {
-                create_targets.push(binding);
+                if !prebound_keys.contains(&binding.key()) {
+                    create_targets.push(binding);
+                }
             }
             Step::Check { binding, link_id } => {
                 match chain_has(mode, &programs, &links, binding, binding.program, link_id) {
@@ -698,7 +917,7 @@ fn sweep_stale_clsact(ifindex: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn attach_clsact_filter(
+pub(super) fn attach_clsact_filter(
     ifindex: u32,
     direction: Direction,
     program_fd: &OwnedFd,
@@ -734,6 +953,14 @@ fn create(
     binding: &Binding,
 ) -> anyhow::Result<(u32, OwnedLink)> {
     let program = program_fd(programs, binding.program)?;
+    create_with_fd(mode, program, binding)
+}
+
+fn create_with_fd(
+    mode: TcAttachMode,
+    program: &OwnedFd,
+    binding: &Binding,
+) -> anyhow::Result<(u32, OwnedLink)> {
     match mode {
         TcAttachMode::Tcx => {
             let fd = link_create(program, binding.ifindex.get(), binding.direction).with_context(
@@ -964,7 +1191,11 @@ pub(super) fn tcx_attach_type(direction: Direction) -> u32 {
 
 /// `BPF_LINK_CREATE` on an interface index, appended last (`BPF_F_AFTER` with
 /// relative fd 0: the order `SchedClassifier::attach` uses).
-fn link_create(program: &OwnedFd, ifindex: u32, direction: Direction) -> io::Result<OwnedFd> {
+pub(super) fn link_create(
+    program: &OwnedFd,
+    ifindex: u32,
+    direction: Direction,
+) -> io::Result<OwnedFd> {
     let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
     attr.link_create.__bindgen_anon_1.prog_fd = program.as_raw_fd() as u32;
     attr.link_create.__bindgen_anon_2.target_ifindex = ifindex;
@@ -1119,34 +1350,118 @@ impl super::RealEbpfBackend {
         })
     }
 
-    /// Startup bind, before the backend is shared, using the watcher's apply.
-    pub(crate) fn bind_interfaces(
+    /// Startup bind overlapped with `dae0`/`daens`/`sk_lookup` setup.
+    pub(crate) fn bind_interfaces_with_daens(
         &mut self,
         plan: &InterfacePlan,
         topology: &Topology,
-    ) -> ApplyReport {
+        daens_setup: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+        prebound: Option<StartupPrebindResult>,
+    ) -> anyhow::Result<ApplyReport> {
+        let (daens_handle, prebound_apply, prebound_daens_res, pre_dae0, pre_dae0peer) =
+            match prebound {
+                Some(pre) => (
+                    daens_setup.or(pre.daens_setup_remaining),
+                    Some((pre.created, pre.failed, pre.topology_changed)),
+                    pre.daens_setup_result,
+                    pre.dae0_ingress_link,
+                    pre.dae0peer_ingress_link,
+                ),
+                None => (daens_setup, None, None, None, None),
+            };
+        if let Some(res) = pre_dae0 {
+            self.dae0_ingress_link = Some(res?);
+        }
+        if let Some(res) = pre_dae0peer {
+            self.dae0peer_ingress_link = Some(res?);
+        }
+        if daens_handle.is_none() && prebound_daens_res.is_none() {
+            return Ok(self.bind_interfaces_with_prebound(plan, topology, prebound_apply));
+        }
+        use crate::ebpf::EbpfBackend as _;
+
+        let finish_daens = |this: &mut Self| -> anyhow::Result<()> {
+            this.attach_dae0_programs()?;
+            if let Some(res) = prebound_daens_res {
+                res?;
+            }
+            if let Some(handle) = daens_handle {
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))??;
+            }
+            this.attach_sk_lookup()?;
+            this.attach_dae0peer_ingress()?;
+            Ok(())
+        };
+
         if let Err(error) = self.load_tc_programs(&self.bindings.missing(plan)) {
             tracing::warn!("load TC programs for the interface plan: {error:#}");
         }
         let snapshot = match self.bindings.snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                return ApplyReport {
-                    failed: plan
-                        .bindings
-                        .iter()
-                        .map(|binding| {
-                            (
-                                binding.clone(),
-                                anyhow::anyhow!("snapshot interface bindings: {error:#}"),
-                            )
-                        })
-                        .collect(),
-                    ..ApplyReport::default()
-                };
+                finish_daens(self)?;
+                return Ok(Self::snapshot_failure_report(plan, error));
             }
         };
-        let mut report = apply(snapshot, plan, topology, false);
+        let (mut report, daens_res) = std::thread::scope(|s| {
+            let apply_handle =
+                s.spawn(|| apply_with_prebound(snapshot, plan, topology, false, prebound_apply));
+            let daens_res = finish_daens(self);
+            let report = apply_handle
+                .join()
+                .expect("TC interface binding thread panicked");
+            (report, daens_res)
+        });
+        drop(self.bindings.commit(std::mem::take(&mut report.commit)));
+        daens_res?;
+        Ok(report)
+    }
+
+    fn snapshot_failure_report(plan: &InterfacePlan, error: anyhow::Error) -> ApplyReport {
+        ApplyReport {
+            failed: plan
+                .bindings
+                .iter()
+                .map(|binding| {
+                    (
+                        binding.clone(),
+                        anyhow::anyhow!("snapshot interface bindings: {error:#}"),
+                    )
+                })
+                .collect(),
+            ..ApplyReport::default()
+        }
+    }
+
+    /// Startup bind, before the backend is shared, using the watcher's apply.
+    pub(crate) fn bind_interfaces(
+        &mut self,
+        plan: &InterfacePlan,
+        topology: &Topology,
+    ) -> ApplyReport {
+        self.bind_interfaces_with_prebound(plan, topology, None)
+    }
+
+    fn bind_interfaces_with_prebound(
+        &mut self,
+        plan: &InterfacePlan,
+        topology: &Topology,
+        prebound: Option<(
+            Vec<(Binding, u32, OwnedLink)>,
+            Vec<(Binding, anyhow::Error)>,
+            bool,
+        )>,
+    ) -> ApplyReport {
+        if let Err(error) = self.load_tc_programs(&self.bindings.missing(plan)) {
+            tracing::warn!("load TC programs for the interface plan: {error:#}");
+        }
+        let snapshot = match self.bindings.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Self::snapshot_failure_report(plan, error),
+        };
+        let mut report = apply_with_prebound(snapshot, plan, topology, false, prebound);
         drop(self.bindings.commit(std::mem::take(&mut report.commit)));
         report
     }

@@ -51,6 +51,7 @@ if test "$HONK_CI_VM_LANE" = android61-full; then
     2>&1 | tee "$log_dir/honk-core-android61-map.log"
   for real_suite in \
     ebpf::real::tests::bare_load_holds_no_tracing_links \
+    ebpf::real::tests::early_maps \
     ebpf::real::tests::bindings::clsact \
     ebpf::real::tests::bindings::watcher \
     ebpf::real::tests::bindings::observation_follows_add_replace_remove \
@@ -63,6 +64,7 @@ if test "$HONK_CI_VM_LANE" = android61-full; then
   done
   required_real_tests=(
     ebpf::real::tests::bare_load_holds_no_tracing_links
+    ebpf::real::tests::early_maps::startup_adopts_early_lru_maps
     ebpf::real::tests::bindings::watcher::watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases
     ebpf::real::tests::bindings::observation_follows_add_replace_remove
     ebpf::real::tests::bindings::clsact::clsact_attach_replace_remove_and_foreign_preservation
@@ -80,6 +82,7 @@ else
     2>&1 | tee "$log_dir/honk-core-real.log"
   required_real_tests=(
     ebpf::real::tests::bare_load_holds_no_tracing_links
+    ebpf::real::tests::early_maps::startup_adopts_early_lru_maps
     ebpf::real::tests::bindings::private_netns_binding_is_owned_and_detached_by_true_ifindex
     ebpf::real::tests::bindings::unchanged_plan_keeps_link_ids_and_leaves_foreign_hooks
     ebpf::real::tests::bindings::role_and_framing_change_updates_links_in_place

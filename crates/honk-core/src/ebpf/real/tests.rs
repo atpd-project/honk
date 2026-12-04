@@ -14,6 +14,7 @@ mod android_sockets;
 mod attachment;
 mod bindings;
 mod btf_source;
+mod early_maps;
 mod mandatory_helpers;
 mod programs;
 mod raw_bpf;

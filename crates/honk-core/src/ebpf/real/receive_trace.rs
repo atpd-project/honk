@@ -16,7 +16,7 @@ use super::btf::Btf as OffsetBtf;
 
 const SO_COOKIE_OPT: libc::c_int = 57;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReceiveTraceOffsets {
     cookie: u32,
     priority: u32,
@@ -25,6 +25,21 @@ pub(super) struct ReceiveTraceOffsets {
 }
 
 impl ReceiveTraceOffsets {
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn from_cached(cookie: u32, priority: u32, mark: u32) -> Self {
+        Self {
+            cookie,
+            priority,
+            mark,
+            owner: std::process::id(),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn raw_offsets(&self) -> (u32, u32, u32) {
+        (self.cookie, self.priority, self.mark)
+    }
+
     pub(super) fn configure<'a>(&'a self, loader: &mut EbpfLoader<'a>) {
         loader
             .override_global("RECEIVE_SOCK_COOKIE_OFFSET", &self.cookie, true)
@@ -40,16 +55,29 @@ pub(super) fn detect(data: &[u8]) -> Option<ReceiveTraceOffsets> {
     detect_from_btf(&btf)
 }
 
-pub(super) fn detect_from_btf(btf: &OffsetBtf<'_>) -> Option<ReceiveTraceOffsets> {
-    let common = btf.member_offset("sock", "__sk_common")?;
-    let cookie = common.checked_add(btf.sized_member_offset("sock_common", "skc_cookie", 8)?)?;
+pub(super) fn detect_from_cursors(
+    btf: &OffsetBtf<'_>,
+    sock: Option<usize>,
+    sock_common: Option<usize>,
+    sk_buff: Option<usize>,
+) -> Option<ReceiveTraceOffsets> {
+    let sk_buff = sk_buff?;
+    let common = btf.member_offset_at(sock?, "__sk_common")?;
+    let cookie =
+        common.checked_add(btf.sized_member_offset_at(sock_common?, "skc_cookie", 8)?)?;
     Some(ReceiveTraceOffsets {
         cookie,
-        priority: btf.sized_member_offset("sk_buff", "priority", 4)?,
-        mark: btf.sized_member_offset("sk_buff", "mark", 4)?,
+        priority: btf.sized_member_offset_at(sk_buff, "priority", 4)?,
+        mark: btf.sized_member_offset_at(sk_buff, "mark", 4)?,
         // The hooks see host TGIDs; like `control_plane_pid`, this assumes the host PID namespace.
         owner: std::process::id(),
     })
+}
+
+#[cfg(test)]
+pub(super) fn detect_from_btf(btf: &OffsetBtf<'_>) -> Option<ReceiveTraceOffsets> {
+    let [sock, sock_common, sk_buff] = btf.find_structs(["sock", "sock_common", "sk_buff"]);
+    detect_from_cursors(btf, sock, sock_common, sk_buff)
 }
 
 pub struct ReceiveTrace {

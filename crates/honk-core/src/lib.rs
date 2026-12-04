@@ -42,6 +42,7 @@ pub mod sniffing;
 pub mod state;
 pub mod stats;
 pub mod subscription;
+#[cfg(feature = "ebpf")]
 mod sysctl;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
@@ -173,7 +174,9 @@ use logging::{
     LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi, console_log_layer,
     resolved_log_file_path,
 };
-use state::startup::{claim_state, open_state_db};
+#[cfg(test)]
+use state::startup::open_state_db;
+use state::startup::{DeferredClaimSpec, claim_state, claim_state_with_spec, spawn_open_state_db};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info, warn};
@@ -432,6 +435,17 @@ pub struct Cli {
 pub enum ConfigStore {
     File,
     Db,
+}
+
+/// Starts kernel BTF parsing and embedded eBPF layout validation before Tokio
+/// worker initialization or configuration parsing runs.
+pub fn preload_startup_btf(cli: &Cli) {
+    #[cfg(feature = "ebpf")]
+    if cli.command.is_none() && !cli.mock_ebpf && cli.bpf_object.is_none() {
+        ebpf::real::preload_default_btf(DEFAULT_BPF_OBJECT, Some(&cli.data_dir));
+    }
+    #[cfg(not(feature = "ebpf"))]
+    let _ = cli;
 }
 
 pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
@@ -1173,7 +1187,12 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // Everything else in `run` drops before it.
     let _instance_lock = instance_lock(mock_mode)?;
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
-    let btf_preload = (!mock_mode).then(ebpf::real::spawn_kernel_btf_load);
+    let btf_preload = (!mock_mode).then(|| {
+        ebpf::real::spawn_kernel_btf_load_with_object_and_cache(
+            cli.bpf_object.is_none().then_some(DEFAULT_BPF_OBJECT),
+            Some(&cli.data_dir),
+        )
+    });
     #[cfg(all(feature = "ebpf", target_os = "android"))]
     let btf_preload: Option<ebpf::real::KernelBtfTask> = None;
     #[cfg(feature = "native-api")]
@@ -1349,13 +1368,32 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     report_detailed_diagnostics(&diagnostics);
     info!(directory = %honk_config::paths::data_dir().display(), "Runtime data directory configured");
     let degradations = Arc::new(degradations::Degradations::default());
-    let (state_db, state_reset) =
-        open_state_db(&cli, &config, honk_config::paths::data_dir(), &degradations)?;
+    #[cfg(all(feature = "ebpf", not(target_os = "android")))]
+    let (mut _dae0_guard, daens_cfg_tx, mut daens_setup_task) = if !mock_mode {
+        let (pending, tx, handle) = daens::spawn_startup_daens()?;
+        (Some(pending), Some(tx), Some(handle))
+    } else {
+        (None, None, None)
+    };
+    #[cfg(all(feature = "ebpf", target_os = "android"))]
+    let (mut _dae0_guard, mut daens_setup_task): (
+        Option<daens::Dae0Guard>,
+        Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    ) = (None, None);
     #[cfg(feature = "native-api")]
-    let state_db = database
-        .as_ref()
-        .map(|database| database.store.state())
-        .or(state_db);
+    let db_store_state = database.as_ref().map(|database| database.store.state());
+    #[cfg(not(feature = "native-api"))]
+    let db_store_state: Option<Arc<state::StateDb>> = None;
+    let state_db_task = if db_store_state.is_none() {
+        spawn_open_state_db(
+            &cli,
+            &config,
+            honk_config::paths::data_dir().to_path_buf(),
+            Arc::clone(&degradations),
+        )
+    } else {
+        None
+    };
     let legacy_cache = {
         let (path, cache_id) = config.experimental.cache_file.legacy_cache_file();
         let config_dir = cli.config.parent();
@@ -1444,17 +1482,40 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     if let Some(database) = database.as_mut() {
         database.record()?;
     }
-    let claimed = claim_state(
-        state_db,
-        state_reset,
-        &config,
-        honk_config::paths::data_dir(),
-        subscription::legacy_store_roots(),
-        &degradations,
-    );
-    let state_db = claimed.state_db;
     let deferred_subscriptions = cfg!(target_os = "android") && !mock_mode;
-    let mut subscription_inputs = Some((claimed.subscriptions, diagnostics));
+    let strict_state_db =
+        cli.store == ConfigStore::Db || config.experimental.native_api.password_auth;
+    let defer_state_claim = db_store_state.is_none()
+        && state_db_task.is_some()
+        && !strict_state_db
+        && (deferred_subscriptions || config.subscriptions.is_empty());
+    let (state_db, claimed_subscriptions, deferred_state_claim) = if defer_state_claim {
+        (
+            None,
+            None,
+            Some((
+                state_db_task.expect("checked above"),
+                DeferredClaimSpec::from_config(&config),
+            )),
+        )
+    } else {
+        let (opened_db, state_reset) = match state_db_task {
+            Some(task) => task
+                .join()
+                .map_err(|_| anyhow::anyhow!("state database loader thread panicked"))??,
+            None => (None, false),
+        };
+        let claimed = claim_state(
+            db_store_state.or(opened_db),
+            state_reset,
+            &config,
+            honk_config::paths::data_dir(),
+            subscription::legacy_store_roots(),
+            &degradations,
+        );
+        (claimed.state_db, claimed.subscriptions, None)
+    };
+    let mut subscription_inputs = Some((claimed_subscriptions, diagnostics));
     let mut prepared_subscriptions = if deferred_subscriptions {
         None
     } else {
@@ -1466,6 +1527,16 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // NFQUEUE only after the handoff so a transient busy result cannot turn
     // a healthy restart into a permanently degraded process.
     let nfqueue_unavailable = prepare_nfqueue_startup(&mut config, mock_mode);
+    #[cfg(feature = "ebpf")]
+    let nfqueue_prebind =
+        (!mock_mode && !platform::is_android_host() && config.global.nfqueue_enable)
+            .then(|| {
+                std::thread::Builder::new()
+                    .name("honk-nfq-prep".into())
+                    .spawn(honk_nfqueue::NfqueueService::prepare)
+                    .ok()
+            })
+            .flatten();
     #[cfg(feature = "native-api")]
     let native_enabled = config.experimental.native_api.enabled;
     #[cfg(feature = "ebpf")]
@@ -1475,6 +1546,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         config.global.wan_interface.clone(),
     );
     let startup_tproxy_mark = config.global.tproxy_mark;
+    #[cfg(all(feature = "ebpf", not(target_os = "android")))]
+    if let Some(tx) = daens_cfg_tx {
+        let _ = tx.send((startup_tproxy_mark, startup_tproxy_port));
+    }
     let mut deferred_config = None;
     let control_plane_prep = if !mock_mode && prepared_subscriptions.is_some() {
         Some(tokio::spawn(prepare_control_plane_inputs(
@@ -1488,26 +1563,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     };
 
     #[cfg(feature = "ebpf")]
-    let _dae0_guard;
-    #[cfg(feature = "ebpf")]
-    let mut daens_setup_task: Option<std::thread::JoinHandle<anyhow::Result<()>>> = None;
-    if !mock_mode && !cfg!(target_os = "android") {
-        // QUIC socket headroom: the default 208 KiB rmem/wmem caps a
-        // ~1ms-RTT QUIC path at ~2 Gbps (setsockopt is clamped to 2×max).
-        // Raise the ceiling so the 8 MiB SO_RCVBUF/SO_SNDBUF requests in
-        // honk-outbound's marked_udp_socket actually land. Best-effort —
-        // caps, not allocations.
-        for (key, val) in [
-            ("net.core.rmem_max", "16777216"),
-            ("net.core.wmem_max", "16777216"),
-        ] {
-            if let Err(e) = sysctl::set_sysctl(key, val) {
-                warn!("failed to set {}={}: {}", key, val, e);
-            }
-        }
-    }
-
-    #[cfg(feature = "ebpf")]
     let mut interface_handoff = None;
     let ebpf_backend: Box<dyn ebpf::EbpfBackend> = if cli.mock_ebpf {
         #[cfg(feature = "ebpf")]
@@ -1519,32 +1574,45 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     } else {
         #[cfg(feature = "ebpf")]
         {
-            // PARAM.dae0_ifindex must describe the pair before eBPF load.
-            let (guard, dae0_setup) = daens::create_dae0_link()?;
-            info!(
-                "dae0 link created before eBPF load (ifindex={})",
-                dae0_setup.ifindex()
-            );
-            _dae0_guard = Some(guard);
-            // Overlap dae0peer netns migration + daens route/sysctl setup with
-            // kernel BTF parsing and eBPF verification; ifindex stays invariant
-            // because the new netns contains only `lo`.
-            daens_setup_task = Some(std::thread::spawn(move || {
-                daens::setup_daens_namespace(startup_tproxy_mark, startup_tproxy_port)
-            }));
             let bpf_object_bytes = bpf_object_bytes
                 .as_deref()
                 .expect("real eBPF startup has phase-0 object bytes");
+            #[cfg(target_os = "android")]
+            let (guard, dae0_setup) = {
+                let (guard, dae0_setup) = daens::create_dae0_link()?;
+                info!(
+                    "dae0 link created before eBPF load (ifindex={})",
+                    dae0_setup.ifindex()
+                );
+                daens_setup_task = Some(std::thread::spawn(move || {
+                    daens::setup_daens_namespace(startup_tproxy_mark, startup_tproxy_port)
+                }));
+                (guard, dae0_setup)
+            };
+            #[cfg(target_os = "android")]
+            {
+                _dae0_guard = Some(guard);
+            }
+            #[cfg(not(target_os = "android"))]
+            let dae0_source = daens::Dae0Source::Pending(
+                _dae0_guard
+                    .as_mut()
+                    .expect("real eBPF startup initialized pending dae0 guard"),
+            );
+            #[cfg(target_os = "android")]
+            let dae0_source = daens::Dae0Source::Ready(&dae0_setup);
             let (backend, handoff) = ebpf::real::start_interfaces_with_btf(
                 bpf_object_bytes,
                 &cli.bpf_pin_root,
                 startup_tproxy_port,
-                &dae0_setup,
+                dae0_source,
                 &startup_lan_interface,
                 &startup_wan_interface,
                 &degradations,
                 ebpf::interface::read_topology,
                 btf_preload,
+                daens_setup_task.take(),
+                Some(honk_config::paths::data_dir()),
             )
             .await?;
             interface_handoff = Some(handoff);
@@ -1560,13 +1628,35 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     #[cfg(feature = "ebpf")]
     let mut ebpf_backend = ebpf_backend;
 
+    let (state_db, deferred_subscriptions_store) = if let Some((task, spec)) = deferred_state_claim
+    {
+        let (opened_db, state_reset) = task
+            .join()
+            .map_err(|_| anyhow::anyhow!("state database loader thread panicked"))??;
+        let claimed = claim_state_with_spec(
+            opened_db,
+            state_reset,
+            &spec,
+            honk_config::paths::data_dir(),
+            subscription::legacy_store_roots(),
+            &degradations,
+        );
+        (claimed.state_db, claimed.subscriptions)
+    } else {
+        (state_db, None)
+    };
+
     // First-fetch tasks may outlive the startup grace period. The Android
     // registrar must therefore exist before any subscription opens a socket.
     let (mut subscription_supervisor, startup_diagnostics) =
-        if let Some(prepared) = prepared_subscriptions.take() {
+        if let Some(mut prepared) = prepared_subscriptions.take() {
+            if deferred_subscriptions_store.is_some() {
+                prepared.0.set_store(deferred_subscriptions_store);
+            }
             prepared
         } else {
             let (store, diagnostics) = subscription_inputs.take().unwrap();
+            let store = deferred_subscriptions_store.or(store);
             let cfg = deferred_config
                 .as_mut()
                 .expect("deferred subscriptions retain mutable startup config");
@@ -1661,6 +1751,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         .install_startup_diagnostics(startup_diagnostics)
         .await;
     control_plane.set_log_file_override(cli.log_file.clone(), log_file_path);
+    #[cfg(feature = "ebpf")]
+    control_plane.set_nfqueue_prebind(nfqueue_prebind);
     #[cfg(feature = "ebpf")]
     control_plane.set_iface_watcher(interface_handoff.map(|handoff| {
         ebpf::real::IfaceWatcher::spawn(

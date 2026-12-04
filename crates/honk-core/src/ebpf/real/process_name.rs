@@ -86,11 +86,21 @@ pub(super) struct ProcessNameOffsets {
     pub mm_arg_start: u32,
 }
 
-pub(super) fn detect_from_btf(btf: &Btf<'_>) -> Option<ProcessNameOffsets> {
+pub(super) fn detect_from_cursors(
+    btf: &Btf<'_>,
+    task_struct: Option<usize>,
+    mm_struct: Option<usize>,
+) -> Option<ProcessNameOffsets> {
     Some(ProcessNameOffsets {
-        task_mm: btf.member_offset("task_struct", "mm")?,
-        mm_arg_start: btf.member_offset("mm_struct", "arg_start")?,
+        task_mm: btf.member_offset_at(task_struct?, "mm")?,
+        mm_arg_start: btf.member_offset_at(mm_struct?, "arg_start")?,
     })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn detect_from_btf(btf: &Btf<'_>) -> Option<ProcessNameOffsets> {
+    let [task_struct, mm_struct] = btf.find_structs(["task_struct", "mm_struct"]);
+    detect_from_cursors(btf, task_struct, mm_struct)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]

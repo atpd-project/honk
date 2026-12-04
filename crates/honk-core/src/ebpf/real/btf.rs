@@ -6,25 +6,22 @@ use std::ops::Range;
 pub(super) const BTF_HEADER_LEN: usize = 24;
 
 // Only raw BTF parses here; an ELF debug vmlinux needs HONK_VMLINUX_BTF pointed at its extracted `.BTF`.
-const VMLINUX_BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
+pub(super) const VMLINUX_BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
 // OpenWrt's vmlinux-btf package installs a detached raw BTF blob here for kernels built without BTF.
 #[cfg(not(target_os = "android"))]
-const VMLINUX_BTF_FALLBACK_PATH: &str = "/usr/lib/debug/boot/vmlinux";
+pub(super) const VMLINUX_BTF_FALLBACK_PATH: &str = "/usr/lib/debug/boot/vmlinux";
 #[cfg(not(target_os = "android"))]
-const VMLINUX_BTF_ENV: &str = "HONK_VMLINUX_BTF";
+pub(super) const VMLINUX_BTF_ENV: &str = "HONK_VMLINUX_BTF";
 
-pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
-    #[cfg(target_os = "android")]
-    return load_running_kernel();
-
-    #[cfg(not(target_os = "android"))]
-    let data = if let Some(path) = std::env::var_os(VMLINUX_BTF_ENV) {
+#[cfg(not(target_os = "android"))]
+pub(super) fn read_kernel_bytes() -> anyhow::Result<Vec<u8>> {
+    if let Some(path) = std::env::var_os(VMLINUX_BTF_ENV) {
         std::fs::read(&path).with_context(|| {
             format!(
                 "reading kernel BTF from {VMLINUX_BTF_ENV}={}",
                 std::path::Path::new(&path).display()
             )
-        })?
+        })
     } else {
         std::fs::read(VMLINUX_BTF_PATH)
             .or_else(|_| std::fs::read(VMLINUX_BTF_FALLBACK_PATH))
@@ -32,10 +29,17 @@ pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
                 format!(
                     "reading kernel BTF from {VMLINUX_BTF_PATH} or {VMLINUX_BTF_FALLBACK_PATH}; set {VMLINUX_BTF_ENV}"
                 )
-            })?
-    };
+            })
+    }
+}
+
+pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
+    #[cfg(target_os = "android")]
+    return load_running_kernel();
+
     #[cfg(not(target_os = "android"))]
     {
+        let data = read_kernel_bytes()?;
         let btf =
             aya::Btf::parse(&data, Default::default()).context("parsing selected kernel BTF")?;
         Ok((data, btf))
@@ -160,6 +164,48 @@ impl<'a> Btf<'a> {
         None
     }
 
+    /// Single-pass lookup of the first `kind == 4` (struct) type per requested name.
+    pub(super) fn find_structs<const N: usize>(&self, names: [&str; N]) -> [Option<usize>; N] {
+        let mut found = [None; N];
+        let mut remaining = N;
+        let mut cursor = self.types.start;
+        while cursor < self.types.end && remaining > 0 {
+            let Some(name_offset) = read_u32(self.data, cursor, self.endian) else {
+                break;
+            };
+            let Some(info) = cursor
+                .checked_add(4)
+                .and_then(|off| read_u32(self.data, off, self.endian))
+            else {
+                break;
+            };
+            let Some(payload) = cursor.checked_add(12) else {
+                break;
+            };
+            let Some(extra) = type_extra_len((info >> 24) & 0x1f, info & 0xffff) else {
+                break;
+            };
+            let Some(next) = payload.checked_add(extra) else {
+                break;
+            };
+            if next > self.types.end {
+                break;
+            }
+            if (info >> 24) & 0x1f == 4
+                && let Some(type_name) = self.string(name_offset)
+            {
+                for (slot, target) in found.iter_mut().zip(names.iter()) {
+                    if slot.is_none() && type_name == *target {
+                        *slot = Some(cursor);
+                        remaining -= 1;
+                    }
+                }
+            }
+            cursor = next;
+        }
+        found
+    }
+
     pub(super) fn unsigned_integer_width(&self, type_id: u32, width: u32) -> bool {
         let Some(cursor) = self.resolve_modifiers(type_id) else {
             return false;
@@ -169,8 +215,21 @@ impl<'a> Btf<'a> {
             && self.u32_at(cursor + 12) == width.checked_mul(8)
     }
 
+    pub(super) fn member_offset_at(&self, cursor: usize, member_name: &str) -> Option<u32> {
+        self.composite_member_offset(cursor, member_name, 0, None)
+    }
+
+    pub(super) fn sized_member_offset_at(
+        &self,
+        cursor: usize,
+        member_name: &str,
+        width: u32,
+    ) -> Option<u32> {
+        self.composite_member_offset(cursor, member_name, 0, Some(width))
+    }
+
     pub(super) fn member_offset(&self, type_name: &str, member_name: &str) -> Option<u32> {
-        self.composite_member_offset(self.find_type(4, type_name)?, member_name, 0, None)
+        self.member_offset_at(self.find_type(4, type_name)?, member_name)
     }
 
     /// Offset of a complete, non-bitfield member of exactly `width` bytes.
@@ -180,7 +239,7 @@ impl<'a> Btf<'a> {
         member_name: &str,
         width: u32,
     ) -> Option<u32> {
-        self.composite_member_offset(self.find_type(4, type_name)?, member_name, 0, Some(width))
+        self.sized_member_offset_at(self.find_type(4, type_name)?, member_name, width)
     }
 
     /// Direct, non-bitfield member: its type id and byte offset.

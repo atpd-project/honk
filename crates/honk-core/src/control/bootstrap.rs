@@ -404,6 +404,8 @@ impl ControlPlane {
             datapath_flags: None,
             #[cfg(feature = "ebpf")]
             pending_udp_verdicts: None,
+            #[cfg(feature = "ebpf")]
+            nfqueue_prebind: None,
             datapath_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             #[cfg(feature = "native-api")]
             phase: None,

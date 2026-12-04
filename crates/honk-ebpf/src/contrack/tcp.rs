@@ -418,6 +418,44 @@ fn publish_fresh_tcp(
     output
 }
 
+fn __observe_cached_tcp(
+    key: *const TuplesKey,
+    syn: TcpSyn,
+    fin_rst: bool,
+    args: *mut ConntrackArgs,
+) -> *mut ConnState {
+    let key = unsafe { &*key };
+    let args = unsafe { &mut *args };
+    if tuple_retiring(key) {
+        return core::ptr::null_mut();
+    }
+    let now = unsafe { bpf_ktime_get_ns() };
+    let Some(slot) = conntrack_output() else {
+        return core::ptr::null_mut();
+    };
+    let output = unsafe { &raw mut (*slot).value };
+    let ptr_opt = CONN_STATE_MAP.get_ptr_mut(key);
+    observe_tcp(key, args, ptr_opt, output, now, fin_rst, syn)
+}
+
+fn __publish_fresh_tcp(
+    key: *const TuplesKey,
+    args: *mut ConntrackArgs,
+    expected_incarnation: u64,
+) -> *mut ConnState {
+    let key = unsafe { &*key };
+    let args = unsafe { &mut *args };
+    if tuple_retiring(key) {
+        return core::ptr::null_mut();
+    }
+    let now = unsafe { bpf_ktime_get_ns() };
+    let Some(slot) = conntrack_output() else {
+        return core::ptr::null_mut();
+    };
+    let ptr_opt = CONN_STATE_MAP.get_ptr_mut(key);
+    publish_fresh_tcp(key, args, ptr_opt, slot, now, expected_incarnation)
+}
+
 /// Returns invocation-local scratch, never a borrowed map payload.
 fn __mark_tcp_seen(
     key: *const TuplesKey,
@@ -526,6 +564,38 @@ pub fn commit_tcp_intercept(key: &TuplesKey, syn_isn: u32, incarnation: u64) -> 
 }
 
 #[inline(always)]
+fn prepare_conntrack_args(
+    tcph: &TcpHdr,
+    outbound: Option<&u8>,
+    mark: Option<&u32>,
+    must: Option<&u8>,
+    mac: Option<&[u8; 6]>,
+    dscp: u8,
+    pname: Option<&[u8; 16]>,
+    pid: u32,
+    trace_id: u32,
+    syn: TcpSyn,
+    incarnation: u64,
+) -> Option<&'static mut ConntrackArgs> {
+    let zero: u32 = 0;
+    let args = unsafe { CONNTRACK_ARGS_MAP.get_ptr_mut(zero).map(|ptr| &mut *ptr)? };
+    let routing = match (outbound, mark, must) {
+        (Some(o), Some(mk), Some(ms)) => Some((o, mk, ms)),
+        _ => None,
+    };
+    args.set(dscp, pid, routing, mac, pname);
+    args.trace_id = trace_id;
+    if syn != TcpSyn::NonSyn {
+        if syn != TcpSyn::Fresh && args.has_routing() {
+            return None;
+        }
+        args.incarnation = incarnation;
+        args.tcp_syn_isn = u32::from_be_bytes(tcph.seq);
+    }
+    Some(args)
+}
+
+#[inline(always)]
 fn mark_tcp_seen_inner(
     key: &TuplesKey,
     tcph: &TcpHdr,
@@ -541,24 +611,19 @@ fn mark_tcp_seen_inner(
     incarnation: u64,
     expected_incarnation: u64,
 ) -> Option<&'static mut ConnState> {
-    let zero: u32 = 0;
-    let args = unsafe { CONNTRACK_ARGS_MAP.get_ptr_mut(zero).map(|ptr| &mut *ptr)? };
-
-    // Build routing tuple (all three must be present for routing to be set).
-    let routing = match (outbound, mark, must) {
-        (Some(o), Some(mk), Some(ms)) => Some((o, mk, ms)),
-        _ => None,
-    };
-
-    args.set(dscp, pid, routing, mac, pname);
-    args.trace_id = trace_id;
-    if syn != TcpSyn::NonSyn {
-        if syn != TcpSyn::Fresh && args.has_routing() {
-            return None;
-        }
-        args.incarnation = incarnation;
-        args.tcp_syn_isn = u32::from_be_bytes(tcph.seq);
-    }
+    let args = prepare_conntrack_args(
+        tcph,
+        outbound,
+        mark,
+        must,
+        mac,
+        dscp,
+        pname,
+        pid,
+        trace_id,
+        syn,
+        incarnation,
+    )?;
 
     let key_ptr: *const TuplesKey = key;
     let args_ptr: *mut ConntrackArgs = args;
@@ -629,8 +694,7 @@ pub fn mark_cached_tcp_seen(
     if is_new_tcp_connection(tcph) == (syn == TcpSyn::NonSyn) || syn == TcpSyn::Fresh {
         return None;
     }
-    mark_tcp_seen_inner(
-        key,
+    let args = prepare_conntrack_args(
         tcph,
         None,
         None,
@@ -642,8 +706,18 @@ pub fn mark_cached_tcp_seen(
         0,
         syn,
         incarnation,
-        0,
-    )
+    )?;
+    let result = __observe_cached_tcp(
+        key as *const TuplesKey,
+        syn,
+        tcph.fin() != 0 || tcph.rst() != 0,
+        args as *mut ConntrackArgs,
+    );
+    if result.is_null() {
+        None
+    } else {
+        Some(unsafe { &mut *result })
+    }
 }
 
 /// Fresh-SYN publication helper invoked while `TcpPublisher` stays alive on
@@ -666,8 +740,7 @@ pub fn mark_fresh_tcp_seen(
     if !is_new_tcp_connection(tcph) {
         return None;
     }
-    mark_tcp_seen_inner(
-        key,
+    let args = prepare_conntrack_args(
         tcph,
         outbound,
         mark,
@@ -679,6 +752,15 @@ pub fn mark_fresh_tcp_seen(
         trace_id,
         TcpSyn::Fresh,
         incarnation,
+    )?;
+    let result = __publish_fresh_tcp(
+        key as *const TuplesKey,
+        args as *mut ConntrackArgs,
         expected_incarnation,
-    )
+    );
+    if result.is_null() {
+        None
+    } else {
+        Some(unsafe { &mut *result })
+    }
 }

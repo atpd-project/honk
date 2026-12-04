@@ -251,14 +251,64 @@ fn spawn_listener(
         })
 }
 
+pub struct PreparedNfqueue {
+    socket: Option<Arc<queue::QueueSocket>>,
+    rules: Option<rules::NftRuleset>,
+    fatal: Arc<FatalNotifier>,
+    fatal_receiver: Option<FatalReceiver>,
+}
+
+impl Drop for PreparedNfqueue {
+    fn drop(&mut self) {
+        if let Some(socket) = self.socket.take() {
+            socket.mark_closed();
+            drop(socket);
+        }
+        if let Some(mut rules) = self.rules.take() {
+            let _ = rules.uninstall();
+        }
+    }
+}
+
 impl NfqueueService {
-    /// Binds the fixed queue before publishing the atomic nftables transaction.
-    pub fn start(callback: PacketCallback) -> Result<(Self, FatalReceiver), StartError> {
+    /// Bind queue 320 and install the owned nftables table before starting the listener loop.
+    pub fn prepare() -> Result<PreparedNfqueue, StartError> {
         let (fatal, fatal_receiver) = fatal_channel();
         let socket = queue::QueueSocket::bind(Arc::clone(&fatal))
             .map_err(|error| StartError::Queue(error.to_string()))?;
-        let mut rules =
-            rules::NftRuleset::install().map_err(|error| StartError::Rules(error.to_string()))?;
+        let rules = match rules::NftRuleset::install() {
+            Ok(rules) => rules,
+            Err(error) => {
+                socket.mark_closed();
+                return Err(StartError::Rules(error.to_string()));
+            }
+        };
+        Ok(PreparedNfqueue {
+            socket: Some(socket),
+            rules: Some(rules),
+            fatal,
+            fatal_receiver: Some(fatal_receiver),
+        })
+    }
+
+    /// Attach the packet callback listener thread to an already-prepared NFQUEUE runtime.
+    pub fn start_prepared(
+        mut prepared: PreparedNfqueue,
+        callback: PacketCallback,
+    ) -> Result<(Self, FatalReceiver), StartError> {
+        let socket = prepared
+            .socket
+            .take()
+            .expect("prepared NFQUEUE missing socket");
+        let mut rules = prepared
+            .rules
+            .take()
+            .expect("prepared NFQUEUE missing ruleset");
+        let fatal = Arc::clone(&prepared.fatal);
+        let fatal_receiver = prepared
+            .fatal_receiver
+            .take()
+            .expect("prepared NFQUEUE missing fatal receiver");
         let stop = Arc::new(AtomicBool::new(false));
         let guards = verdict::GuardTracker::new();
         let socket_receive_buffer_bytes = Arc::new(AtomicUsize::new(socket.receive_buffer_bytes()));
@@ -269,7 +319,7 @@ impl NfqueueService {
             Arc::clone(&stop),
             Arc::clone(&callback),
             Arc::clone(&guards),
-            Arc::clone(&fatal),
+            fatal,
         ) {
             Ok(listener) => listener,
             Err(error) => {
@@ -293,6 +343,11 @@ impl NfqueueService {
             },
             fatal_receiver,
         ))
+    }
+
+    /// Binds the fixed queue before publishing the atomic nftables transaction.
+    pub fn start(callback: PacketCallback) -> Result<(Self, FatalReceiver), StartError> {
+        Self::start_prepared(Self::prepare()?, callback)
     }
 
     pub fn stats_reader(&self) -> QueueStatsReader {

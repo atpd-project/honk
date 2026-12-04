@@ -226,6 +226,10 @@ pub struct ControlPlane {
     datapath_flags: Option<crate::mode::DatapathFlagsHandle>,
     #[cfg(feature = "ebpf")]
     pending_udp_verdicts: Option<Arc<nfqueue::PendingUdpVerdicts>>,
+    #[cfg(feature = "ebpf")]
+    nfqueue_prebind: Option<
+        std::thread::JoinHandle<Result<honk_nfqueue::PreparedNfqueue, honk_nfqueue::StartError>>,
+    >,
     datapath_healthy: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "native-api")]
     phase: Option<tokio::sync::watch::Sender<EnginePhase>>,
@@ -301,6 +305,18 @@ impl ControlPlane {
             "mode state cannot be replaced after datapath flags startup"
         );
         self.mode_state = Some(mode_state);
+    }
+
+    #[cfg(feature = "ebpf")]
+    pub(crate) fn set_nfqueue_prebind(
+        &mut self,
+        prebind: Option<
+            std::thread::JoinHandle<
+                Result<honk_nfqueue::PreparedNfqueue, honk_nfqueue::StartError>,
+            >,
+        >,
+    ) {
+        self.nfqueue_prebind = prebind;
     }
 
     /// Install the serialized flags writer after cache-backed mode restoration.

@@ -1478,14 +1478,24 @@ unsafe fn honk_dae0_resolve_reply(
     unsafe { crate::contrack::init_reversed_tuples(&pkt.tuples.five, canonical_slot.as_mut_ptr()) };
     let canonical = unsafe { &*canonical_slot.as_ptr() };
     let now = unsafe { bpf_ktime_get_ns() };
-    let Ok(lc_snapshot) = crate::contrack::available_tuple_lifecycle(canonical, Some(now)) else {
-        return DAE0_REPLY_SHOT;
+    // Zeroed in place: a zero literal becomes a memset loop, and an `Option`
+    // copies an uninitialised payload register the verifier rejects.
+    let mut lc_slot = mem::MaybeUninit::<crate::flow::ConnLifecycle>::uninit();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(lc_slot.as_mut_ptr()) };
+    let has_lc = match crate::contrack::available_tuple_lifecycle(canonical, Some(now)) {
+        Ok(Some(lc)) => {
+            unsafe { lc_slot.as_mut_ptr().write(lc) };
+            true
+        }
+        Ok(None) => false,
+        Err(()) => return DAE0_REPLY_SHOT,
     };
+    let lc_snapshot = unsafe { &*lc_slot.as_ptr() };
     let redirect_tuple = RedirectTuple::from_tuples(&pkt.tuples.five).reverse();
 
     match unsafe { honk_dae0_reverse_redirect(canonical, &redirect_tuple, now, entry) } {
         DAE0_REPLY_HIT => {
-            if let Some(lc_snapshot) = &lc_snapshot
+            if has_lc
                 && pkt.l4proto == IPPROTO_UDP
                 && !crate::contrack::is_short_lived_udp_traffic(canonical)
             {

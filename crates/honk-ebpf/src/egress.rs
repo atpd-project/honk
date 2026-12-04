@@ -511,6 +511,41 @@ fn wan_egress_tcp_fresh_body(
     Ok(WAN_CONTINUE_TCP_FINISH as c_long)
 }
 
+/// Shared redirect-track and `dae0` header prep for WAN egress TCP/UDP finish paths.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_wan_prep_redirect(
+    ctx: *mut __sk_buff,
+    is_l2: u32,
+    aux_and_outbound: u32,
+    decision_token: u32,
+) -> i32 {
+    let ctx = tc_context(ctx);
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    let Some(aux) = AuxPrep::from_u32(aux_and_outbound & 0xff) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let outbound = ((aux_and_outbound >> 8) & 0xff) as u8;
+    let Some(pkt) = PKT_SCRATCH_KEY.get_ptr(0) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let pkt = unsafe { &*pkt };
+    prep_redirect_to_control_plane(
+        &ctx,
+        link_h_len,
+        &pkt.tuples,
+        &pkt.ethh,
+        1,
+        aux,
+        outbound,
+        decision_token,
+        pkt.incarnation,
+    )
+}
+
 /// Global subprogram completing TCP redirect preparation, handoff snapshot, and
 /// `commit_tcp_intercept` in one shared verifier frame.
 ///
@@ -520,12 +555,11 @@ fn wan_egress_tcp_fresh_body(
 #[inline(never)]
 pub unsafe extern "C" fn honk_wan_egress_tcp_finish(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
     let ctx = tc_context(ctx);
-    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
-    flatten(wan_egress_tcp_finish_body(&ctx, link_h_len))
+    flatten(wan_egress_tcp_finish_body(&ctx, is_l2))
 }
 
 #[inline(always)]
-fn wan_egress_tcp_finish_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
+fn wan_egress_tcp_finish_body(ctx: &TcContext, is_l2: u32) -> Verdict {
     let Some(pkt) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
         return Err(TC_ACT_SHOT);
     };
@@ -540,9 +574,10 @@ fn wan_egress_tcp_finish_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
     let must = unsafe { routing_meta.data.must };
     let fresh_publication = wire_flags & TCP_FINISH_FRESH != 0;
     let wire_pure_syn = wire_flags & TCP_FINISH_WIRE_SYN != 0;
-    let Some(aux) = AuxPrep::from_u32((wire_flags >> TCP_FINISH_AUX_SHIFT) & 0x3) else {
+    let aux_raw = (wire_flags >> TCP_FINISH_AUX_SHIFT) & 0x3;
+    if AuxPrep::from_u32(aux_raw).is_none() {
         return Err(TC_ACT_SHOT);
-    };
+    }
 
     if fresh_publication
         && !wan_outbound_is_alive(ctx, outbound, IPPROTO_TCP, pkt.tuples.five.dst_port)
@@ -550,17 +585,9 @@ fn wan_egress_tcp_finish_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
         return Err(TC_ACT_SHOT);
     }
 
-    let prepare_result = prep_redirect_to_control_plane(
-        ctx,
-        link_h_len,
-        &pkt.tuples,
-        &pkt.ethh,
-        1,
-        aux,
-        outbound,
-        0,
-        pkt.incarnation,
-    );
+    let prepare_result = unsafe {
+        honk_wan_prep_redirect(raw_skb(ctx), is_l2, aux_raw | ((outbound as u32) << 8), 0)
+    };
     if prepare_result != 0 {
         return Err(TC_ACT_SHOT);
     }
@@ -626,12 +653,11 @@ fn wan_egress_tcp_finish_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
 #[inline(never)]
 pub unsafe extern "C" fn honk_wan_egress_udp_finish(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
     let ctx = tc_context(ctx);
-    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
-    flatten(wan_egress_udp_finish_body(&ctx, link_h_len))
+    flatten(wan_egress_udp_finish_body(&ctx, is_l2))
 }
 
 #[inline(always)]
-fn wan_egress_udp_finish_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
+fn wan_egress_udp_finish_body(ctx: &TcContext, is_l2: u32) -> Verdict {
     let Some(pkt) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
         return Err(TC_ACT_SHOT);
     };
@@ -667,17 +693,14 @@ fn wan_egress_udp_finish_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
         return Err(TC_ACT_SHOT);
     }
 
-    let prepare_result = prep_redirect_to_control_plane(
-        ctx,
-        link_h_len,
-        &pkt.tuples,
-        &pkt.ethh,
-        1,
-        AuxPrep::Refresh,
-        outbound,
-        decision_token,
-        pkt.incarnation,
-    );
+    let prepare_result = unsafe {
+        honk_wan_prep_redirect(
+            raw_skb(ctx),
+            is_l2,
+            (AuxPrep::Refresh as u32) | ((outbound as u32) << 8),
+            decision_token,
+        )
+    };
     if prepare_result != 0 {
         return Err(TC_ACT_SHOT);
     }

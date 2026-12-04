@@ -1854,7 +1854,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                     dns_service: control_plane.dns_service(),
                     stream_samplers,
                 });
-                tokio::spawn(clash_api::serve(state, listen));
+                let ready_rx = control_plane.subscribe_clash_api_ready();
+                tokio::spawn(clash_api::serve_when_ready(state, listen, ready_rx));
             }
             Err(error) => {
                 warn!(

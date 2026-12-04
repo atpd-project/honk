@@ -447,6 +447,10 @@ pub struct RedirectTuple {
 
 impl RedirectTuple {
     /// Construct the directional key from the parsed datapath five-tuple.
+    ///
+    /// The padding is copied, not rebuilt: `TuplesKey` padding is already zero
+    /// (it is a map key itself), and a literal `[0; 3]` becomes a `memset` loop
+    /// the eBPF verifier walks byte by byte.
     #[inline(always)]
     pub const fn from_tuples(tuples: &crate::redirect_need::TuplesKey) -> Self {
         Self {
@@ -455,7 +459,7 @@ impl RedirectTuple {
             src_port: tuples.src_port,
             dst_port: tuples.dst_port,
             l4proto: tuples.l4proto,
-            padding: [0; 3],
+            padding: tuples.padding,
         }
     }
 
@@ -468,7 +472,7 @@ impl RedirectTuple {
             src_port: self.dst_port,
             dst_port: self.src_port,
             l4proto: self.l4proto,
-            padding: [0; 3],
+            padding: self.padding,
         }
     }
 }

@@ -25,8 +25,7 @@ use honk_ebpf_common::{
 
 use crate::{
     contrack::{
-        build_routing_meta, copy_reversed_tuples, is_new_tcp_connection,
-        is_short_lived_udp_traffic,
+        build_routing_meta, is_new_tcp_connection, is_short_lived_udp_traffic,
         tcp::{TcpSyn, mark_cached_tcp_seen, mark_fresh_tcp_seen, mark_tcp_seen},
         udp::{lookup_udp_seen, mark_udp_seen},
     },
@@ -167,8 +166,11 @@ pub fn do_tproxy_lan_egress(ctx: &TcContext, link_h_len: u32) -> Verdict {
 
     match pkt.l4proto {
         IPPROTO_TCP => {
-            let mut reversed_key: TuplesKey = unsafe { mem::zeroed() };
-            copy_reversed_tuples(&pkt.tuples.five, &mut reversed_key);
+            let mut reversed_key = mem::MaybeUninit::<TuplesKey>::uninit();
+            unsafe {
+                crate::contrack::init_reversed_tuples(&pkt.tuples.five, reversed_key.as_mut_ptr());
+            }
+            let reversed_key = unsafe { reversed_key.assume_init() };
             let tcp_publisher = crate::contrack::tcp::TcpPublisher::new(&reversed_key);
             let seen = mark_tcp_seen(
                 &reversed_key,
@@ -198,8 +200,11 @@ pub fn do_tproxy_lan_egress(ctx: &TcContext, link_h_len: u32) -> Verdict {
             if u16::from_be_bytes(pkt.udph.src) == 53 || u16::from_be_bytes(pkt.udph.dst) == 53 {
                 return Err(TC_ACT_UNSPEC);
             }
-            let mut reversed_key: TuplesKey = unsafe { mem::zeroed() };
-            copy_reversed_tuples(&pkt.tuples.five, &mut reversed_key);
+            let mut reversed_key = mem::MaybeUninit::<TuplesKey>::uninit();
+            unsafe {
+                crate::contrack::init_reversed_tuples(&pkt.tuples.five, reversed_key.as_mut_ptr());
+            }
+            let reversed_key = unsafe { reversed_key.assume_init() };
             // A reply leaving dae0 answers a flow honk already owns. Creating a
             // WAN-direction entry for a peer the client never contacted would
             // make the client's first packet to that peer bypass the proxy.
@@ -258,7 +263,7 @@ fn stage_handoff_identity(
     if let Some(pname) = pname {
         pkt.handoff_pname.copy_from_slice(pname);
     } else {
-        pkt.handoff_pname = [0; TASK_COMM_LEN];
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut pkt.handoff_pname) };
     }
 }
 
@@ -539,8 +544,8 @@ fn wan_egress_tcp_finish_body(ctx: &TcContext, is_l2: u32) -> Verdict {
             return Err(TC_ACT_SHOT);
         };
         // WAN inlining shares its bounded stack with the conntrack subprograms.
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut (*scratch).handoff) };
         let handoff: &mut RoutingHandoffEntry = unsafe { &mut (*scratch).handoff };
-        unsafe { core::ptr::write_bytes(handoff, 0, 1) };
         handoff.last_seen_ns = unsafe { bpf_ktime_get_ns() };
         handoff.routing_generation = routing_generation;
         handoff.trace_id = pkt.trace_id;
@@ -648,8 +653,8 @@ fn wan_egress_udp_finish_body(ctx: &TcContext, is_l2: u32) -> Verdict {
                 increment_bpf_stat(BpfStatsKey::RoutingHandoffInsertFailure);
                 return Err(TC_ACT_SHOT);
             };
+            unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut (*scratch).handoff) };
             let handoff: &mut RoutingHandoffEntry = unsafe { &mut (*scratch).handoff };
-            unsafe { core::ptr::write_bytes(handoff, 0, 1) };
             handoff.last_seen_ns = now;
             handoff.routing_generation = if routing_generation != 0 {
                 routing_generation
@@ -757,10 +762,12 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     } else {
         L4ProtoType::Udp as u8
     };
-    let mut mac = [0u8; 6];
+    let mut mac_slot = mem::MaybeUninit::<[u8; 6]>::uninit();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(mac_slot.as_mut_ptr()) };
+    let mac = unsafe { &mut *mac_slot.as_mut_ptr() };
     let route_mac = if flags_packed & 4 != 0 {
         mac.copy_from_slice(&pkt.ethh.src_addr);
-        Some(&mac)
+        Some(&*mac)
     } else {
         None
     };
@@ -773,7 +780,7 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     }
     let pname = pid_pname_opt.map(|pid_pname| &pid_pname.pname);
     let handoff_pid = pid_pname_opt.map_or(0, |pid_pname| pid_pname.pid);
-    stage_handoff_identity(pkt, handoff_pid, pname, &mac);
+    stage_handoff_identity(pkt, handoff_pid, pname, mac);
     pkt.wan_decision_token = u32::from(pname.is_some());
     crate::route::build_input(
         &mut pkt.routing_input,

@@ -33,6 +33,35 @@ pub struct UdpDecisionScratch {
     pub state: ConnState,
 }
 
+// The fields tile the struct with no gaps, so zeroing each one zeroes it all.
+const _: () = assert!(
+    core::mem::size_of::<UdpDecisionScratch>()
+        == core::mem::size_of::<RedirectTuple>()
+            + 8
+            + core::mem::size_of::<RedirectEntry>()
+            + 8
+            + core::mem::size_of::<RoutingHandoffEntry>()
+            + core::mem::size_of::<ConnState>()
+);
+
+/// Zero the whole scratch with unrolled stores; `ptr::write_bytes` on its
+/// 240 bytes lowers to a byte-at-a-time `memset` loop the verifier walks.
+///
+/// # Safety
+/// `scratch` must point to a writable, 8-byte aligned `UdpDecisionScratch`.
+#[inline(always)]
+pub unsafe fn zero_udp_decision_scratch(scratch: *mut UdpDecisionScratch) {
+    use honk_ebpf_common::conn::zero_in_place_volatile as zero;
+    unsafe {
+        zero(&raw mut (*scratch).redirect_key);
+        zero(&raw mut (*scratch).redirect_header);
+        zero(&raw mut (*scratch).redirect);
+        zero(&raw mut (*scratch).handoff_header);
+        zero(&raw mut (*scratch).handoff);
+        zero(&raw mut (*scratch).state);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub static PARAM: Global<DaeParam> = Global::new(DaeParam::DEFAULT);
 

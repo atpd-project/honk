@@ -56,20 +56,21 @@ GLOBAL_FAMILIES = (
 LIBC_CALLS = ("memset", "memcpy", "memmove")
 FORBIDDEN_REACHABLE_FUNCTIONS = ("zero_in_place_volatile",)
 
-# Cycle-rank baseline from android@792b0c7e; libc ceilings retain android@1a6fbda2.
+# Cycle-rank baseline from android@792b0c7e. No memset: bpf-linker lowers every
+# one to a byte loop the verifier walks.
 # Negative offsets also occur in acyclic layouts and are reported separately.
 # These static proxies do not predict verifier instruction budgets.
 OBJECT_SHAPE_CEILINGS = {
-    "lan_ingress_l2": (19, 74, 0, 7),
-    "lan_ingress_l3": (19, 74, 0, 7),
-    "lan_egress_l2": (11, 16, 0, 6),
-    "lan_egress_l3": (11, 16, 0, 6),
-    "wan_ingress_l2": (11, 16, 0, 6),
-    "wan_ingress_l3": (11, 16, 0, 6),
-    "wan_egress_l2": (15, 47, 0, 7),
-    "wan_egress_l3": (15, 50, 0, 7),
+    "lan_ingress_l2": (19, 0, 0, 7),
+    "lan_ingress_l3": (19, 0, 0, 7),
+    "lan_egress_l2": (11, 0, 0, 6),
+    "lan_egress_l3": (11, 0, 0, 6),
+    "wan_ingress_l2": (11, 0, 0, 6),
+    "wan_ingress_l3": (11, 0, 0, 6),
+    "wan_egress_l2": (15, 0, 0, 7),
+    "wan_egress_l3": (15, 0, 0, 7),
     "dae0peer_ingress": (0, 0, 0, 0),
-    "dae0_ingress": (11, 9, 0, 6),
+    "dae0_ingress": (11, 0, 0, 6),
 }
 
 

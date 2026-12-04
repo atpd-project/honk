@@ -634,147 +634,98 @@ where
         eof.notified().await;
         drain::drain_copy_idle(&upload, &download).await;
     };
-    if let Some(park) = park {
-        use std::sync::Arc;
-        use std::sync::atomic::AtomicU8;
-        use std::task::{Poll, Waker};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU8;
+    use std::task::{Poll, Waker};
 
-        const C2P_READY: u8 = 1 << 0;
-        const P2C_READY: u8 = 1 << 1;
+    const C2P_READY: u8 = 1 << 0;
+    const P2C_READY: u8 = 1 << 1;
 
-        struct HalfWakeState {
-            ready: AtomicU8,
-            parent: parking_lot::Mutex<Option<Waker>>,
+    // Per-direction wakers: a wake on one socket polls only that direction,
+    // so an idle TLS side is not re-polled (an `SSL_read` FFI round trip)
+    // for every wake on the other.
+    struct HalfWakeState {
+        ready: AtomicU8,
+        parent: futures::task::AtomicWaker,
+    }
+
+    struct HalfWaker {
+        bit: u8,
+        state: Arc<HalfWakeState>,
+    }
+
+    impl std::task::Wake for HalfWaker {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
         }
 
-        struct HalfWaker {
-            bit: u8,
-            state: Arc<HalfWakeState>,
-        }
-
-        impl std::task::Wake for HalfWaker {
-            fn wake(self: Arc<Self>) {
-                self.wake_by_ref();
-            }
-
-            fn wake_by_ref(self: &Arc<Self>) {
-                let prev = self.state.ready.fetch_or(self.bit, Ordering::AcqRel);
-                if prev == 0 {
-                    let waker = self.state.parent.lock().clone();
-                    if let Some(waker) = waker {
-                        waker.wake();
-                    }
-                }
+        fn wake_by_ref(self: &Arc<Self>) {
+            if self.state.ready.fetch_or(self.bit, Ordering::AcqRel) == 0 {
+                self.state.parent.wake();
             }
         }
+    }
 
-        let c2p = copy_way(&mut cr, &mut pw, &upload, &eof, true, Some(park), flush_c2p);
-        let p2c = copy_way(
-            &mut pr,
-            &mut cw,
-            &download,
-            &eof,
-            false,
-            Some(park),
-            flush_p2c,
-        );
-        tokio::pin!(c2p, p2c);
-        let state = Arc::new(HalfWakeState {
-            ready: AtomicU8::new(C2P_READY | P2C_READY),
-            parent: parking_lot::Mutex::new(None),
-        });
-        let waker_c2p = Waker::from(Arc::new(HalfWaker {
-            bit: C2P_READY,
-            state: Arc::clone(&state),
-        }));
-        let waker_p2c = Waker::from(Arc::new(HalfWaker {
-            bit: P2C_READY,
-            state: Arc::clone(&state),
-        }));
-        let mut c2p_done = false;
-        let mut p2c_done = false;
-        let copy = std::future::poll_fn(|cx| {
-            {
-                let mut parent = state.parent.lock();
-                if parent.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
-                    *parent = Some(cx.waker().clone());
-                }
+    let taken = || park.is_some_and(Park::taken);
+    let c2p = copy_way(&mut cr, &mut pw, &upload, &eof, true, park, flush_c2p);
+    let p2c = copy_way(&mut pr, &mut cw, &download, &eof, false, park, flush_p2c);
+    tokio::pin!(c2p, p2c);
+    let state = Arc::new(HalfWakeState {
+        ready: AtomicU8::new(C2P_READY | P2C_READY),
+        parent: futures::task::AtomicWaker::new(),
+    });
+    let waker_c2p = Waker::from(Arc::new(HalfWaker {
+        bit: C2P_READY,
+        state: Arc::clone(&state),
+    }));
+    let waker_p2c = Waker::from(Arc::new(HalfWaker {
+        bit: P2C_READY,
+        state: Arc::clone(&state),
+    }));
+    let mut c2p_done = false;
+    let mut p2c_done = false;
+    let copy = std::future::poll_fn(|cx| {
+        state.parent.register(cx.waker());
+        let mut spins = 0u8;
+        loop {
+            let bits = state.ready.swap(0, Ordering::AcqRel);
+            if bits == 0 {
+                return Poll::Pending;
             }
-            let mut spins = 0u8;
-            loop {
-                let bits = state.ready.swap(0, Ordering::AcqRel);
-                if bits == 0 {
-                    return Poll::Pending;
-                }
-                if (bits & C2P_READY) != 0 && !c2p_done {
-                    let mut cx_c2p = std::task::Context::from_waker(&waker_c2p);
-                    if let Poll::Ready(result) = c2p.as_mut().poll(&mut cx_c2p) {
-                        result?;
-                        c2p_done = true;
-                        if p2c_done || park.taken() {
-                            return Poll::Ready(Ok::<(), RelayError>(()));
-                        }
-                    }
-                }
-                if (bits & P2C_READY) != 0 && !p2c_done {
-                    let mut cx_p2c = std::task::Context::from_waker(&waker_p2c);
-                    if let Poll::Ready(result) = p2c.as_mut().poll(&mut cx_p2c) {
-                        result?;
-                        p2c_done = true;
-                        if c2p_done || park.taken() {
-                            return Poll::Ready(Ok::<(), RelayError>(()));
-                        }
-                    }
-                }
-                spins += 1;
-                if spins >= 2 {
-                    if state.ready.load(Ordering::Acquire) != 0 {
-                        cx.waker().wake_by_ref();
-                    }
-                    return Poll::Pending;
-                }
-            }
-        });
-        tokio::select! {
-            biased;
-            result = copy => result?,
-            () = tokio::task::unconstrained(cutoff) => (),
-        }
-    } else {
-        let copy = async {
-            let mut c2p = std::pin::pin!(copy_way(
-                &mut cr, &mut pw, &upload, &eof, true, None, flush_c2p,
-            ));
-            let mut p2c = std::pin::pin!(copy_way(
-                &mut pr, &mut cw, &download, &eof, false, None, flush_p2c,
-            ));
-            let mut c2p_done = false;
-            let mut p2c_done = false;
-            loop {
-                tokio::select! {
-                    res = &mut c2p, if !c2p_done => {
-                        res?;
-                        c2p_done = true;
-                        if p2c_done {
-                            return Ok::<(), RelayError>(());
-                        }
-                    }
-                    res = &mut p2c, if !p2c_done => {
-                        res?;
-                        p2c_done = true;
-                        if c2p_done {
-                            return Ok::<(), RelayError>(());
-                        }
+            if (bits & C2P_READY) != 0 && !c2p_done {
+                let mut cx_c2p = std::task::Context::from_waker(&waker_c2p);
+                if let Poll::Ready(result) = c2p.as_mut().poll(&mut cx_c2p) {
+                    result?;
+                    c2p_done = true;
+                    if p2c_done || taken() {
+                        return Poll::Ready(Ok::<(), RelayError>(()));
                     }
                 }
             }
-        };
-        // A pending codec can exhaust the copy task's budget before the timer is polled.
-        tokio::select! {
-            biased;
-            result = copy => result?,
-            () = tokio::task::unconstrained(cutoff) => (),
+            if (bits & P2C_READY) != 0 && !p2c_done {
+                let mut cx_p2c = std::task::Context::from_waker(&waker_p2c);
+                if let Poll::Ready(result) = p2c.as_mut().poll(&mut cx_p2c) {
+                    result?;
+                    p2c_done = true;
+                    if c2p_done || taken() {
+                        return Poll::Ready(Ok::<(), RelayError>(()));
+                    }
+                }
+            }
+            spins += 1;
+            if spins >= 2 {
+                if state.ready.load(Ordering::Acquire) != 0 {
+                    cx.waker().wake_by_ref();
+                }
+                return Poll::Pending;
+            }
         }
+    });
+    // A pending codec can exhaust the copy task's budget before the timer is polled.
+    tokio::select! {
+        biased;
+        result = copy => result?,
+        () = tokio::task::unconstrained(cutoff) => (),
     }
     Ok((
         upload.written.load(Ordering::Relaxed),

@@ -239,6 +239,8 @@ pub struct ControlPlane {
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "clash-api")]
     ui_download: Arc<tokio::sync::Mutex<Option<crate::clash_api::ui::UiDownloadTask>>>,
+    #[cfg(feature = "clash-api")]
+    clash_api_ready: Option<tokio::sync::oneshot::Sender<()>>,
     active_routing_plan: routing_matcher::SharedRoutingPlan,
     #[cfg(feature = "reload-bench-counters")]
     reload_slow_path_entries: std::sync::atomic::AtomicU64,
@@ -429,6 +431,13 @@ impl ControlPlane {
         &self,
     ) -> Arc<tokio::sync::Mutex<Option<crate::clash_api::ui::UiDownloadTask>>> {
         Arc::clone(&self.ui_download)
+    }
+
+    #[cfg(feature = "clash-api")]
+    pub(crate) fn subscribe_clash_api_ready(&mut self) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.clash_api_ready = Some(tx);
+        rx
     }
 
     #[cfg(feature = "native-api")]

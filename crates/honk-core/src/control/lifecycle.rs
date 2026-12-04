@@ -872,6 +872,10 @@ impl ControlPlane {
         if fatal.is_none() {
             let active = epoch.as_mut().expect("startup epoch");
             self.start_epoch_maintenance(active).await;
+            #[cfg(feature = "clash-api")]
+            if let Some(ready_tx) = self.clash_api_ready.take() {
+                let _ = ready_tx.send(());
+            }
             #[cfg(feature = "native-api")]
             self.publish_phase(EnginePhase::Running);
             #[cfg(target_os = "linux")]

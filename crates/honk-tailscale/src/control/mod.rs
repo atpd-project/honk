@@ -36,7 +36,8 @@ pub use types::{
 };
 
 /// Capability version advertised in `/key?v=...` and `RegisterRequest` / `MapRequest`.
-pub const CAPABILITY_VERSION: u32 = 106;
+/// Version 152 advertises support for Tailscale hybrid post-quantum handshakes (`Noise_IKhfs`).
+pub const CAPABILITY_VERSION: u32 = 152;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Control sends a KeepAlive MapResponse about once a minute on a healthy stream.

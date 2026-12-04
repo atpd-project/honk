@@ -30,7 +30,7 @@ use crate::netstack::{
     ShardedNetstack,
 };
 use crate::transport::{AsyncReadWrite, TailscaleTransport};
-use crate::wg::{UdpAdmission, WgInboundAction, WgRouter, extract_l3_src_dst};
+use crate::wg::{UdpAdmission, WgInboundAction, WgRouter, extract_l3_src_dst, is_handshake_retry};
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]
@@ -899,10 +899,23 @@ async fn dispatch_to_peer(
     peer_key: [u8; 32],
     pkt: &[u8],
 ) {
-    let route = inner.paths.lock().select_route(&peer_key, Instant::now());
+    let (route, home_derp) = {
+        let paths = inner.paths.lock();
+        (
+            paths.select_route(&peer_key, Instant::now()),
+            paths.home_derp(&peer_key),
+        )
+    };
     match route {
         Some(PeerRoute::Direct(addr)) => {
             send_udp_packet(v4_sock, v6_sock, pkt, addr).await;
+            // Mirror retried hybrid PQ handshakes over DERP (matching tailscale/wgengine/magicsock)
+            // so small-PMTU UDP paths cannot stall 1348B/1196B ML-KEM-768 handshake frames.
+            if is_handshake_retry(pkt)
+                && let Some(region) = home_derp
+            {
+                let _ = inner.derp.send_packet(region, peer_key, pkt).await;
+            }
         }
         Some(PeerRoute::Derp(region)) => {
             let _ = inner.derp.send_packet(region, peer_key, pkt).await;

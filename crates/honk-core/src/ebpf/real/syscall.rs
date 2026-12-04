@@ -124,7 +124,7 @@ pub(super) fn map_fd(bpf: &super::programs::KernelMaps, name: &str) -> anyhow::R
         .ok_or_else(|| anyhow::anyhow!("map '{name}' not found"))
 }
 
-fn raw_map_info(fd: RawFd) -> anyhow::Result<bpf_map_info> {
+pub(super) fn raw_map_info(fd: RawFd) -> anyhow::Result<bpf_map_info> {
     let mut info: bpf_map_info = unsafe { core::mem::zeroed() };
     let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
     attr.info.bpf_fd = fd as u32;

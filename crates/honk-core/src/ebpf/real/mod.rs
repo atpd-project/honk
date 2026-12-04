@@ -284,6 +284,7 @@ mod android61_map_tests;
 mod attach;
 mod bindings;
 mod btf;
+mod early_maps;
 mod events;
 mod iface_watch;
 mod interface_startup;
@@ -417,6 +418,7 @@ pub(crate) fn spawn_kernel_btf_load_with_object_and_cache(
 fn spawn_kernel_btf_task(obj: Option<&'static [u8]>, cache_dir: Option<PathBuf>) -> KernelBtfTask {
     #[cfg(target_os = "android")]
     let _ = cache_dir;
+    early_maps::spawn();
     std::thread::spawn(move || {
         #[cfg(target_os = "android")]
         let (kernel_data, kernel_btf) = btf::load_running_kernel()?;

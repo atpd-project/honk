@@ -184,6 +184,7 @@ impl RealEbpfBackend {
                 process_name::PnameCaptureMode::Argv0
             }
         };
+        let mut early_pins = Some(early_maps::EarlyPins::take(pin_root));
         let mut pname_mode = initial_pname_mode;
         let mut elf_load_ms = 0.0f64;
         let mut verify_ms = 0.0f64;
@@ -220,7 +221,10 @@ impl RealEbpfBackend {
                 tproxy_port, dae0_ifindex, local_ip
             );
 
+            // Only the first attempt reuses the early maps; a retry creates its own.
+            let pins = early_pins.take().unwrap_or_default();
             let mut loader = EbpfLoader::new();
+            pins.configure(&mut loader);
             #[cfg(target_os = "android")]
             loader.override_global("ANDROID_SOCKET_OWNERSHIP", &1u8, true);
             if let Some(kernel_btf) = &kernel_btf {
@@ -247,6 +251,8 @@ impl RealEbpfBackend {
             let elf_t0 = std::time::Instant::now();
             let mut bpf = loader.load(obj)?;
             elf_load_ms += elf_t0.elapsed().as_secs_f64() * 1000.0;
+            drop(loader);
+            drop(pins);
             layout::validate_loaded_maps(&bpf)?;
             layout::validate_socket_identity(&bpf)?;
             syscall::validate_udp_decision_sequence_fd(syscall::map_raw_fd(

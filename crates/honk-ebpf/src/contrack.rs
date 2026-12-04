@@ -186,16 +186,29 @@ pub fn build_routing_meta_with_offload(
     RoutingMeta { raw }
 }
 
+/// Copy a [`TuplesKey`] with src↔dst and sport↔dport swapped into raw storage,
+/// preserving `l4proto`.
+///
+/// # Safety
+/// `dst` must be valid, writable, and 8-byte aligned.
+#[inline(always)]
+pub unsafe fn init_reversed_tuples(key: &TuplesKey, dst: *mut TuplesKey) {
+    unsafe {
+        honk_ebpf_common::conn::zero_in_place_volatile(dst);
+        let dst = &mut *dst;
+        dst.dst_ip = key.src_ip;
+        dst.src_ip = key.dst_ip;
+        dst.dst_port = key.src_port;
+        dst.src_port = key.dst_port;
+        dst.l4proto = key.l4proto;
+    }
+}
+
 /// Copy a [`TuplesKey`] with src↔dst and sport↔dport swapped,
 /// preserving `l4proto`.  Zero-initialises `dst` first.
 #[inline(always)]
 pub fn copy_reversed_tuples(key: &TuplesKey, dst: &mut TuplesKey) {
-    *dst = unsafe { core::mem::zeroed() };
-    dst.dst_ip = key.src_ip;
-    dst.src_ip = key.dst_ip;
-    dst.dst_port = key.src_port;
-    dst.src_port = key.dst_port;
-    dst.l4proto = key.l4proto;
+    unsafe { init_reversed_tuples(key, core::ptr::from_mut(dst)) };
 }
 
 /// DNS queries/replies are short-lived; skipping conntrack for them

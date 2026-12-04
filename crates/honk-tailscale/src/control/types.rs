@@ -5,7 +5,29 @@ use std::net::{IpAddr, SocketAddr};
 
 use base64::Engine as _;
 use ipnet::IpNet;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Minimum peer `Cap` version that enables Tailscale hybrid PQ WireGuard handshakes (`v1.106`).
+pub const HYBRID_HANDSHAKES_MIN_CAP: u32 = 152;
+/// Tailscale node capability disabling hybrid handshakes during emergency rollbacks.
+pub const NODE_CAP_DISABLE_HYBRID_HANDSHAKES: &str =
+    "https://tailscale.com/cap/disable-hybrid-handshakes";
+
+fn null_to_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn null_to_empty_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    Ok(Option::<BTreeMap<String, V>>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Tailscale control-plane connection settings.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -90,6 +112,8 @@ pub struct PeerInfo {
     pub endpoints: Vec<SocketAddr>,
     pub home_derp: Option<u16>,
     pub online: bool,
+    /// True when peer supports Tailscale v1.106+ `Noise_IKhfs` ML-KEM-768 hybrid handshakes.
+    pub hybrid: bool,
 }
 
 /// Single DERP node inside a DERP region.
@@ -290,25 +314,43 @@ pub(crate) struct WireNode {
     pub key: String,
     #[serde(rename = "DiscoKey", default)]
     pub disco_key: Option<String>,
-    #[serde(rename = "Addresses", default)]
+    #[serde(rename = "Addresses", default, deserialize_with = "null_to_empty_vec")]
     pub addresses: Vec<String>,
-    #[serde(rename = "AllowedIPs", default)]
+    #[serde(rename = "AllowedIPs", default, deserialize_with = "null_to_empty_vec")]
     pub allowed_ips: Vec<String>,
-    #[serde(rename = "Endpoints", default)]
+    #[serde(rename = "Endpoints", default, deserialize_with = "null_to_empty_vec")]
     pub endpoints: Vec<String>,
     #[serde(rename = "DERP", default)]
     pub derp: Option<String>,
+    #[serde(rename = "HomeDERP", default)]
+    pub home_derp: Option<u16>,
     #[serde(rename = "Online", default)]
     pub online: Option<bool>,
     #[serde(rename = "KeyExpiry", default)]
     pub key_expiry: Option<String>,
     #[serde(rename = "Expired", default)]
     pub expired: bool,
+    #[serde(rename = "Cap", default)]
+    pub cap: u32,
+    #[serde(rename = "CapMap", default, deserialize_with = "null_to_empty_map")]
+    pub cap_map: BTreeMap<String, serde_json::Value>,
+    #[serde(
+        rename = "Capabilities",
+        default,
+        deserialize_with = "null_to_empty_vec"
+    )]
+    pub capabilities: Vec<String>,
+}
+
+impl WireNode {
+    pub(crate) fn has_cap(&self, cap: &str) -> bool {
+        self.cap_map.contains_key(cap) || self.capabilities.iter().any(|c| c == cap)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct WireDnsConfig {
-    #[serde(rename = "Domains", default)]
+    #[serde(rename = "Domains", default, deserialize_with = "null_to_empty_vec")]
     pub domains: Vec<String>,
     #[serde(rename = "MagicDNSSuffix", default)]
     pub magic_dns_suffix: Option<String>,
@@ -364,6 +406,7 @@ pub(crate) struct WirePeerChange {
 pub(crate) struct MapAccumulator {
     self_addresses: Vec<IpNet>,
     self_name: String,
+    self_disable_hybrid: bool,
     key_expiry: Option<String>,
     peers: BTreeMap<u64, PeerInfo>,
     derp_map: DerpMap,
@@ -391,10 +434,16 @@ impl MapAccumulator {
         self.filters
             .apply(msg.packet_filter.as_deref(), msg.packet_filters.as_ref());
         if let Some(self_node) = msg.node {
+            self.self_disable_hybrid = self_node.has_cap(NODE_CAP_DISABLE_HYBRID_HANDSHAKES);
             self.self_addresses = parse_ip_nets(&self_node.addresses);
             self.self_name = self_node.name;
             if let Some(expiry) = self_node.key_expiry.filter(|s| !s.is_empty()) {
                 self.key_expiry = Some(expiry);
+            }
+            if self.self_disable_hybrid {
+                for peer in self.peers.values_mut() {
+                    peer.hybrid = false;
+                }
             }
         }
         if let Some(domain) = msg.domain.filter(|d| !d.is_empty()) {
@@ -403,7 +452,7 @@ impl MapAccumulator {
         if let Some(peers) = msg.peers {
             self.peers.clear();
             for p in peers {
-                if let Some(info) = wire_node_to_peer(p) {
+                if let Some(info) = wire_node_to_peer(p, self.self_disable_hybrid) {
                     self.peers.insert(info.id, info);
                 }
             }
@@ -411,7 +460,7 @@ impl MapAccumulator {
         if let Some(changed) = msg.peers_changed {
             for p in changed {
                 let id = p.id;
-                match wire_node_to_peer(p) {
+                match wire_node_to_peer(p, self.self_disable_hybrid) {
                     Some(info) => self.peers.insert(info.id, info),
                     None => self.peers.remove(&id),
                 };
@@ -504,7 +553,7 @@ fn parse_ip_nets(raw: &[String]) -> Vec<IpNet> {
 /// Peers whose node key expired are left out, as Go's `flagExpiredPeers` does,
 /// so they can no longer complete handshakes.
 // shortcut: expiry is checked when control sends the peer, not on a timer; control re-sends expired peers.
-fn wire_node_to_peer(node: WireNode) -> Option<PeerInfo> {
+fn wire_node_to_peer(node: WireNode, self_disable_hybrid: bool) -> Option<PeerInfo> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64);
@@ -517,6 +566,9 @@ fn wire_node_to_peer(node: WireNode) -> Option<PeerInfo> {
     {
         return None;
     }
+    let hybrid = !self_disable_hybrid
+        && node.cap >= HYBRID_HANDSHAKES_MIN_CAP
+        && !node.has_cap(NODE_CAP_DISABLE_HYBRID_HANDSHAKES);
     let node_key = parse_key32(&node.key)?;
     let disco_key = node.disco_key.as_deref().and_then(parse_key32);
     let addresses = parse_ip_nets(&node.addresses);
@@ -530,11 +582,12 @@ fn wire_node_to_peer(node: WireNode) -> Option<PeerInfo> {
         .iter()
         .filter_map(|ep| ep.parse::<SocketAddr>().ok())
         .collect();
-    let home_derp = node
-        .derp
-        .as_deref()
-        .and_then(|s| s.rsplit(':').next())
-        .and_then(|p| p.parse::<u16>().ok());
+    let home_derp = node.home_derp.filter(|&r| r != 0).or_else(|| {
+        node.derp
+            .as_deref()
+            .and_then(|s| s.rsplit(':').next())
+            .and_then(|p| p.parse::<u16>().ok())
+    });
     Some(PeerInfo {
         id: node.id,
         node_key,
@@ -545,6 +598,7 @@ fn wire_node_to_peer(node: WireNode) -> Option<PeerInfo> {
         endpoints,
         home_derp,
         online: node.online.unwrap_or(true),
+        hybrid,
     })
 }
 
@@ -617,7 +671,10 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
 
 #[cfg(test)]
 mod timestamp_tests {
-    use super::{WireNode, parse_rfc3339_unix_secs, wire_node_to_peer};
+    use super::{
+        MapAccumulator, NODE_CAP_DISABLE_HYBRID_HANDSHAKES, WireMapResponse, WireNode,
+        parse_rfc3339_unix_secs, wire_node_to_peer,
+    };
 
     #[test]
     fn expired_peers_are_left_out() {
@@ -628,10 +685,81 @@ mod timestamp_tests {
             expired,
             ..WireNode::default()
         };
-        assert!(wire_node_to_peer(node("0001-01-01T00:00:00Z", false)).is_some());
-        assert!(wire_node_to_peer(node("2999-01-01T00:00:00Z", false)).is_some());
-        assert!(wire_node_to_peer(node("2000-01-01T00:00:00Z", false)).is_none());
-        assert!(wire_node_to_peer(node("2999-01-01T00:00:00Z", true)).is_none());
+        assert!(wire_node_to_peer(node("0001-01-01T00:00:00Z", false), false).is_some());
+        assert!(wire_node_to_peer(node("2999-01-01T00:00:00Z", false), false).is_some());
+        assert!(wire_node_to_peer(node("2000-01-01T00:00:00Z", false), false).is_none());
+        assert!(wire_node_to_peer(node("2999-01-01T00:00:00Z", true), false).is_none());
+    }
+
+    #[test]
+    fn parses_v152_hybrid_caps_home_derp_and_null_allowed_ips() {
+        let key_a = format!("nodekey:{}", "22".repeat(32));
+        let key_b = format!("nodekey:{}", "33".repeat(32));
+        let raw = serde_json::json!({
+            "Node": {
+                "ID": 1,
+                "Name": "self.ts.net.",
+                "Key": format!("nodekey:{}", "11".repeat(32)),
+                "Addresses": ["100.64.0.1/32"],
+                "AllowedIPs": null
+            },
+            "Peers": [
+                {
+                    "ID": 2,
+                    "Name": "pqc.ts.net.",
+                    "Key": key_a,
+                    "Addresses": ["100.64.0.2/32"],
+                    "AllowedIPs": null,
+                    "Endpoints": null,
+                    "HomeDERP": 12,
+                    "Cap": 152
+                },
+                {
+                    "ID": 3,
+                    "Name": "disabled.ts.net.",
+                    "Key": key_b,
+                    "Addresses": ["100.64.0.3/32"],
+                    "Cap": 152,
+                    "CapMap": {
+                        "https://tailscale.com/cap/disable-hybrid-handshakes": null
+                    }
+                }
+            ]
+        });
+        let msg: WireMapResponse = serde_json::from_value(raw).unwrap();
+        let snap = MapAccumulator::default().apply(msg).unwrap();
+        assert_eq!(snap.peers.len(), 2);
+        assert!(snap.peers[0].hybrid);
+        assert_eq!(snap.peers[0].home_derp, Some(12));
+        assert_eq!(
+            snap.peers[0].allowed_ips,
+            vec!["100.64.0.2/32".parse().unwrap()]
+        );
+        assert!(!snap.peers[1].hybrid);
+
+        let mut acc = MapAccumulator::default();
+        let disable_self = WireMapResponse {
+            node: Some(WireNode {
+                id: 1,
+                key: format!("nodekey:{}", "11".repeat(32)),
+                cap_map: [(
+                    NODE_CAP_DISABLE_HYBRID_HANDSHAKES.to_owned(),
+                    serde_json::Value::Null,
+                )]
+                .into_iter()
+                .collect(),
+                ..WireNode::default()
+            }),
+            peers: Some(vec![WireNode {
+                id: 4,
+                key: key_a,
+                cap: 152,
+                ..WireNode::default()
+            }]),
+            ..WireMapResponse::default()
+        };
+        let snap2 = acc.apply(disable_self).unwrap();
+        assert!(!snap2.peers[0].hybrid);
     }
 
     #[test]

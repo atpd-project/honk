@@ -59,6 +59,7 @@ async fn dial_before_ready_fails_closed() {
             endpoints: Vec::new(),
             home_derp: Some(1),
             online: true,
+            hybrid: false,
         }],
         derp_map: DerpMap::default(),
         dns_config: Some(DnsMapConfig {
@@ -111,6 +112,7 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
         endpoints: Vec::new(),
         home_derp: Some(1),
         online: true,
+        hybrid: false,
     }]);
     wg_b.sync_peers(&[PeerInfo {
         id: 1,
@@ -122,6 +124,7 @@ async fn two_peers_tcp_and_udp_over_gotatun_and_stack_go() {
         endpoints: Vec::new(),
         home_derp: Some(1),
         online: true,
+        hybrid: false,
     }]);
 
     let (bus_a_to_b_tx, mut bus_a_to_b_rx) = mpsc::unbounded_channel::<Bytes>();
@@ -404,6 +407,7 @@ async fn accept_routes_filters_subnet_and_exit_routes() {
             endpoints: Vec::new(),
             home_derp: Some(1),
             online: true,
+            hybrid: false,
         }],
         derp_map: DerpMap::default(),
         dns_config: None,
@@ -485,6 +489,7 @@ async fn engine_promotes_direct_path_via_disco_ping_pong_over_udp() {
             endpoints: vec![responder_addr],
             home_derp: Some(1),
             online: true,
+            hybrid: false,
         }],
         derp_map: DerpMap::default(),
         dns_config: None,
@@ -539,6 +544,7 @@ async fn exit_node_selection_admits_selected_peer_default_routes_and_rejects_oth
                 endpoints: Vec::new(),
                 home_derp: Some(1),
                 online: true,
+                hybrid: false,
             },
             PeerInfo {
                 id: 12,
@@ -553,6 +559,7 @@ async fn exit_node_selection_admits_selected_peer_default_routes_and_rejects_oth
                 endpoints: Vec::new(),
                 home_derp: Some(1),
                 online: true,
+                hybrid: false,
             },
         ],
         derp_map: DerpMap::default(),
@@ -806,6 +813,7 @@ async fn ambiguous_or_offline_exit_node_fails_closed() {
             endpoints: Vec::new(),
             home_derp: Some(1),
             online,
+            hybrid: false,
         }
     };
     let a = exit_peer(21, "exit.a.ts.net.", true);
@@ -914,6 +922,7 @@ async fn set_exit_node_switches_peers_clears_and_rejects_invalid_atomically() {
         endpoints: Vec::new(),
         home_derp: Some(1),
         online: true,
+        hybrid: false,
     };
     let peer_a = make_peer(1, "exit-a.tailnet.ts.net.", "100.64.0.2/32");
     let peer_b = make_peer(2, "exit-b.tailnet.ts.net.", "100.64.0.3/32");
@@ -1049,6 +1058,7 @@ fn admission_pair() -> (WgRouter, WgRouter, Bytes) {
         endpoints: Vec::new(),
         home_derp: Some(1),
         online: true,
+        hybrid: false,
     };
     wg_a.sync_peers(&[peer(2, id_b.node.public, "100.64.0.2/32")]);
     wg_b.sync_peers(&[peer(1, id_a.node.public, "100.64.0.1/32")]);

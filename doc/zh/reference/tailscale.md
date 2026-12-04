@@ -1,6 +1,6 @@
 # Tailscale 配置参考
 
-`tailscale { ... }` 以 dae 语法配置纯 Rust、零 TUN 的 Tailscale 与 Headscale 客户端实例。每个实例完全在 honk 用户态运行（`honk-tailscale`：`ts2021` Noise over HTTP/2 控制面、DERP 中继、STUN/Disco 打洞、`gotatun` WireGuard 与 safe-Rust 分片用户态协议栈），不创建内核 `tailscale0` TUN 设备，也不修改宿主路由表。
+`tailscale { ... }` 以 dae 语法配置纯 Rust、零 TUN 的 Tailscale 与 Headscale 客户端实例。每个实例完全在 honk 用户态运行（`honk-tailscale`：`ts2021` Noise over HTTP/2 控制面、DERP 中继、STUN/Disco 打洞、混合 ML-KEM-768 / 经典 WireGuard 与 safe-Rust 分片用户态协议栈），不创建内核 `tailscale0` TUN 设备，也不修改宿主路由表。
 
 ## 示例
 

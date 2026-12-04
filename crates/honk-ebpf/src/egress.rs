@@ -365,54 +365,18 @@ fn wan_egress_tcp_cached_body(ctx: &TcContext, incarnation: u64, syn_raw: u32) -
 #[inline(never)]
 pub unsafe extern "C" fn honk_wan_egress_tcp_fresh(
     ctx: *mut __sk_buff,
-    is_l2: u32,
     expected_incarnation: u64,
 ) -> i32 {
     let ctx = tc_context(ctx);
-    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
-    flatten(wan_egress_tcp_fresh_body(
-        &ctx,
-        link_h_len,
-        expected_incarnation,
-    ))
+    flatten(wan_egress_tcp_fresh_body(&ctx, expected_incarnation))
 }
 
 #[inline(always)]
-fn wan_egress_tcp_fresh_body(
-    ctx: &TcContext,
-    link_h_len: u32,
-    expected_incarnation: u64,
-) -> Verdict {
+fn wan_egress_tcp_fresh_body(ctx: &TcContext, expected_incarnation: u64) -> Verdict {
     let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
         return Err(TC_ACT_SHOT);
     };
     let pkt = unsafe { &mut *pkt_ptr };
-    let proto = ctx.skb.protocol() as u16;
-
-    let pid_pname_opt = socket_identity::lookup(ctx);
-    let mut handoff_pname: Option<&[u8; TASK_COMM_LEN]> = None;
-    let mut handoff_pid: u32 = 0;
-    if let Some(pid_pname) = pid_pname_opt {
-        let param = PARAM.load();
-        if pid_pname.pid == param.control_plane_pid {
-            return Err(TC_ACT_UNSPEC);
-        }
-        handoff_pname = Some(&pid_pname.pname);
-        handoff_pid = pid_pname.pid;
-    }
-
-    let mut mac = [0u8; 6];
-    if link_h_len == ETH_HLEN {
-        mac.copy_from_slice(&pkt.ethh.src_addr);
-    }
-
-    let flags_packed = 1u64
-        | (((proto == ETH_P_IP.to_be()) as u64) << 1)
-        | (((link_h_len == ETH_HLEN) as u64) << 2);
-    if unsafe { honk_wan_eval_route(raw_skb(ctx), flags_packed) } < 0 {
-        return Err(TC_ACT_SHOT);
-    }
-
     let meta_raw = pkt.wan_routing_meta;
     let outbound = (meta_raw & 0xFF) as u8;
     let mark = ((meta_raw >> 8) & 0xFFFFFFFF) as u32;
@@ -427,6 +391,11 @@ fn wan_egress_tcp_fresh_body(
             (Some(&outbound), Some(&mark), Some(&must_val))
         };
     let trace_id = pkt.trace_id;
+    let handoff_pname: Option<&[u8; TASK_COMM_LEN]> = if pkt.wan_decision_token != 0 {
+        Some(&pkt.handoff_pname)
+    } else {
+        None
+    };
 
     let dscp = pkt.tuples.dscp;
     let tcp_conn = mark_fresh_tcp_seen(
@@ -435,10 +404,10 @@ fn wan_egress_tcp_fresh_body(
         outbound_ptr,
         mark_ptr,
         must_ptr,
-        Some(&mac),
+        Some(&pkt.handoff_mac),
         dscp,
         handoff_pname,
-        handoff_pid,
+        pkt.handoff_pid,
         trace_id,
         pkt.incarnation,
         expected_incarnation,
@@ -457,7 +426,6 @@ fn wan_egress_tcp_fresh_body(
         return verdict;
     }
 
-    stage_handoff_identity(pkt, handoff_pid, handoff_pname, &mac);
     pkt.wan_routing_meta = unsafe { build_routing_meta(outbound, mark, must_val, dscp).raw };
     pkt.wan_routing_generation = routing_generation;
     pkt.wan_decision_token = ((AuxPrep::Publish as u32) << TCP_FINISH_AUX_SHIFT)
@@ -768,6 +736,8 @@ fn do_tproxy_wan_egress_udp(ctx: &TcContext, pkt: &mut crate::transport::ParsedP
     Ok(WAN_CONTINUE_UDP_ROUTE as c_long)
 }
 
+const EVAL_ROUTE_BYPASS: i32 = -2;
+
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: u64) -> i32 {
@@ -795,7 +765,16 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
         None
     };
     let pid_pname_opt = socket_identity::lookup(&tc_ctx);
+    if is_tcp
+        && let Some(pid_pname) = pid_pname_opt
+        && pid_pname.pid == PARAM.load().control_plane_pid
+    {
+        return EVAL_ROUTE_BYPASS;
+    }
     let pname = pid_pname_opt.map(|pid_pname| &pid_pname.pname);
+    let handoff_pid = pid_pname_opt.map_or(0, |pid_pname| pid_pname.pid);
+    stage_handoff_identity(pkt, handoff_pid, pname, &mac);
+    pkt.wan_decision_token = u32::from(pname.is_some());
     crate::route::build_input(
         &mut pkt.routing_input,
         &pkt.tuples,
@@ -877,19 +856,6 @@ fn wan_egress_udp_route_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
     let dns = pkt.tuples.five.dst_port == 53;
 
     let proto = ctx.skb.protocol() as u16;
-
-    let pid_pname_opt = socket_identity::lookup(ctx);
-    let mut handoff_pname: Option<&[u8; TASK_COMM_LEN]> = None;
-    let mut handoff_pid: u32 = 0;
-    if let Some(pid_pname) = pid_pname_opt {
-        handoff_pname = Some(&pid_pname.pname);
-        handoff_pid = pid_pname.pid;
-    }
-
-    let mut mac: [u8; 6] = [0; 6];
-    if link_h_len == ETH_HLEN {
-        mac.copy_from_slice(&pkt.ethh.src_addr);
-    }
     let flags_packed =
         (((proto == ETH_P_IP.to_be()) as u64) << 1) | (((link_h_len == ETH_HLEN) as u64) << 2);
     let eval_res = unsafe { honk_wan_eval_route(raw_skb(ctx), flags_packed) };
@@ -902,6 +868,11 @@ fn wan_egress_udp_route_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
     let mark = ((meta_raw >> 8) & 0xFFFFFFFF) as u32;
     let must = ((meta_raw >> 40) & 1) != 0;
     let trace_id = pkt.trace_id;
+    let handoff_pname: Option<&[u8; TASK_COMM_LEN]> = if pkt.wan_decision_token != 0 {
+        Some(&pkt.handoff_pname)
+    } else {
+        None
+    };
 
     if !is_short_lived_udp_traffic(&pkt.tuples.five) {
         let must_u8 = must as u8;
@@ -920,10 +891,10 @@ fn wan_egress_udp_route_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
             Some(&outbound),
             Some(&mark),
             Some(&must_u8),
-            Some(&mac),
+            Some(&pkt.handoff_mac),
             pkt.tuples.dscp,
             handoff_pname,
-            handoff_pid,
+            pkt.handoff_pid,
             trace_id,
             routing_meta_flags,
         );
@@ -949,7 +920,6 @@ fn wan_egress_udp_route_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
         return verdict;
     }
 
-    stage_handoff_identity(pkt, handoff_pid, handoff_pname, &mac);
     pkt.wan_decision_token = 0;
     Ok(WAN_CONTINUE_UDP_FINISH as c_long)
 }
@@ -1077,7 +1047,17 @@ pub unsafe extern "C" fn honk_wan_egress_tcp(ctx: *mut __sk_buff, is_l2: u32) ->
     }
 
     let verdict = if tcp_publisher.is_fresh() {
-        unsafe { honk_wan_egress_tcp_fresh(ctx, is_l2, tcp_publisher.expected_incarnation) }
+        let proto = tc_ctx.skb.protocol() as u16;
+        let flags_packed =
+            1u64 | (((proto == ETH_P_IP.to_be()) as u64) << 1) | ((u64::from(is_l2 != 0)) << 2);
+        let eval_res = unsafe { honk_wan_eval_route(ctx, flags_packed) };
+        if eval_res == EVAL_ROUTE_BYPASS {
+            TC_ACT_UNSPEC as i32
+        } else if eval_res < 0 {
+            TC_ACT_SHOT as i32
+        } else {
+            unsafe { honk_wan_egress_tcp_fresh(ctx, tcp_publisher.expected_incarnation) }
+        }
     } else {
         unsafe {
             honk_wan_egress_tcp_cached(ctx, tcp_publisher.incarnation, tcp_publisher.syn as u32)

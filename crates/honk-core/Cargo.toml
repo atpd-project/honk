@@ -120,7 +120,7 @@ rustls-platform-verifier.workspace = true
 webpki-root-certs.workspace = true
 
 [features]
-default = ["clash-api", "jemalloc", "rprx", "tailscale"]
+default = ["clash-api", "jemalloc", "native-api", "rprx", "tailscale"]
 # Enable pure-Rust Tailscale/Headscale tailnet support
 tailscale = ["honk-outbound/tailscale", "dep:honk-tailscale"]
 # Enable real eBPF support (requires Linux kernel 6.12+)

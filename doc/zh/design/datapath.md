@@ -27,7 +27,7 @@ flowchart LR
 
 honk 用一个临时线程建立 `daens`：该线程调用 `unshare(CLONE_NEWNET)`，打开 `/proc/thread-self/ns/net`，再把得到的 `OwnedFd` 交回进程。这个 FD 在整个进程生命周期内固定住 `daens`。`/var/run/netns/daens` 只是尽力创建的兼容 bind 挂载，引擎不依靠它持有网络命名空间。
 
-内核支持时，honk 用 rtnetlink 创建 L2 netkit pair `dae0`/`dae0peer`；不支持时回退到 veth pair。随后 honk 通过网络命名空间 FD 把 `dae0peer` 移入 `daens`，再配置链路、地址、邻居、策略规则与路由。两端地址如下：
+内核支持时，honk 用 rtnetlink 创建 L2 netkit pair `dae0`/`dae0peer`；不支持时回退到 veth pair。`dae0peer` 通过网络命名空间 FD 直接创建在 `daens` 中，随后 honk 配置链路、地址、邻居、策略规则与路由。两端地址如下：
 
 | 一侧 | IPv4 | IPv6 |
 | --- | --- | --- |

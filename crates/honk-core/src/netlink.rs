@@ -234,6 +234,20 @@ pub(crate) enum LinkPairKind {
     Veth,
 }
 
+/// The peer's `ifinfomsg` and attributes nested in a pair-creation request.
+fn peer_info(peer: &str, peer_ns: Option<&OwnedFd>) -> Vec<u8> {
+    let mut payload = pod_bytes(&ifinfo(0, 0, 0)).to_vec();
+    put_attr(&mut payload, IFLA_IFNAME, &Attr::Str(peer.to_string()));
+    if let Some(ns) = peer_ns {
+        put_attr(
+            &mut payload,
+            IFLA_NET_NS_FD,
+            &Attr::U32(ns.as_raw_fd() as u32),
+        );
+    }
+    payload
+}
+
 fn netkit_unavailable(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::EOPNOTSUPP)
 }
@@ -367,21 +381,37 @@ impl NlSock {
     }
 
     /// Create an L2 netkit pair when supported, otherwise a veth pair.
+    #[cfg(test)]
     pub(crate) fn add_link_pair(&mut self, name: &str, peer: &str) -> io::Result<LinkPairKind> {
-        match self.add_netkit_pair(name, peer) {
+        self.add_link_pair_in(name, peer, None)
+    }
+
+    /// Like [`Self::add_link_pair`], with the peer created directly in
+    /// `peer_ns`: a later move would close the device and wait on rtnl.
+    pub(crate) fn add_link_pair_in(
+        &mut self,
+        name: &str,
+        peer: &str,
+        peer_ns: Option<&OwnedFd>,
+    ) -> io::Result<LinkPairKind> {
+        match self.add_netkit_pair(name, peer, peer_ns) {
             Ok(()) => Ok(LinkPairKind::Netkit),
             Err(error) if netkit_unavailable(&error) => {
-                self.add_veth_pair(name, peer)?;
+                self.add_veth_pair_in(name, peer, peer_ns)?;
                 Ok(LinkPairKind::Veth)
             }
             Err(error) => Err(error),
         }
     }
 
-    fn add_netkit_pair(&mut self, name: &str, peer: &str) -> io::Result<()> {
+    fn add_netkit_pair(
+        &mut self,
+        name: &str,
+        peer: &str,
+        peer_ns: Option<&OwnedFd>,
+    ) -> io::Result<()> {
         let header = ifinfo(0, 0, 0);
-        let mut peer_payload = pod_bytes(&ifinfo(0, 0, 0)).to_vec();
-        put_attr(&mut peer_payload, IFLA_IFNAME, &Attr::Str(peer.to_string()));
+        let peer_payload = peer_info(peer, peer_ns);
 
         let attrs = [
             (IFLA_IFNAME, Attr::Str(name.to_string())),
@@ -408,10 +438,19 @@ impl NlSock {
     }
 
     /// Create a veth pair (`name` ↔ `peer_name`).
+    #[cfg(test)]
     pub(crate) fn add_veth_pair(&mut self, name: &str, peer: &str) -> io::Result<()> {
+        self.add_veth_pair_in(name, peer, None)
+    }
+
+    fn add_veth_pair_in(
+        &mut self,
+        name: &str,
+        peer: &str,
+        peer_ns: Option<&OwnedFd>,
+    ) -> io::Result<()> {
         let header = ifinfo(0, 0, 0);
-        let mut peer_payload = pod_bytes(&ifinfo(0, 0, 0)).to_vec();
-        put_attr(&mut peer_payload, IFLA_IFNAME, &Attr::Str(peer.to_string()));
+        let peer_payload = peer_info(peer, peer_ns);
 
         let attrs = [
             (IFLA_IFNAME, Attr::Str(name.to_string())),
@@ -446,6 +485,7 @@ impl NlSock {
     }
 
     /// Move a link into the namespace held by `ns_fd`.
+    #[cfg(test)]
     pub(crate) fn set_link_netns_fd(&mut self, ifindex: u32, ns_fd: &OwnedFd) -> io::Result<()> {
         let header = ifinfo(ifindex as i32, 0, 0);
         let fd_no = ns_fd.as_raw_fd() as u32;

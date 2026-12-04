@@ -1677,7 +1677,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                     .join()
                     .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))??;
             }
-            info!("dae0peer moved to daens netns");
+            info!("dae0peer configured in daens netns");
 
             // Attach the sk_lookup program in daens (scoped switch inside
             // the backend).  It overrides socket selection for proxy-bound

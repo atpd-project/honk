@@ -942,6 +942,27 @@ impl SubscriptionSupervisor {
             task: None,
         })
     }
+    /// Attaches the state database store before [`start`], used when the DB
+    /// was opened asynchronously in the background for a config with no initial
+    /// subscriptions.
+    pub(crate) fn set_store(&mut self, store: Option<SubscriptionStore>) {
+        if let Some(state) = self.prepared.as_mut() {
+            if let Some(store) = &store {
+                store.set_enabled(
+                    state
+                        .providers
+                        .values()
+                        .map(|provider| &provider.authorized.subscription),
+                );
+            }
+            #[cfg(feature = "native-api")]
+            {
+                self.caches = store.is_some();
+            }
+            state.store = store;
+        }
+    }
+
     /// Routed fetches wait for this, so it hands over routing before `start`.
     pub(crate) fn route_through(&self, routing: crate::download_route::SharedOutbounds) {
         self.prepared

@@ -41,6 +41,7 @@ impl RealEbpfBackend {
             programs,
             None,
             None,
+            None,
         )
         .await
         .map(|(backend, _)| backend)
@@ -59,25 +60,16 @@ impl RealEbpfBackend {
             &crate::ebpf::interface::InterfacePlan,
             Option<std::thread::JoinHandle<anyhow::Result<()>>>,
         )>,
+        cache_dir: Option<&Path>,
     ) -> anyhow::Result<(Self, Option<bindings::StartupPrebindResult>)> {
+        #[cfg(target_os = "android")]
+        let _ = cache_dir;
         kernel::require_supported()?;
         crate::raise_memlock_rlimit();
         let btf_task = preloaded_btf.unwrap_or_else(super::spawn_kernel_btf_load);
         let ipv6_sockets_available =
             u8::from(crate::netlink::ipv6_socket_available().context("probe IPv6 socket family")?);
         let tc_attach_mode = bindings::detect_tc_attach_mode()?;
-        let btf_wait_t0 = std::time::Instant::now();
-        let preloaded = btf_task
-            .join()
-            .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
-        let btf_wait_ms = btf_wait_t0.elapsed().as_secs_f64() * 1000.0;
-        if preloaded.prevalidated_object != Some((obj.as_ptr() as usize, obj.len())) {
-            layout::validate_object(obj)?;
-        }
-        let kernel_btf = preloaded.kernel_btf;
-        let process_name_offsets = preloaded.process_name_offsets;
-        #[cfg(feature = "native-api")]
-        let receive_trace_offsets = preloaded.receive_trace_offsets;
 
         let dae0_setup = dae0.resolve()?;
         let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
@@ -122,6 +114,33 @@ impl RealEbpfBackend {
             }
         };
 
+        let btf_wait_t0 = std::time::Instant::now();
+        let preloaded = btf_task
+            .join()
+            .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
+        let btf_wait_ms = btf_wait_t0.elapsed().as_secs_f64() * 1000.0;
+        if preloaded.prevalidated_object != Some((obj.as_ptr() as usize, obj.len())) {
+            layout::validate_object(obj)?;
+        }
+        let kernel_btf = preloaded.kernel_btf;
+        let process_name_offsets = preloaded.process_name_offsets;
+        #[cfg(feature = "native-api")]
+        let receive_trace_offsets = preloaded.receive_trace_offsets;
+        #[cfg(not(target_os = "android"))]
+        let (
+            save_cache_dir,
+            cache_obj_sha,
+            cache_vmlinux,
+            cached_pname_mode,
+            cached_use_redirect_peer,
+        ) = (
+            cache_dir.map(Path::to_path_buf).or(preloaded.cache_dir),
+            preloaded.obj_sha256,
+            preloaded.vmlinux_stat,
+            preloaded.cached_pname_mode,
+            preloaded.cached_use_redirect_peer,
+        );
+
         std::fs::create_dir_all(pin_root)?;
         let sequence_pin = pin_root.join(UDP_DECISION_SEQUENCE_MAP);
         if sequence_pin.try_exists()? {
@@ -156,7 +175,14 @@ impl RealEbpfBackend {
         let initial_pname_mode = if cfg!(target_os = "android") || process_name_offsets.is_none() {
             process_name::PnameCaptureMode::Comm
         } else {
-            process_name::PnameCaptureMode::Argv0
+            #[cfg(not(target_os = "android"))]
+            {
+                cached_pname_mode.unwrap_or(process_name::PnameCaptureMode::Argv0)
+            }
+            #[cfg(target_os = "android")]
+            {
+                process_name::PnameCaptureMode::Argv0
+            }
         };
         let mut pname_mode = initial_pname_mode;
         let mut elf_load_ms = 0.0f64;
@@ -197,8 +223,10 @@ impl RealEbpfBackend {
             let mut loader = EbpfLoader::new();
             #[cfg(target_os = "android")]
             loader.override_global("ANDROID_SOCKET_OWNERSHIP", &1u8, true);
+            if let Some(kernel_btf) = &kernel_btf {
+                loader.btf(kernel_btf);
+            }
             loader
-                .btf(&kernel_btf)
                 .override_global("PARAM", &dae_param, true)
                 .override_global("WAN_IFINDEX", &wan_ifindex, true)
                 .override_global("DAE0PEER_IFINDEX", &dae0peer_ifindex, true)
@@ -487,9 +515,32 @@ impl RealEbpfBackend {
             conn_init_ms = format_args!("{conn_init_ms:.1}"),
             "eBPF loaded and attached"
         );
-        let _ = std::thread::Builder::new()
-            .name("honk-btf-drop".into())
-            .spawn(move || drop(kernel_btf));
+        if let Some(kernel_btf) = kernel_btf {
+            let _ = std::thread::Builder::new()
+                .name("honk-btf-drop".into())
+                .spawn(move || drop(kernel_btf));
+        }
+        #[cfg(not(target_os = "android"))]
+        if let Some(dir) = save_cache_dir
+            && !layout::object_has_core_relos(obj)
+            && (cached_pname_mode != Some(pname_mode)
+                || cached_use_redirect_peer != Some(use_redirect_peer != 0))
+        {
+            let vstat = cache_vmlinux.or_else(super::startup_cache::vmlinux_stat);
+            let obj_sha = cache_obj_sha.unwrap_or_else(|| super::startup_cache::object_sha256(obj));
+            if let Some(vstat) = vstat {
+                let entry = super::startup_cache::CachedStartup {
+                    process_name_offsets,
+                    #[cfg(feature = "native-api")]
+                    receive_trace_offsets,
+                    pname_mode: Some(pname_mode),
+                    use_redirect_peer: Some(use_redirect_peer != 0),
+                };
+                let _ = std::thread::Builder::new()
+                    .name("honk-cache-save".into())
+                    .spawn(move || super::startup_cache::save(&dir, vstat, &obj_sha, &entry));
+            }
+        }
 
         // Consumer handles are duplicates; the loader retains the original relocation FDs.
         // Wait on the ringbuf fd with AsyncFd (official aya-log 0.4 pattern).

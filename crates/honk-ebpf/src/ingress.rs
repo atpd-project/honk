@@ -78,7 +78,7 @@ fn finish_lan_redirect(ctx: *mut __sk_buff) -> i32 {
         return TC_ACT_SHOT as i32;
     };
     let pkt = unsafe { &*pkt };
-    unsafe {
+    let prep = unsafe {
         honk_lan_redirect(
             ctx,
             pkt.wan_routing_meta,
@@ -86,6 +86,58 @@ fn finish_lan_redirect(ctx: *mut __sk_buff) -> i32 {
             pkt.wan_decision_token,
             pkt.handoff_pid,
         )
+    };
+    if prep != LAN_CONTINUE_REDIRECT {
+        return prep;
+    }
+    let track = unsafe { honk_lan_publish_redirect(ctx) };
+    if track != 0 {
+        return track;
+    }
+    unsafe { honk_lan_commit_redirect(ctx) }
+}
+
+/// Complete `commit_tcp_intercept` and the final TC redirect/mark exit in a
+/// shallow sibling frame after both auxiliary publications have popped.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_lan_commit_redirect(ctx: *mut __sk_buff) -> i32 {
+    let ctx = tc_context(ctx);
+    let Some(pkt) = PKT_SCRATCH_KEY.get_ptr(0) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let pkt = unsafe { &*pkt };
+    if pkt.handoff_pid == AuxPrep::Publish as u32
+        && !crate::contrack::tcp::commit_tcp_intercept(
+            &pkt.tuples.five,
+            u32::from_be_bytes(pkt.tcph.seq),
+            pkt.incarnation,
+        )
+    {
+        return TC_ACT_SHOT as i32;
+    }
+    let dns_route_mark = pkt.direct_mark_index;
+    if dns_route_mark & NFQUEUE_SIGNATURE_MARK != 0 {
+        // Keep all pieces in the host for native reassembly. TC cb is not
+        // netfilter metadata; the offset-zero skb mark carries DNS authority.
+        ctx.skb.set_mark(dns_route_mark);
+        unsafe { (*raw_skb(&ctx)).priority = pkt.trace_id };
+        return TC_ACT_OK as i32;
+    }
+
+    // Redirect to host-side dae0. The netkit or veth peer delivers it inside
+    // daens as dae0peer, where sk_lookup selects the local TPROXY listener.
+    let param = PARAM.load();
+    // bpf_redirect_peer() bypasses the CPU backlog for paired links.
+    // Requires kernel >= 6.8 (CVE-2025-37959 fix). Userspace verifies the
+    // kernel version before enabling this flag.
+    if param.use_redirect_peer != 0 {
+        unsafe { bpf_redirect_peer(param.dae0_ifindex, 0) as i32 }
+    } else {
+        unsafe { bpf_redirect(param.dae0_ifindex, 0) as i32 }
     }
 }
 
@@ -171,7 +223,7 @@ pub unsafe extern "C" fn honk_lan_redirect(
     let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
         return TC_ACT_SHOT as i32;
     };
-    let pkt = unsafe { &*pkt_ptr };
+    let pkt = unsafe { &mut *pkt_ptr };
     flatten(redirect_lan_packet_to_control_plane(
         &ctx,
         pkt,
@@ -187,7 +239,7 @@ pub unsafe extern "C" fn honk_lan_redirect(
 #[inline(always)]
 fn redirect_lan_packet_to_control_plane(
     ctx: &TcContext,
-    pkt: &ParsedPacket,
+    pkt: &mut ParsedPacket,
     routing_meta_raw: u64,
     policy: AuxPrep,
     decision_token: u32,
@@ -215,6 +267,7 @@ fn redirect_lan_packet_to_control_plane(
     } else {
         0
     };
+    pkt.direct_mark_index = dns_route_mark;
     let dns_fragment = dns_route_mark & NFQUEUE_SIGNATURE_MARK != 0;
     let now = unsafe { bpf_ktime_get_ns() };
 
@@ -279,38 +332,7 @@ fn redirect_lan_packet_to_control_plane(
             .map_err(|_| TC_ACT_SHOT)?;
     }
 
-    if unsafe { honk_lan_publish_redirect(raw_skb(ctx)) } != 0 {
-        return Err(TC_ACT_SHOT);
-    }
-    if policy == AuxPrep::Publish
-        && !crate::contrack::tcp::commit_tcp_intercept(
-            &pkt.tuples.five,
-            u32::from_be_bytes(pkt.tcph.seq),
-            incarnation,
-        )
-    {
-        return Err(TC_ACT_SHOT);
-    }
-
-    if dns_fragment {
-        // Keep all pieces in the host for native reassembly. TC cb is not
-        // netfilter metadata; the offset-zero skb mark carries DNS authority.
-        ctx.skb.set_mark(dns_route_mark);
-        unsafe { (*raw_skb(ctx)).priority = trace_id };
-        return Err(TC_ACT_OK);
-    }
-
-    // Redirect to host-side dae0. The netkit or veth peer delivers it inside
-    // daens as dae0peer, where sk_lookup selects the local TPROXY listener.
-    let param = PARAM.load();
-    // bpf_redirect_peer() bypasses the CPU backlog for paired links.
-    // Requires kernel >= 6.8 (CVE-2025-37959 fix). Userspace verifies the
-    // kernel version before enabling this flag.
-    if param.use_redirect_peer != 0 {
-        Ok(unsafe { bpf_redirect_peer(param.dae0_ifindex, 0) } as c_long)
-    } else {
-        Ok(unsafe { bpf_redirect(param.dae0_ifindex, 0) } as c_long)
-    }
+    Ok(LAN_CONTINUE_REDIRECT as c_long)
 }
 
 /// The client record for a UDP reply with no exact flow record. Replies from

@@ -95,3 +95,66 @@ async fn read_larger_than_inner_chunks() {
         assert!(buf[i * 8..(i + 1) * 8].iter().all(|&b| b == i as u8));
     }
 }
+
+#[tokio::test]
+async fn tls_batch_stream_coalesces_bulk_writes_and_reads_short_records() {
+    use boring::pkey::PKey;
+    use boring::ssl::{SslAcceptor, SslMethod};
+    use boring::x509::X509;
+    use std::io::{Read as _, Write as _};
+
+    let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.self_signed(&key).unwrap();
+
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+    acceptor
+        .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+        .unwrap();
+    acceptor
+        .set_private_key(&PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap())
+        .unwrap();
+    let acceptor = acceptor.build();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let payload: Vec<u8> = (0..131_064usize).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut tls = acceptor.accept(stream).unwrap();
+        let mut got = vec![0u8; expected.len()];
+        tls.read_exact(&mut got).unwrap();
+        assert_eq!(got, expected);
+        tls.write_all(b"pong").unwrap();
+        tls.flush().unwrap();
+    });
+
+    let node = honk_config::node::Node {
+        outbound: honk_config::node::OutboundConfig::Trojan(honk_config::node::TrojanConfig {
+            tls: honk_config::node::TlsOptions {
+                skip_cert_verify: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    node.validate_protocol().unwrap();
+    let connector = build_connector(&node).unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let observed = crate::transport_quality::tcp::ObservedTcp::new(tcp);
+    let tls = connector.connect("localhost", observed).await.unwrap();
+    let mut batch = TlsBatchStream::new(tls);
+
+    batch.write_all(&payload).await.unwrap();
+    batch.flush().await.unwrap();
+
+    let mut reply = [0u8; 32];
+    let n = batch.read(&mut reply).await.unwrap();
+    assert_eq!(&reply[..n], b"pong");
+    server.join().unwrap();
+}

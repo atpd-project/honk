@@ -292,11 +292,40 @@ fn boring_seal_into(
     aad: &[u8],
     out: &mut Vec<u8>,
 ) -> Result<(), aes_gcm::aead::Error> {
-    out.extend_from_slice(plaintext);
-    out.resize(out.len() + 16, 0);
-    let start = out.len() - plaintext.len() - 16;
-    let (body, tag) = out[start..].split_at_mut(plaintext.len());
-    ctx.seal_in_place(nonce, body, tag, aad).map_err(aead_err)?;
+    use foreign_types::ForeignTypeRef as _;
+
+    let need = plaintext
+        .len()
+        .checked_add(16)
+        .ok_or(aes_gcm::aead::Error)?;
+    out.reserve(need);
+    let old_len = out.len();
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+    let mut out_tag_len = need;
+    // SAFETY: `dst` points to `need` writable bytes reserved in `out`, `plaintext`
+    // and `aad` never alias `out`, and `set_len` commits only the `out_tag_len`
+    // bytes initialized by `EVP_AEAD_CTX_seal_scatter`.
+    let ok = unsafe {
+        boring_sys::EVP_AEAD_CTX_seal_scatter(
+            ctx.as_ptr(),
+            std::ptr::null_mut(),
+            dst,
+            &mut out_tag_len,
+            need,
+            nonce.as_ptr(),
+            nonce.len(),
+            std::ptr::null(),
+            0,
+            plaintext.as_ptr(),
+            plaintext.len(),
+            aad.as_ptr(),
+            aad.len(),
+        )
+    };
+    if ok != 1 || out_tag_len != need {
+        return Err(aes_gcm::aead::Error);
+    }
+    unsafe { out.set_len(old_len + out_tag_len) };
     Ok(())
 }
 
@@ -845,10 +874,9 @@ impl MultiTargetTransport for SsUdpTransport {
     }
 }
 
-/// Steady-state relay read batch (64KB = 4 chunks): batched seal/decrypt
-/// without the per-connection memory cost of the old 256KB draft — see
-/// stream.rs for why it is not larger.
-pub(crate) const RELAY_BATCH: usize = 64 * 1024;
+/// Maximum plaintext payload accepted in one bulk stream batch (16 × 0x3FFF).
+/// Aligned to `CHUNK_MAX_LEN` so saturated reads never emit a tiny tail chunk.
+pub(crate) const RELAY_BATCH: usize = 16 * CHUNK_MAX_LEN;
 
 /// Seal `payload` as Shadowsocks chunks into `out` (cleared first). One
 /// allocation-free pass in steady state.
@@ -869,6 +897,8 @@ pub(crate) fn seal_chunks_append(
     payload: &[u8],
     out: &mut Vec<u8>,
 ) -> anyhow::Result<()> {
+    let chunks = payload.len().div_ceil(CHUNK_MAX_LEN);
+    out.reserve(payload.len() + chunks * (2 + 2 * cipher.tag_len()));
     let mut offset = 0;
     while offset < payload.len() {
         let end = (offset + CHUNK_MAX_LEN).min(payload.len());

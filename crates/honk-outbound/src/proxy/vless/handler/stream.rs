@@ -147,6 +147,8 @@ impl DirectIo for EncryptedStream {
     }
 }
 
+impl DirectIo for crate::tls::TlsBatchStream {}
+
 impl DirectIo for Box<dyn AsyncReadWrite> {}
 
 /// Real servers emit the response prefix with the target's first downstream
@@ -256,6 +258,18 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ResponseHeaderStrip<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
     }
 }
 

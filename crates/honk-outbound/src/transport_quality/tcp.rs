@@ -66,6 +66,9 @@ pub(crate) struct ObservedTcp {
     inner: TcpStream,
     pressure: TcpPressure,
     active: bool,
+    stage: Vec<u8>,
+    stage_off: usize,
+    staging: bool,
 }
 
 impl std::os::fd::AsFd for ObservedTcp {
@@ -80,6 +83,8 @@ impl std::os::fd::AsRawFd for ObservedTcp {
     }
 }
 
+const STAGE_RESERVE: usize = 64 * 1024 + 4096;
+
 impl ObservedTcp {
     pub(crate) fn new(inner: TcpStream) -> Self {
         let pressure = TcpPressure::new(&inner);
@@ -87,7 +92,60 @@ impl ObservedTcp {
             inner,
             pressure,
             active: false,
+            stage: Vec::new(),
+            stage_off: 0,
+            staging: false,
         }
+    }
+
+    pub(crate) fn set_staging(&mut self, enabled: bool) {
+        if enabled {
+            self.compact_stage();
+            if self.stage.capacity() < STAGE_RESERVE {
+                self.stage.reserve(STAGE_RESERVE - self.stage.len());
+            }
+        }
+        self.staging = enabled;
+    }
+
+    fn compact_stage(&mut self) {
+        if self.stage_off > 0 {
+            let remaining = self.stage.len() - self.stage_off;
+            self.stage.copy_within(self.stage_off.., 0);
+            self.stage.truncate(remaining);
+            self.stage_off = 0;
+        }
+    }
+
+    pub(crate) fn stage_len(&self) -> usize {
+        self.stage.len() - self.stage_off
+    }
+
+    pub(crate) fn is_staging(&self) -> bool {
+        self.staging
+    }
+
+    pub(crate) fn poll_flush_stage(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while self.stage_off < self.stage.len() {
+            let n = match Pin::new(&mut self.inner).poll_write(cx, &self.stage[self.stage_off..]) {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "tcp stage write zero",
+                    )));
+                }
+                Poll::Ready(Ok(n)) => n,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            };
+            self.stage_off += n;
+            self.observe();
+        }
+        if !self.stage.is_empty() {
+            self.stage.clear();
+            self.stage_off = 0;
+        }
+        Poll::Ready(Ok(()))
     }
 
     pub(crate) fn activate(&mut self) {
@@ -109,6 +167,7 @@ impl ObservedTcp {
             inner,
             pressure,
             active,
+            ..
         } = self;
         (
             inner,
@@ -162,6 +221,13 @@ impl AsyncWrite for ObservedTcp {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if this.staging {
+            this.stage.extend_from_slice(buf);
+            return Poll::Ready(Ok(buf.len()));
+        }
+        if this.stage_off < this.stage.len() {
+            std::task::ready!(this.poll_flush_stage(cx))?;
+        }
         let result = Pin::new(&mut this.inner).poll_write(cx, buf);
         if matches!(&result, Poll::Ready(Ok(n)) if *n > 0) {
             this.observe();
@@ -175,6 +241,17 @@ impl AsyncWrite for ObservedTcp {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if this.staging {
+            let mut total = 0;
+            for slice in bufs {
+                this.stage.extend_from_slice(slice);
+                total += slice.len();
+            }
+            return Poll::Ready(Ok(total));
+        }
+        if this.stage_off < this.stage.len() {
+            std::task::ready!(this.poll_flush_stage(cx))?;
+        }
         let result = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
         if matches!(&result, Poll::Ready(Ok(n)) if *n > 0) {
             this.observe();
@@ -183,15 +260,23 @@ impl AsyncWrite for ObservedTcp {
     }
 
     fn is_write_vectored(&self) -> bool {
-        self.inner.is_write_vectored()
+        !self.staging && self.stage_off == self.stage.len() && self.inner.is_write_vectored()
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+        let this = self.get_mut();
+        if this.stage_off < this.stage.len() {
+            std::task::ready!(this.poll_flush_stage(cx))?;
+        }
+        Pin::new(&mut this.inner).poll_flush(cx)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+        let this = self.get_mut();
+        if this.stage_off < this.stage.len() {
+            std::task::ready!(this.poll_flush_stage(cx))?;
+        }
+        Pin::new(&mut this.inner).poll_shutdown(cx)
     }
 }
 

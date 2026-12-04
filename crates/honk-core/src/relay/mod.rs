@@ -296,8 +296,10 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RelayIo<S> {
 /// [`splice::DRAIN_DEADLINE`] for why the drain must be bounded.
 const DRAIN_DEADLINE: std::time::Duration = splice::DRAIN_DEADLINE;
 
-// A saturated read fits one AnyTLS frame without a one-byte tail.
-const RELAY_BUF_SIZE: usize = u16::MAX as usize;
+// 4 × max AEAD/TLS chunk (0x3FFF = 16,383) = 65,532 (~64 KiB):
+// batches 4 full records per syscall while keeping single-stream encrypt-before-write
+// bubbles 4× smaller so kernel TCP pipelining overlaps with userspace crypto.
+const RELAY_BUF_SIZE: usize = 4 * 0x3fff;
 // Idle and chatty flows keep this small buffer; one saturated read marks a
 // bulk flow, which uses the full frame size until an idle check window passes.
 const RELAY_BUF_MIN: usize = 8 * 1024;
@@ -393,70 +395,113 @@ async fn copy_way<R, W>(
     eof: &tokio::sync::Notify,
     upload: bool,
     park: Option<&Park<'_>>,
+    flush_writer: bool,
 ) -> Result<(), RelayError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    use std::pin::Pin;
+    use std::task::{Poll, ready};
+
     let read_error = |error| RelayError::new(error, upload);
     let write_error = |error| RelayError::new(error, !upload);
     // Sniffing or protocol setup may already have buffered bytes before the
     // relay starts, independently of bytes read by this copy loop.
-    wr.flush().await.map_err(write_error)?;
-    {
+    if flush_writer {
+        wr.flush().await.map_err(write_error)?;
+    }
+    let parked = {
         let mut buffer = vec![0; RELAY_BUF_MIN];
+        let mut pos = 0usize;
+        let mut len = 0usize;
         let mut idle_shrink: Option<IdleShrink> = None;
-        let mut n = 0;
-        loop {
-            if park.is_some_and(|park| park.take(upload)) {
-                return Ok(());
-            }
-            let read = std::future::poll_fn(|cx| {
-                use std::pin::Pin;
-                use std::task::{Poll, ready};
+        let mut read_total = 0u64;
+        let mut write_total = 0u64;
+        let mut need_flush = false;
+        let mut promote_bulk = false;
+
+        std::future::poll_fn(|cx| {
+            loop {
+                while pos < len {
+                    match Pin::new(&mut *wr).poll_write(cx, &buffer[pos..len]) {
+                        Poll::Ready(Ok(0)) => {
+                            return Poll::Ready(Err(write_error(
+                                std::io::ErrorKind::WriteZero.into(),
+                            )));
+                        }
+                        Poll::Ready(Ok(written)) => {
+                            need_flush = true;
+                            pos += written;
+                            write_total += written as u64;
+                            progress.written.store(write_total, Ordering::Relaxed);
+                        }
+                        Poll::Ready(Err(error)) => return Poll::Ready(Err(write_error(error))),
+                        Poll::Pending => return Poll::Pending,
+                    }
+                }
+                pos = 0;
+                len = 0;
+
+                if promote_bulk {
+                    buffer = vec![0; RELAY_BUF_SIZE];
+                    promote_bulk = false;
+                }
 
                 let mut chunk = tokio::io::ReadBuf::new(&mut buffer);
                 match Pin::new(&mut *rd).poll_read(cx, &mut chunk) {
-                    Poll::Ready(result) => {
+                    Poll::Ready(Ok(())) => {
                         if let Some(park) = park {
                             park.set_waiting(upload, false);
                         }
-                        Poll::Ready(result.map(|()| chunk.filled().len()).map_err(read_error))
+                        let read = chunk.filled().len();
+                        if read == 0 {
+                            eof.notify_one();
+                            return Poll::Ready(Ok(false));
+                        }
+                        len = read;
+                        read_total += read as u64;
+                        progress.read.store(read_total, Ordering::Relaxed);
+                        if read == buffer.len() && read < RELAY_BUF_SIZE {
+                            promote_bulk = true;
+                        }
+                    }
+                    Poll::Ready(Err(error)) => {
+                        if let Some(park) = park {
+                            park.set_waiting(upload, false);
+                        }
+                        return Poll::Ready(Err(read_error(error)));
                     }
                     Poll::Pending => {
-                        // copy_buf waits here without flushing buffered protocol writes.
-                        let flushed = Pin::new(&mut *wr).poll_flush(cx);
-                        if let Some(park) = park {
-                            park.set_waiting(upload, matches!(flushed, Poll::Ready(Ok(()))));
+                        if need_flush && flush_writer {
+                            // copy_buf waits here without flushing buffered protocol writes.
+                            let flushed = Pin::new(&mut *wr).poll_flush(cx);
+                            if let Some(park) = park {
+                                park.set_waiting(upload, matches!(flushed, Poll::Ready(Ok(()))));
+                            }
+                            ready!(flushed).map_err(write_error)?;
+                            need_flush = false;
                         }
-                        ready!(flushed).map_err(write_error)?;
-                        poll_idle_shrink(&mut idle_shrink, &mut buffer, n, cx);
-                        Poll::Pending
+                        if let Some(park) = park {
+                            if park.take(upload) {
+                                return Poll::Ready(Ok(true));
+                            }
+                            park.set_waiting(upload, true);
+                        }
+                        poll_idle_shrink(&mut idle_shrink, &mut buffer, read_total, cx);
+                        return Poll::Pending;
                     }
                 }
-            })
-            .await?;
-            if read == 0 {
-                eof.notify_one();
-                break;
             }
-            progress.read.store(n + read as u64, Ordering::Relaxed);
-            let mut rest = &buffer[..read];
-            while !rest.is_empty() {
-                let written = wr.write(rest).await.map_err(write_error)?;
-                if written == 0 {
-                    return Err(write_error(std::io::ErrorKind::WriteZero.into()));
-                }
-                rest = &rest[written..];
-                n += written as u64;
-                progress.written.store(n, Ordering::Relaxed);
-            }
-            if read == buffer.len() && read < RELAY_BUF_SIZE {
-                buffer = vec![0; RELAY_BUF_SIZE];
-            }
-        }
+        })
+        .await?
+    };
+    if parked {
+        return Ok(());
     }
-    wr.flush().await.map_err(write_error)?;
+    if flush_writer {
+        wr.flush().await.map_err(write_error)?;
+    }
     wr.shutdown().await.map_err(write_error)
 }
 
@@ -540,9 +585,9 @@ where
                 progress.on_transfer,
                 true,
             );
-            copy_halves(cr, cw, pr, pw, None).await
+            copy_halves(cr, cw, pr, pw, None, true, false).await
         }
-        None => copy_halves(cr, cw, pr, pw, None).await,
+        None => copy_halves(cr, cw, pr, pw, None, true, false).await,
     };
 
     let _ = client.shutdown().now_or_never();
@@ -563,7 +608,7 @@ where
 {
     let (cr, cw) = tokio::io::split(client);
     let (pr, pw) = tokio::io::split(proxy);
-    copy_halves(cr, cw, pr, pw, park).await
+    copy_halves(cr, cw, pr, pw, park, true, true).await
 }
 
 async fn copy_halves<CR, CW, PR, PW>(
@@ -572,6 +617,8 @@ async fn copy_halves<CR, CW, PR, PW>(
     mut pr: PR,
     mut pw: PW,
     park: Option<&Park<'_>>,
+    flush_c2p: bool,
+    flush_p2c: bool,
 ) -> Result<(u64, u64), RelayError>
 where
     CR: AsyncRead + Unpin,
@@ -582,28 +629,98 @@ where
     let upload = CopyProgress::default();
     let download = CopyProgress::default();
     let eof = tokio::sync::Notify::new();
-    let c2p = copy_way(&mut cr, &mut pw, &upload, &eof, true, park);
-    let p2c = copy_way(&mut pr, &mut cw, &download, &eof, false, park);
-    tokio::pin!(c2p, p2c);
-    let parked = || park.is_some_and(Park::taken);
-    let copy = async {
-        tokio::select! {
-            result = &mut c2p => {
-                result?;
-                if !parked() { p2c.await?; }
-            }
-            result = &mut p2c => {
-                result?;
-                if !parked() { c2p.await?; }
-            }
-        }
-        Ok::<(), RelayError>(())
-    };
     let cutoff = async {
         // Reset the idle budget only for byte movement at the copy boundary.
         eof.notified().await;
         drain::drain_copy_idle(&upload, &download).await;
     };
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU8;
+    use std::task::{Poll, Waker};
+
+    const C2P_READY: u8 = 1 << 0;
+    const P2C_READY: u8 = 1 << 1;
+
+    // Per-direction wakers: a wake on one socket polls only that direction,
+    // so an idle TLS side is not re-polled (an `SSL_read` FFI round trip)
+    // for every wake on the other.
+    struct HalfWakeState {
+        ready: AtomicU8,
+        parent: futures::task::AtomicWaker,
+    }
+
+    struct HalfWaker {
+        bit: u8,
+        state: Arc<HalfWakeState>,
+    }
+
+    impl std::task::Wake for HalfWaker {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            if self.state.ready.fetch_or(self.bit, Ordering::AcqRel) == 0 {
+                self.state.parent.wake();
+            }
+        }
+    }
+
+    let taken = || park.is_some_and(Park::taken);
+    let c2p = copy_way(&mut cr, &mut pw, &upload, &eof, true, park, flush_c2p);
+    let p2c = copy_way(&mut pr, &mut cw, &download, &eof, false, park, flush_p2c);
+    tokio::pin!(c2p, p2c);
+    let state = Arc::new(HalfWakeState {
+        ready: AtomicU8::new(C2P_READY | P2C_READY),
+        parent: futures::task::AtomicWaker::new(),
+    });
+    let waker_c2p = Waker::from(Arc::new(HalfWaker {
+        bit: C2P_READY,
+        state: Arc::clone(&state),
+    }));
+    let waker_p2c = Waker::from(Arc::new(HalfWaker {
+        bit: P2C_READY,
+        state: Arc::clone(&state),
+    }));
+    let mut c2p_done = false;
+    let mut p2c_done = false;
+    let copy = std::future::poll_fn(|cx| {
+        state.parent.register(cx.waker());
+        let mut spins = 0u8;
+        loop {
+            let bits = state.ready.swap(0, Ordering::AcqRel);
+            if bits == 0 {
+                return Poll::Pending;
+            }
+            if (bits & C2P_READY) != 0 && !c2p_done {
+                let mut cx_c2p = std::task::Context::from_waker(&waker_c2p);
+                if let Poll::Ready(result) = c2p.as_mut().poll(&mut cx_c2p) {
+                    result?;
+                    c2p_done = true;
+                    if p2c_done || taken() {
+                        return Poll::Ready(Ok::<(), RelayError>(()));
+                    }
+                }
+            }
+            if (bits & P2C_READY) != 0 && !p2c_done {
+                let mut cx_p2c = std::task::Context::from_waker(&waker_p2c);
+                if let Poll::Ready(result) = p2c.as_mut().poll(&mut cx_p2c) {
+                    result?;
+                    p2c_done = true;
+                    if c2p_done || taken() {
+                        return Poll::Ready(Ok::<(), RelayError>(()));
+                    }
+                }
+            }
+            spins += 1;
+            if spins >= 2 {
+                if state.ready.load(Ordering::Acquire) != 0 {
+                    cx.waker().wake_by_ref();
+                }
+                return Poll::Pending;
+            }
+        }
+    });
     // A pending codec can exhaust the copy task's budget before the timer is polled.
     tokio::select! {
         biased;
@@ -698,8 +815,8 @@ mod tests {
             }
         }
 
-        let payload: Vec<u8> = (0..3 * u16::MAX as usize).map(|n| n as u8).collect();
-        for limit in [u16::MAX as usize, 4093] {
+        let payload: Vec<u8> = (0..3 * RELAY_BUF_SIZE).map(|n| n as u8).collect();
+        for limit in [RELAY_BUF_SIZE, 4093] {
             let mut source = payload.as_slice();
             let mut writer = FramedWriter {
                 bytes: Vec::new(),
@@ -715,13 +832,14 @@ mod tests {
                 &tokio::sync::Notify::new(),
                 true,
                 None,
+                true,
             )
             .await
             .unwrap();
             assert_eq!(writer.bytes, payload);
             let len = payload.len() as u64;
             assert_eq!(progress.snapshot(), (len, len));
-            if limit == u16::MAX as usize {
+            if limit == RELAY_BUF_SIZE {
                 // One small frame while the flow proves itself bulk, then full ones.
                 let sizes = &writer.sizes;
                 assert_eq!(sizes[0], RELAY_BUF_MIN);
@@ -771,6 +889,7 @@ mod tests {
             &tokio::sync::Notify::new(),
             true,
             None,
+            true,
         )
         .await
         .unwrap();
@@ -863,6 +982,7 @@ mod tests {
             &tokio::sync::Notify::new(),
             true,
             None,
+            true,
         )
         .await
         .unwrap();

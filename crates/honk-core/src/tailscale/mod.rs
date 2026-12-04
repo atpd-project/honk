@@ -689,6 +689,7 @@ impl TailscaleManager {
                 advertise_exit_node: ts.advertise_exit_node,
                 advertise_routes: ts.advertise_routes.clone(),
                 advertise_tags: ts.advertise_tags.clone(),
+                client_version: Some(env!("HONK_VERSION").to_owned()),
             };
             let transport = transport_factory(ts);
             let inbound_handler: Option<Arc<dyn TailscaleInboundHandler>> =

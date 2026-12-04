@@ -502,20 +502,6 @@ replaces PKI.
   bundle that `SslConnector::builder` parses by default. A dial therefore parses
   no certificates, and a live connection pins no private CA copy.
 
-### Kernel TLS transmit
-
-On Linux, a TLS 1.3 stream that reaches `TlsBatchStream` (plain TLS, ECH and
-REALITY without Vision) hands its client write key to the kernel right after
-the handshake (`TCP_ULP "tls"` + `TLS_TX`, AES-128/256-GCM or
-ChaCha20-Poly1305). Application writes then go to the socket as plaintext and
-the kernel seals the records; reads stay on BoringSSL. The secret comes from the
-keylog callback because BoringSSL has no C getter for TLS 1.3 traffic secrets.
-Without the `tls` module, on another cipher or TLS 1.2, or on Android, the
-userspace path stays. Limits: a peer KeyUpdate that requests an update is never
-answered (BoringSSL would send the reply on a later `SSL_write`), so the client
-keeps its send key; a BoringSSL alert after the switch fails the connection
-instead of reaching the wire; upload byte accounting counts plaintext. Shutdown sends close_notify as a kernel alert record, then the FIN.
-
 ### Process-wide TLS profile
 
 `tls_implementation = "utls"` enables the one implemented Chrome-oriented

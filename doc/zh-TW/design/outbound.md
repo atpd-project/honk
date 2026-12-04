@@ -425,10 +425,6 @@ REALITY；REALITY 用自己的握手後檢查替代 PKI。
 
 `build_connector` 和 `build_reality_connector` 返回共享的 BoringSSL context。每種組合各有一個 context：REALITY、是否驗證、pin、ALPN 覆蓋、Chrome 模式。它們儲存在行程級快取裡，達到 128 種組合時清空重建。每個 context 持有行程級 webpki 信任庫，不用 `SslConnector::builder` 預設解析的系統 CA 證書包。因此撥號不再解析證書，存活連線也不會各自佔用一份 CA 副本。
 
-### 核心 TLS 傳送
-
-在 Linux 上，進入 `TlsBatchStream` 的 TLS 1.3 串流（一般 TLS、ECH 以及不帶 Vision 的 REALITY）在交握後立即把用戶端寫入金鑰交給核心（`TCP_ULP "tls"` + `TLS_TX`，AES-128/256-GCM 或 ChaCha20-Poly1305）。之後應用程式寫入以明文進入 socket，由核心封裝記錄；讀取仍走 BoringSSL。BoringSSL 沒有取得 TLS 1.3 流量金鑰的 C 介面，因此金鑰來自 keylog 回呼。沒有 `tls` 模組、使用其他加密套件或 TLS 1.2、或執行在 Android 上時維持使用者空間路徑。限制：對端要求更新的 KeyUpdate 不會得到回應（BoringSSL 會在下一次 `SSL_write` 時才送出），用戶端繼續使用原傳送金鑰；切換後 BoringSSL 的 alert 會讓連線失敗而不會寫到線路上；上行位元組統計以明文計數。關閉時先以核心 alert 記錄送出 close_notify，再送出 FIN。
-
 ### 行程級 TLS profile
 
 `tls_implementation = "utls"` 在行程範圍內啟用目前唯一實作的 Chrome-oriented 模

@@ -209,7 +209,32 @@ fn observe_binding(
     }
 }
 
-/// The dae0 ingress link: TCX FdLink or netlink clsact filter.
+/// The dae0 ingress link: TCX FdLink/OwnedFd or netlink clsact filter.
+fn verify_tcx_link_info(
+    ifindex: u32,
+    program_id: u32,
+    link_id: u32,
+    programs: &[DatapathProgram],
+) -> anyhow::Result<DatapathAttachment> {
+    let program = programs
+        .iter()
+        .find(|program| program.id == program_id)
+        .ok_or_else(|| anyhow::anyhow!("hook program is not owned"))?;
+    let verified = bindings::query_chain(ifindex, Direction::Ingress)
+        .map_err(|error| anyhow::anyhow!("query TCX chain: {error}"))?
+        .contains_link(link_id);
+    Ok(DatapathAttachment {
+        program: program.name.clone(),
+        interface: "dae0".to_owned(),
+        egress: false,
+        state: if verified {
+            DatapathCheck::Verified
+        } else {
+            DatapathCheck::Absent
+        },
+    })
+}
+
 fn observe_dae0(
     link: &InternalTcLink,
     programs: &[DatapathProgram],
@@ -219,23 +244,12 @@ fn observe_dae0(
         InternalTcLink::Tcx(link) => {
             let fd: &FdLink = link.try_into()?;
             let info = fd.info()?;
-            let program = programs
-                .iter()
-                .find(|program| program.id == info.program_id())
-                .ok_or_else(|| anyhow::anyhow!("hook program is not owned"))?;
-            let verified = bindings::query_chain(ifindex, Direction::Ingress)
-                .map_err(|error| anyhow::anyhow!("query TCX chain: {error}"))?
-                .contains_link(info.id());
-            Ok(DatapathAttachment {
-                program: program.name.clone(),
-                interface: "dae0".to_owned(),
-                egress: false,
-                state: if verified {
-                    DatapathCheck::Verified
-                } else {
-                    DatapathCheck::Absent
-                },
-            })
+            verify_tcx_link_info(ifindex, info.program_id(), info.id(), programs)
+        }
+        InternalTcLink::TcxFd(fd) => {
+            let info = bindings::link_info(fd.as_raw_fd())
+                .map_err(|error| anyhow::anyhow!("read TCX link info: {error}"))?;
+            verify_tcx_link_info(ifindex, info.program_id, info.id, programs)
         }
         InternalTcLink::Clsact {
             ifindex: held_ifindex,

@@ -36,7 +36,7 @@ pub(crate) async fn start_interfaces(
         obj,
         pin_root,
         tproxy_port,
-        dae0,
+        crate::daens::Dae0Source::Ready(dae0),
         lan,
         wan,
         degradations,
@@ -52,7 +52,7 @@ pub(crate) async fn start_interfaces_with_btf(
     obj: &[u8],
     pin_root: &Path,
     tproxy_port: u16,
-    dae0: &crate::daens::Dae0Setup,
+    dae0: crate::daens::Dae0Source<'_>,
     lan: &[String],
     wan: &[String],
     degradations: &Degradations,
@@ -67,7 +67,7 @@ pub(crate) async fn start_interfaces_with_btf(
     })?;
     let mut plan = interface::plan(lan, wan, &topology);
     write_sysctls(&mut state, &plan, &topology);
-    let mut backend = RealEbpfBackend::load_with_btf(
+    let (mut backend, prebound) = RealEbpfBackend::load_with_btf(
         obj,
         pin_root,
         tproxy_port,
@@ -75,11 +75,12 @@ pub(crate) async fn start_interfaces_with_btf(
         interface::local_ip(&plan),
         &interface::initial_programs(&plan, !lan.is_empty()),
         preloaded_btf,
+        Some((&plan, daens_setup)),
     )
     .await?;
 
     let bind_t0 = std::time::Instant::now();
-    let mut report = backend.bind_interfaces_with_daens(&plan, &topology, daens_setup)?;
+    let mut report = backend.bind_interfaces_with_daens(&plan, &topology, None, prebound)?;
     if report.topology_changed {
         match read_topology(interface::any_auto(lan, wan)) {
             Ok(current) => {

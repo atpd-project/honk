@@ -45,7 +45,6 @@ impl RealEbpfBackend {
         preloaded_btf: Option<super::KernelBtfTask>,
     ) -> anyhow::Result<Self> {
         kernel::require_supported()?;
-        layout::validate_object(obj)?;
         crate::raise_memlock_rlimit();
         let btf_task = preloaded_btf.unwrap_or_else(super::spawn_kernel_btf_load);
         let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
@@ -58,6 +57,9 @@ impl RealEbpfBackend {
             .join()
             .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
         let btf_wait_ms = btf_wait_t0.elapsed().as_secs_f64() * 1000.0;
+        if preloaded.prevalidated_object != Some((obj.as_ptr() as usize, obj.len())) {
+            layout::validate_object(obj)?;
+        }
         let kernel_btf = preloaded.kernel_btf;
         let process_name_offsets = preloaded.process_name_offsets;
         #[cfg(feature = "native-api")]

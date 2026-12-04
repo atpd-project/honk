@@ -44,7 +44,7 @@ pub struct ConntrackArgs {
     padding: [u8; 2],
     pname: [u8; TASK_COMM_LEN],
     trace_id: u32,
-    incarnation: u64,
+    pub(crate) incarnation: u64,
     tcp_syn_isn: u32,
     tcp_padding: [u8; 4],
 }

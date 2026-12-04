@@ -185,7 +185,7 @@ pub unsafe extern "C" fn honk_lan_publish_redirect(ctx: *mut __sk_buff) -> i32 {
         };
         let scratch = unsafe { &mut *scratch };
         scratch.redirect_key = redirect_tuple;
-        unsafe { ptr::write_bytes(&mut scratch.redirect, 0, 1) };
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut scratch.redirect) };
         scratch.redirect.ifindex = unsafe { (*raw_skb(&ctx)).ifindex };
         scratch.redirect.smac.copy_from_slice(&pkt.ethh.src_addr);
         scratch.redirect.dmac.copy_from_slice(&pkt.ethh.dst_addr);
@@ -311,7 +311,7 @@ fn redirect_lan_packet_to_control_plane(
         let scratch = UDP_DECISION_SCRATCH_MAP.get_ptr_mut(0).ok_or(TC_ACT_SHOT)?;
         let scratch = unsafe { &mut *scratch };
         let handoff = &mut scratch.handoff;
-        unsafe { ptr::write_bytes(handoff, 0, 1) };
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(handoff) };
         handoff.last_seen_ns = now;
         handoff.routing_generation = if routing_generation != 0 {
             routing_generation
@@ -556,7 +556,9 @@ fn pass_through_classified(ctx: &TcContext) -> Verdict {
 /// ambiguous FIB result stays on the transparent routing path.
 #[inline(always)]
 fn wildcard_socket_destination_is_local(ctx: &TcContext, pkt: &ParsedPacket) -> bool {
-    let mut fib: BpfFibLookup = unsafe { mem::zeroed() };
+    let mut fib_slot = mem::MaybeUninit::<BpfFibLookup>::uninit();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(fib_slot.as_mut_ptr()) };
+    let mut fib = unsafe { fib_slot.assume_init() };
     fib.family = if pkt.ethh.ether_type == ETH_P_IP.to_be() {
         AF_INET
     } else {
@@ -1296,8 +1298,11 @@ fn do_tproxy_wan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     }
 
     if pkt.l4proto == IPPROTO_TCP {
-        let mut reversed_key: TuplesKey = unsafe { mem::zeroed() };
-        crate::contrack::copy_reversed_tuples(&pkt.tuples.five, &mut reversed_key);
+        let mut reversed_slot = mem::MaybeUninit::<TuplesKey>::uninit();
+        unsafe {
+            crate::contrack::init_reversed_tuples(&pkt.tuples.five, reversed_slot.as_mut_ptr())
+        };
+        let reversed_key = unsafe { reversed_slot.assume_init() };
         let tcp_publisher = crate::contrack::tcp::TcpPublisher::new(&reversed_key);
         let seen = crate::contrack::tcp::mark_tcp_seen(
             &reversed_key,
@@ -1322,8 +1327,11 @@ fn do_tproxy_wan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
             return Err(TC_ACT_UNSPEC);
         }
 
-        let mut reversed_key: TuplesKey = unsafe { mem::zeroed() };
-        crate::contrack::copy_reversed_tuples(&pkt.tuples.five, &mut reversed_key);
+        let mut reversed_slot = mem::MaybeUninit::<TuplesKey>::uninit();
+        unsafe {
+            crate::contrack::init_reversed_tuples(&pkt.tuples.five, reversed_slot.as_mut_ptr())
+        };
+        let reversed_key = unsafe { reversed_slot.assume_init() };
         if !crate::contrack::udp::reverse_udp_available(&reversed_key, true) {
             return Err(TC_ACT_SHOT);
         }
@@ -1470,8 +1478,9 @@ unsafe fn honk_dae0_resolve_reply(
 ) -> i32 {
     let pkt = unsafe { &*pkt_ptr };
     let entry = unsafe { &mut *entry_out };
-    let mut canonical: TuplesKey = unsafe { mem::zeroed() };
-    crate::contrack::copy_reversed_tuples(&pkt.tuples.five, &mut canonical);
+    let mut canonical_slot = mem::MaybeUninit::<TuplesKey>::uninit();
+    unsafe { crate::contrack::init_reversed_tuples(&pkt.tuples.five, canonical_slot.as_mut_ptr()) };
+    let canonical = unsafe { canonical_slot.assume_init() };
     let now = unsafe { bpf_ktime_get_ns() };
     let mut lc_snapshot = crate::flow::ConnLifecycle {
         incarnation: 0,
@@ -1522,7 +1531,9 @@ fn do_tproxy_dae0_ingress(ctx: &TcContext) -> Verdict {
         return Err(TC_ACT_UNSPEC);
     }
 
-    let mut entry: RedirectEntry = unsafe { mem::zeroed() };
+    let mut entry_slot = mem::MaybeUninit::<RedirectEntry>::uninit();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(entry_slot.as_mut_ptr()) };
+    let mut entry = unsafe { entry_slot.assume_init() };
     match unsafe { honk_dae0_resolve_reply(pkt, &mut entry) } {
         DAE0_REPLY_HIT => crate::stats::count_rx(ctx, entry.outbound),
         DAE0_REPLY_CLIENT => {}

@@ -76,6 +76,7 @@ pub(crate) async fn start_interfaces_with_btf(
     )
     .await?;
 
+    let bind_t0 = std::time::Instant::now();
     let mut report = backend.bind_interfaces(&plan, &topology);
     if report.topology_changed {
         match read_topology(interface::any_auto(lan, wan)) {
@@ -88,6 +89,10 @@ pub(crate) async fn start_interfaces_with_btf(
             Err(error) => state.step_failed(ReconcileStep::Topology, &error),
         }
     }
+    tracing::info!(
+        bind_ms = format_args!("{:.1}", bind_t0.elapsed().as_secs_f64() * 1000.0),
+        "Startup interface binding finished"
+    );
     let owned: Vec<_> = backend
         .owned_bindings()
         .map(|binding| binding.key())

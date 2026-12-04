@@ -702,6 +702,19 @@ def write_singbox_config(
     path.write_text(json.dumps(cfg))
 
 
+def print_verifier_cost(name: str) -> None:
+    """Prints per-program verifier work, the main cold-start cost."""
+    res = run_cmd(["sudo", "bpftool", "--json", "prog", "show"], check=False)
+    if res.returncode != 0:
+        print(f"verifier-cost {name}: bpftool unavailable: {res.stderr.strip()[-200:]}", flush=True)
+        return
+    progs = sorted(json.loads(res.stdout), key=lambda p: -p.get("verified_insns", 0))
+    for prog in progs[:20]:
+        print(f"verifier-cost {name}: {prog.get('name', '?'):24} type={prog.get('type', '?'):16} "
+              f"verified_insns={prog.get('verified_insns', '?'):>8} xlated={prog.get('bytes_xlated', '?')}",
+              flush=True)
+
+
 def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
     t0 = time.monotonic()
     deadline = t0 + 20.0
@@ -959,6 +972,8 @@ def benchmark_scenario(
     try:
         ready_ms = wait_proxy_ready(proc, log_path)
         result["cold_start_ms"] = round(ready_ms, 1)
+        if engine == "honk":
+            print_verifier_cost(name)
         sampler.phase = "idle_startup"
         time.sleep(2.0)
         result["idle_startup"] = sampler.summarize_phase("idle_startup")

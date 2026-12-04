@@ -704,15 +704,21 @@ def write_singbox_config(
 
 def print_verifier_cost(name: str) -> None:
     """Prints per-program verifier work, the main cold-start cost."""
-    res = run_cmd(["sudo", "bpftool", "--json", "prog", "show"], check=False)
+    res = run_cmd(["sudo", "bpftool", "prog", "show"], check=False)
     if res.returncode != 0:
         print(f"verifier-cost {name}: bpftool unavailable: {res.stderr.strip()[-200:]}", flush=True)
         return
-    progs = sorted(json.loads(res.stdout), key=lambda p: -p.get("verified_insns", 0))
-    for prog in progs[:20]:
-        print(f"verifier-cost {name}: {prog.get('name', '?'):24} type={prog.get('type', '?'):16} "
-              f"verified_insns={prog.get('verified_insns', '?'):>8} xlated={prog.get('bytes_xlated', '?')}",
-              flush=True)
+    # Plain output: "<id>: <type>  name <name> ..." then indented detail lines
+    # that carry "xlated <n>B" and "verified_insns <n>".
+    for block in re.split(r"\n(?=\d+: )", res.stdout.strip()):
+        head = block.splitlines()[0]
+        if " name sd_" in head:
+            continue
+        xlated = re.search(r"xlated (\d+)B", block)
+        verified = re.search(r"verified_insns (\d+)", block)
+        print(f"verifier-cost {name}: {head.strip()[:80]} "
+              f"xlated={xlated.group(1) if xlated else '?'} "
+              f"verified_insns={verified.group(1) if verified else '?'}", flush=True)
 
 
 def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:

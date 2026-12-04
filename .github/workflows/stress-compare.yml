@@ -105,7 +105,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
             clang cmake gcc iproute2 iperf3 libclang-dev llvm nginx-light nftables \
-            openssl python3-matplotlib wrk zstd
+            openssl python3-matplotlib strace wrk zstd
           tool_cache="$RUNNER_TEMP/tool-cache"
           mkdir -p "$tool_cache"
           # Static bpftool for per-program verifier cost (Ubuntu only ships a kernel-specific wrapper).

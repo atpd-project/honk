@@ -947,6 +947,57 @@ print(json.dumps({{"opened": opened}}))
     return {"opened": opened, "hold": hold_stats, "after_12s_recovery": rec_stats}
 
 
+def cleanup_proxy_ns() -> None:
+    """Removes leftover nft tables/sb_tun0/dae0/TC qdiscs/bpf pins in ns_proxy between A/B runs."""
+    for cleanup_cmd in (
+        ["nft", "flush", "ruleset"],
+        ["ip", "link", "del", "sb_tun0"],
+        ["ip", "link", "del", "dae0"],
+        ["tc", "qdisc", "del", "dev", "p_lan0", "clsact"],
+        ["tc", "qdisc", "del", "dev", "p_wan0", "clsact"],
+    ):
+        subprocess.run(ns_cmd("ns_proxy", cleanup_cmd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for pin_pattern in ("sing-box*", "stress_*"):
+        for pin_path in Path("/sys/fs/bpf").glob(pin_pattern):
+            shutil.rmtree(pin_path, ignore_errors=True)
+
+
+BPF_SYSCALL_RE = re.compile(r"bpf\((BPF_[A-Z_]+),(.*)\) += (-?\d+).*<([\d.]+)>$")
+
+
+def profile_honk_bpf_syscalls(cmd: list[str], workdir: Path) -> None:
+    """One extra honk cold start under strace, timing each bpf(2) call by map/program name."""
+    log_path = workdir / "honk_bpf_profile.log"
+    trace_path = workdir / "honk_bpf_profile.strace"
+    with open(log_path, "w") as log_fh:
+        proc = subprocess.Popen(ns_cmd("ns_proxy", cmd), stdout=log_fh, stderr=subprocess.STDOUT, text=True)
+        try:
+            ready_ms = wait_proxy_ready(proc, log_path)
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            cleanup_proxy_ns()
+    totals: dict[str, list[float]] = {}
+    calls: list[tuple[float, str, str]] = []
+    for line in trace_path.read_text().splitlines():
+        m = BPF_SYSCALL_RE.search(line)
+        if not m:
+            continue
+        cmd_name, args, secs = m.group(1), m.group(2), float(m.group(4))
+        name = re.search(r'(?:map_name|prog_name)="([^"]*)"', args)
+        totals.setdefault(cmd_name, []).append(secs)
+        calls.append((secs, cmd_name, name.group(1) if name else ""))
+    print(f"bpf-profile: cold_start_ms={ready_ms:.1f} (under strace)", flush=True)
+    for cmd_name, secs in sorted(totals.items(), key=lambda kv: -sum(kv[1])):
+        print(f"bpf-profile: {cmd_name} n={len(secs)} total_ms={sum(secs) * 1000:.2f}", flush=True)
+    for secs, cmd_name, name in sorted(calls, reverse=True)[:25]:
+        print(f"bpf-profile: top {cmd_name} {name or '-'} ms={secs * 1000:.2f}", flush=True)
+
+
 def benchmark_scenario(
     *,
     name: str,
@@ -1023,18 +1074,7 @@ def benchmark_scenario(
                 proc.kill()
                 proc.wait()
         log_fh.close()
-        # Clean leftover nft tables/sb_tun0/dae0/TC qdiscs/bpf pins in ns_proxy between A/B runs
-        for cleanup_cmd in (
-            ["nft", "flush", "ruleset"],
-            ["ip", "link", "del", "sb_tun0"],
-            ["ip", "link", "del", "dae0"],
-            ["tc", "qdisc", "del", "dev", "p_lan0", "clsact"],
-            ["tc", "qdisc", "del", "dev", "p_wan0", "clsact"],
-        ):
-            subprocess.run(ns_cmd("ns_proxy", cleanup_cmd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for pin_pattern in ("sing-box*", "stress_*"):
-            for pin_path in Path("/sys/fs/bpf").glob(pin_pattern):
-                shutil.rmtree(pin_path, ignore_errors=True)
+        cleanup_proxy_ns()
 
     all_pts = sampler.samples
     if len(all_pts) < 5:
@@ -1292,6 +1332,21 @@ def main() -> int:
             )
             scenarios.append(res)
             csv_rows.extend(pts)
+
+        honk_profile_cmd = [
+            "sh", "-c",
+            "set -e; "
+            "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+            "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+            "rm -rf /sys/fs/bpf/stress_profile && mkdir -p /sys/fs/bpf/stress_profile; "
+            f"exec strace -f --seccomp-bpf -T -e trace=bpf -o '{workdir / 'honk_bpf_profile.strace'}' "
+            f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+            "--bpf-pin-root /sys/fs/bpf/stress_profile",
+        ]
+        try:
+            profile_honk_bpf_syscalls(honk_profile_cmd, workdir)
+        except Exception as exc:  # diagnostic only; keep the benchmark report
+            print(f"bpf-profile: failed: {exc!s:.400}", flush=True)
 
         sb_ver = run_cmd([args.singbox_bin, "version"]).stdout.splitlines()[0].strip()
         report = {

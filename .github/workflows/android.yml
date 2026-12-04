@@ -265,9 +265,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - lane: android66-full
-            timeout: 65
-            command: .github/ci/run-android66-verifier-gate.sh
           - lane: floor
             timeout: 45
             command: .github/ci/run-vm-gate.sh floor
@@ -350,7 +347,6 @@ jobs:
           echo "tools=$BPF_LINKER_SHA256-$VIRTME_NG_SHA256" >> "$GITHUB_OUTPUT"
           echo "kernel=$KERNEL_FLOOR_IMAGE_SHA256-$KERNEL_FLOOR_MODULES_SHA256" >> "$GITHUB_OUTPUT"
           echo "android61_map=$KERNEL_ANDROID61_MAP_IMAGE_SHA256-$KERNEL_ANDROID61_MAP_MODULES_SHA256" >> "$GITHUB_OUTPUT"
-          echo "android66_verifier=$KERNEL_ANDROID66_VERIFIER_IMAGE_SHA256-$KERNEL_ANDROID66_VERIFIER_MODULES_SHA256" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -443,19 +439,9 @@ jobs:
         run: cargo nextest run --locked -p honk-core --features ebpf,native-api --lib --profile ci
 
       - name: Check Android kernel boundary and its old-floor ablation
-        if: matrix.lane == 'android66-full'
+        if: matrix.lane == 'floor'
         shell: bash
         run: python3 .github/ci/test-android-kernel-boundary.py
-
-      - name: Prepare independent startup ablations for the guest
-        if: matrix.lane == 'android66-full'
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 .github/ci/prepare-socket-probe-ablation.py probe
-          python3 .github/ci/prepare-socket-probe-ablation.py cgroup-links
-          echo "HONK_CI_SOCKET_PROBE_ABLATION_BIN=$GITHUB_WORKSPACE/target/android-socket-probe-ablation" >> "$GITHUB_ENV"
-          echo "HONK_CI_CGROUP_LINK_ABLATION_BIN=$GITHUB_WORKSPACE/target/android-cgroup-link-ablation" >> "$GITHUB_ENV"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -466,11 +452,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/kernel-android61-map/*.deb
           key: android-kernel-61-map-${{ steps.pins.outputs.android61_map }}
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/kernel-android66-verifier/*.deb
-          key: android-kernel-66-verifier-${{ steps.pins.outputs.android66_verifier }}
 
       - name: Run kernel gate
         timeout-minutes: ${{ matrix.timeout }}

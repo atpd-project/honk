@@ -361,7 +361,7 @@ pub fn normalize_process_name(input: &[u8], output: &mut [u8; ROUTING_PROCESS_MA
     state.normalized_len()
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ProcessNameNormalizer {
     pos: usize,
     written: usize,

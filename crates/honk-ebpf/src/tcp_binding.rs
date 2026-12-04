@@ -290,32 +290,31 @@ fn bind_child(ctx: &SockOpsContext) {
     if sk.is_null() {
         return;
     }
-    let mut key = TuplesKey {
-        src_ip: In6Addr::zero(),
-        dst_ip: In6Addr::zero(),
-        // remote_port is network order in the high half; local_port is host order.
-        src_port: u16::from_be((unsafe { (*ops).remote_port } >> 16) as u16),
-        dst_port: unsafe { (*ops).local_port } as u16,
-        l4proto: IPPROTO_TCP,
-        padding: [0; 3],
-    };
+    // Zeroed in place: a struct literal's zero fields lower to a memset loop.
+    let mut key_slot = mem::MaybeUninit::<TuplesKey>::uninit();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(key_slot.as_mut_ptr()) };
+    let key = unsafe { &mut *key_slot.as_mut_ptr() };
+    // remote_port is network order in the high half; local_port is host order.
+    key.src_port = u16::from_be((unsafe { (*ops).remote_port } >> 16) as u16);
+    key.dst_port = unsafe { (*ops).local_port } as u16;
+    key.l4proto = IPPROTO_TCP;
     match unsafe { (*ops).family } {
-        AF_INET => fill_addresses_v4(ops, &mut key),
-        AF_INET6 => fill_addresses_v6(ops, &mut key),
+        AF_INET => fill_addresses_v4(ops, key),
+        AF_INET6 => fill_addresses_v6(ops, key),
         _ => return,
     }
-    let Some(handoff) = handoff_snapshot(&key) else {
+    let Some(handoff) = handoff_snapshot(key) else {
         return;
     };
     // The callback runs when the handshake completes: rcv_nxt is the client ISN + 1.
     let isn = unsafe { (*ops).rcv_nxt }.wrapping_sub(1);
     let mut binding = TcpSocketBinding {
-        tuples: key,
+        tuples: *key,
         handoff,
         kind: TCP_BINDING_CHILD,
         syn_isn: isn,
     };
-    if !valid_proof(&binding, &key, isn) {
+    if !valid_proof(&binding, key, isn) {
         return;
     }
     // One call links a fully copied element: TC readers never observe a partial binding.

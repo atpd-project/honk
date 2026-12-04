@@ -302,7 +302,10 @@ fn __mark_udp_seen(
 
     // Build the immutable publication in the existing invocation snapshot, not on
     // the WAN classifier's near-limit stack. No map element is touched before claim.
-    let mac = if args.has_mac() { args.mac } else { [0; 6] };
+    let mut mac = args.mac;
+    if !args.has_mac() {
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut mac) };
+    }
     let Some(incarnation) = claim_udp_preparing(key, &mac) else {
         return core::ptr::null_mut();
     };

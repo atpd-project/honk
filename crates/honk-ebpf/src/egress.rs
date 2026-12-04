@@ -263,7 +263,7 @@ fn stage_handoff_identity(
     if let Some(pname) = pname {
         pkt.handoff_pname.copy_from_slice(pname);
     } else {
-        pkt.handoff_pname = [0; TASK_COMM_LEN];
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut pkt.handoff_pname) };
     }
 }
 
@@ -762,10 +762,12 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     } else {
         L4ProtoType::Udp as u8
     };
-    let mut mac = [0u8; 6];
+    let mut mac_slot = mem::MaybeUninit::<[u8; 6]>::uninit();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(mac_slot.as_mut_ptr()) };
+    let mac = unsafe { &mut *mac_slot.as_mut_ptr() };
     let route_mac = if flags_packed & 4 != 0 {
         mac.copy_from_slice(&pkt.ethh.src_addr);
-        Some(&mac)
+        Some(&*mac)
     } else {
         None
     };
@@ -778,7 +780,7 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     }
     let pname = pid_pname_opt.map(|pid_pname| &pid_pname.pname);
     let handoff_pid = pid_pname_opt.map_or(0, |pid_pname| pid_pname.pid);
-    stage_handoff_identity(pkt, handoff_pid, pname, &mac);
+    stage_handoff_identity(pkt, handoff_pid, pname, mac);
     pkt.wan_decision_token = u32::from(pname.is_some());
     crate::route::build_input(
         &mut pkt.routing_input,

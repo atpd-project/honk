@@ -400,7 +400,7 @@ enum PrebindDone {
         Option<anyhow::Result<()>>,
         Option<anyhow::Result<super::InternalTcLink>>,
     ),
-    Tc(Binding, anyhow::Result<(u32, OwnedLink)>),
+    Tc(Binding, anyhow::Result<OwnedLink>),
 }
 
 /// Attaches each program as soon as it verifies. TCX attaches run on their own
@@ -484,7 +484,7 @@ fn run_prebind_loop(
                         let fd = std::sync::Arc::clone(&fd);
                         dispatch(s, parallel, &mut running, &mut done, move || {
                             let t0 = std::time::Instant::now();
-                            let created = create_with_fd(mode, &fd, binding);
+                            let created = link_with_fd(mode, &fd, binding);
                             tracing::debug!(
                                 program = binding.program.name(),
                                 interface = %binding.interface,
@@ -514,7 +514,12 @@ fn run_prebind_loop(
                 result.dae0peer_ingress_link = link;
             }
             PrebindDone::Tc(binding, created) => {
-                record_create_result(&binding, created, &mut result.created, &mut report);
+                record_create_result(
+                    &binding,
+                    created.and_then(with_link_id),
+                    &mut result.created,
+                    &mut report,
+                );
             }
         }
     }
@@ -1099,6 +1104,28 @@ fn create_with_fd(
     program: &OwnedFd,
     binding: &Binding,
 ) -> anyhow::Result<(u32, OwnedLink)> {
+    link_with_fd(mode, program, binding).and_then(with_link_id)
+}
+
+/// Reading a TCX link's id takes rtnl, so startup reads it after the burst of
+/// concurrent attaches rather than queueing behind them.
+fn with_link_id(link: OwnedLink) -> anyhow::Result<(u32, OwnedLink)> {
+    let id = match &link {
+        OwnedLink::Tcx(fd) => {
+            link_info(fd.as_raw_fd())
+                .context("read the new TCX link")?
+                .id
+        }
+        OwnedLink::Clsact(cls) => cls.handle,
+    };
+    Ok((id, link))
+}
+
+fn link_with_fd(
+    mode: TcAttachMode,
+    program: &OwnedFd,
+    binding: &Binding,
+) -> anyhow::Result<OwnedLink> {
     match mode {
         TcAttachMode::Tcx => {
             let fd = link_create(program, binding.ifindex.get(), binding.direction).with_context(
@@ -1112,8 +1139,7 @@ fn create_with_fd(
                     )
                 },
             )?;
-            let info = link_info(fd.as_raw_fd()).context("read the new TCX link")?;
-            Ok((info.id, OwnedLink::Tcx(fd)))
+            Ok(OwnedLink::Tcx(fd))
         }
         TcAttachMode::Clsact => {
             let (handle, priority) = attach_clsact_filter(
@@ -1131,15 +1157,12 @@ fn create_with_fd(
                     binding.direction
                 )
             })?;
-            Ok((
+            Ok(OwnedLink::Clsact(ClsactBinding {
+                ifindex: binding.ifindex,
+                direction: binding.direction,
                 handle,
-                OwnedLink::Clsact(ClsactBinding {
-                    ifindex: binding.ifindex,
-                    direction: binding.direction,
-                    handle,
-                    priority,
-                }),
-            ))
+                priority,
+            }))
         }
     }
 }

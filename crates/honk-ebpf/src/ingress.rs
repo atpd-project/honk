@@ -57,10 +57,42 @@ use crate::{
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
 
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+/// `pkt.trace_id` and `pkt.incarnation` must already hold the target flow values
+/// in `PKT_SCRATCH_KEY` before calling this subprogram.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_lan_redirect(
+    ctx: *mut __sk_buff,
+    routing_meta_raw: u64,
+    routing_generation: u64,
+    decision_token: u32,
+    policy_raw: u32,
+) -> i32 {
+    let ctx = tc_context(ctx);
+    let Some(policy) = AuxPrep::from_u32(policy_raw) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let pkt = unsafe { &*pkt_ptr };
+    flatten(redirect_lan_packet_to_control_plane(
+        &ctx,
+        pkt,
+        routing_meta_raw,
+        policy,
+        decision_token,
+        routing_generation,
+        pkt.trace_id,
+        pkt.incarnation,
+    ))
+}
+
 #[inline(always)]
 fn redirect_lan_packet_to_control_plane(
     ctx: &TcContext,
-    _link_h_len: u32,
     pkt: &ParsedPacket,
     routing_meta_raw: u64,
     policy: AuxPrep,
@@ -329,12 +361,7 @@ fn stage_udp_decision(
 }
 
 #[inline(always)]
-fn cached_udp_decision(
-    ctx: &TcContext,
-    link_h_len: u32,
-    pkt: &ParsedPacket,
-    state: &ConnState,
-) -> Verdict {
+fn cached_udp_decision(ctx: &TcContext, pkt: &mut ParsedPacket, state: &ConnState) -> Verdict {
     if state.is_wan_ingress_direction != 0 {
         return pass_through_classified(ctx);
     }
@@ -377,17 +404,17 @@ fn cached_udp_decision(
         if state.decision_token == 0 {
             return Err(TC_ACT_SHOT);
         }
-        return redirect_lan_packet_to_control_plane(
-            ctx,
-            link_h_len,
-            pkt,
-            meta_raw,
-            AuxPrep::RedirectOnly,
-            state.decision_token,
-            0,
-            state.trace_id,
-            state.incarnation,
-        );
+        pkt.trace_id = state.trace_id;
+        pkt.incarnation = state.incarnation;
+        return Ok(unsafe {
+            honk_lan_redirect(
+                raw_skb(ctx),
+                meta_raw,
+                0,
+                state.decision_token,
+                AuxPrep::RedirectOnly as u32,
+            )
+        } as c_long);
     }
     if state.decision_token != 0 && (outbound != OUTBOUND_DIRECT || !offload || must != 0) {
         return Err(TC_ACT_SHOT);
@@ -403,17 +430,17 @@ fn cached_udp_decision(
     if !wan_outbound_is_alive(ctx, outbound, pkt.l4proto, pkt.tuples.five.dst_port) {
         return Err(TC_ACT_SHOT);
     }
-    redirect_lan_packet_to_control_plane(
-        ctx,
-        link_h_len,
-        pkt,
-        meta_raw,
-        AuxPrep::Refresh,
-        state.decision_token,
-        0,
-        state.trace_id,
-        state.incarnation,
-    )
+    pkt.trace_id = state.trace_id;
+    pkt.incarnation = state.incarnation;
+    Ok(unsafe {
+        honk_lan_redirect(
+            raw_skb(ctx),
+            meta_raw,
+            0,
+            state.decision_token,
+            AuxPrep::Refresh as u32,
+        )
+    } as c_long)
 }
 
 /// Early-exit `TC_ACT_OK` after tagging the skb with `CLASSIFIED_MARK`, so the
@@ -626,17 +653,20 @@ fn do_tproxy_lan_ingress_tcp(ctx: &TcContext, link_h_len: u32) -> Verdict {
             ctx.skb.set_mark(mark | CLASSIFIED_MARK);
             return Err(TC_ACT_OK);
         }
-        return redirect_lan_packet_to_control_plane(
-            ctx,
-            link_h_len,
-            pkt,
-            unsafe { tcp_state.meta.raw },
-            AuxPrep::tcp(&tcp_publisher),
-            0,
-            0,
-            tcp_state.trace_id,
-            tcp_state.incarnation,
-        );
+        let tcp_meta_raw = unsafe { tcp_state.meta.raw };
+        let tcp_trace_id = tcp_state.trace_id;
+        let tcp_incarnation = tcp_state.incarnation;
+        pkt.trace_id = tcp_trace_id;
+        pkt.incarnation = tcp_incarnation;
+        return Ok(unsafe {
+            honk_lan_redirect(
+                raw_skb(ctx),
+                tcp_meta_raw,
+                0,
+                0,
+                AuxPrep::tcp(&tcp_publisher) as u32,
+            )
+        } as c_long);
     }
 
     // Per-flow log, gated by PARAM.padding2 bit 0 (userspace writes 0 → off).
@@ -765,20 +795,18 @@ fn do_tproxy_lan_ingress_tcp(ctx: &TcContext, link_h_len: u32) -> Verdict {
         return Err(TC_ACT_SHOT);
     }
     let redirect_must = if outbound == OUTBOUND_BLOCK { 0 } else { must };
-    redirect_lan_packet_to_control_plane(
-        ctx,
-        link_h_len,
-        pkt,
-        unsafe {
-            crate::contrack::build_routing_meta(meta_outbound, mark, redirect_must, pkt.tuples.dscp)
-                .raw
-        },
-        AuxPrep::Publish,
-        0,
-        routing_generation,
-        pkt.trace_id,
-        pkt.incarnation,
-    )
+    let redirect_meta_raw = unsafe {
+        crate::contrack::build_routing_meta(meta_outbound, mark, redirect_must, pkt.tuples.dscp).raw
+    };
+    Ok(unsafe {
+        honk_lan_redirect(
+            raw_skb(ctx),
+            redirect_meta_raw,
+            routing_generation,
+            0,
+            AuxPrep::Publish as u32,
+        )
+    } as c_long)
 }
 
 /// Flat sibling for LAN UDP cached lookup and local non-dae socket probing.
@@ -817,7 +845,7 @@ fn lan_ingress_udp_pre(ctx: &TcContext) -> Verdict {
         if let Some(state) =
             crate::contrack::udp::lookup_udp_available(&pkt.tuples.five).map_err(|_| TC_ACT_SHOT)?
         {
-            return cached_udp_decision(ctx, 0, pkt, state);
+            return cached_udp_decision(ctx, pkt, state);
         }
     }
 
@@ -907,7 +935,7 @@ fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict 
         {
             pkt.incarnation = incarnation;
         } else if let Some(state) = crate::contrack::udp::lookup_udp_seen(&pkt.tuples.five) {
-            return cached_udp_decision(ctx, link_h_len, pkt, state);
+            return cached_udp_decision(ctx, pkt, state);
         } else {
             return Err(TC_ACT_SHOT);
         }
@@ -1066,20 +1094,18 @@ fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict 
             return Err(TC_ACT_SHOT);
         }
     }
-    redirect_lan_packet_to_control_plane(
-        ctx,
-        link_h_len,
-        pkt,
-        unsafe {
-            crate::contrack::build_routing_meta(meta_outbound, mark, redirect_must, pkt.tuples.dscp)
-                .raw
-        },
-        AuxPrep::Refresh,
-        0,
-        routing_generation,
-        pkt.trace_id,
-        pkt.incarnation,
-    )
+    let redirect_meta_raw = unsafe {
+        crate::contrack::build_routing_meta(meta_outbound, mark, redirect_must, pkt.tuples.dscp).raw
+    };
+    Ok(unsafe {
+        honk_lan_redirect(
+            raw_skb(ctx),
+            redirect_meta_raw,
+            routing_generation,
+            0,
+            AuxPrep::Refresh as u32,
+        )
+    } as c_long)
 }
 
 #[inline(always)]

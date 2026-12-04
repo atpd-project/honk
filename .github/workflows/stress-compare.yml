@@ -69,33 +69,70 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: stress-compare-${{ steps.toolchain.outputs.stable }}
-          cache-targets: false
+          key: stress-compare-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
+          cache-on-failure: true
+          workspaces: |
+            . -> target
+            crates/honk-ebpf -> target
+
+      - name: Read tool cache keys
+        id: tool-pins
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "key=${BPF_LINKER_SHA256}-6b81db78c797e63f13e644ceb2064e5236afaf904bbaaa367785170819768f0a" >> "$GITHUB_OUTPUT"
+          sb_rev=$(git ls-remote "${{ inputs.singbox_repo }}" "${{ inputs.singbox_ref }}" | awk 'NR==1{print $1}')
+          if [ -z "$sb_rev" ]; then
+            sb_rev="${{ inputs.singbox_ref }}"
+          fi
+          echo "singbox_rev=${sb_rev}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-cache
+          key: stress-tools-${{ steps.tool-pins.outputs.key }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sing-box
+          key: singbox-${{ steps.tool-pins.outputs.singbox_rev }}-gvisor-${{ inputs.include_gvisor }}-${{ hashFiles('.github/workflows/stress-compare.yml') }}
 
       - name: Install build & benchmark tools
         run: |
           set -euo pipefail
+          source .github/ci/pins.env
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
             clang cmake gcc iproute2 iperf3 libclang-dev llvm nginx-light nftables \
             openssl python3-matplotlib wrk zstd
+          tool_cache="$RUNNER_TEMP/tool-cache"
+          mkdir -p "$tool_cache"
           # Static bpftool for per-program verifier cost (Ubuntu only ships a kernel-specific wrapper).
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/bpftool.tgz" \
-            https://github.com/libbpf/bpftool/releases/download/v7.5.0/bpftool-v7.5.0-amd64.tar.gz
-          echo "6b81db78c797e63f13e644ceb2064e5236afaf904bbaaa367785170819768f0a  $RUNNER_TEMP/bpftool.tgz" | sha256sum -c -
-          sudo tar -xzf "$RUNNER_TEMP/bpftool.tgz" -C /usr/local/sbin bpftool
+          if ! test -f "$tool_cache/bpftool.tgz"; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tool_cache/bpftool.tgz" \
+              https://github.com/libbpf/bpftool/releases/download/v7.5.0/bpftool-v7.5.0-amd64.tar.gz
+          fi
+          echo "6b81db78c797e63f13e644ceb2064e5236afaf904bbaaa367785170819768f0a  $tool_cache/bpftool.tgz" | sha256sum -c -
+          sudo tar -xzf "$tool_cache/bpftool.tgz" -C /usr/local/sbin bpftool
           sudo chmod 0755 /usr/local/sbin/bpftool
+          if ! test -f "$tool_cache/bpf-linker.tar.zst"; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tool_cache/bpf-linker.tar.zst" \
+              "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          fi
+          echo "$BPF_LINKER_SHA256  $tool_cache/bpf-linker.tar.zst" | sha256sum -c -
+          zstd -dc "$tool_cache/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
+          bpf-linker --version
 
-      - name: Check out sing-box (${{ inputs.singbox_ref }}) & install Go + bpf-linker
+      - name: Build sing-box from source (with_ebpf)
         run: |
           set -euo pipefail
-          source .github/ci/pins.env
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
-            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
-          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
-
+          if test -x "$RUNNER_TEMP/sing-box"; then
+            echo "Using cached sing-box binary"
+            "$RUNNER_TEMP/sing-box" version
+            echo "SING_BOX_BIN=$RUNNER_TEMP/sing-box" >> "$GITHUB_ENV"
+            exit 0
+          fi
           sb_src="$RUNNER_TEMP/sing-box-src"
           git clone --depth 1 --branch "${{ inputs.singbox_ref }}" "${{ inputs.singbox_repo }}" "$sb_src"
           go_ver=$(awk '$1 == "go" { print $2; exit }' "$sb_src/go.mod")
@@ -104,13 +141,8 @@ jobs:
             "https://go.dev/dl/go${go_ver}.linux-amd64.tar.gz"
           rm -rf "$RUNNER_TEMP/go"
           tar -xzf "$RUNNER_TEMP/go.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
-          echo "SING_BOX_SRC=$sb_src" >> "$GITHUB_ENV"
-
-      - name: Build sing-box from source (with_ebpf)
-        run: |
-          set -euo pipefail
-          cd "$SING_BOX_SRC"
+          export PATH="$RUNNER_TEMP/go/bin:$PATH"
+          cd "$sb_src"
           rev=$(git rev-parse --short HEAD)
           tags="$(cat release/DEFAULT_BUILD_TAGS_OTHERS),with_ebpf"
           if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then

@@ -1546,11 +1546,34 @@ jobs:
           readelf -S target/bpfel-unknown-none/release/honk-ebpf | grep '\.BTF'
           # build.rs requires the compiler identity as well as source freshness.
           printf '%s' "$EBPF_TOOLCHAIN" > target/bpfel-unknown-none/release/honk-ebpf.toolchain
-      - name: Build core and toolbox in Alpine 3.24
+      - name: Read musl builder image key
+        id: musl-img
         run: |
           set -euo pipefail
+          img_hash=$(sha256sum "$PWD/ci/musl-builder.Dockerfile" "$PWD/rust-toolchain.toml" | sha256sum | cut -c1-12)
+          image="honk-musl-builder:amd64-${{ steps.toolchain.outputs.stable }}-${img_hash}"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "key=musl-builder-amd64-${{ steps.toolchain.outputs.stable }}-${img_hash}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: musl-img-cache
+        with:
+          path: ${{ runner.temp }}/musl-builder-image
+          key: ${{ steps.musl-img.outputs.key }}
+      - name: Build core and toolbox in Alpine 3.24
+        env:
+          HONK_MUSL_BUILDER_IMAGE: ${{ steps.musl-img.outputs.image }}
+        run: |
+          set -euo pipefail
+          img_tar="$RUNNER_TEMP/musl-builder-image/image.tar"
+          if test -f "$img_tar"; then
+            docker load -i "$img_tar"
+          fi
           ci/build-musl.sh honk-core --no-default-features --features clash-api,ebpf,rprx,jemalloc
           ci/build-musl.sh honk-tool
+          if ! test -f "$img_tar"; then
+            mkdir -p "$(dirname "$img_tar")"
+            docker save "$HONK_MUSL_BUILDER_IMAGE" -o "$img_tar"
+          fi
       - name: Start the musl binaries
         working-directory: target/x86_64-unknown-linux-musl/release
         run: |

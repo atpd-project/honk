@@ -1545,6 +1545,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 &degradations,
                 ebpf::interface::read_topology,
                 btf_preload,
+                daens_setup_task.take(),
             )
             .await?;
             interface_handoff = Some(handoff);

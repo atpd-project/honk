@@ -138,22 +138,32 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for BatchRead<S> {
 /// TLS stream wrapper over [`crate::transport_quality::tcp::ObservedTcp`] that:
 /// - avoids a redundant `EAGAIN` `recv` after short, self-contained TLS records
 ///   when BoringSSL holds no buffered plaintext; and
-/// - coalesces bulk (`> 16 KiB`) TLS record writes into one `TcpStream` write.
+/// - coalesces bulk (`> 16 KiB`) TLS record writes into one `TcpStream` write;
+/// - hands TLS 1.3 record sealing to the kernel when kTLS is available.
 #[derive(Debug)]
 pub(crate) struct TlsBatchStream {
     inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>,
     pending_error: Option<io::Error>,
+    ktls_tx: bool,
 }
 
 const TLS_RECORD_MAX: usize = 16 * 1024;
 const TLS_WRITE_STAGE_LIMIT: usize = 64 * 1024;
 
 impl TlsBatchStream {
-    pub(crate) fn new(inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>) -> Self {
+    /// Call before any application write: the kTLS switch requires it.
+    pub(crate) fn new(mut inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>) -> Self {
+        let ktls_tx = ktls::enable_tx(&mut inner);
         Self {
             inner,
             pending_error: None,
+            ktls_tx,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ktls_tx(&self) -> bool {
+        self.ktls_tx
     }
 }
 
@@ -221,6 +231,9 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
     ) -> std::task::Poll<io::Result<usize>> {
         use std::task::Poll;
         let this = self.as_mut().get_mut();
+        if this.ktls_tx {
+            return this.inner.get_mut().poll_write_plain(cx, buf);
+        }
         if buf.len() <= TLS_RECORD_MAX {
             return std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
         }
@@ -263,7 +276,9 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<io::Result<()>> {
-        if !self.inner.get_ref().is_staging() && self.inner.get_ref().stage_len() == 0 {
+        if self.ktls_tx
+            || (!self.inner.get_ref().is_staging() && self.inner.get_ref().stage_len() == 0)
+        {
             return std::task::Poll::Ready(Ok(()));
         }
         std::pin::Pin::new(&mut self.inner).poll_flush(cx)
@@ -273,6 +288,11 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<io::Result<()>> {
+        if self.ktls_tx {
+            let this = self.as_mut().get_mut();
+            std::task::ready!(this.inner.get_mut().poll_close_notify(cx))?;
+            return std::pin::Pin::new(this.inner.get_mut()).poll_shutdown(cx);
+        }
         std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
@@ -352,6 +372,7 @@ impl TlsConnector {
         if let Some(list) = ech {
             cfg.set_ech_config_list(list)?;
         }
+        ktls::arm(&mut cfg);
         Ok(cfg)
     }
 
@@ -670,6 +691,7 @@ fn base_builder(
     builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
     builder.set_read_ahead(read_ahead);
     builder.set_cert_store(root_store()?);
+    ktls::install_keylog(&mut builder);
     builder.set_verify(if skip_cert_verify {
         SslVerifyMode::NONE
     } else {
@@ -906,6 +928,11 @@ mod pin_tests;
 
 #[cfg(test)]
 mod batch_read_tests;
+
+pub(crate) mod ktls;
+
+#[cfg(all(test, target_os = "linux"))]
+mod ktls_tests;
 
 /// REALITY's TLS-1.3-only connector; authentication runs post-handshake in
 /// `reality::verify_server_certificate`. Chrome mode configures the ctx-level

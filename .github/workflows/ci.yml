@@ -451,7 +451,11 @@ jobs:
           HONK_XRAY_BIN="$peers/xray" \
           HONK_JUICITY_SERVER_BIN="$peers/juicity-server" \
             ci/run-exact-ignored-tests.sh --test chain_interop official_peers_carry_configured_tcp_chains
+      - name: Load kernel TLS for the kTLS transmit tests
+        run: sudo modprobe tls
       - run: cargo nextest run --workspace --features honk-core/native-ui,honk-core/dns-syslog --profile ci
+        env:
+          HONK_REQUIRE_KTLS: "1"
       - name: Test DNS syslog feature boundaries independently
         run: |
           set -euo pipefail

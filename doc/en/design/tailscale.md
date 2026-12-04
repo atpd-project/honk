@@ -17,15 +17,15 @@ flowchart TB
     CORE -->|"advertise_exit_node / advertise_routes"| FWD["CoreInboundForwarder"]
     CORE --> ENGINE["TailscaleEngine + ShardedNetstack"]
     XPORT --> CTRL["ts2021 Noise_IK over H2 + DERP v2 + UDP STUN/Disco"]
-    ENGINE --> WG["gotatun WireGuard + AllowedIPs"]
+    ENGINE --> WG["Noise_IKpsk2 + Hybrid ML-KEM-768 WireGuard + AllowedIPs"]
     WG --> CTRL
     FWD -->|"routing rules (TCP) / direct-only UDP"| NET["Target / Internet"]
 ```
 
 1. **Control plane (`control/`)**: upgrades HTTP/1.1 to HTTP/2 over `Noise_IK_25519_ChaChaPoly_BLAKE2s` (`snow`) using `tokio-boring` TLS (or plaintext `http://` for Headscale / loopback). `/machine/map` runs one streaming long-poll while non-streaming endpoint updates push STUN-observed IPv4/IPv6 endpoints (`CallMeMaybe` and live endpoint lists). Interactive login preserves `AuthURL` in logs and API snapshots without blocking non-Tailscale traffic.
 2. **Relay and P2P path discovery (`derp/`, `disco/`)**: `DerpPool` maintains DERP v2 connections across regions; IPv4 and IPv6 UDP underlay sockets perform RFC 5389 STUN and encrypted Disco `Ping`/`Pong`/`CallMeMaybe` probes so `PathSelector` promotes direct UDP paths and falls back to DERP seamlessly.
-3. **WireGuard and sharded `stack_go` netstack (`wg.rs`, `netstack/`)**:
-   - `WgRouter` drives per-peer `gotatun::noise::Tunn` state machines (sans-I/O), enforces longest-prefix `AllowedIPs` lookup, and rejects spoofed peer source IPs before delivering decrypted packets.
+3. **WireGuard and sharded `stack_go` netstack (`wg/`, `netstack/`)**:
+   - `WgRouter` drives per-peer safe-Rust WireGuard state machines (`Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s` and Tailscale v1.106+ `Noise_IKhfs+psk2_25519+MLKEM768_ChaChaPoly_BLAKE2s` via `boring::mlkem`, with `HANDSHAKE_RETRY_MASK` mirrored over DERP), enforces longest-prefix `AllowedIPs` lookup, and rejects spoofed peer source IPs before delivering decrypted packets. (`gotatun` remains a `dev-dependencies` interop oracle for classical WireGuard tests.)
    - `ShardedNetstack` shards TCP state by 4-tuple hash (`conn_id` + `by_tuple`) across coalesced `AtomicBool` event loops with a hierarchical 1 ms timer wheel, SACK/RACK/TLP recovery, and BBR pacing. It supports both active outbound dials (`SynSent`) and passive inbound connections (`SynReceived -> Established -> Accept`). Direct UDP frames bypass TCP shards via stack-allocated headers and reject payloads above MTU 1280.
 4. **Outbound and Core integration (`honk-outbound`, `honk-core`)**:
    - Each `tailscale` block synthesizes a reserved internal outbound (`TailscaleHandler` implementing TCP, UDP, and probe checks) usable by explicit routing rules and `filter: name('...')`.

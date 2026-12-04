@@ -1,6 +1,6 @@
 # Tailscale configuration reference
 
-`tailscale { ... }` configures pure-Rust, zero-TUN Tailscale and Headscale client instances in dae syntax. Each declared instance joins a tailnet completely inside honk userspace (`honk-tailscale`: `ts2021` Noise-over-H2 control, DERP relay, STUN/Disco hole-punching, `gotatun` WireGuard, and a sharded safe-Rust userspace netstack) without creating a kernel `tailscale0` TUN device or modifying host routes.
+`tailscale { ... }` configures pure-Rust, zero-TUN Tailscale and Headscale client instances in dae syntax. Each declared instance joins a tailnet completely inside honk userspace (`honk-tailscale`: `ts2021` Noise-over-H2 control, DERP relay, STUN/Disco hole-punching, hybrid ML-KEM-768 / classical WireGuard, and a sharded safe-Rust userspace netstack) without creating a kernel `tailscale0` TUN device or modifying host routes.
 
 ## Example
 

@@ -1,4 +1,13 @@
-//! WireGuard peer table (`gotatun::noise::Tunn`), AllowedIPs lookup, and anti-spoof guard.
+//! WireGuard peer table (`Noise_IKpsk2` + `Noise_IKhfs+psk2_25519+MLKEM768`), AllowedIPs lookup, and anti-spoof guard.
+
+pub mod noise;
+pub mod packet;
+pub mod rate_limiter;
+pub mod session;
+pub mod timers;
+
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -6,20 +15,41 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use bytes::{Bytes, BytesMut};
-use gotatun::noise::errors::WireGuardError;
-use gotatun::noise::index_table::IndexTable;
-use gotatun::noise::rate_limiter::RateLimiter;
-use gotatun::noise::{Tunn, TunnResult};
-use gotatun::packet::Packet;
-use gotatun::tun::MtuWatcher;
-use gotatun::x25519::{PublicKey, StaticSecret};
+use bytes::Bytes;
 use ipnet::IpNet;
 use parking_lot::Mutex;
+use thiserror::Error;
+use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::control::PeerInfo;
+use noise::IndexTable;
+pub use packet::is_handshake_retry;
+use rate_limiter::RateLimiter;
+use timers::{TunnResult, WgPeerTunn};
 
 const DESYNC_KICK_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum WireGuardError {
+    #[error("connection expired")]
+    ConnectionExpired,
+    #[error("no current session")]
+    NoCurrentSession,
+    #[error("invalid AEAD tag")]
+    InvalidAeadTag,
+    #[error("invalid replay counter")]
+    InvalidCounter,
+    #[error("invalid packet")]
+    InvalidPacket,
+    #[error("wrong peer key")]
+    WrongKey,
+    #[error("non-monotonic TAI64N timestamp")]
+    WrongTai64nTimestamp,
+    #[error("unexpected handshake state")]
+    UnexpectedPacket,
+    #[error("mismatched classical/hybrid handshake variant")]
+    WrongProtocolVariant,
+}
 
 /// Action produced when processing an incoming WireGuard UDP/DERP packet.
 #[derive(Debug, Clone)]
@@ -39,8 +69,7 @@ pub enum UdpAdmission {
 
 struct PeerTunnel {
     info: PeerInfo,
-    tunn: Tunn,
-    mtu_watcher: MtuWatcher,
+    tunn: WgPeerTunn,
     last_desync_kick: Option<Instant>,
 }
 
@@ -50,10 +79,9 @@ struct LocalWgIdentity {
     rate_limiter: Arc<RateLimiter>,
 }
 
-/// Manages per-peer `gotatun::noise::Tunn` sessions, `AllowedIPs` routing, and anti-spoof filtering.
+/// Manages per-peer WireGuard sessions, `AllowedIPs` routing, and anti-spoof filtering.
 pub struct WgRouter {
     local: Mutex<LocalWgIdentity>,
-    mtu: u16,
     index_table: IndexTable,
     peers: Mutex<HashMap<[u8; 32], PeerTunnel>>,
     anti_spoof_drops: AtomicU64,
@@ -61,17 +89,16 @@ pub struct WgRouter {
 
 impl WgRouter {
     /// Construct a new WireGuard router for local private key `local_node_private`.
-    pub fn new(local_node_private: [u8; 32], mtu: u16) -> Self {
+    pub fn new(local_node_private: [u8; 32], _mtu: u16) -> Self {
         let secret = StaticSecret::from(local_node_private);
         let public = PublicKey::from(&secret);
-        let rate_limiter = Arc::new(RateLimiter::new(&public, 100));
+        let rate_limiter = Arc::new(RateLimiter::new(public.as_bytes(), 100));
         Self {
             local: Mutex::new(LocalWgIdentity {
                 private: secret.to_bytes(),
                 public,
                 rate_limiter,
             }),
-            mtu,
             index_table: IndexTable::from_os_rng(),
             peers: Mutex::new(HashMap::new()),
             anti_spoof_drops: AtomicU64::new(0),
@@ -82,7 +109,7 @@ impl WgRouter {
     pub fn set_local_key(&self, new_private: [u8; 32]) {
         let secret = StaticSecret::from(new_private);
         let public = PublicKey::from(&secret);
-        let rate_limiter = Arc::new(RateLimiter::new(&public, 100));
+        let rate_limiter = Arc::new(RateLimiter::new(public.as_bytes(), 100));
         let new_bytes = secret.to_bytes();
 
         // Hold `peers` before `local` so concurrent `sync_peers` stays strictly ordered.
@@ -91,28 +118,25 @@ impl WgRouter {
             let mut local = self.local.lock();
             local.private = new_bytes;
             local.public = public;
-            local.rate_limiter = rate_limiter.clone();
+            local.rate_limiter = rate_limiter;
         }
         for (&key, entry) in guard.iter_mut() {
-            entry.tunn = Tunn::new(
+            entry.tunn = WgPeerTunn::new(
                 StaticSecret::from(new_bytes),
                 PublicKey::from(key),
                 None,
                 None,
                 self.index_table.clone(),
-                rate_limiter.clone(),
+                entry.info.hybrid,
             );
             entry.last_desync_kick = None;
         }
     }
 
-    /// Synchronize active `gotatun::noise::Tunn` peers with `MapSnapshot.peers`.
+    /// Synchronize active peer tunnels with `MapSnapshot.peers`.
     pub fn sync_peers(&self, next_peers: &[PeerInfo]) {
         let mut guard = self.peers.lock();
-        let (local_private, rate_limiter) = {
-            let local = self.local.lock();
-            (local.private, local.rate_limiter.clone())
-        };
+        let local_private = self.local.lock().private;
         let keep_keys: HashMap<[u8; 32], &PeerInfo> =
             next_peers.iter().map(|p| (p.node_key, p)).collect();
 
@@ -120,22 +144,22 @@ impl WgRouter {
 
         for (&key, &info) in &keep_keys {
             if let Some(existing) = guard.get_mut(&key) {
+                existing.tunn.set_hybrid(info.hybrid);
                 existing.info = info.clone();
             } else {
-                let tunn = Tunn::new(
+                let tunn = WgPeerTunn::new(
                     StaticSecret::from(local_private),
                     PublicKey::from(key),
                     None,
                     None,
                     self.index_table.clone(),
-                    rate_limiter.clone(),
+                    info.hybrid,
                 );
                 guard.insert(
                     key,
                     PeerTunnel {
                         info: info.clone(),
                         tunn,
-                        mtu_watcher: MtuWatcher::new(self.mtu),
                         last_desync_kick: None,
                     },
                 );
@@ -164,7 +188,7 @@ impl WgRouter {
         best
     }
 
-    /// Encapsulate outbound L3 packets via each matching peer's `gotatun::noise::Tunn`.
+    /// Encapsulate outbound L3 packets via each matching peer's WireGuard session.
     pub fn encapsulate_batch(&self, pkts: &[Bytes]) -> Vec<([u8; 32], Bytes)> {
         let mut guard = self.peers.lock();
         let mut out = Vec::with_capacity(pkts.len());
@@ -185,32 +209,22 @@ impl WgRouter {
             let Some((peer_key, _)) = best_key else {
                 continue;
             };
-            if let Some(entry) = guard.get_mut(&peer_key) {
-                let pkt = Packet::from_bytes(BytesMut::from(raw.as_ref()));
-                if let Some(wg) = entry.tunn.handle_outgoing_packet(pkt, None) {
-                    let wire: Packet = wg.into();
-                    out.push((peer_key, Bytes::copy_from_slice(&wire)));
-                }
+            if let Some(entry) = guard.get_mut(&peer_key)
+                && let Some(wire) = entry.tunn.handle_outgoing_packet(raw.clone())
+            {
+                out.push((peer_key, wire));
             }
         }
         out
     }
 
-    /// Check handshake messages from a UDP source before any peer DH: `Tunn`
-    /// verifies neither mac1 nor the rate limit itself. DERP frames come from
-    /// an authenticated peer and skip this.
+    /// Check handshake messages from a UDP source before any peer DH.
     pub fn admit_udp(&self, src: SocketAddr, wg_pkt: &[u8]) -> UdpAdmission {
-        if !matches!(wg_pkt.first(), Some(1 | 2)) {
-            return UdpAdmission::Accept;
-        }
         let limiter = self.local.lock().rate_limiter.clone();
-        match limiter.verify_packet(src, Packet::from_bytes(BytesMut::from(wg_pkt))) {
-            Ok(_) => UdpAdmission::Accept,
-            Err(TunnResult::WriteToNetwork(reply)) => {
-                let pkt: Packet = reply.into();
-                UdpAdmission::Reply(Bytes::copy_from_slice(&pkt))
-            }
-            Err(_) => UdpAdmission::Drop,
+        match limiter.verify_packet(src, wg_pkt) {
+            Ok(()) => UdpAdmission::Accept,
+            Err(Some(reply)) => UdpAdmission::Reply(reply),
+            Err(None) => UdpAdmission::Drop,
         }
     }
 
@@ -235,58 +249,50 @@ impl WgRouter {
         };
 
         for key in candidate_keys {
-            let Ok(wg_kind) = Packet::from_bytes(BytesMut::from(wg_pkt)).try_into_wg() else {
-                return actions;
-            };
             let Some(entry) = guard.get_mut(&key) else {
                 continue;
             };
-            match entry.tunn.handle_incoming_packet(wg_kind) {
+            match entry.tunn.handle_incoming_packet(wg_pkt) {
                 TunnResult::Done => {
-                    for queued in entry.tunn.get_queued_packets(&mut entry.mtu_watcher) {
-                        let pkt: Packet = queued.into();
+                    for wire in entry.tunn.drain_queued_packets() {
                         actions.push(WgInboundAction::ReplyToPeer {
                             peer_key: key,
-                            packet: Bytes::copy_from_slice(&pkt),
+                            packet: wire,
                         });
                     }
                     break;
                 }
                 TunnResult::WriteToNetwork(wg_out) => {
-                    let pkt: Packet = wg_out.into();
                     actions.push(WgInboundAction::ReplyToPeer {
                         peer_key: key,
-                        packet: Bytes::copy_from_slice(&pkt),
+                        packet: wg_out,
                     });
-                    for queued in entry.tunn.get_queued_packets(&mut entry.mtu_watcher) {
-                        let pkt: Packet = queued.into();
+                    for wire in entry.tunn.drain_queued_packets() {
                         actions.push(WgInboundAction::ReplyToPeer {
                             peer_key: key,
-                            packet: Bytes::copy_from_slice(&pkt),
+                            packet: wire,
                         });
                     }
                     break;
                 }
                 TunnResult::WriteToTunnel(plain) => {
                     if !plain.is_empty() {
-                        let bytes = Bytes::copy_from_slice(&plain);
-                        if let Some((src_ip, _)) = extract_l3_src_dst(&bytes)
+                        if let Some((src_ip, _)) = extract_l3_src_dst(&plain)
                             && entry
                                 .info
                                 .allowed_ips
                                 .iter()
                                 .any(|net| net.contains(&src_ip))
                         {
-                            actions.push(WgInboundAction::DeliverToNetstack(bytes));
+                            actions.push(WgInboundAction::DeliverToNetstack(plain));
                         } else {
                             self.anti_spoof_drops.fetch_add(1, Ordering::Relaxed);
                         }
                     }
-                    for queued in entry.tunn.get_queued_packets(&mut entry.mtu_watcher) {
-                        let pkt: Packet = queued.into();
+                    for wire in entry.tunn.drain_queued_packets() {
                         actions.push(WgInboundAction::ReplyToPeer {
                             peer_key: key,
-                            packet: Bytes::copy_from_slice(&pkt),
+                            packet: wire,
                         });
                     }
                     break;
@@ -299,10 +305,9 @@ impl WgRouter {
                 {
                     entry.last_desync_kick = Some(now);
                     if let Some(init) = entry.tunn.format_handshake_initiation(false) {
-                        let pkt: Packet = init.into();
                         actions.push(WgInboundAction::ReplyToPeer {
                             peer_key: key,
-                            packet: Bytes::copy_from_slice(&pkt),
+                            packet: init,
                         });
                     }
                     break;
@@ -313,16 +318,15 @@ impl WgRouter {
         actions
     }
 
-    /// Poll `gotatun` session timers across all peers and emit keepalive/rekey frames.
+    /// Poll WireGuard session timers across all peers and emit keepalive/rekey frames.
     pub fn update_timers(&self) -> Vec<([u8; 32], Bytes)> {
-        // Tunn timers reset the counts only while a peer exists (GHSA-m2rr-7rr7-vmp7).
+        // Rate limiter resets even with zero peers (GHSA-m2rr-7rr7-vmp7).
         self.local.lock().rate_limiter.try_reset_count();
         let mut guard = self.peers.lock();
         let mut out = Vec::new();
         for (&key, entry) in guard.iter_mut() {
             if let Ok(Some(wg_out)) = entry.tunn.update_timers() {
-                let pkt: Packet = wg_out.into();
-                out.push((key, Bytes::copy_from_slice(&pkt)));
+                out.push((key, wg_out));
             }
         }
         out

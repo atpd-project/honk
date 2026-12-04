@@ -293,4 +293,9 @@ impl PathSelector {
             .get(node_key)
             .and_then(|s| s.active_direct.as_ref().map(|d| d.rtt))
     }
+
+    /// Return the peer's home DERP region, if known.
+    pub fn home_derp(&self, node_key: &[u8; 32]) -> Option<u16> {
+        self.peers.get(node_key).and_then(|s| s.home_derp)
+    }
 }

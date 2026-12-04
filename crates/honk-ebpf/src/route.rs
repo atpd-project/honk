@@ -126,9 +126,12 @@ pub unsafe extern "C" fn honk_normalize_process_name(
         return 0;
     }
     unsafe { zero_routing_process_name(output) };
-    let mut state = Default::default();
+    // All-zero is `Default`; a plain default lowers to a memset loop.
+    let mut state_slot = core::mem::MaybeUninit::uninit();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(state_slot.as_mut_ptr()) };
+    let state = unsafe { &mut *state_slot.as_mut_ptr() };
     for _ in 0..16 {
-        if unsafe { honk_normalize_process_step(&mut state, input, output) } != 0 {
+        if unsafe { honk_normalize_process_step(state, input, output) } != 0 {
             break;
         }
     }
@@ -353,7 +356,7 @@ pub fn build_input(
     ip_version: u8,
     is_wan: bool,
 ) {
-    *input = RoutingInput::default();
+    unsafe { zero_in_place_volatile_u32::<_, 0>(input) };
     input.src_ip = *tuples.five.src_ip.as_bytes();
     input.dst_ip = *tuples.five.dst_ip.as_bytes();
     input.src_port = tuples.five.src_port as u32;

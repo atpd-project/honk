@@ -35,7 +35,6 @@ use honk_ebpf_common::{
     L4ProtoType, NFQUEUE_PENDING_MARK, NFQUEUE_SIGNATURE_MARK, RedirectEntry, RedirectTuple,
     RoutingMeta, TPROXY_MARK, UdpDnsRoute,
     conn::{BpfStatsKey, ConnState, UdpDecisionState},
-    dae_ip::In6Addr,
     pack_nfqueue_mark,
     redirect_need::TuplesKey,
 };
@@ -343,7 +342,7 @@ fn client_reply_entry(pkt: &ParsedPacket, mut key: RedirectTuple) -> Option<Redi
     if pkt.l4proto != IPPROTO_UDP || pkt.tuples.five.src_ip.is_dae0_link() {
         return None;
     }
-    key.dst_ip = In6Addr::zero();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut key.dst_ip) };
     key.dst_port = 0;
     CLIENT_REPLY_TRACK
         .get_ptr(&key)
@@ -387,9 +386,7 @@ fn stage_udp_decision(
         crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
         return Err(TC_ACT_SHOT);
     };
-    unsafe {
-        ptr::write_bytes(scratch_ptr, 0, 1);
-    }
+    unsafe { crate::maps::zero_udp_decision_scratch(scratch_ptr) };
     let scratch = unsafe { &mut *scratch_ptr };
     let Some(decision_token) = crate::contrack::udp::allocate_udp_decision_token(&pkt.tuples.five)
     else {
@@ -558,7 +555,7 @@ fn pass_through_classified(ctx: &TcContext) -> Verdict {
 fn wildcard_socket_destination_is_local(ctx: &TcContext, pkt: &ParsedPacket) -> bool {
     let mut fib_slot = mem::MaybeUninit::<BpfFibLookup>::uninit();
     unsafe { honk_ebpf_common::conn::zero_in_place_volatile(fib_slot.as_mut_ptr()) };
-    let mut fib = unsafe { fib_slot.assume_init() };
+    let fib = unsafe { &mut *fib_slot.as_mut_ptr() };
     fib.family = if pkt.ethh.ether_type == ETH_P_IP.to_be() {
         AF_INET
     } else {
@@ -584,7 +581,7 @@ fn wildcard_socket_destination_is_local(ctx: &TcContext, pkt: &ParsedPacket) -> 
     let result = unsafe {
         bpf_fib_lookup(
             raw_skb(ctx) as *mut c_void,
-            &mut fib,
+            fib,
             mem::size_of::<BpfFibLookup>() as i32,
             0,
         )
@@ -1034,7 +1031,7 @@ fn lan_ingress_udp_pre(ctx: &TcContext) -> Verdict {
         }
         let mut tuple_slot = mem::MaybeUninit::<bpf_sock_tuple>::uninit();
         unsafe { honk_ebpf_common::conn::zero_in_place_volatile(tuple_slot.as_mut_ptr()) };
-        let mut tuple = unsafe { tuple_slot.assume_init() };
+        let tuple = unsafe { &mut *tuple_slot.as_mut_ptr() };
         let tuple_size = if pkt.ethh.ether_type == ETH_P_IP.to_be() {
             unsafe {
                 tuple.__bindgen_anon_1.ipv4.daddr = pkt.tuples.five.dst_ip.u6_addr32[3];
@@ -1062,8 +1059,7 @@ fn lan_ingress_udp_pre(ctx: &TcContext) -> Verdict {
         };
 
         let param = PARAM.load();
-        if let Some(probe) =
-            sk::probe_udp_socket(ctx, &mut tuple, tuple_size, param.dae_netns_id as u64)
+        if let Some(probe) = sk::probe_udp_socket(ctx, tuple, tuple_size, param.dae_netns_id as u64)
             && !probe.is_dae_socket
             && (!probe.is_wildcard || wildcard_socket_destination_is_local(ctx, pkt))
         {
@@ -1480,14 +1476,14 @@ unsafe fn honk_dae0_resolve_reply(
     let entry = unsafe { &mut *entry_out };
     let mut canonical_slot = mem::MaybeUninit::<TuplesKey>::uninit();
     unsafe { crate::contrack::init_reversed_tuples(&pkt.tuples.five, canonical_slot.as_mut_ptr()) };
-    let canonical = unsafe { canonical_slot.assume_init() };
+    let canonical = unsafe { &*canonical_slot.as_ptr() };
     let now = unsafe { bpf_ktime_get_ns() };
     let mut lc_snapshot = crate::flow::ConnLifecycle {
         incarnation: 0,
         last_seen_ns: 0,
         state: 0,
     };
-    let has_lc = match crate::contrack::available_tuple_lifecycle(&canonical, Some(now)) {
+    let has_lc = match crate::contrack::available_tuple_lifecycle(canonical, Some(now)) {
         Ok(Some(lc)) => {
             lc_snapshot = lc;
             true
@@ -1497,13 +1493,13 @@ unsafe fn honk_dae0_resolve_reply(
     };
     let redirect_tuple = RedirectTuple::from_tuples(&pkt.tuples.five).reverse();
 
-    match unsafe { honk_dae0_reverse_redirect(&canonical, &redirect_tuple, now, entry) } {
+    match unsafe { honk_dae0_reverse_redirect(canonical, &redirect_tuple, now, entry) } {
         DAE0_REPLY_HIT => {
             if has_lc
                 && pkt.l4proto == IPPROTO_UDP
-                && !crate::contrack::is_short_lived_udp_traffic(&canonical)
+                && !crate::contrack::is_short_lived_udp_traffic(canonical)
             {
-                unsafe { honk_dae0_renew_udp(&canonical, &lc_snapshot, entry, now) };
+                unsafe { honk_dae0_renew_udp(canonical, &lc_snapshot, entry, now) };
             }
             DAE0_REPLY_HIT
         }
@@ -1533,8 +1529,8 @@ fn do_tproxy_dae0_ingress(ctx: &TcContext) -> Verdict {
 
     let mut entry_slot = mem::MaybeUninit::<RedirectEntry>::uninit();
     unsafe { honk_ebpf_common::conn::zero_in_place_volatile(entry_slot.as_mut_ptr()) };
-    let mut entry = unsafe { entry_slot.assume_init() };
-    match unsafe { honk_dae0_resolve_reply(pkt, &mut entry) } {
+    let entry = unsafe { &mut *entry_slot.as_mut_ptr() };
+    match unsafe { honk_dae0_resolve_reply(pkt, entry) } {
         DAE0_REPLY_HIT => crate::stats::count_rx(ctx, entry.outbound),
         DAE0_REPLY_CLIENT => {}
         DAE0_REPLY_SHOT => return Err(TC_ACT_SHOT),

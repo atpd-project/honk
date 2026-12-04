@@ -92,7 +92,7 @@ fn publish_client_reply(key: &TuplesKey, scratch: &mut UdpDecisionScratch) {
     }
     let token = scratch.redirect.decision_token;
     let incarnation = scratch.redirect.incarnation;
-    scratch.redirect_key.dst_ip.u6_addr64 = [0, 0];
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut scratch.redirect_key.dst_ip) };
     scratch.redirect_key.dst_port = 0;
     scratch.redirect.decision_token = 0;
     scratch.redirect.incarnation = 0;
@@ -202,7 +202,7 @@ unsafe fn refresh_client_reply(
     now: u64,
 ) {
     let mut client_key = unsafe { *redirect_key };
-    client_key.dst_ip.u6_addr64 = [0, 0];
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut client_key.dst_ip) };
     client_key.dst_port = 0;
     let mut client_entry = unsafe { *entry };
     client_entry.last_seen_ns = now;

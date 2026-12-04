@@ -127,12 +127,44 @@ fn load_extra_program(
     }
 }
 
-pub(super) struct StartupPrebindPlan<'a> {
+pub(super) struct StartupPrebindPlan {
     pub mode: TcAttachMode,
     pub dae0_ifindex: u32,
     pub dae0peer_ifindex: u32,
-    pub plan: &'a InterfacePlan,
+    pub bindings: Vec<Binding>,
     pub daens_setup: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+}
+
+/// The startup binder, still creating links after verification returns so the
+/// last attach's RCU grace period overlaps the rest of startup. Dropping it
+/// joins the thread, so an aborted startup releases every link it made.
+pub(crate) struct PendingPrebind {
+    handle: Option<std::thread::JoinHandle<StartupPrebindResult>>,
+    ready: Option<StartupPrebindResult>,
+}
+
+impl PendingPrebind {
+    pub(super) fn ready(result: StartupPrebindResult) -> Self {
+        Self {
+            handle: None,
+            ready: Some(result),
+        }
+    }
+
+    pub(super) fn join(mut self) -> StartupPrebindResult {
+        match self.handle.take() {
+            Some(handle) => handle.join().expect("eBPF prebind thread panicked"),
+            None => self.ready.take().unwrap_or_default(),
+        }
+    }
+}
+
+impl Drop for PendingPrebind {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -170,11 +202,11 @@ pub(super) fn load_tc_and_extras_with_prebind(
     bpf: &mut Ebpf,
     tc_programs: &[TcProgram],
     extras: &[&'static str],
-    prebind: Option<StartupPrebindPlan<'_>>,
+    prebind: Option<StartupPrebindPlan>,
 ) -> (
     super::programs::TcProgramBatch,
     HashMap<&'static str, anyhow::Result<()>>,
-    Option<StartupPrebindResult>,
+    Option<PendingPrebind>,
 ) {
     let mut tc_slots: Vec<Option<anyhow::Result<PreparedTcProgram>>> =
         (0..tc_programs.len()).map(|_| None).collect();
@@ -217,16 +249,24 @@ pub(super) fn load_tc_and_extras_with_prebind(
     let tc_done = parking_lot::Mutex::new(&mut tc_slots);
     let extra_done = parking_lot::Mutex::new(HashMap::with_capacity(extras.len()));
     let timings = parking_lot::Mutex::new(Vec::<(&'static str, f64)>::with_capacity(task_count));
+    let phase_t0 = std::time::Instant::now();
     let target_btf_cache: super::routing::TargetBtfCache = parking_lot::Mutex::new(None);
-    let prebind_result = std::thread::scope(|s| {
-        let (tx, binder_handle) = if let Some(ctx) = prebind {
+    let (tx, pending) = match prebind {
+        Some(ctx) => {
             let (tx, rx) = std::sync::mpsc::channel::<PrebindMsg>();
-            let handle = s.spawn(move || run_prebind_loop(ctx, rx));
-            (Some(tx), Some(handle))
-        } else {
-            (None, None)
-        };
-
+            let handle = std::thread::Builder::new()
+                .name("honk-prebind".into())
+                .spawn(move || run_prebind_loop(ctx, rx))
+                .expect("spawn eBPF prebind thread");
+            let pending = PendingPrebind {
+                handle: Some(handle),
+                ready: None,
+            };
+            (Some(tx), Some(pending))
+        }
+        None => (None, None),
+    };
+    {
         let run_task =
             |task: VerifyTask<'_>, tx: Option<&std::sync::mpsc::Sender<PrebindMsg>>| match task {
                 VerifyTask::Tc {
@@ -240,9 +280,7 @@ pub(super) fn load_tc_and_extras_with_prebind(
                         classifier,
                         &target_btf_cache,
                     );
-                    timings
-                        .lock()
-                        .push((program.name(), t0.elapsed().as_secs_f64() * 1000.0));
+                    record_verify(&timings, program.name(), phase_t0, t0);
                     if let (Some(tx), Ok(prepared)) = (tx, &res)
                         && let Ok(fd) = prepared.fd.try_clone()
                     {
@@ -253,9 +291,7 @@ pub(super) fn load_tc_and_extras_with_prebind(
                 VerifyTask::Extra { name, program } => {
                     let t0 = std::time::Instant::now();
                     let res = load_extra_program(name, program);
-                    timings
-                        .lock()
-                        .push((name, t0.elapsed().as_secs_f64() * 1000.0));
+                    record_verify(&timings, name, phase_t0, t0);
                     let extra_res = match res {
                         Ok(Some(fd)) => {
                             if let Some(tx) = tx {
@@ -305,17 +341,20 @@ pub(super) fn load_tc_and_extras_with_prebind(
                 }
             });
         }
-        drop(tx);
-        binder_handle.map(|handle| handle.join().expect("eBPF prebind thread panicked"))
-    });
+    }
+    drop(tx);
+    let verify_wall_ms = phase_t0.elapsed().as_secs_f64() * 1000.0;
 
     let timings = timings.into_inner();
     if let Some((slowest_prog, slowest_ms)) =
         timings.iter().max_by(|a, b| a.1.total_cmp(&b.1)).copied()
     {
+        let cpu_ms: f64 = timings.iter().map(|(_, ms)| ms).sum();
         tracing::info!(
             slowest_prog,
             slowest_ms = format_args!("{slowest_ms:.1}"),
+            wall_ms = format_args!("{verify_wall_ms:.1}"),
+            sum_ms = format_args!("{cpu_ms:.1}"),
             programs = task_count,
             "eBPF parallel verification finished"
         );
@@ -331,77 +370,171 @@ pub(super) fn load_tc_and_extras_with_prebind(
             (program, result)
         })
         .collect();
-    (batch, extra_done.into_inner(), prebind_result)
+    (batch, extra_done.into_inner(), pending)
 }
 
+fn record_verify(
+    timings: &parking_lot::Mutex<Vec<(&'static str, f64)>>,
+    name: &'static str,
+    phase_t0: std::time::Instant,
+    t0: std::time::Instant,
+) {
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    tracing::debug!(
+        program = name,
+        start_ms = format_args!("{:.1}", (t0 - phase_t0).as_secs_f64() * 1000.0),
+        ms = format_args!("{ms:.1}"),
+        "eBPF program verified"
+    );
+    timings.lock().push((name, ms));
+}
+
+enum PrebindDone {
+    Dae0(anyhow::Result<super::InternalTcLink>),
+    Dae0Peer(
+        Option<anyhow::Result<()>>,
+        Option<anyhow::Result<super::InternalTcLink>>,
+    ),
+    Tc(Binding, anyhow::Result<(u32, OwnedLink)>),
+}
+
+/// Attaches each program as soon as it verifies. TCX attaches run on their own
+/// threads: each waits out an RCU grace period, and concurrent waits share one.
 fn run_prebind_loop(
-    mut ctx: StartupPrebindPlan<'_>,
+    mut ctx: StartupPrebindPlan,
     rx: std::sync::mpsc::Receiver<PrebindMsg>,
 ) -> StartupPrebindResult {
     let mut result = StartupPrebindResult::default();
     let mut report = ApplyReport::default();
-    let mut daens_setup = ctx.daens_setup.take();
-    let has_daens = daens_setup.is_some();
+    let has_daens = ctx.daens_setup.is_some();
+    let parallel = ctx.mode == TcAttachMode::Tcx;
+    let (mode, dae0_ifindex, dae0peer_ifindex) = (ctx.mode, ctx.dae0_ifindex, ctx.dae0peer_ifindex);
 
-    for msg in rx {
-        match msg {
-            PrebindMsg::Dae0Ingress(fd) if has_daens => {
-                let link = super::attach_internal_tc_fd(
-                    ctx.mode,
-                    &fd,
-                    "dae0_ingress",
-                    ctx.dae0_ifindex,
-                    false,
-                )
-                .map_err(|error| error.context("attach dae0_ingress"));
-                if link.is_ok() {
-                    tracing::info!("dae0_ingress attached and link held");
-                }
-                result.dae0_ingress_link = Some(link);
-            }
-            PrebindMsg::Dae0PeerIngress(fd) if has_daens => {
-                if let Some(handle) = daens_setup.take() {
-                    let res = handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))
-                        .and_then(|inner| inner);
-                    result.daens_setup_result = Some(res);
-                }
-                if result.daens_setup_result.as_ref().is_none_or(Result::is_ok) {
-                    let link = crate::daens::with_daens_netns("attach dae0peer_ingress", || {
-                        super::attach_internal_tc_fd(
-                            ctx.mode,
+    let done = std::thread::scope(|s| {
+        let mut running = Vec::new();
+        let mut done = Vec::new();
+        for msg in rx {
+            match msg {
+                PrebindMsg::Dae0Ingress(fd) if has_daens => {
+                    dispatch(s, parallel, &mut running, &mut done, move || {
+                        let t0 = std::time::Instant::now();
+                        let link = super::attach_internal_tc_fd(
+                            mode,
                             &fd,
-                            "dae0peer_ingress",
-                            ctx.dae0peer_ifindex,
-                            true,
+                            "dae0_ingress",
+                            dae0_ifindex,
+                            false,
                         )
+                        .map_err(|error| error.context("attach dae0_ingress"));
+                        if link.is_ok() {
+                            tracing::info!(
+                                ms = format_args!("{:.1}", elapsed_ms(t0)),
+                                "dae0_ingress attached and link held"
+                            );
+                        }
+                        PrebindDone::Dae0(link)
                     })
-                    .map_err(|error| error.context("attach dae0peer_ingress"));
-                    if link.is_ok() {
-                        tracing::info!("dae0peer_ingress attached and link held");
+                }
+                PrebindMsg::Dae0PeerIngress(fd) if has_daens => {
+                    let daens_setup = ctx.daens_setup.take();
+                    dispatch(s, parallel, &mut running, &mut done, move || {
+                        let t0 = std::time::Instant::now();
+                        let setup = daens_setup.map(|handle| {
+                            handle
+                                .join()
+                                .map_err(|_| {
+                                    anyhow::anyhow!("daens namespace setup thread panicked")
+                                })
+                                .and_then(|inner| inner)
+                        });
+                        let wait_ms = elapsed_ms(t0);
+                        let link = setup.as_ref().is_none_or(Result::is_ok).then(|| {
+                            let t0 = std::time::Instant::now();
+                            let link =
+                                crate::daens::with_daens_netns("attach dae0peer_ingress", || {
+                                    super::attach_internal_tc_fd(
+                                        mode,
+                                        &fd,
+                                        "dae0peer_ingress",
+                                        dae0peer_ifindex,
+                                        true,
+                                    )
+                                })
+                                .map_err(|error| error.context("attach dae0peer_ingress"));
+                            if link.is_ok() {
+                                tracing::info!(
+                                    daens_wait_ms = format_args!("{wait_ms:.1}"),
+                                    ms = format_args!("{:.1}", elapsed_ms(t0)),
+                                    "dae0peer_ingress attached and link held"
+                                );
+                            }
+                            link
+                        });
+                        PrebindDone::Dae0Peer(setup, link)
+                    });
+                }
+                PrebindMsg::Tc(program, fd) => {
+                    let fd = std::sync::Arc::new(fd);
+                    for binding in ctx.bindings.iter().filter(|b| b.program == program) {
+                        let fd = std::sync::Arc::clone(&fd);
+                        dispatch(s, parallel, &mut running, &mut done, move || {
+                            let t0 = std::time::Instant::now();
+                            let created = create_with_fd(mode, &fd, binding);
+                            tracing::debug!(
+                                program = binding.program.name(),
+                                interface = %binding.interface,
+                                ms = format_args!("{:.1}", elapsed_ms(t0)),
+                                "startup TC link created"
+                            );
+                            PrebindDone::Tc(binding.clone(), created)
+                        });
                     }
-                    result.dae0peer_ingress_link = Some(link);
                 }
+                PrebindMsg::Dae0Ingress(_) | PrebindMsg::Dae0PeerIngress(_) => {}
             }
-            PrebindMsg::Tc(program, fd) => {
-                for binding in ctx.plan.bindings.iter().filter(|b| b.program == program) {
-                    record_create_result(
-                        binding,
-                        create_with_fd(ctx.mode, &fd, binding),
-                        &mut result.created,
-                        &mut report,
-                    );
-                }
+        }
+        done.extend(
+            running
+                .into_iter()
+                .map(|handle| handle.join().expect("eBPF prebind attach thread panicked")),
+        );
+        done
+    });
+
+    for item in done {
+        match item {
+            PrebindDone::Dae0(link) => result.dae0_ingress_link = Some(link),
+            PrebindDone::Dae0Peer(setup, link) => {
+                result.daens_setup_result = setup;
+                result.dae0peer_ingress_link = link;
             }
-            PrebindMsg::Dae0Ingress(_) | PrebindMsg::Dae0PeerIngress(_) => {}
+            PrebindDone::Tc(binding, created) => {
+                record_create_result(&binding, created, &mut result.created, &mut report);
+            }
         }
     }
-
-    result.daens_setup_remaining = daens_setup;
+    result.daens_setup_remaining = ctx.daens_setup;
     result.failed = report.failed;
     result.topology_changed = report.topology_changed;
     result
+}
+
+fn dispatch<'scope>(
+    s: &'scope std::thread::Scope<'scope, '_>,
+    parallel: bool,
+    running: &mut Vec<std::thread::ScopedJoinHandle<'scope, PrebindDone>>,
+    done: &mut Vec<PrebindDone>,
+    job: impl FnOnce() -> PrebindDone + Send + 'scope,
+) {
+    if parallel {
+        running.push(s.spawn(job));
+    } else {
+        done.push(job());
+    }
+}
+
+fn elapsed_ms(t0: std::time::Instant) -> f64 {
+    t0.elapsed().as_secs_f64() * 1000.0
 }
 
 pub(super) fn load_tc_batch(
@@ -1356,8 +1489,9 @@ impl super::RealEbpfBackend {
         plan: &InterfacePlan,
         topology: &Topology,
         daens_setup: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
-        prebound: Option<StartupPrebindResult>,
+        prebound: Option<PendingPrebind>,
     ) -> anyhow::Result<ApplyReport> {
+        let prebound = prebound.map(PendingPrebind::join);
         let (daens_handle, prebound_apply, prebound_daens_res, pre_dae0, pre_dae0peer) =
             match prebound {
                 Some(pre) => (

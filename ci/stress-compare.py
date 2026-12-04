@@ -717,7 +717,7 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
             ]), check=False)
             if r.returncode == 0 and "honk-singbox-stress-payload" in r.stdout and proc.poll() is None:
                 return (time.monotonic() - t0) * 1000.0
-        time.sleep(0.15)
+        time.sleep(0.01)
     raise RuntimeError(f"Proxy did not pass Clash API + HTTP readiness within 20s:\n{log_path.read_text()[-4000:]}")
 
 

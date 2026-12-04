@@ -69,6 +69,7 @@ pub fn copy_redirect_snapshot(key: &RedirectTuple, out: &mut RedirectEntry) -> b
     true
 }
 
+#[derive(Clone, Copy)]
 pub struct ConnLifecycle {
     pub incarnation: u64,
     pub last_seen_ns: u64,

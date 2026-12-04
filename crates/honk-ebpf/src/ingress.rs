@@ -89,6 +89,68 @@ fn finish_lan_redirect(ctx: *mut __sk_buff) -> i32 {
     }
 }
 
+/// Publish or refresh `REDIRECT_TRACK` / `CLIENT_REPLY_TRACK` in its own frame
+/// so `honk_lan_redirect` stays well below Linux 6.1's spill-slot pressure.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_lan_publish_redirect(ctx: *mut __sk_buff) -> i32 {
+    let ctx = tc_context(ctx);
+    let Some(pkt) = PKT_SCRATCH_KEY.get_ptr(0) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let pkt = unsafe { &*pkt };
+    let Some(policy) = AuxPrep::from_u32(pkt.handoff_pid) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let outbound = unsafe {
+        RoutingMeta {
+            raw: pkt.wan_routing_meta,
+        }
+        .data
+        .outbound
+    };
+    let now = unsafe { bpf_ktime_get_ns() };
+    let redirect_tuple = RedirectTuple::from_tuples(&pkt.tuples.five);
+    let Ok(write_track) = redirect_needs_publish(
+        &pkt.tuples.five,
+        &redirect_tuple,
+        policy,
+        pkt.wan_decision_token,
+        pkt.incarnation,
+        now,
+    ) else {
+        return TC_ACT_SHOT as i32;
+    };
+    if write_track {
+        // Built in per-CPU scratch, not on the stack: the LAN classifier is at
+        // the verifier's combined stack limit.
+        let Some(scratch) = UDP_DECISION_SCRATCH_MAP.get_ptr_mut(0) else {
+            increment_bpf_stat(BpfStatsKey::RedirectTrackInsertFailure);
+            return TC_ACT_SHOT as i32;
+        };
+        let scratch = unsafe { &mut *scratch };
+        scratch.redirect_key = redirect_tuple;
+        unsafe { ptr::write_bytes(&mut scratch.redirect, 0, 1) };
+        scratch.redirect.ifindex = unsafe { (*raw_skb(&ctx)).ifindex };
+        scratch.redirect.smac.copy_from_slice(&pkt.ethh.src_addr);
+        scratch.redirect.dmac.copy_from_slice(&pkt.ethh.dst_addr);
+        scratch.redirect.last_seen_ns = now;
+        // Record the final outbound so dae0_ingress can attribute replies.
+        scratch.redirect.outbound = outbound;
+        scratch.redirect.decision_token = pkt.wan_decision_token;
+        scratch.redirect.incarnation = pkt.incarnation;
+        if crate::auxiliary::publish_redirect(&pkt.tuples.five, scratch, policy == AuxPrep::Publish)
+            .is_err()
+        {
+            return TC_ACT_SHOT as i32;
+        }
+    }
+    0
+}
+
 /// # Safety
 /// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
 /// `pkt.trace_id` and `pkt.incarnation` must already hold the target flow values
@@ -217,37 +279,8 @@ fn redirect_lan_packet_to_control_plane(
             .map_err(|_| TC_ACT_SHOT)?;
     }
 
-    // Keep reverse-path framing stable and refresh cached ownership lazily.
-    let redirect_tuple = RedirectTuple::from_tuples(&pkt.tuples.five);
-    let write_track = redirect_needs_publish(
-        &pkt.tuples.five,
-        &redirect_tuple,
-        policy,
-        decision_token,
-        incarnation,
-        now,
-    )
-    .map_err(|_| TC_ACT_SHOT)?;
-    if write_track {
-        // Built in per-CPU scratch, not on the stack: the LAN classifier is at
-        // the verifier's combined stack limit.
-        let Some(scratch) = UDP_DECISION_SCRATCH_MAP.get_ptr_mut(0) else {
-            increment_bpf_stat(BpfStatsKey::RedirectTrackInsertFailure);
-            return Err(TC_ACT_SHOT);
-        };
-        let scratch = unsafe { &mut *scratch };
-        scratch.redirect_key = redirect_tuple;
-        unsafe { ptr::write_bytes(&mut scratch.redirect, 0, 1) };
-        scratch.redirect.ifindex = unsafe { (*raw_skb(ctx)).ifindex };
-        scratch.redirect.smac.copy_from_slice(&pkt.ethh.src_addr);
-        scratch.redirect.dmac.copy_from_slice(&pkt.ethh.dst_addr);
-        scratch.redirect.last_seen_ns = now;
-        // Record the final outbound so dae0_ingress can attribute replies.
-        scratch.redirect.outbound = unsafe { routing_meta.data.outbound };
-        scratch.redirect.decision_token = decision_token;
-        scratch.redirect.incarnation = incarnation;
-        crate::auxiliary::publish_redirect(&pkt.tuples.five, scratch, policy == AuxPrep::Publish)
-            .map_err(|_| TC_ACT_SHOT)?;
+    if unsafe { honk_lan_publish_redirect(raw_skb(ctx)) } != 0 {
+        return Err(TC_ACT_SHOT);
     }
     if policy == AuxPrep::Publish
         && !crate::contrack::tcp::commit_tcp_intercept(

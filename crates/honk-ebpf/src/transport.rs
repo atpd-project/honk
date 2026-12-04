@@ -593,44 +593,12 @@ impl ParseTransportExt for ParseTransportCtx {
             self.ihl = (mem::size_of::<Ipv6Hdr>() / 4) as u8;
             offset += mem::size_of::<Ipv6Hdr>() as u32;
 
-            let mut nexthdr = ipv6h.next_hdr;
-
-            for _ in 0..IPV6_MAX_EXTENSIONS {
-                if nexthdr == IPPROTO_NONE {
-                    return Err(ERR_MALFORMED);
-                }
-                if nexthdr == IPPROTO_FRAGMENT {
-                    let fragh_ptr = unsafe { data.add(offset as usize) as *const FragHdr };
-                    if unsafe { data.add(offset as usize + mem::size_of::<FragHdr>()) } > data_end {
-                        return Err(ERR_FALLBACK);
-                    }
-                    let fragh = unsafe { &*fragh_ptr };
-                    nexthdr = fragh.nexthdr;
-                    self.l4proto = nexthdr;
-                    self.frag_id = u32::from_be(fragh.identification);
-                    offset += mem::size_of::<FragHdr>() as u32;
-                    let frag_off = u16::from_be(fragh.frag_off);
-                    self.is_fragmented |= (frag_off & 0x0001) as u8;
-                    if frag_off & 0xFFF8 != 0 {
-                        return Err(PARSE_FRAGMENT as c_long);
-                    }
-                    continue;
-                }
-                if !is_extension_header(nexthdr) {
-                    break;
-                }
-                let ext_hdr = unsafe { data.add(offset as usize) };
-                if unsafe { data.add(offset as usize + 2) } > data_end {
-                    return Err(ERR_FALLBACK);
-                }
-                nexthdr = unsafe { *ext_hdr };
-                let hdr_ext_len = unsafe { *ext_hdr.add(1) };
-                offset += ipv6_optlen(hdr_ext_len);
-                self.l4proto = nexthdr;
-            }
-
-            if is_extension_header(nexthdr) {
+            let nexthdr = ipv6h.next_hdr;
+            if nexthdr == IPPROTO_NONE {
                 return Err(ERR_MALFORMED);
+            }
+            if is_extension_header(nexthdr) {
+                return Err(ERR_FALLBACK);
             }
 
             self.l4proto = nexthdr;

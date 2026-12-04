@@ -9,6 +9,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 /// Minimum peer `Cap` version that enables Tailscale hybrid PQ WireGuard handshakes (`v1.106`).
 pub const HYBRID_HANDSHAKES_MIN_CAP: u32 = 152;
+/// Upstream Tailscale version family advertised in `Hostinfo.IPNVersion`.
+pub const TAILSCALE_COMPAT_VERSION: &str = "1.106.4";
 /// Tailscale node capability disabling hybrid handshakes during emergency rollbacks.
 pub const NODE_CAP_DISABLE_HYBRID_HANDSHAKES: &str =
     "https://tailscale.com/cap/disable-hybrid-handshakes";
@@ -50,6 +52,8 @@ pub struct ControlConfig {
     pub advertise_routes: Vec<IpNet>,
     /// Optional ACL tags requested during registration (`Hostinfo.RequestTags`).
     pub advertise_tags: Vec<String>,
+    /// Optional host binary version string included inside `Hostinfo.IPNVersion`.
+    pub client_version: Option<String>,
 }
 
 impl std::fmt::Debug for ControlConfig {
@@ -64,11 +68,24 @@ impl std::fmt::Debug for ControlConfig {
             .field("advertise_exit_node", &self.advertise_exit_node)
             .field("advertise_routes", &self.advertise_routes)
             .field("advertise_tags", &self.advertise_tags)
+            .field("client_version", &self.client_version)
             .finish()
     }
 }
 
 impl ControlConfig {
+    /// Format `Hostinfo.IPNVersion` matching Tailscale/sing-box convention:
+    /// `1.106.4-0-(honk <client_version>)`.
+    pub fn ipn_version(&self) -> String {
+        let ver = self
+            .client_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        format!("{TAILSCALE_COMPAT_VERSION}-0-(honk {ver})")
+    }
+
     /// Effective CIDRs advertised in `Hostinfo.RoutableIPs`.
     pub fn routable_ips(&self) -> Vec<String> {
         let mut out: Vec<String> = self
@@ -248,6 +265,12 @@ impl std::fmt::Debug for WireRegisterAuth {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct WireHostinfo {
+    #[serde(
+        rename = "IPNVersion",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ipn_version: Option<String>,
     #[serde(rename = "Hostname")]
     pub hostname: String,
     #[serde(rename = "OS", default)]

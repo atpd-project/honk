@@ -111,6 +111,7 @@ impl ControlSession {
 
     fn wire_hostinfo(&self) -> WireHostinfo {
         WireHostinfo {
+            ipn_version: Some(self.config.ipn_version()),
             hostname: self.config.hostname.clone(),
             os: std::env::consts::OS.to_owned(),
             routable_ips: self.config.routable_ips(),
@@ -403,12 +404,7 @@ impl ControlSession {
                             endpoints: next_eps,
                             stream: false,
                             omit_peers: true,
-                            hostinfo: WireHostinfo {
-                                hostname: hostinfo.hostname.clone(),
-                                os: hostinfo.os.clone(),
-                                routable_ips: hostinfo.routable_ips.clone(),
-                                request_tags: hostinfo.request_tags.clone(),
-                            },
+                            hostinfo: hostinfo.clone(),
                         })?;
                         let mut ep_req = send_req.clone();
                         let scheme = endpoint.scheme.clone();

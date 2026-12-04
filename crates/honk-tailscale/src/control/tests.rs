@@ -567,6 +567,7 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
             auth_key: Some("tskey-auth-mock".into()),
             hostname: "honk-router".into(),
             advertise_tags: vec!["tag:router".into(), "tag:exit".into()],
+            client_version: Some("0.1.0-deadbeef".into()),
             ..Default::default()
         },
         identity,
@@ -602,6 +603,10 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
     assert_eq!(first_reg.node_key, initial_node_key);
     assert!(first_reg.old_node_key.is_none());
     assert_eq!(
+        first_reg.hostinfo.ipn_version.as_deref(),
+        Some("1.106.4-0-(honk 0.1.0-deadbeef)")
+    );
+    assert_eq!(
         first_reg.hostinfo.request_tags,
         vec!["tag:router".to_owned(), "tag:exit".to_owned()]
     );
@@ -614,7 +619,12 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
     );
 
     let map_req = map_rx.recv().await.expect("map request");
+    assert_eq!(map_req.version, 152);
     assert_eq!(map_req.node_key, rotated_key);
+    assert_eq!(
+        map_req.hostinfo.ipn_version.as_deref(),
+        Some("1.106.4-0-(honk 0.1.0-deadbeef)")
+    );
     assert_eq!(
         map_req.hostinfo.request_tags,
         vec!["tag:router".to_owned(), "tag:exit".to_owned()]

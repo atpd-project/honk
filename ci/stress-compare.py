@@ -702,6 +702,25 @@ def write_singbox_config(
     path.write_text(json.dumps(cfg))
 
 
+def print_verifier_cost(name: str) -> None:
+    """Prints per-program verifier work, the main cold-start cost."""
+    res = run_cmd(["sudo", "bpftool", "prog", "show"], check=False)
+    if res.returncode != 0:
+        print(f"verifier-cost {name}: bpftool unavailable: {res.stderr.strip()[-200:]}", flush=True)
+        return
+    # Plain output: "<id>: <type>  name <name> ..." then indented detail lines
+    # that carry "xlated <n>B" and "verified_insns <n>".
+    for block in re.split(r"\n(?=\d+: )", res.stdout.strip()):
+        head = block.splitlines()[0]
+        if " name sd_" in head:
+            continue
+        xlated = re.search(r"xlated (\d+)B", block)
+        verified = re.search(r"verified_insns (\d+)", block)
+        print(f"verifier-cost {name}: {head.strip()[:80]} "
+              f"xlated={xlated.group(1) if xlated else '?'} "
+              f"verified_insns={verified.group(1) if verified else '?'}", flush=True)
+
+
 def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
     t0 = time.monotonic()
     deadline = t0 + 20.0
@@ -712,12 +731,17 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
             "curl", "-fsS", "--max-time", "1", "http://127.0.0.1:19090/version",
         ]), check=False)
         if api.returncode == 0:
+            probe_t = time.monotonic()
             r = run_cmd(ns_cmd("ns_client", [
                 "curl", "-fsS", "--max-time", "1", f"http://{TARGET_IP}/small.bin",
             ]), check=False)
+            # Readiness probes that reach the data path, for cold-start diagnosis.
+            print(f"ready-probe {log_path.stem}: t={(probe_t - t0) * 1000:.1f}ms "
+                  f"rc={r.returncode} took={(time.monotonic() - probe_t) * 1000:.1f}ms "
+                  f"err={r.stderr.strip()[-120:]!r}", flush=True)
             if r.returncode == 0 and "honk-singbox-stress-payload" in r.stdout and proc.poll() is None:
                 return (time.monotonic() - t0) * 1000.0
-        time.sleep(0.15)
+        time.sleep(0.01)
     raise RuntimeError(f"Proxy did not pass Clash API + HTTP readiness within 20s:\n{log_path.read_text()[-4000:]}")
 
 
@@ -954,6 +978,8 @@ def benchmark_scenario(
     try:
         ready_ms = wait_proxy_ready(proc, log_path)
         result["cold_start_ms"] = round(ready_ms, 1)
+        if engine == "honk":
+            print_verifier_cost(name)
         sampler.phase = "idle_startup"
         time.sleep(2.0)
         result["idle_startup"] = sampler.summarize_phase("idle_startup")
@@ -1088,41 +1114,47 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
             lines.append(f"| {label} | {t_d} | {h_d} | {m_d} |")
 
     # Mermaid charts (GitHub renders xychart-beta natively in step summaries)
-    labels_q = ", ".join(f'"{r["name"]}"' for r in results)
+    short_labels = {
+        "honk_direct": "honk direct",
+        "singbox_ebpf_socket_assign_direct": "sb sock direct",
+        "singbox_ebpf_packet_rewrite_direct": "sb pkt direct",
+        "singbox_tun_go_direct": "sb tun direct",
+        "singbox_tun_gvisor_direct": "sb gvisor direct",
+        "honk_vless_tls": "honk vless",
+        "singbox_ebpf_vless_tls": "sb ebpf vless",
+        "singbox_tun_go_vless_tls": "sb tun vless",
+        "honk_ss_aead": "honk ss",
+        "singbox_ebpf_ss_aead": "sb ebpf ss",
+        "singbox_tun_go_ss_aead": "sb tun ss",
+        "honk_snell_v6": "honk snell6",
+        "singbox_ebpf_snell_v6": "sb ebpf snell6",
+        "singbox_tun_go_snell_v6": "sb tun snell6",
+    }
+    labels_q = ", ".join(f'"{short_labels.get(r["name"], r["name"])}"' for r in results)
     tcp_vals = ", ".join(str(r.get("tcp_8stream", {}).get("gbps", 0)) for r in results)
     tcp_ymax = max(5, int(math.ceil(max((r.get("tcp_8stream", {}).get("gbps", 0) for r in results), default=5) * 1.25)))
     hwm_vals = ", ".join(str(r.get("overall_peak_hwm_mib", 0)) for r in results)
+    hwm_ymax = max(100, int(max((r.get("overall_peak_hwm_mib", 0) for r in results), default=50) * 1.25))
     http_vals = ", ".join(str(r.get("http_keepalive", {}).get("rps", 0)) for r in results)
+    http_ymax = max(1000, int(max((r.get("http_keepalive", {}).get("rps", 0) for r in results), default=1000) * 1.2))
 
-    lines += [
-        "",
-        "## Visual Charts",
-        "",
-        "```mermaid",
-        "xychart-beta",
-        '  title "8-Stream TCP Throughput (Gbps, higher is better)"',
-        f"  x-axis [{labels_q}]",
-        f'  y-axis "Gbps" 0 --> {tcp_ymax}',
-        f"  bar [{tcp_vals}]",
-        "```",
-        "",
-        "```mermaid",
-        "xychart-beta",
-        '  title "Peak Physical Memory VmHWM (MiB, lower is better)"',
-        f"  x-axis [{labels_q}]",
-        f"  y-axis \"MiB\" 0 --> {max(100, int(max((r.get('overall_peak_hwm_mib', 0) for r in results), default=50) * 1.25))}",
-        f"  bar [{hwm_vals}]",
-        "```",
-        "",
-        "```mermaid",
-        "xychart-beta",
-        '  title "HTTP Keep-Alive Throughput (Req/sec, higher is better)"',
-        f"  x-axis [{labels_q}]",
-        f"  y-axis \"Req/sec\" 0 --> {max(1000, int(max((r.get('http_keepalive', {}).get('rps', 0) for r in results), default=1000) * 1.2))}",
-        f"  bar [{http_vals}]",
-        "```",
-        "",
+    lines += ["", "## Visual Charts", ""]
+    charts = [
+        ("8-Stream TCP Throughput (Gbps, higher is better)", "Gbps", tcp_ymax, tcp_vals),
+        ("Peak Physical Memory VmHWM (MiB, lower is better)", "MiB", hwm_ymax, hwm_vals),
+        ("HTTP Keep-Alive Throughput (Req/sec, higher is better)", "Req/sec", http_ymax, http_vals),
     ]
+    for title, unit, ymax, vals in charts:
+        lines += [
+            "```mermaid",
+            "xychart-beta horizontal",
+            f'  title "{title}"',
+            f"  x-axis [{labels_q}]",
+            f'  y-axis "{unit}" 0 --> {ymax}',
+            f"  bar [{vals}]",
+            "```",
+            "",
+        ]
     return "\n".join(lines)
 
 
@@ -1131,6 +1163,7 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+        from matplotlib.ticker import FuncFormatter
     except ImportError:
         return
 
@@ -1148,6 +1181,7 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
 
     axes[0, 1].barh(names, [s.get("http_keepalive", {}).get("rps", 0) for s in scenarios], color="#2ca02c")
     axes[0, 1].set_title("HTTP Keep-Alive RPS")
+    axes[0, 1].xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{int(x / 1000)}k" if x >= 1000 else str(int(x))))
     axes[0, 1].invert_yaxis()
 
     axes[1, 0].barh(names, [s.get("http_keepalive", {}).get("p99_ms", 0) for s in scenarios], color="#ff7f0e")

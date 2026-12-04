@@ -9,8 +9,11 @@ mod compiler {
         DnsResponseRouting, DnsTagMatcher,
     };
 
-    use super::matcher::{CompiledCond, CompiledDomainMatcher};
-    use crate::routing::{GeoAssets, GeoRequirements, SharedMatchers, parse_ip_net_str};
+    use super::matcher::{CompiledCond, CompiledQnameSet};
+    use crate::routing::{
+        CompactDomainSet, CompiledRegexSet, GeoAssets, GeoRequirements, SharedMatchers,
+        parse_ip_net_str,
+    };
 
     #[derive(Clone)]
     pub(super) struct CompiledRequestRule {
@@ -122,10 +125,7 @@ mod compiler {
             .map(|condition| match condition {
                 DnsCond::Qname { not, matchers } => Ok(CompiledCond::Qname {
                     not: *not,
-                    matchers: matchers
-                        .iter()
-                        .map(|matcher| compile_domain_matcher(matcher, assets, shared))
-                        .collect::<anyhow::Result<_>>()?,
+                    qnames: compile_qname_set(matchers, assets, shared)?,
                 }),
                 DnsCond::Qtype { not, types } => Ok(CompiledCond::Qtype {
                     not: *not,
@@ -191,28 +191,46 @@ mod compiler {
             .collect()
     }
 
-    fn compile_domain_matcher(
-        matcher: &DnsDomainMatcher,
+    fn compile_qname_set(
+        matchers: &[DnsDomainMatcher],
         assets: &GeoAssets,
         shared: &mut SharedMatchers,
-    ) -> anyhow::Result<CompiledDomainMatcher> {
-        Ok(match matcher {
-            DnsDomainMatcher::Full(value) => CompiledDomainMatcher::Full(value.to_lowercase()),
-            DnsDomainMatcher::Suffix(value) => {
-                CompiledDomainMatcher::Suffix(value.trim_start_matches('.').to_lowercase())
+    ) -> anyhow::Result<CompiledQnameSet> {
+        let mut full = Vec::new();
+        let mut suffix = Vec::new();
+        let mut keywords: Vec<Box<str>> = Vec::new();
+        let mut regex_patterns: Vec<&str> = Vec::new();
+        let mut geosite = Vec::new();
+        for matcher in matchers {
+            match matcher {
+                DnsDomainMatcher::Full(value) => full.push(value.to_lowercase()),
+                DnsDomainMatcher::Suffix(value) => {
+                    suffix.push(value.trim_start_matches('.').to_lowercase());
+                }
+                DnsDomainMatcher::Keyword(value) => keywords.push(value.as_str().into()),
+                DnsDomainMatcher::Regex(pattern) => regex_patterns.push(pattern.as_str()),
+                DnsDomainMatcher::Geosite(code) => {
+                    // `geosite_domains` already warns when a code expands to nothing.
+                    geosite.push(
+                        shared.geosite(code, || assets.geosite_domains(std::slice::from_ref(code))),
+                    );
+                }
             }
-            DnsDomainMatcher::Keyword(value) => CompiledDomainMatcher::Keyword(value.clone()),
-            DnsDomainMatcher::Regex(pattern) => {
-                CompiledDomainMatcher::Regex(regex::Regex::new(pattern).map_err(|error| {
-                    anyhow::anyhow!("Invalid DNS regex '{}': {}", pattern, error)
-                })?)
+        }
+        let regexes = CompiledRegexSet::build(regex_patterns.iter().copied()).map_err(|error| {
+            for pattern in regex_patterns {
+                if let Err(err) = regex::Regex::new(pattern) {
+                    return anyhow::anyhow!("Invalid DNS regex '{}': {}", pattern, err);
+                }
             }
-            DnsDomainMatcher::Geosite(code) => {
-                // `geosite_domains` already warns when a code expands to nothing.
-                CompiledDomainMatcher::Geosite(
-                    shared.geosite(code, || assets.geosite_domains(std::slice::from_ref(code))),
-                )
-            }
+            error
+        })?;
+        Ok(CompiledQnameSet {
+            full: CompactDomainSet::from_vec(full),
+            suffix: CompactDomainSet::from_vec(suffix),
+            keywords: keywords.into_boxed_slice(),
+            regexes,
+            geosite: geosite.into_boxed_slice(),
         })
     }
 
@@ -252,67 +270,36 @@ mod matcher {
     use std::net::IpAddr;
     use std::sync::Arc;
 
-    use crate::routing::{BinaryLpmTrie, GeositeMatcher};
+    use crate::routing::{BinaryLpmTrie, CompactDomainSet, CompiledRegexSet, GeositeMatcher};
 
     #[derive(Clone)]
-    pub(super) enum CompiledDomainMatcher {
-        Full(String),
-        Suffix(String),
-        Keyword(String),
-        Regex(regex::Regex),
-        Geosite(Arc<GeositeMatcher>),
+    pub(super) struct CompiledQnameSet {
+        pub(super) full: CompactDomainSet,
+        pub(super) suffix: CompactDomainSet,
+        pub(super) keywords: Box<[Box<str>]>,
+        pub(super) regexes: CompiledRegexSet,
+        pub(super) geosite: Box<[Arc<GeositeMatcher>]>,
     }
 
-    impl CompiledDomainMatcher {
+    impl CompiledQnameSet {
         fn matches(&self, domain: &str) -> bool {
-            match self {
-                Self::Full(pattern) => domain == pattern,
-                Self::Suffix(suffix) => {
-                    domain == suffix
-                        || domain
-                            .as_bytes()
-                            .get(domain.len().saturating_sub(suffix.len() + 1))
-                            .copied()
-                            == Some(b'.')
-                            && domain.ends_with(suffix)
-                }
-                Self::Keyword(keyword) => domain.contains(keyword),
-                Self::Regex(regex) => regex.is_match(domain),
-                Self::Geosite(matcher) => matcher.matches(domain),
-            }
+            self.full.contains(domain)
+                || self.suffix.contains_dot_suffix(domain)
+                || self.keywords.iter().any(|kw| domain.contains(kw.as_ref()))
+                || self.regexes.is_match(domain)
+                || self.geosite.iter().any(|matcher| matcher.matches(domain))
         }
     }
 
     #[derive(Clone)]
     pub(super) enum CompiledCond {
-        Qname {
-            not: bool,
-            matchers: Vec<CompiledDomainMatcher>,
-        },
-        Qtype {
-            not: bool,
-            types: Vec<u16>,
-        },
-        Sip {
-            not: bool,
-            nets: Vec<ipnet::IpNet>,
-        },
-        Upstream {
-            not: bool,
-            names: Vec<String>,
-        },
-        Subtag {
-            not: bool,
-            pattern: regex::Regex,
-        },
-        ClashMode {
-            not: bool,
-            ids: Vec<u8>,
-        },
-        Ip {
-            not: bool,
-            trie: Arc<BinaryLpmTrie>,
-        },
+        Qname { not: bool, qnames: CompiledQnameSet },
+        Qtype { not: bool, types: Vec<u16> },
+        Sip { not: bool, nets: Vec<ipnet::IpNet> },
+        Upstream { not: bool, names: Vec<String> },
+        Subtag { not: bool, pattern: regex::Regex },
+        ClashMode { not: bool, ids: Vec<u8> },
+        Ip { not: bool, trie: Arc<BinaryLpmTrie> },
     }
 
     pub(super) struct Evaluation<'a> {
@@ -390,10 +377,7 @@ mod matcher {
     ) -> bool {
         conditions.iter().enumerate().all(|(index, condition)| {
             let (matched, negated) = match condition {
-                CompiledCond::Qname { not, matchers } => (
-                    matchers.iter().any(|matcher| matcher.matches(value.domain)),
-                    *not,
-                ),
+                CompiledCond::Qname { not, qnames } => (qnames.matches(value.domain), *not),
                 CompiledCond::Qtype { not, types } => (types.contains(&value.qtype), *not),
                 CompiledCond::Sip { not, nets } => {
                     let Some(source_ip) = value.source_ip else {
@@ -768,14 +752,10 @@ impl DnsRouter {
             .flat_map(|rule| &rule.conditions)
             .chain(self.response_rules.iter().flat_map(|rule| &rule.conditions))
             .filter_map(|condition| match condition {
-                matcher::CompiledCond::Qname { matchers, .. } => Some(matchers),
+                matcher::CompiledCond::Qname { qnames, .. } => Some(qnames.geosite.iter()),
                 _ => None,
             })
             .flatten()
-            .filter_map(|matcher| match matcher {
-                matcher::CompiledDomainMatcher::Geosite(matcher) => Some(matcher),
-                _ => None,
-            })
             .collect()
     }
 

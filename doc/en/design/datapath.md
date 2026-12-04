@@ -27,7 +27,7 @@ flowchart LR
 
 A short-lived helper thread calls `unshare(CLONE_NEWNET)`, opens `/proc/thread-self/ns/net`, and hands the resulting `OwnedFd` to the process. That FD pins `daens` for the process lifetime. `/var/run/netns/daens` is only a best-effort compatibility bind mount; the engine does not use it as the namespace owner.
 
-Rtnetlink creates `dae0`/`dae0peer` as an L2 netkit pair when the kernel supports it, otherwise as a veth pair. It moves `dae0peer` by namespace FD and configures links, addresses, neighbors, policy rules, and routes. The addresses are:
+Rtnetlink creates `dae0`/`dae0peer` as an L2 netkit pair when the kernel supports it, otherwise as a veth pair. It creates `dae0peer` directly in `daens` by namespace FD and configures links, addresses, neighbors, policy rules, and routes. The addresses are:
 
 | Side | IPv4 | IPv6 |
 | --- | --- | --- |

@@ -160,7 +160,7 @@ pub fn native_syn_owner(ctx: &TcContext, tuples: &TuplesKey, isn: u32) -> u64 {
         mem::align_of::<bpf_sock_tuple>() <= mem::align_of::<crate::contrack::ConntrackArgs>()
     );
     let tuple = scratch.cast::<bpf_sock_tuple>();
-    unsafe { ptr::write_bytes(tuple, 0, 1) };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(tuple) };
     let size = if tuples.src_ip.is_v4_mapped() {
         unsafe {
             (*tuple).__bindgen_anon_1.ipv4.saddr = tuples.src_ip.u6_addr32[3];

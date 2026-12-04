@@ -170,7 +170,7 @@ fn evaluate_policy<const USE_PNAME_SUBPROGRAM: bool>(
             unsafe { zero_routing_process_name(&raw mut input.pname) };
             input.pname_len = 0;
         } else {
-            input.pname = [0; ROUTING_PROCESS_MAX_LEN];
+            unsafe { zero_in_place_volatile_u32::<_, 0>(&raw mut input.pname) };
             input.pname_len = 0;
         }
     }

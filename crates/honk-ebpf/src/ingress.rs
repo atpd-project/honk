@@ -792,6 +792,86 @@ pub unsafe extern "C" fn honk_lan_ingress_tcp_fresh(
     ))
 }
 
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_lan_eval_route(ctx: *mut __sk_buff, flags_packed: u64) -> i32 {
+    let tc_ctx = tc_context(ctx);
+    let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let pkt = unsafe { &mut *pkt_ptr };
+    let is_tcp = flags_packed & 1 != 0;
+    let is_l2 = flags_packed & 2 != 0;
+    let protocol = unsafe { (*raw_skb(&tc_ctx)).protocol as u16 };
+    let ip_version = if protocol == ETH_P_IP.to_be() {
+        IpVersionType::V4 as u8
+    } else {
+        IpVersionType::V6 as u8
+    };
+    let flags = crate::maps::datapath_flags();
+    let route_mac = if is_l2 {
+        Some(&pkt.ethh.src_addr)
+    } else {
+        None
+    };
+    let l4_proto = if is_tcp {
+        L4ProtoType::Tcp as u8
+    } else {
+        L4ProtoType::Udp as u8
+    };
+    crate::route::build_input(
+        &mut pkt.routing_input,
+        &pkt.tuples,
+        route_mac,
+        l4_proto,
+        ip_version,
+        false,
+    );
+    let (mut decision, routing_generation) =
+        match crate::route::route_lan(&mut pkt.routing_input, flags, &mut pkt.route_witness.output)
+        {
+            Ok(result) => result,
+            Err(_error) => {
+                error!(&tc_ctx, target: "honk", "lan_ingress route fail: {}", _error);
+                return TC_ACT_SHOT as i32;
+            }
+        };
+    decision.apply_mode_flags(flags, pkt.tuples.five.dst_port);
+    let outbound = decision.outbound as u8;
+    let mark = decision.mark;
+    let must = decision.must as u8;
+    let domain_final = decision.domain_final != 0;
+    let offload_direct = pkt.tuples.five.dst_port != 53
+        && must == 0
+        && outbound != OUTBOUND_BLOCK
+        && ((flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_ALL != 0)
+            || (flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_RULE_DIRECT != 0
+                && outbound == OUTBOUND_DIRECT
+                && domain_final));
+    let meta_outbound = if offload_direct {
+        OUTBOUND_DIRECT
+    } else {
+        decision.handoff_outbound()
+    };
+    pkt.wan_routing_meta = unsafe {
+        crate::contrack::build_routing_meta_with_offload(
+            meta_outbound,
+            mark,
+            must,
+            pkt.tuples.dscp,
+            offload_direct,
+        )
+        .raw
+    };
+    pkt.wan_routing_generation = routing_generation;
+    pkt.wan_decision_token = (outbound as u32)
+        | ((must as u32) << 8)
+        | ((offload_direct as u32) << 16)
+        | ((domain_final as u32) << 17);
+    pkt.trace_id = 0;
+    0
+}
+
 #[inline(always)]
 fn do_tproxy_lan_ingress_tcp_fresh(
     ctx: &TcContext,
@@ -826,56 +906,19 @@ fn do_tproxy_lan_ingress_tcp_fresh(
         return Err(TC_ACT_SHOT);
     }
 
-    let protocol = unsafe { (*raw_skb(ctx)).protocol as u16 };
-    let ip_version = if protocol == ETH_P_IP.to_be() {
-        IpVersionType::V4 as u8
-    } else {
-        IpVersionType::V6 as u8
-    };
-    let flags = crate::maps::datapath_flags();
-    let route_mac = if link_h_len == ETH_HLEN {
-        Some(&pkt.ethh.src_addr)
-    } else {
-        None
-    };
-    crate::route::build_input(
-        &mut pkt.routing_input,
-        &pkt.tuples,
-        route_mac,
-        L4ProtoType::Tcp as u8,
-        ip_version,
-        false,
-    );
-    let (mut decision, routing_generation) =
-        match crate::route::route_lan(&mut pkt.routing_input, flags, &mut pkt.route_witness.output)
-        {
-            Ok(result) => result,
-            Err(_error) => {
-                error!(ctx, target: "honk", "lan_ingress route fail: {}", _error);
-                return Err(TC_ACT_SHOT);
-            }
-        };
-    decision.apply_mode_flags(flags, pkt.tuples.five.dst_port);
-
-    let outbound = decision.outbound as u8;
-    let mark = decision.mark;
-    let must = decision.must as u8;
-    let domain_final = decision.domain_final != 0;
-
-    let offload_direct = pkt.tuples.five.dst_port != 53
-        && must == 0
-        && outbound != OUTBOUND_BLOCK
-        && ((flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_ALL != 0)
-            || (flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_RULE_DIRECT != 0
-                && outbound == OUTBOUND_DIRECT
-                && domain_final));
-    let meta_outbound = if offload_direct {
-        OUTBOUND_DIRECT
-    } else {
-        decision.handoff_outbound()
-    };
-
-    pkt.trace_id = 0;
+    let flags_packed = 1u64 | (u64::from(link_h_len == ETH_HLEN) << 1);
+    if unsafe { honk_lan_eval_route(raw_skb(ctx), flags_packed) } != 0 {
+        return Err(TC_ACT_SHOT);
+    }
+    let meta_raw = pkt.wan_routing_meta;
+    let routing_generation = pkt.wan_routing_generation;
+    let token = pkt.wan_decision_token;
+    let meta_outbound = (meta_raw & 0xFF) as u8;
+    let mark = ((meta_raw >> 8) & 0xFFFF_FFFF) as u32;
+    let outbound = (token & 0xFF) as u8;
+    let must = ((token >> 8) & 0xFF) as u8;
+    let offload_direct = ((token >> 16) & 1) != 0;
+    let domain_final = ((token >> 17) & 1) != 0;
     if !offload_direct && !(outbound == OUTBOUND_DIRECT && must != 0) {
         let ambiguous = pkt.route_witness.output.flags & honk_ebpf_common::ROUTE_TRACE_ENABLED != 0
             && (tcp_state
@@ -1074,58 +1117,23 @@ fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict 
         }
     }
 
-    let protocol = unsafe { (*raw_skb(ctx)).protocol as u16 };
-    let ip_version = if protocol == ETH_P_IP.to_be() {
-        IpVersionType::V4 as u8
-    } else {
-        IpVersionType::V6 as u8
-    };
-    let route_mac = if link_h_len == ETH_HLEN {
-        Some(&pkt.ethh.src_addr)
-    } else {
-        None
-    };
-    crate::route::build_input(
-        &mut pkt.routing_input,
-        &pkt.tuples,
-        route_mac,
-        L4ProtoType::Udp as u8,
-        ip_version,
-        false,
-    );
-    let (mut decision, routing_generation) =
-        match crate::route::route_lan(&mut pkt.routing_input, flags, &mut pkt.route_witness.output)
-        {
-            Ok(result) => result,
-            Err(_error) => {
-                error!(ctx, target: "honk", "lan_ingress route fail: {}", _error);
-                if !short_lived_udp {
-                    crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
-                }
-                return Err(TC_ACT_SHOT);
-            }
-        };
-    decision.apply_mode_flags(flags, pkt.tuples.five.dst_port);
+    let flags_packed = u64::from(link_h_len == ETH_HLEN) << 1;
+    if unsafe { honk_lan_eval_route(raw_skb(ctx), flags_packed) } != 0 {
+        if !short_lived_udp {
+            crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
+        }
+        return Err(TC_ACT_SHOT);
+    }
+    let meta_raw = pkt.wan_routing_meta;
+    let routing_generation = pkt.wan_routing_generation;
+    let token = pkt.wan_decision_token;
+    let meta_outbound = (meta_raw & 0xFF) as u8;
+    let mark = ((meta_raw >> 8) & 0xFFFF_FFFF) as u32;
+    let outbound = (token & 0xFF) as u8;
+    let must = ((token >> 8) & 0xFF) as u8;
+    let offload_direct = ((token >> 16) & 1) != 0;
+    let domain_final = ((token >> 17) & 1) != 0;
 
-    let outbound = decision.outbound as u8;
-    let mark = decision.mark;
-    let must = decision.must as u8;
-    let domain_final = decision.domain_final != 0;
-
-    let offload_direct = pkt.tuples.five.dst_port != 53
-        && must == 0
-        && outbound != OUTBOUND_BLOCK
-        && ((flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_ALL != 0)
-            || (flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_RULE_DIRECT != 0
-                && outbound == OUTBOUND_DIRECT
-                && domain_final));
-    let meta_outbound = if offload_direct {
-        OUTBOUND_DIRECT
-    } else {
-        decision.handoff_outbound()
-    };
-
-    pkt.trace_id = 0;
     if short_lived_udp {
         if !offload_direct && !(outbound == OUTBOUND_DIRECT && must != 0) {
             pkt.trace_id =

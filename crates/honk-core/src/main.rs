@@ -43,9 +43,12 @@ fn main() -> anyhow::Result<()> {
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
     disable_transparent_huge_pages()?;
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    #[cfg(target_os = "android")]
+    builder.worker_threads(
+        std::thread::available_parallelism().map_or(4, |cpus| cpus.get().clamp(2, 4)),
+    );
+    let runtime = builder.enable_all().build()?;
     block_on_worker(&runtime, async_main())
 }
 

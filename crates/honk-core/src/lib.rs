@@ -1466,6 +1466,16 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // NFQUEUE only after the handoff so a transient busy result cannot turn
     // a healthy restart into a permanently degraded process.
     let nfqueue_unavailable = prepare_nfqueue_startup(&mut config, mock_mode);
+    #[cfg(feature = "ebpf")]
+    let nfqueue_prebind =
+        (!mock_mode && !platform::is_android_host() && config.global.nfqueue_enable)
+            .then(|| {
+                std::thread::Builder::new()
+                    .name("honk-nfq-prep".into())
+                    .spawn(honk_nfqueue::NfqueueService::prepare)
+                    .ok()
+            })
+            .flatten();
     #[cfg(feature = "native-api")]
     let native_enabled = config.experimental.native_api.enabled;
     #[cfg(feature = "ebpf")]
@@ -1662,6 +1672,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         .install_startup_diagnostics(startup_diagnostics)
         .await;
     control_plane.set_log_file_override(cli.log_file.clone(), log_file_path);
+    #[cfg(feature = "ebpf")]
+    control_plane.set_nfqueue_prebind(nfqueue_prebind);
     #[cfg(feature = "ebpf")]
     control_plane.set_iface_watcher(interface_handoff.map(|handoff| {
         ebpf::real::IfaceWatcher::spawn(

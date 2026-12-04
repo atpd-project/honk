@@ -61,7 +61,7 @@ impl RealEbpfBackend {
             Option<std::thread::JoinHandle<anyhow::Result<()>>>,
         )>,
         cache_dir: Option<&Path>,
-    ) -> anyhow::Result<(Self, Option<bindings::StartupPrebindResult>)> {
+    ) -> anyhow::Result<(Self, Option<bindings::PendingPrebind>)> {
         #[cfg(target_os = "android")]
         let _ = cache_dir;
         kernel::require_supported()?;
@@ -303,7 +303,7 @@ impl RealEbpfBackend {
                         mode: tc_attach_mode,
                         dae0_ifindex,
                         dae0peer_ifindex,
-                        plan,
+                        bindings: plan.bindings.clone(),
                         daens_setup,
                     });
             let verify_t0 = std::time::Instant::now();
@@ -323,7 +323,7 @@ impl RealEbpfBackend {
                         .get("tproxy_wan_cg_connect4")
                         .is_some_and(Result::is_err))
             {
-                if let Some(mut pre) = prebound {
+                if let Some(mut pre) = prebound.map(bindings::PendingPrebind::join) {
                     saved_daens_res = pre.daens_setup_result.take();
                     saved_daens_handle = pre.daens_setup_remaining.take();
                 }
@@ -335,11 +335,13 @@ impl RealEbpfBackend {
             }
             let prebound = prebound.or_else(|| {
                 if saved_daens_res.is_some() || saved_daens_handle.is_some() {
-                    Some(bindings::StartupPrebindResult {
-                        daens_setup_result: saved_daens_res.take(),
-                        daens_setup_remaining: saved_daens_handle.take(),
-                        ..Default::default()
-                    })
+                    Some(bindings::PendingPrebind::ready(
+                        bindings::StartupPrebindResult {
+                            daens_setup_result: saved_daens_res.take(),
+                            daens_setup_remaining: saved_daens_handle.take(),
+                            ..Default::default()
+                        },
+                    ))
                 } else {
                     None
                 }

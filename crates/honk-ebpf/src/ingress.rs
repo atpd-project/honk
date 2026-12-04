@@ -72,28 +72,51 @@ fn stage_lan_redirect(
     Ok(LAN_CONTINUE_REDIRECT as c_long)
 }
 
+#[inline(always)]
+fn finish_lan_redirect(ctx: *mut __sk_buff) -> i32 {
+    let Some(pkt) = PKT_SCRATCH_KEY.get_ptr(0) else {
+        return TC_ACT_SHOT as i32;
+    };
+    let pkt = unsafe { &*pkt };
+    unsafe {
+        honk_lan_redirect(
+            ctx,
+            pkt.wan_routing_meta,
+            pkt.wan_routing_generation,
+            pkt.wan_decision_token,
+            pkt.handoff_pid,
+        )
+    }
+}
+
 /// # Safety
 /// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
-/// `PKT_SCRATCH_KEY` must already hold the staged redirect parameters,
-/// `trace_id`, and `incarnation` before calling this subprogram.
+/// `pkt.trace_id` and `pkt.incarnation` must already hold the target flow values
+/// in `PKT_SCRATCH_KEY` before calling this subprogram.
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn honk_lan_redirect(ctx: *mut __sk_buff) -> i32 {
+pub unsafe extern "C" fn honk_lan_redirect(
+    ctx: *mut __sk_buff,
+    routing_meta_raw: u64,
+    routing_generation: u64,
+    decision_token: u32,
+    policy_raw: u32,
+) -> i32 {
     let ctx = tc_context(ctx);
+    let Some(policy) = AuxPrep::from_u32(policy_raw) else {
+        return TC_ACT_SHOT as i32;
+    };
     let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
         return TC_ACT_SHOT as i32;
     };
     let pkt = unsafe { &*pkt_ptr };
-    let Some(policy) = AuxPrep::from_u32(pkt.handoff_pid) else {
-        return TC_ACT_SHOT as i32;
-    };
     flatten(redirect_lan_packet_to_control_plane(
         &ctx,
         pkt,
-        pkt.wan_routing_meta,
+        routing_meta_raw,
         policy,
-        pkt.wan_decision_token,
-        pkt.wan_routing_generation,
+        decision_token,
+        routing_generation,
         pkt.trace_id,
         pkt.incarnation,
     ))
@@ -628,7 +651,7 @@ pub unsafe extern "C" fn honk_lan_ingress_tcp(ctx: *mut __sk_buff, is_l2: u32) -
         }
     };
     if verdict == LAN_CONTINUE_REDIRECT {
-        unsafe { honk_lan_redirect(ctx) }
+        finish_lan_redirect(ctx)
     } else {
         verdict
     }
@@ -1177,7 +1200,7 @@ fn lan_ingress_dispatch(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
         other => other,
     };
     if verdict == LAN_CONTINUE_REDIRECT {
-        unsafe { honk_lan_redirect(ctx) }
+        finish_lan_redirect(ctx)
     } else {
         verdict
     }

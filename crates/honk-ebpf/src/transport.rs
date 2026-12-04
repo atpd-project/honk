@@ -1,10 +1,13 @@
-use crate::ctx::raw_skb;
+use crate::ctx::{raw_skb, tc_context};
 use crate::maps::PARSE_CTX_MAP;
 use aya_ebpf::{
     bindings::{__be16, __be32, bpf_hdr_start_off::BPF_HDR_START_NET},
     programs::TcContext,
 };
-use aya_ebpf_bindings::helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative};
+use aya_ebpf_bindings::{
+    bindings::__sk_buff,
+    helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative},
+};
 use core::{ffi::c_long, mem, ptr};
 use honk_ebpf_common::{
     Tuples,
@@ -668,7 +671,10 @@ impl ParseTransportExt for ParseTransportCtx {
     #[inline(always)]
     fn parse(&mut self, ctx: &TcContext, link_h_len: u32) -> Result<(), c_long> {
         match self.parse_fast(ctx, link_h_len) {
-            Err(ERR_FALLBACK) => self.parse_slow(ctx, link_h_len),
+            Err(ERR_FALLBACK) => {
+                let ret = unsafe { honk_parse_slow(raw_skb(ctx), link_h_len) } as c_long;
+                if ret == 0 { Ok(()) } else { Err(ret) }
+            }
             other => other,
         }
     }
@@ -699,6 +705,25 @@ impl ParseTransportExt for ParseTransportCtx {
             }
             _ => {}
         }
+    }
+}
+
+/// Shared cold-path packet parser for fragmented/non-linear skbs and IPv6
+/// extension chains that exceed the linear fast-pull header window.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_parse_slow(ctx: *mut __sk_buff, link_h_len: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let Some(ptr) = PARSE_CTX_MAP.get_ptr_mut(0) else {
+        return ERR_MALFORMED as i32;
+    };
+    let tctx = unsafe { &mut *ptr };
+    match tctx.parse_slow(&ctx, link_h_len) {
+        Ok(()) => 0,
+        Err(code) => code as i32,
     }
 }
 

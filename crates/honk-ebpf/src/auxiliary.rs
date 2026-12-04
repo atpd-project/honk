@@ -442,14 +442,17 @@ impl AuxPrep {
     }
 
     #[inline(always)]
-    pub fn tcp(syn: &crate::contrack::tcp::TcpPublisher) -> Self {
-        if syn.is_fresh() {
-            Self::Publish
-        } else if syn.syn == TcpSyn::NonSyn {
-            Self::RedirectOnly
-        } else {
-            Self::Existing
+    pub const fn from_syn(syn: TcpSyn) -> Self {
+        match syn {
+            TcpSyn::Fresh => Self::Publish,
+            TcpSyn::NonSyn => Self::RedirectOnly,
+            TcpSyn::Cached => Self::Existing,
         }
+    }
+
+    #[inline(always)]
+    pub fn tcp(syn: &crate::contrack::tcp::TcpPublisher) -> Self {
+        Self::from_syn(syn.syn)
     }
 
     #[inline(always)]

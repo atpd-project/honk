@@ -16,7 +16,7 @@ mod lpm;
 
 #[cfg(feature = "native-api")]
 pub(crate) mod native;
-pub(crate) use domain::GeositeMatcher;
+pub(crate) use domain::{CompactDomainSet, CompiledRegexSet, GeositeMatcher};
 use domain::{DomainMatcher, DomainRegistry};
 #[cfg(feature = "native-api")]
 pub(crate) use geo::GeoAssetSnapshot;

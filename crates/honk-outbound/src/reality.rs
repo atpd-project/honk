@@ -125,6 +125,7 @@ where
         crate::tls::add_chrome_alps(&mut cfg)?;
     }
     setup_reality_ssl(&cfg, config, hybrid)?;
+    crate::tls::ktls::arm(&mut cfg);
     let tls = tokio_boring::connect(cfg, &config.server_name, stream)
         .await
         .map_err(|e| {

@@ -69,6 +69,9 @@ pub(crate) struct ObservedTcp {
     stage: Vec<u8>,
     stage_off: usize,
     staging: bool,
+    /// The kernel seals writes (kTLS TX); only [`Self::poll_write_plain`] may write.
+    ktls_tx: bool,
+    close_notify_sent: bool,
 }
 
 impl std::os::fd::AsRawFd for ObservedTcp {
@@ -89,6 +92,8 @@ impl ObservedTcp {
             stage: Vec::new(),
             stage_off: 0,
             staging: false,
+            ktls_tx: false,
+            close_notify_sent: false,
         }
     }
 
@@ -138,6 +143,49 @@ impl ObservedTcp {
         if !self.stage.is_empty() {
             self.stage.clear();
             self.stage_off = 0;
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn set_ktls_tx(&mut self) {
+        self.ktls_tx = true;
+    }
+
+    /// Writes application plaintext for the kernel to seal (kTLS TX).
+    /// Byte accounting sees plaintext, about 22 bytes per record below the wire.
+    pub(crate) fn poll_write_plain(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if matches!(&result, Poll::Ready(Ok(n)) if *n > 0) {
+            self.observe();
+        }
+        result
+    }
+
+    /// Sends close_notify as a kernel TLS alert record.
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn poll_close_notify(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    /// Sends close_notify as a kernel TLS alert record.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn poll_close_notify(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        use std::os::fd::AsRawFd;
+        let fd = self.inner.as_raw_fd();
+        while !self.close_notify_sent {
+            std::task::ready!(self.inner.poll_write_ready(cx))?;
+            match self.inner.try_io(tokio::io::Interest::WRITABLE, || {
+                crate::tls::ktls::send_close_notify(fd)
+            }) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Poll::Ready(Err(e)),
+                Ok(()) => self.close_notify_sent = true,
+            }
         }
         Poll::Ready(Ok(()))
     }
@@ -215,6 +263,9 @@ impl AsyncWrite for ObservedTcp {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if this.ktls_tx {
+            return Poll::Ready(Err(ktls_owned_write()));
+        }
         if this.staging {
             this.stage.extend_from_slice(buf);
             return Poll::Ready(Ok(buf.len()));
@@ -235,6 +286,9 @@ impl AsyncWrite for ObservedTcp {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if this.ktls_tx {
+            return Poll::Ready(Err(ktls_owned_write()));
+        }
         if this.staging {
             let mut total = 0;
             for slice in bufs {
@@ -254,7 +308,10 @@ impl AsyncWrite for ObservedTcp {
     }
 
     fn is_write_vectored(&self) -> bool {
-        !self.staging && self.stage_off == self.stage.len() && self.inner.is_write_vectored()
+        !self.ktls_tx
+            && !self.staging
+            && self.stage_off == self.stage.len()
+            && self.inner.is_write_vectored()
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -272,6 +329,12 @@ impl AsyncWrite for ObservedTcp {
         }
         Pin::new(&mut this.inner).poll_shutdown(cx)
     }
+}
+
+/// BoringSSL tried to write (an alert) after the kernel took the write key;
+/// its record would be sealed twice, so the connection fails instead.
+fn ktls_owned_write() -> io::Error {
+    io::Error::other("TLS library write after kernel TLS took the write side")
 }
 
 fn unknown_sample(at: Instant) -> CarrierSample {

@@ -216,6 +216,18 @@ pub async fn serve(state: Arc<ClashState>, listen: std::net::SocketAddr) {
     }
 }
 
+/// Defer binding the Clash API listener until the control plane opens the
+/// datapath so readiness probes never race an unready datapath.
+pub async fn serve_when_ready(
+    state: Arc<ClashState>,
+    listen: std::net::SocketAddr,
+    ready: tokio::sync::oneshot::Receiver<()>,
+) {
+    if ready.await.is_ok() {
+        serve(state, listen).await;
+    }
+}
+
 /// Optional websocket upgrade: `None` when the request has no valid WS
 /// handshake headers (plain GET). Used so endpoints can serve both the
 /// JSON document and the WS stream on the same path.

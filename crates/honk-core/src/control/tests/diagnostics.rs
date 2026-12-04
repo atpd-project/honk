@@ -611,21 +611,8 @@ async fn c14_empty_refresh_has_no_body_snapshot() {
 }
 
 #[cfg(feature = "clash-api")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn c14_get_waits_for_a_consistent_reload_commit() {
-    use futures::FutureExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let cp = Arc::new(
-        fixture(
-            Config::default(),
-            DiagnosticBuckets {
-                static_diagnostics: warning("old", 1),
-                ..Default::default()
-            },
-        )
-        .await,
-    );
-    let state = Arc::new(crate::clash_api::ClashState {
+fn clash_state_for(cp: &ControlPlane) -> Arc<crate::clash_api::ClashState> {
+    Arc::new(crate::clash_api::ClashState {
         config: cp.config_handle(),
         diagnostics: cp.diagnostics_handle(),
         stats: cp.stats_handle(),
@@ -646,7 +633,25 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
         log_handle: crate::clash_api::logs::layer::<tracing_subscriber::Registry>().1,
         dns_service: cp.dns_service(),
         stream_samplers: Arc::new(crate::clash_api::StreamSamplers::new()),
-    });
+    })
+}
+
+#[cfg(feature = "clash-api")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn c14_get_waits_for_a_consistent_reload_commit() {
+    use futures::FutureExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cp = Arc::new(
+        fixture(
+            Config::default(),
+            DiagnosticBuckets {
+                static_diagnostics: warning("old", 1),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    let state = clash_state_for(&cp);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let request_polled = Arc::new(tokio::sync::Notify::new());
@@ -706,4 +711,59 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
     assert_eq!(body["honk-diagnostics"]["generation"], 1);
     assert_eq!(body["honk-diagnostics"]["diagnostics"][0]["code"], "new");
     server.abort();
+}
+
+#[cfg(feature = "clash-api")]
+#[tokio::test]
+async fn clash_api_serve_when_ready_waits_for_signal_before_binding() {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let mut cp = fixture(Config::default(), DiagnosticBuckets::default()).await;
+    let state = clash_state_for(&cp);
+    let tracker = cp.connection_tracker();
+    let rx = cp.subscribe_clash_api_ready();
+
+    let server = tokio::spawn(crate::clash_api::serve_when_ready(state, addr, rx));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        tokio::net::TcpStream::connect(addr).await.is_err(),
+        "Clash API must not bind before readiness signal"
+    );
+    assert!(!tracker.is_enabled());
+
+    let ready_tx = cp.clash_api_ready.take().expect("ready sender installed");
+    ready_tx.send(()).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Clash API did not bind after readiness signal"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(tracker.is_enabled());
+    server.abort();
+}
+
+#[cfg(feature = "clash-api")]
+#[tokio::test]
+async fn clash_api_serve_when_ready_exits_without_binding_when_dropped() {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let mut cp = fixture(Config::default(), DiagnosticBuckets::default()).await;
+    let state = clash_state_for(&cp);
+    let tracker = cp.connection_tracker();
+    let rx = cp.subscribe_clash_api_ready();
+    drop(cp.clash_api_ready.take());
+
+    crate::clash_api::serve_when_ready(state, addr, rx).await;
+    assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+    assert!(!tracker.is_enabled());
 }

@@ -162,6 +162,109 @@ pub(crate) fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     Ok((guard, setup))
 }
 
+#[cfg(all(feature = "ebpf", not(target_os = "android")))]
+pub(crate) struct PendingDae0Guard {
+    rx: Option<std::sync::mpsc::Receiver<anyhow::Result<(Dae0Guard, Dae0Setup)>>>,
+    guard: Option<Dae0Guard>,
+    setup: Option<Dae0Setup>,
+}
+
+#[cfg(all(feature = "ebpf", not(target_os = "android")))]
+impl PendingDae0Guard {
+    pub(crate) fn wait_setup(&mut self) -> anyhow::Result<&Dae0Setup> {
+        if let Some(rx) = self.rx.take() {
+            let (guard, setup) = rx
+                .recv()
+                .map_err(|_| anyhow::anyhow!("dae0 creation thread died"))??;
+            self.guard = Some(guard);
+            self.setup = Some(setup);
+        }
+        self.setup
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("dae0 setup unavailable"))
+    }
+}
+
+#[cfg(all(feature = "ebpf", not(target_os = "android")))]
+impl Drop for PendingDae0Guard {
+    fn drop(&mut self) {
+        if let Some(rx) = self.rx.take() {
+            let _ = rx.recv();
+        }
+        self.guard.take();
+    }
+}
+
+#[cfg(feature = "ebpf")]
+pub(crate) enum Dae0Source<'a> {
+    Ready(&'a Dae0Setup),
+    #[cfg(not(target_os = "android"))]
+    Pending(&'a mut PendingDae0Guard),
+}
+
+#[cfg(feature = "ebpf")]
+impl Dae0Source<'_> {
+    pub(crate) fn resolve(&mut self) -> anyhow::Result<Dae0Setup> {
+        match self {
+            Self::Ready(setup) => Ok((*setup).clone()),
+            #[cfg(not(target_os = "android"))]
+            Self::Pending(pending) => Ok(pending.wait_setup()?.clone()),
+        }
+    }
+}
+
+/// Spawn `create_dae0_link` immediately and, once `(tproxy_mark, tproxy_port)`
+/// arrives on the returned channel, continue configuring `daens` on the same
+/// thread without another thread spawn.
+#[cfg(all(feature = "ebpf", not(target_os = "android")))]
+pub(crate) fn spawn_startup_daens() -> std::io::Result<(
+    PendingDae0Guard,
+    std::sync::mpsc::SyncSender<(u32, u16)>,
+    std::thread::JoinHandle<anyhow::Result<()>>,
+)> {
+    let (dae0_tx, dae0_rx) = std::sync::mpsc::sync_channel(1);
+    let (cfg_tx, cfg_rx) = std::sync::mpsc::sync_channel::<(u32, u16)>(1);
+    let handle = std::thread::Builder::new()
+        .name("honk-daens-init".into())
+        .spawn(move || {
+            let created = create_dae0_link();
+            let ok = if let Ok((_, ref setup)) = created {
+                info!(
+                    "dae0 link created before eBPF load (ifindex={})",
+                    setup.ifindex()
+                );
+                true
+            } else {
+                false
+            };
+            let _ = dae0_tx.send(created);
+            if !ok {
+                return Ok(());
+            }
+            let Ok((tproxy_mark, tproxy_port)) = cfg_rx.recv() else {
+                return Ok(());
+            };
+            for (key, val) in [
+                ("net.core.rmem_max", "16777216"),
+                ("net.core.wmem_max", "16777216"),
+            ] {
+                if let Err(e) = set_sysctl(key, val) {
+                    warn!("failed to set {}={}: {}", key, val, e);
+                }
+            }
+            setup_daens_namespace(tproxy_mark, tproxy_port)
+        })?;
+    Ok((
+        PendingDae0Guard {
+            rx: Some(dae0_rx),
+            guard: None,
+            setup: None,
+        },
+        cfg_tx,
+        handle,
+    ))
+}
+
 #[cfg(feature = "ebpf")]
 pub(crate) fn setup_daens_namespace(tproxy_mark: u32, tproxy_port: u16) -> anyhow::Result<()> {
     let _ = tproxy_port;

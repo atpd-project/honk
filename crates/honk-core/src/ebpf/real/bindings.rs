@@ -251,7 +251,9 @@ pub(super) fn load_tc_and_extras_with_prebind(
     let timings = parking_lot::Mutex::new(Vec::<(&'static str, f64)>::with_capacity(task_count));
     let phase_t0 = std::time::Instant::now();
     let target_btf_cache: super::routing::TargetBtfCache = parking_lot::Mutex::new(None);
-    let (tx, pending) = match prebind {
+    // `tx` is declared after `pending` so it drops first on unwind: joining
+    // the binder while its sender lives would hang.
+    let (pending, tx) = match prebind {
         Some(ctx) => {
             let (tx, rx) = std::sync::mpsc::channel::<PrebindMsg>();
             let handle = std::thread::Builder::new()
@@ -262,7 +264,7 @@ pub(super) fn load_tc_and_extras_with_prebind(
                 handle: Some(handle),
                 ready: None,
             };
-            (Some(tx), Some(pending))
+            (Some(pending), Some(tx))
         }
         None => (None, None),
     };

@@ -8,8 +8,8 @@
 use crate::ctx::raw_skb;
 use crate::flow::{handoff_incarnation, handoff_snapshot, redirect_incarnation};
 use crate::maps::{
-    CONN_STATE_MAP, CONNTRACK_ARGS_MAP, PARAM, TCP_SOCKET_BINDING, increment_bpf_stat,
-    tuple_retiring,
+    CONN_STATE_MAP, CONNTRACK_ARGS_MAP, PARAM, PKT_SCRATCH_KEY, TCP_SOCKET_BINDING,
+    increment_bpf_stat, tuple_retiring,
 };
 use crate::transport::IPPROTO_TCP;
 use aya_ebpf::{
@@ -21,7 +21,7 @@ use aya_ebpf::{
 };
 use aya_ebpf_bindings::{
     bindings::{
-        BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB, bpf_sock, bpf_sock_ops, bpf_sock_tuple,
+        __sk_buff, BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB, bpf_sock, bpf_sock_ops, bpf_sock_tuple,
         bpf_sock_tuple__bindgen_ty_1__bindgen_ty_1, bpf_sock_tuple__bindgen_ty_1__bindgen_ty_2,
     },
     helpers::{
@@ -139,9 +139,54 @@ fn inspect_syn_owner(sk: *mut bpf_sock, tuples: &TuplesKey, isn: u32) -> u64 {
     }
 }
 
+const NATIVE_SYN_OWNER_ABSENT: i32 = 0;
+const NATIVE_SYN_OWNER_FRESH: i32 = 1;
+const NATIVE_SYN_OWNER_CHILD: i32 = 2;
+const NATIVE_SYN_OWNER_REFUSE: i32 = -1;
+
+/// Global subprogram for native SYN-owner lookup so `honk_lan_ingress_tcp` and
+/// `honk_wan_egress_tcp` share one verified copy without bloating their graphs.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_tcp_native_syn_owner(ctx: *mut __sk_buff, isn: u32) -> i32 {
+    let tc_ctx = crate::ctx::tc_context(ctx);
+    let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr(0) else {
+        return NATIVE_SYN_OWNER_REFUSE;
+    };
+    let tuples = unsafe { &(*pkt_ptr).tuples.five };
+    let owner = native_syn_owner_inner(&tc_ctx, tuples, isn);
+    if owner == SYN_OWNER_ABSENT {
+        NATIVE_SYN_OWNER_ABSENT
+    } else if owner == SYN_OWNER_FRESH {
+        NATIVE_SYN_OWNER_FRESH
+    } else if owner == SYN_OWNER_REFUSE {
+        NATIVE_SYN_OWNER_REFUSE
+    } else if let Some(scratch) = CONNTRACK_ARGS_MAP.get_ptr_mut(0) {
+        unsafe { (*scratch).incarnation = owner };
+        NATIVE_SYN_OWNER_CHILD
+    } else {
+        NATIVE_SYN_OWNER_REFUSE
+    }
+}
+
 /// Only an established child can authorize native cached-SYN reuse.
 #[inline(always)]
-pub fn native_syn_owner(ctx: &TcContext, tuples: &TuplesKey, isn: u32) -> u64 {
+pub fn native_syn_owner(ctx: &TcContext, _tuples: &TuplesKey, isn: u32) -> u64 {
+    match unsafe { honk_tcp_native_syn_owner(raw_skb(ctx), isn) } {
+        NATIVE_SYN_OWNER_ABSENT => SYN_OWNER_ABSENT,
+        NATIVE_SYN_OWNER_FRESH => SYN_OWNER_FRESH,
+        NATIVE_SYN_OWNER_CHILD => CONNTRACK_ARGS_MAP
+            .get_ptr(0)
+            .map_or(SYN_OWNER_REFUSE, |args| unsafe { (*args).incarnation }),
+        _ => SYN_OWNER_REFUSE,
+    }
+}
+
+#[inline(always)]
+fn native_syn_owner_inner(ctx: &TcContext, tuples: &TuplesKey, isn: u32) -> u64 {
     let nsid = PARAM.load().tcp_daens_netns_id;
     if nsid < 0 || tuple_retiring(tuples) {
         return SYN_OWNER_REFUSE;
@@ -171,8 +216,16 @@ pub fn native_syn_owner(ctx: &TcContext, tuples: &TuplesKey, isn: u32) -> u64 {
         mem::size_of::<bpf_sock_tuple__bindgen_ty_1__bindgen_ty_1>() as u32
     } else {
         unsafe {
-            (*tuple).__bindgen_anon_1.ipv6.saddr = tuples.src_ip.u6_addr32;
-            (*tuple).__bindgen_anon_1.ipv6.daddr = tuples.dst_ip.u6_addr32;
+            ptr::copy_nonoverlapping(
+                tuples.src_ip.u6_addr32.as_ptr(),
+                (*tuple).__bindgen_anon_1.ipv6.saddr.as_mut_ptr(),
+                4,
+            );
+            ptr::copy_nonoverlapping(
+                tuples.dst_ip.u6_addr32.as_ptr(),
+                (*tuple).__bindgen_anon_1.ipv6.daddr.as_mut_ptr(),
+                4,
+            );
             (*tuple).__bindgen_anon_1.ipv6.sport = tuples.src_port.to_be();
             (*tuple).__bindgen_anon_1.ipv6.dport = tuples.dst_port.to_be();
         }

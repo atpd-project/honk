@@ -432,6 +432,9 @@ impl RealEbpfBackend {
             conn_init_ms = format_args!("{conn_init_ms:.1}"),
             "eBPF loaded and attached"
         );
+        let _ = std::thread::Builder::new()
+            .name("honk-btf-drop".into())
+            .spawn(move || drop(kernel_btf));
 
         // Consumer handles are duplicates; the loader retains the original relocation FDs.
         // Wait on the ringbuf fd with AsyncFd (official aya-log 0.4 pattern).

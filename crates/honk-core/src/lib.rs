@@ -435,6 +435,17 @@ pub enum ConfigStore {
     Db,
 }
 
+/// Starts kernel BTF parsing and embedded eBPF layout validation before Tokio
+/// worker initialization or configuration parsing runs.
+pub fn preload_startup_btf(cli: &Cli) {
+    #[cfg(feature = "ebpf")]
+    if cli.command.is_none() && !cli.mock_ebpf && cli.bpf_object.is_none() {
+        ebpf::real::preload_default_btf(DEFAULT_BPF_OBJECT);
+    }
+    #[cfg(not(feature = "ebpf"))]
+    let _ = cli;
+}
+
 pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
     use std::time::Duration;
 

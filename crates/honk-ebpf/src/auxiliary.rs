@@ -200,20 +200,21 @@ pub fn reverse_redirect(
     key: &TuplesKey,
     redirect_key: &RedirectTuple,
     now: u64,
-) -> Result<Option<RedirectEntry>, i32> {
+    out: &mut RedirectEntry,
+) -> Result<bool, i32> {
     if tuple_retiring(key) {
         return Err(IDENTITY_MISMATCH);
     }
-    let Some(snapshot) = redirect_snapshot(redirect_key) else {
-        return Ok(None);
-    };
+    if !crate::flow::copy_redirect_snapshot(redirect_key, out) {
+        return Ok(false);
+    }
     let identity = AuxiliaryIdentity {
-        incarnation: snapshot.incarnation,
-        last_seen_ns: snapshot.last_seen_ns,
-        decision_token: snapshot.decision_token,
+        incarnation: out.incarnation,
+        last_seen_ns: out.last_seen_ns,
+        decision_token: out.decision_token,
     };
     touch_redirect(key, redirect_key, &identity, now)?;
-    Ok(Some(snapshot))
+    Ok(true)
 }
 
 #[inline(always)]

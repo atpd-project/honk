@@ -322,4 +322,4 @@ const _: () = {
 pub static VPN_SERVER_IP: LpmTrie<[u32; 4], u8, 4096> = LpmTrie::new();
 
 #[btf_map]
-pub static VPN_SERVER_PORT: HashMap<u32, u8, 4096> = HashMap::new();
+pub static VPN_SERVER_PORT: HashMap<u32, u8, 4096, 1> = HashMap::new();

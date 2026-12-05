@@ -295,6 +295,11 @@ pub struct FlowExpiryHint {
 pub static FLOW_EXPIRY_HINT: LruPerCpuHashMap<TuplesKey, FlowExpiryHint, 4096> =
     LruPerCpuHashMap::new();
 
+/// Key handoff into the global flow-expiry subprogram: a map value is a valid
+/// map key on Linux 6.1, where a global's pointer argument is not.
+#[btf_map]
+pub static FLOW_EXPIRED_KEY: PerCpuArray<TuplesKey, 1> = PerCpuArray::new();
+
 #[btf_map]
 pub static PKT_SCRATCH_KEY: PerCpuArray<ParsedPacket, 1> = PerCpuArray::new();
 

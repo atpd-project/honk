@@ -51,48 +51,19 @@ pub fn send_dae_event(
 /// cached. Physical reclamation always belongs to fenced userspace retirement.
 /// Suppression is recorded only once the ring accepted the hint, so a full ring
 /// never silences the tuple for the next second.
-#[inline(always)]
-pub fn send_flow_expired(key: &honk_ebpf_common::redirect_need::TuplesKey, incarnation: u64) {
-    unsafe { honk_send_flow_expired(key, incarnation) };
-}
-
-/// [`send_flow_expired`] as a global subprogram: the verifier checks it once
-/// per program instead of once per call site.
-///
-/// # Safety
-/// Non-null `key` must be readable for its ABI type.
-#[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn honk_send_flow_expired(
-    key: *const honk_ebpf_common::redirect_need::TuplesKey,
-    incarnation: u64,
-) -> i32 {
-    if key.is_null() {
-        return -1;
-    }
-    // Linux 6.1 rejects an argument pointer as a map key; copy it to the stack.
-    let mut key_slot =
-        core::mem::MaybeUninit::<honk_ebpf_common::redirect_need::TuplesKey>::uninit();
-    unsafe {
-        for word in 0..core::mem::size_of::<honk_ebpf_common::redirect_need::TuplesKey>() / 4 {
-            core::ptr::write_volatile(
-                key_slot.as_mut_ptr().cast::<u32>().add(word),
-                core::ptr::read_volatile(key.cast::<u32>().add(word)),
-            );
-        }
-    }
-    let key = unsafe { &*key_slot.as_ptr() };
+pub fn send_flow_expired(key: &honk_ebpf_common::redirect_need::TuplesKey, incarnation: u64) {
     let now = unsafe { bpf_ktime_get_ns() };
     if let Some(previous) = FLOW_EXPIRY_HINT.get_ptr(key) {
         let previous = unsafe { &*previous };
         if previous.incarnation == incarnation
             && now.saturating_sub(previous.last_hint_ns) < 1_000_000_000
         {
-            return 0;
+            return;
         }
     }
     let Some(mut reservation) = EVENT_RINGBUF.reserve(0) else {
-        return 0;
+        return;
     };
     let event: &mut DaeEvent = unsafe {
         // Aya reserves exclusive, eight-byte-aligned storage; fixed stores avoid
@@ -123,5 +94,4 @@ pub unsafe extern "C" fn honk_send_flow_expired(
             0,
         );
     }
-    0
 }

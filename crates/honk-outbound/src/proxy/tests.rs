@@ -473,7 +473,7 @@ async fn test_borrowed_fd_plain_and_batched_tls_trojan() {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
         let server_cfg = tokio_rustls::rustls::ServerConfig::builder_with_provider(
-            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+            tokio_rustls::rustls::crypto::ring::default_provider().into(),
         )
         .with_safe_default_protocol_versions()
         .unwrap()

@@ -2111,7 +2111,7 @@ mod tests {
             let key_der =
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
             let server_cfg = rustls::ServerConfig::builder_with_provider(
-                rustls::crypto::aws_lc_rs::default_provider().into(),
+                rustls::crypto::ring::default_provider().into(),
             )
             .with_safe_default_protocol_versions()
             .unwrap()

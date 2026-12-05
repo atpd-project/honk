@@ -790,6 +790,32 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
         ip_version,
         true,
     );
+    let decide_flags = (flags_packed & 1) | (u64::from(pname.is_some()) << 1);
+    unsafe { honk_wan_route_decide(decide_flags) }
+}
+
+const DECIDE_TCP: u64 = 1 << 0;
+const DECIDE_PNAME: u64 = 1 << 1;
+
+/// The routing decision after staging, verified once instead of once per
+/// staging state (process identity, MAC, family). The process name is read
+/// back from the `handoff_pname` copy staged just before.
+///
+/// # Safety
+/// Only [`honk_wan_eval_route`] calls this, after staging this CPU's packet scratch.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_wan_route_decide(decide_flags: u64) -> i32 {
+    let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
+        return -1;
+    };
+    let pkt = unsafe { &mut *pkt_ptr };
+    let is_tcp = decide_flags & DECIDE_TCP != 0;
+    let pname = if decide_flags & DECIDE_PNAME != 0 {
+        Some(&pkt.handoff_pname)
+    } else {
+        None
+    };
     let flags = crate::maps::datapath_flags();
     let (mut decision, generation) = match crate::route::route(
         &mut pkt.routing_input,

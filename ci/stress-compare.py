@@ -1006,6 +1006,8 @@ def parse_bpf_strace(text: str) -> list[dict[str, Any]]:
 
 VERIFIER_INSN_RE = re.compile(r"^(\d+): \(")
 VERIFIER_LINFO_RE = re.compile(r"^; .* @ (\S+):(\d+)$")
+VERIFIER_SUBPROG_RE = re.compile(r"^func#(\d+) @(\d+)$")
+VERIFIER_GLOBAL_RE = re.compile(r"^(?:Func#(\d+) \('(\w+)'\) is global|Validating (\w+)\(\) func#(\d+))")
 RUST_FN_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+\"C\"\s+)?fn\s+(\w+)")
 
 
@@ -1018,8 +1020,15 @@ def summarize_verifier_log(text: str, src_root: Path) -> dict[str, Any]:
     visits: list[int] = []
     stats = ""
     pending: tuple[str, int] | None = None
+    subprog_starts: list[int] = []
+    subprog_names: dict[int, str] = {}
     for line in text.splitlines():
-        if m := VERIFIER_LINFO_RE.match(line):
+        if m := VERIFIER_SUBPROG_RE.match(line):
+            subprog_starts.append(int(m.group(2)))
+        elif m := VERIFIER_GLOBAL_RE.match(line):
+            number = int(m.group(1) or m.group(4))
+            subprog_names[number] = m.group(2) or m.group(3)
+        elif m := VERIFIER_LINFO_RE.match(line):
             pending = (m.group(1), int(m.group(2)))
         elif m := VERIFIER_INSN_RE.match(line):
             idx = int(m.group(1))
@@ -1058,7 +1067,13 @@ def summarize_verifier_log(text: str, src_root: Path) -> dict[str, Any]:
     for (path, lineno), n in by_line.items():
         key = enclosing_fn(path, lineno) if path != "?" else "?"
         by_fn[key] = by_fn.get(key, 0) + n
-    return {"stats": stats, "visited": len(visits), "by_fn": by_fn, "by_line": by_line}
+    # The kernel log names only global subprograms; statics stay numbered.
+    by_subprog: dict[str, int] = {}
+    for idx in visits:
+        k = bisect.bisect_right(subprog_starts, idx) - 1
+        key = subprog_names.get(k, "main" if k == 0 else f"static#{k}") if k >= 0 else "?"
+        by_subprog[key] = by_subprog.get(key, 0) + 1
+    return {"stats": stats, "visited": len(visits), "by_fn": by_fn, "by_line": by_line, "by_subprog": by_subprog}
 
 
 def profile_honk_verifier(cmd: list[str], workdir: Path, log_dir: Path, src_root: Path) -> None:
@@ -1086,6 +1101,8 @@ def profile_honk_verifier(cmd: list[str], workdir: Path, log_dir: Path, src_root
         total = summary["visited"]
         for fn_name, n in sorted(summary["by_fn"].items(), key=lambda kv: -kv[1])[:30]:
             print(f"verifier-profile: {name} fn {fn_name} insns={n} pct={100 * n / total:.1f}", flush=True)
+        for subprog, n in sorted(summary["by_subprog"].items(), key=lambda kv: -kv[1])[:20]:
+            print(f"verifier-profile: {name} subprog {subprog} insns={n} pct={100 * n / total:.1f}", flush=True)
         for (src, lineno), n in sorted(summary["by_line"].items(), key=lambda kv: -kv[1])[:20]:
             print(f"verifier-profile: {name} line {src.rsplit('/', 1)[-1]}:{lineno} insns={n}", flush=True)
         subprocess.run(["gzip", "-f", str(path)], check=False)
@@ -1116,6 +1133,75 @@ def summarize_function_graph(text: str) -> dict[str, list[float]]:
             key = "  " * len(stack) + body[:-1].strip().rstrip("()").strip()
             totals.setdefault(key, []).append(float(dur.split()[0]))
     return totals
+
+
+def probe_tc_attach_costs() -> None:
+    """A/B wall time of TCX link creation against clsact qdisc and filter insertion.
+
+    A trivial classifier is attached to fresh veth devices in the shape honk uses:
+    three devices, ingress and egress each. TCX links are timed in-process; clsact
+    goes through `tc`, so a `tc filter show` baseline is subtracted from each call.
+    """
+    import ctypes
+    import struct
+
+    print(f"tc-attach-probe: cpus={os.cpu_count()} affinity={len(os.sched_getaffinity(0))}", flush=True)
+    libc = ctypes.CDLL(None, use_errno=True)
+    nr_bpf = {"x86_64": 321, "aarch64": 280}[os.uname().machine]
+
+    def bpf(cmd: int, attr: bytes) -> int:
+        buf = ctypes.create_string_buffer(attr, 128)
+        ret = libc.syscall(nr_bpf, cmd, buf, 128)
+        if ret < 0:
+            raise OSError(ctypes.get_errno(), f"bpf cmd {cmd}")
+        return ret
+
+    insns = ctypes.create_string_buffer(struct.pack("<BBhiBBhi", 0xB7, 0, 0, 0, 0x95, 0, 0, 0), 16)
+    license_ = ctypes.create_string_buffer(b"GPL")
+    prog_fd = bpf(5, struct.pack("<IIQQ", 3, 2, ctypes.addressof(insns), ctypes.addressof(license_)))
+    pin = "/sys/fs/bpf/stress_tc_probe"
+    run_cmd(["rm", "-f", pin], check=False)
+    path = ctypes.create_string_buffer(pin.encode())
+    bpf(6, struct.pack("<QII", ctypes.addressof(path), prog_fd, 0))
+
+    def tc_ms(args: list[str]) -> float:
+        t0 = time.perf_counter()
+        run_cmd(["tc", *args], check=True)
+        return (time.perf_counter() - t0) * 1000
+
+    devices = [f"hkprobe{i}" for i in range(6)]
+    links: list[int] = []
+    try:
+        for dev in devices:
+            run_cmd(["ip", "link", "add", dev, "type", "veth", "peer", "name", f"{dev}p"], check=True)
+        for rnd in range(2):
+            tcx = []
+            for dev in devices[rnd * 3:rnd * 3 + 3]:
+                ifindex = socket.if_nametoindex(dev)
+                for attach_type, direction in ((46, "ingress"), (47, "egress")):
+                    t0 = time.perf_counter()
+                    links.append(bpf(28, struct.pack("<IIII", prog_fd, ifindex, attach_type, 0)))
+                    tcx.append((time.perf_counter() - t0) * 1000)
+            print(f"tc-attach-probe: round={rnd} tcx ms={[round(x, 2) for x in tcx]} total_ms={sum(tcx):.1f}", flush=True)
+            for fd in links:
+                os.close(fd)
+            links.clear()
+            clsact = []
+            for dev in devices[rnd * 3:rnd * 3 + 3]:
+                run_cmd(["tc", "qdisc", "del", "dev", dev, "clsact"], check=False)
+                base = statistics.median([tc_ms(["qdisc", "show", "dev", dev]) for _ in range(3)])
+                cost = [tc_ms(["qdisc", "add", "dev", dev, "clsact"]) - base]
+                for direction in ("ingress", "egress"):
+                    cost.append(tc_ms(["filter", "add", "dev", dev, direction, "bpf", "da", "pinned", pin]) - base)
+                clsact.extend(cost)
+            print(f"tc-attach-probe: round={rnd} clsact ms(qdisc,in,eg per dev)={[round(x, 2) for x in clsact]} total_ms={sum(clsact):.1f}", flush=True)
+    finally:
+        for fd in links:
+            os.close(fd)
+        for dev in devices:
+            run_cmd(["ip", "link", "del", dev], check=False)
+        run_cmd(["rm", "-f", pin], check=False)
+        os.close(prog_fd)
 
 
 def profile_honk_bpf_check(cmd: list[str], workdir: Path) -> None:
@@ -1582,6 +1668,10 @@ def main() -> int:
             ], workdir)
         except Exception as exc:  # diagnostic only; keep the benchmark report
             print(f"bpf-check-profile: failed: {exc!s:.400}", flush=True)
+        try:
+            probe_tc_attach_costs()
+        except Exception as exc:  # diagnostic only; keep the benchmark report
+            print(f"tc-attach-probe: failed: {exc!s:.400}", flush=True)
 
         sb_ver = run_cmd([args.singbox_bin, "version"]).stdout.splitlines()[0].strip()
         report = {

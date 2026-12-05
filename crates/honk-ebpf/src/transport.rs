@@ -442,27 +442,21 @@ impl ParseTransportExt for ParseTransportCtx {
                 }
 
                 {
-                    let mut next = 0u8;
-                    ret = unsafe {
-                        bpf_skb_load_bytes(skb_ptr, offset, &mut next as *mut _ as *mut _, 1)
-                    };
-                    if ret != 0 {
-                        return Err(ERR_MALFORMED);
-                    }
-                    let mut hdr_ext_len = 0u8;
+                    // Next header and length in one load: it fails exactly when either byte is absent.
+                    let mut extension = [0u8; 2];
                     ret = unsafe {
                         bpf_skb_load_bytes(
                             skb_ptr,
-                            offset + 1,
-                            &mut hdr_ext_len as *mut _ as *mut _,
-                            1,
+                            offset,
+                            extension.as_mut_ptr() as *mut _,
+                            extension.len() as u32,
                         )
                     };
                     if ret != 0 {
                         return Err(ERR_MALFORMED);
                     }
-                    nexthdr = next;
-                    offset += ipv6_optlen(hdr_ext_len);
+                    nexthdr = extension[0];
+                    offset += ipv6_optlen(extension[1]);
                     self.l4proto = nexthdr;
                 }
             }

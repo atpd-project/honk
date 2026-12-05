@@ -51,19 +51,37 @@ pub fn send_dae_event(
 /// cached. Physical reclamation always belongs to fenced userspace retirement.
 /// Suppression is recorded only once the ring accepted the hint, so a full ring
 /// never silences the tuple for the next second.
-#[inline(never)]
+#[inline(always)]
 pub fn send_flow_expired(key: &honk_ebpf_common::redirect_need::TuplesKey, incarnation: u64) {
+    unsafe { honk_send_flow_expired(key, incarnation) };
+}
+
+/// [`send_flow_expired`] as a global subprogram: the verifier checks it once
+/// per program instead of once per call site.
+///
+/// # Safety
+/// Non-null `key` must be readable for its ABI type.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_send_flow_expired(
+    key: *const honk_ebpf_common::redirect_need::TuplesKey,
+    incarnation: u64,
+) -> i32 {
+    if key.is_null() {
+        return -1;
+    }
+    let key = unsafe { &*key };
     let now = unsafe { bpf_ktime_get_ns() };
     if let Some(previous) = FLOW_EXPIRY_HINT.get_ptr(key) {
         let previous = unsafe { &*previous };
         if previous.incarnation == incarnation
             && now.saturating_sub(previous.last_hint_ns) < 1_000_000_000
         {
-            return;
+            return 0;
         }
     }
     let Some(mut reservation) = EVENT_RINGBUF.reserve(0) else {
-        return;
+        return 0;
     };
     let event: &mut DaeEvent = unsafe {
         // Aya reserves exclusive, eight-byte-aligned storage; fixed stores avoid
@@ -94,4 +112,5 @@ pub fn send_flow_expired(key: &honk_ebpf_common::redirect_need::TuplesKey, incar
             0,
         );
     }
+    0
 }

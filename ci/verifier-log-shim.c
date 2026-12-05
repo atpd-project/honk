@@ -1,5 +1,5 @@
 // LD_PRELOAD diagnostic for ci/stress-compare.py: before each BPF_PROG_LOAD
-// issued through glibc syscall(3), a throwaway load with a level-1 verifier
+// issued through glibc syscall(3), a throwaway load with a level-2 verifier
 // log is written to $HONK_VERIFIER_LOG_DIR/<prog_name>.log. The caller's own
 // load then runs unchanged, so its result and errno are the real ones.
 #define _GNU_SOURCE
@@ -30,7 +30,7 @@ static void dump_verifier_log(const union bpf_attr *orig, unsigned long size) {
     if (buf == MAP_FAILED)
         return;
     buf[0] = 0;
-    attr.log_level = 1 | 4; /* BPF_LOG_LEVEL1 | BPF_LOG_STATS */
+    attr.log_level = 2 | 4; /* BPF_LOG_LEVEL2 (per insn) | BPF_LOG_STATS */
     attr.log_size = LOG_SIZE;
     attr.log_buf = (unsigned long)buf;
     long fd = ((syscall_fn)dlsym(RTLD_NEXT, "syscall"))(SYS_bpf, BPF_PROG_LOAD, &attr, sizeof(attr));

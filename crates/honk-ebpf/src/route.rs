@@ -92,6 +92,36 @@ pub unsafe extern "C" fn honk_route_slot1(
     }
 }
 
+/// Rewrites every decision word, and with `trace` every trace word, of the
+/// route output through volatile accesses. A global subprogram, so the
+/// verifier walks these word loops once per program, not once per caller path.
+///
+/// # Safety
+/// Non-null `output` must be writable for its ABI type.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_route_retain_output(
+    output: *mut KernelRouteOutput,
+    trace: u32,
+) -> i32 {
+    if output.is_null() {
+        return -EFAULT;
+    }
+    unsafe {
+        for word in 0..DECISION_WORDS {
+            let pointer = output.cast::<u32>().add(word);
+            core::ptr::write_volatile(pointer, core::ptr::read_volatile(pointer));
+        }
+        if trace != 0 {
+            for word in DECISION_WORDS..OUTPUT_WORDS {
+                let pointer = output.cast::<u32>().add(word);
+                core::ptr::write_volatile(pointer, core::ptr::read_volatile(pointer));
+            }
+        }
+    }
+    0
+}
+
 #[unsafe(no_mangle)]
 pub static mut ROUTING_SLOT0_ERROR: i32 = -ENOEXEC;
 #[unsafe(no_mangle)]
@@ -194,18 +224,7 @@ fn evaluate_policy<const USE_PNAME_SUBPROGRAM: bool>(
         _ => -EINVAL,
     };
     // freplace writes are opaque to LLVM; retain the replacement's whole output.
-    unsafe {
-        for word in 0..DECISION_WORDS {
-            let pointer = core::ptr::from_mut(output).cast::<u32>().add(word);
-            core::ptr::write_volatile(pointer, core::ptr::read_volatile(pointer));
-        }
-        if trace_enabled {
-            for word in DECISION_WORDS..OUTPUT_WORDS {
-                let pointer = core::ptr::from_mut(output).cast::<u32>().add(word);
-                core::ptr::write_volatile(pointer, core::ptr::read_volatile(pointer));
-            }
-        }
-    }
+    unsafe { honk_route_retain_output(output, u32::from(trace_enabled)) };
     if trace_enabled {
         output.generation = generation;
         output.policy_id = policy_id;

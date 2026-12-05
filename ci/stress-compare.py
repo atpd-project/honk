@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import bisect
 import csv
 import json
 import math
@@ -1003,6 +1004,93 @@ def parse_bpf_strace(text: str) -> list[dict[str, Any]]:
     return sorted(calls, key=lambda c: c["start"])
 
 
+VERIFIER_INSN_RE = re.compile(r"^(\d+): \(")
+VERIFIER_LINFO_RE = re.compile(r"^; .* @ (\S+):(\d+)$")
+RUST_FN_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+\"C\"\s+)?fn\s+(\w+)")
+
+
+def summarize_verifier_log(text: str, src_root: Path) -> dict[str, Any]:
+    """Processed-instruction counts of a level-1 verifier log, by source line and enclosing fn.
+
+    Inlined code keeps its own line info, so a helper's cost lands on the helper.
+    """
+    starts: dict[int, tuple[str, int]] = {}
+    visits: list[int] = []
+    stats = ""
+    pending: tuple[str, int] | None = None
+    for line in text.splitlines():
+        if m := VERIFIER_LINFO_RE.match(line):
+            pending = (m.group(1), int(m.group(2)))
+        elif m := VERIFIER_INSN_RE.match(line):
+            idx = int(m.group(1))
+            if pending is not None:
+                starts.setdefault(idx, pending)
+                pending = None
+            visits.append(idx)
+        elif line.startswith("processed "):
+            stats = line
+    order = sorted(starts)
+    by_line: dict[tuple[str, int], int] = {}
+    for idx in visits:
+        i = bisect.bisect_right(order, idx) - 1
+        loc = starts[order[i]] if i >= 0 else ("?", 0)
+        by_line[loc] = by_line.get(loc, 0) + 1
+
+    sources: dict[str, list[str] | None] = {}
+
+    def enclosing_fn(path: str, lineno: int) -> str:
+        if path not in sources:
+            rel = path[path.find("crates/"):] if "crates/" in path else None
+            try:
+                sources[path] = (src_root / rel).read_text().splitlines() if rel else None
+            except OSError:
+                sources[path] = None
+        lines = sources[path]
+        short = path.rsplit("/", 1)[-1]
+        if not lines:
+            return f"{short}:?"
+        for j in range(min(lineno, len(lines)) - 1, -1, -1):
+            if m := RUST_FN_RE.match(lines[j]):
+                return f"{short}:{m.group(1)}"
+        return f"{short}:?"
+
+    by_fn: dict[str, int] = {}
+    for (path, lineno), n in by_line.items():
+        key = enclosing_fn(path, lineno) if path != "?" else "?"
+        by_fn[key] = by_fn.get(key, 0) + n
+    return {"stats": stats, "visited": len(visits), "by_fn": by_fn, "by_line": by_line}
+
+
+def profile_honk_verifier(cmd: list[str], workdir: Path, log_dir: Path, src_root: Path) -> None:
+    """One extra honk start with ci/verifier-log-shim.c, printing where each TC program's verifier time goes."""
+    log_path = workdir / "honk_verifier_profile.log"
+    with open(log_path, "w") as log_fh:
+        proc = subprocess.Popen(ns_cmd("ns_proxy", cmd), stdout=log_fh, stderr=subprocess.STDOUT, text=True)
+        try:
+            wait_proxy_ready(proc, log_path)
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            cleanup_proxy_ns()
+    for path in sorted(log_dir.glob("*.log")):
+        text = path.read_text(errors="replace")
+        summary = summarize_verifier_log(text, src_root)
+        name = path.stem
+        print(f"verifier-profile: {name} visited={summary['visited']} {text.splitlines()[0]} {summary['stats']}", flush=True)
+        if summary["visited"] < 2000:
+            continue
+        total = summary["visited"]
+        for fn_name, n in sorted(summary["by_fn"].items(), key=lambda kv: -kv[1])[:30]:
+            print(f"verifier-profile: {name} fn {fn_name} insns={n} pct={100 * n / total:.1f}", flush=True)
+        for (src, lineno), n in sorted(summary["by_line"].items(), key=lambda kv: -kv[1])[:20]:
+            print(f"verifier-profile: {name} line {src.rsplit('/', 1)[-1]}:{lineno} insns={n}", flush=True)
+        subprocess.run(["gzip", "-f", str(path)], check=False)
+
+
 def profile_honk_bpf_syscalls(cmd: list[str], workdir: Path) -> None:
     """One extra honk cold start under strace, timing each bpf(2) call by map/program/link target."""
     log_path = workdir / "honk_bpf_profile.log"
@@ -1390,6 +1478,25 @@ def main() -> int:
         except Exception as exc:  # diagnostic only; keep the benchmark report
             print(f"bpf-profile: failed: {exc!s:.400}", flush=True)
 
+        repo_root = Path(__file__).resolve().parent.parent
+        shim = workdir / "verifier-log-shim.so"
+        verifier_log_dir = workdir / "verifier_logs"
+        try:
+            run_cmd(["gcc", "-O2", "-shared", "-fPIC", "-o", str(shim),
+                     str(repo_root / "ci" / "verifier-log-shim.c"), "-ldl"])
+            verifier_log_dir.mkdir(exist_ok=True)
+            honk_verifier_cmd = [
+                "sh", "-c",
+                "set -e; "
+                "rm -rf /sys/fs/bpf/stress_verifier && mkdir -p /sys/fs/bpf/stress_verifier; "
+                f"exec env LD_PRELOAD='{shim}' HONK_VERIFIER_LOG_DIR='{verifier_log_dir}' "
+                f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                "--bpf-pin-root /sys/fs/bpf/stress_verifier",
+            ]
+            profile_honk_verifier(honk_verifier_cmd, workdir, verifier_log_dir, repo_root)
+        except Exception as exc:  # diagnostic only; keep the benchmark report
+            print(f"verifier-profile: failed: {exc!s:.400}", flush=True)
+
         sb_ver = run_cmd([args.singbox_bin, "version"]).stdout.splitlines()[0].strip()
         report = {
             "meta": {
@@ -1424,6 +1531,8 @@ def main() -> int:
         logs_out.mkdir(parents=True, exist_ok=True)
         for lp in workdir.glob("*.log"):
             shutil.copy2(lp, logs_out / lp.name)
+        if (workdir / "verifier_logs").is_dir():
+            shutil.copytree(workdir / "verifier_logs", logs_out / "verifier", dirs_exist_ok=True)
         shutil.rmtree(workdir, ignore_errors=True)
     return 0
 

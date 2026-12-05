@@ -101,8 +101,13 @@ pub unsafe extern "C" fn honk_send_flow_expired(incarnation: u64) -> i32 {
     event.type_ = honk_ebpf_common::event::DaeEventType::FlowExpired as u32;
     event.incarnation = incarnation;
     event.l4proto = key.l4proto;
-    event.sip = unsafe { key.src_ip.u6_addr32 };
-    event.dip = unsafe { key.dst_ip.u6_addr32 };
+    // Word stores: array assignment from map memory lowers to memmove.
+    for word in 0..4 {
+        unsafe {
+            (&raw mut event.sip[word]).write_volatile(key.src_ip.u6_addr32[word]);
+            (&raw mut event.dip[word]).write_volatile(key.dst_ip.u6_addr32[word]);
+        }
+    }
     event.sport = key.src_port;
     event.dport = key.dst_port;
     reservation.submit(0);

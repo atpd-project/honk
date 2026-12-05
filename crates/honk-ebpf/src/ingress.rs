@@ -1176,33 +1176,7 @@ fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict 
             return Ok(LAN_CONTINUE_UDP_STAGE as c_long);
         }
 
-        if !offload_direct && !(outbound == OUTBOUND_DIRECT && must != 0) {
-            pkt.trace_id =
-                crate::route::capture(&mut pkt.route_witness, &pkt.tuples.five, 0, false);
-        }
-        let meta = crate::contrack::build_routing_meta_with_offload(
-            meta_outbound,
-            mark,
-            must,
-            pkt.tuples.dscp,
-            offload_direct,
-        );
-        let Some(scratch_ptr) = UDP_DECISION_SCRATCH_MAP.get_ptr_mut(0) else {
-            crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
-            return Err(TC_ACT_SHOT);
-        };
-        let state = unsafe { &mut (*scratch_ptr).state };
-        crate::contrack::udp::populate_udp_conn_state(
-            state,
-            meta,
-            &pkt.ethh.src_addr,
-            UdpDecisionState::None,
-            0,
-            pkt.incarnation,
-        );
-        state.trace_id = pkt.trace_id;
-        if !crate::contrack::udp::publish_claimed_udp_state(&pkt.tuples.five, state) {
-            crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
+        if unsafe { honk_lan_ingress_udp_publish() } != 0 {
             return Err(TC_ACT_SHOT);
         }
     }
@@ -1252,6 +1226,57 @@ fn do_tproxy_lan_ingress_udp_route(ctx: &TcContext, link_h_len: u32) -> Verdict 
         0,
         AuxPrep::Refresh,
     )
+}
+
+/// Publishes the routed, unstaged UDP decision for the claimed tuple. It reads
+/// the decision back from packet scratch, so it is verified once instead of once
+/// per stage-decision state of the caller. Returns -1 after aborting the claim.
+///
+/// # Safety
+/// Only the LAN UDP route path calls this, after routing filled this CPU's packet scratch.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_lan_ingress_udp_publish() -> i32 {
+    let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
+        return -1;
+    };
+    let pkt = unsafe { &mut *pkt_ptr };
+    let meta_raw = pkt.wan_routing_meta;
+    let token = pkt.wan_decision_token;
+    let meta_outbound = (meta_raw & 0xFF) as u8;
+    let mark = ((meta_raw >> 8) & 0xFFFF_FFFF) as u32;
+    let outbound = (token & 0xFF) as u8;
+    let must = ((token >> 8) & 0xFF) as u8;
+    let offload_direct = ((token >> 16) & 1) != 0;
+    if !offload_direct && !(outbound == OUTBOUND_DIRECT && must != 0) {
+        pkt.trace_id = crate::route::capture(&mut pkt.route_witness, &pkt.tuples.five, 0, false);
+    }
+    let meta = crate::contrack::build_routing_meta_with_offload(
+        meta_outbound,
+        mark,
+        must,
+        pkt.tuples.dscp,
+        offload_direct,
+    );
+    let Some(scratch_ptr) = UDP_DECISION_SCRATCH_MAP.get_ptr_mut(0) else {
+        crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
+        return -1;
+    };
+    let state = unsafe { &mut (*scratch_ptr).state };
+    crate::contrack::udp::populate_udp_conn_state(
+        state,
+        meta,
+        &pkt.ethh.src_addr,
+        UdpDecisionState::None,
+        0,
+        pkt.incarnation,
+    );
+    state.trace_id = pkt.trace_id;
+    if !crate::contrack::udp::publish_claimed_udp_state(&pkt.tuples.five, state) {
+        crate::contrack::udp::abort_udp_preparing(&pkt.tuples.five, pkt.incarnation, 0);
+        return -1;
+    }
+    0
 }
 
 #[inline(always)]

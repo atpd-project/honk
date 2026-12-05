@@ -1091,6 +1091,78 @@ def profile_honk_verifier(cmd: list[str], workdir: Path, log_dir: Path, src_root
         subprocess.run(["gzip", "-f", str(path)], check=False)
 
 
+FGRAPH_RE = re.compile(r"^\s*(\d+)\)\s+(\S+)\s+\|\s*(?:[+!#*@$&]\s*)?([\d.]+ us)?\s*\|\s*(.*)$")
+
+
+def summarize_function_graph(text: str) -> dict[str, list[float]]:
+    """Inclusive microseconds per traced kernel function from a function_graph trace, keyed by depth-indented name."""
+    stacks: dict[str, list[str]] = {}
+    totals: dict[str, list[float]] = {}
+    for line in text.splitlines():
+        m = FGRAPH_RE.match(line)
+        if not m:
+            continue
+        _cpu, task, dur, body = m.groups()
+        body = body.strip()
+        stack = stacks.setdefault(task, [])
+        if body.endswith("{"):
+            stack.append(body[:-1].strip().rstrip("()").strip())
+        elif body.startswith("}"):
+            name = stack.pop() if stack else "?"
+            if dur:
+                key = "  " * len(stack) + name
+                totals.setdefault(key, []).append(float(dur.split()[0]))
+        elif body.endswith(";") and dur:
+            key = "  " * len(stack) + body[:-1].strip().rstrip("()").strip()
+            totals.setdefault(key, []).append(float(dur.split()[0]))
+    return totals
+
+
+def profile_honk_bpf_check(cmd: list[str], workdir: Path) -> None:
+    """One extra honk start with ftrace function_graph under bpf_check: where verifier/JIT time goes."""
+    tracing = Path("/sys/kernel/tracing")
+    if not (tracing / "current_tracer").exists():
+        subprocess.run(["mount", "-t", "tracefs", "tracefs", str(tracing)], check=False)
+
+    def put(name: str, value: str) -> None:
+        (tracing / name).write_text(value)
+
+    log_path = workdir / "honk_bpf_check_profile.log"
+    put("tracing_on", "0")
+    put("current_tracer", "nop")
+    put("buffer_size_kb", "65536")
+    put("set_graph_function", "bpf_check")
+    put("max_graph_depth", "5")
+    put("options/funcgraph-proc", "1")
+    put("current_tracer", "function_graph")
+    put("trace", "")
+    try:
+        with open(log_path, "w") as log_fh:
+            put("tracing_on", "1")
+            proc = subprocess.Popen(ns_cmd("ns_proxy", cmd), stdout=log_fh, stderr=subprocess.STDOUT, text=True)
+            try:
+                wait_proxy_ready(proc, log_path)
+            finally:
+                put("tracing_on", "0")
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                cleanup_proxy_ns()
+        text = (tracing / "trace").read_text(errors="replace")
+    finally:
+        put("current_tracer", "nop")
+        put("set_graph_function", "")
+        put("options/funcgraph-proc", "0")
+        put("trace", "")
+    (workdir / "honk_bpf_check_trace.log").write_text(text)
+    totals = summarize_function_graph(text)
+    for key, durs in sorted(totals.items(), key=lambda kv: -sum(kv[1]))[:60]:
+        print(f"bpf-check-profile: {key} n={len(durs)} total_ms={sum(durs) / 1000:.2f} max_ms={max(durs) / 1000:.2f}", flush=True)
+
+
 def profile_honk_bpf_syscalls(cmd: list[str], workdir: Path) -> None:
     """One extra honk cold start under strace, timing each bpf(2) call by map/program/link target."""
     log_path = workdir / "honk_bpf_profile.log"
@@ -1498,6 +1570,18 @@ def main() -> int:
             profile_honk_verifier(honk_verifier_cmd, workdir, verifier_log_dir, repo_root)
         except Exception as exc:  # diagnostic only; keep the benchmark report
             print(f"verifier-profile: failed: {exc!s:.400}", flush=True)
+        try:
+            profile_honk_bpf_check([
+                "sh", "-c",
+                "set -e; "
+                "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                "rm -rf /sys/fs/bpf/stress_bpf_check && mkdir -p /sys/fs/bpf/stress_bpf_check; "
+                f"exec '{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                "--bpf-pin-root /sys/fs/bpf/stress_bpf_check",
+            ], workdir)
+        except Exception as exc:  # diagnostic only; keep the benchmark report
+            print(f"bpf-check-profile: failed: {exc!s:.400}", flush=True)
 
         sb_ver = run_cmd([args.singbox_bin, "version"]).stdout.splitlines()[0].strip()
         report = {

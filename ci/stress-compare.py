@@ -1136,7 +1136,7 @@ def summarize_function_graph(text: str) -> dict[str, list[float]]:
 
 
 def probe_tc_attach_costs() -> None:
-    """A/B wall time of TCX link creation against clsact qdisc and filter insertion.
+    """A/B wall time of TCX link creation and in-place link update against clsact.
 
     A trivial classifier is attached to fresh veth devices in the shape honk uses:
     three devices, ingress and egress each. TCX links are timed in-process; clsact
@@ -1159,6 +1159,7 @@ def probe_tc_attach_costs() -> None:
     insns = ctypes.create_string_buffer(struct.pack("<BBhiBBhi", 0xB7, 0, 0, 0, 0x95, 0, 0, 0), 16)
     license_ = ctypes.create_string_buffer(b"GPL")
     prog_fd = bpf(5, struct.pack("<IIQQ", 3, 2, ctypes.addressof(insns), ctypes.addressof(license_)))
+    prog2_fd = bpf(5, struct.pack("<IIQQ", 3, 2, ctypes.addressof(insns), ctypes.addressof(license_)))
     pin = "/sys/fs/bpf/stress_tc_probe"
     run_cmd(["rm", "-f", pin], check=False)
     path = ctypes.create_string_buffer(pin.encode())
@@ -1183,6 +1184,12 @@ def probe_tc_attach_costs() -> None:
                     links.append(bpf(28, struct.pack("<IIII", prog_fd, ifindex, attach_type, 0)))
                     tcx.append((time.perf_counter() - t0) * 1000)
             print(f"tc-attach-probe: round={rnd} tcx ms={[round(x, 2) for x in tcx]} total_ms={sum(tcx):.1f}", flush=True)
+            update = []
+            for fd in links:
+                t0 = time.perf_counter()
+                bpf(29, struct.pack("<IIII", fd, prog2_fd, 0, 0))
+                update.append((time.perf_counter() - t0) * 1000)
+            print(f"tc-attach-probe: round={rnd} tcx link_update ms={[round(x, 3) for x in update]} total_ms={sum(update):.2f}", flush=True)
             for fd in links:
                 os.close(fd)
             links.clear()
@@ -1202,6 +1209,7 @@ def probe_tc_attach_costs() -> None:
             run_cmd(["ip", "link", "del", dev], check=False)
         run_cmd(["rm", "-f", pin], check=False)
         os.close(prog_fd)
+        os.close(prog2_fd)
 
 
 def profile_honk_bpf_check(cmd: list[str], workdir: Path) -> None:

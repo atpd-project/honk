@@ -22,6 +22,7 @@ use aya::Ebpf;
 use aya::programs::{ProgramError, SchedClassifier};
 use aya_obj::generated::{
     BPF_F_AFTER, BPF_F_REPLACE, bpf_attach_type, bpf_attr, bpf_cmd, bpf_link_info, bpf_prog_info,
+    bpf_prog_type,
 };
 
 use super::routing::Target;
@@ -403,6 +404,9 @@ enum PrebindDone {
 
 /// Attaches each program as soon as it verifies. TCX attaches run on their own
 /// threads: each waits out an RCU grace period, and concurrent waits share one.
+/// TCX links are created up front running a pass-through placeholder, so those
+/// grace periods overlap verification; an in-place update then swaps in each
+/// verified program without another one.
 fn run_prebind_loop(
     mut ctx: StartupPrebindPlan,
     rx: std::sync::mpsc::Receiver<PrebindMsg>,
@@ -412,10 +416,31 @@ fn run_prebind_loop(
     let has_daens = ctx.daens_setup.is_some();
     let parallel = ctx.mode == TcAttachMode::Tcx;
     let (mode, dae0_ifindex, dae0peer_ifindex) = (ctx.mode, ctx.dae0_ifindex, ctx.dae0peer_ifindex);
+    let placeholder = parallel
+        .then(|| {
+            load_tcx_placeholder()
+                .inspect_err(|error| tracing::debug!(%error, "TCX placeholder unavailable"))
+                .ok()
+        })
+        .flatten();
+    let placeholder = placeholder.as_ref();
 
     let done = std::thread::scope(|s| {
         let mut running = Vec::new();
         let mut done = Vec::new();
+        let mut held: HashMap<usize, std::thread::ScopedJoinHandle<'_, Option<OwnedFd>>> =
+            placeholder.map_or_else(HashMap::new, |placeholder| {
+                ctx.bindings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, binding)| {
+                        let link = s.spawn(move || {
+                            link_create(placeholder, binding.ifindex.get(), binding.direction).ok()
+                        });
+                        (index, link)
+                    })
+                    .collect()
+            });
         for msg in rx {
             match msg {
                 PrebindMsg::Dae0Ingress(fd) if has_daens => {
@@ -478,11 +503,32 @@ fn run_prebind_loop(
                 }
                 PrebindMsg::Tc(program, fd) => {
                     let fd = std::sync::Arc::new(fd);
-                    for binding in ctx.bindings.iter().filter(|b| b.program == program) {
+                    for (index, binding) in ctx
+                        .bindings
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| b.program == program)
+                    {
                         let fd = std::sync::Arc::clone(&fd);
+                        let held = held.remove(&index);
                         dispatch(s, parallel, &mut running, &mut done, move || {
                             let t0 = std::time::Instant::now();
-                            let created = link_with_fd(mode, &fd, binding);
+                            let held = held.and_then(|link| {
+                                link.join().expect("eBPF placeholder link thread panicked")
+                            });
+                            let created = match (held, placeholder) {
+                                (Some(link), Some(placeholder))
+                                    if link_update(
+                                        link.as_raw_fd(),
+                                        fd.as_raw_fd(),
+                                        placeholder.as_raw_fd(),
+                                    )
+                                    .is_ok() =>
+                                {
+                                    Ok(OwnedLink::Tcx(link))
+                                }
+                                _ => link_with_fd(mode, &fd, binding),
+                            };
                             tracing::debug!(
                                 program = binding.program.name(),
                                 interface = %binding.interface,
@@ -495,6 +541,11 @@ fn run_prebind_loop(
                 }
                 PrebindMsg::Dae0Ingress(_) | PrebindMsg::Dae0PeerIngress(_) => {}
             }
+        }
+        // A program that never verified leaves its placeholder link unclaimed;
+        // closing it detaches the placeholder.
+        for link in held.into_values() {
+            drop(link.join());
         }
         done.extend(
             running
@@ -1371,6 +1422,24 @@ pub(super) fn link_create(
     attr.link_create.flags = BPF_F_AFTER;
     let fd =
         unsafe { bpf_syscall(bpf_cmd::BPF_LINK_CREATE as c_long, &mut attr) }.map_err(errno)?;
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+/// Loads a classifier that returns `TCX_NEXT`, so a link running it acts as if
+/// absent.
+fn load_tcx_placeholder() -> io::Result<OwnedFd> {
+    // r0 = -1; exit
+    let insns: [u64; 2] = [0xffff_ffff_0000_00b7, 0x95];
+    let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
+    let load = unsafe { &mut attr.__bindgen_anon_3 };
+    load.prog_type = bpf_prog_type::BPF_PROG_TYPE_SCHED_CLS as u32;
+    load.insn_cnt = insns.len() as u32;
+    load.insns = insns.as_ptr() as u64;
+    load.license = c"GPL".as_ptr() as u64;
+    for (dst, &src) in load.prog_name.iter_mut().zip(b"honk_tcx_hold") {
+        *dst = src as core::ffi::c_char;
+    }
+    let fd = unsafe { bpf_syscall(bpf_cmd::BPF_PROG_LOAD as c_long, &mut attr) }.map_err(errno)?;
     Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 

@@ -474,8 +474,8 @@ async fn switch_active(member: &str) -> anyhow::Result<()> {
 }
 
 /// Makes `active` the bond's active member, runs `traffic`, and requires the replies
-/// to leave through `active` alone. Only frames towards `target` count: a member's
-/// own IPv6 or ARP housekeeping is not a reply.
+/// to leave through `active` alone. Only frames of the flow with `target` count: a
+/// member's own IPv6 or ARP housekeeping is not a reply.
 async fn replies_follow(
     active: &str,
     idle: &str,
@@ -486,12 +486,12 @@ async fn replies_follow(
     switch_active(active).await?;
     let (active_wire, idle_wire) = (Wire::on(active)?, Wire::on(idle)?);
     traffic.await?;
-    let toward_target = |wire: &Wire| -> anyhow::Result<usize> {
+    let flow_frames = |wire: &Wire| -> anyhow::Result<usize> {
         let mut count = 0;
-        wire.drain_sent(|frame| count += usize::from(is_toward(frame, target)))?;
+        wire.drain_sent(|frame| count += usize::from(is_flow_with(frame, target)))?;
         Ok(count)
     };
-    let (active_sent, idle_sent) = (toward_target(&active_wire)?, toward_target(&idle_wire)?);
+    let (active_sent, idle_sent) = (flow_frames(&active_wire)?, flow_frames(&idle_wire)?);
     ensure!(
         active_sent > 0 && idle_sent == 0,
         "{what} replies did not leave exclusively through the current active member \
@@ -500,18 +500,20 @@ async fn replies_follow(
     Ok(())
 }
 
-/// Whether an Ethernet frame carries IPv4 TCP or UDP to `target`.
-fn is_toward(frame: &[u8], target: SocketAddr) -> bool {
+/// Whether an Ethernet frame carries IPv4 TCP or UDP of a flow with `target` on
+/// either side: WAN replies go to it, LAN replies come from it.
+fn is_flow_with(frame: &[u8], target: SocketAddr) -> bool {
     let SocketAddr::V4(target) = target else {
         return false;
     };
-    if frame.get(12..14) != Some(&[0x08, 0x00]) || frame.len() < 34 {
+    if frame.get(12..14) != Some(&[0x08, 0x00]) || frame.len() < 34 || !matches!(frame[23], 6 | 17)
+    {
         return false;
     }
     let transport = 14 + (frame[14] as usize & 15) * 4;
-    matches!(frame[23], 6 | 17)
-        && frame[30..34] == target.ip().octets()
-        && frame.get(transport + 2..transport + 4) == Some(&target.port().to_be_bytes()[..])
+    let (ip, port) = (target.ip().octets(), target.port().to_be_bytes());
+    (frame[30..34] == ip && frame.get(transport + 2..transport + 4) == Some(&port[..]))
+        || (frame[26..30] == ip && frame.get(transport..transport + 2) == Some(&port[..]))
 }
 
 async fn binding_snapshot(ebpf: &Backend) -> anyhow::Result<BindingSnapshot> {

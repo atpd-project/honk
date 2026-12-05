@@ -227,6 +227,9 @@ impl ProxyStream {
         {
             return Some(batched.get_ref().get_ref().as_fd());
         }
+        if let Some(batched) = any.downcast_ref::<crate::tls::TlsBatchStream>() {
+            return Some(batched.get_ref().get_ref().as_fd());
+        }
         None
     }
     pub(crate) fn with_owner<T>(mut self, owner: T) -> Self

@@ -155,6 +155,10 @@ impl TlsBatchStream {
             pending_error: None,
         }
     }
+
+    pub(crate) fn get_ref(&self) -> &TlsStream<crate::transport_quality::tcp::ObservedTcp> {
+        &self.inner
+    }
 }
 
 impl tokio::io::AsyncRead for TlsBatchStream {

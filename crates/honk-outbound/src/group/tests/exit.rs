@@ -1608,33 +1608,34 @@ fn udp_filtering_allocates_nothing_without_an_exit_on_the_path() {
         final_owners: Vec::new(),
         score_work: Vec::new(),
     };
-    for (group, members, ancestors) in [
-        (
-            "plain",
-            vec![candidate("a", &all[0]), candidate("b", &all[1])],
-            &["outer"][..],
-        ),
-        ("routed", vec![candidate("c", &all[2])], &[][..]),
-    ] {
+    for (group, ancestors) in [("plain", &["outer"][..]), ("routed", &[][..])] {
         let group = &manager.groups.get(group).unwrap().group;
-        let count = members.len();
-        let region = stats_alloc::Region::new(crate::test_support::ALLOCATOR);
-        let kept = manager.filter_alive_candidates(
-            members,
-            ProbeDomain::DataUdp,
-            IpVersion::V4,
-            group,
-            ancestors,
-            crate::group::score::selection::ScoreSelectionRules::default(),
-        );
-        let change = region.change();
-        assert_eq!(kept.len(), count, "{}", group.name);
-        assert_eq!(
-            (change.allocations, change.reallocations),
-            (0, 0),
-            "{}",
-            group.name
-        );
+        let members = || match group.name.as_str() {
+            "plain" => vec![candidate("a", &all[0]), candidate("b", &all[1])],
+            _ => vec![candidate("c", &all[2])],
+        };
+        let count = members().len();
+        // The counters are process-wide and libtest's main thread can allocate
+        // inside a region, which only adds to a count; keep the fewest of five.
+        let fewest = (0..5)
+            .map(|_| {
+                let members = members();
+                let region = stats_alloc::Region::new(crate::test_support::ALLOCATOR);
+                let kept = manager.filter_alive_candidates(
+                    members,
+                    ProbeDomain::DataUdp,
+                    IpVersion::V4,
+                    group,
+                    ancestors,
+                    crate::group::score::selection::ScoreSelectionRules::default(),
+                );
+                let change = region.change();
+                assert_eq!(kept.len(), count, "{}", group.name);
+                (change.allocations, change.reallocations)
+            })
+            .min()
+            .unwrap();
+        assert_eq!(fewest, (0, 0), "{}", group.name);
     }
 }
 

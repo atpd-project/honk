@@ -1488,6 +1488,8 @@ def main() -> int:
             honk_verifier_cmd = [
                 "sh", "-c",
                 "set -e; "
+                "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
                 "rm -rf /sys/fs/bpf/stress_verifier && mkdir -p /sys/fs/bpf/stress_verifier; "
                 f"exec env LD_PRELOAD='{shim}' HONK_VERIFIER_LOG_DIR='{verifier_log_dir}' "
                 f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "

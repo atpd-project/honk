@@ -5,6 +5,7 @@ use super::support::netns::{
     KernelTcpDial, enter_lab_namespaces, lab_config, pinned_map, run_isolated, tuples_key,
 };
 use super::support::shared_udp::{SharedUdpMode, SharedUdpPeer};
+use super::support::wire::Wire;
 use super::{configure_test_edge, fresh_test_netns, in_test_netns, udp_test_forwarder};
 use crate::control::{ControlCommand, ControlPlane};
 use crate::daens;
@@ -473,21 +474,46 @@ async fn switch_active(member: &str) -> anyhow::Result<()> {
 }
 
 /// Makes `active` the bond's active member, runs `traffic`, and requires the replies
-/// to leave through `active` alone.
+/// to leave through `active` alone. Only frames of the flow with `target` count: a
+/// member's own IPv6 or ARP housekeeping is not a reply.
 async fn replies_follow(
     active: &str,
     idle: &str,
     what: &str,
+    target: SocketAddr,
     traffic: impl Future<Output = anyhow::Result<()>>,
 ) -> anyhow::Result<()> {
     switch_active(active).await?;
-    let (idle_tx, active_tx) = (stats(idle, "tx_packets")?, stats(active, "tx_packets")?);
+    let (active_wire, idle_wire) = (Wire::on(active)?, Wire::on(idle)?);
     traffic.await?;
+    let flow_frames = |wire: &Wire| -> anyhow::Result<usize> {
+        let mut count = 0;
+        wire.drain_sent(|frame| count += usize::from(is_flow_with(frame, target)))?;
+        Ok(count)
+    };
+    let (active_sent, idle_sent) = (flow_frames(&active_wire)?, flow_frames(&idle_wire)?);
     ensure!(
-        stats(active, "tx_packets")? > active_tx && stats(idle, "tx_packets")? == idle_tx,
-        "{what} replies did not leave exclusively through the current active member"
+        active_sent > 0 && idle_sent == 0,
+        "{what} replies did not leave exclusively through the current active member \
+         ({active}: {active_sent}, {idle}: {idle_sent})"
     );
     Ok(())
+}
+
+/// Whether an Ethernet frame carries IPv4 TCP or UDP of a flow with `target` on
+/// either side: WAN replies go to it, LAN replies come from it.
+fn is_flow_with(frame: &[u8], target: SocketAddr) -> bool {
+    let SocketAddr::V4(target) = target else {
+        return false;
+    };
+    if frame.get(12..14) != Some(&[0x08, 0x00]) || frame.len() < 34 || !matches!(frame[23], 6 | 17)
+    {
+        return false;
+    }
+    let transport = 14 + (frame[14] as usize & 15) * 4;
+    let (ip, port) = (target.ip().octets(), target.port().to_be_bytes());
+    (frame[30..34] == ip && frame.get(transport + 2..transport + 4) == Some(&port[..]))
+        || (frame[26..30] == ip && frame.get(transport..transport + 2) == Some(&port[..]))
 }
 
 async fn binding_snapshot(ebpf: &Backend) -> anyhow::Result<BindingSnapshot> {
@@ -666,7 +692,7 @@ async fn exercise(s: &Scenario, ebpf: &Backend, peer: &mut SharedUdpPeer) -> any
             if s.kind == Kind::Lan {
                 member_change(s, ebpf).await?;
             }
-            replies_follow("hm1", "hm0", "TCP", tcp.rounds(32)).await?;
+            replies_follow("hm1", "hm0", "TCP", tcp_target, tcp.rounds(32)).await?;
             redirected(ebpf, tcp.local, tcp_target, 6, BOND, from_wan).await?;
         }
         tcp.finish().await?;
@@ -702,7 +728,7 @@ async fn exercise(s: &Scenario, ebpf: &Backend, peer: &mut SharedUdpPeer) -> any
             udp.command("foreign").await?;
         }
         if failover {
-            replies_follow("hm0", "hm1", "UDP", async {
+            replies_follow("hm0", "hm1", "UDP", udp_target, async {
                 udp.rounds(16).await?;
                 let mut final_payload = [0x6b; BLOCK];
                 final_payload[..4].copy_from_slice(&17u32.to_be_bytes());

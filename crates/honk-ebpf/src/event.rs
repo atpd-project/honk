@@ -70,7 +70,18 @@ pub unsafe extern "C" fn honk_send_flow_expired(
     if key.is_null() {
         return -1;
     }
-    let key = unsafe { &*key };
+    // Linux 6.1 rejects an argument pointer as a map key; copy it to the stack.
+    let mut key_slot =
+        core::mem::MaybeUninit::<honk_ebpf_common::redirect_need::TuplesKey>::uninit();
+    unsafe {
+        for word in 0..core::mem::size_of::<honk_ebpf_common::redirect_need::TuplesKey>() / 4 {
+            core::ptr::write_volatile(
+                key_slot.as_mut_ptr().cast::<u32>().add(word),
+                core::ptr::read_volatile(key.cast::<u32>().add(word)),
+            );
+        }
+    }
+    let key = unsafe { &*key_slot.as_ptr() };
     let now = unsafe { bpf_ktime_get_ns() };
     if let Some(previous) = FLOW_EXPIRY_HINT.get_ptr(key) {
         let previous = unsafe { &*previous };

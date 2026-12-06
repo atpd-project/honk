@@ -164,18 +164,30 @@ fn normalize_vmess(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
             return Err(error);
         }
     }
-    reject_active_key(
-        &mut source,
-        "packet_encoding",
-        "sing-box VMess packet encoding is unsupported",
-    )?;
+    let packet_encoding = match source.remove("packet_encoding") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => {
+            honk_config::options::vocab::vmess_packet_encoding([value.as_str()])?
+        }
+        Some(_) => return Err("sing-box VMess packet encoding must be a string"),
+    };
     normalize_packet_network(&mut source, &mut proxy)?;
     reject_enabled(
         &mut source,
         "multiplex",
         "sing-box VMess multiplex is unsupported",
     )?;
-    normalize_uot(&mut source, &mut proxy, NodeProtocol::VMess)?;
+    let uot = normalize_uot(&mut source, &mut proxy, NodeProtocol::VMess)?;
+    if let Some(packet_encoding) = packet_encoding {
+        if uot {
+            return Err("sing-box VMess packet encoding conflicts with udp_over_tcp");
+        }
+        put(
+            &mut proxy,
+            "packet-encoding",
+            Value::String(packet_encoding.into()),
+        );
+    }
     normalize_transport(&mut source, &mut proxy)?;
     normalize_tls(&mut source, &mut proxy)?;
     Ok(proxy)

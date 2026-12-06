@@ -338,6 +338,18 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             config.uuid = yaml_text_alias(mapping, &["uuid"])?.or(password);
             config.encryption = fields::vmess_cipher_alias(mapping, &["encryption", "cipher"])?;
             config.udp_over_tcp = options::parse_uot(mapping, NodeProtocol::VMess)?;
+            if let Some(raw_encoding) =
+                yaml_text_alias(mapping, &["packet-encoding", "packet_encoding"])?
+            {
+                let encoding =
+                    honk_config::options::vocab::vmess_packet_encoding([raw_encoding.as_str()])?;
+                if let Some(encoding) = encoding {
+                    if config.udp_over_tcp {
+                        return Err("unsupported VMess packet-encoding with udp-over-tcp");
+                    }
+                    config.packet_encoding = Some(encoding.to_owned());
+                }
+            }
             if config.udp_over_tcp
                 && yaml_u64_alias(mapping, &["alterId", "alter_id", "alter-id"])?
                     .is_some_and(|id| id != 0)

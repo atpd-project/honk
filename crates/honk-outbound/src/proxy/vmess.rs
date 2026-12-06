@@ -1,6 +1,7 @@
 //! VMess AEAD outbound handler (alterId = 0).
 
 mod relay;
+mod udp;
 mod uot;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -97,8 +98,10 @@ fn chacha20_key(key16: &[u8; 16]) -> [u8; 32] {
     out[16..].copy_from_slice(&second);
     out
 }
-/// Request command: TCP.
+/// Request commands (`CMD_TCP` / `CMD_UDP` / `CMD_MUX`).
 const CMD_TCP: u8 = 0x01;
+const CMD_UDP: u8 = 0x02;
+const CMD_MUX: u8 = 0x03;
 /// Suffix for cmd_key derivation (`vmess.Account.ID.CmdKey`).
 const CMD_KEY_SUFFIX: &[u8] = b"c48619fe-8f02-49e0-b9e9-edf763e17e21";
 /// Seed of the chained KDF (`aead/kdf.go` KDFSaltConstVMessAEADKDF).
@@ -537,6 +540,7 @@ impl VmessHandler {
     }
 
     /// Header plaintext per `EncodeRequestHeader` (fnv checksum included).
+    #[cfg(test)]
     fn build_header_plain(
         session: &Session,
         padding_len: u8,
@@ -544,9 +548,34 @@ impl VmessHandler {
         target: SocketAddr,
         target_domain: Option<&str>,
     ) -> anyhow::Result<Vec<u8>> {
+        Self::build_header_plain_with_cmd(
+            session,
+            CMD_TCP,
+            padding_len,
+            padding,
+            Some(target),
+            target_domain,
+        )
+    }
+
+    fn build_header_plain_with_cmd(
+        session: &Session,
+        command: u8,
+        padding_len: u8,
+        padding: &[u8],
+        target: Option<SocketAddr>,
+        target_domain: Option<&str>,
+    ) -> anyhow::Result<Vec<u8>> {
         debug_assert_eq!(padding_len as usize, padding.len());
-        let addr = SocksAddr::new(target, target_domain)?;
-        let mut plain = Vec::with_capacity(41 + addr.encoded_len() + padding.len() + 4);
+        let addr_len = match (command, target) {
+            (CMD_MUX, _) => 0,
+            (_, Some(target)) => {
+                let addr = SocksAddr::new(target, target_domain)?;
+                addr.encoded_len()
+            }
+            (_, None) => anyhow::bail!("VMess request command {command} requires target"),
+        };
+        let mut plain = Vec::with_capacity(41 + addr_len + padding.len() + 4);
         plain.push(VMESS_VERSION);
         plain.extend_from_slice(&session.req_iv);
         plain.extend_from_slice(&session.req_key);
@@ -554,23 +583,28 @@ impl VmessHandler {
         plain.push(session.security.request_option());
         plain.push((padding_len << 4) | session.security.wire_byte());
         plain.push(0);
-        plain.push(CMD_TCP);
-        plain.extend_from_slice(&target.port().to_be_bytes());
-        // V2Ray writes port first, then ATYP + address
-        // (protocol.AddressSerializer with PortThenAddress).
-        match &addr {
-            SocksAddr::V4(v4) => {
-                plain.push(addr::ATYP_VMESS.ipv4);
-                plain.extend_from_slice(&v4.ip().octets());
-            }
-            SocksAddr::V6(v6) => {
-                plain.push(addr::ATYP_VMESS.ipv6);
-                plain.extend_from_slice(&v6.ip().octets());
-            }
-            SocksAddr::Domain(domain, _) => {
-                plain.push(addr::ATYP_VMESS.domain);
-                plain.push(domain.len() as u8);
-                plain.extend_from_slice(domain.as_bytes());
+        plain.push(command);
+        if command != CMD_MUX
+            && let Some(target) = target
+        {
+            let addr = SocksAddr::new(target, target_domain)?;
+            plain.extend_from_slice(&target.port().to_be_bytes());
+            // V2Ray writes port first, then ATYP + address
+            // (protocol.AddressSerializer with PortThenAddress).
+            match &addr {
+                SocksAddr::V4(v4) => {
+                    plain.push(addr::ATYP_VMESS.ipv4);
+                    plain.extend_from_slice(&v4.ip().octets());
+                }
+                SocksAddr::V6(v6) => {
+                    plain.push(addr::ATYP_VMESS.ipv6);
+                    plain.extend_from_slice(&v6.ip().octets());
+                }
+                SocksAddr::Domain(domain, _) => {
+                    plain.push(addr::ATYP_VMESS.domain);
+                    plain.push(domain.len() as u8);
+                    plain.extend_from_slice(domain.as_bytes());
+                }
             }
         }
         plain.extend_from_slice(padding);
@@ -657,6 +691,24 @@ impl VmessHandler {
         security: VmessSecurity,
         ambiguous_header_io: bool,
     ) -> anyhow::Result<(Vec<u8>, Session)> {
+        Self::request_header_with_cmd(
+            uuid_bytes,
+            CMD_TCP,
+            Some(target),
+            target_domain,
+            security,
+            ambiguous_header_io,
+        )
+    }
+
+    fn request_header_with_cmd(
+        uuid_bytes: &[u8],
+        command: u8,
+        target: Option<SocketAddr>,
+        target_domain: Option<&str>,
+        security: VmessSecurity,
+        ambiguous_header_io: bool,
+    ) -> anyhow::Result<(Vec<u8>, Session)> {
         let cmd_key = Self::derive_cmd_key(uuid_bytes);
         let session = Session::new(security, ambiguous_header_io);
 
@@ -672,8 +724,14 @@ impl VmessHandler {
         let mut padding = vec![0u8; padding_len as usize];
         rng.fill_bytes(&mut padding);
 
-        let plain =
-            Self::build_header_plain(&session, padding_len, &padding, target, target_domain)?;
+        let plain = Self::build_header_plain_with_cmd(
+            &session,
+            command,
+            padding_len,
+            &padding,
+            target,
+            target_domain,
+        )?;
         let header_wire = Self::seal_request_header(&cmd_key, &auth_id, &conn_nonce, &plain);
         Ok((header_wire, session))
     }

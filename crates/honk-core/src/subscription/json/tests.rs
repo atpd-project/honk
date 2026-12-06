@@ -324,6 +324,12 @@ fn sing_box_vmess_uot_versions_and_restrictions() {
             "{fields}"
         );
     }
+    for (encoding, expected) in [("native", "native"), ("none", "native"), ("xudp", "xudp")] {
+        let nodes = parse(&format!(r#""packet_encoding":"{encoding}""#)).unwrap();
+        let config = nodes[0].vmess().unwrap();
+        assert_eq!(config.packet_encoding.as_deref(), Some(expected));
+        assert!(config.udp_enabled());
+    }
     for value in [
         r#"{"enabled":true,"version":1}"#,
         r#"{"enabled":true,"version":0}"#,

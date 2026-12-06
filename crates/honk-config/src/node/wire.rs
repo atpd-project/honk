@@ -377,7 +377,7 @@ impl FlatNode {
             vless_mode
         );
         strip!(
-            self.protocol != NodeProtocol::VLess
+            !matches!(self.protocol, NodeProtocol::VLess | NodeProtocol::VMess)
                 && self
                     .packet_encoding
                     .is_some_and(|encoding| encoding != VlessUdpEncoding::Auto),
@@ -676,6 +676,18 @@ impl FlatNode {
                 })
             }
             NodeProtocol::VMess => {
+                let packet_encoding = match flat.packet_encoding.take() {
+                    None | Some(VlessUdpEncoding::Auto) => None,
+                    Some(VlessUdpEncoding::Native) => Some("native".to_owned()),
+                    Some(VlessUdpEncoding::Xudp) => Some("xudp".to_owned()),
+                    Some(VlessUdpEncoding::UotV2) => {
+                        return Err(semantic_error(
+                            source,
+                            setting.clone().field("packet_encoding"),
+                            "VMess UoT v2 must use udp_over_tcp",
+                        ));
+                    }
+                };
                 let transport = flat.take_transport();
                 let tls = flat.take_tls();
                 OutboundConfig::Vmess(VmessConfig {
@@ -683,6 +695,7 @@ impl FlatNode {
                     encryption: flat.encryption.take(),
                     network: flat.network.take(),
                     udp_over_tcp: flat.udp_over_tcp,
+                    packet_encoding,
                     transport,
                     tls,
                 })
@@ -942,6 +955,14 @@ impl<'a> WireOptions<'a> {
                 wire.encryption = config.encryption.as_deref();
                 wire.network = config.network.as_deref();
                 wire.udp_over_tcp = config.udp_over_tcp.then_some(true);
+                wire.packet_encoding =
+                    config
+                        .packet_encoding
+                        .as_deref()
+                        .map(|encoding| match encoding {
+                            "xudp" => VlessUdpEncoding::Xudp,
+                            _ => VlessUdpEncoding::Native,
+                        });
                 wire.set_transport(&config.transport);
                 wire.set_tls(&config.tls);
             }

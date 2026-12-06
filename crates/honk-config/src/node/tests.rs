@@ -74,6 +74,29 @@ fn vmess_uot_identity_and_packet_permission_follow_the_effective_network() {
     node.tls_mut().unwrap().ech_enabled = false;
     node.transport_mut().unwrap().transport = "xhttp".into();
     assert!(!node.supports_tunneled_udp());
+
+    use base64::Engine as _;
+    let auth = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode("auto:00000000-0000-0000-0000-000000000001@example.com:443");
+    let native_vmess =
+        Node::from_share_link(&format!("vmess://{auth}?packetEncoding=native#vmess-nat")).unwrap();
+    assert_eq!(
+        native_vmess.vmess().unwrap().packet_encoding.as_deref(),
+        Some("native")
+    );
+    assert!(native_vmess.vmess().unwrap().udp_enabled());
+    assert!(native_vmess.supports_tunneled_udp());
+    assert_ne!(native_vmess.derive_id(), legacy);
+
+    let xudp_vmess =
+        Node::from_share_link(&format!("vmess://{auth}?packetEncoding=xudp#vmess-xudp")).unwrap();
+    assert_eq!(
+        xudp_vmess.vmess().unwrap().packet_encoding.as_deref(),
+        Some("xudp")
+    );
+    assert!(xudp_vmess.vmess().unwrap().udp_enabled());
+    assert!(!xudp_vmess.supports_tunneled_udp());
+    assert_ne!(xudp_vmess.derive_id(), native_vmess.derive_id());
 }
 
 #[test]

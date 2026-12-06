@@ -465,15 +465,31 @@ pub(super) fn apply_protocol(
             }
         }
         OutboundConfig::Vmess(config) if shadowrocket => {
-            config.udp_over_tcp = match query.get("packetEncoding").map(String::as_str) {
-                None | Some("none") => false,
-                Some("uot-v2") => true,
-                Some(_) => {
-                    return Err(legacy(ConfigError::Parse(
-                        "unsupported VMess packetEncoding".into(),
-                    )));
+            match query.get("packetEncoding").map(String::as_str) {
+                None | Some("none") => {
+                    config.udp_over_tcp = false;
+                    config.packet_encoding = None;
                 }
-            };
+                Some("uot-v2") => {
+                    config.udp_over_tcp = true;
+                    config.packet_encoding = None;
+                }
+                Some(other) => {
+                    let encoding = crate::options::vocab::vmess_packet_encoding([other])
+                        .map_err(|_| {
+                            legacy(ConfigError::Parse(
+                                "unsupported VMess packetEncoding".into(),
+                            ))
+                        })?
+                        .ok_or_else(|| {
+                            legacy(ConfigError::Parse(
+                                "unsupported VMess packetEncoding".into(),
+                            ))
+                        })?;
+                    config.udp_over_tcp = false;
+                    config.packet_encoding = Some(encoding.to_owned());
+                }
+            }
             if let Some(enabled) =
                 udp_permission(query).map_err(|reason| legacy(ConfigError::Parse(reason.into())))?
             {

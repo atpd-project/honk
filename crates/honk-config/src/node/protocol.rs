@@ -332,13 +332,14 @@ pub struct VmessConfig {
     pub encryption: Option<String>,
     pub network: Option<String>,
     pub udp_over_tcp: bool,
+    pub packet_encoding: Option<String>,
     pub transport: StreamTransportOptions,
     pub tls: TlsOptions,
 }
 
 impl VmessConfig {
     pub fn udp_enabled(&self) -> bool {
-        self.udp_over_tcp
+        (self.udp_over_tcp || self.packet_encoding.is_some())
             && self.network.as_deref().is_none_or(|network| {
                 matches!(
                     crate::options::vocab::packet_network(network),
@@ -737,6 +738,12 @@ impl OutboundConfig {
             }
             if config.udp_over_tcp {
                 fingerprint.push_str("|uot:v2");
+                if !config.udp_enabled() {
+                    fingerprint.push_str("|net:tcp");
+                }
+            } else if let Some(encoding) = config.packet_encoding.as_deref() {
+                fingerprint.push_str("|vmess-udp:");
+                fingerprint.push_str(encoding);
                 if !config.udp_enabled() {
                     fingerprint.push_str("|net:tcp");
                 }

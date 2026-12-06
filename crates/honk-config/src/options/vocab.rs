@@ -70,6 +70,34 @@ pub fn xhttp_stream_transport(value: &str) -> Result<&'static str, &'static str>
     }
 }
 
+/// Resolve optional VMess packet encoding claims (`native` or `xudp`).
+pub fn vmess_packet_encoding<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<&'static str>, &'static str> {
+    let mut selected = None;
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let encoding = if value.eq_ignore_ascii_case("native")
+            || value.eq_ignore_ascii_case("none")
+            || value.eq_ignore_ascii_case("legacy")
+        {
+            "native"
+        } else if value.eq_ignore_ascii_case("xudp") {
+            "xudp"
+        } else {
+            return Err("unsupported VMess packet encoding");
+        };
+        if selected.is_some_and(|previous| previous != encoding) {
+            return Err("conflicting VMess packet encoding aliases");
+        }
+        selected = Some(encoding);
+    }
+    Ok(selected)
+}
+
 /// Resolve optional VMess cipher claims before any alias is discarded.
 pub fn vmess_cipher<'a>(
     values: impl IntoIterator<Item = &'a str>,

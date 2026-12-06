@@ -542,3 +542,92 @@ async fn xhttp_speculative_winner_exchanges_data_and_losers_close_without_a_head
         }
     }
 }
+
+#[tokio::test]
+async fn vmess_native_udp_command_roundtrip_and_zero_upgrade() {
+    tokio::time::timeout(LIMIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut node = chain_vmess_node();
+        node.host = addr.ip().to_string();
+        node.address = addr.to_string();
+        node.port = addr.port();
+        node.vmess_mut().unwrap().packet_encoding = Some("native".into());
+        node.vmess_mut().unwrap().encryption = Some("zero".into());
+        node.id = node.derive_id();
+
+        let peer = async {
+            let (mut wire, _) = listener.accept().await.unwrap();
+            let header = read_request_header(&mut wire).await;
+            assert_eq!(header[34], REQUEST_OPTION);
+            assert_eq!(header[35] & 0x0f, SECURITY_NONE);
+            assert_eq!(
+                &header[37..45],
+                &[CMD_UDP, 0, 53, addr::ATYP_VMESS.ipv4, 192, 0, 2, 1]
+            );
+            let req_iv: [u8; 16] = header[1..17].try_into().unwrap();
+            let req_key: [u8; 16] = header[17..33].try_into().unwrap();
+            let mut upload =
+                BodyChunks::for_security(VmessSecurity::None, &req_key, &req_iv).unwrap();
+            assert_eq!(read_upload_chunk(&mut wire, &mut upload).await, b"ping");
+            assert_eq!(read_upload_chunk(&mut wire, &mut upload).await, b"second");
+
+            let resp_key: [u8; 16] = Sha256::digest(req_key)[..16].try_into().unwrap();
+            let resp_iv: [u8; 16] = Sha256::digest(req_iv)[..16].try_into().unwrap();
+            let response = [header[33], 0, 0, 0];
+            let mut reply = VmessHandler::seal_aad(
+                &kdf16(&resp_key, KDF_SALT_RESP_LEN_KEY, &[]),
+                &kdf12(&resp_iv, KDF_SALT_RESP_LEN_IV, &[]),
+                &(response.len() as u16).to_be_bytes(),
+                &[],
+            );
+            reply.extend(VmessHandler::seal_aad(
+                &kdf16(&resp_key, KDF_SALT_RESP_KEY, &[]),
+                &kdf12(&resp_iv, KDF_SALT_RESP_IV, &[]),
+                &response,
+                &[],
+            ));
+            let mut down =
+                BodyChunks::for_security(VmessSecurity::None, &resp_key, &resp_iv).unwrap();
+            reply.extend(down.seal_chunk(b"pong-1").unwrap());
+            reply.extend(down.seal_chunk(b"pong-2").unwrap());
+            wire.write_all(&reply).await.unwrap();
+            wire.shutdown().await.unwrap();
+        };
+
+        let client = async {
+            let transport = VmessHandler
+                .dial_udp_transport(&node, target(), None, LIMIT)
+                .await
+                .unwrap();
+            assert!(!node.vmess().unwrap().udp_over_tcp);
+            assert!(node.supports_tunneled_udp());
+            transport.send_packet_confirmed(b"ping").await.unwrap();
+            transport.send_packet(b"second").await.unwrap();
+            let mut buf = [0u8; 64];
+            let (n1, a1) = transport.recv_packet(&mut buf).await.unwrap();
+            assert_eq!((&buf[..n1], a1), (b"pong-1".as_slice(), target()));
+            let (n2, a2) = transport.recv_packet(&mut buf).await.unwrap();
+            assert_eq!((&buf[..n2], a2), (b"pong-2".as_slice(), target()));
+        };
+
+        tokio::join!(peer, client);
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn vmess_xudp_header_uses_cmd_mux_without_target_address() {
+    let session = fixed_session();
+    let plain =
+        VmessHandler::build_header_plain_with_cmd(&session, CMD_MUX, 2, &[0xaa, 0xbb], None, None)
+            .unwrap();
+    assert_eq!(plain.len(), 38 + 2 + 4);
+    assert_eq!(plain[37], CMD_MUX);
+    assert_eq!(&plain[38..40], &[0xaa, 0xbb]);
+    assert_eq!(
+        u32::from_be_bytes(plain[40..44].try_into().unwrap()),
+        fnv1a32(&plain[..40])
+    );
+}

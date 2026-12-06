@@ -419,6 +419,7 @@ impl VmessLinkJson {
                 .map(str::to_owned),
                 network: None,
                 udp_over_tcp: self.udp_over_tcp,
+                packet_encoding: None,
                 transport: stream,
                 tls,
             }),

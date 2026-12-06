@@ -176,6 +176,17 @@ impl Node {
                         .and_then(|cipher| cipher.ok_or("unsupported VMess cipher"))
                         .map_err(|message| invalid(Some("encryption"), message))?;
                 }
+                if config.packet_encoding.is_some() {
+                    if config.udp_over_tcp {
+                        return Err(invalid(
+                            Some("packet_encoding"),
+                            "VMess packet_encoding conflicts with udp_over_tcp",
+                        ));
+                    }
+                    crate::options::vocab::vmess_packet_encoding(config.packet_encoding.as_deref())
+                        .and_then(|encoding| encoding.ok_or("unsupported VMess packet encoding"))
+                        .map_err(|message| invalid(Some("packet_encoding"), message))?;
+                }
                 config.uuid.as_deref()
             }
             OutboundConfig::Vless(config) => {

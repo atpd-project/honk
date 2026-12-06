@@ -873,3 +873,63 @@ async fn native_admitted_anonymous_loopback_get_attaches() {
     assert_eq!(settings["recording"]["flows"]["active"], true);
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn x_honk_datapath_diagnostics_discovery_and_detail_modes() {
+    let app = TestApp::new(|_| {}).await;
+
+    let discovery = response_json(app.get("/api").send().await.unwrap()).await;
+    assert_eq!(
+        discovery["links"]["x-honk"]["datapath_diagnostics"],
+        "/api/v1/x-honk/datapath/diagnostics"
+    );
+
+    let caps = response_json(app.get("/api/v1/capabilities").send().await.unwrap()).await;
+    assert_eq!(
+        caps["resources"]["x-honk"]["datapath_diagnostics"]["available"],
+        true
+    );
+    assert_eq!(
+        caps["resources"]["x-honk"]["datapath_diagnostics"]["details"],
+        json!(["summary", "deep"])
+    );
+
+    let raw_client = Client::new();
+    let summary = response_json(
+        raw_client
+            .get(app.url("/api/v1/x-honk/datapath/diagnostics"))
+            .bearer_auth(SECRET)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(summary["detail"], "summary");
+    assert_eq!(summary["kind"], "mock");
+    assert_eq!(summary["counters"]["available"], true);
+    assert!(summary["counters"]["values"]["udp_conn_overflow"].is_string());
+    assert!(summary["programs"].is_null());
+    assert_eq!(summary["maps"].as_array().unwrap().len(), 3);
+
+    let deep = response_json(
+        raw_client
+            .get(app.url("/api/v1/x-honk/datapath/diagnostics?detail=deep"))
+            .bearer_auth(SECRET)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(deep["detail"], "deep");
+    assert_eq!(deep["programs"], json!([]));
+
+    let bad = raw_client
+        .get(app.url("/api/v1/x-honk/datapath/diagnostics?detail=full"))
+        .bearer_auth(SECRET)
+        .send()
+        .await
+        .unwrap();
+    error_response(bad, StatusCode::BAD_REQUEST, "invalid_request").await;
+
+    app.shutdown().await;
+}

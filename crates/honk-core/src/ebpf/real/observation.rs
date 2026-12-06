@@ -1,9 +1,11 @@
 use super::*;
 use crate::ebpf::interface::{Binding, Direction, OwnedLink};
 use crate::ebpf::{
-    DatapathAttachment, DatapathCheck, DatapathKind, DatapathObservation, DatapathObservationError,
-    DatapathProgram, MAX_DATAPATH_ATTACHMENTS, MAX_DATAPATH_PROGRAMS, USERSPACE_CONN_STATE_DELETES,
-    VpnServerBypassObservation,
+    DatapathAttachment, DatapathCheck, DatapathDiagnosticsObservation, DatapathFlagsSnapshot,
+    DatapathKind, DatapathMapEntry, DatapathMapPressure, DatapathObservation,
+    DatapathObservationError, DatapathOccupancyMode, DatapathProgram, DatapathProgramDetail,
+    MAX_DATAPATH_ATTACHMENTS, MAX_DATAPATH_PROGRAMS, USERSPACE_CONN_STATE_DELETES,
+    VpnServerBypassObservation, collect_bpf_stats_snapshot, collect_gauge_maps,
 };
 use aya::maps::IterableMap;
 use aya::programs::{ProgramError, links::FdLink};
@@ -329,4 +331,193 @@ fn observe_dae0(
             ))
         }
     }
+}
+
+impl RealEbpfBackend {
+    pub(super) fn observe_diagnostics(&self, deep: bool) -> DatapathDiagnosticsObservation {
+        let observation = self.observe_backend();
+        let raw_flags = self
+            .array_get::<u32>("DATAPATH_FLAGS_MAP", 0)
+            .ok()
+            .flatten();
+        let flags = DatapathFlagsSnapshot {
+            vpn_gate: raw_flags
+                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_GATE) != 0)
+                || observation
+                    .vpn_server_bypass
+                    .as_ref()
+                    .is_some_and(|vpn| vpn.enabled),
+            vpn_ready: raw_flags
+                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_READY) != 0)
+                || observation
+                    .vpn_server_bypass
+                    .as_ref()
+                    .is_some_and(|vpn| vpn.ready),
+            vpn_interface: observation
+                .vpn_server_bypass
+                .as_ref()
+                .and_then(|vpn| vpn.interface.clone()),
+            raw_flags,
+        };
+        let admission_pressure = self
+            .array_get::<u32>("ADMISSION_PRESSURE", 0)
+            .ok()
+            .flatten()
+            .map(|value| value != 0);
+        let retire_active = self
+            .array_get::<u32>("RETIRE_ACTIVE", 0)
+            .ok()
+            .flatten()
+            .map(|value| value != 0);
+        let counters = collect_bpf_stats_snapshot(self);
+        let conn_cap = observation
+            .conn_state_capacity
+            .unwrap_or(honk_ebpf_common::conn::MAX_CONN_STATE_NUM);
+        let conn_res = self
+            .conn_state_occupancy()
+            .map(|(inserts, ebpf_deletes)| {
+                let userspace_deletes =
+                    USERSPACE_CONN_STATE_DELETES.load(std::sync::atomic::Ordering::Relaxed);
+                inserts
+                    .saturating_sub(userspace_deletes)
+                    .saturating_sub(ebpf_deletes)
+            })
+            .map_err(|_| "conn_state_occupancy_read_failed");
+        let mut maps = collect_gauge_maps(conn_res, conn_cap, self.aux_occupancy());
+
+        let programs = if deep {
+            if let Ok(loaded_maps) = self.maps() {
+                for gauge in &mut maps {
+                    if let Some(map) = loaded_maps.get(&gauge.name)
+                        && let Ok(info) = super::syscall::map_data(map).info()
+                    {
+                        gauge.id = Some(info.id());
+                        if let Ok(kind) = info.map_type() {
+                            gauge.map_type = format_map_type(kind);
+                        }
+                    }
+                }
+                let mut extra = loaded_maps
+                    .iter()
+                    .filter(|(name, _)| !maps.iter().any(|entry| entry.name == **name))
+                    .map(|(name, map)| match super::syscall::map_data(map).info() {
+                        Ok(info) => DatapathMapEntry {
+                            name: name.clone(),
+                            id: Some(info.id()),
+                            map_type: info
+                                .map_type()
+                                .map(format_map_type)
+                                .unwrap_or_else(|_| "unknown".to_owned()),
+                            entries: None,
+                            max_entries: info.max_entries(),
+                            occupancy_mode: DatapathOccupancyMode::InfoOnly,
+                            pressure: DatapathMapPressure::Normal,
+                            error: None,
+                        },
+                        Err(_) => DatapathMapEntry {
+                            name: name.clone(),
+                            id: None,
+                            map_type: "unknown".to_owned(),
+                            entries: None,
+                            max_entries: 0,
+                            occupancy_mode: DatapathOccupancyMode::Unavailable,
+                            pressure: DatapathMapPressure::Unavailable,
+                            error: Some("map_info_read_failed"),
+                        },
+                    })
+                    .collect::<Vec<_>>();
+                extra.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                maps.extend(extra);
+            }
+            Some(collect_deep_programs(
+                self.programs.as_deref(),
+                &observation,
+            ))
+        } else {
+            None
+        };
+
+        DatapathDiagnosticsObservation {
+            observation,
+            admission_pressure,
+            retire_active,
+            flags,
+            counters,
+            maps,
+            programs,
+        }
+    }
+}
+
+fn format_map_type(kind: aya::maps::MapType) -> String {
+    match kind {
+        aya::maps::MapType::Hash => "hash".to_owned(),
+        aya::maps::MapType::Array => "array".to_owned(),
+        aya::maps::MapType::ProgramArray => "prog_array".to_owned(),
+        aya::maps::MapType::PerfEventArray => "perf_event_array".to_owned(),
+        aya::maps::MapType::PerCpuHash => "percpu_hash".to_owned(),
+        aya::maps::MapType::PerCpuArray => "percpu_array".to_owned(),
+        aya::maps::MapType::LruHash => "lru_hash".to_owned(),
+        aya::maps::MapType::LpmTrie => "lpm_trie".to_owned(),
+        aya::maps::MapType::ArrayOfMaps => "array_of_maps".to_owned(),
+        aya::maps::MapType::SockMap => "sock_map".to_owned(),
+        aya::maps::MapType::RingBuf => "ring_buf".to_owned(),
+        aya::maps::MapType::SkStorage => "sk_storage".to_owned(),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+fn format_prog_type(kind: aya_obj::generated::bpf_prog_type) -> String {
+    let raw = format!("{kind:?}");
+    raw.strip_prefix("BPF_PROG_TYPE_")
+        .unwrap_or(&raw)
+        .to_lowercase()
+}
+
+fn collect_deep_programs(
+    loader: Option<&programs::ProgramLoader>,
+    observation: &DatapathObservation,
+) -> Vec<DatapathProgramDetail> {
+    let mut details = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    if let Some(loader) = loader
+        && let Some(object) = loader.try_object()
+    {
+        for (name, program) in object.programs() {
+            if details.len() >= MAX_DATAPATH_PROGRAMS {
+                break;
+            }
+            if let Ok(info) = program.info() {
+                let id = info.id();
+                seen_ids.insert(id);
+                let map_ids = info.map_ids().ok().flatten().unwrap_or_default();
+                details.push(DatapathProgramDetail {
+                    id,
+                    name: info
+                        .name_as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| name.to_owned()),
+                    program_type: Some(format_prog_type(info.program_type())),
+                    map_count: Some(map_ids.len() as u32),
+                    map_ids,
+                });
+            }
+        }
+    }
+    for program in &observation.loaded_programs {
+        if details.len() >= MAX_DATAPATH_PROGRAMS {
+            break;
+        }
+        if seen_ids.insert(program.id) {
+            details.push(DatapathProgramDetail {
+                id: program.id,
+                name: program.name.clone(),
+                program_type: None,
+                map_count: None,
+                map_ids: Vec::new(),
+            });
+        }
+    }
+    details.sort_unstable_by_key(|item| item.id);
+    details
 }

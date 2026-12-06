@@ -1,12 +1,14 @@
 //! One projection of backend-owned observations for runtime and datapath reads.
 
 use super::{
-    NativeState, full_detail, parse_query, timestamp,
+    NativeState, full_detail, invalid_query, parse_query, timestamp,
     types::{ApiError, DatapathSummary, RequestId},
 };
+use crate::degradations::{Component, Degradation as RuntimeDegradation};
 use crate::ebpf::{
-    DatapathAttachmentKind, DatapathCheck, DatapathKind, DatapathObservation,
-    DatapathObservationError,
+    DatapathAttachmentKind, DatapathCheck, DatapathDiagnosticsObservation, DatapathFlagsSnapshot,
+    DatapathKind, DatapathMapEntry, DatapathObservation, DatapathObservationError,
+    DatapathProgramDetail,
 };
 use axum::{
     Json,
@@ -15,7 +17,7 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{sync::atomic::Ordering, time::SystemTime};
+use std::{collections::BTreeMap, sync::atomic::Ordering, time::SystemTime};
 
 #[derive(Clone, Serialize)]
 pub(super) struct EbpfSummary {
@@ -341,6 +343,140 @@ pub(super) fn capability() -> Value {
     json!({"available": true, "kinds": ["ebpf", "mock"], "details": ["attachments", "maps"]})
 }
 
+#[derive(Serialize)]
+struct XHonkDatapathDegradation {
+    component: &'static str,
+    code: &'static str,
+    message: &'static str,
+    reason: &'static str,
+    since: String,
+}
+
+#[derive(Serialize)]
+struct XHonkCounters {
+    available: bool,
+    observed_at: String,
+    values: Option<BTreeMap<&'static str, String>>,
+    error: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct XHonkDatapathDiagnostics {
+    observed_at: String,
+    instance_id: String,
+    detail: &'static str,
+    kind: &'static str,
+    state: &'static str,
+    routing_generation_id: Option<String>,
+    admission_enabled: Option<bool>,
+    admission_pressure: Option<bool>,
+    retire_active: Option<bool>,
+    flags: DatapathFlagsSnapshot,
+    degradations: Vec<XHonkDatapathDegradation>,
+    counters: XHonkCounters,
+    maps: Vec<DatapathMapEntry>,
+    programs: Option<Vec<DatapathProgramDetail>>,
+    errors: Vec<SafeError>,
+}
+
+fn datapath_degradation(entry: RuntimeDegradation) -> Option<XHonkDatapathDegradation> {
+    matches!(
+        entry.component,
+        Component::IfaceWatch
+            | Component::InterfaceBinding
+            | Component::PnameRouting
+            | Component::UdpTrace
+    )
+    .then(|| XHonkDatapathDegradation {
+        component: entry.component.id(),
+        code: entry.issue.code,
+        message: entry.issue.message,
+        reason: entry.issue.reason,
+        since: timestamp(entry.since),
+    })
+}
+
+fn build_x_honk_diagnostics(
+    diag: DatapathDiagnosticsObservation,
+    degradations: Vec<RuntimeDegradation>,
+    instance_id: &str,
+    healthy: bool,
+    deep: bool,
+) -> XHonkDatapathDiagnostics {
+    let summary = summary(&diag.observation, instance_id, healthy);
+    let routing_generation_id = summary.ebpf.and_then(|ebpf| ebpf.routing.generation_id);
+    let counters = XHonkCounters {
+        available: diag.counters.available,
+        observed_at: timestamp(diag.counters.observed_at),
+        values: diag.counters.values.map(|entries| {
+            entries
+                .into_iter()
+                .map(|(label, value)| (label, value.to_string()))
+                .collect()
+        }),
+        error: diag.counters.error,
+    };
+    XHonkDatapathDiagnostics {
+        observed_at: timestamp(SystemTime::now()),
+        instance_id: instance_id.to_owned(),
+        detail: if deep { "deep" } else { "summary" },
+        kind: summary.kind,
+        state: summary.state,
+        routing_generation_id,
+        admission_enabled: diag.observation.admission,
+        admission_pressure: diag.admission_pressure,
+        retire_active: diag.retire_active,
+        flags: diag.flags,
+        degradations: degradations
+            .into_iter()
+            .filter_map(datapath_degradation)
+            .collect(),
+        counters,
+        maps: diag.maps,
+        programs: diag.programs,
+        errors: diag
+            .observation
+            .errors
+            .into_iter()
+            .map(safe_error)
+            .collect(),
+    }
+}
+
+pub(super) async fn get_x_honk_diagnostics(
+    state: &NativeState,
+    uri: &Uri,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    let query = parse_query(uri, &["detail"], id)?;
+    let deep = match query.get("detail").map(String::as_str).unwrap_or("summary") {
+        "summary" => false,
+        "deep" => true,
+        _ => return Err(invalid_query(id)),
+    };
+    let (diag, degradations, healthy) = {
+        let _config = state.config.read().await;
+        let backend = state.backend.read().await;
+        (
+            backend.observe_datapath_diagnostics(deep),
+            state.observation.degradations.snapshot(),
+            state.healthy.load(Ordering::Acquire),
+        )
+    };
+    Ok(Json(build_x_honk_diagnostics(
+        diag,
+        degradations,
+        &state.instance_id,
+        healthy,
+        deep,
+    ))
+    .into_response())
+}
+
+pub(super) fn x_honk_capability() -> Value {
+    json!({"available": true, "details": ["summary", "deep"]})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,5 +725,56 @@ mod tests {
                 {"name": "tproxy_sk_lookup", "kind": "other", "hook": "sk_lookup in isolated daens", "state": "unknown"}
             ])
         );
+    }
+
+    #[test]
+    fn x_honk_diagnostics_formats_counters_maps_and_isolates_faults() {
+        let mut backend = MockEbpfBackend::new();
+        backend.bpf_stats.insert(
+            honk_ebpf_common::conn::BpfStatsKey::UdpConnOverflow as u32,
+            7,
+        );
+        backend
+            .admission_pressure
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        backend.datapath_ready = true;
+        backend
+            .datapath_flags_writes
+            .lock()
+            .push(honk_ebpf_common::DATAPATH_FLAG_VPN_GATE);
+
+        let diag = backend.observe_datapath_diagnostics(false);
+        let body = serde_json::to_value(build_x_honk_diagnostics(
+            diag,
+            Vec::new(),
+            "inst-1",
+            true,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(body["detail"], "summary");
+        assert_eq!(body["kind"], "mock");
+        assert_eq!(body["admission_pressure"], true);
+        assert_eq!(body["flags"]["vpn_gate"], true);
+        assert_eq!(body["counters"]["available"], true);
+        assert_eq!(body["counters"]["values"]["udp_conn_overflow"], "7");
+        assert!(body["programs"].is_null());
+        assert_eq!(body["maps"].as_array().unwrap().len(), 3);
+
+        backend.telemetry_faults.lock().stats = true;
+        let faulted = backend.observe_datapath_diagnostics(true);
+        let faulted_body = serde_json::to_value(build_x_honk_diagnostics(
+            faulted,
+            Vec::new(),
+            "inst-1",
+            true,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(faulted_body["detail"], "deep");
+        assert_eq!(faulted_body["counters"]["available"], false);
+        assert_eq!(faulted_body["counters"]["error"], "counter_read_failed");
+        assert!(faulted_body["counters"]["values"].is_null());
+        assert_eq!(faulted_body["programs"], json!([]));
     }
 }

@@ -883,6 +883,10 @@ impl EbpfBackend for RealEbpfBackend {
         self.observe_backend()
     }
 
+    fn observe_datapath_diagnostics(&self, deep: bool) -> super::DatapathDiagnosticsObservation {
+        self.observe_diagnostics(deep)
+    }
+
     fn interface_binding_snapshot(&self) -> anyhow::Result<super::interface::BindingSnapshot> {
         self.bindings.snapshot()
     }

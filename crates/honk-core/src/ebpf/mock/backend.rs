@@ -18,6 +18,57 @@ impl EbpfBackend for MockEbpfBackend {
         observation
     }
 
+    fn observe_datapath_diagnostics(&self, deep: bool) -> ebpf::DatapathDiagnosticsObservation {
+        let observation = self.observe_datapath();
+        let raw_flags = self.datapath_flags_writes.lock().last().copied();
+        let flags = ebpf::DatapathFlagsSnapshot {
+            vpn_gate: raw_flags
+                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_GATE) != 0)
+                || observation
+                    .vpn_server_bypass
+                    .as_ref()
+                    .is_some_and(|vpn| vpn.enabled),
+            vpn_ready: raw_flags
+                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_READY) != 0)
+                || observation
+                    .vpn_server_bypass
+                    .as_ref()
+                    .is_some_and(|vpn| vpn.ready),
+            vpn_interface: observation
+                .vpn_server_bypass
+                .as_ref()
+                .and_then(|vpn| vpn.interface.clone()),
+            raw_flags,
+        };
+        let counters = ebpf::collect_bpf_stats_snapshot(self);
+        let conn_cap = observation
+            .conn_state_capacity
+            .unwrap_or(honk_ebpf_common::conn::MAX_CONN_STATE_NUM);
+        let conn_res = self
+            .conn_state_occupancy()
+            .map(|(ins, del)| {
+                if ins == 0 && del == 0 {
+                    (self.tcp_conn_states.len() + self.udp_conn_states.len()) as u64
+                } else {
+                    ins.saturating_sub(del)
+                }
+            })
+            .map_err(|_| "conn_state_occupancy_read_failed");
+        let maps = ebpf::collect_gauge_maps(conn_res, conn_cap, self.aux_occupancy());
+        ebpf::DatapathDiagnosticsObservation {
+            observation,
+            admission_pressure: Some(
+                self.admission_pressure
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            retire_active: Some(!self.retire_fences.is_empty()),
+            flags,
+            counters,
+            maps,
+            programs: deep.then(Vec::new),
+        }
+    }
+
     #[cfg(test)]
     fn pname_support(&self) -> ebpf::PnameSupport {
         self.pname_support

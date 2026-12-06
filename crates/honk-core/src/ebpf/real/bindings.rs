@@ -134,6 +134,90 @@ pub(super) struct StartupPrebindPlan {
     pub dae0peer_ifindex: u32,
     pub bindings: Vec<Binding>,
     pub daens_setup: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    pub held: Option<HeldLinks>,
+}
+
+type DaensSetup = std::thread::JoinHandle<anyhow::Result<()>>;
+type HeldLink = std::sync::mpsc::Receiver<Option<OwnedFd>>;
+
+/// TCX links created ahead of verification, each running a pass-through
+/// placeholder. Every TCX attach holds rtnl through its own RCU grace period, so
+/// creates serialize however many threads issue them; one thread started before
+/// the ELF load finishes them while the programs verify. Dropping this joins the
+/// thread, and every link nobody received is closed, detaching its placeholder.
+pub(super) struct HeldLinks {
+    placeholder: std::sync::Arc<OwnedFd>,
+    dae0: Option<HeldLink>,
+    dae0peer: Option<std::sync::mpsc::Receiver<(anyhow::Result<()>, Option<OwnedFd>)>>,
+    bindings: Vec<Option<HeldLink>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HeldLinks {
+    /// Starts creating placeholder links for `dae0`, then `dae0peer` once
+    /// `daens_setup` finishes (which this takes), then every binding.
+    pub(super) fn spawn(
+        dae0_ifindex: u32,
+        dae0peer_ifindex: u32,
+        bindings: &[Binding],
+        daens_setup: &mut Option<DaensSetup>,
+    ) -> Option<Self> {
+        let placeholder = load_tcx_placeholder()
+            .inspect_err(|error| tracing::debug!(%error, "TCX placeholder unavailable"))
+            .ok()?;
+        let placeholder = std::sync::Arc::new(placeholder);
+        let (dae0_tx, dae0) = std::sync::mpsc::channel();
+        let (peer_tx, dae0peer) = std::sync::mpsc::channel();
+        let setup = daens_setup.take();
+        let has_daens = setup.is_some();
+        let (targets, receivers): (Vec<_>, Vec<_>) = bindings
+            .iter()
+            .map(|binding| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                ((binding.ifindex.get(), binding.direction, tx), Some(rx))
+            })
+            .unzip();
+        let hold = std::sync::Arc::clone(&placeholder);
+        let thread = std::thread::Builder::new()
+            .name("honk-tcx-hold".into())
+            .spawn(move || {
+                let create = |ifindex, direction| link_create(&hold, ifindex, direction).ok();
+                if let Some(setup) = setup {
+                    let _ = dae0_tx.send(create(dae0_ifindex, Direction::Ingress));
+                    let setup = join_daens_setup(setup);
+                    let link = setup.is_ok().then(|| {
+                        crate::daens::with_daens_netns("hold dae0peer_ingress", || {
+                            Ok(create(dae0peer_ifindex, Direction::Ingress))
+                        })
+                        .ok()
+                        .flatten()
+                    });
+                    let _ = peer_tx.send((setup, link.flatten()));
+                }
+                for (ifindex, direction, tx) in targets {
+                    let _ = tx.send(create(ifindex, direction));
+                }
+            })
+            .expect("spawn TCX placeholder thread");
+        Some(Self {
+            placeholder,
+            dae0: has_daens.then_some(dae0),
+            dae0peer: has_daens.then_some(dae0peer),
+            bindings: receivers,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for HeldLinks {
+    fn drop(&mut self) {
+        self.dae0 = None;
+        self.dae0peer = None;
+        self.bindings.clear();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// The startup binder, still creating links after verification returns so the
@@ -404,72 +488,35 @@ enum PrebindDone {
 
 /// Attaches each program as soon as it verifies. TCX attaches run on their own
 /// threads: each waits out an RCU grace period, and concurrent waits share one.
-/// TCX links are created up front running a pass-through placeholder, so those
-/// grace periods overlap verification; an in-place update then swaps in each
-/// verified program without another one.
+/// With [`HeldLinks`], an in-place update swaps each verified program into its
+/// placeholder link without another grace period.
 fn run_prebind_loop(
     mut ctx: StartupPrebindPlan,
     rx: std::sync::mpsc::Receiver<PrebindMsg>,
 ) -> StartupPrebindResult {
     let mut result = StartupPrebindResult::default();
     let mut report = ApplyReport::default();
-    let has_daens = ctx.daens_setup.is_some();
+    let mut held = ctx.held.take();
+    let has_daens =
+        ctx.daens_setup.is_some() || held.as_ref().is_some_and(|h| h.dae0peer.is_some());
     let parallel = ctx.mode == TcAttachMode::Tcx;
     let (mode, dae0_ifindex, dae0peer_ifindex) = (ctx.mode, ctx.dae0_ifindex, ctx.dae0peer_ifindex);
-    let placeholder = parallel
-        .then(|| {
-            load_tcx_placeholder()
-                .inspect_err(|error| tracing::debug!(%error, "TCX placeholder unavailable"))
-                .ok()
-        })
-        .flatten();
-    let placeholder = placeholder.as_ref();
+    let placeholder = held.as_ref().map(|h| std::sync::Arc::clone(&h.placeholder));
+    let placeholder = placeholder.as_deref();
+    let receive = |link: Option<HeldLink>| link.and_then(|link| link.recv().ok().flatten());
 
     let done = std::thread::scope(|s| {
         let mut running = Vec::new();
         let mut done = Vec::new();
-        let mut held: HashMap<usize, std::thread::ScopedJoinHandle<'_, Option<OwnedFd>>> =
-            placeholder.map_or_else(HashMap::new, |placeholder| {
-                ctx.bindings
-                    .iter()
-                    .enumerate()
-                    .map(|(index, binding)| {
-                        let link = s.spawn(move || {
-                            link_create(placeholder, binding.ifindex.get(), binding.direction).ok()
-                        });
-                        (index, link)
-                    })
-                    .collect()
-            });
-        let mut dae0_held = placeholder.filter(|_| has_daens).map(|placeholder| {
-            s.spawn(move || link_create(placeholder, dae0_ifindex, Direction::Ingress).ok())
-        });
-        // dae0peer only exists once daens setup has moved it into the namespace.
-        let mut dae0peer_held = placeholder
-            .zip(ctx.daens_setup.take_if(|_| placeholder.is_some()))
-            .map(|(placeholder, setup)| {
-                s.spawn(move || {
-                    let setup = join_daens_setup(setup);
-                    let link = setup.is_ok().then(|| {
-                        crate::daens::with_daens_netns("hold dae0peer_ingress", || {
-                            Ok(link_create(
-                                placeholder,
-                                dae0peer_ifindex,
-                                Direction::Ingress,
-                            )?)
-                        })
-                        .ok()
-                    });
-                    (setup, link.flatten())
-                })
-            });
+        let mut dae0_held = held.as_mut().and_then(|h| h.dae0.take());
+        let mut dae0peer_held = held.as_mut().and_then(|h| h.dae0peer.take());
         for msg in rx {
             match msg {
                 PrebindMsg::Dae0Ingress(fd) if has_daens => {
                     let held = dae0_held.take();
                     dispatch(s, parallel, &mut running, &mut done, move || {
                         let t0 = std::time::Instant::now();
-                        let held = held.and_then(join_placeholder);
+                        let held = receive(held);
                         let link = adopt_placeholder(
                             held,
                             placeholder,
@@ -501,11 +548,13 @@ fn run_prebind_loop(
                     dispatch(s, parallel, &mut running, &mut done, move || {
                         let t0 = std::time::Instant::now();
                         let (setup, held) = match held {
-                            Some(held) => {
-                                let (setup, link) =
-                                    held.join().expect("eBPF placeholder link thread panicked");
-                                (Some(setup), link)
-                            }
+                            Some(held) => match held.recv() {
+                                Ok((setup, link)) => (Some(setup), link),
+                                Err(_) => (
+                                    Some(Err(anyhow::anyhow!("TCX placeholder thread stopped"))),
+                                    None,
+                                ),
+                            },
                             None => (daens_setup.map(join_daens_setup), None),
                         };
                         let wait_ms = elapsed_ms(t0);
@@ -553,10 +602,12 @@ fn run_prebind_loop(
                         .filter(|(_, b)| b.program == program)
                     {
                         let fd = std::sync::Arc::clone(&fd);
-                        let held = held.remove(&index);
+                        let held = held
+                            .as_mut()
+                            .and_then(|h| h.bindings.get_mut(index)?.take());
                         dispatch(s, parallel, &mut running, &mut done, move || {
                             let t0 = std::time::Instant::now();
-                            let held = held.and_then(join_placeholder);
+                            let held = receive(held);
                             let created =
                                 adopt_placeholder(held, placeholder, &fd, OwnedLink::Tcx, || {
                                     link_with_fd(mode, &fd, binding)
@@ -574,13 +625,13 @@ fn run_prebind_loop(
                 PrebindMsg::Dae0Ingress(_) | PrebindMsg::Dae0PeerIngress(_) => {}
             }
         }
-        // A program that never verified leaves its placeholder link unclaimed;
-        // closing it detaches the placeholder.
-        for link in held.into_values().chain(dae0_held) {
-            drop(link.join());
-        }
-        if let Some(held) = dae0peer_held {
-            let (setup, _) = held.join().expect("eBPF placeholder link thread panicked");
+        // With no dae0peer program to attach, daens setup still reports through
+        // the placeholder thread that joined it.
+        if let Some(held) = dae0peer_held.take() {
+            let setup = held.recv().map_or_else(
+                |_| Err(anyhow::anyhow!("TCX placeholder thread stopped")),
+                |(setup, _)| setup,
+            );
             done.push(PrebindDone::Dae0Peer(Some(setup), None));
         }
         done.extend(
@@ -614,15 +665,11 @@ fn run_prebind_loop(
     result
 }
 
-fn join_daens_setup(handle: std::thread::JoinHandle<anyhow::Result<()>>) -> anyhow::Result<()> {
+fn join_daens_setup(handle: DaensSetup) -> anyhow::Result<()> {
     handle
         .join()
         .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))
         .and_then(|inner| inner)
-}
-
-fn join_placeholder(link: std::thread::ScopedJoinHandle<'_, Option<OwnedFd>>) -> Option<OwnedFd> {
-    link.join().expect("eBPF placeholder link thread panicked")
 }
 
 /// Swaps `program` into a held placeholder link in place, without another RCU

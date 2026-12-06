@@ -76,12 +76,24 @@ impl RealEbpfBackend {
         let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
         let tcp_daens_netns_cookie = crate::daens::daens_netns_cookie()?;
 
-        info!("Loading eBPF programs ({} bytes)", obj.len());
         let (dae0_ifindex, dae0peer_ifindex, dae0peer_mac) = (
             dae0_setup.ifindex(),
             dae0_setup.peer_ifindex(),
             dae0_setup.peer_mac(),
         );
+        let mut prebind_input = prebind_plan;
+        let mut held = None;
+        if tc_attach_mode == crate::ebpf::interface::TcAttachMode::Tcx
+            && let Some((plan, daens_setup)) = prebind_input.as_mut()
+        {
+            held = bindings::HeldLinks::spawn(
+                dae0_ifindex,
+                dae0peer_ifindex,
+                &plan.bindings,
+                daens_setup,
+            );
+        }
+        info!("Loading eBPF programs ({} bytes)", obj.len());
         let wan_ifindex = 0u32;
         // Enable bpf_redirect_peer on kernels >= 6.8, and also on backported
         // LTS kernels that received the CVE-2024-37959 fix:
@@ -193,7 +205,6 @@ impl RealEbpfBackend {
         let mut pname_mode = initial_pname_mode;
         let mut elf_load_ms = 0.0f64;
         let mut verify_ms = 0.0f64;
-        let mut prebind_input = prebind_plan;
         let mut saved_daens_res: Option<anyhow::Result<()>> = None;
         let mut saved_daens_handle: Option<std::thread::JoinHandle<anyhow::Result<()>>> = None;
         let (
@@ -312,6 +323,7 @@ impl RealEbpfBackend {
                         dae0peer_ifindex,
                         bindings: plan.bindings.clone(),
                         daens_setup,
+                        held: held.take(),
                     });
             let verify_t0 = std::time::Instant::now();
             post_elf_ms += (verify_t0 - elf_end).as_secs_f64() * 1000.0;

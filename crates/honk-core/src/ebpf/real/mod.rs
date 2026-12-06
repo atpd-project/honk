@@ -70,6 +70,8 @@ pub struct RealEbpfBackend {
     cgroup_sock_links: Vec<aya::programs::cgroup_sock::CgroupSockLink>,
     /// cgroup connect4/6 + sendmsg4/6 links; same lifetime rule as above.
     cgroup_sock_addr_links: Vec<aya::programs::cgroup_sock_addr::CgroupSockAddrLink>,
+    /// The cgroup the links above attach to.
+    cgroup_path: String,
     pname_mode: process_name::PnameCaptureMode,
     dae0_ingress_link: Option<InternalTcLink>,
     dae0peer_ingress_link: Option<InternalTcLink>,

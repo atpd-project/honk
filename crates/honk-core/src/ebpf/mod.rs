@@ -477,6 +477,20 @@ pub struct DatapathDiagnosticsObservation {
     pub programs: Option<Vec<DatapathProgramDetail>>,
 }
 
+/// Live `CONN_STATE_MAP` entries from the per-CPU insert and delete gauges and
+/// the userspace delete count, capped at the map's capacity when known.
+pub(crate) fn conn_state_entries(
+    inserts: u64,
+    ebpf_deletes: u64,
+    userspace_deletes: u64,
+    capacity: Option<u32>,
+) -> u64 {
+    let live = inserts
+        .saturating_sub(ebpf_deletes)
+        .saturating_sub(userspace_deletes);
+    capacity.map_or(live, |capacity| live.min(u64::from(capacity)))
+}
+
 pub(crate) fn gauge_map_pressure(
     name: &str,
     entries: u64,
@@ -486,11 +500,15 @@ pub(crate) fn gauge_map_pressure(
         return DatapathMapPressure::Unavailable;
     }
     let ratio = (entries as f64) / (max_entries as f64);
-    let elevated = crate::control::janitor::CONN_STATE_ELEVATED_WATERMARK;
-    let degraded = if name == "CONN_STATE_MAP" {
-        crate::control::janitor::CONN_STATE_PRESSURE_WATERMARK
+    // The janitor has no elevated watermark for the auxiliary maps.
+    let (elevated, degraded) = if name == "CONN_STATE_MAP" {
+        (
+            crate::control::janitor::CONN_STATE_ELEVATED_WATERMARK,
+            crate::control::janitor::CONN_STATE_PRESSURE_WATERMARK,
+        )
     } else {
-        crate::control::janitor::AUX_MAP_PRESSURE_WATERMARK
+        let degraded = crate::control::janitor::AUX_MAP_PRESSURE_WATERMARK;
+        (degraded, degraded)
     };
     if ratio >= degraded {
         DatapathMapPressure::Degraded

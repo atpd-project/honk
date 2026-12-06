@@ -662,6 +662,32 @@ mod tests {
     }
 
     #[test]
+    fn conn_state_entries_saturate_and_stay_within_capacity() {
+        use crate::ebpf::conn_state_entries;
+        assert_eq!(conn_state_entries(10, 3, 2, Some(100)), 5);
+        assert_eq!(conn_state_entries(3, 5, 4, Some(100)), 0);
+        assert_eq!(conn_state_entries(u64::MAX, 0, 0, Some(100)), 100);
+        assert_eq!(conn_state_entries(u64::MAX, 0, 0, None), u64::MAX);
+    }
+
+    #[test]
+    fn auxiliary_maps_have_no_warning_band() {
+        use crate::ebpf::{DatapathMapPressure, gauge_map_pressure};
+        assert_eq!(
+            gauge_map_pressure("CONN_STATE_MAP", 75, 100),
+            DatapathMapPressure::Warning
+        );
+        assert_eq!(
+            gauge_map_pressure("REDIRECT_TRACK", 75, 100),
+            DatapathMapPressure::Normal
+        );
+        assert_eq!(
+            gauge_map_pressure("REDIRECT_TRACK", 80, 100),
+            DatapathMapPressure::Degraded
+        );
+    }
+
+    #[test]
     fn vpn_server_bypass_observation_serialization() {
         let mut observation = DatapathObservation::unknown(DatapathKind::Mock);
         assert!(observation.vpn_server_bypass.is_none());
@@ -705,8 +731,8 @@ mod tests {
         observation.conn_state_capacity = Some(524_288);
         observation.conn_state_occupancy = Some(120);
         observation.attachments.push(DatapathAttachment::cgroup(
-            "connect4",
-            "/",
+            "cgroup_sock_addr",
+            "/sys/fs/cgroup",
             DatapathCheck::Unknown,
         ));
         observation.attachments.push(DatapathAttachment::other(
@@ -721,7 +747,7 @@ mod tests {
         assert_eq!(
             body["ebpf"]["attachments"],
             json!([
-                {"name": "connect4", "kind": "cgroup", "cgroup": "/", "state": "unknown"},
+                {"name": "cgroup_sock_addr", "kind": "cgroup", "cgroup": "/sys/fs/cgroup", "state": "unknown"},
                 {"name": "tproxy_sk_lookup", "kind": "other", "hook": "sk_lookup in isolated daens", "state": "unknown"}
             ])
         );

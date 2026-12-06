@@ -5,7 +5,7 @@ use crate::ebpf::{
     DatapathKind, DatapathMapEntry, DatapathMapPressure, DatapathObservation,
     DatapathObservationError, DatapathOccupancyMode, DatapathProgram, DatapathProgramDetail,
     MAX_DATAPATH_ATTACHMENTS, MAX_DATAPATH_PROGRAMS, USERSPACE_CONN_STATE_DELETES,
-    VpnServerBypassObservation, collect_bpf_stats_snapshot, collect_gauge_maps,
+    VpnServerBypassObservation, collect_bpf_stats_snapshot, collect_gauge_maps, conn_state_entries,
 };
 use aya::maps::IterableMap;
 use aya::programs::{ProgramError, links::FdLink};
@@ -74,15 +74,12 @@ impl RealEbpfBackend {
         }
         match self.conn_state_occupancy() {
             Ok((inserts, ebpf_deletes)) => {
-                let userspace_deletes =
-                    USERSPACE_CONN_STATE_DELETES.load(std::sync::atomic::Ordering::Relaxed);
-                let raw = inserts as i64 - ebpf_deletes as i64 - userspace_deletes as i64;
-                let estimated = u64::try_from(raw.max(0)).unwrap_or(0);
-                result.conn_state_occupancy = Some(
-                    result
-                        .conn_state_capacity
-                        .map_or(estimated, |capacity| estimated.min(u64::from(capacity))),
-                );
+                result.conn_state_occupancy = Some(conn_state_entries(
+                    inserts,
+                    ebpf_deletes,
+                    USERSPACE_CONN_STATE_DELETES.load(std::sync::atomic::Ordering::Relaxed),
+                    result.conn_state_capacity,
+                ));
             }
             Err(_) => result.record_error(DatapathObservationError::Maps),
         }
@@ -150,7 +147,7 @@ impl RealEbpfBackend {
         {
             result.attachments.push(DatapathAttachment::cgroup(
                 "cgroup_sock",
-                "/",
+                self.cgroup_path.clone(),
                 DatapathCheck::Unknown,
             ));
         }
@@ -159,7 +156,7 @@ impl RealEbpfBackend {
         {
             result.attachments.push(DatapathAttachment::cgroup(
                 "cgroup_sock_addr",
-                "/",
+                self.cgroup_path.clone(),
                 DatapathCheck::Unknown,
             ));
         }
@@ -342,17 +339,9 @@ impl RealEbpfBackend {
             .flatten();
         let flags = DatapathFlagsSnapshot {
             vpn_gate: raw_flags
-                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_GATE) != 0)
-                || observation
-                    .vpn_server_bypass
-                    .as_ref()
-                    .is_some_and(|vpn| vpn.enabled),
+                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_GATE) != 0),
             vpn_ready: raw_flags
-                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_READY) != 0)
-                || observation
-                    .vpn_server_bypass
-                    .as_ref()
-                    .is_some_and(|vpn| vpn.ready),
+                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_READY) != 0),
             vpn_interface: observation
                 .vpn_server_bypass
                 .as_ref()
@@ -373,16 +362,9 @@ impl RealEbpfBackend {
         let conn_cap = observation
             .conn_state_capacity
             .unwrap_or(honk_ebpf_common::conn::MAX_CONN_STATE_NUM);
-        let conn_res = self
-            .conn_state_occupancy()
-            .map(|(inserts, ebpf_deletes)| {
-                let userspace_deletes =
-                    USERSPACE_CONN_STATE_DELETES.load(std::sync::atomic::Ordering::Relaxed);
-                inserts
-                    .saturating_sub(userspace_deletes)
-                    .saturating_sub(ebpf_deletes)
-            })
-            .map_err(|_| "conn_state_occupancy_read_failed");
+        let conn_res = observation
+            .conn_state_occupancy
+            .ok_or("conn_state_occupancy_read_failed");
         let mut maps = collect_gauge_maps(conn_res, conn_cap, self.aux_occupancy());
 
         let programs = if deep {

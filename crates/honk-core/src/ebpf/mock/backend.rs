@@ -23,17 +23,9 @@ impl EbpfBackend for MockEbpfBackend {
         let raw_flags = self.datapath_flags_writes.lock().last().copied();
         let flags = ebpf::DatapathFlagsSnapshot {
             vpn_gate: raw_flags
-                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_GATE) != 0)
-                || observation
-                    .vpn_server_bypass
-                    .as_ref()
-                    .is_some_and(|vpn| vpn.enabled),
+                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_GATE) != 0),
             vpn_ready: raw_flags
-                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_READY) != 0)
-                || observation
-                    .vpn_server_bypass
-                    .as_ref()
-                    .is_some_and(|vpn| vpn.ready),
+                .is_some_and(|f| (f & honk_ebpf_common::DATAPATH_FLAG_VPN_READY) != 0),
             vpn_interface: observation
                 .vpn_server_bypass
                 .as_ref()
@@ -46,13 +38,7 @@ impl EbpfBackend for MockEbpfBackend {
             .unwrap_or(honk_ebpf_common::conn::MAX_CONN_STATE_NUM);
         let conn_res = self
             .conn_state_occupancy()
-            .map(|(ins, del)| {
-                if ins == 0 && del == 0 {
-                    (self.tcp_conn_states.len() + self.udp_conn_states.len()) as u64
-                } else {
-                    ins.saturating_sub(del)
-                }
-            })
+            .map(|(inserts, deletes)| ebpf::conn_state_entries(inserts, deletes, 0, Some(conn_cap)))
             .map_err(|_| "conn_state_occupancy_read_failed");
         let maps = ebpf::collect_gauge_maps(conn_res, conn_cap, self.aux_occupancy());
         ebpf::DatapathDiagnosticsObservation {

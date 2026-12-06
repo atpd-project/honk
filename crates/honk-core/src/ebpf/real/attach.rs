@@ -657,6 +657,7 @@ impl RealEbpfBackend {
                 bindings,
                 cgroup_sock_links,
                 cgroup_sock_addr_links,
+                cgroup_path,
                 #[cfg(target_os = "android")]
                 socket_registration: Some(socket_registration),
                 pname_mode,

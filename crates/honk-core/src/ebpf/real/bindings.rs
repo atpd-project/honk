@@ -228,7 +228,8 @@ impl HeldLinks {
     }
 
     /// Holds new link creates back until the guard drops: a TCX attach during
-    /// the ELF load slowed the load by about 7 ms.
+    /// the ELF load slowed the load by about 7 ms, and one after it stretched
+    /// the post-load setup by 4-8 ms.
     pub(super) fn pause(&self) -> impl Drop + '_ {
         self.paused
             .store(true, std::sync::atomic::Ordering::Release);

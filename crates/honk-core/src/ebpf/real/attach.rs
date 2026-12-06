@@ -268,7 +268,6 @@ impl RealEbpfBackend {
             prep_ms.get_or_insert((elf_t0 - prep_t0).as_secs_f64() * 1000.0);
             let paused = held.as_ref().map(bindings::HeldLinks::pause);
             let mut bpf = loader.load(obj)?;
-            drop(paused);
             let elf_end = std::time::Instant::now();
             elf_load_ms += (elf_end - elf_t0).as_secs_f64() * 1000.0;
             drop(loader);
@@ -316,6 +315,9 @@ impl RealEbpfBackend {
                 extra_preload.push(create_name);
                 extra_preload.extend_from_slice(&cg_addr_names);
             }
+            // The retirement root update above waits out an RCU grace period, which
+            // a concurrent TCX attach stretches.
+            drop(paused);
             let prebind_ctx =
                 prebind_input
                     .take()

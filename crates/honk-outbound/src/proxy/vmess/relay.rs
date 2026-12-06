@@ -1,4 +1,7 @@
-use super::{BodyChunks, CHUNK_MAX_LEN, GCM_TAG_LEN, RelayFence, Session, read_response_header};
+use super::{
+    BodyChunks, CHUNK_MAX_LEN, GCM_TAG_LEN, RelayFence, Session, VmessSecurity,
+    read_response_header,
+};
 use crate::proxy::{AsyncReadWrite, transport};
 use futures_util::FutureExt;
 use std::pin::Pin;
@@ -28,7 +31,10 @@ pub(super) async fn run(
             transport::write_request(&mut server_write, &header_wire).await?;
         }
 
-        let mut body = BodyChunks::new(&session.req_key, &session.req_iv)?;
+        let security = session.security;
+        let mut body = (security != VmessSecurity::Zero)
+            .then(|| BodyChunks::for_security(security, &session.req_key, &session.req_iv))
+            .transpose()?;
         let mut buf = vec![0u8; CHUNK_MAX_LEN];
         let mut relayed = 0u64;
         loop {
@@ -46,9 +52,14 @@ pub(super) async fn run(
                 break;
             }
             relayed += n as u64;
-            let chunk = body.seal_chunk(&buf[..n])?;
+            let framed;
+            let bytes: &[u8] = if let Some(body) = &mut body {
+                framed = body.seal_chunk(&buf[..n])?;
+                &framed
+            } else {
+                &buf[..n]
+            };
             let writer = &mut server_write;
-            let bytes = &chunk;
             pipe.forward(relayed, |flush| async move {
                 writer.write_all(bytes).await?;
                 if flush {
@@ -61,21 +72,25 @@ pub(super) async fn run(
             })
             .await?;
         }
-        let term = body.seal_chunk(&[])?;
-        let mut remaining = term.as_slice();
-        let result = transport::relay_upload::scope(async {
-            server_write.write_all_buf(&mut remaining).await?;
-            server_write.flush().await
-        })
-        .await;
-        if let Err(error) = result {
-            if peer_end
-                .as_ref()
-                .is_some_and(|proof| proof.omitted(&error, term.len() - remaining.len()))
-            {
-                return Ok(true);
+        if let Some(mut body) = body {
+            let term = body.seal_chunk(&[])?;
+            let mut remaining = term.as_slice();
+            let result = transport::relay_upload::scope(async {
+                server_write.write_all_buf(&mut remaining).await?;
+                server_write.flush().await
+            })
+            .await;
+            if let Err(error) = result {
+                if peer_end
+                    .as_ref()
+                    .is_some_and(|proof| proof.omitted(&error, term.len() - remaining.len()))
+                {
+                    return Ok(true);
+                }
+                return Err(error.into());
             }
-            return Err(error.into());
+        } else {
+            let _ = server_write.shutdown().await;
         }
         if let Some(fence) = fence {
             fence.advance(relayed);
@@ -89,30 +104,44 @@ pub(super) async fn run(
     let download = async {
         let complete_header = read_response_header(&mut server_read, &session).await?;
 
-        let mut body = BodyChunks::new(&session.resp_key, &session.resp_iv)?;
+        let mut body = (session.security != VmessSecurity::Zero)
+            .then(|| {
+                BodyChunks::for_security(session.security, &session.resp_key, &session.resp_iv)
+            })
+            .transpose()?;
+        let mut raw_buf = vec![0u8; CHUNK_MAX_LEN];
         let marker = loop {
-            let mut len_buf = [0u8; 2];
-            match server_read.read(&mut len_buf).await? {
-                0 => break None,
-                1 => {
-                    server_read.read_exact(&mut len_buf[1..]).await?;
+            let chunk = if let Some(chunks) = &mut body {
+                let mut len_buf = [0u8; 2];
+                match server_read.read(&mut len_buf).await? {
+                    0 => break None,
+                    1 => {
+                        server_read.read_exact(&mut len_buf[1..]).await?;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            let chunk_len = body.decode_len(len_buf) as usize;
-            // size == AEAD overhead is the server's termination chunk
-            // (AuthenticationReader.readInternal).
-            if chunk_len == GCM_TAG_LEN {
-                break peer_end.is_some().then_some(body);
-            }
-            if !(chunk_len > GCM_TAG_LEN && chunk_len <= CHUNK_MAX_LEN + GCM_TAG_LEN) {
-                return Err(crate::proxy::NodeFailure(
-                    anyhow::anyhow!("invalid VMess chunk size {chunk_len}")
-                        .context("VMess response body"),
-                )
-                .into());
-            }
-            let chunk = body.read_chunk(&mut server_read, chunk_len).await?;
+                let tag_len = chunks.tag_len();
+                let chunk_len = chunks.decode_len(len_buf) as usize;
+                // size == AEAD overhead (or 0 for `none`) is the server's termination chunk
+                // (AuthenticationReader.readInternal).
+                if chunk_len == tag_len {
+                    break peer_end.is_some().then_some(body.take().unwrap());
+                }
+                if !(chunk_len > tag_len && chunk_len <= CHUNK_MAX_LEN + tag_len) {
+                    return Err(crate::proxy::NodeFailure(
+                        anyhow::anyhow!("invalid VMess chunk size {chunk_len}")
+                            .context("VMess response body"),
+                    )
+                    .into());
+                }
+                chunks.read_chunk(&mut server_read, chunk_len).await?
+            } else {
+                let n = server_read.read(&mut raw_buf).await?;
+                if n == 0 {
+                    break None;
+                }
+                raw_buf[..n].to_vec()
+            };
             let mut remaining = chunk.as_slice();
             while tail.is_empty() && !remaining.is_empty() {
                 let write = std::future::poll_fn(|cx| {
@@ -166,10 +195,11 @@ pub(super) async fn run(
             ))
             .into());
         }
-        if let Some(body) = marker {
+        if let Some(body) = marker
+            && let Some((nonce, cipher)) = body.into_terminator()?
+        {
             // Ordinary VMess readers accept the length alone as EOF. Only the
             // peer-close exception needs proof of the entire empty record.
-            let (nonce, cipher) = body.into_terminator()?;
             let mut tag = [0u8; GCM_TAG_LEN];
             server_read.read_exact(&mut tag).await?;
             cipher

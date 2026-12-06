@@ -2551,6 +2551,13 @@ fn c12_vmess_cipher_claims_resolve_before_assignment() {
         ("", "auto", Some("auto")),
         ("AUTO", "auto", Some("auto")),
         ("aes-128-gcm", "AES-128-GCM", Some("aes-128-gcm")),
+        (
+            "chacha20-ietf-poly1305",
+            "chacha20-poly1305",
+            Some("chacha20-poly1305"),
+        ),
+        ("none", "NONE", Some("none")),
+        ("zero", "ZERO", Some("zero")),
         ("", "", None),
     ] {
         let mut fixture: serde_json::Value =

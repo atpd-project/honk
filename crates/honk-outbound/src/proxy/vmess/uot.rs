@@ -1,4 +1,4 @@
-use super::{Session, VmessHandler, VmessStream, uuid};
+use super::{Session, VmessHandler, VmessStream, uuid_and_security};
 use crate::proxy::uot::{self, StreamUotTransport};
 use crate::proxy::{
     AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketRejection, PacketTransport,
@@ -40,10 +40,12 @@ impl VmessStream {
 
 impl VmessHandler {
     fn uot_header(node: &Node, ambiguous_header_io: bool) -> anyhow::Result<(Vec<u8>, Session)> {
+        let (uuid, security) = uuid_and_security(node)?;
         Self::request_header(
-            uuid(node)?.as_bytes(),
+            uuid.as_bytes(),
             SocketAddr::from(([0; 4], 0)),
             Some(uot::MAGIC_ADDRESS),
+            security,
             ambiguous_header_io,
         )
     }

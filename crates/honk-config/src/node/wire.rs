@@ -624,7 +624,7 @@ impl FlatNode {
                     semantic_error(
                         source,
                         setting.clone().field("encryption"),
-                        "VMess cipher must be auto or aes-128-gcm; aliases must agree",
+                        "VMess cipher must be auto, aes-128-gcm, chacha20-poly1305, none, or zero; aliases must agree",
                     )
                 })?
                 .map(str::to_owned);

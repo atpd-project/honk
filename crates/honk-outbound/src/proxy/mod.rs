@@ -241,6 +241,25 @@ impl ProxyStream {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn aes_gcm_hardware_available() -> bool {
+    std::is_x86_feature_detected!("aes")
+        && std::is_x86_feature_detected!("pclmulqdq")
+        && std::is_x86_feature_detected!("sse4.1")
+        && std::is_x86_feature_detected!("ssse3")
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn aes_gcm_hardware_available() -> bool {
+    std::arch::is_aarch64_feature_detected!("aes")
+        && std::arch::is_aarch64_feature_detected!("pmull")
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) fn aes_gcm_hardware_available() -> bool {
+    false
+}
+
 #[cfg(all(test, feature = "flow-observation"))]
 mod request_observation_support;
 #[cfg(test)]

@@ -726,12 +726,20 @@ impl OutboundConfig {
                 "|xhttp-tls:0"
             });
         }
-        if let Self::Vmess(config) = self
-            && config.udp_over_tcp
-        {
-            fingerprint.push_str("|uot:v2");
-            if !config.udp_enabled() {
-                fingerprint.push_str("|net:tcp");
+        if let Self::Vmess(config) = self {
+            if let Some(cipher) = config
+                .encryption
+                .as_deref()
+                .filter(|c| matches!(*c, "chacha20-poly1305" | "none" | "zero"))
+            {
+                fingerprint.push_str("|vmess-cipher:");
+                fingerprint.push_str(cipher);
+            }
+            if config.udp_over_tcp {
+                fingerprint.push_str("|uot:v2");
+                if !config.udp_enabled() {
+                    fingerprint.push_str("|net:tcp");
+                }
             }
         }
         fingerprint

@@ -1,6 +1,6 @@
-use super::Session;
 #[cfg(feature = "flow-observation")]
 use super::{AsyncReadWrite, BodyChunks, CHUNK_MAX_LEN, GCM_TAG_LEN, VmessStream};
+use super::{Session, VmessSecurity};
 #[cfg(feature = "flow-observation")]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -23,6 +23,7 @@ pub(super) fn fixed_session() -> Session {
         resp_key: hex(RESP_KEY).try_into().unwrap(),
         resp_iv: hex(RESP_IV).try_into().unwrap(),
         resp_header: 0x5a,
+        security: VmessSecurity::Aes128Gcm,
         ambiguous_header_io: false,
     }
 }

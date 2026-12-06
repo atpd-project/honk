@@ -1136,5 +1136,106 @@ async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset()
     }
 }
 
+#[tokio::test]
+async fn vmess_ciphers_roundtrip_chacha_none_and_zero() {
+    let uuid = uuid::Uuid::parse_str(UUID).unwrap();
+    let target: SocketAddr = "93.184.216.34:443".parse().unwrap();
+
+    for (cipher_name, expected_sec, expected_opt) in [
+        (
+            "chacha20-poly1305",
+            SECURITY_CHACHA20_POLY1305,
+            REQUEST_OPTION,
+        ),
+        ("none", SECURITY_NONE, REQUEST_OPTION),
+        ("zero", SECURITY_NONE, REQUEST_OPTION_NONE),
+    ] {
+        let security = VmessSecurity::resolve(Some(cipher_name)).unwrap();
+        let (client_io, mut server_io) = tokio::io::duplex(16 * 1024);
+        let mut client = VmessHandler::perform_handshake_with_security(
+            uuid.as_bytes(),
+            Box::new(client_io),
+            target,
+            None,
+            security,
+            false,
+        )
+        .unwrap();
+
+        let server = tokio::spawn(async move {
+            let header = read_request_header(&mut server_io).await;
+            assert_eq!(header[34], expected_opt, "{cipher_name}");
+            assert_eq!(header[35] & 0x0f, expected_sec, "{cipher_name}");
+
+            let req_iv: [u8; 16] = header[1..17].try_into().unwrap();
+            let req_key: [u8; 16] = header[17..33].try_into().unwrap();
+            let resp_key: [u8; 16] = Sha256::digest(req_key)[..16].try_into().unwrap();
+            let resp_iv: [u8; 16] = Sha256::digest(req_iv)[..16].try_into().unwrap();
+
+            let request_payload = if security == VmessSecurity::Zero {
+                let mut raw = vec![0u8; 5];
+                server_io.read_exact(&mut raw).await.unwrap();
+                raw
+            } else {
+                let mut upload = BodyChunks::for_security(security, &req_key, &req_iv).unwrap();
+                let chunk = read_upload_chunk(&mut server_io, &mut upload).await;
+                let mut eof_len = [0u8; 2];
+                server_io.read_exact(&mut eof_len).await.unwrap();
+                assert_eq!(
+                    upload.decode_len(eof_len) as usize,
+                    upload.tag_len(),
+                    "{cipher_name} terminator"
+                );
+                if upload.tag_len() > 0 {
+                    let _ = upload
+                        .read_chunk(&mut server_io, upload.tag_len())
+                        .await
+                        .unwrap();
+                }
+                chunk
+            };
+            assert_eq!(request_payload, b"hello", "{cipher_name}");
+
+            let response_hdr = [header[33], 0, 0, 0];
+            let mut reply = VmessHandler::seal_aad(
+                &kdf16(&resp_key, KDF_SALT_RESP_LEN_KEY, &[]),
+                &kdf12(&resp_iv, KDF_SALT_RESP_LEN_IV, &[]),
+                &(response_hdr.len() as u16).to_be_bytes(),
+                &[],
+            );
+            reply.extend(VmessHandler::seal_aad(
+                &kdf16(&resp_key, KDF_SALT_RESP_KEY, &[]),
+                &kdf12(&resp_iv, KDF_SALT_RESP_IV, &[]),
+                &response_hdr,
+                &[],
+            ));
+            if security == VmessSecurity::Zero {
+                reply.extend_from_slice(b"world");
+            } else {
+                let mut down = BodyChunks::for_security(security, &resp_key, &resp_iv).unwrap();
+                reply.extend(down.seal_chunk(b"world").unwrap());
+                reply.extend(down.seal_chunk(&[]).unwrap());
+            }
+            server_io.write_all(&reply).await.unwrap();
+            server_io.shutdown().await.unwrap();
+        });
+
+        client.write_all(b"hello").await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.unwrap();
+        assert_eq!(response, b"world", "{cipher_name}");
+        server.await.unwrap();
+    }
+}
+
+#[test]
+fn vmess_chacha20_key_derives_double_md5() {
+    let key16 = [0x11u8; 16];
+    let key32 = chacha20_key(&key16);
+    assert_eq!(&key32[..16], Md5::digest(key16).as_slice());
+    assert_eq!(&key32[16..], Md5::digest(&key32[..16]).as_slice());
+}
+
 mod vmess_uot;
 mod websocket;

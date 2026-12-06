@@ -84,6 +84,14 @@ pub fn vmess_cipher<'a>(
             "auto"
         } else if value.eq_ignore_ascii_case("aes-128-gcm") {
             "aes-128-gcm"
+        } else if value.eq_ignore_ascii_case("chacha20-poly1305")
+            || value.eq_ignore_ascii_case("chacha20-ietf-poly1305")
+        {
+            "chacha20-poly1305"
+        } else if value.eq_ignore_ascii_case("none") {
+            "none"
+        } else if value.eq_ignore_ascii_case("zero") {
+            "zero"
         } else {
             return Err("unsupported VMess cipher");
         };

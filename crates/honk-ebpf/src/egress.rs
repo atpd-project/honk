@@ -752,25 +752,12 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     };
     let pkt = unsafe { &mut *pkt_ptr };
     let is_tcp = flags_packed & 1 != 0;
-    let ip_version = if flags_packed & 2 != 0 {
-        IpVersionType::V4 as u8
-    } else {
-        IpVersionType::V6 as u8
-    };
-    let l4_proto = if is_tcp {
-        L4ProtoType::Tcp as u8
-    } else {
-        L4ProtoType::Udp as u8
-    };
     let mut mac_slot = mem::MaybeUninit::<[u8; 6]>::uninit();
     unsafe { honk_ebpf_common::conn::zero_in_place_volatile(mac_slot.as_mut_ptr()) };
     let mac = unsafe { &mut *mac_slot.as_mut_ptr() };
-    let route_mac = if flags_packed & 4 != 0 {
+    if flags_packed & 4 != 0 {
         mac.copy_from_slice(&pkt.ethh.src_addr);
-        Some(&*mac)
-    } else {
-        None
-    };
+    }
     let pid_pname_opt = socket_identity::lookup(&tc_ctx);
     if is_tcp
         && let Some(pid_pname) = pid_pname_opt
@@ -782,20 +769,17 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     let handoff_pid = pid_pname_opt.map_or(0, |pid_pname| pid_pname.pid);
     stage_handoff_identity(pkt, handoff_pid, pname, mac);
     pkt.wan_decision_token = u32::from(pname.is_some());
-    crate::route::build_input(
-        &mut pkt.routing_input,
-        &pkt.tuples,
-        route_mac,
-        l4_proto,
-        ip_version,
-        true,
-    );
-    let decide_flags = (flags_packed & 1) | (u64::from(pname.is_some()) << 1);
+    let decide_flags = (flags_packed & 1)
+        | (u64::from(pname.is_some()) << 1)
+        | (flags_packed & 2) << 1
+        | (flags_packed & 4) << 1;
     unsafe { honk_wan_route_decide(decide_flags) }
 }
 
 const DECIDE_TCP: u64 = 1 << 0;
 const DECIDE_PNAME: u64 = 1 << 1;
+const DECIDE_V4: u64 = 1 << 2;
+const DECIDE_MAC: u64 = 1 << 3;
 
 /// The routing decision after staging, verified once instead of once per
 /// staging state (process identity, MAC, family). The process name is read
@@ -811,6 +795,24 @@ pub unsafe extern "C" fn honk_wan_route_decide(decide_flags: u64) -> i32 {
     };
     let pkt = unsafe { &mut *pkt_ptr };
     let is_tcp = decide_flags & DECIDE_TCP != 0;
+    // Built here, in one global subprogram, so the verifier checks the input
+    // once instead of once per caller path.
+    crate::route::build_input(
+        &mut pkt.routing_input,
+        &pkt.tuples,
+        (decide_flags & DECIDE_MAC != 0).then_some(&pkt.handoff_mac),
+        if is_tcp {
+            L4ProtoType::Tcp as u8
+        } else {
+            L4ProtoType::Udp as u8
+        },
+        if decide_flags & DECIDE_V4 != 0 {
+            IpVersionType::V4 as u8
+        } else {
+            IpVersionType::V6 as u8
+        },
+        true,
+    );
     let pname = if decide_flags & DECIDE_PNAME != 0 {
         Some(&pkt.handoff_pname)
     } else {

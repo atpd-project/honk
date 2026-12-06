@@ -49,6 +49,7 @@ listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api
 | POST | `/api/v1/x-honk/tailscale/{name}/reauth` | 觸發指定執行中執行個體立即輪換 `NodeKey` 並向控制面重新註冊。 |
 | GET / PATCH | `/api/v1/runtime/settings` | 原子讀取或合併受支援的日誌、DNS 日誌與 flow 留存設定。 |
 | GET | `/api/v1/datapath?detail=summary\|full` | 有界的後端觀測，預設 `summary`。 |
+| GET | `/api/v1/x-honk/datapath/diagnostics?detail=summary\|deep` | 資料面深度診斷，預設 `summary`（狀態旗標、Per-CPU 佔用估算、核心計數與降級；`deep` 另列程式與全部映射表）。 |
 | POST | `/api/v1/probes` | 對節點或群組做有界的 TCP、HTTP、DNS 測量。 |
 | POST | `/api/v1/dns/query` | 明確的 DNS 診斷。 |
 | GET | `/api/v1/dns/cache`、`/api/v1/dns/log` | 精確快取快照與用戶端查詢歷史。 |
@@ -792,7 +793,7 @@ JSON 轉義會讓修訂比原始檔本身更大。單一修訂的 JSON 超過 16
 
 以下路由與欄位是 honk 擴充，依契約的 Engine extensions 規則放在 `x-honk` 下。`GET /config` 增加 `x-honk.store {kind, revision, parent, recorded}`，`kind` 為 `file` 或 `db`。capabilities 增加 `config.x-honk.store`，並在 `resources.x-honk` 中增加 `config_export {available}`、`config_import {available, replace_required}` 與 `config_revisions {available, can_activate, max_revisions}`。
 
-已放行的發現介面在 `links.x-honk` 中給出這三個連結。下列路徑都位於 `/api/v1/x-honk` 下。
+已放行的發現介面在 `links.x-honk` 中給出以上擴充連結（含 `datapath_diagnostics`）。下列路徑都位於 `/api/v1/x-honk` 下。
 
 - `GET /config/export` 把已接受的來源合併成一份文件回傳，帶 `text/plain; charset=utf-8`、`Content-Disposition: attachment; filename="honk-r<n>.dae"`、以內容為基礎的強 `ETag` 與 `Cache-Control: no-store`。檔案模式下檔名是 `honk.dae`。內容不含 listener secret。有憑證被省略時，第一行是 `# listener secrets omitted`，補回憑證之後才能執行。兩種模式都能用。
 - `POST /config/import` 用於資料庫模式，要求可寫。它接受嚴格 JSON `{"replace":bool}`，必須帶 `Idempotency-Key`。它會重新讀取 `-c` 來源樹，透過 reload 操作記錄成 origin 為 `import` 的新修訂。因為啟動過程總會記錄修訂 1，這裡必須提交 `replace:true`，其他請求回傳 `409 state_conflict`。憑證副本在刪除後還有殘留時回傳 `422 unsupported_value`。來源樹必須保持入口路徑、listener secret、`native_api` 設定與 `data_dir` 不變，否則回傳 403。
@@ -800,6 +801,8 @@ JSON 轉義會讓修訂比原始檔本身更大。單一修訂的 JSON 超過 16
 - `POST /config/revisions/{n}/activate` 用於資料庫模式，要求可寫。它接受空內容或 `{}`，`Idempotency-Key` 可選。它會驗證並啟用修訂 `n`，再記錄成 origin 為 `activate` 的新修訂。`store.recorded` 為 true 時，啟用目前修訂不會產生變更。未知的 `n` 回傳 `404 resource_not_found`。
 
 檔案模式下，import 與修訂路由回傳 `404 capability_not_supported`。
+
+- `GET /datapath/diagnostics?detail=summary|deep` 需要呼叫端認證，並在 `capabilities.resources.x-honk.datapath_diagnostics` 宣告 `available: true`。回應包含 `observed_at`、`instance_id`、`detail`、`kind`、`state`、`routing_generation_id`、`admission_enabled`、`admission_pressure`、`retire_active`、`flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`（`vpn_gate` 與 `vpn_ready` 是核心 `DATAPATH_FLAGS_MAP` 位元，使用者空間 VPN 旁路狀態見 `GET /datapath`）、過濾後的 `degradations`、`counters {available, observed_at, values, error}`（含 `BPF_STATS_MAP` 9 項十進位字串計數器）、`maps[]`（核心 Per-CPU 佔用與依 janitor 水位給出的 `pressure`，取 `normal`、`warning` 或 `degraded`，輔助映射表沒有 `warning` 檔；`deep` 時附帶其餘 `info_only` 映射表中繼資料）、`programs`（`summary` 為 `null`，`deep` 時列出程式 ID、名稱、類型與關聯映射表 ID）和 `errors`。未知或不合法的 `detail` 值回傳 `400 invalid_request`。
 
 ### Tailscale 狀態
 
@@ -1411,8 +1414,8 @@ Global 繫結的是穩定身分：目標消失後，新流量依 fail-closed 處
 | `ebpf.hooks` | `attached`、`detached`、`partially_attached`、`unknown` |
 | `ebpf.routing` | `state`（`published`、`not_published`、`error`、`unknown`）、形如 `<instance>:datapath:<n>` 的可空 `generation_id`、為 `null` 的 `epoch` |
 | `ebpf.health` | `healthy`、`degraded`、`unknown` |
-| `ebpf.attachments[]` | `name`、`kind: "interface"`、`interface`、`direction`（`ingress` 或 `egress`）、`state`（`attached`、`detached`、`error`、`unknown`） |
-| `ebpf.maps` | `state`（`partial`、`error`、`unknown`）與 `conn_state`：`null` 或 `{occupancy,capacity,occupancy_known}` |
+| `ebpf.attachments[]` | `name`、`kind`（`interface`、`cgroup` 或 `other`）；`interface` 含 `interface` 與 `direction`（`ingress`/`egress`），`cgroup` 含掛載的 `cgroup` 路徑，`other` 含 `hook`；`state`（`attached`、`detached`、`error`、`unknown`）。cgroup、`dae0peer_ingress` 與 `tproxy_sk_lookup` 鉤子回報 `unknown`：連結仍被持有，但核心沒有可確認它的查詢。 |
+| `ebpf.maps` | `state`（`ready`、`partial`、`error`、`unknown`）與 `conn_state`：`null` 或 `{occupancy,capacity,occupancy_known}` |
 
 `errors[]` 為 `{code,message}`，`code` 取 `program_observation_failed`、`hook_observation_incomplete`、`routing_observation_failed`、`admission_observation_failed`、`map_observation_failed` 或 `observation_limit_reached`。
 

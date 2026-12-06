@@ -445,6 +445,7 @@ pub(super) fn discovery(auth: AuthDiscovery, admitted: bool) -> Value {
                 "config_export": "/api/v1/x-honk/config/export",
                 "config_import": "/api/v1/x-honk/config/import",
                 "config_revisions": "/api/v1/x-honk/config/revisions",
+                "datapath_diagnostics": "/api/v1/x-honk/datapath/diagnostics",
             },
         },
         "auth": {
@@ -498,6 +499,7 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
                 "config_export": {"available":config.sources.available()},
                 "config_import": config.import_capability(),
                 "config_revisions": config.revisions_capability(),
+                "datapath_diagnostics": super::datapath::x_honk_capability(),
                 "runtime_mode": {"available":false},
             },
             "config_validate": {"available":config.running(),"modes":["syntax","full"],"max_bytes":crate::configuration::MAX_SOURCE_BYTES,"max_sources":crate::configuration::MAX_SOURCES},

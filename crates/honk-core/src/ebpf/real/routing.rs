@@ -843,6 +843,7 @@ impl RealEbpfBackend {
             bindings,
             cgroup_sock_links: Vec::new(),
             cgroup_sock_addr_links: Vec::new(),
+            cgroup_path: String::new(),
             #[cfg(target_os = "android")]
             socket_registration: None,
             pname_mode: process_name::PnameCaptureMode::Argv0,

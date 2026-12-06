@@ -38,9 +38,9 @@ const CONN_STATE_STEADY_INTERVAL_SECS: u64 = 60;
 /// Conn-state sweep interval between the elevated and pressure watermarks.
 const CONN_STATE_ELEVATED_INTERVAL_SECS: u64 = 15;
 /// Occupancy fraction of CONN_STATE_MAP that shortens the sweep interval.
-const CONN_STATE_ELEVATED_WATERMARK: f64 = 0.70;
+pub(crate) const CONN_STATE_ELEVATED_WATERMARK: f64 = 0.70;
 /// Occupancy fraction that latches pressure mode (sweep every tick).
-const CONN_STATE_PRESSURE_WATERMARK: f64 = 0.85;
+pub(crate) const CONN_STATE_PRESSURE_WATERMARK: f64 = 0.85;
 
 /// Visit granularity for backends without `BPF_MAP_LOOKUP_BATCH`; the batch
 /// path streams fixed-size kernel batches instead.
@@ -51,8 +51,8 @@ const JANITOR_MAX_CANDIDATES: usize = 4096;
 const JANITOR_BASE_SCAN_BUDGET: Duration = Duration::from_millis(100);
 const JANITOR_ELEVATED_SCAN_BUDGET: Duration = Duration::from_millis(150);
 const JANITOR_PRESSURE_SCAN_BUDGET: Duration = Duration::from_millis(200);
-const AUX_MAP_CAPACITY: usize = 65_536;
-const AUX_MAP_PRESSURE_WATERMARK: f64 = 0.80;
+pub(crate) const AUX_MAP_CAPACITY: usize = 65_536;
+pub(crate) const AUX_MAP_PRESSURE_WATERMARK: f64 = 0.80;
 
 /// Number of consecutive ticks without conn-state overflow after which
 /// pressure mode is switched off.

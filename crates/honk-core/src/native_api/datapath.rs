@@ -1,10 +1,15 @@
 //! One projection of backend-owned observations for runtime and datapath reads.
 
 use super::{
-    NativeState, full_detail, parse_query, timestamp,
+    NativeState, full_detail, invalid_query, parse_query, timestamp,
     types::{ApiError, DatapathSummary, RequestId},
 };
-use crate::ebpf::{DatapathCheck, DatapathKind, DatapathObservation, DatapathObservationError};
+use crate::degradations::{Component, Degradation as RuntimeDegradation};
+use crate::ebpf::{
+    DatapathAttachmentKind, DatapathCheck, DatapathDiagnosticsObservation, DatapathFlagsSnapshot,
+    DatapathKind, DatapathMapEntry, DatapathObservation, DatapathObservationError,
+    DatapathProgramDetail,
+};
 use axum::{
     Json,
     http::Uri,
@@ -12,7 +17,7 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{sync::atomic::Ordering, time::SystemTime};
+use std::{collections::BTreeMap, sync::atomic::Ordering, time::SystemTime};
 
 #[derive(Clone, Serialize)]
 pub(super) struct EbpfSummary {
@@ -66,10 +71,15 @@ struct EbpfDetail {
 #[derive(Serialize)]
 struct Attachment {
     name: String,
-    /// honk reports only its tc attachments.
     kind: &'static str,
-    interface: String,
-    direction: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direction: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cgroup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hook: Option<String>,
     state: &'static str,
 }
 
@@ -81,7 +91,7 @@ struct Maps {
 
 #[derive(Serialize)]
 struct MapOccupancy {
-    occupancy: Option<u32>,
+    occupancy: Option<u64>,
     capacity: u32,
     occupancy_known: bool,
 }
@@ -242,39 +252,70 @@ fn detail(observation: DatapathObservation, instance: &str, healthy: bool, full:
                 observation
                     .attachments
                     .into_iter()
-                    .map(|attachment| Attachment {
-                        name: attachment.program,
-                        kind: "interface",
-                        interface: attachment.interface,
-                        direction: if attachment.egress {
-                            "egress"
-                        } else {
-                            "ingress"
-                        },
-                        state: match attachment.state {
+                    .map(|attachment| {
+                        let state = match attachment.state {
                             DatapathCheck::Verified => "attached",
                             DatapathCheck::Absent => "detached",
                             DatapathCheck::Error => "error",
                             DatapathCheck::Unknown => "unknown",
-                        },
+                        };
+                        match attachment.kind {
+                            DatapathAttachmentKind::Interface => Attachment {
+                                name: attachment.program,
+                                kind: "interface",
+                                interface: Some(attachment.interface),
+                                direction: Some(if attachment.egress {
+                                    "egress"
+                                } else {
+                                    "ingress"
+                                }),
+                                cgroup: None,
+                                hook: None,
+                                state,
+                            },
+                            DatapathAttachmentKind::Cgroup => Attachment {
+                                name: attachment.program,
+                                kind: "cgroup",
+                                interface: None,
+                                direction: None,
+                                cgroup: Some(attachment.interface),
+                                hook: None,
+                                state,
+                            },
+                            DatapathAttachmentKind::Other => Attachment {
+                                name: attachment.program,
+                                kind: "other",
+                                interface: None,
+                                direction: None,
+                                cgroup: None,
+                                hook: Some(attachment.interface),
+                                state,
+                            },
+                        }
                     })
                     .collect()
             }),
-            maps: full.then(|| Maps {
-                state: if observation.errors.contains(&DatapathObservationError::Maps) {
-                    "error"
-                } else if observation.conn_state_capacity.is_some() {
-                    "partial"
-                } else {
-                    "unknown"
-                },
-                conn_state: observation
-                    .conn_state_capacity
-                    .map(|capacity| MapOccupancy {
-                        occupancy: None,
-                        capacity,
-                        occupancy_known: false,
-                    }),
+            maps: full.then(|| {
+                let maps_error = observation.errors.contains(&DatapathObservationError::Maps);
+                let occupancy = observation.conn_state_occupancy.filter(|_| !maps_error);
+                Maps {
+                    state: if maps_error {
+                        "error"
+                    } else if observation.conn_state_capacity.is_some() && occupancy.is_some() {
+                        "ready"
+                    } else if observation.conn_state_capacity.is_some() {
+                        "partial"
+                    } else {
+                        "unknown"
+                    },
+                    conn_state: observation
+                        .conn_state_capacity
+                        .map(|capacity| MapOccupancy {
+                            occupancy,
+                            capacity,
+                            occupancy_known: occupancy.is_some(),
+                        }),
+                }
             }),
         }),
         errors: observation.errors.into_iter().map(safe_error).collect(),
@@ -300,6 +341,140 @@ pub(super) async fn get(
 
 pub(super) fn capability() -> Value {
     json!({"available": true, "kinds": ["ebpf", "mock"], "details": ["attachments", "maps"]})
+}
+
+#[derive(Serialize)]
+struct XHonkDatapathDegradation {
+    component: &'static str,
+    code: &'static str,
+    message: &'static str,
+    reason: &'static str,
+    since: String,
+}
+
+#[derive(Serialize)]
+struct XHonkCounters {
+    available: bool,
+    observed_at: String,
+    values: Option<BTreeMap<&'static str, String>>,
+    error: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct XHonkDatapathDiagnostics {
+    observed_at: String,
+    instance_id: String,
+    detail: &'static str,
+    kind: &'static str,
+    state: &'static str,
+    routing_generation_id: Option<String>,
+    admission_enabled: Option<bool>,
+    admission_pressure: Option<bool>,
+    retire_active: Option<bool>,
+    flags: DatapathFlagsSnapshot,
+    degradations: Vec<XHonkDatapathDegradation>,
+    counters: XHonkCounters,
+    maps: Vec<DatapathMapEntry>,
+    programs: Option<Vec<DatapathProgramDetail>>,
+    errors: Vec<SafeError>,
+}
+
+fn datapath_degradation(entry: RuntimeDegradation) -> Option<XHonkDatapathDegradation> {
+    matches!(
+        entry.component,
+        Component::IfaceWatch
+            | Component::InterfaceBinding
+            | Component::PnameRouting
+            | Component::UdpTrace
+    )
+    .then(|| XHonkDatapathDegradation {
+        component: entry.component.id(),
+        code: entry.issue.code,
+        message: entry.issue.message,
+        reason: entry.issue.reason,
+        since: timestamp(entry.since),
+    })
+}
+
+fn build_x_honk_diagnostics(
+    diag: DatapathDiagnosticsObservation,
+    degradations: Vec<RuntimeDegradation>,
+    instance_id: &str,
+    healthy: bool,
+    deep: bool,
+) -> XHonkDatapathDiagnostics {
+    let summary = summary(&diag.observation, instance_id, healthy);
+    let routing_generation_id = summary.ebpf.and_then(|ebpf| ebpf.routing.generation_id);
+    let counters = XHonkCounters {
+        available: diag.counters.available,
+        observed_at: timestamp(diag.counters.observed_at),
+        values: diag.counters.values.map(|entries| {
+            entries
+                .into_iter()
+                .map(|(label, value)| (label, value.to_string()))
+                .collect()
+        }),
+        error: diag.counters.error,
+    };
+    XHonkDatapathDiagnostics {
+        observed_at: timestamp(SystemTime::now()),
+        instance_id: instance_id.to_owned(),
+        detail: if deep { "deep" } else { "summary" },
+        kind: summary.kind,
+        state: summary.state,
+        routing_generation_id,
+        admission_enabled: diag.observation.admission,
+        admission_pressure: diag.admission_pressure,
+        retire_active: diag.retire_active,
+        flags: diag.flags,
+        degradations: degradations
+            .into_iter()
+            .filter_map(datapath_degradation)
+            .collect(),
+        counters,
+        maps: diag.maps,
+        programs: diag.programs,
+        errors: diag
+            .observation
+            .errors
+            .into_iter()
+            .map(safe_error)
+            .collect(),
+    }
+}
+
+pub(super) async fn get_x_honk_diagnostics(
+    state: &NativeState,
+    uri: &Uri,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    let query = parse_query(uri, &["detail"], id)?;
+    let deep = match query.get("detail").map(String::as_str).unwrap_or("summary") {
+        "summary" => false,
+        "deep" => true,
+        _ => return Err(invalid_query(id)),
+    };
+    let (diag, degradations, healthy) = {
+        let _config = state.config.read().await;
+        let backend = state.backend.read().await;
+        (
+            backend.observe_datapath_diagnostics(deep),
+            state.observation.degradations.snapshot(),
+            state.healthy.load(Ordering::Acquire),
+        )
+    };
+    Ok(Json(build_x_honk_diagnostics(
+        diag,
+        degradations,
+        &state.instance_id,
+        healthy,
+        deep,
+    ))
+    .into_response())
+}
+
+pub(super) fn x_honk_capability() -> Value {
+    json!({"available": true, "details": ["summary", "deep"]})
 }
 
 #[cfg(test)]
@@ -402,12 +577,12 @@ mod tests {
             if *state != DatapathCheck::Verified {
                 observation.record_error(DatapathObservationError::Hooks);
             }
-            observation.attachments.push(DatapathAttachment {
-                program: "tc_ingress".to_owned(),
-                interface: format!("eth{index}"),
-                egress: false,
-                state: *state,
-            });
+            observation.attachments.push(DatapathAttachment::interface(
+                "tc_ingress",
+                format!("eth{index}"),
+                false,
+                *state,
+            ));
         }
         observation
     }
@@ -487,6 +662,32 @@ mod tests {
     }
 
     #[test]
+    fn conn_state_entries_saturate_and_stay_within_capacity() {
+        use crate::ebpf::conn_state_entries;
+        assert_eq!(conn_state_entries(10, 3, 2, Some(100)), 5);
+        assert_eq!(conn_state_entries(3, 5, 4, Some(100)), 0);
+        assert_eq!(conn_state_entries(u64::MAX, 0, 0, Some(100)), 100);
+        assert_eq!(conn_state_entries(u64::MAX, 0, 0, None), u64::MAX);
+    }
+
+    #[test]
+    fn auxiliary_maps_have_no_warning_band() {
+        use crate::ebpf::{DatapathMapPressure, gauge_map_pressure};
+        assert_eq!(
+            gauge_map_pressure("CONN_STATE_MAP", 75, 100),
+            DatapathMapPressure::Warning
+        );
+        assert_eq!(
+            gauge_map_pressure("REDIRECT_TRACK", 75, 100),
+            DatapathMapPressure::Normal
+        );
+        assert_eq!(
+            gauge_map_pressure("REDIRECT_TRACK", 80, 100),
+            DatapathMapPressure::Degraded
+        );
+    }
+
+    #[test]
     fn vpn_server_bypass_observation_serialization() {
         let mut observation = DatapathObservation::unknown(DatapathKind::Mock);
         assert!(observation.vpn_server_bypass.is_none());
@@ -516,5 +717,90 @@ mod tests {
         assert_eq!(bypass["enabled"], true);
         assert_eq!(bypass["ready"], true);
         assert_eq!(bypass["interface"], "tun0");
+    }
+
+    #[test]
+    fn real_observation_populates_conn_state_occupancy_and_non_interface_attachments() {
+        let mut observation = DatapathObservation::unknown(DatapathKind::Real);
+        observation.programs = DatapathCheck::Verified;
+        observation.hooks = DatapathCheck::Unknown;
+        observation.routing = DatapathCheck::Verified;
+        observation.routing_generation = Some(7);
+        observation.admission = Some(true);
+        observation.listeners_published = Some(true);
+        observation.conn_state_capacity = Some(524_288);
+        observation.conn_state_occupancy = Some(120);
+        observation.attachments.push(DatapathAttachment::cgroup(
+            "cgroup_sock_addr",
+            "/sys/fs/cgroup",
+            DatapathCheck::Unknown,
+        ));
+        observation.attachments.push(DatapathAttachment::other(
+            "tproxy_sk_lookup",
+            "sk_lookup in isolated daens",
+            DatapathCheck::Unknown,
+        ));
+        let body = serde_json::to_value(detail(observation, "instance", true, true)).unwrap();
+        assert_eq!(body["ebpf"]["maps"]["state"], "ready");
+        assert_eq!(body["ebpf"]["maps"]["conn_state"]["occupancy"], 120);
+        assert_eq!(body["ebpf"]["maps"]["conn_state"]["occupancy_known"], true);
+        assert_eq!(
+            body["ebpf"]["attachments"],
+            json!([
+                {"name": "cgroup_sock_addr", "kind": "cgroup", "cgroup": "/sys/fs/cgroup", "state": "unknown"},
+                {"name": "tproxy_sk_lookup", "kind": "other", "hook": "sk_lookup in isolated daens", "state": "unknown"}
+            ])
+        );
+    }
+
+    #[test]
+    fn x_honk_diagnostics_formats_counters_maps_and_isolates_faults() {
+        let mut backend = MockEbpfBackend::new();
+        backend.bpf_stats.insert(
+            honk_ebpf_common::conn::BpfStatsKey::UdpConnOverflow as u32,
+            7,
+        );
+        backend
+            .admission_pressure
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        backend.datapath_ready = true;
+        backend
+            .datapath_flags_writes
+            .lock()
+            .push(honk_ebpf_common::DATAPATH_FLAG_VPN_GATE);
+
+        let diag = backend.observe_datapath_diagnostics(false);
+        let body = serde_json::to_value(build_x_honk_diagnostics(
+            diag,
+            Vec::new(),
+            "inst-1",
+            true,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(body["detail"], "summary");
+        assert_eq!(body["kind"], "mock");
+        assert_eq!(body["admission_pressure"], true);
+        assert_eq!(body["flags"]["vpn_gate"], true);
+        assert_eq!(body["counters"]["available"], true);
+        assert_eq!(body["counters"]["values"]["udp_conn_overflow"], "7");
+        assert!(body["programs"].is_null());
+        assert_eq!(body["maps"].as_array().unwrap().len(), 3);
+
+        backend.telemetry_faults.lock().stats = true;
+        let faulted = backend.observe_datapath_diagnostics(true);
+        let faulted_body = serde_json::to_value(build_x_honk_diagnostics(
+            faulted,
+            Vec::new(),
+            "inst-1",
+            true,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(faulted_body["detail"], "deep");
+        assert_eq!(faulted_body["counters"]["available"], false);
+        assert_eq!(faulted_body["counters"]["error"], "counter_read_failed");
+        assert!(faulted_body["counters"]["values"].is_null());
+        assert_eq!(faulted_body["programs"], json!([]));
     }
 }

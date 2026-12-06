@@ -260,6 +260,20 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
             ),
         )
         .route(
+            "/api/v1/x-honk/datapath/diagnostics",
+            resource(
+                get(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        respond(
+                            datapath::get_x_honk_diagnostics(&state, &uri, &id).await,
+                            id,
+                        )
+                    },
+                ),
+                &["GET"],
+            ),
+        )
+        .route(
             "/api/v1/nodes",
             resource(
                 get(

@@ -49,6 +49,7 @@ listener 默认关闭，要在配置里显式启用 [`experimental.native_api`](
 | POST | `/api/v1/x-honk/tailscale/{name}/reauth` | 触发指定运行中实例立即轮换 `NodeKey` 并向控制面重新注册。 |
 | GET / PATCH | `/api/v1/runtime/settings` | 原子读取或合并受支持的日志、DNS 日志和流留存设置。 |
 | GET | `/api/v1/datapath?detail=summary\|full` | 有界的后端观测，默认 `summary`。 |
+| GET | `/api/v1/x-honk/datapath/diagnostics?detail=summary\|deep` | 数据面深度诊断，默认 `summary`（状态标志、Per-CPU 占用估算、内核计数与降级；`deep` 另列程序与全量映射表）。 |
 | POST | `/api/v1/probes` | 对节点或组做有界的 TCP、HTTP、DNS 测量。 |
 | POST | `/api/v1/dns/query` | 显式 DNS 诊断。 |
 | GET | `/api/v1/dns/cache`、`/api/v1/dns/log` | 精确缓存快照与客户端查询历史。 |
@@ -792,7 +793,7 @@ JSON 转义会让修订比源文件本身更大。单个修订的 JSON 超过 16
 
 以下路由与字段是 honk 扩展，按契约的 Engine extensions 规则放在 `x-honk` 下。`GET /config` 增加 `x-honk.store {kind, revision, parent, recorded}`，`kind` 为 `file` 或 `db`。capabilities 增加 `config.x-honk.store`，并在 `resources.x-honk` 中增加 `config_export {available}`、`config_import {available, replace_required}` 与 `config_revisions {available, can_activate, max_revisions}`。
 
-已放行的发现接口在 `links.x-honk` 中给出这三个链接。下列路径均位于 `/api/v1/x-honk` 下。
+已放行的发现接口在 `links.x-honk` 中给出以上扩展链接（含 `datapath_diagnostics`）。下列路径均位于 `/api/v1/x-honk` 下。
 
 - `GET /config/export` 把已接受的源合并成一份文档返回，带 `text/plain; charset=utf-8`、`Content-Disposition: attachment; filename="honk-r<n>.dae"`、基于正文的强 `ETag` 和 `Cache-Control: no-store`。文件模式下文件名是 `honk.dae`。正文不含 listener secret。有凭据被省略时，第一行是 `# listener secrets omitted`，补回凭据之后才能运行。两种模式都能用。
 - `POST /config/import` 用于数据库模式，要求可写。它接受严格 JSON `{"replace":bool}`，必须带 `Idempotency-Key`。它会重新读取 `-c` 源树，通过 reload 操作记录成 origin 为 `import` 的新修订。因为启动过程总会记录修订 1，这里必须提交 `replace:true`，其他请求返回 `409 state_conflict`。凭据副本在删除后还有残留时返回 `422 unsupported_value`。源树必须保持入口路径、listener secret、`native_api` 设置和 `data_dir` 不变，否则返回 403。
@@ -800,6 +801,8 @@ JSON 转义会让修订比源文件本身更大。单个修订的 JSON 超过 16
 - `POST /config/revisions/{n}/activate` 用于数据库模式，要求可写。它接受空正文或 `{}`，`Idempotency-Key` 可选。它会校验并激活修订 `n`，再记录成 origin 为 `activate` 的新修订。`store.recorded` 为 true 时，激活当前修订不会产生变更。未知的 `n` 返回 `404 resource_not_found`。
 
 文件模式下，import 和修订路由返回 `404 capability_not_supported`。
+
+- `GET /datapath/diagnostics?detail=summary|deep` 需要调用方认证，并在 `capabilities.resources.x-honk.datapath_diagnostics` 宣告 `available: true`。响应包含 `observed_at`、`instance_id`、`detail`、`kind`、`state`、`routing_generation_id`、`admission_enabled`、`admission_pressure`、`retire_active`、`flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`（`vpn_gate` 与 `vpn_ready` 是内核 `DATAPATH_FLAGS_MAP` 位，用户态 VPN 旁路状态见 `GET /datapath`）、过滤后的 `degradations`、`counters {available, observed_at, values, error}`（含 `BPF_STATS_MAP` 9 项十进制字符串计数器）、`maps[]`（核心 Per-CPU 占用与按 janitor 水位给出的 `pressure`，取 `normal`、`warning` 或 `degraded`，辅助映射表没有 `warning` 档；`deep` 时附带其余 `info_only` 映射表元数据）、`programs`（`summary` 为 `null`，`deep` 时列出程序 ID、名称、类型与关联映射表 ID）和 `errors`。未知或非法的 `detail` 值返回 `400 invalid_request`。
 
 ### Tailscale 状态
 
@@ -1411,8 +1414,8 @@ Global 绑定的是稳定身份：目标消失后，新流量按 fail-closed 处
 | `ebpf.hooks` | `attached`、`detached`、`partially_attached`、`unknown` |
 | `ebpf.routing` | `state`（`published`、`not_published`、`error`、`unknown`）、形如 `<instance>:datapath:<n>` 的可空 `generation_id`、为 `null` 的 `epoch` |
 | `ebpf.health` | `healthy`、`degraded`、`unknown` |
-| `ebpf.attachments[]` | `name`、`kind: "interface"`、`interface`、`direction`（`ingress` 或 `egress`）、`state`（`attached`、`detached`、`error`、`unknown`） |
-| `ebpf.maps` | `state`（`partial`、`error`、`unknown`）与 `conn_state`：`null` 或 `{occupancy,capacity,occupancy_known}` |
+| `ebpf.attachments[]` | `name`、`kind`（`interface`、`cgroup` 或 `other`）；`interface` 含 `interface` 与 `direction`（`ingress`/`egress`），`cgroup` 含挂载的 `cgroup` 路径，`other` 含 `hook`；`state`（`attached`、`detached`、`error`、`unknown`）。cgroup、`dae0peer_ingress` 与 `tproxy_sk_lookup` 钩子报告 `unknown`：链接仍被持有，但内核没有可确认它的查询。 |
+| `ebpf.maps` | `state`（`ready`、`partial`、`error`、`unknown`）与 `conn_state`：`null` 或 `{occupancy,capacity,occupancy_known}` |
 
 `errors[]` 为 `{code,message}`，`code` 取 `program_observation_failed`、`hook_observation_incomplete`、`routing_observation_failed`、`admission_observation_failed`、`map_observation_failed` 或 `observation_limit_reached`。
 

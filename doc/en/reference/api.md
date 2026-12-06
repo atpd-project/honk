@@ -63,6 +63,7 @@ Source administration needs a captured `.dae` startup. Writes also need `config_
 | PUT | `/api/v1/x-honk/tailscale/{name}/exit-node` | Atomically switch or clear an instance's active `exit_node` selector (`{"exit_node": string \| null}`). |
 | POST | `/api/v1/x-honk/tailscale/{name}/reauth` | Trigger immediate NodeKey rotation and control-plane re-registration for one live instance. |
 | GET | `/api/v1/datapath?detail=summary\|full` | Bounded backend-owned observations; default `summary`. |
+| GET | `/api/v1/x-honk/datapath/diagnostics?detail=summary\|deep` | Datapath diagnostics, default `summary`: state flags, per-CPU occupancy estimates, kernel counters and degradations; `deep` adds programs and every loaded map. |
 | GET | `/api/v1/events` | Bounded authenticated SSE invalidations with filter-bound resumable cursors. |
 | GET | `/api/v1/config`, `/api/v1/config/sources/{source_id}` | Authenticated accepted source metadata and content, with listener-secret values masked. |
 | POST | `/api/v1/config/validate` | Offline `syntax` or `full` candidate validation, without writing or activation. |
@@ -848,7 +849,7 @@ The coordinator awaits blocking SQLite promotion before finishing the operation,
 
 These routes and fields are honk extensions, so they live under `x-honk` (contract: Engine extensions). `GET /config` carries `x-honk.store {kind, revision, parent, recorded}`, where `kind` is `file` or `db`. Capabilities add `config.x-honk.store` and `resources.x-honk` entries `config_export {available}`, `config_import {available, replace_required}` and `config_revisions {available, can_activate, max_revisions}`.
 
-Admitted discovery links them in `links.x-honk`. The paths below are under `/api/v1/x-honk`.
+Admitted discovery links these extensions, including `datapath_diagnostics`, in `links.x-honk`. The paths below are under `/api/v1/x-honk`.
 
 - `GET /config/export` returns the accepted sources as one inlined document. The response is `text/plain; charset=utf-8` with `Content-Disposition: attachment; filename="honk-r<n>.dae"` (`honk.dae` in file mode), a strong `ETag` over the body and `Cache-Control: no-store`. Listener secrets are left out. When any were omitted, the body starts with `# listener secrets omitted`; add them back before running the file. Available in both modes.
 - `POST /config/import` (db mode, writable) takes strict JSON `{"replace":bool}` and a required `Idempotency-Key`. It re-reads the `-c` tree and records it through a reload operation as a new revision with origin `import`. Startup always records revision 1, so `replace:true` is required and anything else returns `409 state_conflict`. A secret copy that survives stripping returns `422 unsupported_value`. The tree must keep the entry path, listener secrets, `native_api` settings and `data_dir`. Otherwise the request returns 403.
@@ -856,6 +857,8 @@ Admitted discovery links them in `links.x-honk`. The paths below are under `/api
 - `POST /config/revisions/{n}/activate` (db mode, writable) takes an empty body or `{}` and an optional `Idempotency-Key`. It validates revision `n`, activates it and records it as a new revision with origin `activate`. Activating the active revision is a no-op unless `store.recorded` is false. An unknown `n` returns `404 resource_not_found`.
 
 In file mode, import and the revision routes return `404 capability_not_supported`.
+
+- `GET /datapath/diagnostics?detail=summary|deep` requires caller authentication and is advertised as `capabilities.resources.x-honk.datapath_diagnostics` with `available: true`. The response carries `observed_at`, `instance_id`, `detail`, `kind`, `state`, `routing_generation_id`, `admission_enabled`, `admission_pressure`, `retire_active`, `flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`, filtered `degradations`, `counters {available, observed_at, values, error}` (the nine `BPF_STATS_MAP` counters as decimal strings), `maps[]`, `programs` and `errors`. `vpn_gate` and `vpn_ready` are the kernel `DATAPATH_FLAGS_MAP` bits; the userspace VPN bypass state is in `GET /datapath`. `maps[]` lists the core per-CPU occupancy estimates with a `pressure` of `normal`, `warning` or `degraded` at the janitor's watermarks; the auxiliary maps have no `warning` band. `deep` appends the remaining loaded maps as `info_only` metadata. `programs` is null for `summary` and lists program IDs, names, types and map IDs for `deep`. An unknown or invalid `detail` returns `400 invalid_request`.
 
 ### Tailscale status (`x-honk`)
 
@@ -1514,8 +1517,8 @@ Map capacity may be known while occupancy remains null. Attached hooks alone do 
 | `ebpf.hooks` | `attached`, `detached`, `partially_attached`, `unknown` |
 | `ebpf.routing` | `state` (`published`, `not_published`, `error`, `unknown`), nullable `generation_id` of the form `<instance>:datapath:<n>`, null `epoch` |
 | `ebpf.health` | `healthy`, `degraded`, `unknown` |
-| `ebpf.attachments[]` | `name`, `kind: "interface"`, `interface`, `direction` (`ingress` or `egress`), `state` (`attached`, `detached`, `error`, `unknown`) |
-| `ebpf.maps` | `state` (`partial`, `error`, `unknown`) and `conn_state`: null or `{occupancy,capacity,occupancy_known}` |
+| `ebpf.attachments[]` | `name`, `kind` (`interface`, `cgroup` or `other`); `interface` adds `interface` and `direction` (`ingress` or `egress`), `cgroup` adds the attached `cgroup` path, `other` adds `hook`; `state` (`attached`, `detached`, `error`, `unknown`). Cgroup, `dae0peer_ingress` and `tproxy_sk_lookup` hooks report `unknown`: the link is held, but the kernel offers no query to confirm it. |
+| `ebpf.maps` | `state` (`ready`, `partial`, `error`, `unknown`) and `conn_state`: null or `{occupancy,capacity,occupancy_known}` |
 
 `errors[]` is `{code,message}` with `code` one of `program_observation_failed`, `hook_observation_incomplete`, `routing_observation_failed`, `admission_observation_failed`, `map_observation_failed` and `observation_limit_reached`.
 

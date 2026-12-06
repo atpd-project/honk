@@ -323,12 +323,66 @@ pub struct DatapathProgram {
     pub id: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DatapathAttachmentKind {
+    #[default]
+    Interface,
+    Cgroup,
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub struct DatapathAttachment {
     pub program: String,
+    pub kind: DatapathAttachmentKind,
     pub interface: String,
     pub egress: bool,
     pub state: DatapathCheck,
+}
+
+impl DatapathAttachment {
+    pub fn interface(
+        program: impl Into<String>,
+        interface: impl Into<String>,
+        egress: bool,
+        state: DatapathCheck,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            kind: DatapathAttachmentKind::Interface,
+            interface: interface.into(),
+            egress,
+            state,
+        }
+    }
+
+    pub fn cgroup(
+        program: impl Into<String>,
+        cgroup: impl Into<String>,
+        state: DatapathCheck,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            kind: DatapathAttachmentKind::Cgroup,
+            interface: cgroup.into(),
+            egress: false,
+            state,
+        }
+    }
+
+    pub fn other(
+        program: impl Into<String>,
+        hook: impl Into<String>,
+        state: DatapathCheck,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            kind: DatapathAttachmentKind::Other,
+            interface: hook.into(),
+            egress: false,
+            state,
+        }
+    }
 }
 
 /// Facts checked during one read of the backend cell, not configuration intent.
@@ -340,7 +394,6 @@ pub struct VpnServerBypassObservation {
     pub interface: Option<String>,
 }
 
-/// Unknown occupancy is deliberate: observation never walks a traffic map.
 #[derive(Debug, Clone)]
 pub struct DatapathObservation {
     pub kind: DatapathKind,
@@ -354,8 +407,219 @@ pub struct DatapathObservation {
     pub listeners_published: Option<bool>,
     pub attachments: Vec<DatapathAttachment>,
     pub conn_state_capacity: Option<u32>,
+    pub conn_state_occupancy: Option<u64>,
     pub errors: Vec<DatapathObservationError>,
     pub vpn_server_bypass: Option<VpnServerBypassObservation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatapathOccupancyMode {
+    PercpuGauge,
+    InfoOnly,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatapathMapPressure {
+    Normal,
+    Warning,
+    Degraded,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DatapathMapEntry {
+    pub name: String,
+    pub id: Option<u32>,
+    pub map_type: String,
+    pub entries: Option<u64>,
+    pub max_entries: u32,
+    pub occupancy_mode: DatapathOccupancyMode,
+    pub pressure: DatapathMapPressure,
+    pub error: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DatapathProgramDetail {
+    pub id: u32,
+    pub name: String,
+    pub program_type: Option<String>,
+    pub map_count: Option<u32>,
+    pub map_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BpfStatsCountersSnapshot {
+    pub available: bool,
+    pub observed_at: std::time::SystemTime,
+    pub values: Option<Vec<(&'static str, u64)>>,
+    pub error: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DatapathFlagsSnapshot {
+    pub vpn_gate: bool,
+    pub vpn_ready: bool,
+    pub vpn_interface: Option<String>,
+    pub raw_flags: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DatapathDiagnosticsObservation {
+    pub observation: DatapathObservation,
+    pub admission_pressure: Option<bool>,
+    pub retire_active: Option<bool>,
+    pub flags: DatapathFlagsSnapshot,
+    pub counters: BpfStatsCountersSnapshot,
+    pub maps: Vec<DatapathMapEntry>,
+    pub programs: Option<Vec<DatapathProgramDetail>>,
+}
+
+/// Live `CONN_STATE_MAP` entries from the per-CPU insert and delete gauges and
+/// the userspace delete count, capped at the map's capacity when known.
+pub(crate) fn conn_state_entries(
+    inserts: u64,
+    ebpf_deletes: u64,
+    userspace_deletes: u64,
+    capacity: Option<u32>,
+) -> u64 {
+    let live = inserts
+        .saturating_sub(ebpf_deletes)
+        .saturating_sub(userspace_deletes);
+    capacity.map_or(live, |capacity| live.min(u64::from(capacity)))
+}
+
+pub(crate) fn gauge_map_pressure(
+    name: &str,
+    entries: u64,
+    max_entries: u32,
+) -> DatapathMapPressure {
+    if max_entries == 0 {
+        return DatapathMapPressure::Unavailable;
+    }
+    let ratio = (entries as f64) / (max_entries as f64);
+    // The janitor has no elevated watermark for the auxiliary maps.
+    let (elevated, degraded) = if name == "CONN_STATE_MAP" {
+        (
+            crate::control::janitor::CONN_STATE_ELEVATED_WATERMARK,
+            crate::control::janitor::CONN_STATE_PRESSURE_WATERMARK,
+        )
+    } else {
+        let degraded = crate::control::janitor::AUX_MAP_PRESSURE_WATERMARK;
+        (degraded, degraded)
+    };
+    if ratio >= degraded {
+        DatapathMapPressure::Degraded
+    } else if ratio >= elevated {
+        DatapathMapPressure::Warning
+    } else {
+        DatapathMapPressure::Normal
+    }
+}
+
+pub(crate) fn collect_gauge_maps(
+    conn_res: Result<u64, &'static str>,
+    conn_cap: u32,
+    aux_res: anyhow::Result<(u64, u64)>,
+) -> Vec<DatapathMapEntry> {
+    let conn = match conn_res {
+        Ok(entries) => DatapathMapEntry {
+            name: "CONN_STATE_MAP".to_owned(),
+            id: None,
+            map_type: "hash".to_owned(),
+            entries: Some(entries),
+            max_entries: conn_cap,
+            occupancy_mode: DatapathOccupancyMode::PercpuGauge,
+            pressure: gauge_map_pressure("CONN_STATE_MAP", entries, conn_cap),
+            error: None,
+        },
+        Err(error) => DatapathMapEntry {
+            name: "CONN_STATE_MAP".to_owned(),
+            id: None,
+            map_type: "hash".to_owned(),
+            entries: None,
+            max_entries: conn_cap,
+            occupancy_mode: DatapathOccupancyMode::Unavailable,
+            pressure: DatapathMapPressure::Unavailable,
+            error: Some(error),
+        },
+    };
+    let aux_cap = crate::control::janitor::AUX_MAP_CAPACITY as u32;
+    let (redirect, handoff) = match aux_res {
+        Ok((redirect_entries, handoff_entries)) => (
+            DatapathMapEntry {
+                name: "REDIRECT_TRACK".to_owned(),
+                id: None,
+                map_type: "hash".to_owned(),
+                entries: Some(redirect_entries),
+                max_entries: aux_cap,
+                occupancy_mode: DatapathOccupancyMode::PercpuGauge,
+                pressure: gauge_map_pressure("REDIRECT_TRACK", redirect_entries, aux_cap),
+                error: None,
+            },
+            DatapathMapEntry {
+                name: "ROUTING_HANDOFF_MAP".to_owned(),
+                id: None,
+                map_type: "hash".to_owned(),
+                entries: Some(handoff_entries),
+                max_entries: aux_cap,
+                occupancy_mode: DatapathOccupancyMode::PercpuGauge,
+                pressure: gauge_map_pressure("ROUTING_HANDOFF_MAP", handoff_entries, aux_cap),
+                error: None,
+            },
+        ),
+        Err(_) => (
+            DatapathMapEntry {
+                name: "REDIRECT_TRACK".to_owned(),
+                id: None,
+                map_type: "hash".to_owned(),
+                entries: None,
+                max_entries: aux_cap,
+                occupancy_mode: DatapathOccupancyMode::Unavailable,
+                pressure: DatapathMapPressure::Unavailable,
+                error: Some("aux_occupancy_read_failed"),
+            },
+            DatapathMapEntry {
+                name: "ROUTING_HANDOFF_MAP".to_owned(),
+                id: None,
+                map_type: "hash".to_owned(),
+                entries: None,
+                max_entries: aux_cap,
+                occupancy_mode: DatapathOccupancyMode::Unavailable,
+                pressure: DatapathMapPressure::Unavailable,
+                error: Some("aux_occupancy_read_failed"),
+            },
+        ),
+    };
+    vec![conn, redirect, handoff]
+}
+
+pub(crate) fn collect_bpf_stats_snapshot(
+    backend: &(impl EbpfBackend + ?Sized),
+) -> BpfStatsCountersSnapshot {
+    let observed_at = std::time::SystemTime::now();
+    let mut values = Vec::with_capacity(honk_ebpf_common::conn::BpfStatsKey::ALL.len());
+    for key in honk_ebpf_common::conn::BpfStatsKey::ALL {
+        match backend.get_bpf_stats(key as u32) {
+            Ok(val) => values.push((key.label(), val.unwrap_or(0))),
+            Err(_) => {
+                return BpfStatsCountersSnapshot {
+                    available: false,
+                    observed_at,
+                    values: None,
+                    error: Some("counter_read_failed"),
+                };
+            }
+        }
+    }
+    BpfStatsCountersSnapshot {
+        available: true,
+        observed_at,
+        values: Some(values),
+        error: None,
+    }
 }
 
 impl DatapathObservation {
@@ -372,6 +636,7 @@ impl DatapathObservation {
             listeners_published: None,
             attachments: Vec::new(),
             conn_state_capacity: None,
+            conn_state_occupancy: None,
             errors: Vec::new(),
             vpn_server_bypass: None,
         }
@@ -466,6 +731,40 @@ pub trait EbpfBackend: Send + Sync {
     /// Bounded readonly kernel/owner facts; never repairs or reopens the datapath.
     fn observe_datapath(&self) -> DatapathObservation {
         DatapathObservation::unknown(DatapathKind::Unknown)
+    }
+
+    /// Detailed readonly datapath diagnostics for honk-specific telemetry.
+    fn observe_datapath_diagnostics(&self, deep: bool) -> DatapathDiagnosticsObservation {
+        let observation = self.observe_datapath();
+        let flags = DatapathFlagsSnapshot {
+            vpn_gate: observation
+                .vpn_server_bypass
+                .as_ref()
+                .is_some_and(|vpn| vpn.enabled),
+            vpn_ready: observation
+                .vpn_server_bypass
+                .as_ref()
+                .is_some_and(|vpn| vpn.ready),
+            vpn_interface: observation
+                .vpn_server_bypass
+                .as_ref()
+                .and_then(|vpn| vpn.interface.clone()),
+            raw_flags: None,
+        };
+        DatapathDiagnosticsObservation {
+            observation,
+            admission_pressure: None,
+            retire_active: None,
+            flags,
+            counters: BpfStatsCountersSnapshot {
+                available: false,
+                observed_at: std::time::SystemTime::now(),
+                values: None,
+                error: None,
+            },
+            maps: Vec::new(),
+            programs: deep.then(Vec::new),
+        }
     }
 
     fn inject_routing_fault(

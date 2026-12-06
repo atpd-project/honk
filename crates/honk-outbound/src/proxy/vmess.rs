@@ -945,6 +945,7 @@ struct BodyChunks {
 }
 
 impl BodyChunks {
+    #[cfg(test)]
     fn new(key: &[u8; 16], iv: &[u8; 16]) -> anyhow::Result<Self> {
         Self::for_security(VmessSecurity::Aes128Gcm, key, iv)
     }

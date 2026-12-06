@@ -266,7 +266,7 @@ fn port_hopping_claim(value: &Value) -> Result<Option<PortHoppingClaim>, &'stati
         Value::Sequence(values) if values.is_empty() => return Ok(None),
         _ => {}
     }
-    let Some(raw) = list_text(value)? else {
+    let Some(raw) = list_text_with_sep(value, ',')? else {
         return Ok(None);
     };
     let mut normalized = String::new();

@@ -275,11 +275,11 @@ impl AnyTlsPool {
         })
     }
 
-    pub(super) fn padding_state(&self) -> Arc<PaddingState> {
+    fn padding_state(&self) -> Arc<PaddingState> {
         Arc::clone(&self.padding)
     }
 
-    pub(super) fn inbound_payload_budget(&self) -> Arc<InboundPayloadBudget> {
+    fn inbound_payload_budget(&self) -> Arc<InboundPayloadBudget> {
         Arc::clone(&self.inbound_payload_budget)
     }
 }
@@ -450,7 +450,7 @@ impl AnyTlsSession {
         Ok(session)
     }
 
-    pub(super) fn mark_single_use(&self) {
+    fn mark_single_use(&self) {
         self.close_when_idle.store(true, Ordering::Release);
     }
 
@@ -1359,7 +1359,7 @@ impl super::MuxSession for AnyTlsSession {
 
 /// Dial a fresh TLS + AnyTLS session (the `SessionPool::offer` dial
 /// closure and the janitor's prewarm share this).
-pub(super) async fn dial_session(
+async fn dial_session(
     node: &Node,
     addr: &str,
     connect_timeout: Duration,

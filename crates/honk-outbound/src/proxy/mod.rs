@@ -241,7 +241,7 @@ impl ProxyStream {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(any(feature = "rprx", test), target_arch = "x86_64"))]
 pub(crate) fn aes_gcm_hardware_available() -> bool {
     std::is_x86_feature_detected!("aes")
         && std::is_x86_feature_detected!("pclmulqdq")
@@ -249,13 +249,16 @@ pub(crate) fn aes_gcm_hardware_available() -> bool {
         && std::is_x86_feature_detected!("ssse3")
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(any(feature = "rprx", test), target_arch = "aarch64"))]
 pub(crate) fn aes_gcm_hardware_available() -> bool {
     std::arch::is_aarch64_feature_detected!("aes")
         && std::arch::is_aarch64_feature_detected!("pmull")
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    any(feature = "rprx", test),
+    not(any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
 pub(crate) fn aes_gcm_hardware_available() -> bool {
     false
 }

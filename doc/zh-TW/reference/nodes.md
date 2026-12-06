@@ -28,8 +28,8 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `host` | string | `""` | 明確伺服器端主機；否則 `Node::host()` 從 `address` 派生。 |
 | `port` | u16 | `0` | 伺服器端埠；URL 形連結省略埠時使用 `443`，v2rayN VMess 酬載則必須帶有效埠。 |
 | `username` / `password` | string? | `null` | 協定憑據；扁平 VMess 和 VLESS 從 `password` 讀取使用者 UUID。 |
-| `encryption` | string? | `null` | SS/VMess 加密方式或 VLESS Encryption 用戶端字串；Shadowsocks 省略時在撥號階段回退到 `aes-128-gcm`。見 [Encryption](#encryption)。 |
-| `packet_encoding` | `VlessUdpEncoding` | VLESS 為 `auto` | VLESS 回退編碼：`auto`、`native`、`xudp` 或 `uot-v2`；標準 URI 的 `packetEncoding=none` 對映為 `native`。 |
+| `encryption` | string? | `null` | SS 加密方式、VMess 加密方式（`auto`、`aes-128-gcm`、`chacha20-poly1305`、`none`、`zero`）或 VLESS Encryption 用戶端字串；Shadowsocks 省略時在撥號階段回退到 `aes-128-gcm`。見 [Encryption](#encryption)。 |
+| `packet_encoding` | string / `VlessUdpEncoding` | VLESS 為 `auto` / VMess 省略 | VLESS 回退編碼（`auto`、`native`、`xudp`、`uot-v2`）或 VMess UDP 編碼（`native` = `CMD_UDP`、`xudp` = `CMD_MUX`）；標準 URI 的 `packetEncoding=none` 對映為 `native`。 |
 | `multiplex` | `VlessMultiplex` | VLESS 為 `{"protocol":"off"}` | VLESS carrier 選擇：`off`、`h2` 或 `xray`；形態見 [VLESS UDP 與多路複用](#vless-udp-and-multiplexing)。 |
 | `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 外掛名稱與選項。目前僅在 Shadowsocks TCP 上執行 `simple-obfs`（`obfs` / `obfs-local` / `simple-obfs`，支援 `http` 與 `tls` 模式）；其他不支援的外掛會在訂閱匯入時略過並在撥號階段拒絕。 |
 | `transport` | string | `"tcp"` | 流傳輸：空值或 `tcp`、`ws`、`grpc`，或輸入 `splithttp` 正規化成的 `xhttp`；見[流傳輸](#流傳輸)。 |
@@ -52,7 +52,7 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `xhttp` | object? | 省略 | 扁平結構化輸入與輸出中的標準 XHTTP 參數。見 [`xhttp`](#xhttp)。 |
 | `hy2_auth` / `hy2_obfs` | string? | `null` | Hysteria2 認證與 salamander 密碼。 |
 | `hy2_up_mbps` / `hy2_down_mbps` | u32? | `null` | Hysteria2 brutal 傳送端與接收端頻寬提示。 |
-| `hy2_port_hopping` / `hy2_hop_interval` | string? / u64? | `null` | Hysteria2 `mport` 埠清單與 `mhop` 跳躍秒數。見 [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval)。 |
+| `hy2_port_hopping` / `hy2_hop_interval` / `hy2_hop_interval_max` | string? / u64? / u64? | `null` | Hysteria2 `mport` 埠清單與 `mhop` 跳躍秒數區間（`[hop_interval, hop_interval_max]`）。見 [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval)。 |
 | `hy2_init_stream_recv_window` / `hy2_init_conn_recv_window` | u64? | `null` | Hysteria2 QUIC 接收視窗。見 [`hy2_init_stream_recv_window` / `hy2_init_conn_recv_window`](#hy2_init_stream_recv_window--hy2_init_conn_recv_window)。 |
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 專用的 `quic_disable_mtu_discovery` 相容別名。兩個布林值衝突時，honk 會拒絕該節點。值為 `true` 時輸出兩個鍵。值為 `false` 時，JSON 和 YAML 只輸出值為 `null` 的舊鍵，TOML 省略兩個鍵。 |
 | `quic_disable_mtu_discovery` | bool | `false`（輸出時省略） | 停用 Hysteria2、TUIC 和 Juicity 的 QUIC 路徑 MTU 探索。 |
@@ -60,13 +60,16 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `tls_pin_sha256` | string? | `null` | 來自 `pinSHA256` 或 `pin_sha256` 的葉憑證 SHA-256 pin。見 [`tls_pin_sha256`](#tls_pin_sha256)。 |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC 憑據；扁平欄位須與 `username` / `password` 一致。 |
 | `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` 與逗號分隔的 `alpn`；見 [TUIC 與 Juicity](#tuic-與-juicity)。 |
+| `tuic_udp_relay_mode` / `tuic_zero_rtt` / `tuic_heartbeat_interval` | string? / bool / u64? | 省略 | TUIC UDP 中繼模式（`native` 或 `quic` UDP-over-stream）、QUIC 0-RTT early-data 連線與心跳間隔（秒，預設 10 秒）。 |
 | `tuic_init_stream_recv_window` / `tuic_init_conn_recv_window` | u64? | `null` | TUIC QUIC 接收視窗；有效預設值為 8 MiB / 8 MiB，conn 視窗自動增長至最多 32 MiB。 |
 | `juicity_uuid` / `juicity_password` | string? | `null` | Juicity 憑據；扁平欄位須與 `username` / `password` 一致。 |
 | `anytls_password` | string? | `null` | 從連結 userinfo 複製的 AnyTLS secret。 |
 | `anytls_min_idle_session` | usize? | `null` | 來自 `min_idle_session` 的空閒 session 目標下限；有效預設值 `0`，受八條 session 的池上限約束。 |
 | `anytls_idle_session_check_interval` | u64? | `null` | 解析後的 `idle_session_check_interval` 秒數；目前執行時 janitor 週期仍固定為 30 秒。 |
 | `anytls_idle_session_timeout` | u64? | `null` | 來自 `idle_session_timeout` 的空閒驅逐；有效預設值 30 秒。 |
+| `anytls_padding_scheme` / `anytls_disable_reuse` | string? / bool | 省略 | 可選的 AnyTLS 自訂初始 padding 方案（`stop=...`）與單連線不複用模式（`disable_reuse`）。 |
 | `hops` | string[] | 省略 | 鏈式節點從入口到出口的各跳節點名稱。其他協定帶有非空清單時，honk 會移除該清單並發出警告。 |
+| `snell_cipher` / `snell_userkey` / `snell_obfs_uri` | string? | 省略 | Snell v3 加密方式（`aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`）、可選每使用者 key（1–255 位元組）與 `obfs = http` 請求路徑（`/` 開頭）。 |
 | `mark` | u32? | `null` | 結構化模型中的出站 `SO_MARK`；不是 dae 分享連結查詢參數。 |
 | `tags` | string[] | `[]` | 分類後設資料；不是 dae 分享連結查詢參數。 |
 | `subscription_id` / `group_id` | UUID? | `null` | 匯入與執行時歸屬後設資料。 |
@@ -203,7 +206,7 @@ TUIC 和 Juicity 會移除 `hy2_disable_mtu_discovery`。非 QUIC 協定會移�
 
 VMess 加密方式接受 `auto` 和 `aes-128-gcm`，忽略大小寫並儲存為小寫；空的可選宣告使用預設值。所有加密方式來源必須在賦值前比較一致，包括：JSON 裡的 `scy` 和 `security`；編碼分享連結裡的 `encryption`、`scy`，以及表示加密方式的 `security`；訂閱支援的加密方式別名。值不受支援或彼此衝突時，節點被拒絕。編碼分享連結中的 `security=none` 和 `security=tls` 仍控制 TLS，不表示加密方式。記錄格式的位置參數仍是低優先順序備用值。
 
-TUIC 分享連結和訂閱的轉發模式只接受未指定、空值或 `native`。即使存在有效別名，不支援的 `udp-relay-mode`/`udp_relay_mode` 仍會使條目被拒絕。
+TUIC 分享連結和訂閱的轉發模式接受未指定、空值、`native` 或 `quic`（`udp-relay-mode` / `udp_relay_mode`）。存在衝突或不支援的轉發模式宣告仍會使條目被拒絕。
 
 | Hysteria2 來源 | 混淆規則 |
 | --- | --- |

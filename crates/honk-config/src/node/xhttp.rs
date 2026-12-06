@@ -588,6 +588,14 @@ impl XrayDownload {
         if tls.allow_insecure == Some(true) {
             return Err("unsupported XHTTP download settings");
         }
+        if sec == "reality"
+            && reality
+                .public_key
+                .as_deref()
+                .is_none_or(|key| key.trim().is_empty())
+        {
+            return Err("unsupported XHTTP download settings");
+        }
         if sec != "reality"
             && (reality.public_key.is_some()
                 || reality.short_id.is_some()

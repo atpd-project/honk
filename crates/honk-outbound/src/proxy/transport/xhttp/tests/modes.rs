@@ -336,6 +336,10 @@ async fn xhttp_xmux_max_request_times_drains_session() {
         )
         .await
         .unwrap();
+        peer.settings.recv().await.unwrap();
+        while !session.has_capacity() {
+            tokio::task::yield_now().await;
+        }
         let p1 = session.try_reserve().unwrap();
         let mut req1 = Some(http::Request::get("http://peer/1").body(()).unwrap());
         let r1 = session
@@ -413,7 +417,7 @@ async fn xhttp_h1_stream_one_loopback_round_trip() {
                 .unwrap();
         });
         let mut node = Node::from_share_link(&format!(
-            "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:{}?type=xhttp&mode=stream-one&alpn=http/1.1",
+            "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:{}?type=xhttp&mode=stream-one&security=none&alpn=http/1.1",
             addr.port()
         ))
         .unwrap();
@@ -447,6 +451,7 @@ async fn xhttp_h3_stream_one_loopback_round_trip() {
 
     tokio::time::timeout(DEADLINE, async {
         let (endpoint, addr) = crate::quic::testutil::server_endpoint(&[b"h3"], false).unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let incoming = endpoint.accept().await.unwrap();
             let conn = incoming.await.unwrap();
@@ -467,6 +472,8 @@ async fn xhttp_h3_stream_one_loopback_round_trip() {
                 .unwrap();
             stream.send_data(Bytes::from(received)).await.unwrap();
             stream.finish().await.unwrap();
+            let _ = done_rx.await;
+            drop(h3);
         });
         let mut node = Node::from_share_link(&format!(
             "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:{}?type=xhttp&mode=stream-one&security=tls&sni=localhost&alpn=h3&allowInsecure=1",
@@ -491,6 +498,7 @@ async fn xhttp_h3_stream_one_loopback_round_trip() {
         stream.read_to_end(&mut reply).await.unwrap();
         assert_eq!(reply, b"hello h3");
         drop(stream);
+        let _ = done_tx.send(());
         server.await.unwrap();
     })
     .await

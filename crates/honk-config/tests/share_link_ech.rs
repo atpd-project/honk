@@ -209,13 +209,17 @@ fn ech_query_rejections_and_plaintext_boundaries() {
         Some(VALID_ECH_STD)
     );
 
-    for link in [
-        "socks5://user:pass@example.com:1080/?ech=1",
-        "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388/?ech=1",
-    ] {
-        let node = Node::from_share_link(link).unwrap();
-        assert!(node.tls().is_none(), "{link}");
-    }
+    let socks = Node::from_share_link("socks5://user:pass@example.com:1080/?ech=1").unwrap();
+    assert!(socks.tls().is_none());
+    assert!(Node::from_share_link("ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388/?ech=1").is_err());
+    let ss_tls = Node::from_share_link(&format!(
+        "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388/?security=tls&ech_config={VALID_ECH_STD}"
+    ))
+    .unwrap();
+    assert_eq!(
+        ss_tls.tls().unwrap().ech_config.as_deref(),
+        Some(VALID_ECH_STD)
+    );
 
     flat_vless(&[("tls", serde_json::json!(false))]).unwrap();
     assert!(

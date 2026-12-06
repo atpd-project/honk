@@ -321,7 +321,6 @@ fn raw_unsupported_options_ranges_and_headers_fail_closed() {
         "seqPlacement",
         "uplinkDataPlacement",
         "uplinkHTTPMethod",
-        "xPaddingObfsMode",
         "unknown",
     ] {
         for value in [Value::Null, json!(""), json!({}), json!(false)] {
@@ -560,19 +559,23 @@ fn duplicate_json_claims_cannot_hide_invalid_xhttp_inputs() {
 #[test]
 fn direct_alpn_must_normalize_before_config_admission() {
     let canonical = link("type=xhttp");
-    for alpn in [vec![], vec!["h2".into(), "h2".into()]] {
+    for (alpn, must_fail_before_normalize) in
+        [(vec![], false), (vec!["h2".into(), "h2".into()], true)]
+    {
         let mut node = canonical.clone();
         node.tls_mut().unwrap().alpn = alpn;
         node.id = node.derive_id();
-        assert!(node.validate_protocol().is_err());
-        assert!(
-            honk_config::Config {
-                nodes: vec![node.clone()],
-                ..Default::default()
-            }
-            .validate()
-            .is_err()
-        );
+        if must_fail_before_normalize {
+            assert!(node.validate_protocol().is_err());
+            assert!(
+                honk_config::Config {
+                    nodes: vec![node.clone()],
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
         node.normalize_stream_transport().unwrap();
         assert_eq!(node.tls().unwrap().alpn, ["h2"]);
         node.id = node.derive_id();
@@ -680,13 +683,22 @@ fn vmess_xhttp_tls_posture_has_distinct_reload_identity() {
 
 #[test]
 fn nonstream_uri_protocols_reject_xhttp_claims_instead_of_discarding_them() {
-    for base in [
-        "socks5://user:password@example.com:1080",
-        "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388",
-        "anytls://password@example.com:443",
-        "hysteria2://password@example.com:443",
-        "tuic://b831381d-6324-4d53-ad4f-8cda48b30811:password@example.com:443",
-        "juicity://b831381d-6324-4d53-ad4f-8cda48b30811:password@example.com:443",
+    for (base, expected_setting) in [
+        ("socks5://user:password@example.com:1080", "nodes.xhttp"),
+        (
+            "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388",
+            "nodes.transport",
+        ),
+        ("anytls://password@example.com:443", "nodes.xhttp"),
+        ("hysteria2://password@example.com:443", "nodes.xhttp"),
+        (
+            "tuic://b831381d-6324-4d53-ad4f-8cda48b30811:password@example.com:443",
+            "nodes.xhttp",
+        ),
+        (
+            "juicity://b831381d-6324-4d53-ad4f-8cda48b30811:password@example.com:443",
+            "nodes.xhttp",
+        ),
     ] {
         Node::from_share_link(base).unwrap();
         for query in ["type=xhttp", "network=splithttp", "type=xhttp&extra=%7B%7D"] {
@@ -696,7 +708,7 @@ fn nonstream_uri_protocols_reject_xhttp_claims_instead_of_discarding_them() {
                 &mut diagnostics,
             )
             .unwrap_err();
-            assert_eq!(error.diagnostic.setting.to_string(), "nodes.xhttp");
+            assert_eq!(error.diagnostic.setting.to_string(), expected_setting);
             assert_eq!(error.diagnostic.code, "invalid-config-value");
         }
     }

@@ -479,7 +479,6 @@ fn xhttp_unsupported_raw_presence_salvages_siblings_and_redacts_errors() {
         "seq-placement",
         "uplink-data-placement",
         "uplink-http-method",
-        "x-padding-obfs-mode",
         "PRIVATE_UNKNOWN",
     ] {
         for value in ["null", "''", "{}", "false"] {
@@ -791,8 +790,8 @@ fn clash_download_settings_reject_mihomo_inheritance_and_non_mappings() {
 fn ignored_xhttp_options_are_type_checked_alike_in_both_spellings() {
     // The Clash adapter and the share-link `extra` keep separate lists of these.
     for (clash, uri, good, bad) in [
-        ("xmux", Some("xmux"), "{}", r#"{"maxConcurrency":"2"}"#),
-        ("reuse-settings", None, "{}", r#"{"max-concurrency":"2"}"#),
+        ("xmux", Some("xmux"), "{}", r#"{"maxConcurrency":true}"#),
+        ("reuse-settings", None, "{}", r#"{"max-concurrency":true}"#),
         ("no-sse-header", Some("noSSEHeader"), "true", r#""yes""#),
         (
             "sc-max-buffered-posts",

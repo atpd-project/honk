@@ -13,12 +13,18 @@ pub(super) fn options(value: &Value) -> Result<XhttpOptions, &'static str> {
         return Err("invalid XHTTP options");
     }
     drop_server_claims(&mut options)?;
-    let xmux = options
+    let primary_xmux = options
         .remove("xmux")
-        .or_else(|| options.remove("reuse-settings"))
         .map(serde_yaml::from_value::<XhttpXmux>)
         .transpose()
-        .map_err(|_| "invalid XHTTP options")?
+        .map_err(|_| "invalid XHTTP options")?;
+    let fallback_xmux = options
+        .remove("reuse-settings")
+        .map(serde_yaml::from_value::<XhttpXmux>)
+        .transpose()
+        .map_err(|_| "invalid XHTTP options")?;
+    let xmux = primary_xmux
+        .or(fallback_xmux)
         .and_then(XhttpXmux::canonical);
     let download = options
         .remove("download-settings")

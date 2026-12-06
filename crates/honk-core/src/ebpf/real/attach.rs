@@ -82,17 +82,6 @@ impl RealEbpfBackend {
             dae0_setup.peer_mac(),
         );
         let mut prebind_input = prebind_plan;
-        let mut held = None;
-        if tc_attach_mode == crate::ebpf::interface::TcAttachMode::Tcx
-            && let Some((plan, daens_setup)) = prebind_input.as_mut()
-        {
-            held = bindings::HeldLinks::spawn(
-                dae0_ifindex,
-                dae0peer_ifindex,
-                &plan.bindings,
-                daens_setup,
-            );
-        }
         info!("Loading eBPF programs ({} bytes)", obj.len());
         let wan_ifindex = 0u32;
         // Enable bpf_redirect_peer on kernels >= 6.8, and also on backported
@@ -314,17 +303,28 @@ impl RealEbpfBackend {
                 extra_preload.push(create_name);
                 extra_preload.extend_from_slice(&cg_addr_names);
             }
-            let prebind_ctx =
-                prebind_input
-                    .take()
-                    .map(|(plan, daens_setup)| bindings::StartupPrebindPlan {
-                        mode: tc_attach_mode,
-                        dae0_ifindex,
-                        dae0peer_ifindex,
-                        bindings: plan.bindings.clone(),
-                        daens_setup,
-                        held: held.take(),
-                    });
+            let prebind_ctx = prebind_input.take().map(|(plan, mut daens_setup)| {
+                // Started after the ELF load: creating links during it
+                // slowed the load by about 7 ms.
+                let held = (tc_attach_mode == crate::ebpf::interface::TcAttachMode::Tcx)
+                    .then(|| {
+                        bindings::HeldLinks::spawn(
+                            dae0_ifindex,
+                            dae0peer_ifindex,
+                            &plan.bindings,
+                            &mut daens_setup,
+                        )
+                    })
+                    .flatten();
+                bindings::StartupPrebindPlan {
+                    mode: tc_attach_mode,
+                    dae0_ifindex,
+                    dae0peer_ifindex,
+                    bindings: plan.bindings.clone(),
+                    daens_setup,
+                    held,
+                }
+            });
             let verify_t0 = std::time::Instant::now();
             post_elf_ms += (verify_t0 - elf_end).as_secs_f64() * 1000.0;
             let (tc_batch, extra_results, prebound) = bindings::load_tc_and_extras_with_prebind(

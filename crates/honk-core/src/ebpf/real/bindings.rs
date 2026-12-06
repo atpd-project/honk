@@ -142,8 +142,8 @@ type HeldLink = std::sync::mpsc::Receiver<Option<OwnedFd>>;
 
 /// TCX links created ahead of verification, each running a pass-through
 /// placeholder. Every TCX attach holds rtnl through its own RCU grace period, so
-/// creates serialize however many threads issue them; one thread started before
-/// the ELF load finishes them while the programs verify. Dropping this joins the
+/// creates serialize however many threads issue them; one thread finishes them
+/// while the programs verify. Dropping this joins the
 /// thread, and every link nobody received is closed, detaching its placeholder.
 pub(super) struct HeldLinks {
     placeholder: std::sync::Arc<OwnedFd>,

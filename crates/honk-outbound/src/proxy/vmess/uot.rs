@@ -167,7 +167,7 @@ impl VmessHandler {
         }
         if config.multiplex.enabled {
             let domain_owned = domain.map(str::to_owned);
-            let transport = super::mux::dial_cold_udp(
+            let transport = crate::proxy::mux::dial_cold_udp(
                 node,
                 target,
                 domain,

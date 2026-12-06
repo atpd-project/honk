@@ -1,14 +1,13 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use bytes::{Buf, BufMut, Bytes, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use honk_config::node::{MultiplexOptions, MultiplexProtocol};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
 use super::{FLAG_ADDR, FLAG_UDP, MuxRuntime, connect};
 use crate::proxy::MuxSession as _;
-use crate::proxy::PacketTransport as _;
 use crate::session::SessionPool;
 
 async fn read_preface(stream: &mut tokio::io::DuplexStream, expected_backend: u8) -> bool {
@@ -177,9 +176,17 @@ async fn h2_smux_yamux_tcp_and_udp_round_trip_with_and_without_padding() {
                     padding,
                     ..Default::default()
                 };
-                let session = connect(Box::new(client), &options).await.unwrap();
                 let pool = SessionPool::new(Default::default());
-                let permit = session.try_reserve().unwrap();
+                let client_cell = std::sync::Mutex::new(Some(client));
+                let session = pool
+                    .offer(move || {
+                        let c = client_cell.lock().unwrap().take().unwrap();
+                        let options = options.clone();
+                        async move { connect(Box::new(c), &options).await }
+                    })
+                    .await
+                    .unwrap();
+                let permit = pool.try_reserve(&session).unwrap();
                 let target: SocketAddr = "127.0.0.1:80".parse().unwrap();
                 let mut stream = session
                     .clone()

@@ -419,6 +419,7 @@ impl XhttpSession {
                 crate::runtime::start_scoped_dial();
                 self.progress.flushed.store(false, Ordering::Release);
                 let response = Box::pin(sender.send_request(req.map(|_| H1Body { rx })));
+                drop(sender);
                 self.note_committed_request();
                 Ok(Request {
                     response: ResponseFutureKind::H1(response),

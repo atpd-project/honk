@@ -51,6 +51,12 @@ fn download_settings_give_the_node_runtime_a_download_pool() {
             min: 100,
             max: 1000,
         },
+        security: None,
+        alpn: Vec::new(),
+        reality_public_key: None,
+        reality_short_id: None,
+        reality_spider_x: None,
+        reality_mldsa65_verify: None,
     }));
     assert_eq!(XhttpRuntime::new(&node).unwrap().pools().count(), 2);
 }

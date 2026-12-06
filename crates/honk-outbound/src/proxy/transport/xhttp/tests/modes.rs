@@ -418,7 +418,8 @@ async fn xhttp_h1_stream_one_loopback_round_trip() {
         ))
         .unwrap();
         node.name = "xhttp-h1".into();
-        let owner = EphemeralRuntimeGuard::new(NodeRuntime::new(&node).unwrap());
+        node.id = node.derive_id();
+        let owner = NodeRuntime::try_ephemeral_guarded(&node).unwrap();
         let runtime = owner.runtime();
         let (mut stream, prep) = runtime
             .xhttp
@@ -473,7 +474,8 @@ async fn xhttp_h3_stream_one_loopback_round_trip() {
         ))
         .unwrap();
         node.name = "xhttp-h3".into();
-        let owner = EphemeralRuntimeGuard::new(NodeRuntime::new(&node).unwrap());
+        node.id = node.derive_id();
+        let owner = NodeRuntime::try_ephemeral_guarded(&node).unwrap();
         let runtime = owner.runtime();
         let (mut stream, prep) = runtime
             .xhttp

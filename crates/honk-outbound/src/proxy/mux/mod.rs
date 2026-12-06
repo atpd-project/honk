@@ -1229,7 +1229,7 @@ impl MuxRuntime {
                     })
                     .boxed(),
             )
-            .await??;
+            .await?;
         Ok(())
     }
 }

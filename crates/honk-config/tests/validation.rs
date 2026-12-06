@@ -1057,7 +1057,7 @@ mod dns_syslog;
 #[test]
 fn phase3_step4_multiplex_ss_trojan_socks5_validation_and_ids() {
     use honk_config::node::{
-        MultiplexOptions, MultiplexProtocol, OutboundConfig, ShadowsocksConfig, Socks5Config,
+        MultiplexOptions, MultiplexProtocol, Node, OutboundConfig, ShadowsocksConfig, Socks5Config,
         TrojanConfig, TrojanShadowsocksConfig,
     };
 

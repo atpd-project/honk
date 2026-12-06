@@ -361,9 +361,7 @@ impl SnellHandler {
         } else {
             write_udp_header(&mut snell).await?;
         }
-        if version != SnellVersion::V3 {
-            snell.read_reply().await?;
-        }
+        snell.read_reply().await?;
 
         Ok(Arc::new(SnellUdpTransport::new(snell, target, domain)))
     }

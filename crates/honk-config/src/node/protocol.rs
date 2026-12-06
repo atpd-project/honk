@@ -369,6 +369,9 @@ pub struct TuicConfig {
     pub password: Option<String>,
     pub congestion: Option<String>,
     pub alpn: Option<String>,
+    pub udp_relay_mode: Option<String>,
+    pub zero_rtt: bool,
+    pub heartbeat_interval: Option<u64>,
     pub init_stream_recv_window: Option<u64>,
     pub init_conn_recv_window: Option<u64>,
     pub quic: QuicOptions,
@@ -388,6 +391,8 @@ pub struct AnyTlsConfig {
     pub min_idle_session: Option<usize>,
     pub idle_session_check_interval: Option<u64>,
     pub idle_session_timeout: Option<u64>,
+    pub padding_scheme: Option<String>,
+    pub disable_reuse: bool,
     pub tls: TlsOptions,
 }
 
@@ -773,6 +778,19 @@ impl OutboundConfig {
                     fingerprint.push_str("|net:tcp");
                 }
             }
+        }
+        if let Self::Tuic(config) = self {
+            if config.udp_relay_mode.as_deref() == Some("quic") {
+                fingerprint.push_str("|tuic-udp:quic");
+            }
+            if config.zero_rtt {
+                fingerprint.push_str("|tuic-0rtt:1");
+            }
+        }
+        if let Self::AnyTls(config) = self
+            && config.disable_reuse
+        {
+            fingerprint.push_str("|anytls-reuse:0");
         }
         fingerprint
     }

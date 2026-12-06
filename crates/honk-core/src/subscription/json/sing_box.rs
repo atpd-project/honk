@@ -275,16 +275,30 @@ fn normalize_tuic(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'
         &mut proxy,
         &[("uuid", "uuid"), ("password", "password")],
     )?;
-    if let Some(mode) = source.remove("udp_relay_mode")
-        && !matches!(&mode, Value::String(value) if value.is_empty() || value == "native")
-    {
-        return Err("unsupported sing-box TUIC UDP relay mode");
+    let relay_mode = take_optional_string(&mut source, "udp_relay_mode")?;
+    let udp_over_stream = source
+        .remove("udp_over_stream")
+        .is_some_and(|value| active(&value));
+    if udp_over_stream && relay_mode.as_deref().is_some_and(|m| !m.trim().is_empty()) {
+        return Err("conflicting sing-box TUIC UDP relay options");
+    }
+    if udp_over_stream {
+        put(&mut proxy, "udp-relay-mode", Value::String("quic".into()));
+    } else if let Some(mode) = relay_mode {
+        match mode.trim() {
+            "" | "native" => {}
+            "quic" => put(&mut proxy, "udp-relay-mode", Value::String("quic".into())),
+            _ => return Err("unsupported sing-box TUIC UDP relay mode"),
+        }
     }
     if source
-        .remove("udp_over_stream")
+        .remove("zero_rtt_handshake")
         .is_some_and(|value| active(&value))
     {
-        return Err("forced sing-box TUIC UDP-over-stream is unsupported");
+        put(&mut proxy, "zero-rtt-handshake", Value::Bool(true));
+    }
+    if let Some(value) = source.remove("heartbeat").filter(active) {
+        put(&mut proxy, "heartbeat", value);
     }
     reject_packet_network(&mut source)?;
     if let Some(congestion) = take_optional_string(&mut source, "congestion_control")? {
@@ -331,6 +345,8 @@ fn normalize_anytls(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, 
     for (source_key, target_key) in [
         ("idle_session_check_interval", "idle-session-check-interval"),
         ("idle_session_timeout", "idle-session-timeout"),
+        ("padding_scheme", "padding-scheme"),
+        ("disable_reuse", "disable-reuse"),
     ] {
         if let Some(value) = source.remove(source_key) {
             put(&mut proxy, target_key, value);

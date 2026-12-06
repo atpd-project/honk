@@ -264,18 +264,22 @@ pub(crate) struct AnyTlsPool {
 
 impl AnyTlsPool {
     pub(crate) fn new() -> Self {
-        Self {
-            sessions: Arc::new(crate::session::SessionPool::new(session_pool_config())),
-            padding: Arc::new(PaddingState::default()),
-            inbound_payload_budget: InboundPayloadBudget::new(INBOUND_PAYLOAD_BUDGET),
-        }
+        Self::with_padding_scheme(None).expect("built-in AnyTLS padding scheme is valid")
     }
 
-    fn padding_state(&self) -> Arc<PaddingState> {
+    pub(crate) fn with_padding_scheme(raw: Option<&str>) -> anyhow::Result<Self> {
+        Ok(Self {
+            sessions: Arc::new(crate::session::SessionPool::new(session_pool_config())),
+            padding: Arc::new(PaddingState::from_optional_scheme(raw)?),
+            inbound_payload_budget: InboundPayloadBudget::new(INBOUND_PAYLOAD_BUDGET),
+        })
+    }
+
+    pub(super) fn padding_state(&self) -> Arc<PaddingState> {
         Arc::clone(&self.padding)
     }
 
-    fn inbound_payload_budget(&self) -> Arc<InboundPayloadBudget> {
+    pub(super) fn inbound_payload_budget(&self) -> Arc<InboundPayloadBudget> {
         Arc::clone(&self.inbound_payload_budget)
     }
 }
@@ -335,6 +339,9 @@ pub(crate) struct AnyTlsSession {
     /// Set once the TLS connection dies or an ALERT arrives; idempotent
     /// close via [`AnyTlsSession::close`].
     closed: AtomicBool,
+    /// When set (`disable_reuse`), close the physical session as soon as its sole
+    /// stream releases its permit instead of keeping it pooled.
+    close_when_idle: AtomicBool,
     /// Establishment time (max-age drains).
     created: Instant,
     /// Lifecycle: Active → Draining → Closed (a usize of
@@ -404,6 +411,7 @@ impl AnyTlsSession {
             peer_supports_synack: AtomicBool::new(false),
             synack_pending: parking_lot::Mutex::new(SynackPending::default()),
             closed: AtomicBool::new(false),
+            close_when_idle: AtomicBool::new(false),
             created: Instant::now(),
             session_state: AtomicUsize::new(crate::session::SessionState::Active as usize),
             terminal_error: std::sync::OnceLock::new(),
@@ -440,6 +448,10 @@ impl AnyTlsSession {
 
         debug!("AnyTLS session {} for {} established", session.seq, addr);
         Ok(session)
+    }
+
+    pub(super) fn mark_single_use(&self) {
+        self.close_when_idle.store(true, Ordering::Release);
     }
 
     #[cfg(feature = "flow-observation")]
@@ -1267,6 +1279,9 @@ impl crate::session::ManagedSession for AnyTlsSession {
     }
     fn permit_released(&self) {
         self.idle.stream_released(self.active_streams());
+        if self.close_when_idle.load(Ordering::Acquire) && self.active_streams() == 0 {
+            self.close();
+        }
     }
     fn idle_since(&self) -> Option<Instant> {
         self.idle.idle_since()
@@ -1344,7 +1359,7 @@ impl super::MuxSession for AnyTlsSession {
 
 /// Dial a fresh TLS + AnyTLS session (the `SessionPool::offer` dial
 /// closure and the janitor's prewarm share this).
-async fn dial_session(
+pub(super) async fn dial_session(
     node: &Node,
     addr: &str,
     connect_timeout: Duration,
@@ -1663,6 +1678,9 @@ impl WarmableOutbound for AnyTlsHandler {
         connect_timeout: Duration,
         _requirement: WarmRequirement,
     ) -> anyhow::Result<()> {
+        if runtime.node.anytls().is_some_and(|c| c.disable_reuse) {
+            return Ok(());
+        }
         let node = Arc::clone(&runtime.node);
         let addr = format!("{}:{}", node.host(), node.port);
         let dial_runtime = Arc::clone(&runtime);
@@ -1712,14 +1730,45 @@ impl TcpOutbound for AnyTlsHandler {
     ) -> anyhow::Result<ProxyStream> {
         let pool = runtime.anytls_pool()?;
         let node = Arc::clone(&runtime.node);
+        let padding_state = pool.padding_state();
+        let inbound_payload_budget = pool.inbound_payload_budget();
+        let dial_addr = format!("{}:{}", node.host(), node.port);
+        if node.anytls().is_some_and(|c| c.disable_reuse) {
+            let tls_connector = runtime.anytls_tls_connector()?;
+            let session = runtime
+                .transport_quality()
+                .scope(dial_session(
+                    &node,
+                    &dial_addr,
+                    connect_timeout,
+                    Some(tls_connector),
+                    padding_state,
+                    inbound_payload_budget,
+                ))
+                .await?;
+            session.mark_single_use();
+            let permit = session
+                .try_reserve()
+                .ok_or_else(|| anyhow::anyhow!("fresh single-use AnyTLS session exhausted"))?;
+            let stream = session
+                .open_stream(permit, target, target_domain)
+                .await
+                .map_err(|error| match error {
+                    crate::session::OpenError::Session(error)
+                    | crate::session::OpenError::Draining(error)
+                    | crate::session::OpenError::Refused(error) => error,
+                })?;
+            return Ok(ProxyStream {
+                stream: Box::new(stream),
+                target_addr: target,
+                target_domain: target_domain.map(str::to_string),
+            });
+        }
         if !runtime.is_ephemeral() {
             Self::ensure_janitor(&node, &pool, Some(Arc::clone(&runtime)));
         }
         let dial_node = Arc::clone(&node);
-        let dial_addr = format!("{}:{}", node.host(), node.port);
         let dial_runtime = Arc::clone(&runtime);
-        let padding_state = pool.padding_state();
-        let inbound_payload_budget = pool.inbound_payload_budget();
         let domain = target_domain.map(str::to_string);
         let stream = pool
             .open_with(

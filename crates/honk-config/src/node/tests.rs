@@ -1091,3 +1091,36 @@ fn test_hysteria2_hop_interval_max_validation_and_roundtrip() {
     node.hysteria2_mut().unwrap().hop_interval_max = Some(5);
     assert!(node.validate().is_err());
 }
+
+#[test]
+fn test_tuic_and_anytls_parity_fields_roundtrip_and_validate() {
+    let mut tuic_node = Node::from_share_link(
+        "tuic://11111111-1111-4111-8111-111111111111:secret@example.com:443?udp-relay-mode=quic&zero-rtt=1&heartbeat=15#tuic",
+    )
+    .unwrap();
+    tuic_node.validate().unwrap();
+    let wire = serde_json::to_string(&tuic_node).unwrap();
+    assert!(wire.contains("\"tuic_udp_relay_mode\":\"quic\""));
+    assert!(wire.contains("\"tuic_zero_rtt\":true"));
+    assert!(wire.contains("\"tuic_heartbeat_interval\":15"));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.tuic(), tuic_node.tuic());
+    assert_eq!(roundtrip.derive_id(), tuic_node.derive_id());
+
+    tuic_node.tuic_mut().unwrap().heartbeat_interval = Some(0);
+    assert!(tuic_node.validate().is_err());
+
+    let mut anytls_node = Node::from_share_link(
+        "anytls://secret@example.com:443?disable-reuse=1&padding-scheme=stop%3D2%0A0%3D30-30#anytls",
+    )
+    .unwrap();
+    anytls_node.validate().unwrap();
+    let wire = serde_json::to_string(&anytls_node).unwrap();
+    assert!(wire.contains("\"anytls_disable_reuse\":true"));
+    assert!(wire.contains("\"anytls_padding_scheme\":\"stop=2\\n0=30-30\""));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.anytls(), anytls_node.anytls());
+
+    anytls_node.anytls_mut().unwrap().padding_scheme = Some("0=30-30".into());
+    assert!(anytls_node.validate().is_err());
+}

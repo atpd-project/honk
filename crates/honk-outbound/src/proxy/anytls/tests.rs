@@ -427,3 +427,17 @@ async fn expect_handshake(server: &mut tokio::io::DuplexStream) {
     assert_eq!(sid, 0);
     assert_eq!(data, TEST_SETTINGS);
 }
+
+#[tokio::test]
+async fn custom_padding_scheme_and_single_use_close() {
+    let pool = AnyTlsPool::with_padding_scheme(Some("stop=2\n0=42-42\n1=10-10")).unwrap();
+    assert_eq!(pool.padding_state().snapshot().auth_padding_len(), 42);
+    assert!(AnyTlsPool::with_padding_scheme(Some("0=10-10")).is_err());
+
+    let (session, _server) = establish_test_session("127.0.0.1:443").await;
+    session.mark_single_use();
+    let permit = session.try_reserve().unwrap();
+    assert!(!session.is_closed());
+    drop(permit);
+    assert!(session.is_closed());
+}

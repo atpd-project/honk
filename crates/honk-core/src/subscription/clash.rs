@@ -14,7 +14,7 @@ use serde_yaml::Mapping;
 use self::fields::{
     active as yaml_active, active_for_key as yaml_active_for_key, bool_alias as yaml_bool_alias,
     duration_alias as yaml_duration_alias, duration_range_alias as yaml_duration_range_alias,
-    list_alias as yaml_list_alias, optional_text_alias, port_hopping_alias,
+    list_alias as yaml_list_alias, newline_list_alias, optional_text_alias, port_hopping_alias,
     rate_alias as yaml_rate_alias, text as yaml_text, text_alias as yaml_text_alias,
     u64_alias as yaml_u64_alias,
 };
@@ -419,6 +419,10 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             )?;
             config.idle_session_timeout =
                 yaml_duration_alias(mapping, &["idle-session-timeout", "idle_session_timeout"])?;
+            config.padding_scheme =
+                newline_list_alias(mapping, &["padding-scheme", "padding_scheme"])?;
+            config.disable_reuse =
+                yaml_bool_alias(mapping, &["disable-reuse", "disable_reuse"])?.unwrap_or(false);
         }
         OutboundConfig::Snell(config) => {
             config.psk = yaml_text_alias(mapping, &["psk"])?.or(password);
@@ -837,7 +841,8 @@ fn apply_quic(
             return Err("unsupported fixed QUIC ALPN");
         }
     }
-    if fields::tuic_relay_alias(mapping)?.is_some() && protocol != NodeProtocol::Tuic {
+    let tuic_relay_mode = fields::tuic_relay_alias(mapping)?;
+    if tuic_relay_mode.is_some() && protocol != NodeProtocol::Tuic {
         return Err("unsupported TUIC UDP relay mode");
     }
     if protocol == NodeProtocol::Juicity {
@@ -897,6 +902,24 @@ fn apply_quic(
             )?;
             config.alpn = yaml_list_alias(mapping, &["alpn"])?
                 .or_else(|| tuic_default_alpn.map(str::to_owned));
+            config.udp_relay_mode = tuic_relay_mode.flatten().map(str::to_owned);
+            config.zero_rtt = yaml_bool_alias(
+                mapping,
+                &[
+                    "reduce-rtt",
+                    "reduce_rtt",
+                    "zero-rtt",
+                    "zero_rtt",
+                    "zero-rtt-handshake",
+                    "zero_rtt_handshake",
+                ],
+            )?
+            .unwrap_or(false);
+            config.heartbeat_interval = yaml_duration_alias(
+                mapping,
+                &["heartbeat", "heartbeat-interval", "heartbeat_interval"],
+            )?
+            .filter(|secs| *secs > 0);
             config.init_stream_recv_window = yaml_u64_alias(mapping, STREAM_WINDOW_KEYS)?;
             config.init_conn_recv_window = yaml_u64_alias(mapping, CONN_WINDOW_KEYS)?;
         }

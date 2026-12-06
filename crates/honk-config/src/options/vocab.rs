@@ -99,6 +99,29 @@ pub fn snell_cipher<'a>(
     Ok(selected)
 }
 
+/// Resolve TUIC UDP relay mode (`""` / `"native"` -> `None`, `"quic"` -> `Some("quic")`).
+pub fn tuic_udp_relay_mode<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<&'static str>, &'static str> {
+    let mut selected: Option<&'static str> = None;
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let mode = match value {
+            "native" => "native",
+            "quic" => "quic",
+            _ => return Err("unsupported TUIC UDP relay mode"),
+        };
+        if selected.is_some_and(|previous| previous != mode) {
+            return Err("conflicting TUIC UDP relay modes");
+        }
+        selected = Some(mode);
+    }
+    Ok(selected.filter(|mode| *mode == "quic"))
+}
+
 /// Resolve optional VMess packet encoding claims (`native` or `xudp`).
 pub fn vmess_packet_encoding<'a>(
     values: impl IntoIterator<Item = &'a str>,

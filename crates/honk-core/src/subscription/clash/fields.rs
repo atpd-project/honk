@@ -69,13 +69,16 @@ pub(super) fn vmess_cipher_alias(
     })
 }
 
-pub(super) fn tuic_relay_alias(mapping: &Mapping) -> Result<Option<()>, &'static str> {
+pub(super) fn tuic_relay_alias(
+    mapping: &Mapping,
+) -> Result<Option<Option<&'static str>>, &'static str> {
     parsed_alias(
         mapping,
         &["udp-relay-mode", "udp_relay_mode"],
         |value| match text(value)?.as_deref().map(str::trim) {
-            None => Ok(None),
-            Some("" | "native") => Ok(Some(())),
+            None | Some("") => Ok(None),
+            Some("native") => Ok(Some(None)),
+            Some("quic") => Ok(Some(Some("quic"))),
             Some(_) => Err("unsupported TUIC UDP relay mode"),
         },
     )
@@ -193,14 +196,14 @@ pub(super) fn rate_alias(mapping: &Mapping, keys: &[&str]) -> Result<Option<u32>
     parsed_alias(mapping, keys, rate_mbps)
 }
 
-fn list_text(value: &Value) -> Result<Option<String>, &'static str> {
+fn list_text_with_sep(value: &Value, sep: char) -> Result<Option<String>, &'static str> {
     match value {
         Value::Null => Ok(None),
         Value::Sequence(values) => {
             let mut joined = String::new();
             for (index, value) in values.iter().enumerate() {
                 if index != 0 {
-                    joined.push(',');
+                    joined.push(sep);
                 }
                 if let Some(value) = text(value)? {
                     joined.push_str(&value);
@@ -213,7 +216,16 @@ fn list_text(value: &Value) -> Result<Option<String>, &'static str> {
 }
 
 pub(super) fn list_alias(mapping: &Mapping, keys: &[&str]) -> Result<Option<String>, &'static str> {
-    parsed_alias(mapping, keys, list_text)
+    parsed_alias(mapping, keys, |value| list_text_with_sep(value, ','))
+}
+
+pub(super) fn newline_list_alias(
+    mapping: &Mapping,
+    keys: &[&str],
+) -> Result<Option<String>, &'static str> {
+    parsed_alias(mapping, keys, |value| {
+        Ok(list_text_with_sep(value, '\n')?.filter(|s| !s.trim().is_empty()))
+    })
 }
 
 pub(super) fn alpn_list(value: &Value) -> Result<Vec<String>, &'static str> {

@@ -120,16 +120,23 @@ impl PaddingScheme {
 
 impl Default for PaddingState {
     fn default() -> Self {
-        Self {
-            current: parking_lot::RwLock::new(Arc::new(
-                PaddingScheme::parse(DEFAULT_PADDING_SCHEME)
-                    .expect("built-in AnyTLS padding scheme is valid"),
-            )),
-        }
+        Self::from_optional_scheme(None).expect("built-in AnyTLS padding scheme is valid")
     }
 }
 
 impl PaddingState {
+    pub(super) fn from_optional_scheme(raw: Option<&str>) -> anyhow::Result<Self> {
+        let scheme = match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(custom) => PaddingScheme::parse(custom.as_bytes())
+                .ok_or_else(|| anyhow::anyhow!("AnyTLS: invalid custom padding_scheme"))?,
+            None => PaddingScheme::parse(DEFAULT_PADDING_SCHEME)
+                .expect("built-in AnyTLS padding scheme is valid"),
+        };
+        Ok(Self {
+            current: parking_lot::RwLock::new(Arc::new(scheme)),
+        })
+    }
+
     pub(super) fn snapshot(&self) -> Arc<PaddingScheme> {
         Arc::clone(&self.current.read())
     }

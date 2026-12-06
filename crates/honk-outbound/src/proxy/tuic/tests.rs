@@ -498,4 +498,34 @@ fn test_fragmentation_small_packet_not_fragmented() {
     assert_eq!(msg.data, data);
 }
 
+#[tokio::test]
+async fn test_tuic_udp_relay_mode_quic_and_custom_heartbeat() {
+    let server_addr = start_server(true, TEST_PASSWORD).await;
+    let mut node = test_node(server_addr.port(), TEST_PASSWORD);
+    node.tuic_mut().unwrap().udp_relay_mode = Some("quic".into());
+    node.tuic_mut().unwrap().heartbeat_interval = Some(25);
+    node.tuic_mut().unwrap().zero_rtt = true;
+
+    let handler = TuicHandler::new();
+    let client = handler.build_client(&node, None).await.unwrap();
+    assert_eq!(client.heartbeat_interval, Duration::from_secs(25));
+    let (_, state) = client.connection(Duration::from_secs(5)).await.unwrap();
+    assert!(state.udp_over_stream);
+
+    let target: SocketAddr = "93.184.216.34:53".parse().unwrap();
+    let transport = handler
+        .dial_udp_transport(&node, target, None, Duration::from_secs(5))
+        .await
+        .unwrap();
+    transport.send_to(b"tuic-quic-udp", target).await.unwrap();
+    let mut recv_buf = [0u8; 64];
+    let (n, peer) =
+        tokio::time::timeout(Duration::from_secs(2), transport.recv_from(&mut recv_buf))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(&recv_buf[..n], b"tuic-quic-udp");
+    assert_eq!(peer, target);
+}
+
 mod source_udp;

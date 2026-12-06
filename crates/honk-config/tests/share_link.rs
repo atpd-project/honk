@@ -2624,8 +2624,16 @@ fn c13_tuic_relay_claims_cannot_be_discarded() {
             control.outbound
         );
     }
+    let quic_node = Node::from_share_link(&format!(
+        "{link}?udp-relay-mode=quic&reduce-rtt=1&heartbeat=20s"
+    ))
+    .unwrap();
+    let tuic = quic_node.tuic().unwrap();
+    assert_eq!(tuic.udp_relay_mode.as_deref(), Some("quic"));
+    assert!(tuic.zero_rtt);
+    assert_eq!(tuic.heartbeat_interval, Some(20));
+
     for query in [
-        "udp-relay-mode=quic",
         "udp_relay_mode=unknown",
         "udp-relay-mode=quic&udp-relay-mode=native",
     ] {

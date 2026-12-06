@@ -531,6 +531,32 @@ fn apply_protocol(
             });
             set_required(map, "uuid", uuid)?;
             set_credential(map, "password", password);
+            set_optional(
+                map,
+                "udp-relay-mode",
+                take_option(options, &["udp-relay-mode", "udp_relay_mode"]),
+            );
+            if let Some(zero_rtt) = take_bool_alias(
+                options,
+                &[
+                    "reduce-rtt",
+                    "reduce_rtt",
+                    "zero-rtt",
+                    "zero_rtt",
+                    "zero-rtt-handshake",
+                    "zero_rtt_handshake",
+                ],
+            )? {
+                put_bool(map, "zero-rtt-handshake", zero_rtt);
+            }
+            set_optional(
+                map,
+                "heartbeat",
+                take_option(
+                    options,
+                    &["heartbeat", "heartbeat-interval", "heartbeat_interval"],
+                ),
+            );
             apply_quic_common(map, options)?;
         }
         "juicity" => {
@@ -556,6 +582,16 @@ fn apply_protocol(
             });
             set_required(map, "password", password)?;
             set_optional(map, "network", take_packet_network(options)?);
+            set_optional(
+                map,
+                "padding-scheme",
+                take_option(options, &["padding-scheme", "padding_scheme"]),
+            );
+            if let Some(disable_reuse) =
+                take_bool_alias(options, &["disable-reuse", "disable_reuse"])?
+            {
+                put_bool(map, "disable-reuse", disable_reuse);
+            }
         }
         _ => return Err("record protocol is unsupported"),
     }

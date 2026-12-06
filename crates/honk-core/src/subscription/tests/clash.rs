@@ -1487,3 +1487,36 @@ fn clash_imports_hysteria2_hop_interval_range() {
     assert_eq!(nodes[1].hysteria2().unwrap().hop_interval, Some(12));
     assert_eq!(nodes[1].hysteria2().unwrap().hop_interval_max, Some(24));
 }
+
+#[test]
+fn clash_imports_tuic_and_anytls_extended_options() {
+    let yaml = r#"proxies:
+  - name: tuic-ext
+    type: tuic
+    server: tuic.example
+    port: 443
+    uuid: 11111111-1111-4111-8111-111111111111
+    password: secret
+    udp-relay-mode: quic
+    reduce-rtt: true
+    heartbeat: 25s
+  - name: anytls-ext
+    type: anytls
+    server: anytls.example
+    port: 443
+    password: secret
+    disable-reuse: true
+    padding-scheme:
+      - stop=2
+      - 0=20-40
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 2);
+    let tuic = nodes[0].tuic().unwrap();
+    assert_eq!(tuic.udp_relay_mode.as_deref(), Some("quic"));
+    assert!(tuic.zero_rtt);
+    assert_eq!(tuic.heartbeat_interval, Some(25));
+    let anytls = nodes[1].anytls().unwrap();
+    assert!(anytls.disable_reuse);
+    assert_eq!(anytls.padding_scheme.as_deref(), Some("stop=2\n0=20-40"));
+}

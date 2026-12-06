@@ -260,11 +260,15 @@ impl QuicConnState for TuicConnState {
 }
 
 impl TuicConnState {
-    fn new(conn: quinn::Connection) -> Self {
+    fn new(
+        conn: quinn::Connection,
+        udp_relay_mode: Option<&str>,
+        heartbeat_interval: Duration,
+    ) -> Self {
         let sessions: SessionMap = Arc::new(parking_lot::Mutex::new(HashMap::new()));
         let path_health = crate::quic::QuicPathHealth::new(&conn);
         let state = Self {
-            udp_over_stream: conn.max_datagram_size().is_none(),
+            udp_over_stream: udp_relay_mode == Some("quic") || conn.max_datagram_size().is_none(),
             conn: conn.clone(),
             sessions: Arc::clone(&sessions),
             next_session: AtomicU32::new(0),
@@ -290,7 +294,7 @@ impl TuicConnState {
             conn,
             open,
             last_activity,
-            HEARTBEAT_INTERVAL,
+            heartbeat_interval,
             CONN_IDLE_TIMEOUT,
             if state.udp_over_stream {
                 None
@@ -393,6 +397,8 @@ struct TuicClient {
     quic: QuicClient<TuicConnState>,
     uuid: [u8; 16],
     password: String,
+    udp_relay_mode: Option<String>,
+    heartbeat_interval: Duration,
 }
 
 #[async_trait]
@@ -420,12 +426,46 @@ impl TuicClient {
         connect_timeout: Duration,
     ) -> anyhow::Result<(quinn::Connection, Arc<TuicConnState>)> {
         let uuid = self.uuid;
-        let password = &self.password;
+        let password = self.password.clone();
+        let udp_relay_mode = self.udp_relay_mode.clone();
+        let heartbeat_interval = self.heartbeat_interval;
         self.quic
-            .connection_with_metrics(connect_timeout, move |conn| async move {
-                crate::quic::exporter_auth(&conn, &uuid, password, TUIC_VERSION, true, AUTH_GRACE)
+            .connection_with_metrics_0rtt(connect_timeout, move |conn, zero_rtt| async move {
+                if let Some(zero_rtt) = zero_rtt {
+                    let auth_conn = conn.clone();
+                    let _ = crate::runtime::spawn_owned(async move {
+                        let _ = tokio::time::timeout(connect_timeout, zero_rtt).await;
+                        if auth_conn.close_reason().is_none()
+                            && crate::quic::exporter_auth(
+                                &auth_conn,
+                                &uuid,
+                                &password,
+                                TUIC_VERSION,
+                                true,
+                                Duration::ZERO,
+                            )
+                            .await
+                            .is_err()
+                        {
+                            auth_conn.close(quinn::VarInt::from_u32(0), b"tuic auth failed");
+                        }
+                    });
+                } else {
+                    crate::quic::exporter_auth(
+                        &conn,
+                        &uuid,
+                        &password,
+                        TUIC_VERSION,
+                        true,
+                        AUTH_GRACE,
+                    )
                     .await?;
-                Ok(TuicConnState::new(conn))
+                }
+                Ok(TuicConnState::new(
+                    conn,
+                    udp_relay_mode.as_deref(),
+                    heartbeat_interval,
+                ))
             })
             .await
     }
@@ -475,10 +515,15 @@ impl TuicHandler {
         if alpn.is_empty() {
             alpn.push(b"tuic");
         }
+        let heartbeat_interval = Duration::from_secs(
+            tuic.heartbeat_interval
+                .unwrap_or(HEARTBEAT_INTERVAL.as_secs())
+                .max(1),
+        );
         let options = crate::quic::QuicClientOptions {
             congestion: Some(crate::quic::congestion_factory(tuic.congestion.as_deref())),
             // Keep both protocol and QUIC PING liveness in fallback mode.
-            keep_alive: Some(HEARTBEAT_INTERVAL),
+            keep_alive: Some(heartbeat_interval),
             stream_receive_window: Some(tuic.init_stream_recv_window.unwrap_or(8 << 20)),
             conn_receive_window: Some(tuic.init_conn_recv_window.unwrap_or(8 << 20)),
             disable_mtu_discovery: tuic.quic.disable_mtu_discovery,
@@ -488,9 +533,12 @@ impl TuicHandler {
         Ok(Arc::new(TuicClient {
             quic: QuicClient::new(node.host().to_string(), node.port, server_name, config)
                 .with_flow_control_profiles(profiles)
-                .with_max_udp_payload_size(tuic.quic.mtu.unwrap_or(1252)),
+                .with_max_udp_payload_size(tuic.quic.mtu.unwrap_or(1252))
+                .with_zero_rtt(tuic.zero_rtt),
             uuid: *uuid.as_bytes(),
             password,
+            udp_relay_mode: tuic.udp_relay_mode.clone(),
+            heartbeat_interval,
         }))
     }
 

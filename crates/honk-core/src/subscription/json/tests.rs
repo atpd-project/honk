@@ -704,3 +704,30 @@ fn sing_box_imports_hysteria2_hop_interval_max() {
     assert_eq!(hy2.hop_interval, Some(10));
     assert_eq!(hy2.hop_interval_max, Some(30));
 }
+
+#[test]
+fn sing_box_imports_tuic_and_anytls_extended_options() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {"type":"tuic","tag":"tuic-quic","server":"tuic.example","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","password":"secret","udp_relay_mode":"quic","zero_rtt_handshake":true,"heartbeat":"15s","tls":{"enabled":true}},
+              {"type":"tuic","tag":"tuic-uos","server":"tuic2.example","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","password":"secret","udp_over_stream":true,"tls":{"enabled":true}},
+              {"type":"anytls","tag":"anytls-ext","server":"anytls.example","server_port":443,"password":"secret","disable_reuse":true,"padding_scheme":["stop=2","0=32-32"],"tls":{"enabled":true}}
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 3);
+    let t1 = nodes[0].tuic().unwrap();
+    assert_eq!(t1.udp_relay_mode.as_deref(), Some("quic"));
+    assert!(t1.zero_rtt);
+    assert_eq!(t1.heartbeat_interval, Some(15));
+    assert_eq!(
+        nodes[1].tuic().unwrap().udp_relay_mode.as_deref(),
+        Some("quic")
+    );
+    let any = nodes[2].anytls().unwrap();
+    assert!(any.disable_reuse);
+    assert_eq!(any.padding_scheme.as_deref(), Some("stop=2\n0=32-32"));
+}

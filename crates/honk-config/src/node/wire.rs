@@ -171,6 +171,12 @@ struct FlatNode {
     #[serde(default)]
     tuic_alpn: Option<String>,
     #[serde(default)]
+    tuic_udp_relay_mode: Option<String>,
+    #[serde(default)]
+    tuic_zero_rtt: Option<bool>,
+    #[serde(default)]
+    tuic_heartbeat_interval: Option<u64>,
+    #[serde(default)]
     tuic_init_stream_recv_window: Option<u64>,
     #[serde(default)]
     tuic_init_conn_recv_window: Option<u64>,
@@ -186,6 +192,10 @@ struct FlatNode {
     anytls_idle_session_check_interval: Option<u64>,
     #[serde(default)]
     anytls_idle_session_timeout: Option<u64>,
+    #[serde(default)]
+    anytls_padding_scheme: Option<String>,
+    #[serde(default)]
+    anytls_disable_reuse: Option<bool>,
     #[serde(default)]
     snell_psk: Option<String>,
     #[serde(default)]
@@ -496,6 +506,15 @@ impl FlatNode {
         strip!(self.tuic_congestion.is_some() && !tuic, tuic_congestion);
         strip!(self.tuic_alpn.is_some() && !tuic, tuic_alpn);
         strip!(
+            self.tuic_udp_relay_mode.is_some() && !tuic,
+            tuic_udp_relay_mode
+        );
+        strip!(self.tuic_zero_rtt.is_some() && !tuic, tuic_zero_rtt);
+        strip!(
+            self.tuic_heartbeat_interval.is_some() && !tuic,
+            tuic_heartbeat_interval
+        );
+        strip!(
             self.tuic_init_stream_recv_window.is_some() && !tuic,
             tuic_init_stream_recv_window
         );
@@ -524,6 +543,14 @@ impl FlatNode {
         strip!(
             self.anytls_idle_session_timeout.is_some() && !anytls,
             anytls_idle_session_timeout
+        );
+        strip!(
+            self.anytls_padding_scheme.is_some() && !anytls,
+            anytls_padding_scheme
+        );
+        strip!(
+            self.anytls_disable_reuse.is_some() && !anytls,
+            anytls_disable_reuse
         );
 
         let snell = self.protocol == NodeProtocol::Snell;
@@ -750,6 +777,9 @@ impl FlatNode {
                 password: flat.tuic_password.take(),
                 congestion: flat.tuic_congestion.take(),
                 alpn: flat.tuic_alpn.take(),
+                udp_relay_mode: flat.tuic_udp_relay_mode.take(),
+                zero_rtt: flat.tuic_zero_rtt.unwrap_or(false),
+                heartbeat_interval: flat.tuic_heartbeat_interval,
                 init_stream_recv_window: flat.tuic_init_stream_recv_window,
                 init_conn_recv_window: flat.tuic_init_conn_recv_window,
                 quic: flat.take_quic(),
@@ -767,6 +797,8 @@ impl FlatNode {
                     min_idle_session: flat.anytls_min_idle_session,
                     idle_session_check_interval: flat.anytls_idle_session_check_interval,
                     idle_session_timeout: flat.anytls_idle_session_timeout,
+                    padding_scheme: flat.anytls_padding_scheme.take(),
+                    disable_reuse: flat.anytls_disable_reuse.unwrap_or(false),
                     tls,
                 })
             }
@@ -897,6 +929,12 @@ struct WireOptions<'a> {
     tuic_password: Option<&'a str>,
     tuic_congestion: Option<&'a str>,
     tuic_alpn: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tuic_udp_relay_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tuic_zero_rtt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tuic_heartbeat_interval: Option<u64>,
     tuic_init_stream_recv_window: Option<u64>,
     tuic_init_conn_recv_window: Option<u64>,
     juicity_uuid: Option<&'a str>,
@@ -905,6 +943,10 @@ struct WireOptions<'a> {
     anytls_min_idle_session: Option<usize>,
     anytls_idle_session_check_interval: Option<u64>,
     anytls_idle_session_timeout: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anytls_padding_scheme: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anytls_disable_reuse: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snell_psk: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1042,6 +1084,9 @@ impl<'a> WireOptions<'a> {
                 wire.tuic_password = config.password.as_deref();
                 wire.tuic_congestion = config.congestion.as_deref();
                 wire.tuic_alpn = config.alpn.as_deref();
+                wire.tuic_udp_relay_mode = config.udp_relay_mode.as_deref();
+                wire.tuic_zero_rtt = config.zero_rtt.then_some(true);
+                wire.tuic_heartbeat_interval = config.heartbeat_interval;
                 wire.tuic_init_stream_recv_window = config.init_stream_recv_window;
                 wire.tuic_init_conn_recv_window = config.init_conn_recv_window;
             }
@@ -1059,6 +1104,8 @@ impl<'a> WireOptions<'a> {
                 wire.anytls_min_idle_session = config.min_idle_session;
                 wire.anytls_idle_session_check_interval = config.idle_session_check_interval;
                 wire.anytls_idle_session_timeout = config.idle_session_timeout;
+                wire.anytls_padding_scheme = config.padding_scheme.as_deref();
+                wire.anytls_disable_reuse = config.disable_reuse.then_some(true);
                 wire.set_tls(&config.tls);
             }
             OutboundConfig::Snell(config) => {

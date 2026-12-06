@@ -525,16 +525,27 @@ pub(super) fn apply_protocol(
             apply_quic(&mut config.quic, query);
         }
         OutboundConfig::Tuic(config) => {
-            for value in query
-                .values("udp-relay-mode")
-                .chain(query.values("udp_relay_mode"))
-            {
-                if !matches!(value, "" | "native") {
-                    return Err(legacy(ConfigError::Parse(
-                        "unsupported TUIC UDP relay mode".into(),
-                    )));
-                }
-            }
+            config.udp_relay_mode = crate::options::vocab::tuic_udp_relay_mode(
+                query
+                    .values("udp-relay-mode")
+                    .chain(query.values("udp_relay_mode")),
+            )
+            .map_err(|reason| legacy(ConfigError::Parse(reason.into())))?
+            .map(str::to_owned);
+            config.zero_rtt = query
+                .get("reduce-rtt")
+                .or_else(|| query.get("reduce_rtt"))
+                .or_else(|| query.get("zero-rtt"))
+                .or_else(|| query.get("zero_rtt"))
+                .or_else(|| query.get("zero-rtt-handshake"))
+                .or_else(|| query.get("zero_rtt_handshake"))
+                .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+            config.heartbeat_interval = query
+                .get("heartbeat")
+                .or_else(|| query.get("heartbeat-interval"))
+                .or_else(|| query.get("heartbeat_interval"))
+                .and_then(|value| parse_duration_secs(value))
+                .filter(|secs| *secs > 0);
             config.init_stream_recv_window = query
                 .get("initStreamReceiveWindow")
                 .and_then(|value| value.parse().ok());
@@ -565,6 +576,16 @@ pub(super) fn apply_protocol(
                 .get("min_idle_session")
                 .and_then(|value| value.parse::<u16>().ok())
                 .map(usize::from);
+            config.padding_scheme = query
+                .get("padding-scheme")
+                .or_else(|| query.get("padding_scheme"))
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            config.disable_reuse = query
+                .get("disable-reuse")
+                .or_else(|| query.get("disable_reuse"))
+                .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
         }
         _ => {}
     }

@@ -366,6 +366,28 @@ impl Node {
         if let Some(config) = self.vless() {
             config.validate_fields()?;
         }
+        if let OutboundConfig::Tuic(config) = &self.outbound {
+            if let Some(mode) = config.udp_relay_mode.as_deref()
+                && !matches!(mode, "native" | "quic")
+            {
+                return Err(ValidationFailure::new(
+                    Some("tuic_udp_relay_mode"),
+                    "tuic: udp_relay_mode must be native or quic",
+                ));
+            }
+            if config.heartbeat_interval == Some(0) {
+                return Err(ValidationFailure::new(
+                    Some("tuic_heartbeat_interval"),
+                    "tuic: heartbeat interval must be positive",
+                ));
+            }
+        }
+        if let OutboundConfig::AnyTls(config) = &self.outbound
+            && let Some(scheme) = config.padding_scheme.as_deref()
+        {
+            validate_anytls_padding_scheme(scheme)
+                .map_err(|msg| ValidationFailure::new(Some("anytls_padding_scheme"), msg))?;
+        }
         let Some(tls) = self.tls() else { return Ok(()) };
         tls.validate_alpn()?;
         let reality = tls
@@ -418,6 +440,32 @@ impl Node {
     }
 }
 
+fn validate_anytls_padding_scheme(raw: &str) -> Result<(), &'static str> {
+    let mut stop = None;
+    let mut packet0 = None;
+    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some((key, value)) = line.split_once('=') else {
+            return Err("anytls: padding_scheme lines must be key=value");
+        };
+        if key == "stop" {
+            stop = Some(
+                value
+                    .parse::<u32>()
+                    .map_err(|_| "anytls: padding_scheme stop must be an unsigned integer")?,
+            );
+        } else if key == "0" {
+            packet0 = Some(value);
+        }
+    }
+    if stop.is_none() {
+        return Err("anytls: padding_scheme requires stop=<count>");
+    }
+    if packet0.is_some_and(|v| v.split(',').next().is_some_and(|p| p == "c")) {
+        return Err("anytls: padding_scheme packet 0 cannot start with check mark");
+    }
+    Ok(())
+}
+
 fn validate_chain_length(length: usize) -> Result<(), ValidationFailure> {
     if length < 2 {
         Err(ValidationFailure::new(
@@ -432,6 +480,32 @@ fn validate_chain_length(length: usize) -> Result<(), ValidationFailure> {
     } else {
         Ok(())
     }
+}
+
+fn validate_anytls_padding_scheme(raw: &str) -> Result<(), &'static str> {
+    let mut stop = None;
+    let mut packet0 = None;
+    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some((key, value)) = line.split_once('=') else {
+            return Err("anytls: padding_scheme lines must be key=value");
+        };
+        if key == "stop" {
+            stop = Some(
+                value
+                    .parse::<u32>()
+                    .map_err(|_| "anytls: padding_scheme stop must be an unsigned integer")?,
+            );
+        } else if key == "0" {
+            packet0 = Some(value);
+        }
+    }
+    if stop.is_none() {
+        return Err("anytls: padding_scheme requires stop=<count>");
+    }
+    if packet0.is_some_and(|v| v.split(',').next().is_some_and(|p| p == "c")) {
+        return Err("anytls: padding_scheme packet 0 cannot start with check mark");
+    }
+    Ok(())
 }
 
 fn validate_chain_hop_target(node: &Node, index: usize) -> Result<(), &'static str> {

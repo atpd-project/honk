@@ -441,17 +441,49 @@ fn run_prebind_loop(
                     })
                     .collect()
             });
+        let mut dae0_held = placeholder.filter(|_| has_daens).map(|placeholder| {
+            s.spawn(move || link_create(placeholder, dae0_ifindex, Direction::Ingress).ok())
+        });
+        // dae0peer only exists once daens setup has moved it into the namespace.
+        let mut dae0peer_held = placeholder
+            .zip(ctx.daens_setup.take_if(|_| placeholder.is_some()))
+            .map(|(placeholder, setup)| {
+                s.spawn(move || {
+                    let setup = join_daens_setup(setup);
+                    let link = setup.is_ok().then(|| {
+                        crate::daens::with_daens_netns("hold dae0peer_ingress", || {
+                            Ok(link_create(
+                                placeholder,
+                                dae0peer_ifindex,
+                                Direction::Ingress,
+                            )?)
+                        })
+                        .ok()
+                    });
+                    (setup, link.flatten())
+                })
+            });
         for msg in rx {
             match msg {
                 PrebindMsg::Dae0Ingress(fd) if has_daens => {
+                    let held = dae0_held.take();
                     dispatch(s, parallel, &mut running, &mut done, move || {
                         let t0 = std::time::Instant::now();
-                        let link = super::attach_internal_tc_fd(
-                            mode,
+                        let held = held.and_then(join_placeholder);
+                        let link = adopt_placeholder(
+                            held,
+                            placeholder,
                             &fd,
-                            "dae0_ingress",
-                            dae0_ifindex,
-                            false,
+                            super::InternalTcLink::TcxFd,
+                            || {
+                                super::attach_internal_tc_fd(
+                                    mode,
+                                    &fd,
+                                    "dae0_ingress",
+                                    dae0_ifindex,
+                                    false,
+                                )
+                            },
                         )
                         .map_err(|error| error.context("attach dae0_ingress"));
                         if link.is_ok() {
@@ -465,30 +497,41 @@ fn run_prebind_loop(
                 }
                 PrebindMsg::Dae0PeerIngress(fd) if has_daens => {
                     let daens_setup = ctx.daens_setup.take();
+                    let held = dae0peer_held.take();
                     dispatch(s, parallel, &mut running, &mut done, move || {
                         let t0 = std::time::Instant::now();
-                        let setup = daens_setup.map(|handle| {
-                            handle
-                                .join()
-                                .map_err(|_| {
-                                    anyhow::anyhow!("daens namespace setup thread panicked")
-                                })
-                                .and_then(|inner| inner)
-                        });
+                        let (setup, held) = match held {
+                            Some(held) => {
+                                let (setup, link) =
+                                    held.join().expect("eBPF placeholder link thread panicked");
+                                (Some(setup), link)
+                            }
+                            None => (daens_setup.map(join_daens_setup), None),
+                        };
                         let wait_ms = elapsed_ms(t0);
                         let link = setup.as_ref().is_none_or(Result::is_ok).then(|| {
                             let t0 = std::time::Instant::now();
-                            let link =
-                                crate::daens::with_daens_netns("attach dae0peer_ingress", || {
-                                    super::attach_internal_tc_fd(
-                                        mode,
-                                        &fd,
-                                        "dae0peer_ingress",
-                                        dae0peer_ifindex,
-                                        true,
+                            let link = adopt_placeholder(
+                                held,
+                                placeholder,
+                                &fd,
+                                super::InternalTcLink::TcxFd,
+                                || {
+                                    crate::daens::with_daens_netns(
+                                        "attach dae0peer_ingress",
+                                        || {
+                                            super::attach_internal_tc_fd(
+                                                mode,
+                                                &fd,
+                                                "dae0peer_ingress",
+                                                dae0peer_ifindex,
+                                                true,
+                                            )
+                                        },
                                     )
-                                })
-                                .map_err(|error| error.context("attach dae0peer_ingress"));
+                                },
+                            )
+                            .map_err(|error| error.context("attach dae0peer_ingress"));
                             if link.is_ok() {
                                 tracing::info!(
                                     daens_wait_ms = format_args!("{wait_ms:.1}"),
@@ -513,22 +556,11 @@ fn run_prebind_loop(
                         let held = held.remove(&index);
                         dispatch(s, parallel, &mut running, &mut done, move || {
                             let t0 = std::time::Instant::now();
-                            let held = held.and_then(|link| {
-                                link.join().expect("eBPF placeholder link thread panicked")
-                            });
-                            let created = match (held, placeholder) {
-                                (Some(link), Some(placeholder))
-                                    if link_update(
-                                        link.as_raw_fd(),
-                                        fd.as_raw_fd(),
-                                        placeholder.as_raw_fd(),
-                                    )
-                                    .is_ok() =>
-                                {
-                                    Ok(OwnedLink::Tcx(link))
-                                }
-                                _ => link_with_fd(mode, &fd, binding),
-                            };
+                            let held = held.and_then(join_placeholder);
+                            let created =
+                                adopt_placeholder(held, placeholder, &fd, OwnedLink::Tcx, || {
+                                    link_with_fd(mode, &fd, binding)
+                                });
                             tracing::debug!(
                                 program = binding.program.name(),
                                 interface = %binding.interface,
@@ -544,8 +576,12 @@ fn run_prebind_loop(
         }
         // A program that never verified leaves its placeholder link unclaimed;
         // closing it detaches the placeholder.
-        for link in held.into_values() {
+        for link in held.into_values().chain(dae0_held) {
             drop(link.join());
+        }
+        if let Some(held) = dae0peer_held {
+            let (setup, _) = held.join().expect("eBPF placeholder link thread panicked");
+            done.push(PrebindDone::Dae0Peer(Some(setup), None));
         }
         done.extend(
             running
@@ -576,6 +612,39 @@ fn run_prebind_loop(
     result.failed = report.failed;
     result.topology_changed = report.topology_changed;
     result
+}
+
+fn join_daens_setup(handle: std::thread::JoinHandle<anyhow::Result<()>>) -> anyhow::Result<()> {
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))
+        .and_then(|inner| inner)
+}
+
+fn join_placeholder(link: std::thread::ScopedJoinHandle<'_, Option<OwnedFd>>) -> Option<OwnedFd> {
+    link.join().expect("eBPF placeholder link thread panicked")
+}
+
+/// Swaps `program` into a held placeholder link in place, without another RCU
+/// grace period; with no placeholder, or if the swap fails, attaches afresh.
+fn adopt_placeholder<T>(
+    held: Option<OwnedFd>,
+    placeholder: Option<&OwnedFd>,
+    program: &OwnedFd,
+    wrap: impl FnOnce(OwnedFd) -> T,
+    attach: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    if let (Some(link), Some(placeholder)) = (held, placeholder)
+        && link_update(
+            link.as_raw_fd(),
+            program.as_raw_fd(),
+            placeholder.as_raw_fd(),
+        )
+        .is_ok()
+    {
+        return Ok(wrap(link));
+    }
+    attach()
 }
 
 fn dispatch<'scope>(

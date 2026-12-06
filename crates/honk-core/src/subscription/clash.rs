@@ -211,12 +211,15 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         ),
         "encryption settings are unsupported for this protocol",
     )?;
+    if !matches!(protocol, NodeProtocol::VLess | NodeProtocol::VMess)
+        && has_active_for_key(mapping, &["packet-encoding", "packet_encoding"])
+    {
+        return Err("packet encoding is unsupported for this protocol");
+    }
     if protocol != NodeProtocol::VLess
         && has_active_for_key(
             mapping,
             &[
-                "packet-encoding",
-                "packet_encoding",
                 "packet-addr",
                 "packet_addr",
                 "xudp",

@@ -2073,6 +2073,7 @@ fn shadowrocket_vmess_uot_requires_explicit_encoding() {
     for (query, uot, udp) in [
         ("udp=1", false, false),
         ("packetEncoding=none", false, false),
+        ("packetEncoding=xudp", false, true),
         ("packetEncoding=uot-v2", true, true),
         ("packetEncoding=uot-v2&udp=1&udp=1", true, true),
         ("packetEncoding=uot-v2&udp=1&udp=true", true, true),
@@ -2089,7 +2090,6 @@ fn shadowrocket_vmess_uot_requires_explicit_encoding() {
         );
     }
     for query in [
-        "packetEncoding=xudp",
         "packetEncoding=auto",
         "udp=2",
         "udp=1&udp=0",
@@ -2179,8 +2179,8 @@ fn shadowrocket_vmess_rejects_bad_authorities_and_conflicts() {
         "security=reality",
         "security=reality&encryption=auto",
         "tls=1&pbk=active-reality-key",
-        "encryption=chacha20-poly1305",
-        "scy=none",
+        "encryption=aes-128-cfb",
+        "scy=aes-128-cfb",
     ] {
         assert!(
             Node::from_share_link(&format!("vmess://{}?{query}", b64(valid))).is_err(),

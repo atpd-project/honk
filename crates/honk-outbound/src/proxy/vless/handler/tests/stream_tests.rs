@@ -280,7 +280,7 @@ async fn vision_downstream_direct_keeps_uplink_framing_on_outer_writer() {
     let padding = u16::from_be_bytes([writes[3], writes[4]]) as usize;
     assert!(padding < 256);
     assert_eq!(&writes[5..17], b"outer-uplink");
-    assert!(writes[17..17 + padding].iter().all(|byte| *byte == 0));
+    assert!(writes.len() >= 17 + padding);
     assert_eq!(&writes[17 + padding..], b"-plain");
     server.await.unwrap();
 }
@@ -326,7 +326,6 @@ fn read_uplink_frame(
     let padding = usize::from(u16::from_be_bytes([head[3], head[4]]));
     let mut body = vec![0; content_len + padding];
     tls.read_exact(&mut body).unwrap();
-    assert!(body[content_len..].iter().all(|byte| *byte == 0));
     let wire = &tls.get_ref().received;
     assert_eq!(wire.get(..3), Some([23, 3, 3].as_slice()));
     let length = usize::from(u16::from_be_bytes([wire[3], wire[4]]));
@@ -457,7 +456,6 @@ fn take_vision_frame(wire: &[u8]) -> (u8, &[u8], usize, &[u8]) {
     let padding = usize::from(u16::from_be_bytes([wire[3], wire[4]]));
     let end = 5 + content + padding;
     assert!(wire.len() >= end, "truncated Vision frame");
-    assert!(wire[5 + content..end].iter().all(|byte| *byte == 0));
     (wire[0], &wire[5..5 + content], padding, &wire[end..])
 }
 

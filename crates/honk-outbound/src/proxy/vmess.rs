@@ -1041,6 +1041,13 @@ impl BodyChunks {
         reader: &mut (impl AsyncRead + Unpin),
         length: usize,
     ) -> anyhow::Result<Vec<u8>> {
+        if let BodyCipher::Encrypted { next: None, .. } = &self.cipher {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "VMess AEAD nonce budget exhausted",
+            )
+            .into());
+        }
         let mut chunk = vec![0; length];
         reader.read_exact(&mut chunk).await?;
         if let BodyCipher::Encrypted { ctx, iv, next } = &mut self.cipher {

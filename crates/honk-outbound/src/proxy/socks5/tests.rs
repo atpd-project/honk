@@ -886,5 +886,31 @@ async fn target_refusals_are_scoped_only_to_valid_connect_replies() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn socks5_handshake_honors_custom_connect_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _accepted = listener.accept().await;
+        std::future::pending::<()>().await;
+    });
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let custom = std::time::Duration::from_secs(12);
+    let fut = Socks5Handler::handshake_with_timeout(
+        &mut stream,
+        "192.0.2.1:80".parse().unwrap(),
+        None,
+        None,
+        None,
+        custom,
+    );
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(8), fut).await;
+    assert!(
+        outcome.is_err(),
+        "12s connect_timeout must not fire at 8s (would indicate old 5s hardcode)"
+    );
+}
+
 mod connect;
 mod shared_source;

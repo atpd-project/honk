@@ -59,7 +59,66 @@ impl Socks5Handler {
         Ok(request)
     }
 
-    /// Perform full SOCKS5 handshake.
+    async fn negotiate_auth<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
+        stream: &mut S,
+        username: Option<&str>,
+        password: Option<&str>,
+        flush_after_write: bool,
+        auth_failed_msg: &'static str,
+    ) -> anyhow::Result<()> {
+        let greeting: &[u8] = if username.is_some() && password.is_some() {
+            &[SOCKS5_VERSION, 2, METHOD_NO_AUTH, METHOD_USERNAME_PASSWORD]
+        } else {
+            &[SOCKS5_VERSION, 1, METHOD_NO_AUTH]
+        };
+        stream.write_all(greeting).await?;
+        if flush_after_write {
+            // A tunneled carrier may buffer writes until flushed; a TCP
+            // flush is a no-op.
+            stream.flush().await?;
+        }
+
+        // Read: VER(1) | METHOD(1)
+        let mut response = [0u8; 2];
+        stream.read_exact(&mut response).await?;
+
+        if response[0] != SOCKS5_VERSION {
+            anyhow::bail!("SOCKS5: unsupported server version {}", response[0]);
+        }
+
+        match response[1] {
+            METHOD_NO_AUTH => {}
+            METHOD_USERNAME_PASSWORD => {
+                // Perform username/password auth (RFC 1929)
+                let user = username.unwrap_or("");
+                let pass = password.unwrap_or("");
+
+                // Send: VER(1) | ULEN(1) | UNAME(ULEN) | PLEN(1) | PASSWD(PLEN)
+                let auth_req = Self::username_password_auth_request(user, pass)?;
+                stream.write_all(&auth_req).await?;
+                if flush_after_write {
+                    stream.flush().await?;
+                }
+
+                // Read: VER(1) | STATUS(1)
+                let mut auth_resp = [0u8; 2];
+                stream.read_exact(&mut auth_resp).await?;
+
+                if auth_resp[1] != 0x00 {
+                    anyhow::bail!("{auth_failed_msg}");
+                }
+            }
+            METHOD_NO_ACCEPTABLE => {
+                anyhow::bail!("SOCKS5: no acceptable authentication method");
+            }
+            m => {
+                anyhow::bail!("SOCKS5: unexpected auth method 0x{:02x}", m);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     async fn handshake<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
         stream: &mut S,
         target: SocketAddr,
@@ -67,52 +126,35 @@ impl Socks5Handler {
         username: Option<&str>,
         password: Option<&str>,
     ) -> anyhow::Result<()> {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let greeting: &[u8] = if username.is_some() && password.is_some() {
-                &[SOCKS5_VERSION, 2, METHOD_NO_AUTH, METHOD_USERNAME_PASSWORD]
-            } else {
-                &[SOCKS5_VERSION, 1, METHOD_NO_AUTH]
-            };
-            stream.write_all(greeting).await?;
-            // A tunneled carrier may buffer writes until flushed; a TCP
-            // flush is a no-op.
-            stream.flush().await?;
+        Self::handshake_with_timeout(
+            stream,
+            target,
+            target_domain,
+            username,
+            password,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+    }
 
-            // Read: VER(1) | METHOD(1)
-            let mut response = [0u8; 2];
-            stream.read_exact(&mut response).await?;
-
-            if response[0] != SOCKS5_VERSION {
-                anyhow::bail!("SOCKS5: unsupported server version {}", response[0]);
-            }
-
-            match response[1] {
-                METHOD_NO_AUTH => {}
-                METHOD_USERNAME_PASSWORD => {
-                    // Perform username/password auth (RFC 1929)
-                    let user = username.unwrap_or("");
-                    let pass = password.unwrap_or("");
-
-                    // Send: VER(1) | ULEN(1) | UNAME(ULEN) | PLEN(1) | PASSWD(PLEN)
-                    let auth_req = Self::username_password_auth_request(user, pass)?;
-                    stream.write_all(&auth_req).await?;
-                    stream.flush().await?;
-
-                    // Read: VER(1) | STATUS(1)
-                    let mut auth_resp = [0u8; 2];
-                    stream.read_exact(&mut auth_resp).await?;
-
-                    if auth_resp[1] != 0x00 {
-                        anyhow::bail!("SOCKS5: authentication failed (status {})", auth_resp[1]);
-                    }
-                }
-                METHOD_NO_ACCEPTABLE => {
-                    anyhow::bail!("SOCKS5: no acceptable authentication method");
-                }
-                m => {
-                    anyhow::bail!("SOCKS5: unexpected auth method 0x{:02x}", m);
-                }
-            }
+    /// Perform full SOCKS5 handshake bounded by `connect_timeout`.
+    async fn handshake_with_timeout<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
+        stream: &mut S,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        username: Option<&str>,
+        password: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<()> {
+        tokio::time::timeout(connect_timeout, async {
+            Self::negotiate_auth(
+                stream,
+                username,
+                password,
+                true,
+                "SOCKS5: authentication failed",
+            )
+            .await?;
 
             // Build request: VER | CMD | RSV | ATYP | DST.ADDR | DST.PORT
             let mut request = Vec::with_capacity(6 + 256);
@@ -230,56 +272,48 @@ impl Socks5Handler {
         .map_err(|_| anyhow::anyhow!("SOCKS5 handshake timed out"))?
     }
 
-    /// Perform SOCKS5 UDP ASSOCIATE handshake (RFC 1928 Section 6).
-    /// Returns the relay address where UDP datagrams should be sent.
-    /// The TCP control connection must be kept alive for the UDP relay to work.
+    #[cfg(test)]
     async fn udp_associate(
         stream: &mut tokio::net::TcpStream,
         username: Option<&str>,
         password: Option<&str>,
     ) -> anyhow::Result<SocketAddr> {
-        // The TCP path bounds the same exchange at `handshake`; without a
-        // deadline here a peer that accepts the connection and then goes
-        // silent leaves this await pending, and the caller only bounds the
+        Self::udp_associate_with_timeout(
+            stream,
+            username,
+            password,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+    }
+
+    /// Perform SOCKS5 UDP ASSOCIATE handshake (RFC 1928 Section 6).
+    /// Returns the relay address where UDP datagrams should be sent.
+    /// The TCP control connection must be kept alive for the UDP relay to work.
+    async fn udp_associate_with_timeout(
+        stream: &mut tokio::net::TcpStream,
+        username: Option<&str>,
+        password: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<SocketAddr> {
+        // The TCP path bounds the same exchange at `handshake_with_timeout`;
+        // without a deadline here a peer that accepts the connection and then
+        // goes silent leaves this await pending, and the caller only bounds the
         // connect that precedes it.
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let greeting: &[u8] = if username.is_some() && password.is_some() {
-                &[SOCKS5_VERSION, 2, METHOD_NO_AUTH, METHOD_USERNAME_PASSWORD]
-            } else {
-                &[SOCKS5_VERSION, 1, METHOD_NO_AUTH]
-            };
-            stream.write_all(greeting).await?;
-
-            let mut response = [0u8; 2];
-            stream.read_exact(&mut response).await?;
-
-            if response[0] != SOCKS5_VERSION {
-                anyhow::bail!("SOCKS5: unsupported server version {}", response[0]);
-            }
-
-            match response[1] {
-                METHOD_NO_AUTH => {}
-                METHOD_USERNAME_PASSWORD => {
-                    let user = username.unwrap_or("");
-                    let pass = password.unwrap_or("");
-                    let auth_req = Self::username_password_auth_request(user, pass)?;
-                    stream.write_all(&auth_req).await?;
-
-                    let mut auth_resp = [0u8; 2];
-                    stream.read_exact(&mut auth_resp).await?;
-                    if auth_resp[1] != 0x00 {
-                        anyhow::bail!("SOCKS5: authentication failed");
-                    }
-                }
-                METHOD_NO_ACCEPTABLE => anyhow::bail!("SOCKS5: no acceptable auth method"),
-                m => anyhow::bail!("SOCKS5: unexpected auth method 0x{:02x}", m),
-            }
-            Ok::<(), anyhow::Error>(())
-        })
+        tokio::time::timeout(
+            connect_timeout,
+            Self::negotiate_auth(
+                stream,
+                username,
+                password,
+                false,
+                "SOCKS5: authentication failed",
+            ),
+        )
         .await
         .map_err(|_| anyhow::anyhow!("SOCKS5 UDP: negotiation timed out"))??;
 
-        let relay_addr = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let relay_addr = tokio::time::timeout(connect_timeout, async {
             // VER | CMD=0x03 | RSV | ATYP=0x01 | BND.ADDR=0.0.0.0 | BND.PORT=0
             let request = [
                 SOCKS5_VERSION,
@@ -372,10 +406,11 @@ impl Socks5Handler {
         debug!("SOCKS5 UDP: connecting control channel to {}", addr);
         let mut control = crate::util::connect_outbound(&addr, connect_timeout).await?;
         let config = node.socks5().unwrap();
-        let relay_addr = Self::udp_associate(
+        let relay_addr = Self::udp_associate_with_timeout(
             &mut control,
             config.username.as_deref(),
             config.password.as_deref(),
+            connect_timeout,
         )
         .await?;
 
@@ -681,18 +716,19 @@ impl TcpOutbound for Socks5Handler {
         target: SocketAddr,
         target_domain: Option<&str>,
         mut stream: TcpStream,
-        _connect_timeout: std::time::Duration,
+        connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
         let config = node.socks5().unwrap();
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
-        Self::handshake(
+        Self::handshake_with_timeout(
             &mut stream,
             target,
             target_domain,
             config.username.as_deref(),
             config.password.as_deref(),
+            connect_timeout,
         )
         .await?;
         Ok(ProxyStream {
@@ -708,15 +744,16 @@ impl TcpOutbound for Socks5Handler {
         mut carrier: Box<dyn AsyncReadWrite>,
         target: SocketAddr,
         target_domain: Option<&str>,
-        _options: TunnelDialOptions,
+        options: TunnelDialOptions,
     ) -> anyhow::Result<ProxyStream> {
         let config = runtime.node.socks5().unwrap();
-        Self::handshake(
+        Self::handshake_with_timeout(
             &mut carrier,
             target,
             target_domain,
             config.username.as_deref(),
             config.password.as_deref(),
+            options.connect_timeout,
         )
         .await?;
         Ok(ProxyStream {

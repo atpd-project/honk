@@ -9,7 +9,7 @@ use std::task::{Context, Poll, ready};
 use crate::transport_quality::RawObserver;
 use crate::transport_quality::tcp::ObservedTcp;
 use bytes::{Buf, BufMut, BytesMut};
-use rand::RngExt as _;
+use rand::{Rng as _, RngExt as _};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 
@@ -405,7 +405,11 @@ fn encode_frame(out: &mut BytesMut, terminal: Terminal, content: &[u8], long_pad
     out.put_u16(content.len() as u16);
     out.put_u16(padding as u16);
     out.put_slice(content);
-    out.resize(out.len() + padding, 0);
+    if padding > 0 {
+        let pad_start = out.len();
+        out.resize(pad_start + padding, 0);
+        rng.fill_bytes(&mut out[pad_start..]);
+    }
 }
 
 impl<S> VisionStream<S> {
@@ -914,5 +918,18 @@ mod tests {
 
         assert_eq!(output, b"framed-buffered-direct");
         assert!(direct_polls.load(Ordering::Relaxed) > 1);
+    }
+
+    #[test]
+    fn encode_frame_fills_random_padding_bytes() {
+        let mut a = BytesMut::new();
+        let mut b = BytesMut::new();
+        encode_frame(&mut a, Terminal::Continue, b"hi", true);
+        encode_frame(&mut b, Terminal::Continue, b"hi", true);
+        let pad_a = &a[5 + 2..];
+        let pad_b = &b[5 + 2..];
+        assert!(pad_a.len() >= 898);
+        assert!(pad_a.iter().any(|&byte| byte != 0));
+        assert_ne!(pad_a, pad_b);
     }
 }

@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 
 const SERVER_ALPN: &[u8] = b"\x02h2\x08http/1.1\x04acme\x04x\x02h2";
 const ALPS_OLD_CODEPOINT: u16 = 0x4469;
+const ALPS_NEW_CODEPOINT: u16 = 0x44cd;
 
 static TLS_MODE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -36,6 +37,7 @@ fn tunnel_dial_options_accept_external_struct_literals() {
 struct ObservedHello {
     alpn: Option<Vec<u8>>,
     alps: Option<Vec<u8>>,
+    alps_new: Option<Vec<u8>>,
 }
 
 struct ObservedHandshake {
@@ -68,6 +70,9 @@ fn server_acceptor(cert: &str, key: &str) -> (SslAcceptor, Arc<Mutex<ObservedHel
             .map(<[u8]>::to_vec);
         observed.alps = client_hello
             .get_extension(ExtensionType::from(ALPS_OLD_CODEPOINT))
+            .map(<[u8]>::to_vec);
+        observed.alps_new = client_hello
+            .get_extension(ExtensionType::from(ALPS_NEW_CODEPOINT))
             .map(<[u8]>::to_vec);
         Ok(())
     });
@@ -204,6 +209,19 @@ async fn connector_applies_explicit_alpn_and_preserves_profile_defaults() {
     assert_eq!(
         chrome_websocket.selected.as_deref(),
         Some(b"http/1.1".as_slice())
+    );
+}
+
+#[tokio::test]
+async fn chrome_133_imitate_selects_new_alps_codepoint() {
+    let _mode_lock = TLS_MODE_LOCK.lock().await;
+    honk_outbound::tls::set_utls_imitate("chrome_133");
+    let observed = observe("utls", "tcp", &["h2"]).await;
+    honk_outbound::tls::set_utls_imitate("chrome_auto");
+    assert_eq!(observed.hello.alps, None);
+    assert_eq!(
+        observed.hello.alps_new.as_deref(),
+        Some(b"\0\x03\x02h2".as_slice())
     );
 }
 

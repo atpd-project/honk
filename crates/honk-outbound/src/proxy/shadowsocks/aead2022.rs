@@ -383,6 +383,9 @@ pub(crate) struct Ss2022UdpSession {
     next_packet_id: u64,
     /// AES methods: AEAD keyed with `SessionKey(last psk, session_id)`.
     send_cipher: Option<AeadCipher>,
+    /// Precomputed AES-ECB block ciphers for header and EIH encryption/decryption
+    /// (indexed parallel to `method.psks`).
+    header_blocks: Vec<AesBlock>,
     /// chacha method: XChaCha20-Poly1305 keyed directly with the PSK.
     xchacha_cipher: Option<AeadCipher>,
     /// chacha method nonce/session-id source.
@@ -394,22 +397,28 @@ pub(crate) struct Ss2022UdpSession {
 
 impl Ss2022UdpSession {
     pub(crate) fn new(method: Ss2022Method) -> anyhow::Result<Self> {
-        let (session_id, send_cipher, xchacha_cipher, xof) = if method.is_chacha() {
+        let (session_id, send_cipher, header_blocks, xchacha_cipher, xof) = if method.is_chacha() {
             let mut xof = Blake3Xof::new();
             let session_id = xof.next_u64();
             let cipher = AeadCipher::new_xchacha20(method.encryption_psk())?;
-            (session_id, None, Some(cipher), Some(xof))
+            (session_id, None, Vec::new(), Some(cipher), Some(xof))
         } else {
             let session_id = rand::rng().random::<u64>();
             let subkey = method.session_subkey(&session_id.to_be_bytes());
             let cipher = method.aead(&subkey)?;
-            (session_id, Some(cipher), None, None)
+            let header_blocks = method
+                .psks
+                .iter()
+                .map(|psk| AesBlock::new(psk))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            (session_id, Some(cipher), header_blocks, None, None)
         };
         Ok(Self {
             method,
             session_id,
             next_packet_id: 0,
             send_cipher,
+            header_blocks,
             xchacha_cipher,
             xof,
             remote_session: None,
@@ -492,7 +501,7 @@ impl Ss2022UdpSession {
         // Separate header encrypted with the *first* psk (the server's
         // identity psk in multi-user deployments).
         let mut enc_header = plain_header;
-        AesBlock::new(&self.method.psks[0])?.encrypt(&mut enc_header);
+        self.header_blocks[0].encrypt(&mut enc_header);
         out.extend_from_slice(&enc_header);
         // UDP EIH blocks: AES-ECB(psk_i, psk_hashes[i] XOR plain_header).
         for i in 0..self.method.psks.len().saturating_sub(1) {
@@ -500,7 +509,7 @@ impl Ss2022UdpSession {
             for j in 0..16 {
                 block_data[j] = self.method.psk_hashes[i][j] ^ plain_header[j];
             }
-            AesBlock::new(&self.method.psks[i])?.encrypt(&mut block_data);
+            self.header_blocks[i].encrypt(&mut block_data);
             out.extend_from_slice(&block_data);
         }
         out.extend_from_slice(&sealed);
@@ -537,7 +546,10 @@ impl Ss2022UdpSession {
             anyhow::bail!("UDP packet too short");
         }
         let mut plain_header: [u8; 16] = packet[..16].try_into().unwrap();
-        AesBlock::new(self.method.encryption_psk())?.decrypt(&mut plain_header);
+        self.header_blocks
+            .last()
+            .expect("AES method has encryption PSK")
+            .decrypt(&mut plain_header);
         let server_session_id = u64::from_be_bytes(plain_header[..8].try_into().unwrap());
         let server_packet_id = u64::from_be_bytes(plain_header[8..].try_into().unwrap());
         let slot = self.server_packet_slot(server_session_id, server_packet_id, now)?;

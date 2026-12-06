@@ -266,7 +266,9 @@ impl RealEbpfBackend {
             }
             let elf_t0 = std::time::Instant::now();
             prep_ms.get_or_insert((elf_t0 - prep_t0).as_secs_f64() * 1000.0);
+            let paused = held.as_ref().map(bindings::HeldLinks::pause);
             let mut bpf = loader.load(obj)?;
+            drop(paused);
             let elf_end = std::time::Instant::now();
             elf_load_ms += (elf_end - elf_t0).as_secs_f64() * 1000.0;
             drop(loader);

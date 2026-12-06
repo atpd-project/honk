@@ -147,6 +147,7 @@ type HeldLink = std::sync::mpsc::Receiver<Option<OwnedFd>>;
 /// thread, and every link nobody received is closed, detaching its placeholder.
 pub(super) struct HeldLinks {
     placeholder: std::sync::Arc<OwnedFd>,
+    paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     dae0: Option<HeldLink>,
     dae0peer: Option<std::sync::mpsc::Receiver<(anyhow::Result<()>, Option<OwnedFd>)>>,
     bindings: Vec<Option<HeldLink>>,
@@ -154,8 +155,9 @@ pub(super) struct HeldLinks {
 }
 
 impl HeldLinks {
-    /// Starts creating placeholder links for `dae0`, then `dae0peer` once
-    /// `daens_setup` finishes (which this takes), then every binding.
+    /// Starts creating placeholder links for `dae0`, then every binding, with
+    /// `dae0peer` between them as soon as `daens_setup` (which this takes)
+    /// finishes.
     pub(super) fn spawn(
         dae0_ifindex: u32,
         dae0peer_ifindex: u32,
@@ -178,12 +180,18 @@ impl HeldLinks {
             })
             .unzip();
         let hold = std::sync::Arc::clone(&placeholder);
+        let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate = std::sync::Arc::clone(&paused);
         let thread = std::thread::Builder::new()
             .name("honk-tcx-hold".into())
             .spawn(move || {
-                let create = |ifindex, direction| link_create(&hold, ifindex, direction).ok();
-                if let Some(setup) = setup {
-                    let _ = dae0_tx.send(create(dae0_ifindex, Direction::Ingress));
+                let create = |ifindex, direction| {
+                    while gate.load(std::sync::atomic::Ordering::Acquire) {
+                        std::thread::park();
+                    }
+                    link_create(&hold, ifindex, direction).ok()
+                };
+                let hold_peer = |setup| {
                     let setup = join_daens_setup(setup);
                     let link = setup.is_ok().then(|| {
                         crate::daens::with_daens_netns("hold dae0peer_ingress", || {
@@ -193,24 +201,60 @@ impl HeldLinks {
                         .flatten()
                     });
                     let _ = peer_tx.send((setup, link.flatten()));
+                };
+                let mut setup = setup;
+                if setup.is_some() {
+                    let _ = dae0_tx.send(create(dae0_ifindex, Direction::Ingress));
                 }
                 for (ifindex, direction, tx) in targets {
+                    if let Some(ready) = setup.take_if(|setup| setup.is_finished()) {
+                        hold_peer(ready);
+                    }
                     let _ = tx.send(create(ifindex, direction));
+                }
+                if let Some(setup) = setup {
+                    hold_peer(setup);
                 }
             })
             .expect("spawn TCX placeholder thread");
         Some(Self {
             placeholder,
+            paused,
             dae0: has_daens.then_some(dae0),
             dae0peer: has_daens.then_some(dae0peer),
             bindings: receivers,
             thread: Some(thread),
         })
     }
+
+    /// Holds new link creates back until the guard drops: a TCX attach during
+    /// the ELF load slowed the load by about 7 ms.
+    pub(super) fn pause(&self) -> impl Drop + '_ {
+        self.paused
+            .store(true, std::sync::atomic::Ordering::Release);
+        PauseGuard(self)
+    }
+
+    fn resume(&self) {
+        self.paused
+            .store(false, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
+struct PauseGuard<'a>(&'a HeldLinks);
+
+impl Drop for PauseGuard<'_> {
+    fn drop(&mut self) {
+        self.0.resume();
+    }
 }
 
 impl Drop for HeldLinks {
     fn drop(&mut self) {
+        self.resume();
         self.dae0 = None;
         self.dae0peer = None;
         self.bindings.clear();

@@ -2089,6 +2089,8 @@ fn node_schema_field(field: &str) -> Option<&'static str> {
         "reality_public_key" => "reality_public_key",
         "reality_short_id" => "reality_short_id",
         "reality_spider_x" => "reality_spider_x",
+        "reality_mldsa65_verify" => "reality_mldsa65_verify",
+        "reality_cipher_suites" => "reality_cipher_suites",
         "flow" => "flow",
         "network" => "network",
         "ws_path" => "ws_path",

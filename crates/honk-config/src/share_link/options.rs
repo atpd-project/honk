@@ -210,7 +210,7 @@ pub(super) fn apply_tls(
         Some(_) if !shadowrocket_vmess => Some(true),
         _ => None,
     };
-    let reality_fields = ["pbk", "sid", "spx"]
+    let reality_fields = ["pbk", "sid", "spx", "pqv"]
         .iter()
         .any(|key| query.contains_key(key));
     let reality = security == Some("reality") || reality_fields;
@@ -313,6 +313,7 @@ pub(super) fn apply_tls(
                     .cloned()
                     .unwrap_or_else(|| "/".to_string()),
             );
+            tls.reality_mldsa65_verify = query.get("pqv").cloned();
         }
     }
     Ok(())

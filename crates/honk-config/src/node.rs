@@ -231,6 +231,9 @@ impl Node {
     /// Canonicalize stream transports at every adapter boundary before
     /// deriving identity.
     pub fn normalize_stream_transport(&mut self) -> Result<(), (&'static str, &'static str)> {
+        if let Some(tls) = self.tls_mut() {
+            tls.normalize_reality();
+        }
         if let Some(transport) = self.transport_mut() {
             transport.normalize()?;
         }

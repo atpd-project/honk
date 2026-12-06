@@ -1,10 +1,53 @@
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
+use base64::engine::general_purpose;
+
 use super::headers;
 use super::validation::ValidationFailure;
 use crate::types::NodeProtocol;
 
 use super::{VlessConfig, identity_field};
+
+pub const MLDSA65_VERIFY_KEY_LEN: usize = 1952;
+
+/// Decode an encoded REALITY ML-DSA-65 verification key (`pqv`) into 1952 bytes.
+pub fn decode_reality_mldsa65_verify(encoded: &str) -> Option<[u8; MLDSA65_VERIFY_KEY_LEN]> {
+    let encoded = encoded.trim();
+    for engine in [
+        &general_purpose::URL_SAFE_NO_PAD,
+        &general_purpose::URL_SAFE,
+        &general_purpose::STANDARD_NO_PAD,
+        &general_purpose::STANDARD,
+    ] {
+        if let Ok(bytes) = engine.decode(encoded)
+            && let Ok(key) = <[u8; MLDSA65_VERIFY_KEY_LEN]>::try_from(bytes.as_slice())
+        {
+            return Some(key);
+        }
+    }
+    None
+}
+
+/// Map a canonical TLS 1.3 cipher suite name supported by BoringSSL REALITY.
+pub fn reality_cipher_suite_id(name: &str) -> Option<u16> {
+    match name.trim().to_ascii_uppercase().as_str() {
+        "TLS_AES_128_GCM_SHA256" => Some(0x1301),
+        "TLS_AES_256_GCM_SHA384" => Some(0x1302),
+        "TLS_CHACHA20_POLY1305_SHA256" => Some(0x1303),
+        _ => None,
+    }
+}
+
+/// Return the canonical uppercase TLS 1.3 cipher suite name if supported.
+pub fn canonical_reality_cipher_suite(name: &str) -> Option<&'static str> {
+    match reality_cipher_suite_id(name)? {
+        0x1301 => Some("TLS_AES_128_GCM_SHA256"),
+        0x1302 => Some("TLS_AES_256_GCM_SHA384"),
+        0x1303 => Some("TLS_CHACHA20_POLY1305_SHA256"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TlsOptions {
@@ -17,6 +60,8 @@ pub struct TlsOptions {
     pub reality_public_key: Option<String>,
     pub reality_short_id: Option<String>,
     pub reality_spider_x: Option<String>,
+    pub reality_mldsa65_verify: Option<String>,
+    pub reality_cipher_suites: Vec<String>,
     pub pin_sha256: Option<String>,
     pub alpn: Vec<String>,
 }
@@ -29,14 +74,64 @@ pub fn ech_discovery_name(server_name: &str) -> Option<&str> {
 }
 
 impl TlsOptions {
+    /// True when any REALITY parameter (including auxiliary fields) is present.
+    pub fn has_reality_fields(&self) -> bool {
+        self.reality_public_key.is_some()
+            || self.reality_short_id.is_some()
+            || self.reality_spider_x.is_some()
+            || self.reality_mldsa65_verify.is_some()
+            || !self.reality_cipher_suites.is_empty()
+    }
+
     /// Resolve key presence without turning incomplete REALITY intent into ordinary TLS.
     /// Decoding the key and short ID belongs to the outbound handshake parser.
     pub fn effective_reality_public_key(&self) -> Result<Option<&str>, &'static str> {
         match self.reality_public_key.as_deref().map(str::trim) {
             Some(key) if !key.is_empty() => Ok(Some(key)),
-            None if self.reality_short_id.is_none() && self.reality_spider_x.is_none() => Ok(None),
+            None if !self.has_reality_fields() => Ok(None),
             _ => Err("REALITY requires reality_public_key"),
         }
+    }
+
+    pub fn normalize_reality(&mut self) {
+        self.reality_mldsa65_verify = self
+            .reality_mldsa65_verify
+            .take()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let mut suites = Vec::with_capacity(self.reality_cipher_suites.len());
+        for raw in std::mem::take(&mut self.reality_cipher_suites) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized = canonical_reality_cipher_suite(trimmed)
+                .map_or_else(|| trimmed.to_owned(), str::to_owned);
+            if !suites.contains(&normalized) {
+                suites.push(normalized);
+            }
+        }
+        self.reality_cipher_suites = suites;
+    }
+
+    pub(super) fn validate_reality(&self) -> Result<(), ValidationFailure> {
+        if let Some(encoded) = self.reality_mldsa65_verify.as_deref()
+            && decode_reality_mldsa65_verify(encoded).is_none()
+        {
+            return Err(ValidationFailure::new(
+                Some("reality_mldsa65_verify"),
+                "REALITY reality_mldsa65_verify must decode to a 1952-byte ML-DSA-65 key",
+            ));
+        }
+        for suite in &self.reality_cipher_suites {
+            if reality_cipher_suite_id(suite).is_none() {
+                return Err(ValidationFailure::new(
+                    Some("reality_cipher_suites"),
+                    "unsupported REALITY TLS 1.3 cipher suite",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// True when the dial speaks TLS or authenticated REALITY.
@@ -704,6 +799,16 @@ impl OutboundConfig {
         ]
         .map(identity_field)
         .join("|");
+        if let Some(tls) = tls {
+            if let Some(verify) = tls.reality_mldsa65_verify.as_deref() {
+                fingerprint.push_str("|reality-mldsa65:");
+                fingerprint.push_str(&identity_field(verify));
+            }
+            if !tls.reality_cipher_suites.is_empty() {
+                fingerprint.push_str("|reality-ciphers:");
+                fingerprint.push_str(&tls.reality_cipher_suites.join(","));
+            }
+        }
         if let Some(headers) = transport
             .map(|transport| &transport.ws_headers)
             .filter(|headers| !headers.is_empty())

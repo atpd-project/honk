@@ -667,11 +667,28 @@ fn normalize_reality(value: Value, proxy: &mut Mapping) -> Result<(), &'static s
         return Err("sing-box REALITY public key is missing");
     };
     let short_id = take_optional_string(&mut reality, "short_id")?;
+    let mldsa65_verify = take_optional_string(&mut reality, "mldsa65_verify")?;
+    let cipher_suites = reality.remove("cipher_suites");
+    if let Some(ref suites) = cipher_suites
+        && !matches!(suites, Value::Null)
+    {
+        validate_alpn(suites)?;
+    }
     reject_active_remainder(&reality, "unsupported sing-box REALITY settings")?;
     let mut options = Mapping::new();
     put(&mut options, "public-key", Value::String(public_key));
     if let Some(short_id) = short_id {
         put(&mut options, "short-id", Value::String(short_id));
+    }
+    if let Some(mldsa65_verify) = mldsa65_verify {
+        put(
+            &mut options,
+            "mldsa65-verify",
+            Value::String(mldsa65_verify),
+        );
+    }
+    if let Some(suites) = cipher_suites.filter(|value| !value.is_null()) {
+        put(&mut options, "cipher-suites", suites);
     }
     put(proxy, "reality-opts", Value::Mapping(options));
     Ok(())

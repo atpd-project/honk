@@ -1826,6 +1826,57 @@ fn test_vless_derive_id_differs_by_reality_public_key() {
 }
 
 #[test]
+fn test_reality_pqv_and_cipher_suites_validation_and_identity() {
+    use base64::Engine as _;
+    let pqv = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0x11u8; 1952]);
+    let base = Node::from_share_link(
+        "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=reality&pbk=ubLKoDOT4sSoWuztLwduKc9szHmp4lvmKbMk4-1O518#base",
+    )
+    .unwrap();
+    let with_pqv = Node::from_share_link(&format!(
+        "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=reality&pbk=ubLKoDOT4sSoWuztLwduKc9szHmp4lvmKbMk4-1O518&pqv={pqv}#pqv"
+    ))
+    .unwrap();
+    assert_eq!(
+        with_pqv.tls().unwrap().reality_mldsa65_verify.as_deref(),
+        Some(pqv.as_str())
+    );
+    assert_ne!(base.id, with_pqv.id);
+
+    let mut with_ciphers = base.clone();
+    with_ciphers.tls_mut().unwrap().reality_cipher_suites = vec!["tls_aes_256_gcm_sha384".into()];
+    with_ciphers.normalize_stream_transport().unwrap();
+    with_ciphers.id = with_ciphers.derive_id();
+    assert_eq!(
+        with_ciphers.tls().unwrap().reality_cipher_suites,
+        vec!["TLS_AES_256_GCM_SHA384".to_string()]
+    );
+    assert_ne!(base.id, with_ciphers.id);
+
+    // Invalid pqv or unsupported cipher suite or pqv without pbk must fail validation.
+    let mut cfg = Config::default();
+    cfg.nodes.push(with_pqv);
+    cfg.validate().unwrap();
+
+    let missing_pbk = Node::from_share_link(&format!(
+        "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=reality&pqv={pqv}#missing"
+    ));
+    assert!(missing_pbk.is_err());
+
+    let mut bad_pqv = base.clone();
+    bad_pqv.tls_mut().unwrap().reality_mldsa65_verify = Some("too-short".into());
+    let mut cfg_bad = Config::default();
+    cfg_bad.nodes.push(bad_pqv);
+    assert!(cfg_bad.validate().is_err());
+
+    let mut bad_cs = base;
+    bad_cs.tls_mut().unwrap().reality_cipher_suites = vec!["TLS_RSA_WITH_AES_128_CBC_SHA".into()];
+    let mut cfg_bad_cs = Config::default();
+    cfg_bad_cs.nodes.push(bad_cs);
+    assert!(cfg_bad_cs.validate().is_err());
+}
+
+#[test]
 fn test_validate_flow_requires_tls_or_reality() {
     let mut node = Node::from_share_link(
         "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=none#flow-no-tls",

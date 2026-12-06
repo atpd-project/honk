@@ -321,9 +321,7 @@ fn classify_vless_node(node: &Node) -> ProbeEligibility {
         return ProbeEligibility::InvalidConfig("invalid-uuid");
     }
 
-    let reality_fields_present = vless.tls.reality_public_key.is_some()
-        || vless.tls.reality_short_id.is_some()
-        || vless.tls.reality_spider_x.is_some();
+    let reality_fields_present = vless.tls.has_reality_fields();
     let reality = if reality_fields_present {
         match parse_reality_config(node) {
             Ok(Some(_)) => true,
@@ -366,10 +364,7 @@ fn classify_vless_node(node: &Node) -> ProbeEligibility {
 
 fn vless_shape(node: &Node) -> String {
     let vless = node.vless().unwrap();
-    let carrier = if vless.tls.reality_public_key.is_some()
-        || vless.tls.reality_short_id.is_some()
-        || vless.tls.reality_spider_x.is_some()
-    {
+    let carrier = if vless.tls.has_reality_fields() {
         "reality"
     } else if vless.tls.enabled {
         "tls"

@@ -743,11 +743,21 @@ fn apply_reality(
     let spider_x = yaml_text_alias(reality, &["spider-x", "spider_x"])?
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "/".to_string());
+    let mldsa65_verify = yaml_text_alias(reality, &["mldsa65-verify", "mldsa65_verify", "pqv"])?
+        .filter(|value| !value.trim().is_empty());
+    let cipher_suites = match yaml_value(reality, "cipher-suites")
+        .or_else(|| yaml_value(reality, "cipher_suites"))
+    {
+        Some(value) => fields::alpn_list(value)?,
+        None => Vec::new(),
+    };
     let tls = node.tls_mut().ok_or("REALITY requires TLS")?;
     tls.enabled = true;
     tls.reality_public_key = Some(public_key);
     tls.reality_short_id = short_id;
     tls.reality_spider_x = Some(spider_x);
+    tls.reality_mldsa65_verify = mldsa65_verify;
+    tls.reality_cipher_suites = cipher_suites;
     Ok(())
 }
 

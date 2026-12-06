@@ -697,6 +697,7 @@ async fn targeted_h2_and_raw_reality_profiles_negotiate_and_authenticate() {
             public_key,
             short_id: [0x19; 8],
             server_name: "localhost".into(),
+            ..Default::default()
         };
         for chrome in [false, true] {
             for hybrid in [false, true] {
@@ -780,6 +781,7 @@ fn repeated_client_hello_is_rejected_without_resealing() {
             public_key: [7; 32],
             short_id: [0; 8],
             server_name: "localhost".into(),
+            ..Default::default()
         },
         true,
     )
@@ -833,4 +835,55 @@ async fn tunneled_handshake_authenticates_and_follows_the_key_share_option() {
             groups
         );
     }
+}
+
+#[tokio::test]
+async fn reality_cipher_suites_enforces_negotiated_suite() {
+    timeout(Duration::from_secs(10), async {
+        let key = PKey::generate(Id::X25519).unwrap();
+        let mut public_key = [0; 32];
+        key.raw_public_key(&mut public_key).unwrap();
+
+        let run_case = |allowed: Vec<u16>| {
+            let key = key.clone();
+            async move {
+                let (client, mut peer) = tokio::io::duplex(16 * 1024);
+                let config = RealityConfig {
+                    public_key,
+                    short_id: [0x19; 8],
+                    server_name: "localhost".into(),
+                    cipher_suites: allowed,
+                    ..Default::default()
+                };
+                let server = async {
+                    let record = read_hello(&mut peer).await;
+                    let auth_key = authenticate_hello(&record[5..], &key);
+                    let (read, write) = tokio::io::split(peer);
+                    let replay = tokio::io::join(Cursor::new(record).chain(read), write);
+                    let acceptor = acceptor(Reply::Authenticated, &auth_key, None);
+                    let _ = tokio_boring::accept(&acceptor, replay).await;
+                };
+                let client = super::reality_connect(client, &config, false);
+                let (client_res, ()) = tokio::join!(client, server);
+                client_res
+            }
+        };
+
+        // Negotiated TLS_AES_128_GCM_SHA256 succeeds when included and rejects when excluded.
+        let ok = run_case(vec![0x1301, 0x1302]).await;
+        assert!(ok.is_ok(), "allowed cipher suite must succeed: {ok:?}");
+        let negotiated = unsafe {
+            boring_sys::SSL_CIPHER_get_protocol_id(
+                ok.unwrap().ssl().current_cipher().unwrap().as_ptr(),
+            )
+        };
+        let wrong_suite = if negotiated == 0x1303 { 0x1301 } else { 0x1303 };
+        let rejected = run_case(vec![wrong_suite]).await;
+        assert!(
+            rejected.is_err(),
+            "disallowed cipher suite must fail closed"
+        );
+    })
+    .await
+    .unwrap();
 }

@@ -394,6 +394,7 @@ impl Node {
             .effective_reality_public_key()
             .map_err(|message| ValidationFailure::new(Some("reality_public_key"), message))?
             .is_some();
+        tls.validate_reality()?;
         if !self.uses_tls()
             && !reality
             && (tls.ech_enabled || tls.ech_config.is_some() || tls.ech_config_path.is_some())

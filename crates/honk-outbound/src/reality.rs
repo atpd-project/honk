@@ -35,9 +35,13 @@ use crate::tls::TlsStream;
 const HKDF_INFO: &[u8] = b"REALITY";
 const SESSION_ID_OFFSET: usize = 39;
 const SESSION_ID_LEN: usize = 32;
+const HELLO_RETRY_RANDOM: [u8; 32] = [
+    0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+    0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
+];
 
 /// Parsed REALITY handshake parameters for one node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct RealityConfig {
     /// Server's X25519 public key (share-link `pbk`, base64url-decoded).
     pub public_key: [u8; 32],
@@ -45,6 +49,10 @@ pub struct RealityConfig {
     pub short_id: [u8; 8],
     /// SNI sent in the ClientHello (`node.sni`, falling back to the host).
     pub server_name: String,
+    /// Optional post-quantum ML-DSA-65 public verification key (`pqv`).
+    pub mldsa65_verify: Option<[u8; honk_config::node::MLDSA65_VERIFY_KEY_LEN]>,
+    /// Optional TLS 1.3 cipher suite allowlist enforced after ServerHello.
+    pub cipher_suites: Vec<u16>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -78,6 +86,31 @@ pub fn parse_reality_config(node: &Node) -> anyhow::Result<Option<RealityConfig>
                 node.name
             )
         })?;
+    let mldsa65_verify = tls
+        .reality_mldsa65_verify
+        .as_deref()
+        .map(|encoded| {
+            honk_config::node::decode_reality_mldsa65_verify(encoded).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "node '{}': invalid reality_mldsa65_verify (expected a base64url 1952-byte ML-DSA-65 key)",
+                    node.name
+                )
+            })
+        })
+        .transpose()?;
+    let mut cipher_suites = Vec::with_capacity(tls.reality_cipher_suites.len());
+    for suite in &tls.reality_cipher_suites {
+        let id = honk_config::node::reality_cipher_suite_id(suite).ok_or_else(|| {
+            anyhow::anyhow!(
+                "node '{}': unsupported REALITY cipher suite '{}'",
+                node.name,
+                suite
+            )
+        })?;
+        if !cipher_suites.contains(&id) {
+            cipher_suites.push(id);
+        }
+    }
     let server_name = tls
         .sni
         .clone()
@@ -87,6 +120,8 @@ pub fn parse_reality_config(node: &Node) -> anyhow::Result<Option<RealityConfig>
         public_key,
         short_id,
         server_name,
+        mldsa65_verify,
+        cipher_suites,
     }))
 }
 
@@ -145,8 +180,8 @@ where
         !state.is_null(),
         "REALITY ClientHello fixup state missing (callback never ran?)"
     );
-    let auth_key = unsafe { (*state).auth_key };
-    verify_server_certificate(tls.ssl(), &auth_key)?;
+    let state_ref = unsafe { &*state };
+    verify_server_certificate(tls.ssl(), config, state_ref)?;
     Ok(tls)
 }
 
@@ -227,6 +262,10 @@ struct RealityHandshake {
     short_id: [u8; 8],
     auth_key: [u8; 32],
     sealed: bool,
+    capture_hellos: bool,
+    client_hello: Option<Vec<u8>>,
+    server_hello: Option<Vec<u8>>,
+    rejected_hrr: bool,
 }
 
 fn reality_ex_index() -> c_int {
@@ -294,10 +333,47 @@ extern "C" fn reality_fixup_cb(ssl: *mut boring_sys::SSL, msg: *mut u8, msg_len:
                     .copy_from_slice(&session_id);
                 state.auth_key = auth_key;
                 state.sealed = true;
+                if state.capture_hellos {
+                    state.client_hello = Some(msg.to_vec());
+                }
                 1
             }
             None => 0,
         }
+    }
+}
+
+unsafe extern "C" fn reality_msg_callback(
+    write_p: c_int,
+    _version: c_int,
+    content_type: c_int,
+    buf: *const c_void,
+    len: usize,
+    ssl: *mut boring_sys::SSL,
+    _arg: *mut c_void,
+) {
+    // Only incoming TLS handshake records carry ServerHello with 4-byte header.
+    if write_p != 0 || content_type != 22 || buf.is_null() || len < 38 || ssl.is_null() {
+        return;
+    }
+    unsafe {
+        let state = boring_sys::SSL_get_ex_data(ssl, reality_ex_index()).cast::<RealityHandshake>();
+        if state.is_null() {
+            return;
+        }
+        let state = &mut *state;
+        if !state.capture_hellos {
+            return;
+        }
+        let msg = std::slice::from_raw_parts(buf.cast::<u8>(), len);
+        if msg[0] != 2 {
+            return;
+        }
+        if msg[6..38] == HELLO_RETRY_RANDOM || state.server_hello.is_some() {
+            state.rejected_hrr = true;
+            return;
+        }
+        state.server_hello = Some(msg.to_vec());
     }
 }
 
@@ -317,6 +393,10 @@ ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:
         short_id: config.short_id,
         auth_key: [0u8; 32],
         sealed: false,
+        capture_hellos: config.mldsa65_verify.is_some(),
+        client_hello: None,
+        server_hello: None,
+        rejected_hrr: false,
     });
     let ok = unsafe { boring_sys::RAND_bytes(state.eph_priv.as_mut_ptr(), state.eph_priv.len()) };
     if ok != 1 {
@@ -354,14 +434,24 @@ ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:
     if ok != 1 {
         return Err(ErrorStack::get()).context("SSL_set_ex_data");
     }
+    if config.mldsa65_verify.is_some() {
+        unsafe {
+            boring_sys::SSL_set_msg_callback(ssl.as_ptr(), Some(reality_msg_callback));
+            boring_sys::SSL_set_msg_callback_arg(ssl.as_ptr(), std::ptr::null_mut());
+        }
+    }
     unsafe { boring_sys::SSL_set_client_hello_fixup_cb(ssl.as_ptr(), Some(reality_fixup_cb)) };
     Ok(())
 }
 
 /// REALITY server authentication: the Ed25519 leaf signature must equal
-/// HMAC-SHA512(authKey, raw public key). Ordinary PKI certificates fail this
-/// check; the failure does not identify a unique remote cause.
-fn verify_server_certificate(ssl: &SslRef, auth_key: &[u8; 32]) -> anyhow::Result<()> {
+/// HMAC-SHA512(authKey, raw public key), plus optional ML-DSA-65 extension
+/// verification and TLS 1.3 cipher suite enforcement.
+fn verify_server_certificate(
+    ssl: &SslRef,
+    config: &RealityConfig,
+    state: &RealityHandshake,
+) -> anyhow::Result<()> {
     let cert = ssl
         .peer_certificate()
         .context("REALITY server presented no certificate")?;
@@ -373,11 +463,124 @@ fn verify_server_certificate(ssl: &SslRef, auth_key: &[u8; 32]) -> anyhow::Resul
     let raw_pub = pkey
         .raw_public_key(&mut raw_pub)
         .context("read ed25519 public key")?;
-    let mut mac = Hmac::<Sha512>::new_from_slice(auth_key).expect("HMAC accepts any key length");
+    let mut mac =
+        Hmac::<Sha512>::new_from_slice(&state.auth_key).expect("HMAC accepts any key length");
     mac.update(raw_pub);
     mac.verify_slice(cert.signature().as_slice()).map_err(|_| {
         anyhow::anyhow!("REALITY certificate authentication failed (potential MITM or redirection)")
     })?;
+    if let Some(verify_key) = &config.mldsa65_verify {
+        anyhow::ensure!(
+            !state.rejected_hrr,
+            "REALITY ML-DSA-65 rejected HelloRetryRequest"
+        );
+        let client_hello = state
+            .client_hello
+            .as_deref()
+            .context("REALITY ML-DSA-65 missing ClientHello transcript")?;
+        let server_hello = state
+            .server_hello
+            .as_deref()
+            .context("REALITY ML-DSA-65 missing ServerHello transcript")?;
+        verify_mldsa65_extension(
+            &cert,
+            &state.auth_key,
+            raw_pub,
+            client_hello,
+            server_hello,
+            verify_key,
+        )?;
+    }
+    if !config.cipher_suites.is_empty() {
+        let cipher = ssl
+            .current_cipher()
+            .context("REALITY missing negotiated cipher suite")?;
+        let suite_id = unsafe { boring_sys::SSL_CIPHER_get_protocol_id(cipher.as_ptr()) };
+        anyhow::ensure!(
+            config.cipher_suites.contains(&suite_id),
+            "REALITY negotiated cipher suite 0x{suite_id:04x} is not permitted"
+        );
+    }
+    Ok(())
+}
+
+fn verify_mldsa65_extension(
+    cert: &boring::x509::X509Ref,
+    auth_key: &[u8; 32],
+    ed25519_pub: &[u8],
+    client_hello: &[u8],
+    server_hello: &[u8],
+    verify_key_bytes: &[u8; honk_config::node::MLDSA65_VERIFY_KEY_LEN],
+) -> anyhow::Result<()> {
+    let cert_ptr = cert.as_ptr();
+    let count = unsafe { boring_sys::X509_get_ext_count(cert_ptr) };
+    let mut found_sig: Option<&[u8]> = None;
+    for index in 0..count {
+        let ext = unsafe { boring_sys::X509_get_ext(cert_ptr, index) };
+        if ext.is_null() {
+            continue;
+        }
+        let oid = unsafe { boring_sys::X509_EXTENSION_get_object(ext) };
+        if oid.is_null() {
+            continue;
+        }
+        let oid_bytes = unsafe {
+            std::slice::from_raw_parts(boring_sys::OBJ_get0_data(oid), boring_sys::OBJ_length(oid))
+        };
+        if oid_bytes == [0u8] {
+            anyhow::ensure!(found_sig.is_none(), "duplicate REALITY ML-DSA-65 extension");
+            anyhow::ensure!(
+                unsafe { boring_sys::X509_EXTENSION_get_critical(ext) } == 0,
+                "REALITY ML-DSA-65 extension must not be critical"
+            );
+            let data = unsafe { boring_sys::X509_EXTENSION_get_data(ext) };
+            anyhow::ensure!(!data.is_null(), "REALITY ML-DSA-65 extension data missing");
+            let sig_len = unsafe { boring_sys::ASN1_STRING_length(data) };
+            anyhow::ensure!(sig_len >= 0, "invalid REALITY ML-DSA-65 extension length");
+            let sig_ptr = unsafe { boring_sys::ASN1_STRING_get0_data(data) };
+            anyhow::ensure!(
+                !sig_ptr.is_null(),
+                "REALITY ML-DSA-65 extension bytes missing"
+            );
+            found_sig = Some(unsafe { std::slice::from_raw_parts(sig_ptr, sig_len as usize) });
+        }
+    }
+    let signature =
+        found_sig.context("REALITY ML-DSA-65 signature extension (OID 0.0) required")?;
+    anyhow::ensure!(
+        signature.len() == boring_sys::MLDSA65_SIGNATURE_BYTES as usize,
+        "invalid REALITY ML-DSA-65 signature length"
+    );
+
+    let mut mac = Hmac::<Sha512>::new_from_slice(auth_key).expect("HMAC accepts any key length");
+    mac.update(ed25519_pub);
+    mac.update(client_hello);
+    mac.update(server_hello);
+    let digest = mac.finalize().into_bytes();
+
+    let mut pk = std::mem::MaybeUninit::<boring_sys::MLDSA65_public_key>::uninit();
+    let mut cbs = boring_sys::CBS {
+        data: verify_key_bytes.as_ptr(),
+        len: verify_key_bytes.len(),
+    };
+    let parsed = unsafe { boring_sys::MLDSA65_parse_public_key(pk.as_mut_ptr(), &mut cbs) };
+    anyhow::ensure!(
+        parsed == 1 && cbs.len == 0,
+        "invalid REALITY ML-DSA-65 public key"
+    );
+    let pk = unsafe { pk.assume_init() };
+    let verified = unsafe {
+        boring_sys::MLDSA65_verify(
+            &pk,
+            signature.as_ptr(),
+            signature.len(),
+            digest.as_ptr(),
+            digest.len(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    anyhow::ensure!(verified == 1, "REALITY ML-DSA-65 verification failed");
     Ok(())
 }
 
@@ -546,6 +749,29 @@ mod tests {
             assert_eq!(cfg.short_id, [0; 8]);
         }
 
+        let mut missing_pbk = reality_node();
+        missing_pbk.tls_mut().unwrap().reality_mldsa65_verify =
+            Some(general_purpose::URL_SAFE_NO_PAD.encode([0x22u8; 1952]));
+        assert!(parse_reality_config(&missing_pbk).is_err());
+
+        let mut missing_pbk_cs = reality_node();
+        missing_pbk_cs.tls_mut().unwrap().reality_cipher_suites =
+            vec!["TLS_AES_128_GCM_SHA256".into()];
+        assert!(parse_reality_config(&missing_pbk_cs).is_err());
+
+        let mut pq_node = reality_node();
+        let pqv = general_purpose::URL_SAFE_NO_PAD.encode([0x33u8; 1952]);
+        let pq_tls = pq_node.tls_mut().unwrap();
+        pq_tls.reality_public_key = Some("ubLKoDOT4sSoWuztLwduKc9szHmp4lvmKbMk4-1O518".into());
+        pq_tls.reality_mldsa65_verify = Some(pqv);
+        pq_tls.reality_cipher_suites = vec![
+            "TLS_AES_256_GCM_SHA384".into(),
+            "TLS_AES_128_GCM_SHA256".into(),
+        ];
+        let cfg = parse_reality_config(&pq_node).unwrap().unwrap();
+        assert_eq!(cfg.mldsa65_verify, Some([0x33u8; 1952]));
+        assert_eq!(cfg.cipher_suites, vec![0x1302, 0x1301]);
+
         let mut bad = reality_node();
         bad.tls_mut().unwrap().reality_public_key = Some("not-a-key".into());
         assert!(
@@ -561,6 +787,125 @@ mod tests {
             parse_reality_config(&bad).is_err(),
             "bad sid must fail closed"
         );
+    }
+
+    #[test]
+    fn mldsa65_extension_verification_and_transcript_binding() {
+        let mut pub_bytes = [0u8; 1952];
+        let mut seed = [0u8; 32];
+        let mut priv_key = std::mem::MaybeUninit::<boring_sys::MLDSA65_private_key>::uninit();
+        unsafe {
+            assert_eq!(
+                boring_sys::MLDSA65_generate_key(
+                    pub_bytes.as_mut_ptr(),
+                    seed.as_mut_ptr(),
+                    priv_key.as_mut_ptr(),
+                ),
+                1
+            );
+        }
+        let priv_key = unsafe { priv_key.assume_init() };
+
+        let auth_key = [0x44u8; 32];
+        let ed_pub = [0x55u8; 32];
+        let client_hello = b"\x01client-hello-transcript";
+        let server_hello = b"\x02server-hello-transcript";
+
+        let mut mac = Hmac::<Sha512>::new_from_slice(&auth_key).unwrap();
+        mac.update(&ed_pub);
+        mac.update(client_hello);
+        mac.update(server_hello);
+        let digest = mac.finalize().into_bytes();
+
+        let mut sig = vec![0u8; boring_sys::MLDSA65_SIGNATURE_BYTES as usize];
+        unsafe {
+            assert_eq!(
+                boring_sys::MLDSA65_sign(
+                    sig.as_mut_ptr(),
+                    &priv_key,
+                    digest.as_ptr(),
+                    digest.len(),
+                    std::ptr::null(),
+                    0,
+                ),
+                1
+            );
+        }
+
+        let build_cert = |ext: Option<(bool, Vec<u8>)>, dup: bool| {
+            let key = boring::pkey::PKey::generate(Id::ED25519).unwrap();
+            let rc_key = rcgen::KeyPair::try_from(key.private_key_to_der_pkcs8().unwrap()).unwrap();
+            let mut params = rcgen::CertificateParams::default();
+            if let Some((critical, bytes)) = ext {
+                let mut custom = rcgen::CustomExtension::from_oid_content(&[0, 0], bytes.clone());
+                custom.set_criticality(critical);
+                params.custom_extensions.push(custom);
+                if dup {
+                    params
+                        .custom_extensions
+                        .push(rcgen::CustomExtension::from_oid_content(&[0, 0], bytes));
+                }
+            }
+            let cert = params.self_signed(&rc_key).unwrap();
+            boring::x509::X509::from_der(cert.der()).unwrap()
+        };
+
+        let valid_cert = build_cert(Some((false, sig.clone())), false);
+        verify_mldsa65_extension(
+            &valid_cert,
+            &auth_key,
+            &ed_pub,
+            client_hello,
+            server_hello,
+            &pub_bytes,
+        )
+        .unwrap();
+
+        // Tampered transcript or wrong verify key must reject.
+        assert!(
+            verify_mldsa65_extension(
+                &valid_cert,
+                &auth_key,
+                &ed_pub,
+                b"\x01Client-hello-transcript",
+                server_hello,
+                &pub_bytes,
+            )
+            .is_err()
+        );
+        let mut wrong_pub = pub_bytes;
+        wrong_pub[0] ^= 0xff;
+        assert!(
+            verify_mldsa65_extension(
+                &valid_cert,
+                &auth_key,
+                &ed_pub,
+                client_hello,
+                server_hello,
+                &wrong_pub,
+            )
+            .is_err()
+        );
+
+        // Missing, critical, duplicate, or truncated extensions must reject.
+        for bad_cert in [
+            build_cert(None, false),
+            build_cert(Some((true, sig.clone())), false),
+            build_cert(Some((false, sig.clone())), true),
+            build_cert(Some((false, sig[..sig.len() - 1].to_vec())), false),
+        ] {
+            assert!(
+                verify_mldsa65_extension(
+                    &bad_cert,
+                    &auth_key,
+                    &ed_pub,
+                    client_hello,
+                    server_hello,
+                    &pub_bytes,
+                )
+                .is_err()
+            );
+        }
     }
 }
 

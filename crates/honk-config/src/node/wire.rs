@@ -125,6 +125,10 @@ struct FlatNode {
     #[serde(default)]
     reality_spider_x: Option<String>,
     #[serde(default)]
+    reality_mldsa65_verify: Option<String>,
+    #[serde(default)]
+    reality_cipher_suites: Vec<String>,
+    #[serde(default)]
     flow: Option<String>,
     #[serde(default)]
     network: Option<String>,
@@ -444,6 +448,14 @@ impl FlatNode {
             reality_spider_x
         );
         strip!(
+            self.reality_mldsa65_verify.is_some() && !reality,
+            reality_mldsa65_verify
+        );
+        strip!(
+            !self.reality_cipher_suites.is_empty() && !reality,
+            reality_cipher_suites
+        );
+        strip!(
             self.flow.is_some() && self.protocol != NodeProtocol::VLess,
             flow
         );
@@ -590,6 +602,8 @@ impl FlatNode {
             reality_public_key: self.reality_public_key.take(),
             reality_short_id: self.reality_short_id.take(),
             reality_spider_x: self.reality_spider_x.take(),
+            reality_mldsa65_verify: self.reality_mldsa65_verify.take(),
+            reality_cipher_suites: std::mem::take(&mut self.reality_cipher_suites),
             pin_sha256: self.tls_pin_sha256.take(),
             alpn: std::mem::take(&mut self.tls_alpn),
         }
@@ -903,6 +917,10 @@ struct WireOptions<'a> {
     reality_public_key: Option<&'a str>,
     reality_short_id: Option<&'a str>,
     reality_spider_x: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reality_mldsa65_verify: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reality_cipher_suites: Option<&'a [String]>,
     flow: Option<&'a str>,
     network: Option<&'a str>,
     ws_path: Option<&'a str>,
@@ -987,6 +1005,9 @@ impl<'a> WireOptions<'a> {
         self.reality_public_key = tls.reality_public_key.as_deref();
         self.reality_short_id = tls.reality_short_id.as_deref();
         self.reality_spider_x = tls.reality_spider_x.as_deref();
+        self.reality_mldsa65_verify = tls.reality_mldsa65_verify.as_deref();
+        self.reality_cipher_suites =
+            (!tls.reality_cipher_suites.is_empty()).then_some(tls.reality_cipher_suites.as_slice());
         self.tls_pin_sha256 = tls.pin_sha256.as_deref();
     }
 

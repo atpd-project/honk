@@ -6,6 +6,7 @@ mod xhttp;
 
 use honk_config::node::{
     Node, OutboundConfig, ShadowsocksConfig, ShadowsocksPlugin, SimpleObfsMode,
+    TrojanShadowsocksConfig,
 };
 use honk_config::options::vocab::{optional_flow, packet_network, xhttp_stream_transport};
 use honk_config::types::NodeProtocol;
@@ -60,7 +61,8 @@ struct ProxySource {
 fn supports_tls(protocol: NodeProtocol) -> bool {
     matches!(
         protocol,
-        NodeProtocol::Trojan
+        NodeProtocol::SS
+            | NodeProtocol::Trojan
             | NodeProtocol::VMess
             | NodeProtocol::VLess
             | NodeProtocol::Hysteria2
@@ -73,7 +75,7 @@ fn supports_tls(protocol: NodeProtocol) -> bool {
 fn supports_stream(protocol: NodeProtocol) -> bool {
     matches!(
         protocol,
-        NodeProtocol::Trojan | NodeProtocol::VMess | NodeProtocol::VLess
+        NodeProtocol::SS | NodeProtocol::Trojan | NodeProtocol::VMess | NodeProtocol::VLess
     )
 }
 
@@ -143,7 +145,9 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
     if protocol == NodeProtocol::VLess && yaml_value(mapping, "vless_mode").is_some() {
         return Err("VLESS vless_mode was removed");
     }
-    if yaml_value(mapping, "xhttp-opts").is_some() && !supports_stream(protocol) {
+    if yaml_value(mapping, "xhttp-opts").is_some()
+        && (!supports_stream(protocol) || protocol == NodeProtocol::SS)
+    {
         return Err("XHTTP options require a stream protocol");
     }
 
@@ -217,24 +221,30 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         return Err("packet encoding is unsupported for this protocol");
     }
     if protocol != NodeProtocol::VLess
-        && has_active_for_key(
-            mapping,
-            &[
-                "packet-addr",
-                "packet_addr",
-                "xudp",
-                "mux",
-                "smux",
-                "multiplex",
-            ],
-        )
+        && has_active_for_key(mapping, &["packet-addr", "packet_addr", "xudp", "mux"])
+    {
+        return Err("VLESS packet wrappers are unsupported for this protocol");
+    }
+    if !matches!(
+        protocol,
+        NodeProtocol::VLess | NodeProtocol::VMess | NodeProtocol::Trojan | NodeProtocol::SS
+    ) && has_active_for_key(mapping, &["smux", "multiplex"])
     {
         return Err("VLESS packet wrappers are unsupported for this protocol");
     }
     reject_active_unless(
         mapping,
+        &["ss-opts", "ss_opts"],
+        protocol == NodeProtocol::Trojan,
+        "Trojan ss-opts are unsupported for this protocol",
+    )?;
+    reject_active_unless(
+        mapping,
         &["udp-over-tcp", "udp_over_tcp"],
-        matches!(protocol, NodeProtocol::VMess | NodeProtocol::VLess),
+        matches!(
+            protocol,
+            NodeProtocol::VMess | NodeProtocol::VLess | NodeProtocol::SS | NodeProtocol::Socks5
+        ),
         "UDP-over-TCP is unsupported for this protocol",
     )?;
 
@@ -339,16 +349,27 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             config.password = password;
             config.encryption = cipher;
             apply_shadowsocks_plugin(mapping, config)?;
+            config.udp_over_tcp = options::parse_uot(mapping, NodeProtocol::SS)?;
+            config.multiplex = options::parse_stream_multiplex(mapping)?;
+            if config.udp_over_tcp && config.multiplex.enabled {
+                return Err("Shadowsocks multiplex and udp-over-tcp cannot both be enabled");
+            }
         }
         OutboundConfig::Socks5(config) => {
             config.username = username;
             config.password = password;
+            config.udp_over_tcp = options::parse_uot(mapping, NodeProtocol::Socks5)?;
         }
-        OutboundConfig::Trojan(config) => config.password = password,
+        OutboundConfig::Trojan(config) => {
+            config.password = password;
+            config.shadowsocks = apply_trojan_ss_opts(mapping)?;
+            config.multiplex = options::parse_stream_multiplex(mapping)?;
+        }
         OutboundConfig::Vmess(config) => {
             config.uuid = yaml_text_alias(mapping, &["uuid"])?.or(password);
             config.encryption = fields::vmess_cipher_alias(mapping, &["encryption", "cipher"])?;
             config.udp_over_tcp = options::parse_uot(mapping, NodeProtocol::VMess)?;
+            config.multiplex = options::parse_stream_multiplex(mapping)?;
             if let Some(raw_encoding) =
                 yaml_text_alias(mapping, &["packet-encoding", "packet_encoding"])?
             {
@@ -358,8 +379,14 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
                     if config.udp_over_tcp {
                         return Err("unsupported VMess packet-encoding with udp-over-tcp");
                     }
+                    if config.multiplex.enabled && encoding == "xudp" {
+                        return Err("VMess XUDP cannot combine with multiplex");
+                    }
                     config.packet_encoding = Some(encoding.to_owned());
                 }
+            }
+            if config.multiplex.enabled && config.udp_over_tcp {
+                return Err("VMess multiplex and udp-over-tcp cannot both be enabled");
             }
             if config.udp_over_tcp
                 && yaml_u64_alias(mapping, &["alterId", "alter_id", "alter-id"])?
@@ -496,6 +523,47 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
         }
     }
     Ok(())
+}
+
+fn apply_trojan_ss_opts(
+    mapping: &Mapping,
+) -> Result<Option<TrojanShadowsocksConfig>, &'static str> {
+    let mut selected = None;
+    for key in ["ss-opts", "ss_opts"] {
+        let Some(value) = yaml_value(mapping, key).filter(|value| yaml_active(value)) else {
+            continue;
+        };
+        if let Some(prev) = selected {
+            if prev != value {
+                return Err("Trojan ss-opts aliases must agree");
+            }
+        } else {
+            selected = Some(value);
+        }
+    }
+    let Some(value) = selected else {
+        return Ok(None);
+    };
+    let opts = value
+        .as_mapping()
+        .ok_or("Trojan ss-opts must be a mapping")?;
+    let enabled = yaml_bool_alias(opts, &["enabled"])?.unwrap_or(false);
+    if !enabled {
+        return Ok(None);
+    }
+    for (key, value) in opts {
+        if !matches!(key.as_str(), Some("enabled" | "method" | "password")) && yaml_active(value) {
+            return Err("unsupported Trojan ss-opts setting");
+        }
+    }
+    let method = yaml_text_alias(opts, &["method"])?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "aes-128-gcm".to_string());
+    let password = yaml_text_alias(opts, &["password"])?.unwrap_or_default();
+    let mut ss = TrojanShadowsocksConfig { method, password };
+    ss.normalize();
+    ss.validate()?;
+    Ok(Some(ss))
 }
 
 fn apply_shadowsocks_plugin(
@@ -640,9 +708,15 @@ fn apply_stream(mapping: &Mapping, node: &mut Node, udp: Option<bool>) -> Result
     } else {
         if let Some(network) =
             yaml_text_alias(mapping, &["network"])?.filter(|network| !network.trim().is_empty())
-            && let Some(transport) = node.transport_mut()
         {
-            transport.transport = xhttp_stream_transport(&network)?.to_string();
+            let protocol = node.protocol();
+            if let Some(transport) = node.transport_mut() {
+                let normalized = xhttp_stream_transport(&network)?;
+                if normalized == "xhttp" && protocol == NodeProtocol::SS {
+                    return Err("Shadowsocks does not support XHTTP transport");
+                }
+                transport.transport = normalized.to_string();
+            }
         }
         if let Some(udp) = udp {
             let network = if udp { "tcp,udp" } else { "tcp" }.to_string();
@@ -752,7 +826,7 @@ fn apply_reality(
     if !yaml_active(value) {
         return Ok(());
     }
-    if !supports_stream(protocol) {
+    if !supports_stream(protocol) || protocol == NodeProtocol::SS {
         return Err("REALITY is unsupported for this protocol");
     }
     if tls_explicit == Some(false) {

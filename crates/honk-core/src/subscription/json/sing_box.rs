@@ -102,16 +102,10 @@ fn normalize_shadowsocks(mut source: Mapping, mut proxy: Mapping) -> Result<Mapp
     )?;
     move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
     normalize_packet_network(&mut source, &mut proxy)?;
-    reject_enabled(
-        &mut source,
-        "udp_over_tcp",
-        "sing-box Shadowsocks UoT is unsupported",
-    )?;
-    reject_enabled(
-        &mut source,
-        "multiplex",
-        "sing-box Shadowsocks multiplex is unsupported",
-    )?;
+    normalize_uot(&mut source, &mut proxy, NodeProtocol::SS)?;
+    normalize_multiplex(&mut source, &mut proxy, true)?;
+    normalize_transport(&mut source, &mut proxy)?;
+    normalize_tls(&mut source, &mut proxy)?;
     Ok(proxy)
 }
 
@@ -129,11 +123,7 @@ fn normalize_socks5(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, 
         &[("username", "username"), ("password", "password")],
     )?;
     reject_packet_network(&mut source)?;
-    reject_enabled(
-        &mut source,
-        "udp_over_tcp",
-        "sing-box SOCKS UoT is unsupported",
-    )?;
+    normalize_uot(&mut source, &mut proxy, NodeProtocol::Socks5)?;
     Ok(proxy)
 }
 
@@ -172,15 +162,14 @@ fn normalize_vmess(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
         Some(_) => return Err("sing-box VMess packet encoding must be a string"),
     };
     normalize_packet_network(&mut source, &mut proxy)?;
-    reject_enabled(
-        &mut source,
-        "multiplex",
-        "sing-box VMess multiplex is unsupported",
-    )?;
+    let multiplex = normalize_multiplex(&mut source, &mut proxy, true)?;
     let uot = normalize_uot(&mut source, &mut proxy, NodeProtocol::VMess)?;
     if let Some(packet_encoding) = packet_encoding {
         if uot {
             return Err("sing-box VMess packet encoding conflicts with udp_over_tcp");
+        }
+        if multiplex && packet_encoding == "xudp" {
+            return Err("VMess XUDP cannot combine with multiplex");
         }
         put(
             &mut proxy,
@@ -198,7 +187,7 @@ fn normalize_vless(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
     move_strings(&mut source, &mut proxy, &[("flow", "flow")])?;
     normalize_packet_network(&mut source, &mut proxy)?;
     let packet_encoding = source.remove("packet_encoding");
-    let multiplex = normalize_vless_multiplex(&mut source, &mut proxy)?;
+    let multiplex = normalize_multiplex(&mut source, &mut proxy, false)?;
     let uot = normalize_uot(&mut source, &mut proxy, NodeProtocol::VLess)?;
     let packet_encoding = match packet_encoding {
         None | Some(Value::Null) if !multiplex && !uot => Some("xudp"),
@@ -228,11 +217,7 @@ fn normalize_vless(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
 fn normalize_trojan(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
     move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
     normalize_packet_network(&mut source, &mut proxy)?;
-    reject_enabled(
-        &mut source,
-        "multiplex",
-        "sing-box Trojan multiplex is unsupported",
-    )?;
+    normalize_multiplex(&mut source, &mut proxy, true)?;
     reject_enabled(
         &mut source,
         "udp_over_tcp",
@@ -429,9 +414,10 @@ fn reject_packet_network(source: &mut Mapping) -> Result<(), &'static str> {
     Err("sing-box packet network restriction is unsupported for this protocol")
 }
 
-fn normalize_vless_multiplex(
+fn normalize_multiplex(
     source: &mut Mapping,
     proxy: &mut Mapping,
+    allow_all_protocols: bool,
 ) -> Result<bool, &'static str> {
     let Some(value) = source.remove("multiplex") else {
         return Ok(false);
@@ -440,7 +426,7 @@ fn normalize_vless_multiplex(
         return Ok(false);
     }
     let Value::Mapping(mut multiplex) = value else {
-        return Err("sing-box VLESS multiplex settings must be an object");
+        return Err("sing-box multiplex settings must be an object");
     };
     if !take_bool(&mut multiplex, "enabled")?.unwrap_or(false) {
         return Ok(false);
@@ -450,8 +436,13 @@ fn normalize_vless_multiplex(
         Some(Value::String(protocol)) if protocol.is_empty() || protocol == "h2mux" => {
             put(&mut multiplex, "protocol", Value::String("h2mux".into()))
         }
-        Some(Value::String(_)) => return Err("unsupported sing-box VLESS multiplex protocol"),
-        Some(_) => return Err("sing-box VLESS multiplex protocol must be a string"),
+        Some(Value::String(protocol))
+            if allow_all_protocols && matches!(protocol.as_str(), "smux" | "yamux") =>
+        {
+            put(&mut multiplex, "protocol", Value::String(protocol))
+        }
+        Some(Value::String(_)) => return Err("unsupported sing-box multiplex protocol"),
+        Some(_) => return Err("sing-box multiplex protocol must be a string"),
     }
     reject_unknown_active(
         &multiplex,
@@ -463,7 +454,7 @@ fn normalize_vless_multiplex(
             "min_streams",
             "max_streams",
         ],
-        "unsupported sing-box VLESS multiplex setting",
+        "unsupported sing-box multiplex setting",
     )?;
     put(&mut multiplex, "enabled", Value::Bool(true));
     put(proxy, "multiplex", Value::Mapping(multiplex));

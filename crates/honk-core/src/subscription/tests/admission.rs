@@ -832,3 +832,59 @@ fn ignored_xhttp_options_are_type_checked_alike_in_both_spellings() {
         assert!(!uri_accepts(bad), "{uri}");
     }
 }
+
+#[test]
+fn clash_and_sing_box_support_step4_mux_uot_and_ss_opts() {
+    let clash_body = r#"
+proxies:
+  - name: ss-mux
+    type: ss
+    server: example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    tls: true
+    network: httpupgrade
+    smux: { enabled: true, protocol: yamux, padding: true, max-connections: 4 }
+  - name: tr-ss
+    type: trojan
+    server: example.com
+    port: 443
+    password: pw
+    ss-opts: { enabled: true, method: chacha20-ietf-poly1305, password: inner }
+    smux: { enabled: true, protocol: smux }
+  - name: s5-uot
+    type: socks5
+    server: example.com
+    port: 1080
+    udp-over-tcp: true
+"#;
+    let nodes = parse_subscription_content(&Subscription::default(), clash_body).unwrap();
+    assert_eq!(nodes.len(), 3);
+    let ss = nodes[0].shadowsocks().unwrap();
+    assert!(ss.tls.enabled);
+    assert_eq!(ss.transport.transport, "httpupgrade");
+    assert_eq!(
+        ss.multiplex.protocol,
+        honk_config::node::MultiplexProtocol::Yamux
+    );
+    assert!(nodes[1].trojan().unwrap().shadowsocks.is_some());
+    assert!(nodes[2].socks5().unwrap().udp_over_tcp);
+
+    let sing_box_body = r#"{
+      "outbounds": [
+        {"type":"shadowsocks","tag":"ss-uot","server":"example.com","server_port":443,"method":"aes-128-gcm","password":"pw","udp_over_tcp":{"enabled":true,"version":2},"tls":{"enabled":true}},
+        {"type":"vmess","tag":"vm-mux","server":"example.com","server_port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","multiplex":{"enabled":true,"protocol":"smux","max_streams":16}},
+        {"type":"socks","tag":"s5-uot","server":"example.com","server_port":1080,"version":"5","udp_over_tcp":true}
+      ]
+    }"#;
+    let sb_nodes = parse_subscription_content(&Subscription::default(), sing_box_body).unwrap();
+    assert_eq!(sb_nodes.len(), 3);
+    assert!(sb_nodes[0].shadowsocks().unwrap().udp_over_tcp);
+    assert!(sb_nodes[0].shadowsocks().unwrap().tls.enabled);
+    assert_eq!(
+        sb_nodes[1].vmess().unwrap().multiplex.protocol,
+        honk_config::node::MultiplexProtocol::Smux
+    );
+    assert!(sb_nodes[2].socks5().unwrap().udp_over_tcp);
+}

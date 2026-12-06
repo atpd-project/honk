@@ -416,6 +416,103 @@ pub enum ShadowsocksPlugin {
     Unsupported,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MultiplexProtocol {
+    #[default]
+    H2Mux,
+    Smux,
+    Yamux,
+}
+
+impl MultiplexProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::H2Mux => "h2mux",
+            Self::Smux => "smux",
+            Self::Yamux => "yamux",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct MultiplexOptions {
+    pub enabled: bool,
+    pub protocol: MultiplexProtocol,
+    pub max_connections: u16,
+    pub min_streams: u16,
+    pub max_streams: u16,
+    pub padding: bool,
+}
+
+impl MultiplexOptions {
+    pub fn normalize(&mut self) {
+        if !self.enabled {
+            *self = Self::default();
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.max_connections > 128 {
+            return Err("multiplex max_connections must be at most 128");
+        }
+        if self.min_streams > 1024 || self.max_streams > 1024 {
+            return Err("multiplex min_streams/max_streams must be at most 1024");
+        }
+        if self.max_streams > 0 && (self.max_connections > 0 || self.min_streams > 0) {
+            return Err("multiplex max_streams cannot combine with max_connections or min_streams");
+        }
+        Ok(())
+    }
+
+    pub(super) fn fingerprint_into(&self, out: &mut String) {
+        if !self.enabled {
+            return;
+        }
+        use std::fmt::Write;
+        let _ = write!(
+            out,
+            "|mux:{},{},{},{},{}",
+            self.protocol.as_str(),
+            self.max_connections,
+            self.min_streams,
+            self.max_streams,
+            u8::from(self.padding)
+        );
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrojanShadowsocksConfig {
+    pub method: String,
+    pub password: String,
+}
+
+impl TrojanShadowsocksConfig {
+    pub fn normalize(&mut self) {
+        self.method = self.method.trim().to_ascii_lowercase();
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !matches!(
+            self.method.as_str(),
+            "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305" | "chacha20-poly1305"
+        ) {
+            return Err(
+                "trojan ss_opts method must be aes-128-gcm, aes-256-gcm, or chacha20-ietf-poly1305",
+            );
+        }
+        if self.password.is_empty() {
+            return Err("trojan ss_opts requires non-empty password");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShadowsocksConfig {
     pub password: Option<String>,
@@ -423,6 +520,10 @@ pub struct ShadowsocksConfig {
     pub plugin: Option<String>,
     pub plugin_opts: Option<String>,
     pub network: Option<String>,
+    pub udp_over_tcp: bool,
+    pub multiplex: MultiplexOptions,
+    pub transport: StreamTransportOptions,
+    pub tls: TlsOptions,
 }
 
 impl ShadowsocksConfig {
@@ -522,12 +623,15 @@ impl ShadowsocksConfig {
 pub struct Socks5Config {
     pub username: Option<String>,
     pub password: Option<String>,
+    pub udp_over_tcp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrojanConfig {
     pub password: Option<String>,
     pub network: Option<String>,
+    pub shadowsocks: Option<TrojanShadowsocksConfig>,
+    pub multiplex: MultiplexOptions,
     pub transport: StreamTransportOptions,
     pub tls: TlsOptions,
 }
@@ -539,13 +643,14 @@ pub struct VmessConfig {
     pub network: Option<String>,
     pub udp_over_tcp: bool,
     pub packet_encoding: Option<String>,
+    pub multiplex: MultiplexOptions,
     pub transport: StreamTransportOptions,
     pub tls: TlsOptions,
 }
 
 impl VmessConfig {
     pub fn udp_enabled(&self) -> bool {
-        (self.udp_over_tcp || self.packet_encoding.is_some())
+        (self.udp_over_tcp || self.packet_encoding.is_some() || self.multiplex.enabled)
             && self.network.as_deref().is_none_or(|network| {
                 matches!(
                     crate::options::vocab::packet_network(network),
@@ -708,6 +813,7 @@ impl OutboundConfig {
 
     pub fn tls(&self) -> Option<&TlsOptions> {
         match self {
+            Self::Shadowsocks(config) => Some(&config.tls),
             Self::Trojan(config) => Some(&config.tls),
             Self::Vmess(config) => Some(&config.tls),
             Self::Vless(config) => Some(&config.tls),
@@ -715,8 +821,7 @@ impl OutboundConfig {
             Self::Tuic(config) => Some(&config.quic.tls),
             Self::Juicity(config) => Some(&config.quic.tls),
             Self::AnyTls(config) => Some(&config.tls),
-            Self::Shadowsocks(_)
-            | Self::Socks5(_)
+            Self::Socks5(_)
             | Self::Snell(_)
             | Self::Direct
             | Self::Block
@@ -727,6 +832,7 @@ impl OutboundConfig {
 
     pub fn tls_mut(&mut self) -> Option<&mut TlsOptions> {
         match self {
+            Self::Shadowsocks(config) => Some(&mut config.tls),
             Self::Trojan(config) => Some(&mut config.tls),
             Self::Vmess(config) => Some(&mut config.tls),
             Self::Vless(config) => Some(&mut config.tls),
@@ -734,8 +840,7 @@ impl OutboundConfig {
             Self::Tuic(config) => Some(&mut config.quic.tls),
             Self::Juicity(config) => Some(&mut config.quic.tls),
             Self::AnyTls(config) => Some(&mut config.tls),
-            Self::Shadowsocks(_)
-            | Self::Socks5(_)
+            Self::Socks5(_)
             | Self::Snell(_)
             | Self::Direct
             | Self::Block
@@ -764,6 +869,7 @@ impl OutboundConfig {
 
     pub fn transport(&self) -> Option<&StreamTransportOptions> {
         match self {
+            Self::Shadowsocks(config) => Some(&config.transport),
             Self::Trojan(config) => Some(&config.transport),
             Self::Vmess(config) => Some(&config.transport),
             Self::Vless(config) => Some(&config.transport),
@@ -773,9 +879,28 @@ impl OutboundConfig {
 
     pub fn transport_mut(&mut self) -> Option<&mut StreamTransportOptions> {
         match self {
+            Self::Shadowsocks(config) => Some(&mut config.transport),
             Self::Trojan(config) => Some(&mut config.transport),
             Self::Vmess(config) => Some(&mut config.transport),
             Self::Vless(config) => Some(&mut config.transport),
+            _ => None,
+        }
+    }
+
+    pub fn multiplex(&self) -> Option<&MultiplexOptions> {
+        match self {
+            Self::Shadowsocks(config) => Some(&config.multiplex),
+            Self::Trojan(config) => Some(&config.multiplex),
+            Self::Vmess(config) => Some(&config.multiplex),
+            _ => None,
+        }
+    }
+
+    pub fn multiplex_mut(&mut self) -> Option<&mut MultiplexOptions> {
+        match self {
+            Self::Shadowsocks(config) => Some(&mut config.multiplex),
+            Self::Trojan(config) => Some(&mut config.multiplex),
+            Self::Vmess(config) => Some(&mut config.multiplex),
             _ => None,
         }
     }
@@ -877,7 +1002,10 @@ impl OutboundConfig {
         let transport = self.transport();
         let mut fingerprint = [
             tls.and_then(|tls| tls.sni.as_deref()).unwrap_or(""),
-            transport.map_or("tcp", |transport| transport.transport.as_str()),
+            transport
+                .map(|transport| transport.transport.as_str())
+                .filter(|transport| !transport.is_empty())
+                .unwrap_or("tcp"),
             transport
                 .and_then(|transport| transport.ws_path.as_deref())
                 .unwrap_or(""),
@@ -955,12 +1083,33 @@ impl OutboundConfig {
                 fingerprint.push_str(&identity_field(uri));
             }
         }
-        if let Self::Shadowsocks(config) = self
-            && let Ok(Some(obfs)) = config.simple_obfs()
-            && let Some(host) = &obfs.host
+        if let Self::Shadowsocks(config) = self {
+            if let Ok(Some(obfs)) = config.simple_obfs()
+                && let Some(host) = &obfs.host
+            {
+                fingerprint.push_str("|ss-obfs-host:");
+                fingerprint.push_str(&identity_field(host));
+            }
+            if config.tls.enabled {
+                fingerprint.push_str("|ss-tls:1");
+            }
+            if config.udp_over_tcp {
+                fingerprint.push_str("|uot:1");
+            }
+        }
+        if let Self::Socks5(config) = self
+            && config.udp_over_tcp
         {
-            fingerprint.push_str("|ss-obfs-host:");
-            fingerprint.push_str(&identity_field(host));
+            fingerprint.push_str("|uot:1");
+        }
+        if let Self::Trojan(config) = self
+            && let Some(ss) = &config.shadowsocks
+        {
+            fingerprint.push_str("|trojan-ss:");
+            fingerprint.push_str(&identity_join(&[&ss.method, &ss.password]));
+        }
+        if let Some(mux) = self.multiplex() {
+            mux.fingerprint_into(&mut fingerprint);
         }
         if let Self::Vless(config) = self {
             fingerprint.push('|');

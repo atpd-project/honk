@@ -46,13 +46,18 @@ fn always(_: &Node) -> bool {
 }
 
 fn stream_pool_bare_tcp(node: &Node) -> bool {
-    !node.is_xhttp()
+    !node.is_xhttp() && !node.multiplex().is_some_and(|mux| mux.enabled)
 }
 
 fn stream_supports_warm(node: &Node, requirement: WarmRequirement) -> bool {
-    node.is_xhttp()
+    (node.is_xhttp() || node.multiplex().is_some_and(|mux| mux.enabled))
         && (requirement == WarmRequirement::Session
             || (descriptor(node.protocol()).supports_udp)(node))
+}
+
+fn ss_supports_warm(node: &Node, requirement: WarmRequirement) -> bool {
+    node.multiplex().is_some_and(|mux| mux.enabled)
+        && (requirement == WarmRequirement::Session || network_allows_udp(node))
 }
 
 fn pooled_supports_warm(node: &Node, requirement: WarmRequirement) -> bool {
@@ -99,6 +104,7 @@ fn snell_pool_bare_tcp(node: &Node) -> bool {
 /// they stay on bare-TCP pooling. XHTTP instead owns its physical session pool.
 fn trojan_pool_ready_streams(node: &Node) -> bool {
     matches!(node.transport().unwrap().transport.as_str(), "" | "tcp")
+        && !node.multiplex().is_some_and(|mux| mux.enabled)
 }
 
 static DESCRIPTORS: &[ProtocolDescriptor] = &[
@@ -106,8 +112,8 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         protocol: NodeProtocol::SS,
         supports_udp: network_allows_udp,
         pool_ready_streams: never,
-        pool_bare_tcp: always,
-        supports_warm: no_warm,
+        pool_bare_tcp: stream_pool_bare_tcp,
+        supports_warm: ss_supports_warm,
         generation_runtime: GenerationRuntime::None,
         share_link_schemes: &["ss"],
     },

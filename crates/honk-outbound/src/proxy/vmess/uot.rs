@@ -145,12 +145,57 @@ impl VmessHandler {
         target: SocketAddr,
         domain: Option<&str>,
         timeout: Duration,
+        speculative: bool,
     ) -> anyhow::Result<PreparedUdpTransport> {
         let config = node.vmess().unwrap();
         anyhow::ensure!(
             config.udp_enabled(),
             "UDP not supported for this VMess node"
         );
+        if let Some(mux) = runtime.and_then(|rt| rt.mux.as_ref()) {
+            return mux
+                .prepare_udp(
+                    runtime.unwrap(),
+                    target,
+                    domain,
+                    timeout,
+                    speculative,
+                    |t| t as Arc<dyn PacketTransport>,
+                    Self::dial_mux_carrier,
+                )
+                .await;
+        }
+        if config.multiplex.enabled {
+            let domain_owned = domain.map(str::to_owned);
+            let transport = super::mux::dial_cold_udp(
+                node,
+                target,
+                domain,
+                timeout,
+                move |rt, target, _, timeout| {
+                    let domain_owned = domain_owned.clone();
+                    Box::pin(async move {
+                        rt.mux
+                            .as_ref()
+                            .unwrap()
+                            .prepare_udp(
+                                &rt,
+                                target,
+                                domain_owned.as_deref(),
+                                timeout,
+                                false,
+                                |t| t as Arc<dyn PacketTransport>,
+                                Self::dial_mux_carrier,
+                            )
+                            .await?
+                            .commit()
+                            .await
+                    })
+                },
+            )
+            .await?;
+            return Ok(PreparedUdpTransport::ready(transport));
+        }
         match config.packet_encoding.as_deref() {
             Some("native") => {
                 Self::prepare_native_udp(node, runtime, target, domain, timeout).await
@@ -229,7 +274,7 @@ impl PacketOutbound for VmessHandler {
         domain: Option<&str>,
         timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        Self::prepare_packet_udp(node, None, target, domain, timeout)
+        Self::prepare_packet_udp(node, None, target, domain, timeout, false)
             .await?
             .commit()
             .await
@@ -242,10 +287,17 @@ impl PacketOutbound for VmessHandler {
         domain: Option<&str>,
         timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        self.dial_udp_transport_speculative_runtime(runtime, target, domain, timeout)
-            .await?
-            .commit()
-            .await
+        Self::prepare_packet_udp(
+            &runtime.node,
+            Some(&runtime),
+            target,
+            domain,
+            timeout,
+            false,
+        )
+        .await?
+        .commit()
+        .await
     }
 
     async fn dial_udp_transport_speculative_runtime(
@@ -255,7 +307,7 @@ impl PacketOutbound for VmessHandler {
         domain: Option<&str>,
         timeout: Duration,
     ) -> anyhow::Result<PreparedUdpTransport> {
-        Self::prepare_packet_udp(&runtime.node, Some(&runtime), target, domain, timeout).await
+        Self::prepare_packet_udp(&runtime.node, Some(&runtime), target, domain, timeout, true).await
     }
 
     async fn dial_udp_over(
@@ -285,8 +337,25 @@ impl SharedSourceOutbound for VmessHandler {
         target: SocketAddr,
         domain: Option<&str>,
         timeout: Duration,
-        _speculative: bool,
+        speculative: bool,
     ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
+        if let Some(mux) = &runtime.mux {
+            anyhow::ensure!(
+                runtime.node.vmess().unwrap().udp_enabled(),
+                "UDP not supported for this VMess node"
+            );
+            return mux
+                .prepare_udp(
+                    &runtime,
+                    target,
+                    domain,
+                    timeout,
+                    speculative,
+                    |t| t as Arc<dyn MultiTargetTransport>,
+                    Self::dial_mux_carrier,
+                )
+                .await;
+        }
         if !runtime.node.vmess().unwrap().udp_over_tcp {
             return Err(PacketRejection::Policy.into());
         }

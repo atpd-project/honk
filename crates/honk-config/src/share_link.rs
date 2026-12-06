@@ -428,6 +428,7 @@ impl VmessLinkJson {
                 packet_encoding: None,
                 transport: stream,
                 tls,
+                ..Default::default()
             }),
             ..Default::default()
         };

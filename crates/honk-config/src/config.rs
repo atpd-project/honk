@@ -2076,6 +2076,8 @@ fn node_schema_field(field: &str) -> Option<&'static str> {
         "packet_encoding" => "packet_encoding",
         "udp_over_tcp" => "udp_over_tcp",
         "multiplex" => "multiplex",
+        "trojan_ss_method" => "trojan_ss_method",
+        "trojan_ss_password" => "trojan_ss_password",
         "plugin" => "plugin",
         "plugin_opts" => "plugin_opts",
         "transport" => "transport",

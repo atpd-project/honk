@@ -13,9 +13,10 @@ use crate::options::vocab::{coalesce_equal, optional_flow, packet_network};
 use crate::types::NodeProtocol;
 
 use super::{
-    AnyTlsConfig, Hysteria2Config, JuicityConfig, Node, OutboundConfig, QuicOptions,
-    ShadowsocksConfig, SnellConfig, Socks5Config, StreamTransportOptions, TlsOptions, TrojanConfig,
-    TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig,
+    AnyTlsConfig, Hysteria2Config, JuicityConfig, MultiplexOptions, Node, OutboundConfig,
+    QuicOptions, ShadowsocksConfig, SnellConfig, Socks5Config, StreamTransportOptions, TlsOptions,
+    TrojanConfig, TrojanShadowsocksConfig, TuicConfig, VlessConfig, VlessMultiplex,
+    VlessUdpEncoding, VmessConfig,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -95,7 +96,11 @@ struct FlatNode {
     #[serde(default)]
     udp_over_tcp: bool,
     #[serde(default)]
-    multiplex: Option<VlessMultiplex>,
+    multiplex: Option<serde_json::Value>,
+    #[serde(default)]
+    trojan_ss_method: Option<String>,
+    #[serde(default)]
+    trojan_ss_password: Option<String>,
     #[serde(default)]
     plugin: Option<String>,
     #[serde(default)]
@@ -299,11 +304,12 @@ impl FlatNode {
     ) {
         let stream = matches!(
             self.protocol,
-            NodeProtocol::Trojan | NodeProtocol::VMess | NodeProtocol::VLess
+            NodeProtocol::SS | NodeProtocol::Trojan | NodeProtocol::VMess | NodeProtocol::VLess
         );
         let tls = matches!(
             self.protocol,
-            NodeProtocol::Trojan
+            NodeProtocol::SS
+                | NodeProtocol::Trojan
                 | NodeProtocol::VMess
                 | NodeProtocol::VLess
                 | NodeProtocol::Hysteria2
@@ -410,15 +416,34 @@ impl FlatNode {
             packet_encoding
         );
         strip!(
-            self.udp_over_tcp && self.protocol != NodeProtocol::VMess,
+            self.udp_over_tcp
+                && !matches!(
+                    self.protocol,
+                    NodeProtocol::VMess | NodeProtocol::SS | NodeProtocol::Socks5
+                ),
             udp_over_tcp
         );
         strip!(
-            self.protocol != NodeProtocol::VLess
-                && self
-                    .multiplex
-                    .is_some_and(|multiplex| multiplex != VlessMultiplex::Off),
+            !matches!(
+                self.protocol,
+                NodeProtocol::VLess | NodeProtocol::VMess | NodeProtocol::Trojan | NodeProtocol::SS
+            ) && self.multiplex.as_ref().is_some_and(|multiplex| {
+                !multiplex.is_null()
+                    && serde_json::from_value::<VlessMultiplex>(multiplex.clone()).ok()
+                        != Some(VlessMultiplex::Off)
+                    && serde_json::from_value::<MultiplexOptions>(multiplex.clone())
+                        .ok()
+                        .is_none_or(|m| m.enabled)
+            }),
             multiplex
+        );
+        strip!(
+            self.trojan_ss_method.is_some() && self.protocol != NodeProtocol::Trojan,
+            trojan_ss_method
+        );
+        strip!(
+            self.trojan_ss_password.is_some() && self.protocol != NodeProtocol::Trojan,
+            trojan_ss_password
         );
         strip!(
             self.plugin.is_some() && self.protocol != NodeProtocol::SS,
@@ -723,21 +748,66 @@ impl FlatNode {
             self.flow = None;
         }
         self.sni = self.sni.take().filter(|value| !value.trim().is_empty());
+        let parse_stream_multiplex = |raw: Option<serde_json::Value>| -> Result<
+            MultiplexOptions,
+            crate::error::DetailedConfigError,
+        > {
+            let Some(raw) = raw.filter(|value| !value.is_null()) else {
+                return Ok(MultiplexOptions::default());
+            };
+            let mut mux: MultiplexOptions = serde_json::from_value(raw).map_err(|err| {
+                semantic_error(source, setting.clone().field("multiplex"), &err.to_string())
+            })?;
+            mux.normalize();
+            Ok(mux)
+        };
         let mut flat = self;
         let outbound = match flat.protocol {
-            NodeProtocol::SS => OutboundConfig::Shadowsocks(ShadowsocksConfig {
-                password: flat.password.take(),
-                encryption: flat.encryption.take(),
-                plugin: flat.plugin.take(),
-                plugin_opts: flat.plugin_opts.take(),
-                network: flat.network.take(),
-            }),
+            NodeProtocol::SS => {
+                let multiplex = parse_stream_multiplex(flat.multiplex.take())?;
+                let transport = flat.take_transport();
+                let tls = flat.take_tls();
+                OutboundConfig::Shadowsocks(ShadowsocksConfig {
+                    password: flat.password.take(),
+                    encryption: flat.encryption.take(),
+                    plugin: flat.plugin.take(),
+                    plugin_opts: flat.plugin_opts.take(),
+                    network: flat.network.take(),
+                    udp_over_tcp: flat.udp_over_tcp,
+                    multiplex,
+                    transport,
+                    tls,
+                })
+            }
             NodeProtocol::Trojan => {
+                let multiplex = parse_stream_multiplex(flat.multiplex.take())?;
+                let shadowsocks = match (
+                    flat.trojan_ss_method
+                        .take()
+                        .filter(|v| !v.trim().is_empty()),
+                    flat.trojan_ss_password.take().filter(|v| !v.is_empty()),
+                ) {
+                    (None, None) => None,
+                    (Some(method), Some(password)) => {
+                        let mut ss = TrojanShadowsocksConfig { method, password };
+                        ss.normalize();
+                        Some(ss)
+                    }
+                    _ => {
+                        return Err(semantic_error(
+                            source,
+                            setting.clone().field("trojan_ss_method"),
+                            "trojan ss_opts requires both method and password",
+                        ));
+                    }
+                };
                 let transport = flat.take_transport();
                 let tls = flat.take_tls();
                 OutboundConfig::Trojan(TrojanConfig {
                     password: flat.password.take(),
                     network: flat.network.take(),
+                    shadowsocks,
+                    multiplex,
                     transport,
                     tls,
                 })
@@ -755,6 +825,7 @@ impl FlatNode {
                         ));
                     }
                 };
+                let multiplex = parse_stream_multiplex(flat.multiplex.take())?;
                 let transport = flat.take_transport();
                 let tls = flat.take_tls();
                 OutboundConfig::Vmess(VmessConfig {
@@ -763,18 +834,25 @@ impl FlatNode {
                     network: flat.network.take(),
                     udp_over_tcp: flat.udp_over_tcp,
                     packet_encoding,
+                    multiplex,
                     transport,
                     tls,
                 })
             }
             NodeProtocol::VLess => {
+                let multiplex = match flat.multiplex.take().filter(|value| !value.is_null()) {
+                    Some(raw) => serde_json::from_value(raw).map_err(|err| {
+                        semantic_error(source, setting.clone().field("multiplex"), &err.to_string())
+                    })?,
+                    None => VlessMultiplex::Off,
+                };
                 let transport = flat.take_transport();
                 let tls = flat.take_tls();
                 OutboundConfig::Vless(VlessConfig {
                     uuid: flat.password.take(),
                     encryption: flat.encryption.take(),
                     udp_encoding: flat.packet_encoding.take().unwrap_or_default(),
-                    multiplex: flat.multiplex.take().unwrap_or_default(),
+                    multiplex,
                     flow: flat.flow.take(),
                     network: flat.network.take(),
                     transport,
@@ -784,6 +862,7 @@ impl FlatNode {
             NodeProtocol::Socks5 => OutboundConfig::Socks5(Socks5Config {
                 username: flat.username.take(),
                 password: flat.password.take(),
+                udp_over_tcp: flat.udp_over_tcp,
             }),
             NodeProtocol::Hysteria2 => OutboundConfig::Hysteria2(Hysteria2Config {
                 auth: flat.hy2_auth.take(),
@@ -892,6 +971,13 @@ impl FlatNode {
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireMultiplex<'a> {
+    Vless(&'a VlessMultiplex),
+    Stream(&'a MultiplexOptions),
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename = "Node")]
 struct WireOptions<'a> {
@@ -911,7 +997,11 @@ struct WireOptions<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     udp_over_tcp: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    multiplex: Option<&'a VlessMultiplex>,
+    multiplex: Option<WireMultiplex<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trojan_ss_method: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trojan_ss_password: Option<&'a str>,
     plugin: Option<&'a str>,
     plugin_opts: Option<&'a str>,
     transport: &'a str,
@@ -1063,11 +1153,26 @@ impl<'a> WireOptions<'a> {
                 wire.plugin = config.plugin.as_deref();
                 wire.plugin_opts = config.plugin_opts.as_deref();
                 wire.network = config.network.as_deref();
+                wire.udp_over_tcp = config.udp_over_tcp.then_some(true);
+                wire.multiplex = config
+                    .multiplex
+                    .enabled
+                    .then_some(WireMultiplex::Stream(&config.multiplex));
+                wire.set_transport(&config.transport);
+                wire.set_tls(&config.tls);
             }
             OutboundConfig::Trojan(config) => {
                 wire.username = config.password.as_deref();
                 wire.password = config.password.as_deref();
                 wire.network = config.network.as_deref();
+                if let Some(ss) = &config.shadowsocks {
+                    wire.trojan_ss_method = Some(&ss.method);
+                    wire.trojan_ss_password = Some(&ss.password);
+                }
+                wire.multiplex = config
+                    .multiplex
+                    .enabled
+                    .then_some(WireMultiplex::Stream(&config.multiplex));
                 wire.set_transport(&config.transport);
                 wire.set_tls(&config.tls);
             }
@@ -1084,6 +1189,10 @@ impl<'a> WireOptions<'a> {
                             "xudp" => VlessUdpEncoding::Xudp,
                             _ => VlessUdpEncoding::Native,
                         });
+                wire.multiplex = config
+                    .multiplex
+                    .enabled
+                    .then_some(WireMultiplex::Stream(&config.multiplex));
                 wire.set_transport(&config.transport);
                 wire.set_tls(&config.tls);
             }
@@ -1092,7 +1201,7 @@ impl<'a> WireOptions<'a> {
                 wire.password = config.uuid.as_deref();
                 wire.encryption = config.encryption.as_deref();
                 wire.packet_encoding = Some(config.udp_encoding);
-                wire.multiplex = Some(&config.multiplex);
+                wire.multiplex = Some(WireMultiplex::Vless(&config.multiplex));
                 wire.flow = config.wire_flow();
                 wire.network = config.network.as_deref();
                 wire.set_transport(&config.transport);
@@ -1101,6 +1210,7 @@ impl<'a> WireOptions<'a> {
             OutboundConfig::Socks5(config) => {
                 wire.username = config.username.as_deref();
                 wire.password = config.password.as_deref();
+                wire.udp_over_tcp = config.udp_over_tcp.then_some(true);
             }
             OutboundConfig::Hysteria2(config) => {
                 wire.username = config.auth.as_deref();

@@ -10,9 +10,7 @@ pub(crate) const MAX_PACKET_SIZE: usize = u16::MAX as usize;
 #[cfg(any(feature = "rprx", test))]
 const MAX_BUFFERED_BYTES: usize = 2 * (2 + MAX_PACKET_SIZE);
 /// ATYP + length + 255-byte domain + port: the widest per-datagram address.
-#[cfg(any(feature = "rprx", test))]
 pub(crate) const MAX_ADDR_LEN: usize = 1 + 1 + u8::MAX as usize + 2;
-#[cfg(any(feature = "rprx", test))]
 const MAX_ADDR_BUFFERED_BYTES: usize = 2 * (MAX_ADDR_LEN + 2 + MAX_PACKET_SIZE);
 
 #[derive(Debug, thiserror::Error)]
@@ -299,13 +297,11 @@ pub(crate) struct AddrFrame {
     pub(crate) packet: Option<(usize, SocketAddr)>,
 }
 
-#[cfg(any(feature = "rprx", test))]
 pub(crate) struct AddrDecoder {
     buffered: BytesMut,
     framing: AddrFraming,
 }
 
-#[cfg(any(feature = "rprx", test))]
 impl AddrDecoder {
     pub(crate) fn new(framing: AddrFraming) -> Self {
         Self {
@@ -336,10 +332,8 @@ impl AddrDecoder {
     }
 }
 
-#[cfg(any(feature = "rprx", test))]
 pub(in crate::proxy) use stream::StreamUotTransport;
 
-#[cfg(any(feature = "rprx", test))]
 mod stream {
     use super::*;
     use crate::proxy::chain::UdpExit;

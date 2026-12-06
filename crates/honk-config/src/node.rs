@@ -144,6 +144,9 @@ impl Node {
     /// Later hops require this capability. Domain-based TLS ECH discovery
     /// needs a local DNS lookup, which the tunneled path refuses.
     pub fn supports_tunneled_dial(&self) -> bool {
+        if self.multiplex().is_some_and(|mux| mux.enabled) {
+            return false;
+        }
         if self.uses_tls()
             && self.tls().is_some_and(TlsOptions::uses_ech_discovery)
             && ech_discovery_name(&self.tls_server_name()).is_some()
@@ -151,7 +154,8 @@ impl Node {
             return false;
         }
         match &self.outbound {
-            OutboundConfig::Socks5(_) | OutboundConfig::Shadowsocks(_) => true,
+            OutboundConfig::Socks5(_) => true,
+            OutboundConfig::Shadowsocks(_) => !self.is_xhttp(),
             OutboundConfig::Trojan(_) | OutboundConfig::Vmess(_) => !self.is_xhttp(),
             OutboundConfig::Vless(config) => {
                 !self.is_xhttp()
@@ -176,14 +180,19 @@ impl Node {
     /// stream and cannot open an XUDP session. Multiplexing is ineligible.
     pub fn supports_tunneled_udp(&self) -> bool {
         let can_frame = match &self.outbound {
-            OutboundConfig::Trojan(_) => self.network().is_none_or(|network| {
-                matches!(
-                    crate::options::vocab::packet_network(network),
-                    Ok(Some(true))
-                )
-            }),
+            OutboundConfig::Trojan(config) => {
+                !config.multiplex.enabled
+                    && self.network().is_none_or(|network| {
+                        matches!(
+                            crate::options::vocab::packet_network(network),
+                            Ok(Some(true))
+                        )
+                    })
+            }
             OutboundConfig::Vmess(config) => {
-                config.udp_enabled() && config.packet_encoding.as_deref() != Some("xudp")
+                !config.multiplex.enabled
+                    && config.udp_enabled()
+                    && config.packet_encoding.as_deref() != Some("xudp")
             }
             OutboundConfig::Vless(config) => {
                 config.multiplex == VlessMultiplex::Off
@@ -471,6 +480,14 @@ impl Node {
 
     pub fn transport_mut(&mut self) -> Option<&mut StreamTransportOptions> {
         self.outbound.transport_mut()
+    }
+
+    pub fn multiplex(&self) -> Option<&MultiplexOptions> {
+        self.outbound.multiplex()
+    }
+
+    pub fn multiplex_mut(&mut self) -> Option<&mut MultiplexOptions> {
+        self.outbound.multiplex_mut()
     }
 
     pub fn network(&self) -> Option<&str> {

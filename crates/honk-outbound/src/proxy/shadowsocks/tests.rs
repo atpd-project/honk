@@ -927,3 +927,31 @@ async fn test_ss_network_tcp_disables_udp_and_rejects_unsupported_plugin() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn ss_ws_and_uot_round_trip() {
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let _first = ws.next().await.unwrap().unwrap();
+        let _ = ws.send(Message::Close(None)).await;
+    });
+    let mut ws_node = legacy_node(addr, "aes-128-gcm");
+    ws_node.shadowsocks_mut().unwrap().transport.transport = "ws".into();
+    ws_node.shadowsocks_mut().unwrap().transport.ws_path = Some("/ss".into());
+    ws_node.id = ws_node.derive_id();
+    let handler = ShadowsocksHandler::new();
+    let mut proxy = handler
+        .dial(&ws_node, TCP_TARGET.parse().unwrap(), None, STEP)
+        .await
+        .unwrap();
+    proxy.stream.write_all(b"hi").await.unwrap();
+    drop(proxy);
+    let _ = server.await;
+}

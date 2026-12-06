@@ -57,18 +57,48 @@ impl TrojanHandler {
         let (stream, preparation) =
             super::transport::prepare_transport(node, runtime, tcp, connect_timeout).await?;
         preparation.commit()?;
-        Self::send_request(stream, &header, target, target_domain).await
+        Self::send_request(node, stream, &header, target, target_domain).await
+    }
+
+    async fn dial_mux_carrier(
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+        let (mux_addr, mux_domain) = super::mux::physical_target();
+        let stream = Self::dial_stream(
+            &runtime.node,
+            Some(&runtime),
+            mux_addr,
+            Some(mux_domain),
+            None,
+            connect_timeout,
+        )
+        .await?;
+        Ok(stream.stream)
     }
 
     /// Sends a request header built before the transport was opened, so an
     /// unencodable target fails without dialing.
     async fn send_request(
+        node: &Node,
         mut stream: Box<dyn AsyncReadWrite>,
         header: &[u8],
         target: SocketAddr,
         target_domain: Option<&str>,
     ) -> anyhow::Result<ProxyStream> {
-        super::transport::write_request(&mut stream, header).await?;
+        if let Some(ss) = &node.trojan().unwrap().shadowsocks {
+            let wrap = super::shadowsocks::start_legacy_aead_stream(
+                &ss.method,
+                &ss.password,
+                stream,
+                header,
+            );
+            let wrapped =
+                crate::runtime::flow_observation::request_write(std::pin::pin!(wrap)).await?;
+            stream = Box::new(wrapped);
+        } else {
+            super::transport::write_request(&mut stream, header).await?;
+        }
         Ok(ProxyStream {
             stream,
             target_addr: target,
@@ -83,7 +113,7 @@ impl TrojanHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        Self::prepare_udp_stream(node, runtime, target, target_domain, connect_timeout)
+        Self::prepare_udp_stream(node, runtime, target, target_domain, connect_timeout, false)
             .await?
             .commit()
             .await
@@ -95,7 +125,58 @@ impl TrojanHandler {
         target: SocketAddr,
         domain: Option<&str>,
         timeout: std::time::Duration,
+        speculative: bool,
     ) -> anyhow::Result<PreparedUdpTransport> {
+        if !crate::descriptor::network_allows_udp(node) {
+            anyhow::bail!(
+                "Trojan UDP: node network {:?} does not include \"udp\"",
+                node.network()
+            );
+        }
+        if let Some(mux) = runtime.and_then(|rt| rt.mux.as_ref()) {
+            return mux
+                .prepare_udp(
+                    runtime.unwrap(),
+                    target,
+                    domain,
+                    timeout,
+                    speculative,
+                    |t| t as Arc<dyn PacketTransport>,
+                    Self::dial_mux_carrier,
+                )
+                .await;
+        }
+        if node.trojan().unwrap().multiplex.enabled {
+            let domain_owned = domain.map(str::to_owned);
+            let transport = super::mux::dial_cold_udp(
+                node,
+                target,
+                domain,
+                timeout,
+                move |rt, target, _, timeout| {
+                    let domain_owned = domain_owned.clone();
+                    Box::pin(async move {
+                        rt.mux
+                            .as_ref()
+                            .unwrap()
+                            .prepare_udp(
+                                &rt,
+                                target,
+                                domain_owned.as_deref(),
+                                timeout,
+                                false,
+                                |t| t as Arc<dyn PacketTransport>,
+                                Self::dial_mux_carrier,
+                            )
+                            .await?
+                            .commit()
+                            .await
+                    })
+                },
+            )
+            .await?;
+            return Ok(PreparedUdpTransport::ready(transport));
+        }
         let (transport, preparation) =
             Self::open_udp_stream(node, runtime, target, domain, timeout).await?;
         Ok(Self::commit_udp_stream(
@@ -113,6 +194,25 @@ impl TrojanHandler {
         domain: Option<&str>,
         timeout: std::time::Duration,
     ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
+        if !crate::descriptor::network_allows_udp(&runtime.node) {
+            anyhow::bail!(
+                "Trojan UDP: node network {:?} does not include \"udp\"",
+                runtime.node.network()
+            );
+        }
+        if let Some(mux) = &runtime.mux {
+            return mux
+                .prepare_udp(
+                    runtime,
+                    target,
+                    domain,
+                    timeout,
+                    false,
+                    |t| t as Arc<dyn MultiTargetTransport>,
+                    Self::dial_mux_carrier,
+                )
+                .await;
+        }
         let (transport, preparation) =
             Self::open_udp_stream(&runtime.node, Some(runtime), target, domain, timeout).await?;
         Ok(Self::commit_udp_stream(
@@ -176,7 +276,8 @@ impl TrojanHandler {
         mut control: Box<dyn AsyncReadWrite>,
         native_tls_handoff: Option<bool>,
     ) -> anyhow::Result<Arc<TrojanUdpTransport>> {
-        let password = node.trojan().unwrap().password.as_deref().unwrap_or("");
+        let trojan = node.trojan().unwrap();
+        let password = trojan.password.as_deref().unwrap_or("");
         let addr_header = addr::encode_address(target, target_domain)?;
         let mut header = Vec::with_capacity(56 + 2 + 1 + 19 + 2);
         header.extend_from_slice(hex_sha224(password).as_bytes());
@@ -184,7 +285,19 @@ impl TrojanHandler {
         header.push(CMD_UDP);
         header.extend_from_slice(&addr_header);
         header.extend_from_slice(CRLF);
-        super::transport::write_request(&mut control, &header).await?;
+        if let Some(ss) = &trojan.shadowsocks {
+            let wrap = super::shadowsocks::start_legacy_aead_stream(
+                &ss.method,
+                &ss.password,
+                control,
+                &header,
+            );
+            let wrapped =
+                crate::runtime::flow_observation::request_write(std::pin::pin!(wrap)).await?;
+            control = Box::new(wrapped);
+        } else {
+            super::transport::write_request(&mut control, &header).await?;
+        }
 
         let (rd, wr) = tokio::io::split(control);
         let exit = super::chain::UDP_EXIT_HOP.try_with(|exit| *exit).ok();
@@ -210,6 +323,32 @@ impl TcpOutbound for TrojanHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
+        if node.trojan().unwrap().multiplex.enabled {
+            let domain = target_domain.map(str::to_owned);
+            return super::mux::dial_cold_tcp(
+                node,
+                target,
+                target_domain,
+                connect_timeout,
+                move |rt, target, _, timeout| {
+                    let domain = domain.clone();
+                    Box::pin(async move {
+                        rt.mux
+                            .as_ref()
+                            .unwrap()
+                            .dial_tcp(
+                                &rt,
+                                target,
+                                domain.as_deref(),
+                                timeout,
+                                Self::dial_mux_carrier,
+                            )
+                            .await
+                    })
+                },
+            )
+            .await;
+        }
         Self::dial_stream(node, None, target, target_domain, None, connect_timeout).await
     }
 
@@ -221,6 +360,10 @@ impl TcpOutbound for TrojanHandler {
         tcp: TcpStream,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
+        anyhow::ensure!(
+            !node.trojan().unwrap().multiplex.enabled,
+            "Trojan multiplex cannot reuse supplied raw TCP"
+        );
         Self::dial_stream(
             node,
             None,
@@ -239,6 +382,17 @@ impl TcpOutbound for TrojanHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
+        if let Some(mux) = &runtime.mux {
+            return mux
+                .dial_tcp(
+                    &runtime,
+                    target,
+                    target_domain,
+                    connect_timeout,
+                    Self::dial_mux_carrier,
+                )
+                .await;
+        }
         Self::dial_stream(
             &runtime.node,
             Some(&runtime),
@@ -262,7 +416,7 @@ impl TcpOutbound for TrojanHandler {
         let password = node.trojan().unwrap().password.as_deref().unwrap_or("");
         let header = Self::build_request_header(password, target, target_domain)?;
         let stream = super::transport::wrap_tunnel(node, carrier, options).await?;
-        Self::send_request(stream, &header, target, target_domain).await
+        Self::send_request(node, stream, &header, target, target_domain).await
     }
 }
 
@@ -327,13 +481,14 @@ impl PacketOutbound for TrojanHandler {
         target: SocketAddr,
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
-    ) -> anyhow::Result<super::PreparedUdpTransport> {
+    ) -> anyhow::Result<PreparedUdpTransport> {
         Self::prepare_udp_stream(
             &runtime.node,
             Some(&runtime),
             target,
             target_domain,
             connect_timeout,
+            true,
         )
         .await
     }
@@ -358,6 +513,11 @@ impl WarmableOutbound for TrojanHandler {
         connect_timeout: std::time::Duration,
         _requirement: WarmRequirement,
     ) -> anyhow::Result<()> {
+        if let Some(mux) = &runtime.mux {
+            return mux
+                .warm(&runtime, connect_timeout, Self::dial_mux_carrier)
+                .await;
+        }
         super::transport::xhttp::XhttpRuntime::warm(&runtime, connect_timeout).await
     }
 }

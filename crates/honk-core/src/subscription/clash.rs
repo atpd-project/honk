@@ -622,6 +622,18 @@ fn resolve_anytls_network(
     Ok(udp.map(|udp| if udp { "tcp,udp" } else { "tcp" }.to_owned()))
 }
 
+fn max_early_data_value(value: &serde_yaml::Value) -> Result<u32, &'static str> {
+    let raw = match value {
+        serde_yaml::Value::Number(n) => n.as_u64(),
+        serde_yaml::Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+    .and_then(|n| u32::try_from(n).ok())
+    .filter(|&n| n <= honk_config::node::StreamTransportOptions::MAX_EARLY_DATA)
+    .ok_or("ws-opts max-early-data must be 0..=65535")?;
+    Ok(raw)
+}
+
 fn apply_stream(mapping: &Mapping, node: &mut Node, udp: Option<bool>) -> Result<(), &'static str> {
     if let Some(config) = node.anytls_mut() {
         config.network = resolve_anytls_network(mapping, udp)?;
@@ -647,10 +659,10 @@ fn apply_stream(mapping: &Mapping, node: &mut Node, udp: Option<bool>) -> Result
     }
 
     if let Some(transport) = node.transport() {
-        if transport.transport != "ws"
+        if !matches!(transport.transport.as_str(), "ws" | "httpupgrade")
             && has_active(mapping, &["ws-opts", "ws-path", "ws-host", "ws-headers"])
         {
-            return Err("websocket options require websocket transport");
+            return Err("websocket options require websocket or httpupgrade transport");
         }
         if transport.transport != "grpc"
             && has_active(mapping, &["grpc-opts", "grpc-service", "grpc_service"])
@@ -671,6 +683,17 @@ fn apply_stream(mapping: &Mapping, node: &mut Node, udp: Option<bool>) -> Result
         if let Some(options) = yaml_value(mapping, "ws-opts").filter(|value| yaml_active(value)) {
             let options = options.as_mapping().ok_or("ws-opts must be a mapping")?;
             transport.ws_path = yaml_text_alias(options, &["path"])?;
+            if let Some(max_ed) = yaml_value(options, "max-early-data")
+                .or_else(|| yaml_value(options, "max_early_data"))
+                .filter(|v| !matches!(v, serde_yaml::Value::Null))
+            {
+                let value = max_early_data_value(max_ed)?;
+                transport.ws_max_early_data = value;
+            }
+            transport.ws_early_data_header = yaml_text_alias(
+                options,
+                &["early-data-header-name", "early_data_header_name"],
+            )?;
             if let Some(headers) = yaml_value(options, "headers") {
                 let headers = headers
                     .as_mapping()

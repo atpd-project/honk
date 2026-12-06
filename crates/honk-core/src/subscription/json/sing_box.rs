@@ -536,6 +536,7 @@ fn normalize_transport(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), 
             Ok(())
         }
         "ws" => normalize_ws_transport(transport, proxy),
+        "httpupgrade" => normalize_httpupgrade_transport(transport, proxy),
         "grpc" => normalize_grpc_transport(transport, proxy),
         _ => unreachable!("stream_transport returned an unknown transport"),
     }
@@ -544,42 +545,97 @@ fn normalize_transport(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), 
 fn normalize_ws_transport(mut transport: Mapping, proxy: &mut Mapping) -> Result<(), &'static str> {
     let mut options = Mapping::new();
     move_strings(&mut transport, &mut options, &[("path", "path")])?;
-    if let Some(headers) = transport.remove("headers") {
-        let Value::Mapping(headers) = headers else {
-            return Err("sing-box WebSocket headers must be an object");
+    let headers = normalize_ws_headers(transport.remove("headers"), None, "WebSocket")?;
+    if !headers.is_empty() {
+        put(&mut options, "headers", Value::Mapping(headers));
+    }
+    if let Some(max_early_data) = transport.remove("max_early_data")
+        && !max_early_data.is_null()
+    {
+        let Some(value) = max_early_data.as_u64().and_then(|n| u32::try_from(n).ok()) else {
+            return Err("sing-box WebSocket max_early_data must be an unsigned 32-bit integer");
         };
-        let mut normalized = Mapping::new();
-        for (key, value) in headers {
-            let Some(key) = key.as_str() else {
-                return Err("sing-box WebSocket header names must be strings");
-            };
-            if key.eq_ignore_ascii_case("host") {
-                if !value.is_string() {
-                    return Err("sing-box WebSocket Host header must be a string");
-                }
-                if normalized
-                    .insert(Value::String("Host".into()), value)
-                    .is_some()
-                {
-                    return Err("duplicate sing-box WebSocket Host headers");
-                }
-            } else if !value.is_null() {
-                if !value.is_string() {
-                    return Err("sing-box WebSocket header values must be strings");
-                }
-                normalized.insert(Value::String(key.into()), value);
-            }
-        }
-        if !normalized.is_empty() {
-            put(&mut options, "headers", Value::Mapping(normalized));
+        if value > 0 {
+            put(&mut options, "max-early-data", Value::Number(value.into()));
         }
     }
+    move_strings(
+        &mut transport,
+        &mut options,
+        &[("early_data_header_name", "early-data-header-name")],
+    )?;
     reject_active_remainder(&transport, "unsupported sing-box WebSocket settings")?;
     put(proxy, "network", Value::String("ws".into()));
     if !options.is_empty() {
         put(proxy, "ws-opts", Value::Mapping(options));
     }
     Ok(())
+}
+
+fn normalize_httpupgrade_transport(
+    mut transport: Mapping,
+    proxy: &mut Mapping,
+) -> Result<(), &'static str> {
+    let mut options = Mapping::new();
+    move_strings(&mut transport, &mut options, &[("path", "path")])?;
+    let host = take_optional_string(&mut transport, "host")?;
+    let headers =
+        normalize_ws_headers(transport.remove("headers"), host.as_deref(), "HTTPUpgrade")?;
+    if !headers.is_empty() {
+        put(&mut options, "headers", Value::Mapping(headers));
+    }
+    reject_active_remainder(&transport, "unsupported sing-box HTTPUpgrade settings")?;
+    put(proxy, "network", Value::String("httpupgrade".into()));
+    if !options.is_empty() {
+        put(proxy, "ws-opts", Value::Mapping(options));
+    }
+    Ok(())
+}
+
+fn normalize_ws_headers(
+    headers: Option<Value>,
+    host: Option<&str>,
+    label: &str,
+) -> Result<Mapping, &'static str> {
+    let mut normalized = Mapping::new();
+    if let Some(host) = host.filter(|h| !h.trim().is_empty()) {
+        put(&mut normalized, "Host", Value::String(host.to_owned()));
+    }
+    let Some(headers) = headers else {
+        return Ok(normalized);
+    };
+    if matches!(headers, Value::Null) {
+        return Ok(normalized);
+    }
+    let Value::Mapping(headers) = headers else {
+        return Err(if label == "HTTPUpgrade" {
+            "sing-box HTTPUpgrade headers must be an object"
+        } else {
+            "sing-box WebSocket headers must be an object"
+        });
+    };
+    for (key, value) in headers {
+        let Some(key) = key.as_str() else {
+            return Err("sing-box WebSocket header names must be strings");
+        };
+        if key.eq_ignore_ascii_case("host") {
+            if !value.is_string() {
+                return Err("sing-box WebSocket Host header must be a string");
+            }
+            if normalized
+                .insert(Value::String("Host".into()), value)
+                .is_some()
+            {
+                return Err("duplicate sing-box WebSocket Host headers");
+            }
+        } else if !value.is_null() {
+            if !value.is_string() {
+                return Err("sing-box WebSocket header values must be strings");
+            }
+            normalized.insert(Value::String(key.into()), value);
+        }
+    }
+    Ok(normalized)
 }
 
 fn normalize_grpc_transport(

@@ -1877,6 +1877,44 @@ fn test_reality_pqv_and_cipher_suites_validation_and_identity() {
 }
 
 #[test]
+fn test_ws_early_data_ed_query_and_httpupgrade_share_links() {
+    let ws_base = Node::from_share_link(
+        "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls&type=ws&path=/ws#ws",
+    )
+    .unwrap();
+    let ws_ed = Node::from_share_link(
+        "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls&type=ws&path=%2Fws%3Fed%3D2048#wsed",
+    )
+    .unwrap();
+    let t = ws_ed.transport().unwrap();
+    assert_eq!(t.ws_path.as_deref(), Some("/ws"));
+    assert_eq!(t.ws_max_early_data, 2048);
+    assert_eq!(
+        t.ws_early_data_header.as_deref(),
+        Some("sec-websocket-protocol")
+    );
+    assert_ne!(ws_base.id, ws_ed.id);
+
+    let hu = Node::from_share_link(
+        "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls&type=httpupgrade&host=edge.example&path=/hu#hu",
+    )
+    .unwrap();
+    let hu_t = hu.transport().unwrap();
+    assert_eq!(hu_t.transport, "httpupgrade");
+    assert_eq!(hu_t.ws_host.as_deref(), Some("edge.example"));
+    assert_eq!(hu_t.ws_path.as_deref(), Some("/hu"));
+
+    // Early data on httpupgrade or with reserved header must fail normalization/validation.
+    let mut bad_hu = hu;
+    bad_hu.transport_mut().unwrap().ws_max_early_data = 1024;
+    assert!(bad_hu.normalize_stream_transport().is_err());
+
+    let mut bad_hdr = ws_ed;
+    bad_hdr.transport_mut().unwrap().ws_early_data_header = Some("Sec-WebSocket-Key".into());
+    assert!(bad_hdr.normalize_stream_transport().is_err());
+}
+
+#[test]
 fn test_validate_flow_requires_tls_or_reality() {
     let mut node = Node::from_share_link(
         "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=none#flow-no-tls",

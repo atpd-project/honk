@@ -345,7 +345,10 @@ fn classify_vless_node(node: &Node) -> ProbeEligibility {
     }
     if vision
         && !vless.is_encrypted()
-        && (matches!(vless.transport.transport.as_str(), "ws" | "grpc") || node.is_xhttp())
+        && (matches!(
+            vless.transport.transport.as_str(),
+            "ws" | "grpc" | "httpupgrade"
+        ) || node.is_xhttp())
     {
         return ProbeEligibility::ExpectedUnsupported("vision-non-tcp");
     }
@@ -374,6 +377,7 @@ fn vless_shape(node: &Node) -> String {
     let transport = match vless.transport.transport.as_str() {
         "" | "tcp" => "tcp",
         "ws" => "ws",
+        "httpupgrade" => "httpupgrade",
         "grpc" => "grpc",
         "xhttp" => "xhttp",
         _ => "unsupported",

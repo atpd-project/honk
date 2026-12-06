@@ -624,7 +624,7 @@ fn apply_transport(
     };
     let transport = stream_transport(transport)?;
     put_str(map, "network", transport.to_string());
-    if transport == "ws" {
+    if matches!(transport, "ws" | "httpupgrade") {
         set_optional(
             map,
             "ws-path",

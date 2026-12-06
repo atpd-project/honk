@@ -58,6 +58,7 @@ pub fn stream_transport(value: &str) -> Result<&'static str, &'static str> {
         "" | "tcp" => Ok("tcp"),
         "ws" => Ok("ws"),
         "grpc" => Ok("grpc"),
+        "httpupgrade" => Ok("httpupgrade"),
         _ => Err("unsupported stream transport"),
     }
 }

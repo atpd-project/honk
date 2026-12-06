@@ -139,6 +139,10 @@ struct FlatNode {
     #[serde(default)]
     ws_headers: BTreeMap<String, String>,
     #[serde(default)]
+    ws_max_early_data: u32,
+    #[serde(default)]
+    ws_early_data_header: Option<String>,
+    #[serde(default)]
     grpc_service: Option<String>,
     #[serde(default)]
     hy2_auth: Option<String>,
@@ -475,6 +479,11 @@ impl FlatNode {
         strip!(self.ws_path.is_some() && !stream, ws_path);
         strip!(self.ws_host.is_some() && !stream, ws_host);
         strip!(!self.ws_headers.is_empty() && !stream, ws_headers);
+        strip!(self.ws_max_early_data > 0 && !stream, ws_max_early_data);
+        strip!(
+            self.ws_early_data_header.is_some() && !stream,
+            ws_early_data_header
+        );
         strip!(self.grpc_service.is_some() && !stream, grpc_service);
 
         let hy2 = self.protocol == NodeProtocol::Hysteria2;
@@ -615,6 +624,8 @@ impl FlatNode {
             ws_path: self.ws_path.take(),
             ws_host: self.ws_host.take(),
             ws_headers: std::mem::take(&mut self.ws_headers),
+            ws_max_early_data: self.ws_max_early_data,
+            ws_early_data_header: self.ws_early_data_header.take(),
             grpc_service: self.grpc_service.take(),
             xhttp: self.xhttp.take(),
         }
@@ -927,6 +938,10 @@ struct WireOptions<'a> {
     ws_host: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ws_headers: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ws_max_early_data: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ws_early_data_header: Option<&'a str>,
     grpc_service: Option<&'a str>,
     hy2_auth: Option<&'a str>,
     hy2_obfs: Option<&'a str>,
@@ -1016,6 +1031,9 @@ impl<'a> WireOptions<'a> {
         self.ws_path = transport.ws_path.as_deref();
         self.ws_host = transport.ws_host.as_deref();
         self.ws_headers = (!transport.ws_headers.is_empty()).then_some(&transport.ws_headers);
+        self.ws_max_early_data =
+            (transport.ws_max_early_data > 0).then_some(transport.ws_max_early_data);
+        self.ws_early_data_header = transport.ws_early_data_header.as_deref();
         self.grpc_service = transport.grpc_service.as_deref();
         self.xhttp = transport.xhttp.as_ref();
     }

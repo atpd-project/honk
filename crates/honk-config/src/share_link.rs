@@ -381,7 +381,7 @@ impl VmessLinkJson {
         let sni_claim = optional_text([self.sni.as_deref()])
             .map_err(|_| ConfigError::Parse("invalid VMess TLS server name".into()))?;
         if let Some(value) = host_claim.as_deref() {
-            if transport_kind == "ws" {
+            if matches!(transport_kind, "ws" | "httpupgrade") {
                 stream.ws_host = Some(value.to_string());
             } else if !stream.is_xhttp()
                 && let Some(value) = host_sni_claim
@@ -394,7 +394,13 @@ impl VmessLinkJson {
         }
         if let Some(value) = self.path.filter(|value| !value.is_empty()) {
             match transport_kind {
-                "ws" => stream.ws_path = Some(value),
+                "ws" => {
+                    stream.ws_path = Some(value);
+                    stream
+                        .extract_ws_ed_query()
+                        .map_err(|msg| ConfigError::Parse(msg.into()))?;
+                }
+                "httpupgrade" => stream.ws_path = Some(value),
                 "grpc" => stream.grpc_service = Some(value),
                 _ => {}
             }

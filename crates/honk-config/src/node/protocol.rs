@@ -178,8 +178,12 @@ pub struct StreamTransportOptions {
     pub transport: String,
     pub ws_path: Option<String>,
     pub ws_host: Option<String>,
-    /// Additional WebSocket upgrade headers (`Host` stays in [`Self::ws_host`]).
+    /// Additional WebSocket/HTTPUpgrade upgrade headers (`Host` stays in [`Self::ws_host`]).
     pub ws_headers: BTreeMap<String, String>,
+    /// WebSocket 0-RTT early data byte limit (`0` disables early data).
+    pub ws_max_early_data: u32,
+    /// HTTP header carrying base64url early data (e.g. `sec-websocket-protocol`), or `None` for URI path mode.
+    pub ws_early_data_header: Option<String>,
     pub grpc_service: Option<String>,
     pub xhttp: Option<super::XhttpOptions>,
 }
@@ -191,6 +195,8 @@ impl Default for StreamTransportOptions {
             ws_path: None,
             ws_host: None,
             ws_headers: BTreeMap::new(),
+            ws_max_early_data: 0,
+            ws_early_data_header: None,
             grpc_service: None,
             xhttp: None,
         }
@@ -198,8 +204,52 @@ impl Default for StreamTransportOptions {
 }
 
 impl StreamTransportOptions {
+    pub const MAX_EARLY_DATA: u32 = 65_535;
+
     pub fn is_xhttp(&self) -> bool {
         self.transport == "xhttp"
+    }
+
+    /// Extract Xray-style `?ed=<N>` early data parameter from [`Self::ws_path`].
+    pub fn extract_ws_ed_query(&mut self) -> Result<(), &'static str> {
+        let Some(path) = self.ws_path.as_deref() else {
+            return Ok(());
+        };
+        let Some((base, query)) = path.split_once('?') else {
+            return Ok(());
+        };
+        let mut kept = Vec::new();
+        let mut parsed_ed: Option<u32> = None;
+        for pair in query.split('&') {
+            if let Some((key, value)) = pair.split_once('=')
+                && key == "ed"
+            {
+                let value: u32 = value
+                    .parse()
+                    .ok()
+                    .filter(|&n| n <= Self::MAX_EARLY_DATA)
+                    .ok_or("WebSocket ed early data limit must be 0..=65535")?;
+                if parsed_ed.replace(value).is_some_and(|prev| prev != value) {
+                    return Err("conflicting WebSocket ed early data parameters");
+                }
+            } else if !pair.is_empty() {
+                kept.push(pair);
+            }
+        }
+        if let Some(ed) = parsed_ed {
+            self.ws_path = Some(if kept.is_empty() {
+                base.to_owned()
+            } else {
+                format!("{base}?{}", kept.join("&"))
+            });
+            if ed > 0 && self.ws_max_early_data == 0 {
+                self.ws_max_early_data = ed;
+                if self.ws_early_data_header.is_none() {
+                    self.ws_early_data_header = Some("sec-websocket-protocol".to_owned());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn normalize(&mut self) -> Result<(), (&'static str, &'static str)> {
@@ -212,6 +262,11 @@ impl StreamTransportOptions {
                 .normalize()
                 .map_err(|message| ("xhttp", message))?;
         }
+        self.ws_early_data_header = self
+            .ws_early_data_header
+            .take()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
         headers::normalize(&mut self.ws_headers).map_err(|message| ("ws_headers", message))?;
         self.check()
     }
@@ -227,6 +282,20 @@ impl StreamTransportOptions {
         "sec-websocket-extensions",
         "sec-websocket-accept",
         "sec-websocket-protocol",
+        "content-length",
+        "transfer-encoding",
+    ];
+
+    /// Headers reserved for HTTP framing or WebSocket handshake integrity, excluding
+    /// `sec-websocket-protocol` which carries early data in Xray/sing-box configs.
+    const FORBIDDEN_EARLY_DATA_HEADERS: &[&str] = &[
+        "host",
+        "connection",
+        "upgrade",
+        "sec-websocket-key",
+        "sec-websocket-version",
+        "sec-websocket-extensions",
+        "sec-websocket-accept",
         "content-length",
         "transfer-encoding",
     ];
@@ -249,6 +318,8 @@ impl StreamTransportOptions {
             if self.ws_path.is_some()
                 || self.ws_host.is_some()
                 || !self.ws_headers.is_empty()
+                || self.ws_max_early_data > 0
+                || self.ws_early_data_header.is_some()
                 || self.grpc_service.is_some()
             {
                 return Err(("xhttp", "XHTTP cannot use WebSocket or gRPC options"));
@@ -257,14 +328,49 @@ impl StreamTransportOptions {
             return Err(("xhttp", "XHTTP options require XHTTP transport"));
         }
         if !self.ws_headers.is_empty() {
-            if kind != "ws" {
+            if !matches!(kind, "ws" | "httpupgrade") {
                 return Err((
                     "ws_headers",
-                    "WebSocket headers require WebSocket transport",
+                    "WebSocket headers require WebSocket or HTTPUpgrade transport",
                 ));
             }
             headers::validate(&self.ws_headers, Self::MANAGED_WS_HEADERS)
                 .map_err(|message| ("ws_headers", message))?;
+        }
+        if self.ws_max_early_data > 0 || self.ws_early_data_header.is_some() {
+            if kind != "ws" {
+                return Err((
+                    "ws_max_early_data",
+                    "WebSocket early data requires WebSocket transport",
+                ));
+            }
+            if self.ws_max_early_data == 0 || self.ws_max_early_data > Self::MAX_EARLY_DATA {
+                return Err((
+                    "ws_max_early_data",
+                    "WebSocket max early data must be 1..=65535 when enabled",
+                ));
+            }
+            if let Some(header) = self.ws_early_data_header.as_deref() {
+                let normalized = header.to_ascii_lowercase();
+                if http::header::HeaderName::from_bytes(normalized.as_bytes()).is_err() {
+                    return Err((
+                        "ws_early_data_header",
+                        "invalid WebSocket early data header name",
+                    ));
+                }
+                if Self::FORBIDDEN_EARLY_DATA_HEADERS.contains(&normalized.as_str()) {
+                    return Err((
+                        "ws_early_data_header",
+                        "reserved WebSocket early data header name",
+                    ));
+                }
+                if self.ws_headers.contains_key(&normalized) {
+                    return Err((
+                        "ws_early_data_header",
+                        "WebSocket early data header collides with ws_headers",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -809,13 +915,22 @@ impl OutboundConfig {
                 fingerprint.push_str(&tls.reality_cipher_suites.join(","));
             }
         }
-        if let Some(headers) = transport
-            .map(|transport| &transport.ws_headers)
-            .filter(|headers| !headers.is_empty())
-        {
-            fingerprint.push_str("|ws-headers:");
-            fingerprint
-                .push_str(&serde_json::to_string(headers).expect("WebSocket headers serialize"));
+        if let Some(transport) = transport {
+            if !transport.ws_headers.is_empty() {
+                fingerprint.push_str("|ws-headers:");
+                fingerprint.push_str(
+                    &serde_json::to_string(&transport.ws_headers)
+                        .expect("WebSocket headers serialize"),
+                );
+            }
+            if transport.ws_max_early_data > 0 {
+                fingerprint.push_str("|ws-ed:");
+                fingerprint.push_str(&transport.ws_max_early_data.to_string());
+                if let Some(header) = &transport.ws_early_data_header {
+                    fingerprint.push_str("|ws-edh:");
+                    fingerprint.push_str(&identity_field(header));
+                }
+            }
         }
         if let Self::Snell(config) = self {
             if let Some(cipher) = config.cipher.as_deref().filter(|c| *c != "aes-128-gcm") {

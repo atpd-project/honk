@@ -2096,6 +2096,8 @@ fn node_schema_field(field: &str) -> Option<&'static str> {
         "ws_path" => "ws_path",
         "ws_host" => "ws_host",
         "ws_headers" => "ws_headers",
+        "ws_max_early_data" => "ws_max_early_data",
+        "ws_early_data_header" => "ws_early_data_header",
         "grpc_service" => "grpc_service",
         "hy2_auth" => "hy2_auth",
         "hy2_obfs" => "hy2_obfs",

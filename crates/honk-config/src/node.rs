@@ -205,7 +205,7 @@ impl Node {
         }
         if let Some(host) = self
             .transport()
-            .filter(|transport| transport.transport == "ws")
+            .filter(|transport| matches!(transport.transport.as_str(), "ws" | "httpupgrade"))
             .and_then(|transport| transport.ws_host.as_deref())
         {
             if host.parse::<Ipv6Addr>().is_ok() {

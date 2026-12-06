@@ -329,8 +329,13 @@ pub(crate) fn reclaim_heap_pages() {
     android_malloc::purge();
 }
 
+/// When `main` began, for the startup timings in the log.
+pub(crate) static PROCESS_ENTRY: std::sync::OnceLock<std::time::Instant> =
+    std::sync::OnceLock::new();
+
 /// Must run at process entry, before Tokio creates worker threads.
 pub fn configure_process_environment() {
+    PROCESS_ENTRY.get_or_init(std::time::Instant::now);
     #[cfg(target_os = "android")]
     android_malloc::configure_decay();
     presize_fd_table();

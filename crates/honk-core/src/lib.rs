@@ -1362,7 +1362,15 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     #[cfg(not(feature = "native-api"))]
     let _ = (console_level, log_file_level, env_filter);
 
-    info!("honk-core {} starting", VERSION);
+    info!(
+        since_main_ms = format_args!(
+            "{:.1}",
+            platform::PROCESS_ENTRY
+                .get()
+                .map_or(0.0, |entry| entry.elapsed().as_secs_f64() * 1000.0)
+        ),
+        "honk-core {} starting", VERSION
+    );
     info!("Config: {}", cli.config.display());
     if let Some(error) = data_dir_creation_error {
         warn!(

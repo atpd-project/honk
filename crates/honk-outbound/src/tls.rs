@@ -439,12 +439,13 @@ pub(crate) fn set_chrome_key_shares_ssl_ref(ssl: &boring::ssl::SslRef) -> anyhow
     Ok(())
 }
 
-/// Add h2 ALPS using the historical 0x4469 codepoint. The current uTLS
-/// Chrome_133 profile uses 0x44cd; this compatibility choice is not parity.
+/// Add h2 ALPS. `chrome_133`+ profiles use codepoint `0x44cd`;
+/// `chrome_auto` and earlier Chrome versions keep `0x4469` compatibility.
 pub(crate) fn add_chrome_alps(cfg: &mut ConnectConfiguration) -> anyhow::Result<()> {
+    let use_new = USE_NEW_ALPS.load(Ordering::Acquire);
     let ssl: &boring::ssl::SslRef = cfg;
     let ok = unsafe {
-        boring_sys::SSL_set_alps_use_new_codepoint(ssl.as_ptr(), 0);
+        boring_sys::SSL_set_alps_use_new_codepoint(ssl.as_ptr(), i32::from(use_new));
         boring_sys::SSL_add_application_settings(
             ssl.as_ptr(),
             b"h2".as_ptr(),
@@ -548,6 +549,21 @@ pub fn validate_connector_config_with_ech_reader(
 }
 
 static USE_CHROME_TLS: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
+static USE_NEW_ALPS: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
+
+fn chrome_uses_new_alps(imitate: &str) -> bool {
+    let Some(rest) = imitate.strip_prefix("chrome") else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(['_', '-']);
+    let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_len == 0 {
+        return false;
+    }
+    rest[..digits_len]
+        .parse::<u16>()
+        .is_ok_and(|major| major >= 133)
+}
 
 /// Called from ControlPlane startup with GlobalConfig.tls_implementation.
 pub fn set_tls_mode(implementation: &str) {
@@ -562,10 +578,11 @@ pub fn set_tls_mode(implementation: &str) {
 
 /// Called from ControlPlane startup with GlobalConfig.utls_imitate.
 ///
-/// Only the Chrome profile exists today; any other requested value warns and
-/// falls back to it (dae accepts `chrome*`/`firefox`/`safari`/... here).
+/// Only the Chrome profile exists today (`chrome_133`+ also switches h2 ALPS to
+/// the `0x44cd` codepoint); any non-Chrome value warns and falls back to it.
 pub fn set_utls_imitate(imitate: &str) {
     let requested = imitate.trim();
+    USE_NEW_ALPS.store(chrome_uses_new_alps(requested), Ordering::Release);
     if requested.is_empty() || requested.starts_with("chrome") {
         return;
     }

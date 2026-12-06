@@ -768,3 +768,30 @@ async fn grpc_dropping_unfinished_stream_closes_its_transport() {
     .await
     .expect("dropping the wrapper left its physical transport open");
 }
+
+#[tokio::test]
+async fn grpc_reality_uses_https_scheme_sni_authority_and_grpc_go_ua() {
+    let mut node = grpc_node();
+    node.host = "198.51.100.1".into();
+    let tls = node.tls_mut().unwrap();
+    tls.enabled = false;
+    tls.sni = Some("mask.example.com".into());
+    tls.reality_public_key = Some("ubLKoDOT4sSoWuztLwduKc9szHmp4lvmKbMk4-1O518".into());
+    let (client, server) = tokio::io::duplex(4096);
+    let serve = async {
+        let mut connection = h2::server::handshake(server).await.unwrap();
+        let (request, _) = connection.accept().await.expect("gRPC request").unwrap();
+        assert_eq!(request.uri().scheme_str(), Some("https"));
+        assert_eq!(
+            request.uri().authority().unwrap().as_str(),
+            "mask.example.com"
+        );
+        assert_eq!(request.headers()["user-agent"], "grpc-go/1.48.0");
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (stream, ()) = tokio::join!(wrap_grpc(&node, Box::new(client)), serve);
+        stream.unwrap();
+    })
+    .await
+    .expect("request headers stalled awaiting a response");
+}

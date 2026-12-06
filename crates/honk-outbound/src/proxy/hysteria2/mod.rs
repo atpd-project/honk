@@ -534,14 +534,14 @@ async fn authenticate(
         let header = |name: &str| {
             headers
                 .iter()
-                .find(|(n, _)| n == name)
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.as_str())
         };
         let status: u16 = header(":status").and_then(|v| v.parse().ok()).unwrap_or(0);
         if status != STATUS_AUTH_OK {
             anyhow::bail!("Hysteria2: authentication failed, status code: {status}");
         }
-        let udp_enabled = header(HEADER_UDP) == Some("true");
+        let udp_enabled = parse_hysteria_udp_header(header(HEADER_UDP));
         // Dropping the receive half issues STOP_SENDING for the unread
         // response body — what quic-go's http3 client does on
         // `response.Body.Close()` after a successful auth.
@@ -553,6 +553,11 @@ async fn authenticate(
     })
     .await
     .map_err(|_| anyhow!("Hysteria2: authentication timed out"))?
+}
+
+/// Matches Go `strconv.ParseBool` truthy values emitted by Hysteria2 / sing-box / shoes servers.
+pub(super) fn parse_hysteria_udp_header(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "t" | "T" | "TRUE" | "true" | "True"))
 }
 
 /// `host:port` address string for the wire (domain preferred; IPv6 gets

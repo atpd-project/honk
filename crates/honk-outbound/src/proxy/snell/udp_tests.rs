@@ -3,6 +3,7 @@ use crate::proxy::snell::SnellHandler;
 use crate::proxy::snell::protocol::{
     COMMAND_UDP, COMMAND_UDP_FORWARD, HEADER_VERSION, RESPONSE_TUNNEL, Snell,
 };
+use crate::proxy::snell::v3::V3Conn;
 use crate::proxy::snell::v4::V4Conn;
 use crate::proxy::snell::v6::{SnellV6Mode, V6Codec, V6Conn};
 use crate::proxy::{AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketTransport};
@@ -387,4 +388,64 @@ async fn snell_udp_node_network_tcp_refuses_dial_udp_transport() {
         err.to_string().contains("does not include \"udp\""),
         "error was: {err}"
     );
+}
+
+#[tokio::test]
+async fn snell_udp_v3_roundtrip_consumes_ready_reply_through_handler() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_addr = listener.local_addr().unwrap();
+    let target: SocketAddr = "1.1.1.1:53".parse().unwrap();
+    let psk_str = "secret-v3-psk";
+
+    let server_task = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let psk: Arc<[u8]> = Arc::from(psk_str.as_bytes());
+        let mut server_conn = V3Conn::new(tcp, psk);
+
+        let mut req = [0u8; 3];
+        server_conn.read_exact(&mut req).await.unwrap();
+        assert_eq!(req, [HEADER_VERSION, COMMAND_UDP, 0x00]);
+
+        server_conn.write_all(&[RESPONSE_TUNNEL]).await.unwrap();
+        server_conn.flush().await.unwrap();
+
+        let mut frame_buf = [0u8; 1024];
+        let n = server_conn.read(&mut frame_buf).await.unwrap();
+        let (req_target, _, req_payload) = parse_server_request(&frame_buf[..n]);
+        assert_eq!(req_target, target);
+        assert_eq!(req_payload, b"ping");
+
+        let reply = make_response_v4(target, b"pong");
+        server_conn.write_all(&reply).await.unwrap();
+        server_conn.flush().await.unwrap();
+    });
+
+    let node = Node {
+        name: "snell-v3-node".into(),
+        address: server_addr.ip().to_string(),
+        host: server_addr.ip().to_string(),
+        port: server_addr.port(),
+        outbound: OutboundConfig::Snell(SnellConfig {
+            psk: Some(psk_str.into()),
+            version: Some(3),
+            network: Some("tcp,udp".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let handler = SnellHandler::new();
+    let transport = handler
+        .dial_udp_transport(&node, target, None, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    transport.send_packet(b"ping").await.unwrap();
+
+    let mut buf = [0u8; 64];
+    let (n, peer) = transport.recv_packet(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"pong");
+    assert_eq!(peer, target);
+
+    server_task.await.unwrap();
 }

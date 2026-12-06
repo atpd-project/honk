@@ -1789,5 +1789,16 @@ fn test_hop_state_rotation() {
     assert!(seen.len() > 1, "hops should visit multiple ports: {seen:?}");
 }
 
+#[test]
+fn test_parse_hysteria_udp_header_accepts_go_parsebool_values() {
+    for truthy in ["1", "t", "T", "TRUE", "true", "True"] {
+        assert!(parse_hysteria_udp_header(Some(truthy)), "{truthy}");
+    }
+    for falsy in ["0", "f", "F", "FALSE", "false", "False", "", "yes"] {
+        assert!(!parse_hysteria_udp_header(Some(falsy)), "{falsy}");
+    }
+    assert!(!parse_hysteria_udp_header(None));
+}
+
 mod quic_submission;
 mod source_udp;

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose;
+use serde::{Deserialize, Serialize};
 
 use super::headers;
 use super::validation::ValidationFailure;

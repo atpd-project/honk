@@ -207,19 +207,6 @@ impl Node {
                 }
                 config.uuid.as_deref()
             }
-            OutboundConfig::Trojan(config) => {
-                if let Some(ss) = &config.shadowsocks {
-                    ss.validate()
-                        .map_err(|message| invalid(Some("trojan_ss_method"), message))?;
-                }
-                if config.multiplex.enabled && config.transport.is_xhttp() {
-                    return Err(invalid(
-                        Some("multiplex"),
-                        "Trojan XHTTP cannot combine with multiplex",
-                    ));
-                }
-                return self.validate_protocol_inner();
-            }
             OutboundConfig::Vless(config) => {
                 if let Some(flow) = config.flow.as_deref() {
                     optional_flow(Some(flow))
@@ -239,24 +226,6 @@ impl Node {
                         && !value.starts_with("mlkem768x25519plus.")
                 }) {
                     return Err(invalid(Some("encryption"), "unsupported VLESS encryption"));
-                }
-                if config.multiplex.enabled && config.udp_over_tcp {
-                    return Err(invalid(
-                        Some("multiplex"),
-                        "VMess multiplex and udp_over_tcp cannot both be enabled",
-                    ));
-                }
-                if config.multiplex.enabled && config.packet_encoding.as_deref() == Some("xudp") {
-                    return Err(invalid(
-                        Some("multiplex"),
-                        "VMess XUDP cannot combine with multiplex",
-                    ));
-                }
-                if config.multiplex.enabled && config.transport.is_xhttp() {
-                    return Err(invalid(
-                        Some("multiplex"),
-                        "VMess XHTTP cannot combine with multiplex",
-                    ));
                 }
                 config.uuid.as_deref()
             }

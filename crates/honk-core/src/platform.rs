@@ -333,6 +333,7 @@ pub(crate) fn reclaim_heap_pages() {
 pub fn configure_process_environment() {
     #[cfg(target_os = "android")]
     android_malloc::configure_decay();
+    presize_fd_table();
 
     if !is_android_host()
         || std::env::var_os("SSL_CERT_FILE").is_some()
@@ -347,10 +348,43 @@ pub fn configure_process_environment() {
     }
 }
 
+/// Grows the descriptor table while the process has one thread. Once threads
+/// share it, every growth past 64, 128, ... descriptors waits out an RCU grace
+/// period (`expand_fdtable`), which landed on the eBPF load's critical path.
+fn presize_fd_table() {
+    const SLOTS: libc::rlim_t = 1024;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 || limit.rlim_cur < 2 {
+        return;
+    }
+    let highest = (SLOTS.min(limit.rlim_cur) - 1) as libc::c_int;
+    let fd = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, highest) };
+    if fd >= 0 {
+        unsafe { libc::close(fd) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    #[test]
+    fn presized_fd_table_has_room_for_startup_descriptors() {
+        presize_fd_table();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let size: usize = status
+            .lines()
+            .find_map(|line| line.strip_prefix("FDSize:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(size >= 1024, "FDSize {size}");
+    }
 
     #[test]
     fn android_datapath_rejects_unsupported_routing_semantics() {

@@ -164,7 +164,14 @@ async fn connect_quic_for_xhttp(
             Ok::<_, anyhow::Error>((conn, endpoint))
         }
     })
-    .await?;
+    .await
+    .ok_or_else(|| {
+        anyhow::anyhow!(
+            "resolve {}:{} produced no addresses",
+            node.host(),
+            node.port
+        )
+    })??;
     connect_h3_with_settings(conn, endpoint, carrier_permit, settings).await
 }
 

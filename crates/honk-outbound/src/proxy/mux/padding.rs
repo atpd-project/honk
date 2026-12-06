@@ -36,6 +36,14 @@ pub(crate) struct PaddingStream<S> {
     write: PaddingWriteState,
 }
 
+impl<S> std::fmt::Debug for PaddingStream<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaddingStream")
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S> PaddingStream<S> {
     pub(crate) fn new(inner: S, enabled: bool) -> Self {
         Self {

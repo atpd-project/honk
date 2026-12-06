@@ -61,7 +61,7 @@ impl ResponseReader {
                     (response.status(), RecvBodyKind::H2(response.into_body()))
                 }
             },
-            ResponseFutureKind::H1(fut) => match Pin::new(fut).poll(cx) {
+            ResponseFutureKind::H1(fut) => match fut.as_mut().poll(cx) {
                 Poll::Pending if self.session.is_closed() => {
                     let error = Arc::new(self.session.stopped());
                     self.error = Some(error.clone());

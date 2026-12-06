@@ -212,8 +212,14 @@ impl SendStreamKind {
 
 pub(super) enum ResponseFutureKind {
     H2(h2::client::ResponseFuture),
-    H1(hyper::client::conn::http1::ResponseFuture),
+    H1(Pin<Box<dyn Future<Output = hyper::Result<hyper::Response<hyper::body::Incoming>>> + Send>>),
     H3(Pin<Box<dyn Future<Output = H3ResponseOutcome> + Send>>),
+}
+
+pub(super) enum RecvBodyKind {
+    H2(h2::RecvStream),
+    H1(hyper::body::Incoming),
+    H3(H3Recv),
 }
 
 impl ResponseFutureKind {
@@ -412,7 +418,7 @@ impl XhttpSession {
                 };
                 crate::runtime::start_scoped_dial();
                 self.progress.flushed.store(false, Ordering::Release);
-                let response = sender.send_request(req.map(|_| H1Body { rx }));
+                let response = Box::pin(sender.send_request(req.map(|_| H1Body { rx })));
                 self.note_committed_request();
                 Ok(Request {
                     response: ResponseFutureKind::H1(response),
@@ -701,7 +707,7 @@ pub(super) async fn connect_h1_with_settings(
 
 pub(super) async fn connect_h3_with_settings(
     connection: quinn::Connection,
-    _endpoint: crate::runtime::OwnedQuicEndpoint,
+    _endpoint: crate::runtime::RuntimeEndpoint,
     carrier_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     settings: CarrierSettings,
 ) -> anyhow::Result<Arc<XhttpSession>> {

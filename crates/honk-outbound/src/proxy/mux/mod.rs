@@ -30,7 +30,7 @@ use crate::proxy::{
     AsyncReadWrite, FramePoison, MultiTargetTransport, MuxSession, PacketTransport,
     PreparedUdpTransport, ProxyStream,
 };
-use crate::runtime::{EphemeralRuntimeGuard, NodeRuntime};
+use crate::runtime::NodeRuntime;
 use crate::session::{
     IdleClock, ManagedSession, OpenError, SessionPermit, SessionPool, SessionPoolConfig,
     SessionState,
@@ -507,7 +507,11 @@ impl MuxResponse {
     }
 
     fn release(&mut self, size: usize) -> io::Result<()> {
-        match &mut self.transport {
+        Self::release_transport(&mut self.transport, size)
+    }
+
+    fn release_transport(transport: &mut RecvTransport, size: usize) -> io::Result<()> {
+        match transport {
             RecvTransport::H2 { recv, carrier, .. } => recv
                 .as_mut()
                 .expect("response body exists before data")
@@ -617,38 +621,41 @@ impl MuxResponse {
                 let copy = self.current.len().min(*remaining);
                 self.error_message.extend_from_slice(&self.current[..copy]);
                 self.current.advance(copy);
-                self.release(copy)?;
                 *remaining -= copy;
-                if *remaining == 0 {
+                let done = *remaining == 0;
+                Self::release_transport(&mut self.transport, copy)?;
+                if done {
                     let text = String::from_utf8_lossy(&self.error_message).into_owned();
                     return Poll::Ready(Err(self.target_error(format!("mux peer error: {text}"))));
                 }
                 continue;
             }
 
-            if let Some((len, shift)) = self.error_len.as_mut() {
+            if let Some((mut len, mut shift)) = self.error_len.take() {
                 while let Some(&byte) = self.current.first() {
                     self.current.advance(1);
-                    self.release(1)?;
-                    *len |= u64::from(byte & 0x7f) << *shift;
+                    Self::release_transport(&mut self.transport, 1)?;
+                    len |= u64::from(byte & 0x7f) << shift;
                     if byte & 0x80 == 0 {
-                        if *len > MAX_ERROR_MESSAGE as u64 {
+                        if len > MAX_ERROR_MESSAGE as u64 {
                             return Poll::Ready(Err(self
                                 .error(io::ErrorKind::InvalidData, "mux error message too long")));
                         }
-                        if *len == 0 {
+                        if len == 0 {
                             return Poll::Ready(Err(self.target_error("mux peer refused")));
                         }
-                        self.error_remaining = Some(*len as usize);
-                        self.error_len = None;
+                        self.error_remaining = Some(len as usize);
                         break;
                     }
-                    *shift += 7;
-                    if *shift >= 63 {
+                    shift += 7;
+                    if shift >= 63 {
                         return Poll::Ready(Err(
                             self.error(io::ErrorKind::InvalidData, "mux error length invalid")
                         ));
                     }
+                }
+                if self.error_remaining.is_none() {
+                    self.error_len = Some((len, shift));
                 }
                 continue;
             }
@@ -659,6 +666,11 @@ impl MuxResponse {
             match status {
                 0 => {
                     self.status_ready = true;
+                    if let Some(observer) = self.observer.take() {
+                        observer.milestone_once(
+                            crate::runtime::flow_observation::Milestone::TargetConfirmed,
+                        );
+                    }
                     return Poll::Ready(Ok(()));
                 }
                 1 => self.error_len = Some((0, 0)),
@@ -690,9 +702,6 @@ impl MuxResponse {
             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
             Poll::Ready(Ok(false)) => Poll::Ready(Ok(())),
             Poll::Ready(Ok(true)) => {
-                if let Some(observer) = self.observer.take() {
-                    observer.milestone(crate::runtime::flow_observation::Milestone::FirstByte);
-                }
                 let count = self.current.len().min(output.remaining());
                 output.put_slice(&self.current[..count]);
                 self.current.advance(count);
@@ -712,12 +721,7 @@ impl MuxResponse {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
             Poll::Ready(Ok(false)) => Poll::Ready(Ok(None)),
-            Poll::Ready(Ok(true)) => {
-                if let Some(observer) = self.observer.take() {
-                    observer.milestone(crate::runtime::flow_observation::Milestone::FirstByte);
-                }
-                Poll::Ready(Ok(Some(std::mem::take(&mut self.current))))
-            }
+            Poll::Ready(Ok(true)) => Poll::Ready(Ok(Some(std::mem::take(&mut self.current)))),
         }
     }
 }
@@ -726,6 +730,12 @@ pub(crate) struct MuxStream {
     send: MuxSendHalf,
     response: MuxResponse,
     _permit: SessionPermit<StreamMuxSession>,
+}
+
+impl std::fmt::Debug for MuxStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MuxStream").finish_non_exhaustive()
+    }
 }
 
 impl AsyncRead for MuxStream {
@@ -939,6 +949,7 @@ impl MuxSession for StreamMuxSession {
     type Stream = MuxStream;
     type Packet = MuxUdpTransport;
 
+    #[cfg(any(feature = "rprx", test))]
     fn check_ready(self: Arc<Self>) -> impl Future<Output = Result<(), OpenError>> + Send {
         async move {
             match &self.carrier {
@@ -1083,7 +1094,7 @@ impl MuxRuntime {
         open_physical: F,
     ) -> anyhow::Result<ProxyStream>
     where
-        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Send + 'static,
+        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Clone + Send + 'static,
         Fut: Future<Output = anyhow::Result<Box<dyn AsyncReadWrite>>> + Send + 'static,
     {
         let rt = Arc::clone(runtime);
@@ -1121,7 +1132,7 @@ impl MuxRuntime {
     ) -> anyhow::Result<PreparedUdpTransport<T>>
     where
         T: ?Sized + Send + Sync + 'static,
-        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Send + 'static,
+        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Clone + Send + 'static,
         Fut: Future<Output = anyhow::Result<Box<dyn AsyncReadWrite>>> + Send + 'static,
     {
         if !speculative {
@@ -1204,7 +1215,7 @@ impl MuxRuntime {
         open_physical: F,
     ) -> anyhow::Result<()>
     where
-        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Send + 'static,
+        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Clone + Send + 'static,
         Fut: Future<Output = anyhow::Result<Box<dyn AsyncReadWrite>>> + Send + 'static,
     {
         let rt = Arc::clone(runtime);
@@ -1218,7 +1229,8 @@ impl MuxRuntime {
                     })
                     .boxed(),
             )
-            .await
+            .await??;
+        Ok(())
     }
 }
 

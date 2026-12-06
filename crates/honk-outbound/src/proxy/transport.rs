@@ -1024,6 +1024,7 @@ impl<S: WsCarrier> tokio::io::AsyncWrite for ObservedWs<S> {
 type EarlyUpgradeFuture<S> =
     Pin<Box<dyn Future<Output = io::Result<ObservedWs<S>>> + Send + 'static>>;
 
+#[allow(clippy::large_enum_variant)]
 enum EarlyDataState<S: WsCarrier> {
     Idle {
         node: Node,

@@ -1061,7 +1061,7 @@ fn phase3_step4_multiplex_ss_trojan_socks5_validation_and_ids() {
         TrojanConfig, TrojanShadowsocksConfig,
     };
 
-    let mut base_ss = Node {
+    let base_ss = Node {
         name: "ss".into(),
         address: "127.0.0.1:8388".into(),
         host: "127.0.0.1".into(),

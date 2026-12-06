@@ -959,7 +959,7 @@ async fn ws_early_data_sends_prefix_in_header_and_remainder_in_frames() {
                 .unwrap();
             let accept =
                 tokio_tungstenite::tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
-            let mut decoded_ed = None;
+            let decoded_ed;
             let mut subproto_echo = None;
             if let Some(hdr) = header_name {
                 let val = lines

@@ -303,9 +303,9 @@ fn absent_user_agent_sends_xrays_chrome_fetch_headers() {
 
 #[test]
 fn x_padding_obfs_mode_uses_x_padding_header_instead_of_referer() {
-    let mut node = Node::from_share_link(&format!(
-        "vless://11111111-1111-1111-1111-111111111111@peer.example:443?type=xhttp"
-    ))
+    let mut node = Node::from_share_link(
+        "vless://11111111-1111-1111-1111-111111111111@peer.example:443?type=xhttp",
+    )
     .unwrap();
     node.transport_mut()
         .unwrap()

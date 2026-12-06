@@ -560,6 +560,7 @@ impl ShadowsocksHandler {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn prepare_udp_runtime<T: ?Sized + Send + Sync + 'static>(
         runtime: &Arc<crate::runtime::NodeRuntime>,
         target: SocketAddr,

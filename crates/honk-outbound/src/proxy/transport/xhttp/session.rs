@@ -174,7 +174,6 @@ impl Drop for H1SendStream {
 pub(super) struct H3SendStream {
     pub(super) send: Option<H3Send>,
     pub(super) finished: bool,
-    pub(super) session: Arc<XhttpSession>,
 }
 
 impl H3SendStream {
@@ -194,6 +193,7 @@ impl Drop for H3SendStream {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum SendStreamKind {
     H2(h2::SendStream<QueuedData>),
     H1(H1SendStream),
@@ -328,21 +328,10 @@ impl XhttpSession {
         io::Error::new(kind, failure.clone())
     }
     pub(super) fn h3_stream_error(&self, error: h3::error::StreamError) -> io::Error {
-        match &error {
-            h3::error::StreamError::RemoteClosing => {
-                self.begin_drain();
-                io::Error::new(io::ErrorKind::ConnectionReset, error)
-            }
-            h3::error::StreamError::ConnectionError(conn) if !conn.is_h3_no_error() => {
-                let failure = self.failure.get_or_init(|| {
-                    crate::SharedError::fanout(
-                        crate::proxy::NodeFailure(conn.clone().into()).into(),
-                    )
-                });
-                io::Error::new(io::ErrorKind::ConnectionReset, failure.clone())
-            }
-            _ => io::Error::new(io::ErrorKind::ConnectionReset, error),
-        }
+        let failure = self.failure.get_or_init(|| {
+            crate::SharedError::fanout(crate::proxy::NodeFailure(error.into()).into())
+        });
+        io::Error::new(io::ErrorKind::ConnectionReset, failure.clone())
     }
     pub(super) fn stopped(&self) -> io::Error {
         self.failure.get().map_or_else(
@@ -461,7 +450,6 @@ impl XhttpSession {
                     send: SendStreamKind::H3(H3SendStream {
                         send: Some(send),
                         finished: end,
-                        session: self.clone(),
                     }),
                     permit,
                     session: self,
@@ -569,10 +557,6 @@ impl Drop for XhttpSession {
     }
 }
 
-pub(super) async fn connect(inner: Box<dyn AsyncReadWrite>) -> anyhow::Result<Arc<XhttpSession>> {
-    connect_h2_with_settings(inner, CarrierSettings::default()).await
-}
-
 pub(super) async fn connect_h2_with_settings(
     inner: Box<dyn AsyncReadWrite>,
     settings: CarrierSettings,
@@ -634,19 +618,19 @@ pub(super) async fn connect_h2_with_settings(
                     ping_inflight = true;
                 }
             }
-            if let Some(session) = weak.upgrade() {
-                if let CarrierSender::H2(sender) = &session.sender {
-                    let mut sender = sender.lock();
-                    let limit = sender.current_max_send_streams().min(MAX_REQUESTS);
-                    if session.peer_limit.swap(limit, Ordering::AcqRel) != limit {
-                        session.wake();
-                    }
-                    if let Poll::Ready(Err(error)) = sender.poll_ready(cx)
-                        && error.is_go_away()
-                        && error.reason() == Some(h2::Reason::NO_ERROR)
-                    {
-                        session.begin_drain();
-                    }
+            if let Some(session) = weak.upgrade()
+                && let CarrierSender::H2(sender) = &session.sender
+            {
+                let mut sender = sender.lock();
+                let limit = sender.current_max_send_streams().min(MAX_REQUESTS);
+                if session.peer_limit.swap(limit, Ordering::AcqRel) != limit {
+                    session.wake();
+                }
+                if let Poll::Ready(Err(error)) = sender.poll_ready(cx)
+                    && error.is_go_away()
+                    && error.reason() == Some(h2::Reason::NO_ERROR)
+                {
+                    session.begin_drain();
                 }
             }
             result

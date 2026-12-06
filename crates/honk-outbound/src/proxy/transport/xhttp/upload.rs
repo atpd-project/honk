@@ -43,6 +43,7 @@ impl UploadLane {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Upload {
     Streaming(UploadRequest),
     Packet(Arc<UploadLane>),

@@ -89,7 +89,7 @@ async fn h2_smux_yamux_tcp_and_udp_round_trip_with_and_without_padding() {
                                             }
                                         }
                                         // Decode request socks target addr (ipv4 1 + 4 + 2 = 7 bytes after flags)
-                                        let mut rest = &buf[2..];
+                                        let rest = &buf[2..];
                                         let _ = rest;
                                         resp.send_data(Bytes::copy_from_slice(&frame[7..]), false)
                                             .unwrap();
@@ -145,9 +145,8 @@ async fn h2_smux_yamux_tcp_and_udp_round_trip_with_and_without_padding() {
                                 let _flags = u16::from_be_bytes([hdr[2], hdr[3]]);
                                 let sid = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
                                 let len = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
-                                let mut payload = Vec::new();
                                 if ftype == 0 && len > 0 {
-                                    payload.resize(len as usize, 0);
+                                    let mut payload = vec![0u8; len as usize];
                                     io.read_exact(&mut payload).await.unwrap();
                                     let buf = open_streams.entry(sid).or_default();
                                     buf.extend_from_slice(&payload);

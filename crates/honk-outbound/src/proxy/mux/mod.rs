@@ -1120,6 +1120,7 @@ impl MuxRuntime {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn prepare_udp<T, F, Fut>(
         &self,
         runtime: &Arc<NodeRuntime>,

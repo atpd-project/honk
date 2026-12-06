@@ -1,7 +1,9 @@
 use super::preparation::PreparationState;
 use super::request::sample;
 use super::response::{ResponseReader, clone_error};
-use super::session::{QueueProgress, QueuedData, Request, RequestOwner};
+use super::session::{
+    QueueProgress, QueuedData, Request, RequestOwner, ResponseFutureKind, SendStreamKind,
+};
 use super::stream::Flow;
 use super::{MAX_PIPELINE, XhttpSession};
 use crate::runtime::NodeRuntime;
@@ -68,18 +70,18 @@ impl Upload {
 }
 
 pub(super) struct UploadRequest {
-    pub(super) send: h2::SendStream<QueuedData>,
+    pub(super) send: SendStreamKind,
     pub(super) _permit: RequestOwner,
     pub(super) session: Arc<XhttpSession>,
-    pub(super) response: Option<h2::client::ResponseFuture>,
+    pub(super) response: Option<ResponseFutureKind>,
     pub(super) pending: Arc<AtomicUsize>,
 }
 impl UploadRequest {
     pub(super) fn new(
-        send: h2::SendStream<QueuedData>,
+        send: SendStreamKind,
         permit: RequestOwner,
         session: Arc<XhttpSession>,
-        response: Option<h2::client::ResponseFuture>,
+        response: Option<ResponseFutureKind>,
     ) -> Self {
         Self {
             send,
@@ -100,7 +102,7 @@ impl UploadRequest {
 }
 impl Drop for UploadRequest {
     fn drop(&mut self) {
-        self.send.send_reset(h2::Reason::CANCEL);
+        self.send.cancel();
     }
 }
 pub(super) async fn take_batch(
@@ -146,50 +148,100 @@ pub(super) async fn send_body(
     end: bool,
 ) -> io::Result<()> {
     let pending = upload.pending.clone();
-    pending.fetch_add(1, Ordering::AcqRel);
-    upload
-        .session
-        .progress
-        .flushed
-        .store(false, Ordering::Release);
-    upload
-        .send
-        .send_data(
-            QueuedData {
-                bytes,
-                progress: QueueProgress {
-                    pending: pending.clone(),
-                    io: upload.session.progress.clone(),
+    let session = upload.session.clone();
+    match &mut upload.send {
+        SendStreamKind::H2(send) => {
+            pending.fetch_add(1, Ordering::AcqRel);
+            session.progress.flushed.store(false, Ordering::Release);
+            send.send_data(
+                QueuedData {
+                    bytes,
+                    progress: QueueProgress {
+                        pending: pending.clone(),
+                        io: session.progress.clone(),
+                    },
                 },
-            },
-            end,
-        )
-        .map_err(|error| upload.session.error(error))?;
-    loop {
-        let changed = upload.session.progress.changed.notified();
-        tokio::pin!(changed);
-        changed.as_mut().enable();
-        // poll_reset installs a request-owned wakeup independent of the connection driver.
-        let reset = poll_fn(|cx| match upload.send.poll_reset(cx) {
-            Poll::Ready(Ok(reason)) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                format!("XHTTP request reset: {reason:?}"),
-            ))),
-            Poll::Ready(Err(error)) => Poll::Ready(Err(upload.session.error(error))),
-            Poll::Pending
+                end,
+            )
+            .map_err(|error| session.error(error))?;
+            loop {
+                let changed = session.progress.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                // poll_reset installs a request-owned wakeup independent of the connection driver.
+                let reset = poll_fn(|cx| match send.poll_reset(cx) {
+                    Poll::Ready(Ok(reason)) => Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        format!("XHTTP request reset: {reason:?}"),
+                    ))),
+                    Poll::Ready(Err(error)) => Poll::Ready(Err(session.error(error))),
+                    Poll::Pending
+                        if pending.load(Ordering::Acquire) == 0
+                            && session.progress.flushed.load(Ordering::Acquire)
+                            && !session.is_failed_terminal() =>
+                    {
+                        Poll::Ready(Ok(()))
+                    }
+                    Poll::Pending if session.is_closed() => Poll::Ready(Err(session.stopped())),
+                    Poll::Pending => Poll::Pending,
+                });
+                tokio::pin!(reset);
+                tokio::select! { result = &mut reset => return result, _ = changed => {} }
+            }
+        }
+        SendStreamKind::H1(send) => {
+            let empty_end = bytes.is_empty() && end;
+            if !empty_end {
+                pending.fetch_add(1, Ordering::AcqRel);
+                session.progress.flushed.store(false, Ordering::Release);
+            }
+            send.send_data(
+                QueuedData {
+                    bytes,
+                    progress: QueueProgress {
+                        pending: pending.clone(),
+                        io: session.progress.clone(),
+                    },
+                },
+                end,
+            )?;
+            if empty_end {
+                return Ok(());
+            }
+            loop {
+                let changed = session.progress.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
                 if pending.load(Ordering::Acquire) == 0
-                    && upload.session.progress.flushed.load(Ordering::Acquire)
-                    && !upload.session.is_failed_terminal() =>
-            {
-                Poll::Ready(Ok(()))
+                    && session.progress.flushed.load(Ordering::Acquire)
+                    && !session.is_failed_terminal()
+                {
+                    return Ok(());
+                }
+                if session.is_closed() {
+                    return Err(session.stopped());
+                }
+                changed.await;
             }
-            Poll::Pending if upload.session.is_closed() => {
-                Poll::Ready(Err(upload.session.stopped()))
+        }
+        SendStreamKind::H3(send) => {
+            let h3_send = send.send.as_mut().ok_or_else(|| session.stopped())?;
+            if !bytes.is_empty() {
+                h3_send
+                    .send_data(bytes)
+                    .await
+                    .map_err(|error| session.h3_stream_error(error))?;
             }
-            Poll::Pending => Poll::Pending,
-        });
-        tokio::pin!(reset);
-        tokio::select! { result = &mut reset => return result, _ = changed => {} }
+            if end {
+                h3_send
+                    .finish()
+                    .await
+                    .map_err(|error| session.h3_stream_error(error))?;
+                send.finished = true;
+                send.send = None;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -209,7 +261,7 @@ pub(super) async fn carrier_closed(session: Arc<XhttpSession>) -> io::Error {
 }
 
 pub(super) async fn drain_response(
-    response: h2::client::ResponseFuture,
+    response: ResponseFutureKind,
     session: Arc<XhttpSession>,
 ) -> io::Result<()> {
     let mut reader = ResponseReader::new(response, session, None);

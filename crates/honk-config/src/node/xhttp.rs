@@ -121,6 +121,10 @@ fn deserialize_range<'de, D: Deserializer<'de>>(
     Ok(range)
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct XhttpOptions {
@@ -131,6 +135,8 @@ pub struct XhttpOptions {
     pub headers: BTreeMap<String, String>,
     #[serde(alias = "x-padding-bytes", deserialize_with = "padding_range")]
     pub x_padding_bytes: XhttpRange,
+    #[serde(alias = "x-padding-obfs-mode", skip_serializing_if = "is_false")]
+    pub x_padding_obfs_mode: bool,
     #[serde(alias = "no-grpc-header")]
     pub no_grpc_header: bool,
     #[serde(alias = "sc-max-each-post-bytes", deserialize_with = "post_range")]
@@ -140,12 +146,14 @@ pub struct XhttpOptions {
         deserialize_with = "interval_range"
     )]
     pub sc_min_posts_interval_ms: XhttpRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xmux: Option<XhttpXmux>,
     /// Absent options serialize nothing, keeping existing XHTTP node IDs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download: Option<Box<XhttpDownload>>,
 }
 
-/// Xray `downloadSettings`: GET requests use their own endpoint and request
+/// Xray `downloadSettings`: GET requests use their own endpoint, security, ALPN and request
 /// shape. Like Xray, nothing is inherited from the upload side; the TLS name
 /// falls back to the address, never to the upload SNI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +169,19 @@ pub struct XhttpDownload {
     pub path: String,
     #[serde(default = "default_padding", deserialize_with = "padding_range")]
     pub x_padding_bytes: XhttpRange,
+    /// Security mode (`None` or `"tls"`, `"none"`, `"reality"`). Omitted means `"tls"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alpn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_short_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_spider_x: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_mldsa65_verify: Option<String>,
 }
 
 fn default_path() -> String {
@@ -171,16 +192,54 @@ fn default_padding() -> XhttpRange {
 }
 
 impl XhttpDownload {
-    fn normalize(&mut self) {
-        self.address = self.address.trim().to_ascii_lowercase();
+    fn normalize(&mut self) -> Result<(), &'static str> {
+        let trimmed = self.address.trim();
+        let unbracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .filter(|s| s.parse::<std::net::Ipv6Addr>().is_ok())
+            .unwrap_or(trimmed);
+        self.address = if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
+            ip.to_string()
+        } else {
+            unbracketed.to_ascii_lowercase()
+        };
         self.path = XhttpOptions::normalize_path(&self.path);
         self.host = self.host.take().filter(|host| !host.is_empty());
         self.server_name = self.server_name.take().filter(|name| !name.is_empty());
+        self.security = match self.security.take().as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(sec) if sec.eq_ignore_ascii_case("tls") => None,
+            Some(sec) if sec.eq_ignore_ascii_case("none") => Some("none".into()),
+            Some(sec) if sec.eq_ignore_ascii_case("reality") => Some("reality".into()),
+            Some(_) => return Err("unsupported XHTTP download security"),
+        };
+        XhttpOptions::normalize_alpn(&mut self.alpn);
+        if self.alpn == ["h2"] {
+            self.alpn.clear();
+        }
+        self.reality_public_key = self
+            .reality_public_key
+            .take()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        self.reality_short_id = self.reality_short_id.take().map(|v| v.trim().to_owned());
+        self.reality_spider_x = self
+            .reality_spider_x
+            .take()
+            .filter(|v| !v.trim().is_empty());
+        self.reality_mldsa65_verify = self
+            .reality_mldsa65_verify
+            .take()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        Ok(())
     }
 
-    /// The dialer joins `address:port` textually, so only names and IPv4 literals can be dialed;
-    /// anything else would be admitted here and fail on every flow.
     fn validate_address(&self) -> Result<(), &'static str> {
+        if self.address.parse::<std::net::IpAddr>().is_ok() {
+            return Ok(());
+        }
         if self.address.is_empty()
             || !self.address.bytes().all(|byte| {
                 byte.is_ascii_lowercase()
@@ -188,7 +247,7 @@ impl XhttpDownload {
                     || matches!(byte, b'-' | b'.' | b'_')
             })
         {
-            return Err("XHTTP download address must be a normalized hostname or IPv4 address");
+            return Err("XHTTP download address must be a normalized hostname or IP address");
         }
         Ok(())
     }
@@ -202,9 +261,11 @@ impl Default for XhttpOptions {
             mode: XhttpMode::Auto,
             headers: BTreeMap::new(),
             x_padding_bytes: Self::DEFAULT_PADDING,
+            x_padding_obfs_mode: false,
             no_grpc_header: false,
             sc_max_each_post_bytes: Self::DEFAULT_POST,
             sc_min_posts_interval_ms: Self::DEFAULT_INTERVAL,
+            xmux: None,
             download: None,
         }
     }
@@ -278,6 +339,12 @@ pub(crate) struct XrayExtra {
     headers: Option<BTreeMap<String, String>>,
     #[serde(default, rename = "xPaddingBytes", deserialize_with = "extra_padding")]
     x_padding_bytes: Option<XhttpRange>,
+    #[serde(
+        default,
+        rename = "xPaddingObfsMode",
+        deserialize_with = "present_option"
+    )]
+    x_padding_obfs_mode: Option<bool>,
     #[serde(default, rename = "noGRPCHeader", deserialize_with = "present_option")]
     no_grpc_header: Option<bool>,
     #[serde(
@@ -314,65 +381,135 @@ pub(crate) struct XrayExtra {
     )]
     _sc_stream_up_server_secs: Option<XhttpRange>,
     #[serde(default, rename = "xmux", deserialize_with = "present_option")]
-    _xmux: Option<DefaultXmux>,
+    xmux: Option<XhttpXmux>,
 }
 
-/// XMUX that is all-zero or exactly Xray's fill-in for an omitted XMUX
-/// (`infra/conf/transport_internet.go`). Accepting it adds no deviation beyond
-/// honk's fixed carrier reuse; any other value rejects.
-pub struct DefaultXmux;
+fn deserialize_zero_range<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<XhttpRange, D::Error> {
+    deserialize_range(deserializer, Some(XhttpRange { min: 0, max: 0 }))
+}
 
-impl<'de> Deserialize<'de> for DefaultXmux {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        /// Xray reads omitted members and empty strings as zero.
-        #[derive(PartialEq)]
-        struct Range(XhttpRange);
-        impl Default for Range {
-            fn default() -> Self {
-                Self(XhttpRange { min: 0, max: 0 })
-            }
-        }
-        impl<'de> Deserialize<'de> for Range {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                deserialize_range(deserializer, Some(Self::default().0)).map(Self)
-            }
-        }
-        // Xray spells these in camelCase, mihomo `reuse-settings` in kebab-case.
-        #[derive(Deserialize, Default, PartialEq)]
-        #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-        struct Xmux {
-            #[serde(alias = "max-concurrency")]
-            max_concurrency: Range,
-            #[serde(alias = "max-connections")]
-            max_connections: Range,
-            #[serde(alias = "c-max-reuse-times")]
-            c_max_reuse_times: Range,
-            #[serde(alias = "h-max-request-times")]
-            h_max_request_times: Range,
-            #[serde(alias = "h-max-reusable-secs")]
-            h_max_reusable_secs: Range,
-            #[serde(alias = "h-keep-alive-period")]
-            h_keep_alive_period: i64,
-        }
-        let range = |min, max| Range(XhttpRange { min, max });
-        let filled = Xmux {
-            max_concurrency: range(1, 1),
-            h_max_request_times: range(600, 900),
-            h_max_reusable_secs: range(1800, 3000),
-            ..Xmux::default()
-        };
-        let xmux = Xmux::deserialize(deserializer)?;
-        if xmux == Xmux::default() || xmux == filled {
-            Ok(Self)
-        } else {
-            Err(serde::de::Error::custom("unsupported XHTTP XMUX option"))
+/// Runtime XMUX pooling/reuse limits for XHTTP carriers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct XhttpXmux {
+    #[serde(
+        alias = "max-concurrency",
+        deserialize_with = "deserialize_zero_range",
+        skip_serializing_if = "is_zero_range"
+    )]
+    pub max_concurrency: XhttpRange,
+    #[serde(
+        alias = "max-connections",
+        deserialize_with = "deserialize_zero_range",
+        skip_serializing_if = "is_zero_range"
+    )]
+    pub max_connections: XhttpRange,
+    #[serde(
+        alias = "c-max-reuse-times",
+        deserialize_with = "deserialize_zero_range",
+        skip_serializing_if = "is_zero_range"
+    )]
+    pub c_max_reuse_times: XhttpRange,
+    #[serde(
+        alias = "h-max-request-times",
+        deserialize_with = "deserialize_zero_range",
+        skip_serializing_if = "is_zero_range"
+    )]
+    pub h_max_request_times: XhttpRange,
+    #[serde(
+        alias = "h-max-reusable-secs",
+        deserialize_with = "deserialize_zero_range",
+        skip_serializing_if = "is_zero_range"
+    )]
+    pub h_max_reusable_secs: XhttpRange,
+    #[serde(alias = "h-keep-alive-period", skip_serializing_if = "is_zero_i64")]
+    pub h_keep_alive_period: i64,
+}
+
+fn is_zero_range(range: &XhttpRange) -> bool {
+    *range == XhttpRange { min: 0, max: 0 }
+}
+
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
+impl Default for XhttpXmux {
+    fn default() -> Self {
+        let zero = XhttpRange { min: 0, max: 0 };
+        Self {
+            max_concurrency: zero,
+            max_connections: zero,
+            c_max_reuse_times: zero,
+            h_max_request_times: zero,
+            h_max_reusable_secs: zero,
+            h_keep_alive_period: 0,
         }
     }
 }
 
-/// Xray `downloadSettings` (a StreamConfig) as exporters write it. Only an
-/// H2-over-TLS XHTTP endpoint is representable; known null members are absent,
-/// as in Go's decoder, and unknown members reject whatever their value.
+impl XhttpXmux {
+    pub fn canonical(self) -> Option<Self> {
+        let filled = Self {
+            max_concurrency: XhttpRange { min: 1, max: 1 },
+            h_max_request_times: XhttpRange { min: 600, max: 900 },
+            h_max_reusable_secs: XhttpRange {
+                min: 1800,
+                max: 3000,
+            },
+            ..Self::default()
+        };
+        if self == Self::default() || self == filled {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.h_keep_alive_period < 0 || self.h_keep_alive_period > 3600 {
+            return Err("XHTTP xmux hKeepAlivePeriod must be within 0..=3600");
+        }
+        for (range, max_cap, msg) in [
+            (
+                self.max_concurrency,
+                128,
+                "XHTTP xmux maxConcurrency must stay within 0..=128",
+            ),
+            (
+                self.max_connections,
+                16,
+                "XHTTP xmux maxConnections must stay within 0..=16",
+            ),
+            (
+                self.c_max_reuse_times,
+                u32::MAX,
+                "XHTTP xmux cMaxReuseTimes range is invalid",
+            ),
+            (
+                self.h_max_request_times,
+                u32::MAX,
+                "XHTTP xmux hMaxRequestTimes range is invalid",
+            ),
+            (
+                self.h_max_reusable_secs,
+                86_400 * 30,
+                "XHTTP xmux hMaxReusableSecs range is invalid",
+            ),
+        ] {
+            if range.min > range.max || range.max > max_cap {
+                return Err(msg);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub type DefaultXmux = XhttpXmux;
+
+/// Xray `downloadSettings` (a StreamConfig) as exporters write it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct XrayDownload {
@@ -383,6 +520,8 @@ pub struct XrayDownload {
     alpn: Option<Vec<String>>,
     #[serde(rename = "tlsSettings")]
     tls_settings: Option<XrayDownloadTls>,
+    #[serde(rename = "realitySettings")]
+    reality_settings: Option<XrayDownloadReality>,
     #[serde(rename = "xhttpSettings")]
     xhttp_settings: Option<XrayDownloadXhttp>,
 }
@@ -402,6 +541,23 @@ struct XrayDownloadTls {
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+struct XrayDownloadReality {
+    #[serde(rename = "serverName")]
+    server_name: Option<String>,
+    #[serde(rename = "publicKey")]
+    public_key: Option<String>,
+    #[serde(rename = "shortId")]
+    short_id: Option<String>,
+    #[serde(rename = "spiderX")]
+    spider_x: Option<String>,
+    #[serde(rename = "mldsa65Verify")]
+    mldsa65_verify: Option<String>,
+    #[serde(rename = "fingerprint")]
+    _fingerprint: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct XrayDownloadXhttp {
     path: Option<String>,
     host: Option<String>,
@@ -412,29 +568,61 @@ struct XrayDownloadXhttp {
 
 impl XrayDownload {
     pub fn into_download(self) -> Result<XhttpDownload, &'static str> {
-        let tls = self.tls_settings.unwrap_or_default();
-        let xhttp = self.xhttp_settings.unwrap_or_default();
-        let h2_only = |alpn: Option<Vec<String>>| {
-            let mut alpn = alpn.unwrap_or_default();
-            XhttpOptions::normalize_alpn(&mut alpn);
-            alpn.is_empty() || alpn == ["h2"]
-        };
         if self.address.trim().is_empty()
             || crate::options::vocab::xhttp_stream_transport(&self.network) != Ok("xhttp")
-            || !self.security.eq_ignore_ascii_case("tls")
-            || !h2_only(self.alpn)
-            || !h2_only(tls.alpn)
-            || tls.allow_insecure == Some(true)
         {
             return Err("unsupported XHTTP download settings");
         }
+        let sec = if self.security.eq_ignore_ascii_case("tls") {
+            "tls"
+        } else if self.security.eq_ignore_ascii_case("none") || self.security.is_empty() {
+            "none"
+        } else if self.security.eq_ignore_ascii_case("reality") {
+            "reality"
+        } else {
+            return Err("unsupported XHTTP download settings");
+        };
+        let tls = self.tls_settings.unwrap_or_default();
+        let reality = self.reality_settings.unwrap_or_default();
+        let xhttp = self.xhttp_settings.unwrap_or_default();
+        if tls.allow_insecure == Some(true) {
+            return Err("unsupported XHTTP download settings");
+        }
+        if sec != "reality"
+            && (reality.public_key.is_some()
+                || reality.short_id.is_some()
+                || reality.spider_x.is_some()
+                || reality.mldsa65_verify.is_some())
+        {
+            return Err("unsupported XHTTP download settings");
+        }
+        let mut alpn = tls.alpn.or(self.alpn).unwrap_or_default();
+        XhttpOptions::normalize_alpn(&mut alpn);
+        if !alpn.is_empty()
+            && !alpn
+                .iter()
+                .all(|a| matches!(a.as_str(), "h2" | "http/1.1" | "h3"))
+        {
+            return Err("unsupported XHTTP download settings");
+        }
+        let server_name = if sec == "reality" {
+            reality.server_name.or(tls.server_name)
+        } else {
+            tls.server_name
+        };
         Ok(XhttpDownload {
             address: self.address,
             port: self.port,
-            server_name: tls.server_name,
+            server_name,
             host: xhttp.host,
             path: xhttp.path.unwrap_or_else(default_path),
             x_padding_bytes: XhttpOptions::DEFAULT_PADDING,
+            security: (sec != "tls").then(|| sec.to_owned()),
+            alpn,
+            reality_public_key: reality.public_key,
+            reality_short_id: reality.short_id,
+            reality_spider_x: reality.spider_x,
+            reality_mldsa65_verify: reality.mldsa65_verify,
         })
     }
 }
@@ -556,14 +744,20 @@ impl XhttpOptions {
         self.path = Self::normalize_path(&self.path);
         self.host = self.host.take().filter(|host| !host.is_empty());
         super::headers::normalize(&mut self.headers)?;
+        if let Some(xmux) = self.xmux.take() {
+            self.xmux = xmux.canonical();
+        }
         if let Some(download) = &mut self.download {
-            download.normalize();
+            download.normalize()?;
         }
         self.validate()
     }
 
     /// Validate canonical options for immutable node admission.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(xmux) = &self.xmux {
+            xmux.validate()?;
+        }
         for (range, min, max, error) in [
             (
                 self.x_padding_bytes,
@@ -648,12 +842,14 @@ impl XhttpOptions {
             options.mode = extra.mode.unwrap_or_default();
             options.headers = extra.headers.unwrap_or_default();
             options.x_padding_bytes = extra.x_padding_bytes.unwrap_or(Self::DEFAULT_PADDING);
+            options.x_padding_obfs_mode = extra.x_padding_obfs_mode.unwrap_or_default();
             options.no_grpc_header = extra.no_grpc_header.unwrap_or_default();
             options.sc_max_each_post_bytes =
                 extra.sc_max_each_post_bytes.unwrap_or(Self::DEFAULT_POST);
             options.sc_min_posts_interval_ms = extra
                 .sc_min_posts_interval_ms
                 .unwrap_or(Self::DEFAULT_INTERVAL);
+            options.xmux = extra.xmux.and_then(XhttpXmux::canonical);
             options.download = extra
                 .download_settings
                 .map(XrayDownload::into_download)

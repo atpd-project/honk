@@ -144,10 +144,15 @@ impl TlsOptions {
     }
 
     pub(super) fn check_xhttp_alpn(&self) -> Result<(), &'static str> {
-        if self.alpn == ["h2"] {
+        if !self.alpn.is_empty()
+            && self
+                .alpn
+                .iter()
+                .all(|protocol| matches!(protocol.as_str(), "h2" | "http/1.1" | "h3"))
+        {
             Ok(())
         } else {
-            Err("XHTTP requires H2-only ALPN")
+            Err("XHTTP ALPN only supports h2, http/1.1, or h3")
         }
     }
 

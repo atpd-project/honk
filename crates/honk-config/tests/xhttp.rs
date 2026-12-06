@@ -369,15 +369,25 @@ fn raw_unsupported_options_ranges_and_headers_fail_closed() {
         "type=xhttp&path=/a&path=/b",
         "type=xhttp&host=a&host=b",
         "type=xhttp&mode=auto&mode=stream-one",
-        "type=xhttp&alpn=http/1.1",
         "type=xhttp&alpn=h3",
-        "type=xhttp&alpn=h2,http/1.1",
+        "type=xhttp&security=reality&pbk=test-key&alpn=h3",
+        "type=xhttp&security=tls&alpn=h3,h2",
         "type=xhttp&extra=null",
     ] {
         assert!(
             Node::from_share_link(&format!("vless://{UUID}@example.com:443?{query}")).is_err(),
             "{query}"
         );
+    }
+    for query in [
+        "type=xhttp&alpn=http/1.1",
+        "type=xhttp&security=tls&alpn=h3",
+        "type=xhttp&security=tls&alpn=h2,http/1.1",
+    ] {
+        Node::from_share_link(&format!("vless://{UUID}@example.com:443?{query}"))
+            .unwrap()
+            .validate()
+            .unwrap();
     }
 }
 
@@ -451,6 +461,8 @@ fn vmess_json_preserves_xhttp_top_fields_and_supported_extra() {
     assert!(parse(&fixture).is_err());
     fixture["extra"] = json!({});
     fixture["alpn"] = json!("http/1.1");
+    assert_eq!(parse(&fixture).unwrap().tls().unwrap().alpn, ["http/1.1"]);
+    fixture["alpn"] = json!("spdy/3");
     assert!(parse(&fixture).is_err());
     fixture["alpn"] = json!("h2");
     fixture["extra"] = json!("{\"noGRPCHeader\":true}");
@@ -575,7 +587,14 @@ fn direct_alpn_must_normalize_before_config_admission() {
     for alpn in [
         vec!["http/1.1".into()],
         vec!["h2".into(), "http/1.1".into()],
+        vec!["h3".into()],
     ] {
+        let mut node = canonical.clone();
+        node.tls_mut().unwrap().alpn = alpn;
+        node.validate_protocol().unwrap();
+        node.normalize_stream_transport().unwrap();
+    }
+    for alpn in [vec!["spdy/3".into()], vec!["h3".into(), "h2".into()]] {
         let mut node = canonical.clone();
         node.tls_mut().unwrap().alpn = alpn;
         assert!(node.validate_protocol().is_err());
@@ -762,19 +781,17 @@ fn download_settings_reject_unrepresentable_peers() {
     let mut cases = Vec::new();
     for (pointer, value) in [
         ("/security", json!("reality")),
-        ("/security", json!("none")),
         ("/network", json!("ws")),
         ("/network", Value::Null),
         ("/address", json!("")),
-        ("/alpn", json!(["http/1.1"])),
-        ("/tlsSettings/alpn", json!(["h2", "http/1.1"])),
+        ("/alpn", json!(["spdy/3"])),
+        ("/tlsSettings/alpn", json!(["h3", "h2"])),
         ("/tlsSettings/allowInsecure", json!(true)),
         ("/tlsSettings/pinnedPeerCertSha256", json!("00")),
         ("/tlsSettings/echConfigList", json!("x")),
         ("/xhttpSettings/extra", json!({})),
         ("/xhttpSettings/headers", json!({})),
         ("/xhttpSettings/mode", json!("invalid")),
-        ("/realitySettings", json!({})),
         ("/sockopt", json!({})),
         ("/unknown", Value::Null),
     ] {
@@ -792,16 +809,39 @@ fn download_settings_reject_unrepresentable_peers() {
             "{settings}"
         );
     }
+    for valid_dl in [
+        {
+            let mut s = base.clone();
+            s["security"] = json!("none");
+            s
+        },
+        {
+            let mut s = base.clone();
+            s["security"] = json!("reality");
+            s["realitySettings"] =
+                json!({"publicKey": "down-pbk", "shortId": "abcd", "serverName": "down.example"});
+            s
+        },
+        {
+            let mut s = base.clone();
+            s["alpn"] = json!(["http/1.1"]);
+            s
+        },
+    ] {
+        download_link(json!({"downloadSettings": valid_dl}), "")
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
     let extra = json!({"downloadSettings": base});
     download_link(extra.clone(), "").unwrap();
     assert!(download_link(extra.clone(), "mode=stream-one").is_err());
-    assert!(
-        Node::from_share_link(&format!(
-            "vless://{UUID}@example.com:443?type=xhttp&security=reality&pbk=key&{}",
-            extra_uri(extra)
-        ))
-        .is_err()
-    );
+    let reality_split = Node::from_share_link(&format!(
+        "vless://{UUID}@example.com:443?type=xhttp&security=reality&pbk=key&{}",
+        extra_uri(extra)
+    ))
+    .unwrap();
+    reality_split.validate().unwrap();
 }
 
 #[test]
@@ -818,12 +858,30 @@ fn server_only_extras_and_default_xmux_are_checked_then_dropped() {
         let node = link(&format!("type=xhttp&{}", extra_uri(extra.clone())));
         assert_eq!(node.id, plain.id, "{extra}");
     }
+    let non_default = link(&format!(
+        "type=xhttp&{}",
+        extra_uri(
+            json!({"xmux":{"maxConcurrency":"2","hKeepAlivePeriod":15},"xPaddingObfsMode":true})
+        )
+    ));
+    let non_default_opts = non_default.transport().unwrap().xhttp.as_ref().unwrap();
+    assert!(non_default_opts.x_padding_obfs_mode);
+    assert_eq!(
+        non_default_opts.xmux.as_ref().unwrap().max_concurrency,
+        XhttpRange { min: 2, max: 2 }
+    );
+    assert_eq!(
+        non_default_opts.xmux.as_ref().unwrap().h_keep_alive_period,
+        15
+    );
+    assert_ne!(non_default.id, plain.id);
     for extra in [
         json!({"noSSEHeader":"yes"}),
         json!({"noSSEHeader":null}),
         json!({"scStreamUpServerSecs":"10-5"}),
-        json!({"xmux":{"maxConcurrency":"2"}}),
-        json!({"xmux":{"maxConcurrency":"1","hMaxRequestTimes":"600-900"}}),
+        json!({"xmux":{"maxConcurrency":"129"}}),
+        json!({"xmux":{"maxConnections":"17"}}),
+        json!({"xmux":{"hKeepAlivePeriod":-1}}),
         json!({"xmux":{"maxConcurrency":"1","max-concurrency":"1"}}),
         json!({"xmux":{"unknown":0}}),
         json!({"xmux":null}),
@@ -931,12 +989,14 @@ fn download_address_must_be_a_dialable_host_and_is_normalized() {
         "bad host",
         "down.example:8443",
         "down.example/x",
-        "2001:db8::1",
         "user@down.example",
         "  ",
     ] {
         assert!(with_address(bad).is_err(), "{bad:?}");
     }
+    let ipv6 = with_address("2001:db8::1").unwrap();
+    assert_eq!(with_address("[2001:db8::1]").unwrap().id, ipv6.id);
+    assert_eq!(ipv6.xhttp_download_view().unwrap().host(), "2001:db8::1");
     let canonical = with_address("down.example").unwrap();
     assert_eq!(with_address(" DOWN.Example ").unwrap().id, canonical.id);
     let download = canonical.transport().unwrap().xhttp.as_ref().unwrap();

@@ -21,7 +21,7 @@ pub use vless::*;
 pub use wire::NodeSeed;
 pub(crate) use wire::RawNodeSeed;
 pub use xhttp::{
-    DefaultXmux, XhttpDownload, XhttpMode, XhttpOptions, XhttpRange, XhttpResolvedMode,
+    DefaultXmux, XhttpDownload, XhttpMode, XhttpOptions, XhttpRange, XhttpResolvedMode, XhttpXmux,
     XrayDownload,
 };
 pub(crate) use xhttp::{XrayExtra, deserialize_xray_extra, present_option};
@@ -253,9 +253,7 @@ impl Node {
         self.transport()?.xhttp.as_ref()?.download.as_deref()
     }
 
-    /// The XHTTP download peer as its own dial target. Only protocol
-    /// credentials and upload-only request options carry over; TLS is rebuilt
-    /// so upload pins, insecure verification, ECH and REALITY never apply.
+    /// The XHTTP download peer as its own dial target.
     pub fn xhttp_download_view(&self) -> Option<Node> {
         self.xhttp_download()?;
         let mut view = self.clone();
@@ -265,14 +263,40 @@ impl Node {
         options.host = download.host;
         options.headers.clear();
         options.x_padding_bytes = download.x_padding_bytes;
-        view.address = format!("{}:{}", download.address, download.port);
+        view.address = match download.address.parse::<Ipv6Addr>() {
+            Ok(ip) => format!("[{ip}]:{}", download.port),
+            Err(_) => format!("{}:{}", download.address, download.port),
+        };
         view.host = download.address;
         view.port = download.port;
-        *view.tls_mut()? = TlsOptions {
-            enabled: true,
-            sni: download.server_name,
-            alpn: vec!["h2".into()],
-            ..TlsOptions::default()
+        let alpn = if download.alpn.is_empty() {
+            vec!["h2".into()]
+        } else {
+            download.alpn
+        };
+        let security = download.security.as_deref();
+        *view.tls_mut()? = match security {
+            Some("none") => TlsOptions {
+                enabled: false,
+                alpn,
+                ..TlsOptions::default()
+            },
+            Some("reality") => TlsOptions {
+                enabled: true,
+                sni: download.server_name,
+                reality_public_key: download.reality_public_key,
+                reality_short_id: download.reality_short_id,
+                reality_spider_x: download.reality_spider_x,
+                reality_mldsa65_verify: download.reality_mldsa65_verify,
+                alpn,
+                ..TlsOptions::default()
+            },
+            _ => TlsOptions {
+                enabled: true,
+                sni: download.server_name,
+                alpn,
+                ..TlsOptions::default()
+            },
         };
         Some(view)
     }

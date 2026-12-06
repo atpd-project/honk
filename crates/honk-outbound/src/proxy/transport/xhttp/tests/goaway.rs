@@ -293,7 +293,7 @@ async fn cancelled_requests_keep_late_frames_from_closing_a_live_carrier() {
             .request(RequestOwner::Pool { _permit: permit }, &mut request, true)
             .await
             .unwrap_or_else(|_| panic!("live request admission failed"));
-        let mut body = live.response.await.unwrap().into_body();
+        let mut body = live.response.into_h2_response().await.unwrap().into_body();
         let before = body.data().await.unwrap().unwrap();
         assert_eq!(before, b"before".as_slice());
         body.flow_control().release_capacity(before.len()).unwrap();

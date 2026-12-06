@@ -50,9 +50,13 @@ percent-encoding.workspace = true
 # QUIC transport (TUIC / Hysteria2 / Juicity outbounds)
 quinn.workspace = true
 quinn-proto.workspace = true
-# HTTP/2 client for the urltest latency probe (urltest.rs)
+# HTTP/2 and HTTP/1+HTTP/3 client transports (urltest + XHTTP)
 h2.workspace = true
 http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+h3.workspace = true
+h3-quinn.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true

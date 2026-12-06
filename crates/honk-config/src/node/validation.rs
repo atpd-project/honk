@@ -410,15 +410,25 @@ impl Node {
         }
         if self.is_xhttp() {
             if let Some(view) = self.xhttp_download_view() {
-                // REALITY's auto mode would also need Xray's stream-up switch for download peers.
-                if reality {
-                    return Err(ValidationFailure::new(
-                        Some("xhttp"),
-                        "XHTTP download settings require a non-REALITY upload",
-                    ));
-                }
                 view.validate_inner()
                     .map_err(|failure| ValidationFailure::new(Some("xhttp"), failure.message))?;
+            }
+            if tls.alpn.is_empty() {
+                return Ok(());
+            }
+            if tls.alpn.iter().any(|protocol| protocol == "h3") {
+                if !tls.enabled || reality {
+                    return Err(ValidationFailure::new(
+                        Some("tls_alpn"),
+                        "XHTTP H3 requires enabled non-REALITY TLS",
+                    ));
+                }
+                if tls.alpn.len() > 1 {
+                    return Err(ValidationFailure::new(
+                        Some("tls_alpn"),
+                        "XHTTP H3 ALPN cannot be combined with TCP ALPNs",
+                    ));
+                }
             }
             return tls
                 .check_xhttp_alpn()

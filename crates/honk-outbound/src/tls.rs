@@ -817,7 +817,7 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
     };
     let websocket = node
         .transport()
-        .is_some_and(|transport| transport.transport == "ws");
+        .is_some_and(|transport| matches!(transport.transport.as_str(), "ws" | "httpupgrade"));
     let alps = chrome
         && if tls.alpn.is_empty() {
             !websocket

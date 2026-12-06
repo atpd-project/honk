@@ -1,6 +1,9 @@
-use super::session::{QueuedData, RequestOwner, XhttpSession};
+use super::session::{
+    RecvBodyKind, RequestOwner, ResponseFutureKind, SendStreamKind, XhttpSession,
+};
 use crate::session::ManagedSession;
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
+use hyper::body::Body as _;
 use std::{
     future::Future,
     io,
@@ -10,18 +13,19 @@ use std::{
 };
 
 pub(super) struct ResponseReader {
-    response: Option<h2::client::ResponseFuture>,
-    recv: Option<h2::RecvStream>,
+    response: Option<ResponseFutureKind>,
+    recv: Option<RecvBodyKind>,
     pub(super) session: Arc<XhttpSession>,
-    reset: Option<h2::SendStream<QueuedData>>,
+    reset: Option<SendStreamKind>,
     pub(super) permit: Option<RequestOwner>,
     error: Option<Arc<io::Error>>,
+    eof: bool,
 }
 impl ResponseReader {
     pub(super) fn new(
-        response: h2::client::ResponseFuture,
+        response: ResponseFutureKind,
         session: Arc<XhttpSession>,
-        reset: Option<h2::SendStream<QueuedData>>,
+        reset: Option<SendStreamKind>,
     ) -> Self {
         Self {
             response: Some(response),
@@ -30,14 +34,18 @@ impl ResponseReader {
             reset,
             permit: None,
             error: None,
+            eof: false,
         }
     }
     pub(super) fn poll_headers(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if let Some(error) = &self.error {
             return Poll::Ready(Err(clone_error(error)));
         }
-        if let Some(response) = &mut self.response {
-            let response = match Pin::new(response).poll(cx) {
+        let Some(response_future) = &mut self.response else {
+            return Poll::Ready(Ok(()));
+        };
+        let (status, recv) = match response_future {
+            ResponseFutureKind::H2(fut) => match Pin::new(fut).poll(cx) {
                 Poll::Pending if self.session.is_closed() => {
                     let error = Arc::new(self.session.stopped());
                     self.error = Some(error.clone());
@@ -49,19 +57,54 @@ impl ResponseReader {
                     self.error = Some(error.clone());
                     return Poll::Ready(Err(clone_error(&error)));
                 }
-                Poll::Ready(Ok(response)) => response,
-            };
-            self.response = None;
-            if response.status() != http::StatusCode::OK {
-                let error = Arc::new(io::Error::new(
-                    io::ErrorKind::ConnectionRefused,
-                    StatusFailure(response.status().as_u16()),
-                ));
-                self.error = Some(error.clone());
-                return Poll::Ready(Err(clone_error(&error)));
+                Poll::Ready(Ok(response)) => {
+                    (response.status(), RecvBodyKind::H2(response.into_body()))
+                }
+            },
+            ResponseFutureKind::H1(fut) => match Pin::new(fut).poll(cx) {
+                Poll::Pending if self.session.is_closed() => {
+                    let error = Arc::new(self.session.stopped());
+                    self.error = Some(error.clone());
+                    return Poll::Ready(Err(clone_error(&error)));
+                }
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) => {
+                    let error = Arc::new(self.session.h1_error(error));
+                    self.error = Some(error.clone());
+                    return Poll::Ready(Err(clone_error(&error)));
+                }
+                Poll::Ready(Ok(response)) => {
+                    (response.status(), RecvBodyKind::H1(response.into_body()))
+                }
+            },
+            ResponseFutureKind::H3(fut) => match fut.as_mut().poll(cx) {
+                Poll::Pending if self.session.is_closed() => {
+                    let error = Arc::new(self.session.stopped());
+                    self.error = Some(error.clone());
+                    return Poll::Ready(Err(clone_error(&error)));
+                }
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready((_recv, Err(error))) => {
+                    let error = Arc::new(self.session.h3_stream_error(error));
+                    self.error = Some(error.clone());
+                    return Poll::Ready(Err(clone_error(&error)));
+                }
+                Poll::Ready((recv, Ok(response))) => (response.status(), RecvBodyKind::H3(recv)),
+            },
+        };
+        self.response = None;
+        if status != http::StatusCode::OK {
+            if matches!(recv, RecvBodyKind::H1(_)) {
+                self.session.close();
             }
-            self.recv = Some(response.into_body());
+            let error = Arc::new(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                StatusFailure(status.as_u16()),
+            ));
+            self.error = Some(error.clone());
+            return Poll::Ready(Err(clone_error(&error)));
         }
+        self.recv = Some(recv);
         Poll::Ready(Ok(()))
     }
     pub(super) fn poll_data(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<Bytes>>> {
@@ -70,31 +113,100 @@ impl ResponseReader {
             .recv
             .as_mut()
             .expect("successful headers supply receive stream");
-        match recv.poll_data(cx) {
-            Poll::Ready(Some(Ok(data))) => Poll::Ready(Ok(Some(data))),
-            Poll::Ready(Some(Err(error))) => Poll::Ready(Err(self.session.error(error))),
-            Poll::Ready(None) => match recv.poll_trailers(cx) {
-                Poll::Ready(Ok(_)) => Poll::Ready(Ok(None)),
-                Poll::Ready(Err(error)) => Poll::Ready(Err(self.session.error(error))),
-                Poll::Pending => Poll::Pending,
-            },
-            Poll::Pending if self.session.is_closed() => Poll::Ready(Err(self.session.stopped())),
-            Poll::Pending => Poll::Pending,
+        loop {
+            match recv {
+                RecvBodyKind::H2(recv) => match recv.poll_data(cx) {
+                    Poll::Ready(Some(Ok(data))) => return Poll::Ready(Ok(Some(data))),
+                    Poll::Ready(Some(Err(error))) => {
+                        return Poll::Ready(Err(self.session.error(error)));
+                    }
+                    Poll::Ready(None) => match recv.poll_trailers(cx) {
+                        Poll::Ready(Ok(_)) => {
+                            self.eof = true;
+                            return Poll::Ready(Ok(None));
+                        }
+                        Poll::Ready(Err(error)) => {
+                            return Poll::Ready(Err(self.session.error(error)));
+                        }
+                        Poll::Pending => return Poll::Pending,
+                    },
+                    Poll::Pending if self.session.is_closed() => {
+                        return Poll::Ready(Err(self.session.stopped()));
+                    }
+                    Poll::Pending => return Poll::Pending,
+                },
+                RecvBodyKind::H1(recv) => match Pin::new(recv).poll_frame(cx) {
+                    Poll::Ready(Some(Ok(frame))) => {
+                        if let Ok(data) = frame.into_data()
+                            && !data.is_empty()
+                        {
+                            return Poll::Ready(Ok(Some(data)));
+                        }
+                    }
+                    Poll::Ready(Some(Err(error))) => {
+                        self.session.close();
+                        return Poll::Ready(Err(self.session.h1_error(error)));
+                    }
+                    Poll::Ready(None) => {
+                        self.eof = true;
+                        return Poll::Ready(Ok(None));
+                    }
+                    Poll::Pending if self.session.is_closed() => {
+                        return Poll::Ready(Err(self.session.stopped()));
+                    }
+                    Poll::Pending => return Poll::Pending,
+                },
+                RecvBodyKind::H3(recv) => match recv.poll_recv_data(cx) {
+                    Poll::Ready(Ok(Some(mut buf))) => {
+                        let data = buf.copy_to_bytes(buf.remaining());
+                        if !data.is_empty() {
+                            return Poll::Ready(Ok(Some(data)));
+                        }
+                    }
+                    Poll::Ready(Ok(None)) => match recv.poll_recv_trailers(cx) {
+                        Poll::Ready(Ok(_)) => {
+                            self.eof = true;
+                            return Poll::Ready(Ok(None));
+                        }
+                        Poll::Ready(Err(error)) => {
+                            return Poll::Ready(Err(self.session.h3_stream_error(error)));
+                        }
+                        Poll::Pending => return Poll::Pending,
+                    },
+                    Poll::Ready(Err(error)) => {
+                        return Poll::Ready(Err(self.session.h3_stream_error(error)));
+                    }
+                    Poll::Pending if self.session.is_closed() => {
+                        return Poll::Ready(Err(self.session.stopped()));
+                    }
+                    Poll::Pending => return Poll::Pending,
+                },
+            }
         }
     }
     pub(super) fn release(&mut self, bytes: usize) -> io::Result<()> {
-        self.recv
-            .as_mut()
-            .unwrap()
-            .flow_control()
-            .release_capacity(bytes)
-            .map_err(|error| self.session.error(error))
+        match self.recv.as_mut().unwrap() {
+            RecvBodyKind::H2(recv) => recv
+                .flow_control()
+                .release_capacity(bytes)
+                .map_err(|error| self.session.error(error)),
+            RecvBodyKind::H1(_) | RecvBodyKind::H3(_) => Ok(()),
+        }
     }
 }
 impl Drop for ResponseReader {
     fn drop(&mut self) {
-        if let Some(send) = &mut self.reset {
-            send.send_reset(h2::Reason::CANCEL);
+        if let Some(mut send) = self.reset.take() {
+            send.cancel();
+        }
+        if !self.eof {
+            if matches!(self.response, Some(ResponseFutureKind::H1(_)))
+                || matches!(self.recv, Some(RecvBodyKind::H1(_)))
+            {
+                self.session.close();
+            } else if let Some(RecvBodyKind::H3(recv)) = &mut self.recv {
+                recv.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
+            }
         }
     }
 }

@@ -211,7 +211,14 @@ pub(crate) async fn maybe_tls_wrap_concrete(
     };
     if let Some(reality) = crate::reality::parse_reality_config(node)? {
         let deadline = tokio::time::Instant::now() + connect_timeout * 3;
-        let alpn = node.is_xhttp().then_some(b"\x02h2".as_slice());
+        let alpn = if node.is_xhttp() {
+            match node.tls().unwrap().alpn.first().map(String::as_str) {
+                Some("http/1.1") => Some(b"\x08http/1.1".as_slice()),
+                _ => Some(b"\x02h2".as_slice()),
+            }
+        } else {
+            None
+        };
         let setup = async {
             let tcp = initial_tcp.await?;
             let peer = tcp.peer_addr()?;
@@ -268,10 +275,20 @@ pub(crate) async fn maybe_tls_wrap_concrete(
         let server_name = node.tls_server_name();
         let mut tls_stream = connector.connect(&server_name, tcp).await?;
         if node.is_xhttp() {
-            anyhow::ensure!(
-                tls_stream.ssl().selected_alpn_protocol() == Some(b"h2"),
-                "XHTTP requires negotiated h2 ALPN"
-            );
+            let selected = tls_stream.ssl().selected_alpn_protocol();
+            if tls.alpn.is_empty() || tls.alpn.iter().all(|a| a == "h2") {
+                anyhow::ensure!(selected == Some(b"h2"), "XHTTP requires negotiated h2 ALPN");
+            } else if tls.alpn.iter().all(|a| a == "http/1.1") {
+                anyhow::ensure!(
+                    matches!(selected, Some(b"http/1.1") | None),
+                    "XHTTP requires negotiated http/1.1 ALPN"
+                );
+            } else {
+                anyhow::ensure!(
+                    matches!(selected, Some(b"h2" | b"http/1.1") | None),
+                    "XHTTP requires negotiated h2 or http/1.1 ALPN"
+                );
+            }
         }
         tls_stream.get_mut().activate();
         crate::runtime::flow_observation::milestone(

@@ -1,6 +1,6 @@
 //! Mihomo `xhttp-opts`, including the Xray-shaped `download-settings` panels emit.
 
-use honk_config::node::{DefaultXmux, XhttpDownload, XhttpOptions, XhttpRange, XrayDownload};
+use honk_config::node::{XhttpDownload, XhttpOptions, XhttpRange, XhttpXmux, XrayDownload};
 use serde_yaml::{Mapping, Value};
 
 pub(super) fn options(value: &Value) -> Result<XhttpOptions, &'static str> {
@@ -13,12 +13,20 @@ pub(super) fn options(value: &Value) -> Result<XhttpOptions, &'static str> {
         return Err("invalid XHTTP options");
     }
     drop_server_claims(&mut options)?;
+    let xmux = options
+        .remove("xmux")
+        .or_else(|| options.remove("reuse-settings"))
+        .map(serde_yaml::from_value::<XhttpXmux>)
+        .transpose()
+        .map_err(|_| "invalid XHTTP options")?
+        .and_then(XhttpXmux::canonical);
     let download = options
         .remove("download-settings")
         .map(download_settings)
         .transpose()?;
     let mut xhttp: XhttpOptions =
         serde_yaml::from_value(Value::Mapping(options)).map_err(|_| "invalid XHTTP options")?;
+    xhttp.xmux = xmux;
     xhttp.download = download.map(Box::new);
     Ok(xhttp)
 }
@@ -35,19 +43,14 @@ fn drop_checked<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// Server-only options and default XMUX leave a client's requests unchanged.
+/// Server-only options leave a client's requests unchanged.
 fn drop_server_claims(options: &mut Mapping) -> Result<(), &'static str> {
     drop_checked::<bool>(options, "no-sse-header")?;
     drop_checked::<u64>(options, "sc-max-buffered-posts")?;
-    drop_checked::<XhttpRange>(options, "sc-stream-up-server-secs")?;
-    drop_checked::<DefaultXmux>(options, "xmux")?;
-    drop_checked::<DefaultXmux>(options, "reuse-settings")
+    drop_checked::<XhttpRange>(options, "sc-stream-up-server-secs")
 }
 
-/// Panels emit an Xray StreamConfig plus flat mihomo-style keys here. Mihomo
-/// itself ignores the Xray keys and would send GETs to the upload server;
-/// honk follows the Xray meaning the same subscription's URIs carry. Keys of
-/// mihomo's own inheriting format (`server`, `servername`, `tls`, ...) reject.
+/// Panels emit an Xray StreamConfig plus flat mihomo-style keys here.
 fn download_settings(value: Value) -> Result<XhttpDownload, &'static str> {
     let invalid = "invalid XHTTP download-settings";
     let Value::Mapping(mut flat) = value else {
@@ -61,6 +64,7 @@ fn download_settings(value: Value) -> Result<XhttpDownload, &'static str> {
         "security",
         "alpn",
         "tlsSettings",
+        "realitySettings",
         "xhttpSettings",
     ] {
         if let Some(value) = flat.remove(key) {
@@ -77,6 +81,8 @@ fn download_settings(value: Value) -> Result<XhttpDownload, &'static str> {
     drop_checked::<XhttpRange>(&mut flat, "sc-max-each-post-bytes")?;
     drop_checked::<XhttpRange>(&mut flat, "sc-min-posts-interval-ms")?;
     drop_server_claims(&mut flat)?;
+    drop_checked::<XhttpXmux>(&mut flat, "xmux")?;
+    drop_checked::<XhttpXmux>(&mut flat, "reuse-settings")?;
     if !flat.is_empty() {
         return Err(invalid);
     }

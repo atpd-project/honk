@@ -1,6 +1,6 @@
 use super::*;
 
-/// Startup hands the preallocated per-CPU LRU maps created before the load to
+/// Startup hands the preallocated LRU maps created before the load to
 /// the loader. They carry no BTF, unlike the maps aya creates from the object.
 #[tokio::test]
 #[ignore = "requires root; run via just test-netns"]
@@ -26,7 +26,7 @@ async fn startup_adopts_early_lru_maps() {
             0,
             "aya-created maps carry BTF"
         );
-        for name in ["NEW_FLOW_RATE", "FLOW_EXPIRY_HINT"] {
+        for name in ["NEW_FLOW_RATE", "FLOW_EXPIRY_HINT", "ROUTE_TRACE_MAP"] {
             assert_eq!(btf_id(name), 0, "{name} was created by the loader");
         }
     }

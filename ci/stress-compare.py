@@ -724,8 +724,11 @@ def print_verifier_cost(name: str) -> None:
 
 def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
     t0 = time.monotonic()
+    t0_wall = time.time()
     deadline = t0 + 20.0
+    probes = 0
     while time.monotonic() < deadline:
+        probes += 1
         if proc.poll() is not None:
             raise RuntimeError(f"Proxy exited prematurely ({proc.returncode}):\n{log_path.read_text()[-4000:]}")
         api = run_cmd(ns_cmd("ns_proxy", [
@@ -737,7 +740,9 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
                 "curl", "-fsS", "--max-time", "1", f"http://{TARGET_IP}/small.bin",
             ]), check=False)
             # Readiness probes that reach the data path, for cold-start diagnosis.
-            print(f"ready-probe {log_path.stem}: t={(probe_t - t0) * 1000:.1f}ms "
+            # t0_wall lines the probe up with the proxy's own log timestamps.
+            print(f"ready-probe {log_path.stem}: t0_wall={t0_wall:.6f} probes={probes} "
+                  f"t={(probe_t - t0) * 1000:.1f}ms "
                   f"rc={r.returncode} took={(time.monotonic() - probe_t) * 1000:.1f}ms "
                   f"err={r.stderr.strip()[-120:]!r}", flush=True)
             if r.returncode == 0 and "honk-singbox-stress-payload" in r.stdout and proc.poll() is None:

@@ -227,9 +227,9 @@ impl HeldLinks {
         })
     }
 
-    /// Holds new link creates back until the guard drops: a TCX attach during
-    /// the ELF load slowed the load by about 7 ms, and one after it stretched
-    /// the post-load setup by 4-8 ms.
+    /// Holds new link creates back until the guard drops: TCX attaches running
+    /// alongside the ELF load slowed it from about 9 ms to 15-19 ms, measured
+    /// before startup presized the descriptor table.
     pub(super) fn pause(&self) -> impl Drop + '_ {
         self.paused
             .store(true, std::sync::atomic::Ordering::Release);

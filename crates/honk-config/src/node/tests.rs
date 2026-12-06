@@ -1072,3 +1072,22 @@ fn test_shadowsocks_simple_obfs_and_network() {
     assert_eq!(deserialized.network(), Some("tcp"));
     assert_eq!(deserialized.shadowsocks(), node2.shadowsocks());
 }
+
+#[test]
+fn test_hysteria2_hop_interval_max_validation_and_roundtrip() {
+    let mut node = Node::from_share_link(
+        "hysteria2://pass@example.com:443/?mport=20000-20010&mhop=10-30#hy2-range",
+    )
+    .unwrap();
+    let hy2 = node.hysteria2().unwrap();
+    assert_eq!(hy2.hop_interval, Some(10));
+    assert_eq!(hy2.hop_interval_max, Some(30));
+
+    let serialized = serde_json::to_string(&node).unwrap();
+    assert!(serialized.contains("\"hy2_hop_interval_max\":30"));
+    let roundtrip: Node = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(roundtrip.hysteria2(), node.hysteria2());
+
+    node.hysteria2_mut().unwrap().hop_interval_max = Some(5);
+    assert!(node.validate().is_err());
+}

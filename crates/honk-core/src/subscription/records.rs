@@ -19,8 +19,8 @@ mod options;
 use options::{
     RecordOptions, take_any_active, take_any_matching, take_bool, take_bool_alias,
     take_credential_alias, take_duration_alias, take_option, take_optional_flow_alias,
-    take_optional_text_alias, take_packet_network, take_raw, take_stream_transport_alias,
-    take_vless_packet_encoding_alias, take_vmess_cipher_alias,
+    take_optional_text_alias, take_packet_network, take_raw, take_single_duration_alias,
+    take_stream_transport_alias, take_vless_packet_encoding_alias, take_vmess_cipher_alias,
 };
 
 /// Parse physical records while emitting one normalized outcome at a time.
@@ -836,8 +836,29 @@ fn apply_hysteria(map: &mut Mapping, options: &mut RecordOptions) -> RecordResul
         "mport",
         take_option(options, &["mport", "port-hopping", "port_hopping"]),
     );
-    if let Some(seconds) = take_duration_alias(options)? {
-        put_u64(map, "mhop", seconds);
+    let hop_range = take_duration_alias(options)?;
+    let hop_max_explicit = take_single_duration_alias(
+        options,
+        &[
+            "hop-interval-max",
+            "hop_interval_max",
+            "mhop-max",
+            "mhop_max",
+        ],
+    )?;
+    if let Some((min, max)) = hop_range {
+        put_u64(map, "mhop", min);
+        if let Some(rm) = max
+            && let Some(em) = hop_max_explicit
+            && rm != em
+        {
+            return Err("record duration aliases conflict");
+        }
+        if let Some(max) = hop_max_explicit.or(max) {
+            put_u64(map, "hop-interval-max", max);
+        }
+    } else if let Some(max) = hop_max_explicit {
+        put_u64(map, "hop-interval-max", max);
     }
     if let Some(obfs) = take_option(options, &["obfs"]) {
         if !matches!(obfs.to_ascii_lowercase().as_str(), "none" | "salamander") {

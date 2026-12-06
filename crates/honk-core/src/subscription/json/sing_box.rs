@@ -249,12 +249,6 @@ fn normalize_hysteria2(mut source: Mapping, mut proxy: Mapping) -> Result<Mappin
     if source.remove("realm").is_some_and(|value| active(&value)) {
         return Err("sing-box Hysteria2 realm routing is unsupported");
     }
-    if source
-        .remove("hop_interval_max")
-        .is_some_and(|value| active(&value))
-    {
-        return Err("sing-box randomized Hysteria2 hop intervals are unsupported");
-    }
     for (source_key, target_key) in [("up_mbps", "up"), ("down_mbps", "down")] {
         if let Some(value) = source.remove(source_key).filter(active) {
             put(&mut proxy, target_key, value);
@@ -262,6 +256,9 @@ fn normalize_hysteria2(mut source: Mapping, mut proxy: Mapping) -> Result<Mappin
     }
     if let Some(value) = source.remove("hop_interval") {
         put(&mut proxy, "hop-interval", value);
+    }
+    if let Some(value) = source.remove("hop_interval_max").filter(active) {
+        put(&mut proxy, "hop-interval-max", value);
     }
     normalize_hysteria2_obfs(&mut source, &mut proxy)?;
     normalize_quic_fields(&mut source, &mut proxy)?;

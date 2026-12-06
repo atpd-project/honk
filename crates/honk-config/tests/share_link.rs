@@ -1112,7 +1112,14 @@ fn test_hysteria2_auth_and_obfs_params() {
         Some("20000-20010,30000")
     );
     assert_eq!(node.hysteria2().unwrap().hop_interval, Some(15));
+    assert_eq!(node.hysteria2().unwrap().hop_interval_max, None);
     assert_eq!(node.tls().unwrap().pin_sha256.as_deref(), Some("aabbcc"));
+
+    let range =
+        Node::from_share_link("hysteria2://pass@example.com:443/?mport=20000-20010&mhop=10-25")
+            .unwrap();
+    assert_eq!(range.hysteria2().unwrap().hop_interval, Some(10));
+    assert_eq!(range.hysteria2().unwrap().hop_interval_max, Some(25));
 }
 
 #[test]

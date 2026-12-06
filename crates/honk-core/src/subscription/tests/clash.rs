@@ -1460,3 +1460,30 @@ fn clash_imports_shadowsocks_simple_obfs_and_udp_restriction() {
         })
     );
 }
+
+#[test]
+fn clash_imports_hysteria2_hop_interval_range() {
+    let yaml = r#"proxies:
+  - name: hy2-range
+    type: hysteria2
+    server: hy2.example
+    port: 443
+    ports: 20000-20010
+    password: secret
+    hop-interval: 10s-30s
+  - name: hy2-explicit
+    type: hysteria2
+    server: hy2.example
+    port: 443
+    ports: 20000-20010
+    password: secret
+    hop-interval: 12s
+    hop-interval-max: 24s
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].hysteria2().unwrap().hop_interval, Some(10));
+    assert_eq!(nodes[0].hysteria2().unwrap().hop_interval_max, Some(30));
+    assert_eq!(nodes[1].hysteria2().unwrap().hop_interval, Some(12));
+    assert_eq!(nodes[1].hysteria2().unwrap().hop_interval_max, Some(24));
+}

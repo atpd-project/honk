@@ -357,6 +357,7 @@ pub struct Hysteria2Config {
     pub down_mbps: Option<u32>,
     pub port_hopping: Option<String>,
     pub hop_interval: Option<u64>,
+    pub hop_interval_max: Option<u64>,
     pub init_stream_recv_window: Option<u64>,
     pub init_conn_recv_window: Option<u64>,
     pub quic: QuicOptions,

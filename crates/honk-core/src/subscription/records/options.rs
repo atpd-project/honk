@@ -201,16 +201,29 @@ pub(super) fn take_bool_alias(
     options.clear_aliases(keys);
     Ok(found)
 }
-pub(super) fn take_duration_alias(options: &mut RecordOptions) -> RecordResult<Option<u64>> {
+pub(super) fn take_duration_alias(
+    options: &mut RecordOptions,
+) -> RecordResult<Option<(u64, Option<u64>)>> {
     let value = options.coalesce(
         &["mhop", "hop-interval", "hop_interval"],
         "record duration aliases conflict",
         |value| {
-            super::super::clash::parse_feed_duration_secs(&Value::String(value.to_owned()))
+            super::super::clash::parse_feed_duration_range_secs(&Value::String(value.to_owned()))
                 .map(Some)
         },
     )?;
     options.clear_aliases(&["mhop", "hop-interval", "hop_interval"]);
+    Ok(value)
+}
+
+pub(super) fn take_single_duration_alias(
+    options: &mut RecordOptions,
+    keys: &[&str],
+) -> RecordResult<Option<u64>> {
+    let value = options.coalesce(keys, "record duration aliases conflict", |value| {
+        super::super::clash::parse_feed_duration_secs(&Value::String(value.to_owned())).map(Some)
+    })?;
+    options.clear_aliases(keys);
     Ok(value)
 }
 

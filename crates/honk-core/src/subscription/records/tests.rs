@@ -760,6 +760,17 @@ const B4_RECORD_DURATION_EQUIVALENT: &str = "hysteria2=example.com:443,password=
 fn b4_record_duration_aliases_compare_converted_seconds() {
     let nodes = parse_records_subscription(B4_RECORD_DURATION_EQUIVALENT, None).unwrap();
     assert_eq!(nodes[0].hysteria2().unwrap().hop_interval, Some(1));
+    assert_eq!(nodes[0].hysteria2().unwrap().hop_interval_max, None);
+    let range_nodes = parse_records_subscription(
+        "hysteria2=example.com:443,password=fixture,mhop=10s-25s,tag=range",
+        None,
+    )
+    .unwrap();
+    assert_eq!(range_nodes[0].hysteria2().unwrap().hop_interval, Some(10));
+    assert_eq!(
+        range_nodes[0].hysteria2().unwrap().hop_interval_max,
+        Some(25)
+    );
     assert!(parse_records_subscription(B4_RECORD_DURATION_CONFLICT, None).is_err());
 }
 

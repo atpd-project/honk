@@ -230,6 +230,15 @@ impl Node {
                         "hopping ports must be nonzero, valid ranges, and nonrepeating",
                     ));
                 }
+                if let Some(max) = config.hop_interval_max {
+                    let min = config.hop_interval.unwrap_or(5);
+                    if max < min {
+                        return Err(invalid(
+                            Some("hy2_hop_interval_max"),
+                            "hop_interval_max must not be less than hop_interval",
+                        ));
+                    }
+                }
                 return self.validate_protocol_inner();
             }
             OutboundConfig::Snell(config) => {

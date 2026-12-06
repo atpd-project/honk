@@ -139,6 +139,22 @@ pub(in crate::subscription) fn duration_secs(value: &Value) -> Result<u64, &'sta
     }
 }
 
+pub(in crate::subscription) fn duration_range_secs(
+    value: &Value,
+) -> Result<(u64, Option<u64>), &'static str> {
+    if let Value::String(raw) = value
+        && let Some((min, max)) = raw.split_once('-')
+    {
+        let min = duration_secs(&Value::String(min.trim().to_owned()))?;
+        let max = duration_secs(&Value::String(max.trim().to_owned()))?;
+        if max < min {
+            return Err("duration range max must not be less than min");
+        }
+        return Ok((min, Some(max)));
+    }
+    duration_secs(value).map(|secs| (secs, None))
+}
+
 pub(super) fn duration_alias(
     mapping: &Mapping,
     keys: &[&str],
@@ -146,6 +162,16 @@ pub(super) fn duration_alias(
     parsed_alias(mapping, keys, |value| match value {
         Value::Null => Ok(None),
         value => duration_secs(value).map(Some),
+    })
+}
+
+pub(super) fn duration_range_alias(
+    mapping: &Mapping,
+    keys: &[&str],
+) -> Result<Option<(u64, Option<u64>)>, &'static str> {
+    parsed_alias(mapping, keys, |value| match value {
+        Value::Null => Ok(None),
+        value => duration_range_secs(value).map(Some),
     })
 }
 

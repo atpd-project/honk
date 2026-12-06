@@ -123,6 +123,7 @@ const UDP_SESSION_QUEUE_CAP: usize = 256;
 struct Hy2ConnState {
     conn: quinn::Connection,
     udp_disabled: bool,
+    cc_rate: Option<Arc<AtomicU64>>,
     sessions: SessionMap,
     next_session: AtomicU32,
     /// Number of open TCP streams + UDP bridges on this connection.
@@ -153,6 +154,7 @@ impl Hy2ConnState {
     fn new(
         conn: quinn::Connection,
         udp_disabled: bool,
+        cc_rate: Option<Arc<AtomicU64>>,
         preface: (quinn::SendStream, quinn::SendStream, quinn::SendStream),
     ) -> Self {
         let path_health = crate::quic::QuicPathHealth::new(&conn);
@@ -160,6 +162,7 @@ impl Hy2ConnState {
         let state = Self {
             conn: conn.clone(),
             udp_disabled,
+            cc_rate,
             sessions: Arc::clone(&sessions),
             next_session: AtomicU32::new(0),
             open: Arc::new(AtomicUsize::new(0)),
@@ -446,6 +449,9 @@ struct Hy2Client {
     password: String,
     /// Receive bandwidth advertised in the auth exchange, bytes/s (0 = unset).
     rx_bytes_per_second: u64,
+    /// Configured send bandwidth (bytes/s) and shared dynamic CC handle when Brutal is enabled.
+    tx_bytes_per_second: u64,
+    cc: Option<Arc<crate::quic::Hy2CongestionConfig>>,
 }
 
 #[async_trait]
@@ -474,9 +480,20 @@ impl Hy2Client {
     ) -> anyhow::Result<(quinn::Connection, Arc<Hy2ConnState>)> {
         let password = &self.password;
         let rx_bytes_per_second = self.rx_bytes_per_second;
+        let tx_bytes_per_second = self.tx_bytes_per_second;
+        let cc = self.cc.clone();
         self.quic
             .connection_with_metrics(connect_timeout, move |conn| async move {
-                authenticate(&conn, password, rx_bytes_per_second, connect_timeout).await
+                let cc_rate = cc.as_ref().and_then(|cfg| cfg.take_connection_rate());
+                authenticate(
+                    &conn,
+                    password,
+                    rx_bytes_per_second,
+                    tx_bytes_per_second,
+                    cc_rate,
+                    connect_timeout,
+                )
+                .await
             })
             .await
     }
@@ -489,6 +506,8 @@ async fn authenticate(
     conn: &quinn::Connection,
     password: &str,
     rx_bytes_per_second: u64,
+    tx_bytes_per_second: u64,
+    cc_rate: Option<Arc<AtomicU64>>,
     timeout: Duration,
 ) -> anyhow::Result<Hy2ConnState> {
     tokio::time::timeout(timeout, async {
@@ -542,12 +561,25 @@ async fn authenticate(
             anyhow::bail!("Hysteria2: authentication failed, status code: {status}");
         }
         let udp_enabled = parse_hysteria_udp_header(header(HEADER_UDP));
+        let cc_rx = parse_cc_rx_header(header(HEADER_CC_RX))?;
+        if let Some(rate) = cc_rate.as_ref()
+            && tx_bytes_per_second > 0
+        {
+            match cc_rx {
+                Some(ServerCcRx::Auto) => rate.store(0, Ordering::Relaxed),
+                Some(ServerCcRx::Rate(server_rx_bps)) if server_rx_bps > 0 => {
+                    rate.store(tx_bytes_per_second.min(server_rx_bps), Ordering::Relaxed);
+                }
+                Some(ServerCcRx::Rate(0)) | None => {}
+            }
+        }
         // Dropping the receive half issues STOP_SENDING for the unread
         // response body — what quic-go's http3 client does on
         // `response.Body.Close()` after a successful auth.
         Ok(Hy2ConnState::new(
             conn.clone(),
             !udp_enabled,
+            cc_rate,
             (control, qpack_enc, qpack_dec),
         ))
     })
@@ -558,6 +590,25 @@ async fn authenticate(
 /// Matches Go `strconv.ParseBool` truthy values emitted by Hysteria2 / sing-box / shoes servers.
 pub(super) fn parse_hysteria_udp_header(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "t" | "T" | "TRUE" | "true" | "True"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServerCcRx {
+    Auto,
+    Rate(u64),
+}
+
+pub(super) fn parse_cc_rx_header(value: Option<&str>) -> anyhow::Result<Option<ServerCcRx>> {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.eq_ignore_ascii_case("auto") {
+        return Ok(Some(ServerCcRx::Auto));
+    }
+    let bps = raw
+        .parse::<u64>()
+        .map_err(|_| anyhow!("Hysteria2: invalid {HEADER_CC_RX} header"))?;
+    Ok(Some(ServerCcRx::Rate(bps)))
 }
 
 /// `host:port` address string for the wire (domain preferred; IPv6 gets
@@ -597,16 +648,24 @@ impl Hysteria2Handler {
         // Hysteria-CC-RX is bytes/s; configuration uses decimal Mbit/s.
         let rx_bytes_per_second = u64::from(hy2.down_mbps.unwrap_or(0)) * 125_000;
         // Port hopping (`mport`/`mhop`): destination port rotates among the
-        // list every interval (default 30s, official client parity).
+        // list every interval (default 30s, or uniform range `[hop_interval..=hop_interval_max]`).
         let hop = hy2
             .port_hopping
             .as_deref()
             .map(|spec| {
                 let ports = parse_port_hopping(spec)
                     .ok_or_else(|| anyhow!("Hysteria2: invalid port hopping list"))?;
+                let default_min = if hy2.hop_interval_max.is_some() {
+                    5
+                } else {
+                    30
+                };
+                let min_secs = hy2.hop_interval.unwrap_or(default_min).max(5);
+                let max_secs = hy2.hop_interval_max.unwrap_or(min_secs).max(min_secs);
                 Ok::<_, anyhow::Error>((
                     Arc::from(ports),
-                    Duration::from_secs(hy2.hop_interval.unwrap_or(30).max(5)),
+                    Duration::from_secs(min_secs),
+                    Duration::from_secs(max_secs),
                 ))
             })
             .transpose()?;
@@ -616,13 +675,21 @@ impl Hysteria2Handler {
             .sni
             .clone()
             .unwrap_or_else(|| node.host().to_string());
-        // A positive upload hint selects the fixed-rate sender; no hint uses BBR.
-        let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> = match hy2.up_mbps
-        {
-            Some(mbps) if mbps > 0 => Arc::new(crate::quic::BrutalConfig::from_bps(
-                u64::from(mbps) * 1_000_000,
-            )),
-            _ => crate::quic::congestion_factory(Some("bbr")),
+        // A positive upload hint selects the Brutal sender (adjustable after
+        // auth via `Hysteria-CC-RX`); no hint uses BBR.
+        let (tx_bytes_per_second, cc, factory): (
+            u64,
+            Option<Arc<crate::quic::Hy2CongestionConfig>>,
+            Arc<dyn quinn::congestion::ControllerFactory + Send + Sync>,
+        ) = match hy2.up_mbps {
+            Some(mbps) if mbps > 0 => {
+                let bps = u64::from(mbps) * 1_000_000;
+                let config = Arc::new(crate::quic::Hy2CongestionConfig::from_bps(bps));
+                let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> =
+                    Arc::clone(&config) as _;
+                (bps / 8, Some(config), factory)
+            }
+            _ => (0, None, crate::quic::congestion_factory(Some("bbr"))),
         };
         let config = crate::quic::client_config(
             node,
@@ -657,6 +724,8 @@ impl Hysteria2Handler {
             quic,
             password: password.to_string(),
             rx_bytes_per_second,
+            tx_bytes_per_second,
+            cc,
         }))
     }
 

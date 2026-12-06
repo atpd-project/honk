@@ -510,13 +510,13 @@ pub(super) fn apply_protocol(
         OutboundConfig::Hysteria2(config) => {
             apply_hysteria2(config, query, embedded_hop_ports).map_err(legacy)?;
             for (ordinal, (key, value)) in query.0.iter().enumerate() {
-                if key == "mhop" && value.parse::<u64>().is_err() {
+                if key == "mhop" && parse_mhop_range(value).is_none() {
                     let mut warning = crate::diagnostic::DetailedDiagnostic::warning(
                         "legacy-config-warning",
                         source.clone(),
                         crate::diagnostic::SettingPath::new("nodes").field("hy2_hop_interval"),
                         crate::diagnostic::SafeValue::Redacted,
-                        "ignored mhop value; share links require unsigned integer seconds",
+                        "ignored mhop value; share links require unsigned integer seconds or min-max range",
                     );
                     warning.entry_index = Some(ordinal + 1);
                     emit(warning);
@@ -614,7 +614,16 @@ fn apply_hysteria2(
         ));
     }
     config.port_hopping = mport.cloned().or(embedded_hop_ports);
-    config.hop_interval = query.get("mhop").and_then(|value| value.parse().ok());
+    let (hop_min, hop_max) = query
+        .get("mhop")
+        .and_then(|value| parse_mhop_range(value))
+        .map_or((None, None), |(min, max)| (Some(min), max));
+    config.hop_interval = hop_min;
+    config.hop_interval_max = query
+        .get("mhop_max")
+        .or_else(|| query.get("hop_interval_max"))
+        .and_then(|value| value.parse().ok())
+        .or(hop_max);
     config.init_stream_recv_window = query
         .get("initStreamReceiveWindow")
         .and_then(|value| value.parse().ok());
@@ -622,6 +631,16 @@ fn apply_hysteria2(
         .get("initConnReceiveWindow")
         .and_then(|value| value.parse().ok());
     Ok(())
+}
+
+fn parse_mhop_range(value: &str) -> Option<(u64, Option<u64>)> {
+    if let Some((min, max)) = value.split_once('-') {
+        let min = min.trim().parse::<u64>().ok()?;
+        let max = max.trim().parse::<u64>().ok()?;
+        (max >= min).then_some((min, Some(max)))
+    } else {
+        value.trim().parse::<u64>().ok().map(|v| (v, None))
+    }
 }
 
 fn apply_quic(quic: &mut QuicOptions, query: &Query) {

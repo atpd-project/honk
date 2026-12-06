@@ -149,6 +149,8 @@ struct FlatNode {
     #[serde(default)]
     hy2_hop_interval: Option<u64>,
     #[serde(default)]
+    hy2_hop_interval_max: Option<u64>,
+    #[serde(default)]
     tls_pin_sha256: Option<String>,
     #[serde(default)]
     hy2_init_stream_recv_window: Option<u64>,
@@ -461,6 +463,10 @@ impl FlatNode {
         strip!(self.hy2_port_hopping.is_some() && !hy2, hy2_port_hopping);
         strip!(self.hy2_hop_interval.is_some() && !hy2, hy2_hop_interval);
         strip!(
+            self.hy2_hop_interval_max.is_some() && !hy2,
+            hy2_hop_interval_max
+        );
+        strip!(
             self.hy2_init_stream_recv_window.is_some() && !hy2,
             hy2_init_stream_recv_window
         );
@@ -734,6 +740,7 @@ impl FlatNode {
                 down_mbps: flat.hy2_down_mbps,
                 port_hopping: flat.hy2_port_hopping.take(),
                 hop_interval: flat.hy2_hop_interval,
+                hop_interval_max: flat.hy2_hop_interval_max,
                 init_stream_recv_window: flat.hy2_init_stream_recv_window,
                 init_conn_recv_window: flat.hy2_init_conn_recv_window,
                 quic: flat.take_quic(),
@@ -877,6 +884,8 @@ struct WireOptions<'a> {
     hy2_down_mbps: Option<u32>,
     hy2_port_hopping: Option<&'a str>,
     hy2_hop_interval: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hy2_hop_interval_max: Option<u64>,
     tls_pin_sha256: Option<&'a str>,
     hy2_init_stream_recv_window: Option<u64>,
     hy2_init_conn_recv_window: Option<u64>,
@@ -1021,6 +1030,7 @@ impl<'a> WireOptions<'a> {
                 wire.hy2_down_mbps = config.down_mbps;
                 wire.hy2_port_hopping = config.port_hopping.as_deref();
                 wire.hy2_hop_interval = config.hop_interval;
+                wire.hy2_hop_interval_max = config.hop_interval_max;
                 wire.hy2_init_stream_recv_window = config.init_stream_recv_window;
                 wire.hy2_init_conn_recv_window = config.init_conn_recv_window;
                 wire.hy2_disable_mtu_discovery = config.quic.disable_mtu_discovery.then_some(true);

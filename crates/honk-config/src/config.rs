@@ -2101,6 +2101,7 @@ fn node_schema_field(field: &str) -> Option<&'static str> {
         "hy2_down_mbps" => "hy2_down_mbps",
         "hy2_port_hopping" => "hy2_port_hopping",
         "hy2_hop_interval" => "hy2_hop_interval",
+        "hy2_hop_interval_max" => "hy2_hop_interval_max",
         "tls_pin_sha256" => "tls_pin_sha256",
         "hy2_init_stream_recv_window" => "hy2_init_stream_recv_window",
         "hy2_init_conn_recv_window" => "hy2_init_conn_recv_window",

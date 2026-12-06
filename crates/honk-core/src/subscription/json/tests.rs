@@ -688,3 +688,19 @@ fn sing_box_imports_snell_v6() {
     assert_eq!(snell.reuse, Some(true));
     assert_eq!(snell.mode, None);
 }
+
+#[test]
+fn sing_box_imports_hysteria2_hop_interval_max() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {"type":"hysteria2","tag":"hy2-range","server":"hy2.example","server_ports":["20000:20010"],"hop_interval":"10s","hop_interval_max":"30s","password":"secret","tls":{"enabled":true}}
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    let hy2 = nodes[0].hysteria2().unwrap();
+    assert_eq!(hy2.hop_interval, Some(10));
+    assert_eq!(hy2.hop_interval_max, Some(30));
+}

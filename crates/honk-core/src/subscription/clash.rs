@@ -11,12 +11,16 @@ use honk_config::options::vocab::{optional_flow, packet_network, xhttp_stream_tr
 use honk_config::types::NodeProtocol;
 use serde_yaml::Mapping;
 
-pub(super) use self::fields::duration_secs as parse_feed_duration_secs;
 use self::fields::{
     active as yaml_active, active_for_key as yaml_active_for_key, bool_alias as yaml_bool_alias,
-    duration_alias as yaml_duration_alias, list_alias as yaml_list_alias, optional_text_alias,
-    port_hopping_alias, rate_alias as yaml_rate_alias, text as yaml_text,
-    text_alias as yaml_text_alias, u64_alias as yaml_u64_alias,
+    duration_alias as yaml_duration_alias, duration_range_alias as yaml_duration_range_alias,
+    list_alias as yaml_list_alias, optional_text_alias, port_hopping_alias,
+    rate_alias as yaml_rate_alias, text as yaml_text, text_alias as yaml_text_alias,
+    u64_alias as yaml_u64_alias,
+};
+pub(super) use self::fields::{
+    duration_range_secs as parse_feed_duration_range_secs,
+    duration_secs as parse_feed_duration_secs,
 };
 use super::yaml_value;
 
@@ -266,6 +270,10 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
             "hop-interval",
             "hop_interval",
             "mhop",
+            "hop-interval-max",
+            "hop_interval_max",
+            "mhop-max",
+            "mhop_max",
         ],
         protocol == NodeProtocol::Hysteria2,
         "Hysteria2 options are unsupported for this protocol",
@@ -852,8 +860,28 @@ fn apply_quic(
                 &["down", "download-bandwidth", "down-speed", "down_mbps"],
             )?;
             config.port_hopping = port_hopping_alias(mapping)?;
-            config.hop_interval =
-                yaml_duration_alias(mapping, &["hop-interval", "hop_interval", "mhop"])?;
+            let hop_range =
+                yaml_duration_range_alias(mapping, &["hop-interval", "hop_interval", "mhop"])?;
+            let explicit_max = yaml_duration_alias(
+                mapping,
+                &[
+                    "hop-interval-max",
+                    "hop_interval_max",
+                    "mhop-max",
+                    "mhop_max",
+                ],
+            )?;
+            let (hop_min, range_max) = match hop_range {
+                Some((min, max)) => (Some(min), max),
+                None => (None, None),
+            };
+            if let (Some(rm), Some(em)) = (range_max, explicit_max)
+                && rm != em
+            {
+                return Err("conflicting Hysteria2 hop interval max aliases");
+            }
+            config.hop_interval = hop_min;
+            config.hop_interval_max = explicit_max.or(range_max);
             config.init_stream_recv_window = yaml_u64_alias(mapping, STREAM_WINDOW_KEYS)?;
             config.init_conn_recv_window = yaml_u64_alias(mapping, CONN_WINDOW_KEYS)?;
         }

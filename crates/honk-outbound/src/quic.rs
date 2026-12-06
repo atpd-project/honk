@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -145,6 +145,7 @@ impl congestion::ControllerFactory for BrutalConfig {
         })
     }
 }
+#[derive(Debug, Clone)]
 struct Brutal {
     /// Target send rate, bytes per second.
     rate: u64,
@@ -154,9 +155,23 @@ struct Brutal {
 }
 
 impl Brutal {
-    fn bdp(&self) -> u64 {
-        (u128::from(self.rate).saturating_mul(self.rtt.as_micros()) / 1_000_000)
+    fn bdp_for(&self, rate: u64) -> u64 {
+        (u128::from(rate).saturating_mul(self.rtt.as_micros()) / 1_000_000)
             .min(u128::from(u64::MAX)) as u64
+    }
+
+    fn window_for(&self, rate: u64) -> u64 {
+        self.bdp_for(rate).max(10 * u64::from(self.mtu))
+    }
+
+    fn metrics_for(&self, rate: u64) -> congestion::ControllerMetrics {
+        // ControllerMetrics is #[non_exhaustive]: no struct literals outside
+        // the crate, mutate a default value instead.
+        let mut metrics = congestion::ControllerMetrics::default();
+        metrics.congestion_window = self.window_for(rate);
+        metrics.pacing_rate = Some(rate.saturating_mul(8));
+        metrics.pacer_rate = Some(rate);
+        metrics
     }
 }
 
@@ -187,29 +202,134 @@ impl congestion::Controller for Brutal {
     }
 
     fn window(&self) -> u64 {
-        self.bdp().max(self.initial_window())
+        self.window_for(self.rate)
     }
 
     fn metrics(&self) -> congestion::ControllerMetrics {
-        // ControllerMetrics is #[non_exhaustive]: no struct literals outside
-        // the crate, mutate a default value instead.
-        let mut metrics = congestion::ControllerMetrics::default();
-        metrics.congestion_window = self.window();
-        metrics.pacing_rate = Some(self.rate.saturating_mul(8));
-        metrics.pacer_rate = Some(self.rate);
-        metrics
+        self.metrics_for(self.rate)
     }
 
     fn clone_box(&self) -> Box<dyn congestion::Controller> {
-        Box::new(Brutal {
-            rate: self.rate,
-            rtt: self.rtt,
-            mtu: self.mtu,
-        })
+        Box::new(self.clone())
     }
 
     fn initial_window(&self) -> u64 {
         10 * u64::from(self.mtu)
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
+/// Dynamic congestion factory for Hysteria2: starts in fixed-rate Brutal mode
+/// and applies server `Hysteria-CC-RX` (`auto` -> BBR fallback, or `min(tx, rx)`).
+#[derive(Debug)]
+pub(crate) struct Hy2CongestionConfig {
+    configured_bytes_per_second: u64,
+    bbr: Arc<dyn congestion::ControllerFactory + Send + Sync>,
+    latest_rate: SyncMutex<Option<Arc<AtomicU64>>>,
+}
+
+impl Hy2CongestionConfig {
+    pub(crate) fn from_bps(bps: u64) -> Self {
+        Self {
+            configured_bytes_per_second: bps / 8,
+            bbr: congestion_factory(Some("bbr")),
+            latest_rate: SyncMutex::new(None),
+        }
+    }
+
+    pub(crate) fn take_connection_rate(&self) -> Option<Arc<AtomicU64>> {
+        self.latest_rate.lock().take()
+    }
+}
+
+impl congestion::ControllerFactory for Hy2CongestionConfig {
+    fn build(self: Arc<Self>, now: Instant, current_mtu: u16) -> Box<dyn congestion::Controller> {
+        let rate = Arc::new(AtomicU64::new(self.configured_bytes_per_second));
+        *self.latest_rate.lock() = Some(Arc::clone(&rate));
+        Box::new(Hy2Controller {
+            rate,
+            brutal: Brutal {
+                rate: self.configured_bytes_per_second,
+                rtt: Duration::from_millis(333),
+                mtu: current_mtu,
+            },
+            bbr: Arc::clone(&self.bbr).build(now, current_mtu),
+        })
+    }
+}
+
+struct Hy2Controller {
+    /// Target Brutal bytes/s; `0` delegates congestion control to BBR.
+    rate: Arc<AtomicU64>,
+    brutal: Brutal,
+    bbr: Box<dyn congestion::Controller>,
+}
+
+impl congestion::Controller for Hy2Controller {
+    fn on_ack(
+        &mut self,
+        now: Instant,
+        sent: Instant,
+        bytes: u64,
+        app_limited: bool,
+        rtt: &quinn_proto::RttEstimator,
+    ) {
+        self.brutal.on_ack(now, sent, bytes, app_limited, rtt);
+        self.bbr.on_ack(now, sent, bytes, app_limited, rtt);
+    }
+
+    fn on_congestion_event(
+        &mut self,
+        now: Instant,
+        sent: Instant,
+        is_persistent_congestion: bool,
+        lost_bytes: u64,
+    ) {
+        self.bbr
+            .on_congestion_event(now, sent, is_persistent_congestion, lost_bytes);
+    }
+
+    fn on_mtu_update(&mut self, new_mtu: u16) {
+        self.brutal.on_mtu_update(new_mtu);
+        self.bbr.on_mtu_update(new_mtu);
+    }
+
+    fn window(&self) -> u64 {
+        let rate = self.rate.load(Ordering::Relaxed);
+        if rate > 0 {
+            self.brutal.window_for(rate)
+        } else {
+            self.bbr.window()
+        }
+    }
+
+    fn metrics(&self) -> congestion::ControllerMetrics {
+        let rate = self.rate.load(Ordering::Relaxed);
+        if rate > 0 {
+            self.brutal.metrics_for(rate)
+        } else {
+            self.bbr.metrics()
+        }
+    }
+
+    fn clone_box(&self) -> Box<dyn congestion::Controller> {
+        Box::new(Self {
+            rate: Arc::clone(&self.rate),
+            brutal: self.brutal.clone(),
+            bbr: self.bbr.clone_box(),
+        })
+    }
+
+    fn initial_window(&self) -> u64 {
+        let rate = self.rate.load(Ordering::Relaxed);
+        if rate > 0 {
+            self.brutal.initial_window()
+        } else {
+            self.bbr.initial_window()
+        }
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {

@@ -123,6 +123,7 @@ const UDP_SESSION_QUEUE_CAP: usize = 256;
 struct Hy2ConnState {
     conn: quinn::Connection,
     udp_disabled: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
     cc_rate: Option<Arc<AtomicU64>>,
     sessions: SessionMap,
     next_session: AtomicU32,
@@ -570,7 +571,7 @@ async fn authenticate(
                 Some(ServerCcRx::Rate(server_rx_bps)) if server_rx_bps > 0 => {
                     rate.store(tx_bytes_per_second.min(server_rx_bps), Ordering::Relaxed);
                 }
-                Some(ServerCcRx::Rate(0)) | None => {}
+                Some(ServerCcRx::Rate(_)) | None => {}
             }
         }
         // Dropping the receive half issues STOP_SENDING for the unread

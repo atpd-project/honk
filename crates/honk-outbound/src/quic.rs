@@ -155,6 +155,11 @@ struct Brutal {
 }
 
 impl Brutal {
+    #[cfg(test)]
+    fn bdp(&self) -> u64 {
+        self.bdp_for(self.rate)
+    }
+
     fn bdp_for(&self, rate: u64) -> u64 {
         (u128::from(rate).saturating_mul(self.rtt.as_micros()) / 1_000_000)
             .min(u128::from(u64::MAX)) as u64
@@ -224,11 +229,21 @@ impl congestion::Controller for Brutal {
 
 /// Dynamic congestion factory for Hysteria2: starts in fixed-rate Brutal mode
 /// and applies server `Hysteria-CC-RX` (`auto` -> BBR fallback, or `min(tx, rx)`).
-#[derive(Debug)]
 pub(crate) struct Hy2CongestionConfig {
     configured_bytes_per_second: u64,
     bbr: Arc<dyn congestion::ControllerFactory + Send + Sync>,
     latest_rate: SyncMutex<Option<Arc<AtomicU64>>>,
+}
+
+impl std::fmt::Debug for Hy2CongestionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hy2CongestionConfig")
+            .field(
+                "configured_bytes_per_second",
+                &self.configured_bytes_per_second,
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Hy2CongestionConfig {

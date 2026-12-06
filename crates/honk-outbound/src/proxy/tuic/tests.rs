@@ -517,10 +517,10 @@ async fn test_tuic_udp_relay_mode_quic_and_custom_heartbeat() {
         .dial_udp_transport(&node, target, None, Duration::from_secs(5))
         .await
         .unwrap();
-    transport.send_to(b"tuic-quic-udp", target).await.unwrap();
+    transport.send_packet(b"tuic-quic-udp").await.unwrap();
     let mut recv_buf = [0u8; 64];
     let (n, peer) =
-        tokio::time::timeout(Duration::from_secs(2), transport.recv_from(&mut recv_buf))
+        tokio::time::timeout(Duration::from_secs(2), transport.recv_packet(&mut recv_buf))
             .await
             .unwrap()
             .unwrap();

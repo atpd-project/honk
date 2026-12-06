@@ -1734,6 +1734,7 @@ impl TcpOutbound for AnyTlsHandler {
         let inbound_payload_budget = pool.inbound_payload_budget();
         let dial_addr = format!("{}:{}", node.host(), node.port);
         if node.anytls().is_some_and(|c| c.disable_reuse) {
+            use crate::session::ManagedSession as _;
             let tls_connector = runtime.anytls_tls_connector()?;
             let session = runtime
                 .transport_quality()

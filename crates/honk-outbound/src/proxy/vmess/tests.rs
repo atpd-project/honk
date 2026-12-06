@@ -179,7 +179,10 @@ async fn vmess_last_nonce_covers_data_and_termination_without_reuse() {
     let session = fixed_session();
     let last = || {
         let mut body = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-        body.next = Some(u16::MAX);
+        match &mut body.cipher {
+            BodyCipher::Encrypted { next, .. } => *next = Some(u16::MAX),
+            BodyCipher::Plain => unreachable!(),
+        }
         body
     };
     let mut tx = last();
@@ -206,7 +209,7 @@ async fn vmess_last_nonce_covers_data_and_termination_without_reuse() {
     assert!(!crate::proxy::node_failure(&exhausted.into()));
 
     let term = last().seal_chunk(&[]).unwrap();
-    let (nonce, decoder) = last().into_terminator().unwrap();
+    let (nonce, decoder) = last().into_terminator().unwrap().unwrap();
     assert_eq!(nonce, chunk_nonce(&session.req_iv, u16::MAX));
     decoder
         .open_in_place(&nonce, &mut [], &term[2..], b"")
@@ -1220,10 +1223,10 @@ async fn vmess_ciphers_roundtrip_chacha_none_and_zero() {
             server_io.shutdown().await.unwrap();
         });
 
-        client.write_all(b"hello").await.unwrap();
-        client.shutdown().await.unwrap();
+        client.stream.write_all(b"hello").await.unwrap();
+        client.stream.shutdown().await.unwrap();
         let mut response = Vec::new();
-        client.read_to_end(&mut response).await.unwrap();
+        client.stream.read_to_end(&mut response).await.unwrap();
         assert_eq!(response, b"world", "{cipher_name}");
         server.await.unwrap();
     }

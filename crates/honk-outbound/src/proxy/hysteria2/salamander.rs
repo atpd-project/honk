@@ -360,7 +360,7 @@ pub(super) struct HopState {
     ports: Arc<[u16]>,
     min_interval: Duration,
     max_interval: Duration,
-    next_interval: Duration,
+    pub(super) next_interval: Duration,
     pub(super) last_hop: Instant,
     current: Option<u16>,
     /// The connection's nominal remote port (learned from the first send).

@@ -868,11 +868,7 @@ fn test_snell_obfs_validation() {
     let base_config = SnellConfig {
         psk: Some("secret".to_string()),
         version: Some(4),
-        mode: None,
-        network: None,
-        reuse: None,
-        obfs: None,
-        obfs_host: None,
+        ..Default::default()
     };
 
     let base_node = |config: SnellConfig| Node {
@@ -948,11 +944,7 @@ fn test_snell_obfs_identity_and_wire_roundtrip() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some("secret".to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
-            reuse: None,
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };

@@ -482,32 +482,6 @@ fn validate_chain_length(length: usize) -> Result<(), ValidationFailure> {
     }
 }
 
-fn validate_anytls_padding_scheme(raw: &str) -> Result<(), &'static str> {
-    let mut stop = None;
-    let mut packet0 = None;
-    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let Some((key, value)) = line.split_once('=') else {
-            return Err("anytls: padding_scheme lines must be key=value");
-        };
-        if key == "stop" {
-            stop = Some(
-                value
-                    .parse::<u32>()
-                    .map_err(|_| "anytls: padding_scheme stop must be an unsigned integer")?,
-            );
-        } else if key == "0" {
-            packet0 = Some(value);
-        }
-    }
-    if stop.is_none() {
-        return Err("anytls: padding_scheme requires stop=<count>");
-    }
-    if packet0.is_some_and(|v| v.split(',').next().is_some_and(|p| p == "c")) {
-        return Err("anytls: padding_scheme packet 0 cannot start with check mark");
-    }
-    Ok(())
-}
-
 fn validate_chain_hop_target(node: &Node, index: usize) -> Result<(), &'static str> {
     match node.outbound {
         OutboundConfig::Direct | OutboundConfig::Block | OutboundConfig::Tailscale => {

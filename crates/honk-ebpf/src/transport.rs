@@ -442,27 +442,21 @@ impl ParseTransportExt for ParseTransportCtx {
                 }
 
                 {
-                    let mut next = 0u8;
-                    ret = unsafe {
-                        bpf_skb_load_bytes(skb_ptr, offset, &mut next as *mut _ as *mut _, 1)
-                    };
-                    if ret != 0 {
-                        return Err(ERR_MALFORMED);
-                    }
-                    let mut hdr_ext_len = 0u8;
+                    // Next header and length in one load: it fails exactly when either byte is absent.
+                    let mut extension = [0u8; 2];
                     ret = unsafe {
                         bpf_skb_load_bytes(
                             skb_ptr,
-                            offset + 1,
-                            &mut hdr_ext_len as *mut _ as *mut _,
-                            1,
+                            offset,
+                            extension.as_mut_ptr() as *mut _,
+                            extension.len() as u32,
                         )
                     };
                     if ret != 0 {
                         return Err(ERR_MALFORMED);
                     }
-                    nexthdr = next;
-                    offset += ipv6_optlen(hdr_ext_len);
+                    nexthdr = extension[0];
+                    offset += ipv6_optlen(extension[1]);
                     self.l4proto = nexthdr;
                 }
             }
@@ -768,6 +762,21 @@ fn parse_packet_inner(ctx: &TcContext, link_h_len: u32, out: &mut ParsedPacket) 
         };
     }
 
+    unsafe { honk_parse_publish() as c_long }
+}
+
+/// Publishes the parse scratch into the packet scratch. A global subprogram, so
+/// the verifier checks these copies once instead of once per parse path.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_parse_publish() -> i32 {
+    let (Some(tctx), Some(out)) = (
+        PARSE_CTX_MAP.get_ptr_mut(0),
+        crate::maps::PKT_SCRATCH_KEY.get_ptr_mut(0),
+    ) else {
+        return ERR_MALFORMED as i32;
+    };
+    let (tctx, out) = unsafe { (&*tctx, &mut *out) };
     // Miss-only routing scratch must not add clearing work to cached packets.
     unsafe {
         ptr::copy_nonoverlapping(&tctx.ethh, &mut out.ethh, 1);

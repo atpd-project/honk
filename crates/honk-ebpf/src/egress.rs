@@ -251,6 +251,30 @@ const TCP_FINISH_FRESH: u32 = 1 << 0;
 const TCP_FINISH_WIRE_SYN: u32 = 1 << 1;
 const TCP_FINISH_AUX_SHIFT: u32 = 2;
 
+const _: () =
+    assert!(core::mem::offset_of!(crate::transport::ParsedPacket, handoff_pname) % 4 == 0);
+const _: () = assert!(
+    core::mem::offset_of!(RoutingHandoffEntry, result) % 4 == 0
+        && core::mem::offset_of!(honk_ebpf_common::redirect_need::RoutingResult, pname) % 4 == 0
+);
+
+/// Copies a process name in four word stores instead of sixteen byte stores,
+/// which the verifier walks once per state reaching the copy.
+///
+/// # Safety
+/// Both arrays start 4-byte aligned, as the asserts above pin for the packet
+/// scratch and the routing handoff.
+#[inline(always)]
+unsafe fn copy_pname(
+    dst: &mut [u8; honk_ebpf_common::TASK_COMM_LEN],
+    src: &[u8; honk_ebpf_common::TASK_COMM_LEN],
+) {
+    let (dst, src) = (dst.as_mut_ptr().cast::<u32>(), src.as_ptr().cast::<u32>());
+    for word in 0..honk_ebpf_common::TASK_COMM_LEN / 4 {
+        unsafe { dst.add(word).write_volatile(src.add(word).read_volatile()) };
+    }
+}
+
 #[inline(always)]
 fn stage_handoff_identity(
     pkt: &mut crate::transport::ParsedPacket,
@@ -557,7 +581,7 @@ fn wan_egress_tcp_finish_body(ctx: &TcContext, is_l2: u32) -> Verdict {
         handoff.result.dscp = pkt.tuples.dscp;
         handoff.result.decision_token = 0;
         handoff.result.mac.copy_from_slice(&pkt.handoff_mac);
-        handoff.result.pname.copy_from_slice(&pkt.handoff_pname);
+        unsafe { copy_pname(&mut handoff.result.pname, &pkt.handoff_pname) };
         crate::auxiliary::publish_handoff(&pkt.tuples.five, unsafe { &mut *scratch }, true)
             .map_err(|_| TC_ACT_SHOT)?;
         if !crate::contrack::tcp::commit_tcp_intercept(
@@ -670,7 +694,7 @@ fn wan_egress_udp_finish_body(ctx: &TcContext, is_l2: u32) -> Verdict {
             handoff.result.dscp = pkt.tuples.dscp;
             handoff.result.decision_token = decision_token;
             handoff.result.mac.copy_from_slice(&pkt.handoff_mac);
-            handoff.result.pname.copy_from_slice(&pkt.handoff_pname);
+            unsafe { copy_pname(&mut handoff.result.pname, &pkt.handoff_pname) };
             if let Err(error) =
                 crate::auxiliary::publish_handoff(&pkt.tuples.five, unsafe { &mut *scratch }, false)
             {
@@ -752,25 +776,12 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     };
     let pkt = unsafe { &mut *pkt_ptr };
     let is_tcp = flags_packed & 1 != 0;
-    let ip_version = if flags_packed & 2 != 0 {
-        IpVersionType::V4 as u8
-    } else {
-        IpVersionType::V6 as u8
-    };
-    let l4_proto = if is_tcp {
-        L4ProtoType::Tcp as u8
-    } else {
-        L4ProtoType::Udp as u8
-    };
     let mut mac_slot = mem::MaybeUninit::<[u8; 6]>::uninit();
     unsafe { honk_ebpf_common::conn::zero_in_place_volatile(mac_slot.as_mut_ptr()) };
     let mac = unsafe { &mut *mac_slot.as_mut_ptr() };
-    let route_mac = if flags_packed & 4 != 0 {
+    if flags_packed & 4 != 0 {
         mac.copy_from_slice(&pkt.ethh.src_addr);
-        Some(&*mac)
-    } else {
-        None
-    };
+    }
     let pid_pname_opt = socket_identity::lookup(&tc_ctx);
     if is_tcp
         && let Some(pid_pname) = pid_pname_opt
@@ -782,14 +793,55 @@ pub unsafe extern "C" fn honk_wan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     let handoff_pid = pid_pname_opt.map_or(0, |pid_pname| pid_pname.pid);
     stage_handoff_identity(pkt, handoff_pid, pname, mac);
     pkt.wan_decision_token = u32::from(pname.is_some());
+    let decide_flags = (flags_packed & 1)
+        | (u64::from(pname.is_some()) << 1)
+        | (flags_packed & 2) << 1
+        | (flags_packed & 4) << 1;
+    unsafe { honk_wan_route_decide(decide_flags) }
+}
+
+const DECIDE_TCP: u64 = 1 << 0;
+const DECIDE_PNAME: u64 = 1 << 1;
+const DECIDE_V4: u64 = 1 << 2;
+const DECIDE_MAC: u64 = 1 << 3;
+
+/// The routing decision after staging, verified once instead of once per
+/// staging state (process identity, MAC, family). The process name is read
+/// back from the `handoff_pname` copy staged just before.
+///
+/// # Safety
+/// Only [`honk_wan_eval_route`] calls this, after staging this CPU's packet scratch.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_wan_route_decide(decide_flags: u64) -> i32 {
+    let Some(pkt_ptr) = PKT_SCRATCH_KEY.get_ptr_mut(0) else {
+        return -1;
+    };
+    let pkt = unsafe { &mut *pkt_ptr };
+    let is_tcp = decide_flags & DECIDE_TCP != 0;
+    // Built here, in one global subprogram, so the verifier checks the input
+    // once instead of once per caller path.
     crate::route::build_input(
         &mut pkt.routing_input,
         &pkt.tuples,
-        route_mac,
-        l4_proto,
-        ip_version,
+        (decide_flags & DECIDE_MAC != 0).then_some(&pkt.handoff_mac),
+        if is_tcp {
+            L4ProtoType::Tcp as u8
+        } else {
+            L4ProtoType::Udp as u8
+        },
+        if decide_flags & DECIDE_V4 != 0 {
+            IpVersionType::V4 as u8
+        } else {
+            IpVersionType::V6 as u8
+        },
         true,
     );
+    let pname = if decide_flags & DECIDE_PNAME != 0 {
+        Some(&pkt.handoff_pname)
+    } else {
+        None
+    };
     let flags = crate::maps::datapath_flags();
     let (mut decision, generation) = match crate::route::route(
         &mut pkt.routing_input,

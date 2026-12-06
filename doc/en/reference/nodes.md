@@ -32,10 +32,10 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `packet_encoding` | string / `VlessUdpEncoding` | VLESS `auto` / VMess omitted | VLESS fallback encoding (`auto`, `native`, `xudp`, `uot-v2`) or VMess UDP encoding (`native` = `CMD_UDP`, `xudp` = `CMD_MUX`); canonical URI `packetEncoding=none` maps to `native`. |
 | `multiplex` | `VlessMultiplex` | VLESS `{"protocol":"off"}` | VLESS carrier selection: `off`, `h2` or `xray`; shapes are under [VLESS UDP and multiplexing](#vless-udp-and-multiplexing). |
 | `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 plugin name and options. Only `simple-obfs` (`obfs` / `obfs-local` / `simple-obfs` with `http` or `tls` mode) executes on Shadowsocks TCP; unsupported plugins are rejected at dial time and skipped by subscriptions. |
-| `transport` | string | `"tcp"` | Stream transport: empty or `tcp`, `ws`, `grpc`, or canonical `xhttp`, which input `splithttp` normalizes to; see [Stream transports](#stream-transports). |
+| `transport` | string | `"tcp"` | Stream transport: empty or `tcp`, `ws`, `httpupgrade`, `grpc`, or canonical `xhttp`, which input `splithttp` normalizes to; see [Stream transports](#stream-transports). |
 | `tls` | bool | `false` | Stream TLS flag; Trojan and AnyTLS links enable it, and canonical VLESS links keep the historical enabled default. |
 | `sni` | string? | `null` | TLS server name; non-empty `sni` and `peer` claims must agree, then an unconsumed `host` supplies the fallback. |
-| `tls_alpn` | string[] | `[]` | Raw-TCP TLS ALPN names for AnyTLS and TCP Trojan/VMess/VLESS. See [`tls_alpn`](#tls_alpn). |
+| `tls_alpn` | string[] | `[]` | Raw-TCP TLS ALPN names for AnyTLS and TCP Shadowsocks/Trojan/VMess/VLESS. See [`tls_alpn`](#tls_alpn). |
 | `skip_cert_verify` | bool | `false` | Certificate-verification bypass from the `allowInsecure`, `allow_insecure` and `insecure` claims. See [`skip_cert_verify`](#skip_cert_verify). |
 | `ech_enabled` | bool | `false` | Static ECH config present, or `ech=1`/`true`. |
 | `ech_config` | string? | `null` | Base64-encoded RFC 9849 `ECHConfigList` (max 65,537 decoded bytes) from `ech_config`, `echconfig`, or `ech=<base64>`. |
@@ -43,9 +43,13 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `reality_public_key` | string? | `null` | REALITY X25519 public key from `pbk`. |
 | `reality_short_id` | string? | `null` | REALITY short ID from `sid`. |
 | `reality_spider_x` | string? | `null` | Stored `spx`; a REALITY link defaults it to `/`. |
+| `reality_mldsa65_verify` | string? | `null` | Optional REALITY ML-DSA-65 extension verification key (`pqv` query or sing-box `mldsa65_verify`). |
+| `reality_cipher_suites` | string[] | `[]` | Optional allowed TLS 1.3 cipher suites enforced after REALITY handshake. |
 | `flow` | string? | `null` | VLESS `xtls-rprx-vision` or `xtls-rprx-vision-udp443`; Shadowrocket `xtls=2` selects the base flow. |
 | `network` | string? | `null` | Packet capability for supported protocols; independent of VMess JSON `net` and other stream-transport fields. |
-| `udp_over_tcp` | bool | `false` (omitted on output) | Enables non-connect UoT v2 for VMess when `network` permits UDP. |
+| `udp_over_tcp` | bool | `false` (omitted on output) | Enables non-connect UoT v2 for Shadowsocks, SOCKS5, and VMess when `network` permits UDP. |
+| `multiplex` | object? | `null` | Stream multiplex options (`enabled`, `protocol`: `h2mux`/`smux`/`yamux`, `max_connections`, `min_streams`, `max_streams`, `padding`) for Shadowsocks, Trojan, and VMess. |
+| `ss_opts` | object? | `null` | Trojan Shadowsocks AEAD inner-layer options (`enabled`, `method`: `aes-128-gcm`/`aes-256-gcm`/`chacha20-ietf-poly1305`, `password`). |
 | `ws_path` / `ws_host` | string? | `null` | At upgrade time an empty path becomes `/` and a relative path gains a leading `/`. Existing escapes and the query are preserved. The request URI and Host header bracket bare IPv6 literals. An explicit Host keeps its port. |
 | `ws_headers` | object | `{}`; empty maps are omitted on output | Additional WebSocket upgrade headers. See [`ws_headers`](#ws_headers). |
 | `grpc_service` | string? | `null` | gRPC `serviceName` or `service_name`. |
@@ -555,23 +559,24 @@ Top-level `host`, `path` and `mode` remain authoritative when `extra` is present
 | `headers` query | Accepted and dropped only for a JSON object containing solely `Referer`. Xray's padding overwrites that header, so it never reaches the wire. |
 | `allowInsecure`, `allow_insecure`, `insecure` | Retain shared TLS semantics; aliases must agree. |
 | Extra `noSSEHeader`, `scMaxBufferedPosts`, `scStreamUpServerSecs` | Server-only Xray settings; type-checked and dropped. |
-| `xmux` | Accepted and dropped only when all-zero or exactly Xray's fill-in for omitted XMUX: `maxConcurrency` 1, `hMaxRequestTimes` 600–900, `hMaxReusableSecs` 1800–3000, everything else 0. Other values reject. |
+| `xmux` | Controls per-session reuse (`maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`); wired into the XHTTP session pool, per-session request budget, and HTTP/2 keepalive. |
+| `xPaddingObfsMode` / `xPaddingKey` / `xPaddingHeader` / `xPaddingPlacement` | Controls XHTTP padding placement (`X-Padding` header vs `Referer` query/obfuscation). |
 
-Unknown or unsupported options reject the entire node, even when null or empty. These include alternate session/sequence/payload placement, custom upload methods and padding-obfuscation profiles. Mihomo subscriptions use the corresponding `xhttp-opts` fields. Official sing-box and client-record XHTTP transports remain unsupported.
+Unknown or unsupported options reject the entire node, even when null or empty. These include alternate session/sequence/payload placement and custom upload methods. Mihomo subscriptions use the corresponding `xhttp-opts` fields. Official sing-box and client-record XHTTP transports remain unsupported.
 
 Extra `downloadSettings` is an Xray StreamConfig that sends the GET to a separate endpoint. It inherits nothing from the upload side, including configured headers. Download GETs therefore carry the default Chrome `fetch()` set even when upload requests have a configured `User-Agent`.
 
 | Download setting | Requirement or mapping |
 | --- | --- |
-| Required fields | `address`, `port`, `network: xhttp`, `security: tls`. |
-| `address` | Trimmed and lowercased. Must be a hostname or IPv4 literal because the dialer joins it with the port textually. |
+| Required fields | `address`, `port`, `network: xhttp`, and `security` (`none`, `tls`, or `reality`). |
+| `address` | Trimmed hostname, IPv4 literal, or IPv6 literal (`[...]`). |
 | `tlsSettings.serverName`, `xhttpSettings.path`, `xhttpSettings.host` | Map to `xhttp.download.server_name`, `path`, and `host`. The flat `xhttp.download` object also contains `address`, `port`, and `x_padding_bytes`, which defaults to `100-1000`. |
-| Top-level or `tlsSettings` ALPN | Only absent or `h2`. |
-| `tlsSettings.fingerprint`, `xhttpSettings.mode` | Checked and ignored. |
+| Top-level or `tlsSettings` ALPN | `http/1.1`, `h2`, or `h3` (HTTP/3 QUIC for `alpn == ["h3"]` without REALITY); plaintext defaults omitted/`h2` to H2C. |
+| `tlsSettings.fingerprint`, `xhttpSettings.mode` | Checked and applied/ignored as configured. |
 | Known members set to null | Treated as absent. |
 | HTTP host | Falls back to the download server name, then its address. |
 
-The download peer always verifies TLS. Upload pins, insecure verification, ECH and REALITY do not apply to it. `allowInsecure: true`, REALITY, `sockopt`, download `headers` or `extra`, and any other member reject. Download settings also reject with `stream-one` mode or a REALITY upload.
+The download peer independently validates `none`, `tls` (including `allowInsecure` and ECH when configured), or `reality` (`publicKey`/`shortId`/`spiderX`/`mldsa65Verify`). `sockopt`, download `headers` or `extra`, and unknown members reject. Download settings also reject with `stream-one` mode, while REALITY upload split modes are supported.
 
 Each peer has its own carrier pool. A Trojan or VMess node can therefore hold four reusable carriers outside the VLESS process permit. Delay probes and `honk-tool sub` address-family columns describe only the upload endpoint.
 

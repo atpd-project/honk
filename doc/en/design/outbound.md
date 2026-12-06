@@ -314,10 +314,10 @@ is the authoritative descriptor bound.
 
 ### Stream transport
 
-`src/proxy/transport.rs` is shared by Trojan, VMess, and VLESS. `StreamTransportOptions` fields `transport`/`ws_path`/`ws_host`/`grpc_service`/`xhttp` drive it through `node.transport()`. The order is fixed:
+`src/proxy/transport.rs` is shared by Shadowsocks, Trojan, VMess, and VLESS (`StreamTransportOptions` + `TlsOptions`, excluding REALITY and XHTTP on Shadowsocks). The layering order is fixed:
 
 ```text
-TCP -> optional TLS or REALITY -> optional WebSocket, gRPC or XHTTP -> protocol header
+TCP -> optional TLS or REALITY -> optional WebSocket (0-RTT early data), HTTPUpgrade, gRPC, or XHTTP (H2/H1/H3) -> optional sing-mux (h2mux/smux/yamux) -> protocol header
 ```
 
 `maybe_tls_wrap_concrete` preserves the concrete TCP/TLS type needed by VLESS
@@ -387,7 +387,7 @@ Each direction of a VMess TCP stream or UoT association can use 65,536 AES-GCM r
 
 #### XHTTP carrier and logical-flow ownership
 
-`proxy/transport/xhttp.rs` adapts raw H2 bodies to the existing stream contract. It owns a node-local `SessionPool`, not a second proxy protocol or loopback relay. Download settings add a second peer with its own pool and dial node, which carries only GETs. A caller-supplied socket always belongs to the upload peer. Winner commit validates both peers' private carriers under one lifecycle lock and both pool locks before publishing either, so a dead carrier on either side publishes neither. Each pool keeps at most two reusable physical carriers; draining carriers may overlap replacements under the existing process descriptor and VLESS-carrier gates. Physical drivers retain their socket, observation, and carrier permit; HTTP requests and logical proxy flows hold separate reservations. The peer's advertised concurrent-stream limit remains authoritative, including zero, one, and later reductions.
+`proxy/transport/xhttp.rs` adapts XHTTP carriers (H2/H2C by default, HTTP/1.1 when explicitly selected or negotiated via ALPN, and QUIC/HTTP/3 via `h3`/`h3-quinn` when `alpn: ["h3"]` on non-REALITY TLS) to the existing stream contract, honoring `xmux` pool limits, request caps, and `hKeepAlivePeriod` pings plus `xPaddingObfsMode` header placement. `proxy/mux/` supplies the shared `h2mux`/`smux`/`yamux` session pool (`MuxRuntime`) used by Shadowsocks, Trojan (supporting inner `ss-opts` AEAD), and VMess; Shadowsocks and SOCKS5 also share `StreamUotTransport` for SagerNet UoT v2, while REALITY enforces ML-DSA-65 X.509 extension signatures (`pqv`) and `cipher_suites` post-handshake.
 
 Each carrier retains up to 2048 locally reset requests (16 admission windows) for h2's default one-second in-flight-frame grace period. It also keeps its bounded default lifetime budget of 1024 protocol-error resets. Steady short-flow churn can cancel several admission windows before old reset state expires, so retention must exceed the active-request bound.
 

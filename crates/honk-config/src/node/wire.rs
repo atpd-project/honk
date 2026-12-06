@@ -755,8 +755,12 @@ impl FlatNode {
             let Some(raw) = raw.filter(|value| !value.is_null()) else {
                 return Ok(MultiplexOptions::default());
             };
-            let mut mux: MultiplexOptions = serde_json::from_value(raw).map_err(|err| {
-                semantic_error(source, setting.clone().field("multiplex"), &err.to_string())
+            let mut mux: MultiplexOptions = serde_json::from_value(raw).map_err(|_| {
+                semantic_error(
+                    source,
+                    setting.clone().field("multiplex"),
+                    "invalid multiplex options",
+                )
             })?;
             mux.normalize();
             Ok(mux)
@@ -841,8 +845,12 @@ impl FlatNode {
             }
             NodeProtocol::VLess => {
                 let multiplex = match flat.multiplex.take().filter(|value| !value.is_null()) {
-                    Some(raw) => serde_json::from_value(raw).map_err(|err| {
-                        semantic_error(source, setting.clone().field("multiplex"), &err.to_string())
+                    Some(raw) => serde_json::from_value(raw).map_err(|_| {
+                        semantic_error(
+                            source,
+                            setting.clone().field("multiplex"),
+                            "invalid VLESS multiplex options",
+                        )
                     })?,
                     None => VlessMultiplex::Off,
                 };

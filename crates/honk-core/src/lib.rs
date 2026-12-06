@@ -1559,11 +1559,11 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     }
     let mut deferred_config = None;
     let control_plane_prep = if !mock_mode && prepared_subscriptions.is_some() {
-        Some(tokio::spawn(prepare_control_plane_inputs(
-            config,
-            dns_socket_budget.clone(),
-            resource_budget,
-        )))
+        // A task spawned here waits in this worker's LIFO slot, which no other
+        // worker steals, until the synchronous eBPF startup below yields.
+        let runtime = tokio::runtime::Handle::current();
+        let prep = prepare_control_plane_inputs(config, dns_socket_budget.clone(), resource_budget);
+        Some(tokio::task::spawn_blocking(move || runtime.block_on(prep)))
     } else {
         deferred_config = Some(config);
         None
@@ -1740,6 +1740,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     );
     ebpf::record_pname_routing(prepared_cp.router(), ebpf_backend.as_ref(), &degradations);
     let dns_upstream_pool = prepared_cp.dns_upstream_pool();
+    let finish_started = std::time::Instant::now();
     let mut control_plane = control::ControlPlane::finish_with_ebpf(
         prepared_cp,
         ebpf_backend,
@@ -1779,7 +1780,11 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // Wire GroupManager into DNS outbound selection (Selector/URLTest/…).
     dns_upstream_pool.set_group_manager(Some(control_plane.group_manager()));
     dns_upstream_pool.set_traffic_router(Some(control_plane.traffic_router()));
-    info!("DNS upstream pool attached to SharedGroupManager + traffic Router");
+    info!(
+        finish_ms = format_args!("{:.1}", finish_started.elapsed().as_secs_f64() * 1000.0),
+        "DNS upstream pool attached to SharedGroupManager + traffic Router"
+    );
+    let wiring_started = std::time::Instant::now();
 
     // Runtime state (selector choices, clash mode): with
     // `experimental.cache_file` enabled, imports a legacy cache.db, restores
@@ -1970,7 +1975,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         }
     }
 
-    info!("Starting control plane listeners and accept loop");
+    info!(
+        wiring_ms = format_args!("{:.1}", wiring_started.elapsed().as_secs_f64() * 1000.0),
+        "Starting control plane listeners and accept loop"
+    );
 
     let cmd_tx = control_plane.command_sender();
 

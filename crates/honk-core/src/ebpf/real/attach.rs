@@ -64,6 +64,7 @@ impl RealEbpfBackend {
     ) -> anyhow::Result<(Self, Option<bindings::PendingPrebind>)> {
         #[cfg(target_os = "android")]
         let _ = cache_dir;
+        let entry_t0 = std::time::Instant::now();
         kernel::require_supported()?;
         crate::raise_memlock_rlimit();
         let btf_task = preloaded_btf.unwrap_or_else(super::spawn_kernel_btf_load);
@@ -119,6 +120,10 @@ impl RealEbpfBackend {
             .join()
             .map_err(|_| anyhow::anyhow!("kernel BTF loader thread panicked"))??;
         let btf_wait_ms = btf_wait_t0.elapsed().as_secs_f64() * 1000.0;
+        let pre_btf_ms = (btf_wait_t0 - entry_t0).as_secs_f64() * 1000.0;
+        let prep_t0 = std::time::Instant::now();
+        let mut prep_ms = None;
+        let mut post_elf_ms = 0.0f64;
         if preloaded.prevalidated_object != Some((obj.as_ptr() as usize, obj.len())) {
             layout::validate_object(obj)?;
         }
@@ -249,8 +254,10 @@ impl RealEbpfBackend {
                 offsets.configure(&mut loader);
             }
             let elf_t0 = std::time::Instant::now();
+            prep_ms.get_or_insert((elf_t0 - prep_t0).as_secs_f64() * 1000.0);
             let mut bpf = loader.load(obj)?;
-            elf_load_ms += elf_t0.elapsed().as_secs_f64() * 1000.0;
+            let elf_end = std::time::Instant::now();
+            elf_load_ms += (elf_end - elf_t0).as_secs_f64() * 1000.0;
             drop(loader);
             drop(pins);
             layout::validate_loaded_maps(&bpf)?;
@@ -307,6 +314,7 @@ impl RealEbpfBackend {
                         daens_setup,
                     });
             let verify_t0 = std::time::Instant::now();
+            post_elf_ms += (verify_t0 - elf_end).as_secs_f64() * 1000.0;
             let (tc_batch, extra_results, prebound) = bindings::load_tc_and_extras_with_prebind(
                 &mut bpf,
                 programs,
@@ -516,7 +524,10 @@ impl RealEbpfBackend {
         let bindings = bindings::InterfaceBindings::from_preloaded(tc_attach_mode, tc_batch)?;
 
         info!(
+            pre_btf_ms = format_args!("{pre_btf_ms:.1}"),
             btf_wait_ms = format_args!("{btf_wait_ms:.1}"),
+            prep_ms = format_args!("{:.1}", prep_ms.unwrap_or_default()),
+            post_elf_ms = format_args!("{post_elf_ms:.1}"),
             elf_load_ms = format_args!("{elf_load_ms:.1}"),
             verify_ms = format_args!("{verify_ms:.1}"),
             pin_ms = format_args!("{pin_ms:.1}"),

@@ -59,7 +59,7 @@ impl<S> HttpObfs<S> {
 fn build_http_request(host: &str, port: u16, body: &[u8]) -> Vec<u8> {
     let mut rand_bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut rand_bytes);
-    let key = base64::engine::general_purpose::URL_SAFE.encode(rand_bytes);
+    let key = base64::engine::general_purpose::STANDARD.encode(rand_bytes);
 
     let host_header = if !host.bytes().all(is_go_valid_host_byte) {
         String::new()
@@ -534,6 +534,18 @@ mod tests {
         assert!(s.contains("Connection: Upgrade\r\n"));
         assert!(s.contains(&format!("Content-Length: {}\r\n", body.len())));
         assert!(s.contains("Sec-WebSocket-Key: "));
+        let ws_key = s
+            .lines()
+            .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+            .unwrap()
+            .trim_end_matches('\r');
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(ws_key)
+                .unwrap()
+                .len(),
+            16
+        );
         assert!(s.ends_with("\r\n\r\n"));
         assert_eq!(&req[req.len() - body.len()..], body);
     }

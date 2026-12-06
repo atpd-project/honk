@@ -1,8 +1,10 @@
-//! Per-CPU LRU maps created before the object loads.
+//! Preallocated LRU maps created before the object loads.
 //!
-//! An LRU per-CPU hash preallocates a per-CPU value for every element, so
-//! `BPF_MAP_CREATE` for `NEW_FLOW_RATE` alone took about 13 ms of the loader's
-//! critical path. These maps are created on a thread started with the kernel
+//! An LRU hash preallocates every element (per CPU for the per-CPU kind), so
+//! `BPF_MAP_CREATE` for `NEW_FLOW_RATE` alone took about 13 ms and
+//! `ROUTE_TRACE_MAP` about 7 ms of the loader's critical path. Only maps whose
+//! programs need no map BTF qualify: a spin-lock value such as `CONN_STATE_MAP`
+//! does. These maps are created on threads started with the kernel
 //! BTF preload and handed to the loader through a pin. aya reuses a pinned map
 //! only when its type, key and value sizes, capacity and flags match the
 //! object's definition, and fails the load otherwise.
@@ -15,14 +17,15 @@ use std::thread::JoinHandle;
 
 use aya_obj::generated::bpf_attr;
 use aya_obj::generated::bpf_cmd::{BPF_MAP_CREATE, BPF_OBJ_PIN};
-use aya_obj::generated::bpf_map_type::{self, BPF_MAP_TYPE_LRU_PERCPU_HASH};
+use aya_obj::generated::bpf_map_type::{self, BPF_MAP_TYPE_LRU_HASH, BPF_MAP_TYPE_LRU_PERCPU_HASH};
+use honk_ebpf_common::{KernelRouteWitness, ROUTE_TRACE_CAPACITY};
 use tracing::debug;
 
 use super::syscall::bpf_syscall;
 
 /// Name, type, key size, value size and capacity, as declared in
 /// `crates/honk-ebpf/src/maps.rs`.
-const MAPS: [(&str, bpf_map_type, u32, u32, u32); 2] = [
+const MAPS: [(&str, bpf_map_type, u32, u32, u32); 3] = [
     ("NEW_FLOW_RATE", BPF_MAP_TYPE_LRU_PERCPU_HASH, 16, 8, 16384),
     (
         "FLOW_EXPIRY_HINT",
@@ -30,6 +33,13 @@ const MAPS: [(&str, bpf_map_type, u32, u32, u32); 2] = [
         40,
         16,
         4096,
+    ),
+    (
+        "ROUTE_TRACE_MAP",
+        BPF_MAP_TYPE_LRU_HASH,
+        4,
+        size_of::<KernelRouteWitness>() as u32,
+        ROUTE_TRACE_CAPACITY,
     ),
 ];
 
@@ -45,15 +55,28 @@ pub(super) fn spawn() {
     }
 }
 
+// One thread per map: each create is dominated by in-kernel preallocation, so
+// serial creation made the loader wait for their sum.
 fn create_all() -> Created {
-    MAPS.iter()
-        .filter_map(|&(name, type_, key, value, entries)| {
-            create(name, type_, key, value, entries)
-                .inspect_err(|error| debug!(map = name, %error, "early eBPF map creation failed"))
-                .ok()
-                .map(|fd| (name, fd))
-        })
-        .collect()
+    std::thread::scope(|scope| {
+        let tasks: Vec<_> = MAPS
+            .iter()
+            .map(|&(name, type_, key, value, entries)| {
+                scope.spawn(move || {
+                    create(name, type_, key, value, entries)
+                        .inspect_err(
+                            |error| debug!(map = name, %error, "early eBPF map creation failed"),
+                        )
+                        .ok()
+                        .map(|fd| (name, fd))
+                })
+            })
+            .collect();
+        tasks
+            .into_iter()
+            .filter_map(|task| task.join().ok().flatten())
+            .collect()
+    })
 }
 
 fn create(

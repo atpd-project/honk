@@ -22,6 +22,7 @@ use aya::Ebpf;
 use aya::programs::{ProgramError, SchedClassifier};
 use aya_obj::generated::{
     BPF_F_AFTER, BPF_F_REPLACE, bpf_attach_type, bpf_attr, bpf_cmd, bpf_link_info, bpf_prog_info,
+    bpf_prog_type,
 };
 
 use super::routing::Target;
@@ -133,6 +134,135 @@ pub(super) struct StartupPrebindPlan {
     pub dae0peer_ifindex: u32,
     pub bindings: Vec<Binding>,
     pub daens_setup: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    pub held: Option<HeldLinks>,
+}
+
+type DaensSetup = std::thread::JoinHandle<anyhow::Result<()>>;
+type HeldLink = std::sync::mpsc::Receiver<Option<OwnedFd>>;
+
+/// TCX links created ahead of verification, each running a pass-through
+/// placeholder. Every TCX attach holds rtnl through its own RCU grace period, so
+/// creates serialize however many threads issue them; one thread started before
+/// the ELF load finishes them while the programs verify. Dropping this joins the
+/// thread, and every link nobody received is closed, detaching its placeholder.
+pub(super) struct HeldLinks {
+    placeholder: std::sync::Arc<OwnedFd>,
+    paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    dae0: Option<HeldLink>,
+    dae0peer: Option<std::sync::mpsc::Receiver<(anyhow::Result<()>, Option<OwnedFd>)>>,
+    bindings: Vec<Option<HeldLink>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HeldLinks {
+    /// Starts creating placeholder links for `dae0`, then every binding, with
+    /// `dae0peer` between them as soon as `daens_setup` (which this takes)
+    /// finishes.
+    pub(super) fn spawn(
+        dae0_ifindex: u32,
+        dae0peer_ifindex: u32,
+        bindings: &[Binding],
+        daens_setup: &mut Option<DaensSetup>,
+    ) -> Option<Self> {
+        let placeholder = load_tcx_placeholder()
+            .inspect_err(|error| tracing::debug!(%error, "TCX placeholder unavailable"))
+            .ok()?;
+        let placeholder = std::sync::Arc::new(placeholder);
+        let (dae0_tx, dae0) = std::sync::mpsc::channel();
+        let (peer_tx, dae0peer) = std::sync::mpsc::channel();
+        let setup = daens_setup.take();
+        let has_daens = setup.is_some();
+        let (targets, receivers): (Vec<_>, Vec<_>) = bindings
+            .iter()
+            .map(|binding| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                ((binding.ifindex.get(), binding.direction, tx), Some(rx))
+            })
+            .unzip();
+        let hold = std::sync::Arc::clone(&placeholder);
+        let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate = std::sync::Arc::clone(&paused);
+        let thread = std::thread::Builder::new()
+            .name("honk-tcx-hold".into())
+            .spawn(move || {
+                let create = |ifindex, direction| {
+                    while gate.load(std::sync::atomic::Ordering::Acquire) {
+                        std::thread::park();
+                    }
+                    link_create(&hold, ifindex, direction).ok()
+                };
+                let hold_peer = |setup| {
+                    let setup = join_daens_setup(setup);
+                    let link = setup.is_ok().then(|| {
+                        crate::daens::with_daens_netns("hold dae0peer_ingress", || {
+                            Ok(create(dae0peer_ifindex, Direction::Ingress))
+                        })
+                        .ok()
+                        .flatten()
+                    });
+                    let _ = peer_tx.send((setup, link.flatten()));
+                };
+                let mut setup = setup;
+                if setup.is_some() {
+                    let _ = dae0_tx.send(create(dae0_ifindex, Direction::Ingress));
+                }
+                for (ifindex, direction, tx) in targets {
+                    if let Some(ready) = setup.take_if(|setup| setup.is_finished()) {
+                        hold_peer(ready);
+                    }
+                    let _ = tx.send(create(ifindex, direction));
+                }
+                if let Some(setup) = setup {
+                    hold_peer(setup);
+                }
+            })
+            .expect("spawn TCX placeholder thread");
+        Some(Self {
+            placeholder,
+            paused,
+            dae0: has_daens.then_some(dae0),
+            dae0peer: has_daens.then_some(dae0peer),
+            bindings: receivers,
+            thread: Some(thread),
+        })
+    }
+
+    /// Holds new link creates back until the guard drops: TCX attaches running
+    /// alongside the ELF load slowed it from about 9 ms to 15-19 ms, measured
+    /// before startup presized the descriptor table.
+    pub(super) fn pause(&self) -> impl Drop + '_ {
+        self.paused
+            .store(true, std::sync::atomic::Ordering::Release);
+        PauseGuard(self)
+    }
+
+    fn resume(&self) {
+        self.paused
+            .store(false, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
+struct PauseGuard<'a>(&'a HeldLinks);
+
+impl Drop for PauseGuard<'_> {
+    fn drop(&mut self) {
+        self.0.resume();
+    }
+}
+
+impl Drop for HeldLinks {
+    fn drop(&mut self) {
+        self.resume();
+        self.dae0 = None;
+        self.dae0peer = None;
+        self.bindings.clear();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// The startup binder, still creating links after verification returns so the
@@ -403,30 +533,49 @@ enum PrebindDone {
 
 /// Attaches each program as soon as it verifies. TCX attaches run on their own
 /// threads: each waits out an RCU grace period, and concurrent waits share one.
+/// With [`HeldLinks`], an in-place update swaps each verified program into its
+/// placeholder link without another grace period.
 fn run_prebind_loop(
     mut ctx: StartupPrebindPlan,
     rx: std::sync::mpsc::Receiver<PrebindMsg>,
 ) -> StartupPrebindResult {
     let mut result = StartupPrebindResult::default();
     let mut report = ApplyReport::default();
-    let has_daens = ctx.daens_setup.is_some();
+    let mut held = ctx.held.take();
+    let has_daens =
+        ctx.daens_setup.is_some() || held.as_ref().is_some_and(|h| h.dae0peer.is_some());
     let parallel = ctx.mode == TcAttachMode::Tcx;
     let (mode, dae0_ifindex, dae0peer_ifindex) = (ctx.mode, ctx.dae0_ifindex, ctx.dae0peer_ifindex);
+    let placeholder = held.as_ref().map(|h| std::sync::Arc::clone(&h.placeholder));
+    let placeholder = placeholder.as_deref();
+    let receive = |link: Option<HeldLink>| link.and_then(|link| link.recv().ok().flatten());
 
     let done = std::thread::scope(|s| {
         let mut running = Vec::new();
         let mut done = Vec::new();
+        let mut dae0_held = held.as_mut().and_then(|h| h.dae0.take());
+        let mut dae0peer_held = held.as_mut().and_then(|h| h.dae0peer.take());
         for msg in rx {
             match msg {
                 PrebindMsg::Dae0Ingress(fd) if has_daens => {
+                    let held = dae0_held.take();
                     dispatch(s, parallel, &mut running, &mut done, move || {
                         let t0 = std::time::Instant::now();
-                        let link = super::attach_internal_tc_fd(
-                            mode,
+                        let held = receive(held);
+                        let link = adopt_placeholder(
+                            held,
+                            placeholder,
                             &fd,
-                            "dae0_ingress",
-                            dae0_ifindex,
-                            false,
+                            super::InternalTcLink::TcxFd,
+                            || {
+                                super::attach_internal_tc_fd(
+                                    mode,
+                                    &fd,
+                                    "dae0_ingress",
+                                    dae0_ifindex,
+                                    false,
+                                )
+                            },
                         )
                         .map_err(|error| error.context("attach dae0_ingress"));
                         if link.is_ok() {
@@ -440,30 +589,43 @@ fn run_prebind_loop(
                 }
                 PrebindMsg::Dae0PeerIngress(fd) if has_daens => {
                     let daens_setup = ctx.daens_setup.take();
+                    let held = dae0peer_held.take();
                     dispatch(s, parallel, &mut running, &mut done, move || {
                         let t0 = std::time::Instant::now();
-                        let setup = daens_setup.map(|handle| {
-                            handle
-                                .join()
-                                .map_err(|_| {
-                                    anyhow::anyhow!("daens namespace setup thread panicked")
-                                })
-                                .and_then(|inner| inner)
-                        });
+                        let (setup, held) = match held {
+                            Some(held) => match held.recv() {
+                                Ok((setup, link)) => (Some(setup), link),
+                                Err(_) => (
+                                    Some(Err(anyhow::anyhow!("TCX placeholder thread stopped"))),
+                                    None,
+                                ),
+                            },
+                            None => (daens_setup.map(join_daens_setup), None),
+                        };
                         let wait_ms = elapsed_ms(t0);
                         let link = setup.as_ref().is_none_or(Result::is_ok).then(|| {
                             let t0 = std::time::Instant::now();
-                            let link =
-                                crate::daens::with_daens_netns("attach dae0peer_ingress", || {
-                                    super::attach_internal_tc_fd(
-                                        mode,
-                                        &fd,
-                                        "dae0peer_ingress",
-                                        dae0peer_ifindex,
-                                        true,
+                            let link = adopt_placeholder(
+                                held,
+                                placeholder,
+                                &fd,
+                                super::InternalTcLink::TcxFd,
+                                || {
+                                    crate::daens::with_daens_netns(
+                                        "attach dae0peer_ingress",
+                                        || {
+                                            super::attach_internal_tc_fd(
+                                                mode,
+                                                &fd,
+                                                "dae0peer_ingress",
+                                                dae0peer_ifindex,
+                                                true,
+                                            )
+                                        },
                                     )
-                                })
-                                .map_err(|error| error.context("attach dae0peer_ingress"));
+                                },
+                            )
+                            .map_err(|error| error.context("attach dae0peer_ingress"));
                             if link.is_ok() {
                                 tracing::info!(
                                     daens_wait_ms = format_args!("{wait_ms:.1}"),
@@ -478,11 +640,23 @@ fn run_prebind_loop(
                 }
                 PrebindMsg::Tc(program, fd) => {
                     let fd = std::sync::Arc::new(fd);
-                    for binding in ctx.bindings.iter().filter(|b| b.program == program) {
+                    for (index, binding) in ctx
+                        .bindings
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| b.program == program)
+                    {
                         let fd = std::sync::Arc::clone(&fd);
+                        let held = held
+                            .as_mut()
+                            .and_then(|h| h.bindings.get_mut(index)?.take());
                         dispatch(s, parallel, &mut running, &mut done, move || {
                             let t0 = std::time::Instant::now();
-                            let created = link_with_fd(mode, &fd, binding);
+                            let held = receive(held);
+                            let created =
+                                adopt_placeholder(held, placeholder, &fd, OwnedLink::Tcx, || {
+                                    link_with_fd(mode, &fd, binding)
+                                });
                             tracing::debug!(
                                 program = binding.program.name(),
                                 interface = %binding.interface,
@@ -495,6 +669,15 @@ fn run_prebind_loop(
                 }
                 PrebindMsg::Dae0Ingress(_) | PrebindMsg::Dae0PeerIngress(_) => {}
             }
+        }
+        // With no dae0peer program to attach, daens setup still reports through
+        // the placeholder thread that joined it.
+        if let Some(held) = dae0peer_held.take() {
+            let setup = held.recv().map_or_else(
+                |_| Err(anyhow::anyhow!("TCX placeholder thread stopped")),
+                |(setup, _)| setup,
+            );
+            done.push(PrebindDone::Dae0Peer(Some(setup), None));
         }
         done.extend(
             running
@@ -525,6 +708,35 @@ fn run_prebind_loop(
     result.failed = report.failed;
     result.topology_changed = report.topology_changed;
     result
+}
+
+fn join_daens_setup(handle: DaensSetup) -> anyhow::Result<()> {
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))
+        .and_then(|inner| inner)
+}
+
+/// Swaps `program` into a held placeholder link in place, without another RCU
+/// grace period; with no placeholder, or if the swap fails, attaches afresh.
+fn adopt_placeholder<T>(
+    held: Option<OwnedFd>,
+    placeholder: Option<&OwnedFd>,
+    program: &OwnedFd,
+    wrap: impl FnOnce(OwnedFd) -> T,
+    attach: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    if let (Some(link), Some(placeholder)) = (held, placeholder)
+        && link_update(
+            link.as_raw_fd(),
+            program.as_raw_fd(),
+            placeholder.as_raw_fd(),
+        )
+        .is_ok()
+    {
+        return Ok(wrap(link));
+    }
+    attach()
 }
 
 fn dispatch<'scope>(
@@ -1371,6 +1583,24 @@ pub(super) fn link_create(
     attr.link_create.flags = BPF_F_AFTER;
     let fd =
         unsafe { bpf_syscall(bpf_cmd::BPF_LINK_CREATE as c_long, &mut attr) }.map_err(errno)?;
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+/// Loads a classifier that returns `TCX_NEXT`, so a link running it acts as if
+/// absent.
+fn load_tcx_placeholder() -> io::Result<OwnedFd> {
+    // r0 = -1; exit
+    let insns: [u64; 2] = [0xffff_ffff_0000_00b7, 0x95];
+    let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
+    let load = unsafe { &mut attr.__bindgen_anon_3 };
+    load.prog_type = bpf_prog_type::BPF_PROG_TYPE_SCHED_CLS as u32;
+    load.insn_cnt = insns.len() as u32;
+    load.insns = insns.as_ptr() as u64;
+    load.license = c"GPL".as_ptr() as u64;
+    for (dst, &src) in load.prog_name.iter_mut().zip(b"honk_tcx_hold") {
+        *dst = src as core::ffi::c_char;
+    }
+    let fd = unsafe { bpf_syscall(bpf_cmd::BPF_PROG_LOAD as c_long, &mut attr) }.map_err(errno)?;
     Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 

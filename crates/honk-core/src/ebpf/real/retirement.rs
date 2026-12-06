@@ -33,13 +33,15 @@ pub(super) fn inject_indexed_fault(index: &mut Option<usize>, kind: &str) -> any
     Ok(())
 }
 
+/// Creates the inner map that `grace_barrier` installs. Startup leaves the
+/// root slot empty: no program reads it, and installing it here would wait out
+/// an RCU grace period on the startup path for nothing.
 pub(super) fn init_retirement_grace(bpf: &mut Ebpf) -> anyhow::Result<AyaArray<AyaMapData, u32>> {
-    let inner = AyaArray::create(1, 0)?;
     let root = bpf
         .map_mut("RETIRE_GRACE_ROOT")
         .ok_or_else(|| anyhow::anyhow!("RETIRE_GRACE_ROOT unavailable"))?;
-    ArrayOfMaps::<_, AyaArray<AyaMapData, u32>>::try_from(root)?.set(0, &inner, 0)?;
-    Ok(inner)
+    ArrayOfMaps::<_, AyaArray<AyaMapData, u32>>::try_from(root)?;
+    Ok(AyaArray::create(1, 0)?)
 }
 
 fn combine_error(original: &mut Option<anyhow::Error>, error: anyhow::Error) {

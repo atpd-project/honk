@@ -269,7 +269,7 @@ impl Socks5Handler {
             Ok(())
         })
         .await
-        .map_err(|_| anyhow::anyhow!("SOCKS5 handshake timed out"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SOCKS5 handshake timed out"))?
     }
 
     #[cfg(test)]
@@ -311,7 +311,9 @@ impl Socks5Handler {
             ),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("SOCKS5 UDP: negotiation timed out"))??;
+        .map_err(|_| {
+            io::Error::new(io::ErrorKind::TimedOut, "SOCKS5 UDP: negotiation timed out")
+        })??;
 
         let relay_addr = tokio::time::timeout(connect_timeout, async {
             // VER | CMD=0x03 | RSV | ATYP=0x01 | BND.ADDR=0.0.0.0 | BND.PORT=0
@@ -386,7 +388,9 @@ impl Socks5Handler {
             Ok::<_, anyhow::Error>(relay_addr)
         })
         .await
-        .map_err(|_| anyhow::anyhow!("SOCKS5 UDP: associate timed out"))??;
+        .map_err(|_| {
+            io::Error::new(io::ErrorKind::TimedOut, "SOCKS5 UDP: associate timed out")
+        })??;
 
         let relay_addr = if relay_addr.ip().is_unspecified() {
             SocketAddr::new(stream.peer_addr()?.ip(), relay_addr.port())

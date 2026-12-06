@@ -910,6 +910,24 @@ async fn socks5_handshake_honors_custom_connect_timeout() {
         outcome.is_err(),
         "12s connect_timeout must not fire at 8s (would indicate old 5s hardcode)"
     );
+
+    let err = Socks5Handler::handshake_with_timeout(
+        &mut stream,
+        "192.0.2.1:80".parse().unwrap(),
+        None,
+        None,
+        None,
+        std::time::Duration::from_secs(1),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.chain()
+            .find_map(|cause| cause.downcast_ref::<io::Error>())
+            .map(io::Error::kind),
+        Some(io::ErrorKind::TimedOut),
+        "SOCKS5 handshake timeout must preserve io::ErrorKind::TimedOut for deadline probes"
+    );
 }
 
 mod connect;

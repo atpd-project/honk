@@ -30,13 +30,16 @@ pub(super) async fn wrap_grpc(
         .grpc_service
         .as_deref()
         .unwrap_or("GunService");
-    let scheme = if node.tls().unwrap().enabled {
-        "https"
-    } else {
-        "http"
-    };
-    let authority =
-        http::uri::Authority::try_from(super::bracket_ipv6_host(node.host(), true).into_owned())?;
+    let tls = node.tls().unwrap();
+    let scheme = if tls.is_secure() { "https" } else { "http" };
+    let authority_host = tls
+        .sni
+        .as_deref()
+        .filter(|sni| !sni.is_empty())
+        .unwrap_or_else(|| node.host());
+    let authority = http::uri::Authority::try_from(
+        super::bracket_ipv6_host(authority_host, true).into_owned(),
+    )?;
     let uri = http::Uri::builder()
         .scheme(scheme)
         .authority(authority)
@@ -47,7 +50,7 @@ pub(super) async fn wrap_grpc(
         .uri(uri)
         .header("content-type", "application/grpc")
         .header("te", "trailers")
-        .header("user-agent", "honk")
+        .header("user-agent", "grpc-go/1.48.0")
         .body(())?;
     let progress = Arc::new(IoProgress::default());
     let (mut sender, connection) = h2::client::Builder::new()

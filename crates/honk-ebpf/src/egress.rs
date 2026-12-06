@@ -251,6 +251,30 @@ const TCP_FINISH_FRESH: u32 = 1 << 0;
 const TCP_FINISH_WIRE_SYN: u32 = 1 << 1;
 const TCP_FINISH_AUX_SHIFT: u32 = 2;
 
+const _: () =
+    assert!(core::mem::offset_of!(crate::transport::ParsedPacket, handoff_pname) % 4 == 0);
+const _: () = assert!(
+    core::mem::offset_of!(RoutingHandoffEntry, result) % 4 == 0
+        && core::mem::offset_of!(honk_ebpf_common::redirect_need::RoutingResult, pname) % 4 == 0
+);
+
+/// Copies a process name in four word stores instead of sixteen byte stores,
+/// which the verifier walks once per state reaching the copy.
+///
+/// # Safety
+/// Both arrays start 4-byte aligned, as the asserts above pin for the packet
+/// scratch and the routing handoff.
+#[inline(always)]
+unsafe fn copy_pname(
+    dst: &mut [u8; honk_ebpf_common::TASK_COMM_LEN],
+    src: &[u8; honk_ebpf_common::TASK_COMM_LEN],
+) {
+    let (dst, src) = (dst.as_mut_ptr().cast::<u32>(), src.as_ptr().cast::<u32>());
+    for word in 0..honk_ebpf_common::TASK_COMM_LEN / 4 {
+        unsafe { dst.add(word).write_volatile(src.add(word).read_volatile()) };
+    }
+}
+
 #[inline(always)]
 fn stage_handoff_identity(
     pkt: &mut crate::transport::ParsedPacket,
@@ -557,7 +581,7 @@ fn wan_egress_tcp_finish_body(ctx: &TcContext, is_l2: u32) -> Verdict {
         handoff.result.dscp = pkt.tuples.dscp;
         handoff.result.decision_token = 0;
         handoff.result.mac.copy_from_slice(&pkt.handoff_mac);
-        handoff.result.pname.copy_from_slice(&pkt.handoff_pname);
+        unsafe { copy_pname(&mut handoff.result.pname, &pkt.handoff_pname) };
         crate::auxiliary::publish_handoff(&pkt.tuples.five, unsafe { &mut *scratch }, true)
             .map_err(|_| TC_ACT_SHOT)?;
         if !crate::contrack::tcp::commit_tcp_intercept(
@@ -670,7 +694,7 @@ fn wan_egress_udp_finish_body(ctx: &TcContext, is_l2: u32) -> Verdict {
             handoff.result.dscp = pkt.tuples.dscp;
             handoff.result.decision_token = decision_token;
             handoff.result.mac.copy_from_slice(&pkt.handoff_mac);
-            handoff.result.pname.copy_from_slice(&pkt.handoff_pname);
+            unsafe { copy_pname(&mut handoff.result.pname, &pkt.handoff_pname) };
             if let Err(error) =
                 crate::auxiliary::publish_handoff(&pkt.tuples.five, unsafe { &mut *scratch }, false)
             {

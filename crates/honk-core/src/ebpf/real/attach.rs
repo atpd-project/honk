@@ -201,7 +201,9 @@ impl RealEbpfBackend {
                 process_name::PnameCaptureMode::Argv0
             }
         };
+        let early_wait_t0 = std::time::Instant::now();
         let mut early_pins = Some(early_maps::EarlyPins::take(pin_root));
+        let early_wait_ms = early_wait_t0.elapsed().as_secs_f64() * 1000.0;
         let mut pname_mode = initial_pname_mode;
         let mut elf_load_ms = 0.0f64;
         let mut verify_ms = 0.0f64;
@@ -315,8 +317,6 @@ impl RealEbpfBackend {
                 extra_preload.push(create_name);
                 extra_preload.extend_from_slice(&cg_addr_names);
             }
-            // The retirement root update above waits out an RCU grace period, which
-            // a concurrent TCX attach stretches.
             drop(paused);
             let prebind_ctx =
                 prebind_input
@@ -543,6 +543,7 @@ impl RealEbpfBackend {
             pre_btf_ms = format_args!("{pre_btf_ms:.1}"),
             btf_wait_ms = format_args!("{btf_wait_ms:.1}"),
             prep_ms = format_args!("{:.1}", prep_ms.unwrap_or_default()),
+            early_wait_ms = format_args!("{early_wait_ms:.1}"),
             post_elf_ms = format_args!("{post_elf_ms:.1}"),
             elf_load_ms = format_args!("{elf_load_ms:.1}"),
             verify_ms = format_args!("{verify_ms:.1}"),

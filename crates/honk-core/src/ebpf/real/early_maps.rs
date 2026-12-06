@@ -4,7 +4,7 @@
 //! `BPF_MAP_CREATE` for `NEW_FLOW_RATE` alone took about 13 ms and
 //! `ROUTE_TRACE_MAP` about 7 ms of the loader's critical path. Only maps whose
 //! programs need no map BTF qualify: a spin-lock value such as `CONN_STATE_MAP`
-//! does. These maps are created on a thread started with the kernel
+//! does. These maps are created on threads started with the kernel
 //! BTF preload and handed to the loader through a pin. aya reuses a pinned map
 //! only when its type, key and value sizes, capacity and flags match the
 //! object's definition, and fails the load otherwise.
@@ -55,15 +55,28 @@ pub(super) fn spawn() {
     }
 }
 
+// One thread per map: each create is dominated by in-kernel preallocation, so
+// serial creation made the loader wait for their sum.
 fn create_all() -> Created {
-    MAPS.iter()
-        .filter_map(|&(name, type_, key, value, entries)| {
-            create(name, type_, key, value, entries)
-                .inspect_err(|error| debug!(map = name, %error, "early eBPF map creation failed"))
-                .ok()
-                .map(|fd| (name, fd))
-        })
-        .collect()
+    std::thread::scope(|scope| {
+        let tasks: Vec<_> = MAPS
+            .iter()
+            .map(|&(name, type_, key, value, entries)| {
+                scope.spawn(move || {
+                    create(name, type_, key, value, entries)
+                        .inspect_err(
+                            |error| debug!(map = name, %error, "early eBPF map creation failed"),
+                        )
+                        .ok()
+                        .map(|fd| (name, fd))
+                })
+            })
+            .collect();
+        tasks
+            .into_iter()
+            .filter_map(|task| task.join().ok().flatten())
+            .collect()
+    })
 }
 
 fn create(

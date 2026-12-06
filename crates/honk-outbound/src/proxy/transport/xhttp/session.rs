@@ -557,6 +557,11 @@ impl Drop for XhttpSession {
     }
 }
 
+#[cfg(test)]
+pub(super) async fn connect(inner: Box<dyn AsyncReadWrite>) -> anyhow::Result<Arc<XhttpSession>> {
+    connect_h2_with_settings(inner, CarrierSettings::default()).await
+}
+
 pub(super) async fn connect_h2_with_settings(
     inner: Box<dyn AsyncReadWrite>,
     settings: CarrierSettings,

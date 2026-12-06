@@ -2,7 +2,8 @@ use super::*;
 use crate::ebpf::interface::{Binding, Direction, OwnedLink};
 use crate::ebpf::{
     DatapathAttachment, DatapathCheck, DatapathKind, DatapathObservation, DatapathObservationError,
-    DatapathProgram, MAX_DATAPATH_ATTACHMENTS, MAX_DATAPATH_PROGRAMS, VpnServerBypassObservation,
+    DatapathProgram, MAX_DATAPATH_ATTACHMENTS, MAX_DATAPATH_PROGRAMS, USERSPACE_CONN_STATE_DELETES,
+    VpnServerBypassObservation,
 };
 use aya::maps::IterableMap;
 use aya::programs::{ProgramError, links::FdLink};
@@ -69,6 +70,20 @@ impl RealEbpfBackend {
             Ok(capacity) => result.conn_state_capacity = Some(capacity),
             Err(_) => result.record_error(DatapathObservationError::Maps),
         }
+        match self.conn_state_occupancy() {
+            Ok((inserts, ebpf_deletes)) => {
+                let userspace_deletes =
+                    USERSPACE_CONN_STATE_DELETES.load(std::sync::atomic::Ordering::Relaxed);
+                let raw = inserts as i64 - ebpf_deletes as i64 - userspace_deletes as i64;
+                let estimated = u64::try_from(raw.max(0)).unwrap_or(0);
+                result.conn_state_occupancy = Some(
+                    result
+                        .conn_state_capacity
+                        .map_or(estimated, |capacity| estimated.min(u64::from(capacity))),
+                );
+            }
+            Err(_) => result.record_error(DatapathObservationError::Maps),
+        }
         let flags = self
             .array_get::<u32>("DATAPATH_FLAGS_MAP", 0)
             .ok()
@@ -129,6 +144,39 @@ impl RealEbpfBackend {
         if tracked > MAX_DATAPATH_ATTACHMENTS {
             result.record_error(DatapathObservationError::Limit);
         }
+        if !self.cgroup_sock_links.is_empty() && result.attachments.len() < MAX_DATAPATH_ATTACHMENTS
+        {
+            result.attachments.push(DatapathAttachment::cgroup(
+                "cgroup_sock",
+                "/",
+                DatapathCheck::Unknown,
+            ));
+        }
+        if !self.cgroup_sock_addr_links.is_empty()
+            && result.attachments.len() < MAX_DATAPATH_ATTACHMENTS
+        {
+            result.attachments.push(DatapathAttachment::cgroup(
+                "cgroup_sock_addr",
+                "/",
+                DatapathCheck::Unknown,
+            ));
+        }
+        if self.dae0peer_ingress_link.is_some()
+            && result.attachments.len() < MAX_DATAPATH_ATTACHMENTS
+        {
+            result.attachments.push(DatapathAttachment::other(
+                "dae0peer_ingress",
+                "dae0peer ingress in isolated daens",
+                DatapathCheck::Unknown,
+            ));
+        }
+        if self.sk_lookup_link.is_some() && result.attachments.len() < MAX_DATAPATH_ATTACHMENTS {
+            result.attachments.push(DatapathAttachment::other(
+                "tproxy_sk_lookup",
+                "sk_lookup in isolated daens",
+                DatapathCheck::Unknown,
+            ));
+        }
         // Every hook the real datapath owns is required: the configured TCX
         // hooks, the cgroup hooks when cgroup v2 is present, and dae0_ingress,
         // dae0peer_ingress and tproxy_sk_lookup, which startup always attaches.
@@ -164,16 +212,16 @@ fn observe_binding(
             let verified = bindings::query_chain(binding.ifindex.get(), binding.direction)
                 .map_err(|error| anyhow::anyhow!("query TCX chain: {error}"))?
                 .contains_link(link_id);
-            Ok(DatapathAttachment {
-                program: program.name.clone(),
-                interface: binding.interface.clone(),
-                egress: binding.direction == Direction::Egress,
-                state: if verified {
+            Ok(DatapathAttachment::interface(
+                program.name.clone(),
+                binding.interface.clone(),
+                binding.direction == Direction::Egress,
+                if verified {
                     DatapathCheck::Verified
                 } else {
                     DatapathCheck::Absent
                 },
-            })
+            ))
         }
         OwnedLink::Clsact(cls) => {
             anyhow::ensure!(
@@ -195,16 +243,16 @@ fn observe_binding(
                 program.id,
             )
             .map_err(|error| anyhow::anyhow!("query clsact filters: {error}"))?;
-            Ok(DatapathAttachment {
-                program: program.name.clone(),
-                interface: binding.interface.clone(),
-                egress: binding.direction == Direction::Egress,
-                state: if verified {
+            Ok(DatapathAttachment::interface(
+                program.name.clone(),
+                binding.interface.clone(),
+                binding.direction == Direction::Egress,
+                if verified {
                     DatapathCheck::Verified
                 } else {
                     DatapathCheck::Absent
                 },
-            })
+            ))
         }
     }
 }
@@ -223,16 +271,16 @@ fn verify_tcx_link_info(
     let verified = bindings::query_chain(ifindex, Direction::Ingress)
         .map_err(|error| anyhow::anyhow!("query TCX chain: {error}"))?
         .contains_link(link_id);
-    Ok(DatapathAttachment {
-        program: program.name.clone(),
-        interface: "dae0".to_owned(),
-        egress: false,
-        state: if verified {
+    Ok(DatapathAttachment::interface(
+        program.name.clone(),
+        "dae0",
+        false,
+        if verified {
             DatapathCheck::Verified
         } else {
             DatapathCheck::Absent
         },
-    })
+    ))
 }
 
 fn observe_dae0(
@@ -269,16 +317,16 @@ fn observe_dae0(
             let verified =
                 bindings::clsact_has(ifindex, Direction::Ingress, *handle, *priority, *prog_id)
                     .map_err(|error| anyhow::anyhow!("query clsact filters: {error}"))?;
-            Ok(DatapathAttachment {
-                program: program.name.clone(),
-                interface: "dae0".to_owned(),
-                egress: false,
-                state: if verified {
+            Ok(DatapathAttachment::interface(
+                program.name.clone(),
+                "dae0",
+                false,
+                if verified {
                     DatapathCheck::Verified
                 } else {
                     DatapathCheck::Absent
                 },
-            })
+            ))
         }
     }
 }

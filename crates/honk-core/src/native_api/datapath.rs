@@ -4,7 +4,10 @@ use super::{
     NativeState, full_detail, parse_query, timestamp,
     types::{ApiError, DatapathSummary, RequestId},
 };
-use crate::ebpf::{DatapathCheck, DatapathKind, DatapathObservation, DatapathObservationError};
+use crate::ebpf::{
+    DatapathAttachmentKind, DatapathCheck, DatapathKind, DatapathObservation,
+    DatapathObservationError,
+};
 use axum::{
     Json,
     http::Uri,
@@ -66,10 +69,15 @@ struct EbpfDetail {
 #[derive(Serialize)]
 struct Attachment {
     name: String,
-    /// honk reports only its tc attachments.
     kind: &'static str,
-    interface: String,
-    direction: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direction: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cgroup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hook: Option<String>,
     state: &'static str,
 }
 
@@ -81,7 +89,7 @@ struct Maps {
 
 #[derive(Serialize)]
 struct MapOccupancy {
-    occupancy: Option<u32>,
+    occupancy: Option<u64>,
     capacity: u32,
     occupancy_known: bool,
 }
@@ -242,39 +250,70 @@ fn detail(observation: DatapathObservation, instance: &str, healthy: bool, full:
                 observation
                     .attachments
                     .into_iter()
-                    .map(|attachment| Attachment {
-                        name: attachment.program,
-                        kind: "interface",
-                        interface: attachment.interface,
-                        direction: if attachment.egress {
-                            "egress"
-                        } else {
-                            "ingress"
-                        },
-                        state: match attachment.state {
+                    .map(|attachment| {
+                        let state = match attachment.state {
                             DatapathCheck::Verified => "attached",
                             DatapathCheck::Absent => "detached",
                             DatapathCheck::Error => "error",
                             DatapathCheck::Unknown => "unknown",
-                        },
+                        };
+                        match attachment.kind {
+                            DatapathAttachmentKind::Interface => Attachment {
+                                name: attachment.program,
+                                kind: "interface",
+                                interface: Some(attachment.interface),
+                                direction: Some(if attachment.egress {
+                                    "egress"
+                                } else {
+                                    "ingress"
+                                }),
+                                cgroup: None,
+                                hook: None,
+                                state,
+                            },
+                            DatapathAttachmentKind::Cgroup => Attachment {
+                                name: attachment.program,
+                                kind: "cgroup",
+                                interface: None,
+                                direction: None,
+                                cgroup: Some(attachment.interface),
+                                hook: None,
+                                state,
+                            },
+                            DatapathAttachmentKind::Other => Attachment {
+                                name: attachment.program,
+                                kind: "other",
+                                interface: None,
+                                direction: None,
+                                cgroup: None,
+                                hook: Some(attachment.interface),
+                                state,
+                            },
+                        }
                     })
                     .collect()
             }),
-            maps: full.then(|| Maps {
-                state: if observation.errors.contains(&DatapathObservationError::Maps) {
-                    "error"
-                } else if observation.conn_state_capacity.is_some() {
-                    "partial"
-                } else {
-                    "unknown"
-                },
-                conn_state: observation
-                    .conn_state_capacity
-                    .map(|capacity| MapOccupancy {
-                        occupancy: None,
-                        capacity,
-                        occupancy_known: false,
-                    }),
+            maps: full.then(|| {
+                let maps_error = observation.errors.contains(&DatapathObservationError::Maps);
+                let occupancy = observation.conn_state_occupancy.filter(|_| !maps_error);
+                Maps {
+                    state: if maps_error {
+                        "error"
+                    } else if observation.conn_state_capacity.is_some() && occupancy.is_some() {
+                        "ready"
+                    } else if observation.conn_state_capacity.is_some() {
+                        "partial"
+                    } else {
+                        "unknown"
+                    },
+                    conn_state: observation
+                        .conn_state_capacity
+                        .map(|capacity| MapOccupancy {
+                            occupancy,
+                            capacity,
+                            occupancy_known: occupancy.is_some(),
+                        }),
+                }
             }),
         }),
         errors: observation.errors.into_iter().map(safe_error).collect(),
@@ -402,12 +441,12 @@ mod tests {
             if *state != DatapathCheck::Verified {
                 observation.record_error(DatapathObservationError::Hooks);
             }
-            observation.attachments.push(DatapathAttachment {
-                program: "tc_ingress".to_owned(),
-                interface: format!("eth{index}"),
-                egress: false,
-                state: *state,
-            });
+            observation.attachments.push(DatapathAttachment::interface(
+                "tc_ingress",
+                format!("eth{index}"),
+                false,
+                *state,
+            ));
         }
         observation
     }
@@ -516,5 +555,39 @@ mod tests {
         assert_eq!(bypass["enabled"], true);
         assert_eq!(bypass["ready"], true);
         assert_eq!(bypass["interface"], "tun0");
+    }
+
+    #[test]
+    fn real_observation_populates_conn_state_occupancy_and_non_interface_attachments() {
+        let mut observation = DatapathObservation::unknown(DatapathKind::Real);
+        observation.programs = DatapathCheck::Verified;
+        observation.hooks = DatapathCheck::Unknown;
+        observation.routing = DatapathCheck::Verified;
+        observation.routing_generation = Some(7);
+        observation.admission = Some(true);
+        observation.listeners_published = Some(true);
+        observation.conn_state_capacity = Some(524_288);
+        observation.conn_state_occupancy = Some(120);
+        observation.attachments.push(DatapathAttachment::cgroup(
+            "connect4",
+            "/",
+            DatapathCheck::Unknown,
+        ));
+        observation.attachments.push(DatapathAttachment::other(
+            "tproxy_sk_lookup",
+            "sk_lookup in isolated daens",
+            DatapathCheck::Unknown,
+        ));
+        let body = serde_json::to_value(detail(observation, "instance", true, true)).unwrap();
+        assert_eq!(body["ebpf"]["maps"]["state"], "ready");
+        assert_eq!(body["ebpf"]["maps"]["conn_state"]["occupancy"], 120);
+        assert_eq!(body["ebpf"]["maps"]["conn_state"]["occupancy_known"], true);
+        assert_eq!(
+            body["ebpf"]["attachments"],
+            json!([
+                {"name": "connect4", "kind": "cgroup", "cgroup": "/", "state": "unknown"},
+                {"name": "tproxy_sk_lookup", "kind": "other", "hook": "sk_lookup in isolated daens", "state": "unknown"}
+            ])
+        );
     }
 }

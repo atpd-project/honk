@@ -323,12 +323,66 @@ pub struct DatapathProgram {
     pub id: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DatapathAttachmentKind {
+    #[default]
+    Interface,
+    Cgroup,
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub struct DatapathAttachment {
     pub program: String,
+    pub kind: DatapathAttachmentKind,
     pub interface: String,
     pub egress: bool,
     pub state: DatapathCheck,
+}
+
+impl DatapathAttachment {
+    pub fn interface(
+        program: impl Into<String>,
+        interface: impl Into<String>,
+        egress: bool,
+        state: DatapathCheck,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            kind: DatapathAttachmentKind::Interface,
+            interface: interface.into(),
+            egress,
+            state,
+        }
+    }
+
+    pub fn cgroup(
+        program: impl Into<String>,
+        cgroup: impl Into<String>,
+        state: DatapathCheck,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            kind: DatapathAttachmentKind::Cgroup,
+            interface: cgroup.into(),
+            egress: false,
+            state,
+        }
+    }
+
+    pub fn other(
+        program: impl Into<String>,
+        hook: impl Into<String>,
+        state: DatapathCheck,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            kind: DatapathAttachmentKind::Other,
+            interface: hook.into(),
+            egress: false,
+            state,
+        }
+    }
 }
 
 /// Facts checked during one read of the backend cell, not configuration intent.
@@ -340,7 +394,6 @@ pub struct VpnServerBypassObservation {
     pub interface: Option<String>,
 }
 
-/// Unknown occupancy is deliberate: observation never walks a traffic map.
 #[derive(Debug, Clone)]
 pub struct DatapathObservation {
     pub kind: DatapathKind,
@@ -354,6 +407,7 @@ pub struct DatapathObservation {
     pub listeners_published: Option<bool>,
     pub attachments: Vec<DatapathAttachment>,
     pub conn_state_capacity: Option<u32>,
+    pub conn_state_occupancy: Option<u64>,
     pub errors: Vec<DatapathObservationError>,
     pub vpn_server_bypass: Option<VpnServerBypassObservation>,
 }
@@ -372,6 +426,7 @@ impl DatapathObservation {
             listeners_published: None,
             attachments: Vec::new(),
             conn_state_capacity: None,
+            conn_state_occupancy: None,
             errors: Vec::new(),
             vpn_server_bypass: None,
         }

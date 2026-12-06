@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import bisect
 import csv
 import json
 import math
@@ -723,8 +724,11 @@ def print_verifier_cost(name: str) -> None:
 
 def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
     t0 = time.monotonic()
+    t0_wall = time.time()
     deadline = t0 + 20.0
+    probes = 0
     while time.monotonic() < deadline:
+        probes += 1
         if proc.poll() is not None:
             raise RuntimeError(f"Proxy exited prematurely ({proc.returncode}):\n{log_path.read_text()[-4000:]}")
         api = run_cmd(ns_cmd("ns_proxy", [
@@ -736,7 +740,9 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
                 "curl", "-fsS", "--max-time", "1", f"http://{TARGET_IP}/small.bin",
             ]), check=False)
             # Readiness probes that reach the data path, for cold-start diagnosis.
-            print(f"ready-probe {log_path.stem}: t={(probe_t - t0) * 1000:.1f}ms "
+            # t0_wall lines the probe up with the proxy's own log timestamps.
+            print(f"ready-probe {log_path.stem}: t0_wall={t0_wall:.6f} probes={probes} "
+                  f"t={(probe_t - t0) * 1000:.1f}ms "
                   f"rc={r.returncode} took={(time.monotonic() - probe_t) * 1000:.1f}ms "
                   f"err={r.stderr.strip()[-120:]!r}", flush=True)
             if r.returncode == 0 and "honk-singbox-stress-payload" in r.stdout and proc.poll() is None:
@@ -1001,6 +1007,259 @@ def parse_bpf_strace(text: str) -> list[dict[str, Any]]:
             label = f"{prog}->{fields.get('attach_type', '?')}@{target}"
         calls.append({"tid": tid, "start": start, "cmd": cmd_name, "label": label, "ret": ret, "secs": secs})
     return sorted(calls, key=lambda c: c["start"])
+
+
+VERIFIER_INSN_RE = re.compile(r"^(\d+): \(")
+VERIFIER_LINFO_RE = re.compile(r"^; .* @ (\S+):(\d+)$")
+VERIFIER_SUBPROG_RE = re.compile(r"^func#(\d+) @(\d+)$")
+VERIFIER_GLOBAL_RE = re.compile(r"^(?:Func#(\d+) \('(\w+)'\) is global|Validating (\w+)\(\) func#(\d+))")
+RUST_FN_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+\"C\"\s+)?fn\s+(\w+)")
+
+
+def summarize_verifier_log(text: str, src_root: Path) -> dict[str, Any]:
+    """Processed-instruction counts of a level-1 verifier log, by source line and enclosing fn.
+
+    Inlined code keeps its own line info, so a helper's cost lands on the helper.
+    """
+    starts: dict[int, tuple[str, int]] = {}
+    visits: list[int] = []
+    stats = ""
+    pending: tuple[str, int] | None = None
+    subprog_starts: list[int] = []
+    subprog_names: dict[int, str] = {}
+    for line in text.splitlines():
+        if m := VERIFIER_SUBPROG_RE.match(line):
+            subprog_starts.append(int(m.group(2)))
+        elif m := VERIFIER_GLOBAL_RE.match(line):
+            number = int(m.group(1) or m.group(4))
+            subprog_names[number] = m.group(2) or m.group(3)
+        elif m := VERIFIER_LINFO_RE.match(line):
+            pending = (m.group(1), int(m.group(2)))
+        elif m := VERIFIER_INSN_RE.match(line):
+            idx = int(m.group(1))
+            if pending is not None:
+                starts.setdefault(idx, pending)
+                pending = None
+            visits.append(idx)
+        elif line.startswith("processed "):
+            stats = line
+    order = sorted(starts)
+    by_line: dict[tuple[str, int], int] = {}
+    for idx in visits:
+        i = bisect.bisect_right(order, idx) - 1
+        loc = starts[order[i]] if i >= 0 else ("?", 0)
+        by_line[loc] = by_line.get(loc, 0) + 1
+
+    sources: dict[str, list[str] | None] = {}
+
+    def enclosing_fn(path: str, lineno: int) -> str:
+        if path not in sources:
+            rel = path[path.find("crates/"):] if "crates/" in path else None
+            try:
+                sources[path] = (src_root / rel).read_text().splitlines() if rel else None
+            except OSError:
+                sources[path] = None
+        lines = sources[path]
+        short = path.rsplit("/", 1)[-1]
+        if not lines:
+            return f"{short}:?"
+        for j in range(min(lineno, len(lines)) - 1, -1, -1):
+            if m := RUST_FN_RE.match(lines[j]):
+                return f"{short}:{m.group(1)}"
+        return f"{short}:?"
+
+    by_fn: dict[str, int] = {}
+    for (path, lineno), n in by_line.items():
+        key = enclosing_fn(path, lineno) if path != "?" else "?"
+        by_fn[key] = by_fn.get(key, 0) + n
+    # The kernel log names only global subprograms; statics stay numbered.
+    by_subprog: dict[str, int] = {}
+    for idx in visits:
+        k = bisect.bisect_right(subprog_starts, idx) - 1
+        key = subprog_names.get(k, "main" if k == 0 else f"static#{k}") if k >= 0 else "?"
+        by_subprog[key] = by_subprog.get(key, 0) + 1
+    return {"stats": stats, "visited": len(visits), "by_fn": by_fn, "by_line": by_line, "by_subprog": by_subprog}
+
+
+def profile_honk_verifier(cmd: list[str], workdir: Path, log_dir: Path, src_root: Path) -> None:
+    """One extra honk start with ci/verifier-log-shim.c, printing where each TC program's verifier time goes."""
+    log_path = workdir / "honk_verifier_profile.log"
+    with open(log_path, "w") as log_fh:
+        proc = subprocess.Popen(ns_cmd("ns_proxy", cmd), stdout=log_fh, stderr=subprocess.STDOUT, text=True)
+        try:
+            wait_proxy_ready(proc, log_path)
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            cleanup_proxy_ns()
+    for path in sorted(log_dir.glob("*.log")):
+        text = path.read_text(errors="replace")
+        summary = summarize_verifier_log(text, src_root)
+        name = path.stem
+        print(f"verifier-profile: {name} visited={summary['visited']} {text.splitlines()[0]} {summary['stats']}", flush=True)
+        if summary["visited"] < 2000:
+            continue
+        total = summary["visited"]
+        for fn_name, n in sorted(summary["by_fn"].items(), key=lambda kv: -kv[1])[:30]:
+            print(f"verifier-profile: {name} fn {fn_name} insns={n} pct={100 * n / total:.1f}", flush=True)
+        for subprog, n in sorted(summary["by_subprog"].items(), key=lambda kv: -kv[1])[:20]:
+            print(f"verifier-profile: {name} subprog {subprog} insns={n} pct={100 * n / total:.1f}", flush=True)
+        for (src, lineno), n in sorted(summary["by_line"].items(), key=lambda kv: -kv[1])[:20]:
+            print(f"verifier-profile: {name} line {src.rsplit('/', 1)[-1]}:{lineno} insns={n}", flush=True)
+        subprocess.run(["gzip", "-f", str(path)], check=False)
+
+
+FGRAPH_RE = re.compile(r"^\s*(\d+)\)\s+(\S+)\s+\|\s*(?:[+!#*@$&]\s*)?([\d.]+ us)?\s*\|\s*(.*)$")
+
+
+def summarize_function_graph(text: str) -> dict[str, list[float]]:
+    """Inclusive microseconds per traced kernel function from a function_graph trace, keyed by depth-indented name."""
+    stacks: dict[str, list[str]] = {}
+    totals: dict[str, list[float]] = {}
+    for line in text.splitlines():
+        m = FGRAPH_RE.match(line)
+        if not m:
+            continue
+        _cpu, task, dur, body = m.groups()
+        body = body.strip()
+        stack = stacks.setdefault(task, [])
+        if body.endswith("{"):
+            stack.append(body[:-1].strip().rstrip("()").strip())
+        elif body.startswith("}"):
+            name = stack.pop() if stack else "?"
+            if dur:
+                key = "  " * len(stack) + name
+                totals.setdefault(key, []).append(float(dur.split()[0]))
+        elif body.endswith(";") and dur:
+            key = "  " * len(stack) + body[:-1].strip().rstrip("()").strip()
+            totals.setdefault(key, []).append(float(dur.split()[0]))
+    return totals
+
+
+def probe_tc_attach_costs() -> None:
+    """A/B wall time of TCX link creation and in-place link update against clsact.
+
+    A trivial classifier is attached to fresh veth devices in the shape honk uses:
+    three devices, ingress and egress each. TCX links are timed in-process; clsact
+    goes through `tc`, so a `tc filter show` baseline is subtracted from each call.
+    """
+    import ctypes
+    import struct
+
+    print(f"tc-attach-probe: cpus={os.cpu_count()} affinity={len(os.sched_getaffinity(0))}", flush=True)
+    libc = ctypes.CDLL(None, use_errno=True)
+    nr_bpf = {"x86_64": 321, "aarch64": 280}[os.uname().machine]
+
+    def bpf(cmd: int, attr: bytes) -> int:
+        buf = ctypes.create_string_buffer(attr, 128)
+        ret = libc.syscall(nr_bpf, cmd, buf, 128)
+        if ret < 0:
+            raise OSError(ctypes.get_errno(), f"bpf cmd {cmd}")
+        return ret
+
+    insns = ctypes.create_string_buffer(struct.pack("<BBhiBBhi", 0xB7, 0, 0, 0, 0x95, 0, 0, 0), 16)
+    license_ = ctypes.create_string_buffer(b"GPL")
+    prog_fd = bpf(5, struct.pack("<IIQQ", 3, 2, ctypes.addressof(insns), ctypes.addressof(license_)))
+    prog2_fd = bpf(5, struct.pack("<IIQQ", 3, 2, ctypes.addressof(insns), ctypes.addressof(license_)))
+    pin = "/sys/fs/bpf/stress_tc_probe"
+    run_cmd(["rm", "-f", pin], check=False)
+    path = ctypes.create_string_buffer(pin.encode())
+    bpf(6, struct.pack("<QII", ctypes.addressof(path), prog_fd, 0))
+
+    def tc_ms(args: list[str]) -> float:
+        t0 = time.perf_counter()
+        run_cmd(["tc", *args], check=True)
+        return (time.perf_counter() - t0) * 1000
+
+    devices = [f"hkprobe{i}" for i in range(6)]
+    links: list[int] = []
+    try:
+        for dev in devices:
+            run_cmd(["ip", "link", "add", dev, "type", "veth", "peer", "name", f"{dev}p"], check=True)
+        for rnd in range(2):
+            tcx = []
+            for dev in devices[rnd * 3:rnd * 3 + 3]:
+                ifindex = socket.if_nametoindex(dev)
+                for attach_type, direction in ((46, "ingress"), (47, "egress")):
+                    t0 = time.perf_counter()
+                    links.append(bpf(28, struct.pack("<IIII", prog_fd, ifindex, attach_type, 0)))
+                    tcx.append((time.perf_counter() - t0) * 1000)
+            print(f"tc-attach-probe: round={rnd} tcx ms={[round(x, 2) for x in tcx]} total_ms={sum(tcx):.1f}", flush=True)
+            update = []
+            for fd in links:
+                t0 = time.perf_counter()
+                bpf(29, struct.pack("<IIII", fd, prog2_fd, 0, 0))
+                update.append((time.perf_counter() - t0) * 1000)
+            print(f"tc-attach-probe: round={rnd} tcx link_update ms={[round(x, 3) for x in update]} total_ms={sum(update):.2f}", flush=True)
+            for fd in links:
+                os.close(fd)
+            links.clear()
+            clsact = []
+            for dev in devices[rnd * 3:rnd * 3 + 3]:
+                run_cmd(["tc", "qdisc", "del", "dev", dev, "clsact"], check=False)
+                base = statistics.median([tc_ms(["qdisc", "show", "dev", dev]) for _ in range(3)])
+                cost = [tc_ms(["qdisc", "add", "dev", dev, "clsact"]) - base]
+                for direction in ("ingress", "egress"):
+                    cost.append(tc_ms(["filter", "add", "dev", dev, direction, "bpf", "da", "pinned", pin]) - base)
+                clsact.extend(cost)
+            print(f"tc-attach-probe: round={rnd} clsact ms(qdisc,in,eg per dev)={[round(x, 2) for x in clsact]} total_ms={sum(clsact):.1f}", flush=True)
+    finally:
+        for fd in links:
+            os.close(fd)
+        for dev in devices:
+            run_cmd(["ip", "link", "del", dev], check=False)
+        run_cmd(["rm", "-f", pin], check=False)
+        os.close(prog_fd)
+        os.close(prog2_fd)
+
+
+def profile_honk_bpf_check(cmd: list[str], workdir: Path) -> None:
+    """One extra honk start with ftrace function_graph under bpf_check: where verifier/JIT time goes."""
+    tracing = Path("/sys/kernel/tracing")
+    if not (tracing / "current_tracer").exists():
+        subprocess.run(["mount", "-t", "tracefs", "tracefs", str(tracing)], check=False)
+
+    def put(name: str, value: str) -> None:
+        (tracing / name).write_text(value)
+
+    log_path = workdir / "honk_bpf_check_profile.log"
+    put("tracing_on", "0")
+    put("current_tracer", "nop")
+    put("buffer_size_kb", "65536")
+    put("set_graph_function", "bpf_check")
+    put("max_graph_depth", "5")
+    put("options/funcgraph-proc", "1")
+    put("current_tracer", "function_graph")
+    put("trace", "")
+    try:
+        with open(log_path, "w") as log_fh:
+            put("tracing_on", "1")
+            proc = subprocess.Popen(ns_cmd("ns_proxy", cmd), stdout=log_fh, stderr=subprocess.STDOUT, text=True)
+            try:
+                wait_proxy_ready(proc, log_path)
+            finally:
+                put("tracing_on", "0")
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                cleanup_proxy_ns()
+        text = (tracing / "trace").read_text(errors="replace")
+    finally:
+        put("current_tracer", "nop")
+        put("set_graph_function", "")
+        put("options/funcgraph-proc", "0")
+        put("trace", "")
+    (workdir / "honk_bpf_check_trace.log").write_text(text)
+    totals = summarize_function_graph(text)
+    for key, durs in sorted(totals.items(), key=lambda kv: -sum(kv[1]))[:60]:
+        print(f"bpf-check-profile: {key} n={len(durs)} total_ms={sum(durs) / 1000:.2f} max_ms={max(durs) / 1000:.2f}", flush=True)
 
 
 def profile_honk_bpf_syscalls(cmd: list[str], workdir: Path) -> None:
@@ -1390,6 +1649,43 @@ def main() -> int:
         except Exception as exc:  # diagnostic only; keep the benchmark report
             print(f"bpf-profile: failed: {exc!s:.400}", flush=True)
 
+        repo_root = Path(__file__).resolve().parent.parent
+        shim = workdir / "verifier-log-shim.so"
+        verifier_log_dir = workdir / "verifier_logs"
+        try:
+            run_cmd(["gcc", "-O2", "-shared", "-fPIC", "-o", str(shim),
+                     str(repo_root / "ci" / "verifier-log-shim.c"), "-ldl"])
+            verifier_log_dir.mkdir(exist_ok=True)
+            honk_verifier_cmd = [
+                "sh", "-c",
+                "set -e; "
+                "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                "rm -rf /sys/fs/bpf/stress_verifier && mkdir -p /sys/fs/bpf/stress_verifier; "
+                f"exec env LD_PRELOAD='{shim}' HONK_VERIFIER_LOG_DIR='{verifier_log_dir}' "
+                f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                "--bpf-pin-root /sys/fs/bpf/stress_verifier",
+            ]
+            profile_honk_verifier(honk_verifier_cmd, workdir, verifier_log_dir, repo_root)
+        except Exception as exc:  # diagnostic only; keep the benchmark report
+            print(f"verifier-profile: failed: {exc!s:.400}", flush=True)
+        try:
+            profile_honk_bpf_check([
+                "sh", "-c",
+                "set -e; "
+                "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                "rm -rf /sys/fs/bpf/stress_bpf_check && mkdir -p /sys/fs/bpf/stress_bpf_check; "
+                f"exec '{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                "--bpf-pin-root /sys/fs/bpf/stress_bpf_check",
+            ], workdir)
+        except Exception as exc:  # diagnostic only; keep the benchmark report
+            print(f"bpf-check-profile: failed: {exc!s:.400}", flush=True)
+        try:
+            probe_tc_attach_costs()
+        except Exception as exc:  # diagnostic only; keep the benchmark report
+            print(f"tc-attach-probe: failed: {exc!s:.400}", flush=True)
+
         sb_ver = run_cmd([args.singbox_bin, "version"]).stdout.splitlines()[0].strip()
         report = {
             "meta": {
@@ -1424,6 +1720,8 @@ def main() -> int:
         logs_out.mkdir(parents=True, exist_ok=True)
         for lp in workdir.glob("*.log"):
             shutil.copy2(lp, logs_out / lp.name)
+        if (workdir / "verifier_logs").is_dir():
+            shutil.copytree(workdir / "verifier_logs", logs_out / "verifier", dirs_exist_ok=True)
         shutil.rmtree(workdir, ignore_errors=True)
     return 0
 

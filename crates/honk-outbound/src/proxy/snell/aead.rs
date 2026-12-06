@@ -25,6 +25,16 @@ impl Aead {
         Self::new(&Algorithm::aes_128_gcm(), key)
     }
 
+    /// AES-256-GCM; `key` must be 32 bytes.
+    pub(crate) fn aes_256_gcm(key: &[u8]) -> Self {
+        Self::new(&Algorithm::aes_256_gcm(), key)
+    }
+
+    /// ChaCha20-Poly1305; `key` must be 32 bytes.
+    pub(crate) fn chacha20_poly1305(key: &[u8]) -> Self {
+        Self::new(&Algorithm::chacha20_poly1305(), key)
+    }
+
     /// Panics on a wrong-length key: every caller derives the key at a fixed
     /// length, so a mismatch is a bug, not input to handle.
     fn new(algorithm: &Algorithm, key: &[u8]) -> Self {

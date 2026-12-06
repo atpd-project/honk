@@ -189,6 +189,10 @@ struct FlatNode {
     #[serde(default)]
     snell_version: Option<u8>,
     #[serde(default)]
+    snell_cipher: Option<String>,
+    #[serde(default)]
+    snell_userkey: Option<String>,
+    #[serde(default)]
     snell_mode: Option<String>,
     #[serde(default)]
     snell_reuse: Option<bool>,
@@ -196,6 +200,8 @@ struct FlatNode {
     snell_obfs: Option<String>,
     #[serde(default)]
     snell_obfs_host: Option<String>,
+    #[serde(default)]
+    snell_obfs_uri: Option<String>,
     #[serde(default)]
     hops: Vec<String>,
     #[serde(default)]
@@ -517,10 +523,13 @@ impl FlatNode {
         let snell = self.protocol == NodeProtocol::Snell;
         strip!(self.snell_psk.is_some() && !snell, snell_psk);
         strip!(self.snell_version.is_some() && !snell, snell_version);
+        strip!(self.snell_cipher.is_some() && !snell, snell_cipher);
+        strip!(self.snell_userkey.is_some() && !snell, snell_userkey);
         strip!(self.snell_mode.is_some() && !snell, snell_mode);
         strip!(self.snell_reuse.is_some() && !snell, snell_reuse);
         strip!(self.snell_obfs.is_some() && !snell, snell_obfs);
         strip!(self.snell_obfs_host.is_some() && !snell, snell_obfs_host);
+        strip!(self.snell_obfs_uri.is_some() && !snell, snell_obfs_uri);
 
         if !dropped.is_empty() {
             diagnostics.push(DetailedDiagnostic::warning(
@@ -754,15 +763,31 @@ impl FlatNode {
                     tls,
                 })
             }
-            NodeProtocol::Snell => OutboundConfig::Snell(SnellConfig {
-                psk: flat.snell_psk.take(),
-                version: flat.snell_version,
-                mode: flat.snell_mode.take(),
-                network: flat.network.take(),
-                reuse: flat.snell_reuse,
-                obfs: flat.snell_obfs.take(),
-                obfs_host: flat.snell_obfs_host.take(),
-            }),
+            NodeProtocol::Snell => {
+                let cipher = flat
+                    .snell_cipher
+                    .take()
+                    .as_deref()
+                    .map(|c| crate::options::vocab::snell_cipher([c]))
+                    .transpose()
+                    .map_err(|msg| {
+                        semantic_error(source, setting.clone().field("snell_cipher"), msg)
+                    })?
+                    .flatten()
+                    .map(str::to_owned);
+                OutboundConfig::Snell(SnellConfig {
+                    psk: flat.snell_psk.take(),
+                    version: flat.snell_version,
+                    cipher,
+                    userkey: flat.snell_userkey.take(),
+                    mode: flat.snell_mode.take(),
+                    network: flat.network.take(),
+                    reuse: flat.snell_reuse,
+                    obfs: flat.snell_obfs.take(),
+                    obfs_host: flat.snell_obfs_host.take(),
+                    obfs_uri: flat.snell_obfs_uri.take(),
+                })
+            }
             NodeProtocol::Direct => OutboundConfig::Direct,
             NodeProtocol::Block => OutboundConfig::Block,
             NodeProtocol::Chain => {
@@ -876,6 +901,10 @@ struct WireOptions<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     snell_version: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    snell_cipher: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snell_userkey: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     snell_mode: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snell_reuse: Option<bool>,
@@ -883,6 +912,8 @@ struct WireOptions<'a> {
     snell_obfs: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snell_obfs_host: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snell_obfs_uri: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hops: Option<&'a [String]>,
     mark: Option<u32>,
@@ -1024,10 +1055,13 @@ impl<'a> WireOptions<'a> {
                 wire.password = config.psk.as_deref();
                 wire.snell_psk = config.psk.as_deref();
                 wire.snell_version = config.version;
+                wire.snell_cipher = config.cipher.as_deref();
+                wire.snell_userkey = config.userkey.as_deref();
                 wire.snell_mode = config.mode.as_deref();
                 wire.snell_reuse = config.reuse;
                 wire.snell_obfs = config.obfs.as_deref();
                 wire.snell_obfs_host = config.obfs_host.as_deref();
+                wire.snell_obfs_uri = config.obfs_uri.as_deref();
                 wire.network = config.network.as_deref();
             }
             OutboundConfig::Chain(config) => wire.hops = Some(&config.hops),

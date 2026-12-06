@@ -91,11 +91,7 @@ async fn snell_v4_round_trip() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some(PSK.to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
-            reuse: None,
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -267,11 +263,9 @@ async fn snell_v4_http_obfs_round_trip() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some(PSK.to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
-            reuse: None,
             obfs: Some("http".to_string()),
             obfs_host: Some("example.com".to_string()),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -316,11 +310,9 @@ async fn snell_v4_tls_obfs_round_trip() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some(PSK.to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
-            reuse: None,
             obfs: Some("tls".to_string()),
             obfs_host: Some("bing.com".to_string()),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -450,11 +442,10 @@ async fn snell_v4_reuse_tls_obfs() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some(PSK.to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
             reuse: Some(true),
             obfs: Some("tls".to_string()),
             obfs_host: Some("bing.com".to_string()),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -759,11 +750,8 @@ async fn test_b_v4_reuse_sequential_sessions_on_one_connection() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some(PSK.to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
             reuse: Some(true),
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -837,11 +825,8 @@ async fn test_c_v4_reuse_client_drop_before_shutdown_opens_new_connection() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some(PSK.to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
             reuse: Some(true),
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -909,11 +894,8 @@ async fn test_d_v4_reuse_disabled_opens_new_connections() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some(PSK.to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
             reuse: Some(false),
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -979,11 +961,8 @@ async fn test_e_v4_reuse_retired_pool_does_not_repool() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some(PSK.to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
             reuse: Some(true),
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -1055,10 +1034,8 @@ async fn test_f_v6_reuse_sequential_sessions_on_one_connection() {
             psk: Some(PSK.to_string()),
             version: Some(6),
             mode: Some("default".to_string()),
-            network: None,
             reuse: Some(true),
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -1119,4 +1096,76 @@ async fn test_f_v6_reuse_sequential_sessions_on_one_connection() {
     drop(flow2);
 
     assert_eq!(accept_count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn snell_v3_ciphers_and_userkey_header_roundtrip() {
+    use super::protocol::{RESPONSE_TUNNEL, connect_request_with_user, udp_request_with_user};
+    use super::v3::{SnellV3Cipher, V3Conn};
+
+    const PSK: &str = "test-snell-v3-ciphers-psk";
+    for (cipher_name, cipher) in [
+        ("aes-256-gcm", SnellV3Cipher::Aes256Gcm),
+        ("chacha20-ietf-poly1305", SnellV3Cipher::ChaCha20Poly1305),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+        let node = Node {
+            name: format!("snell-v3-{cipher_name}"),
+            address: server_addr.to_string(),
+            host: server_addr.ip().to_string(),
+            port: server_addr.port(),
+            outbound: OutboundConfig::Snell(SnellConfig {
+                psk: Some(PSK.to_string()),
+                version: Some(3),
+                cipher: Some(cipher_name.to_string()),
+                userkey: Some("alice".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut conn = V3Conn::new_with_cipher(tcp, Arc::from(PSK.as_bytes()), cipher);
+            let mut hdr = [0u8; 3 + 5 + 1 + 11 + 2];
+            conn.read_exact(&mut hdr).await.unwrap();
+            assert_eq!(&hdr[..8], b"\x01\x01\x05alice");
+            assert_eq!(&hdr[8..20], b"\x0bexample.com");
+            assert_eq!(&hdr[20..22], &80u16.to_be_bytes());
+            conn.write_all(&[RESPONSE_TUNNEL]).await.unwrap();
+            let mut body = [0u8; 4];
+            conn.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"ping");
+            conn.write_all(b"pong").await.unwrap();
+            conn.flush().await.unwrap();
+        });
+
+        let tcp_stream = tokio::net::TcpStream::connect(server_addr).await.unwrap();
+        let mut ps = SnellHandler::new()
+            .dial_with_tcp(
+                &node,
+                "1.1.1.1:80".parse().unwrap(),
+                Some("example.com"),
+                tcp_stream,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        ps.stream.write_all(b"ping").await.unwrap();
+        ps.stream.flush().await.unwrap();
+        let mut reply = [0u8; 4];
+        ps.stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+        server.await.unwrap();
+    }
+
+    assert_eq!(
+        connect_request_with_user("example.com", 443, true, Some("bob")).unwrap()[..6],
+        *b"\x01\x05\x03bob"
+    );
+    assert_eq!(
+        udp_request_with_user(Some("bob")).unwrap(),
+        b"\x01\x06\x03bob"
+    );
 }

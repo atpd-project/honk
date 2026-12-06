@@ -30,6 +30,34 @@ const V3_GCM_TAG: usize = 16;
 const V3_LENGTH_CIPHER_SIZE: usize = V3_LENGTH_PLAIN_SIZE + V3_GCM_TAG;
 const V3_READ_BUFFER_SIZE: usize = 64 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnellV3Cipher {
+    #[default]
+    Aes128Gcm,
+    Aes256Gcm,
+    ChaCha20Poly1305,
+}
+
+impl SnellV3Cipher {
+    pub fn parse(name: &str) -> Option<Self> {
+        let lower = name.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "" | "aes-128-gcm" => Some(Self::Aes128Gcm),
+            "aes-256-gcm" => Some(Self::Aes256Gcm),
+            "chacha20-ietf-poly1305" | "chacha20-poly1305" => Some(Self::ChaCha20Poly1305),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn aead(self, psk: &[u8], salt: &[u8]) -> Aead {
+        match self {
+            Self::Aes128Gcm => Aead::aes_128_gcm(&snell_kdf(psk, salt, 16)),
+            Self::Aes256Gcm => Aead::aes_256_gcm(&snell_kdf(psk, salt, 32)),
+            Self::ChaCha20Poly1305 => Aead::chacha20_poly1305(&snell_kdf(psk, salt, 32)),
+        }
+    }
+}
+
 const ZERO_CHUNK_KIND: io::ErrorKind = io::ErrorKind::UnexpectedEof;
 const ZERO_CHUNK_MSG: &str = "snell v3: zero chunk";
 
@@ -90,10 +118,10 @@ struct Writer {
 }
 
 impl Writer {
-    fn new(psk: &[u8]) -> Self {
+    fn new(psk: &[u8], cipher: SnellV3Cipher) -> Self {
         let mut salt = [0u8; V3_SALT_SIZE];
         rand::rng().fill_bytes(&mut salt);
-        let aead = Aead::aes_128_gcm(&snell_kdf(psk, &salt, 16));
+        let aead = cipher.aead(psk, &salt);
         Self {
             aead: Arc::new(aead),
             nonce: [0u8; V3_NONCE_SIZE],
@@ -154,16 +182,22 @@ fn open_in_place(aead: &Aead, nonce: &[u8; V3_NONCE_SIZE], buf: &mut Vec<u8>) ->
 pub struct V3Conn<S> {
     inner: BufReader<S>,
     psk: Arc<[u8]>,
+    cipher: SnellV3Cipher,
     writer: Writer,
     reader: ReaderState,
 }
 
 impl<S: AsyncRead> V3Conn<S> {
     pub fn new(inner: S, psk: Arc<[u8]>) -> Self {
-        let writer = Writer::new(&psk);
+        Self::new_with_cipher(inner, psk, SnellV3Cipher::Aes128Gcm)
+    }
+
+    pub fn new_with_cipher(inner: S, psk: Arc<[u8]>, cipher: SnellV3Cipher) -> Self {
+        let writer = Writer::new(&psk, cipher);
         Self {
             inner: BufReader::with_capacity(V3_READ_BUFFER_SIZE, inner),
             psk,
+            cipher,
             writer,
             reader: ReaderState::NeedSalt {
                 salt_buf: [0u8; V3_SALT_SIZE],
@@ -212,8 +246,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for V3Conn<S> {
                     if *salt_progress < V3_SALT_SIZE {
                         continue;
                     }
-                    let aead =
-                        Arc::new(Aead::aes_128_gcm(&snell_kdf(&this.psk, &salt_buf[..], 16)));
+                    let aead = Arc::new(this.cipher.aead(&this.psk, &salt_buf[..]));
                     this.reader = ReaderState::ReadingHeader {
                         aead,
                         nonce: [0u8; V3_NONCE_SIZE],

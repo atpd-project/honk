@@ -417,6 +417,13 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             config.version = yaml_u64_alias(mapping, &["version"])?
                 .map(|v| u8::try_from(v).map_err(|_| "Snell version must be 3, 4, 5, or 6"))
                 .transpose()?;
+            config.cipher = yaml_text_alias(mapping, &["cipher"])?
+                .as_deref()
+                .map(|value| honk_config::options::vocab::snell_cipher([value]))
+                .transpose()?
+                .flatten()
+                .map(str::to_owned);
+            config.userkey = yaml_text_alias(mapping, &["userkey", "user-key", "user_key"])?;
             config.mode = yaml_text_alias(mapping, &["mode"])?;
             config.reuse = yaml_bool_alias(mapping, &["reuse"])?;
 
@@ -448,6 +455,18 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
                                 }
                             }
                             _ => None,
+                        };
+                        config.obfs_uri = match yaml_value(opts, "uri") {
+                            None | Some(serde_yaml::Value::Null) => None,
+                            Some(serde_yaml::Value::String(uri)) => {
+                                let trimmed = uri.trim();
+                                if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(trimmed.to_string())
+                                }
+                            }
+                            Some(_) => return Err("Snell obfs-opts.uri must be a string"),
                         };
                     }
                 }

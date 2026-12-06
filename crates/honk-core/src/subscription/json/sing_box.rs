@@ -366,6 +366,16 @@ fn normalize_snell(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
     {
         put(&mut proxy, "reuse", reuse);
     }
+    if let Some(cipher) = take_optional_string(&mut source, "cipher")?
+        && let Some(cipher) = honk_config::options::vocab::snell_cipher([cipher.as_str()])?
+    {
+        put(&mut proxy, "cipher", Value::String(cipher.into()));
+    }
+    if let Some(userkey) = take_optional_string(&mut source, "userkey")?
+        && !userkey.is_empty()
+    {
+        put(&mut proxy, "userkey", Value::String(userkey));
+    }
     if let Some(mode) = take_optional_string(&mut source, "mode")?
         && !mode.trim().is_empty()
     {

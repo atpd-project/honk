@@ -245,6 +245,25 @@ impl Node {
                         "snell: version must be 3, 4, 5, or 6",
                     ));
                 }
+                if let Some(cipher) = &config.cipher {
+                    crate::options::vocab::snell_cipher([cipher.as_str()])
+                        .and_then(|normalized| normalized.ok_or("snell: cipher must not be empty"))
+                        .map_err(|msg| invalid(Some("snell_cipher"), msg))?;
+                    if config.version != Some(3) {
+                        return Err(invalid(
+                            Some("snell_cipher"),
+                            "snell: cipher is only supported with version 3",
+                        ));
+                    }
+                }
+                if let Some(userkey) = &config.userkey
+                    && (userkey.is_empty() || userkey.len() > 255)
+                {
+                    return Err(invalid(
+                        Some("snell_userkey"),
+                        "snell: userkey must be 1..=255 bytes",
+                    ));
+                }
                 if config.mode.is_some() && config.version != Some(6) {
                     return Err(invalid(
                         Some("snell_mode"),
@@ -281,6 +300,20 @@ impl Node {
                     && !super::is_valid_obfs_host(host)
                 {
                     return Err(invalid(Some("snell_obfs_host"), "snell: invalid obfs host"));
+                }
+                if let Some(uri) = &config.obfs_uri {
+                    if config.obfs.as_deref() != Some("http") {
+                        return Err(invalid(
+                            Some("snell_obfs_uri"),
+                            "snell: obfs_uri requires obfs = http",
+                        ));
+                    }
+                    if !super::is_valid_obfs_uri(uri) {
+                        return Err(invalid(
+                            Some("snell_obfs_uri"),
+                            "snell: invalid obfs URI (must start with '/' and omit control/whitespace)",
+                        ));
+                    }
                 }
                 return self.validate_protocol_inner();
             }

@@ -990,6 +990,48 @@ fn test_snell_obfs_identity_and_wire_roundtrip() {
 }
 
 #[test]
+fn test_snell_cipher_userkey_and_obfs_uri_validation_and_roundtrip() {
+    let mut cfg = SnellConfig {
+        psk: Some("secret".to_string()),
+        version: Some(3),
+        cipher: Some("aes-256-gcm".to_string()),
+        userkey: Some("alice-key".to_string()),
+        obfs: Some("http".to_string()),
+        obfs_uri: Some("/api/v1/upload".to_string()),
+        ..Default::default()
+    };
+    let make = |c: SnellConfig| Node {
+        name: "snell-v3".into(),
+        host: "127.0.0.1".into(),
+        address: "127.0.0.1:8388".into(),
+        port: 8388,
+        outbound: OutboundConfig::Snell(c),
+        ..Default::default()
+    };
+    let n1 = make(cfg.clone());
+    n1.validate().unwrap();
+    let wire = serde_json::to_string(&n1).unwrap();
+    assert!(wire.contains("\"snell_cipher\":\"aes-256-gcm\""));
+    assert!(wire.contains("\"snell_userkey\":\"alice-key\""));
+    assert!(wire.contains("\"snell_obfs_uri\":\"/api/v1/upload\""));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.snell(), n1.snell());
+    assert_eq!(roundtrip.derive_id(), n1.derive_id());
+
+    // cipher requires v3
+    let mut bad = cfg.clone();
+    bad.version = Some(4);
+    assert!(make(bad).validate().is_err());
+
+    // obfs_uri requires obfs=http
+    let mut bad_uri = cfg.clone();
+    bad_uri.obfs = Some("tls".into());
+    assert!(make(bad_uri).validate().is_err());
+    cfg.obfs_uri = Some("relative/path".into());
+    assert!(make(cfg).validate().is_err());
+}
+
+#[test]
 fn test_shadowsocks_simple_obfs_and_network() {
     let mut node1 = Node::from_share_link(
         "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dexample.com#ss1",

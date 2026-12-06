@@ -802,7 +802,7 @@ JSON 转义会让修订比源文件本身更大。单个修订的 JSON 超过 16
 
 文件模式下，import 和修订路由返回 `404 capability_not_supported`。
 
-- `GET /datapath/diagnostics?detail=summary|deep` 需要调用方认证，并在 `capabilities.resources.x-honk.datapath_diagnostics` 宣告 `available: true`。响应包含 `observed_at`、`instance_id`、`detail`、`kind`、`state`、`routing_generation_id`、`admission_enabled`、`admission_pressure`、`retire_active`、`flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`、过滤后的 `degradations`、`counters {available, observed_at, values, error}`（含 `BPF_STATS_MAP` 9 项十进制字符串计数器）、`maps[]`（核心 Per-CPU 占用与水位 `pressure`；`deep` 时附带其余 `info_only` 映射表元数据）、`programs`（`summary` 为 `null`，`deep` 时列出程序 ID、名称、类型与关联映射表 ID）和 `errors`。未知或非法的 `detail` 值返回 `400 invalid_request`。
+- `GET /datapath/diagnostics?detail=summary|deep` 需要调用方认证，并在 `capabilities.resources.x-honk.datapath_diagnostics` 宣告 `available: true`。响应包含 `observed_at`、`instance_id`、`detail`、`kind`、`state`、`routing_generation_id`、`admission_enabled`、`admission_pressure`、`retire_active`、`flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`（`vpn_gate` 与 `vpn_ready` 是内核 `DATAPATH_FLAGS_MAP` 位，用户态 VPN 旁路状态见 `GET /datapath`）、过滤后的 `degradations`、`counters {available, observed_at, values, error}`（含 `BPF_STATS_MAP` 9 项十进制字符串计数器）、`maps[]`（核心 Per-CPU 占用与按 janitor 水位给出的 `pressure`，取 `normal`、`warning` 或 `degraded`，辅助映射表没有 `warning` 档；`deep` 时附带其余 `info_only` 映射表元数据）、`programs`（`summary` 为 `null`，`deep` 时列出程序 ID、名称、类型与关联映射表 ID）和 `errors`。未知或非法的 `detail` 值返回 `400 invalid_request`。
 
 ### Tailscale 状态
 
@@ -1414,7 +1414,7 @@ Global 绑定的是稳定身份：目标消失后，新流量按 fail-closed 处
 | `ebpf.hooks` | `attached`、`detached`、`partially_attached`、`unknown` |
 | `ebpf.routing` | `state`（`published`、`not_published`、`error`、`unknown`）、形如 `<instance>:datapath:<n>` 的可空 `generation_id`、为 `null` 的 `epoch` |
 | `ebpf.health` | `healthy`、`degraded`、`unknown` |
-| `ebpf.attachments[]` | `name`、`kind`（`interface`、`cgroup` 或 `other`）；`interface` 含 `interface` 与 `direction`（`ingress`/`egress`），`cgroup` 含 `cgroup`，`other` 含 `hook`；`state`（`attached`、`detached`、`error`、`unknown`） |
+| `ebpf.attachments[]` | `name`、`kind`（`interface`、`cgroup` 或 `other`）；`interface` 含 `interface` 与 `direction`（`ingress`/`egress`），`cgroup` 含挂载的 `cgroup` 路径，`other` 含 `hook`；`state`（`attached`、`detached`、`error`、`unknown`）。cgroup、`dae0peer_ingress` 与 `tproxy_sk_lookup` 钩子报告 `unknown`：链接仍被持有，但内核没有可确认它的查询。 |
 | `ebpf.maps` | `state`（`ready`、`partial`、`error`、`unknown`）与 `conn_state`：`null` 或 `{occupancy,capacity,occupancy_known}` |
 
 `errors[]` 为 `{code,message}`，`code` 取 `program_observation_failed`、`hook_observation_incomplete`、`routing_observation_failed`、`admission_observation_failed`、`map_observation_failed` 或 `observation_limit_reached`。

@@ -1065,8 +1065,10 @@ async fn prepare_control_plane_inputs(
     dns_socket_budget: dns::transport::DnsSocketBudget,
     resource_budget: control::ResourceBudget,
 ) -> anyhow::Result<control::PreparedControlPlane> {
+    let queued = std::time::Instant::now();
     dns::ecs::resolve_client_subnet(&mut config.dns).await;
     tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
         let dns_client_subnet = config
             .dns
             .effective_client_subnet()
@@ -1081,7 +1083,12 @@ async fn prepare_control_plane_inputs(
             &geo_sources,
             &mut shared,
         )?;
-        info!("Router ready with {} compiled routes", router.route_count());
+        info!(
+            queue_ms = format_args!("{:.1}", (started - queued).as_secs_f64() * 1000.0),
+            compile_ms = format_args!("{:.1}", started.elapsed().as_secs_f64() * 1000.0),
+            "Router ready with {} compiled routes",
+            router.route_count()
+        );
 
         let proxy_registry = std::sync::Arc::new(proxy::ProxyRegistry::default_resolver()?);
         info!(
@@ -1713,6 +1720,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         info!("Skipping eBPF datapath setup (mock mode)");
     }
 
+    let prep_wait = std::time::Instant::now();
     let prepared_cp = match control_plane_prep {
         Some(handle) => handle
             .await
@@ -1726,6 +1734,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             .await?
         }
     };
+    info!(
+        wait_ms = format_args!("{:.1}", prep_wait.elapsed().as_secs_f64() * 1000.0),
+        "Control-plane preparation joined"
+    );
     ebpf::record_pname_routing(prepared_cp.router(), ebpf_backend.as_ref(), &degradations);
     let dns_upstream_pool = prepared_cp.dns_upstream_pool();
     let mut control_plane = control::ControlPlane::finish_with_ebpf(

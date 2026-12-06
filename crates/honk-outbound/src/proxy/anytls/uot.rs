@@ -371,14 +371,41 @@ impl AnyTlsHandler {
             anyhow::bail!("node '{}' does not allow UDP", node.name);
         }
 
+        let dial_addr = format!("{}:{}", node.host(), node.port);
+        let padding_state = pool.padding_state();
+        let inbound_payload_budget = pool.inbound_payload_budget();
+        if node.anytls().is_some_and(|c| c.disable_reuse) {
+            use crate::session::ManagedSession as _;
+            let tls_connector = runtime.anytls_tls_connector()?;
+            let session = runtime
+                .transport_quality()
+                .scope(super::dial_session(
+                    &node,
+                    &dial_addr,
+                    connect_timeout,
+                    Some(tls_connector),
+                    padding_state,
+                    inbound_payload_budget,
+                ))
+                .await?;
+            session.mark_single_use();
+            let permit = session
+                .try_reserve()
+                .ok_or_else(|| anyhow::anyhow!("fresh single-use AnyTLS session exhausted"))?;
+            return session
+                .open_packet(permit, target, target_domain)
+                .await
+                .map_err(|error| match error {
+                    crate::session::OpenError::Session(error)
+                    | crate::session::OpenError::Draining(error)
+                    | crate::session::OpenError::Refused(error) => error,
+                });
+        }
         if !runtime.is_ephemeral() {
             Self::ensure_janitor(&node, &pool, Some(Arc::clone(&runtime)));
         }
         let dial_node = Arc::clone(&node);
         let dial_runtime = Arc::clone(&runtime);
-        let dial_addr = format!("{}:{}", node.host(), node.port);
-        let padding_state = pool.padding_state();
-        let inbound_payload_budget = pool.inbound_payload_budget();
         pool.open_with(
             move || {
                 let node = Arc::clone(&dial_node);
@@ -467,7 +494,7 @@ impl AnyTlsHandler {
             transport.session.end_observation(transport.sid);
             transport
         };
-        if speculative {
+        if speculative && !runtime.node.anytls().is_some_and(|c| c.disable_reuse) {
             let prepared = Self::dial_udp_transport_speculative_typed(
                 runtime,
                 target,

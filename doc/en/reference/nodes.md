@@ -28,8 +28,8 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `host` | string | `""` | Explicit server host; otherwise `Node::host()` derives it from `address`. |
 | `port` | u16 | `0` | Server port; a URL-shaped link uses `443` when it omits the port, and a v2rayN VMess payload requires a valid port. |
 | `username` / `password` | string? | `null` | Protocol credentials; flat VMess and VLESS read the user UUID from `password`. |
-| `encryption` | string? | `null` | SS/VMess cipher or VLESS Encryption client string; Shadowsocks falls back to `aes-128-gcm` at dial time when omitted. See [Encryption](#encryption). |
-| `packet_encoding` | `VlessUdpEncoding` | VLESS `auto` | VLESS fallback encoding: `auto`, `native`, `xudp` or `uot-v2`; the canonical URI `packetEncoding=none` maps to `native`. |
+| `encryption` | string? | `null` | SS cipher, VMess cipher (`auto`, `aes-128-gcm`, `chacha20-poly1305`, `none`, `zero`), or VLESS Encryption client string; Shadowsocks falls back to `aes-128-gcm` at dial time when omitted. See [Encryption](#encryption). |
+| `packet_encoding` | string / `VlessUdpEncoding` | VLESS `auto` / VMess omitted | VLESS fallback encoding (`auto`, `native`, `xudp`, `uot-v2`) or VMess UDP encoding (`native` = `CMD_UDP`, `xudp` = `CMD_MUX`); canonical URI `packetEncoding=none` maps to `native`. |
 | `multiplex` | `VlessMultiplex` | VLESS `{"protocol":"off"}` | VLESS carrier selection: `off`, `h2` or `xray`; shapes are under [VLESS UDP and multiplexing](#vless-udp-and-multiplexing). |
 | `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 plugin name and options. Only `simple-obfs` (`obfs` / `obfs-local` / `simple-obfs` with `http` or `tls` mode) executes on Shadowsocks TCP; unsupported plugins are rejected at dial time and skipped by subscriptions. |
 | `transport` | string | `"tcp"` | Stream transport: empty or `tcp`, `ws`, `grpc`, or canonical `xhttp`, which input `splithttp` normalizes to; see [Stream transports](#stream-transports). |
@@ -52,7 +52,7 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `xhttp` | object? | omitted | Canonical XHTTP options in flat structured input and output. See [`xhttp`](#xhttp). |
 | `hy2_auth` / `hy2_obfs` | string? | `null` | Hysteria2 authentication and salamander password. |
 | `hy2_up_mbps` / `hy2_down_mbps` | u32? | `null` | Hysteria2 brutal sender and receiver bandwidth hints. |
-| `hy2_port_hopping` / `hy2_hop_interval` | string? / u64? | `null` | Hysteria2 `mport` port list and `mhop` hop seconds. See [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). |
+| `hy2_port_hopping` / `hy2_hop_interval` / `hy2_hop_interval_max` | string? / u64? / u64? | `null` | Hysteria2 `mport` port list and `mhop` hop interval bounds in seconds (`[hop_interval, hop_interval_max]`). See [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). |
 | `hy2_init_stream_recv_window` / `hy2_init_conn_recv_window` | u64? | `null` | Hysteria2 QUIC receive windows. See [`hy2_init_stream_recv_window` / `hy2_init_conn_recv_window`](#hy2_init_stream_recv_window--hy2_init_conn_recv_window). |
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 compatibility alias for `quic_disable_mtu_discovery`. Conflicting booleans reject the node. Hysteria2 writes both keys when `true`. When `false`, JSON and YAML write only the old key as `null`, and TOML omits both keys. |
 | `quic_disable_mtu_discovery` | bool | `false` (omitted on output) | Disables QUIC path MTU discovery for Hysteria2, TUIC, and Juicity. |
@@ -60,13 +60,16 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `tls_pin_sha256` | string? | `null` | Leaf-certificate SHA-256 pin from `pinSHA256` or `pin_sha256`. See [`tls_pin_sha256`](#tls_pin_sha256). |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC credentials; flat aliases must agree with `username` / `password`. |
 | `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` and comma-separated `alpn`; see [TUIC and Juicity](#tuic-and-juicity). |
+| `tuic_udp_relay_mode` / `tuic_zero_rtt` / `tuic_heartbeat_interval` | string? / bool / u64? | omitted | TUIC UDP relay mode (`native` or `quic` UDP-over-stream), QUIC 0-RTT early-data dialing, and heartbeat/keepalive interval in seconds (default 10 s). |
 | `tuic_init_stream_recv_window` / `tuic_init_conn_recv_window` | u64? | `null` | TUIC QUIC receive windows; effective defaults are 8 MiB / 8 MiB, with the conn window auto-tuned up to 32 MiB. |
 | `juicity_uuid` / `juicity_password` | string? | `null` | Juicity credentials; flat aliases must agree with `username` / `password`. |
 | `anytls_password` | string? | `null` | AnyTLS secret copied from the link userinfo. |
 | `anytls_min_idle_session` | usize? | `null` | Requested idle-session floor from `min_idle_session`; effective default `0`, bounded by the eight-session pool cap. |
 | `anytls_idle_session_check_interval` | u64? | `null` | Parsed `idle_session_check_interval` seconds; current runtime janitor cadence remains fixed at 30 s. |
 | `anytls_idle_session_timeout` | u64? | `null` | Idle eviction from `idle_session_timeout`; effective default 30 s. |
+| `anytls_padding_scheme` / `anytls_disable_reuse` | string? / bool | omitted | Optional custom AnyTLS initial padding scheme (`stop=...`) and single-use session mode (`disable_reuse`). |
 | `hops` | string[] | omitted | Chain hop node names from entry to exit. Other protocols discard the field and warn if the list is nonempty. |
+| `snell_cipher` / `snell_userkey` / `snell_obfs_uri` | string? | omitted | Snell v3 cipher (`aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), optional per-user client key (1–255 bytes), and HTTP simple-obfs request path (`/`-prefixed). |
 | `mark` | u32? | `null` | Structured-model outbound `SO_MARK`; not a dae share-link query. |
 | `tags` | string[] | `[]` | Classification metadata; not a dae share-link query. |
 | `subscription_id` / `group_id` | UUID? | `null` | Import and runtime ownership metadata. |
@@ -124,7 +127,7 @@ Selects Hysteria2 port hopping: the `mport` port list and the `mhop` hop interva
 
 `mport` takes comma-separated ports and inclusive ranges, such as `443,5000-5010`; empty segments are skipped. A repeated port or an overlapping range rejects the node before dialing, including `443,443`; a singleton stays valid. The official client form with hop ports in the authority (`:443,5000-6000`) is equivalent to `mport`; specifying both rejects, and a malformed embedded list fails at parse time. The embedded authority form still rejects empty segments.
 
-`mhop` is a bare unsigned integer in seconds: write `30`, not `30s`. `500ms` and `1s` are ignored with a redacted warning. The default is `30`, and a configured value clamps to the upstream minimum of `5`.
+`mhop` takes an unsigned integer in seconds (`30`, not `30s`) or an inclusive `min-max` second range (`10-30`) to populate `hy2_hop_interval` and `hy2_hop_interval_max`. The default is `30`, and configured bounds clamp to the upstream minimum of `5`.
 
 Valid specifications keep their spelling.
 
@@ -203,7 +206,7 @@ TUIC and Juicity strip `hy2_disable_mtu_discovery`. Non-QUIC protocols strip bot
 
 VMess cipher claims accept `auto` and `aes-128-gcm`, case-insensitively, and store lowercase names. Empty optional claims use the default. These sources must agree before assignment: JSON `scy`/`security`, encoded share-link `encryption`/`scy`/cipher-valued `security`, and supported feed cipher aliases. Unsupported or conflicting values reject the node. In encoded share links, `security=none` and `security=tls` still select TLS behavior, not a cipher. Record positional ciphers remain lower-priority fallbacks.
 
-TUIC share links and feeds accept only absent, empty, or `native` relay mode. Unsupported `udp-relay-mode`/`udp_relay_mode` claims reject the entry even beside a valid alias.
+TUIC share links and feeds accept absent, empty, `native`, or `quic` (`udp-relay-mode` / `udp_relay_mode`). Conflicting or unsupported relay claims still reject the entry.
 
 | Hysteria2 source | Obfuscation rules |
 | --- | --- |

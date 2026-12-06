@@ -1,4 +1,5 @@
-use super::{Session, VmessHandler, VmessStream, uuid};
+use super::udp::{VmessPacketTransport, packet_security};
+use super::{CMD_MUX, CMD_UDP, Session, VmessHandler, VmessStream, uuid_and_security};
 use crate::proxy::uot::{self, StreamUotTransport};
 use crate::proxy::{
     AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketRejection, PacketTransport,
@@ -40,10 +41,12 @@ impl VmessStream {
 
 impl VmessHandler {
     fn uot_header(node: &Node, ambiguous_header_io: bool) -> anyhow::Result<(Vec<u8>, Session)> {
+        let (uuid, security) = uuid_and_security(node)?;
         Self::request_header(
-            uuid(node)?.as_bytes(),
+            uuid.as_bytes(),
             SocketAddr::from(([0; 4], 0)),
             Some(uot::MAGIC_ADDRESS),
+            security,
             ambiguous_header_io,
         )
     }
@@ -77,6 +80,117 @@ impl VmessHandler {
                 None,
             ))))
         }))
+    }
+
+    async fn prepare_native_udp(
+        node: &Node,
+        runtime: Option<&Arc<NodeRuntime>>,
+        target: SocketAddr,
+        domain: Option<&str>,
+        timeout: Duration,
+    ) -> anyhow::Result<PreparedUdpTransport> {
+        let (uuid, security) = uuid_and_security(node)?;
+        let (header_wire, session) = Self::request_header_with_cmd(
+            uuid.as_bytes(),
+            CMD_UDP,
+            Some(target),
+            domain,
+            packet_security(security),
+            false,
+        )?;
+        let (carrier, preparation) =
+            transport::prepare_transport(node, runtime, None, timeout).await?;
+        let handoff = chain::native_udp_writer_handoff(node);
+        Ok(PreparedUdpTransport::new(async move {
+            preparation.commit()?;
+            Ok(Arc::new(VmessPacketTransport::new(
+                carrier,
+                header_wire,
+                session,
+                target,
+                handoff,
+            )?) as Arc<dyn PacketTransport>)
+        }))
+    }
+
+    async fn prepare_xudp(
+        node: &Node,
+        runtime: Option<&Arc<NodeRuntime>>,
+        target: SocketAddr,
+        domain: Option<&str>,
+        timeout: Duration,
+    ) -> anyhow::Result<PreparedUdpTransport> {
+        let (uuid, security) = uuid_and_security(node)?;
+        let (header_wire, session) =
+            Self::request_header_with_cmd(uuid.as_bytes(), CMD_MUX, None, None, security, false)?;
+        let (carrier, preparation) =
+            transport::prepare_transport(node, runtime, None, timeout).await?;
+        let domain = domain.map(str::to_owned);
+        Ok(PreparedUdpTransport::new(async move {
+            preparation.commit()?;
+            let stream = VmessStream::start(carrier, header_wire, session)?;
+            Ok(super::super::vless::cool::connect_single_xudp(
+                Box::new(stream),
+                target,
+                domain.as_deref(),
+                [0; 8],
+            )
+            .await? as Arc<dyn PacketTransport>)
+        }))
+    }
+
+    async fn prepare_packet_udp(
+        node: &Node,
+        runtime: Option<&Arc<NodeRuntime>>,
+        target: SocketAddr,
+        domain: Option<&str>,
+        timeout: Duration,
+    ) -> anyhow::Result<PreparedUdpTransport> {
+        let config = node.vmess().unwrap();
+        anyhow::ensure!(
+            config.udp_enabled(),
+            "UDP not supported for this VMess node"
+        );
+        match config.packet_encoding.as_deref() {
+            Some("native") => {
+                Self::prepare_native_udp(node, runtime, target, domain, timeout).await
+            }
+            Some("xudp") => Self::prepare_xudp(node, runtime, target, domain, timeout).await,
+            Some(other) => anyhow::bail!("unsupported VMess packet encoding: {other}"),
+            None => {
+                Self::prepare_uot_stream(node, runtime, target, domain, timeout, |t| {
+                    t as Arc<dyn PacketTransport>
+                })
+                .await
+            }
+        }
+    }
+
+    async fn open_native_udp_over(
+        node: &Node,
+        carrier: Box<dyn AsyncReadWrite>,
+        target: SocketAddr,
+        domain: Option<&str>,
+        options: TunnelDialOptions,
+    ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        let (uuid, security) = uuid_and_security(node)?;
+        let (header_wire, session) = Self::request_header_with_cmd(
+            uuid.as_bytes(),
+            CMD_UDP,
+            Some(target),
+            domain,
+            packet_security(security),
+            true,
+        )?;
+        let carrier = transport::wrap_tunnel(node, carrier, options).await?;
+        let carrier = chain::locate_udp_exit_stream(carrier);
+        Ok(Arc::new(VmessPacketTransport::new(
+            carrier,
+            header_wire,
+            session,
+            target,
+            None,
+        )?))
     }
 
     async fn open_uot_over(
@@ -115,12 +229,10 @@ impl PacketOutbound for VmessHandler {
         domain: Option<&str>,
         timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        Self::prepare_uot_stream(node, None, target, domain, timeout, |t| {
-            t as Arc<dyn PacketTransport>
-        })
-        .await?
-        .commit()
-        .await
+        Self::prepare_packet_udp(node, None, target, domain, timeout)
+            .await?
+            .commit()
+            .await
     }
 
     async fn dial_udp_transport_runtime(
@@ -143,15 +255,7 @@ impl PacketOutbound for VmessHandler {
         domain: Option<&str>,
         timeout: Duration,
     ) -> anyhow::Result<PreparedUdpTransport> {
-        Self::prepare_uot_stream(
-            &runtime.node,
-            Some(&runtime),
-            target,
-            domain,
-            timeout,
-            |t| t as Arc<dyn PacketTransport>,
-        )
-        .await
+        Self::prepare_packet_udp(&runtime.node, Some(&runtime), target, domain, timeout).await
     }
 
     async fn dial_udp_over(
@@ -162,6 +266,13 @@ impl PacketOutbound for VmessHandler {
         domain: Option<&str>,
         options: TunnelDialOptions,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        if !runtime.node.supports_tunneled_udp() {
+            return Err(TunnelUnsupported("vmess udp").into());
+        }
+        if runtime.node.vmess().unwrap().packet_encoding.as_deref() == Some("native") {
+            return Self::open_native_udp_over(&runtime.node, carrier, target, domain, options)
+                .await;
+        }
         Ok(Self::open_uot_over(&runtime.node, carrier, target, domain, options).await?)
     }
 }
@@ -176,6 +287,9 @@ impl SharedSourceOutbound for VmessHandler {
         timeout: Duration,
         _speculative: bool,
     ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
+        if !runtime.node.vmess().unwrap().udp_over_tcp {
+            return Err(PacketRejection::Policy.into());
+        }
         Self::prepare_uot_stream(
             &runtime.node,
             Some(&runtime),
@@ -195,6 +309,9 @@ impl SharedSourceOutbound for VmessHandler {
         domain: Option<&str>,
         options: TunnelDialOptions,
     ) -> anyhow::Result<Arc<dyn MultiTargetTransport>> {
+        if !runtime.node.vmess().unwrap().udp_over_tcp {
+            return Err(PacketRejection::Policy.into());
+        }
         Ok(Self::open_uot_over(&runtime.node, carrier, target, domain, options).await?)
     }
 }

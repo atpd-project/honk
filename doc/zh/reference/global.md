@@ -268,9 +268,9 @@ global {
 
 ### utls_imitate
 
-兼容指纹请求。`utls` 模式只使用一个 Chrome 风格配置，此值不会切换配置。
+在 `utls` 模式下配置 Chrome 风格 TLS 指纹。当取值为 Chrome 133 及以上（如 `chrome_133`）时，h2 ALPS 扩展 codepoint 切换为 `0x44cd`；较旧版本与 `chrome_auto` 保持历史 `0x4469` codepoint。
 
-非空且不以小写 `chrome` 开头的值会在启动时记录 warning。
+非空且不以小写 `chrome` 开头的值会在启动时记录 warning，并使用默认配置。
 
 ### bootstrap_resolver
 

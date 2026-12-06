@@ -69,13 +69,16 @@ pub(super) fn vmess_cipher_alias(
     })
 }
 
-pub(super) fn tuic_relay_alias(mapping: &Mapping) -> Result<Option<()>, &'static str> {
+pub(super) fn tuic_relay_alias(
+    mapping: &Mapping,
+) -> Result<Option<Option<&'static str>>, &'static str> {
     parsed_alias(
         mapping,
         &["udp-relay-mode", "udp_relay_mode"],
         |value| match text(value)?.as_deref().map(str::trim) {
-            None => Ok(None),
-            Some("" | "native") => Ok(Some(())),
+            None | Some("") => Ok(None),
+            Some("native") => Ok(Some(None)),
+            Some("quic") => Ok(Some(Some("quic"))),
             Some(_) => Err("unsupported TUIC UDP relay mode"),
         },
     )
@@ -139,6 +142,22 @@ pub(in crate::subscription) fn duration_secs(value: &Value) -> Result<u64, &'sta
     }
 }
 
+pub(in crate::subscription) fn duration_range_secs(
+    value: &Value,
+) -> Result<(u64, Option<u64>), &'static str> {
+    if let Value::String(raw) = value
+        && let Some((min, max)) = raw.split_once('-')
+    {
+        let min = duration_secs(&Value::String(min.trim().to_owned()))?;
+        let max = duration_secs(&Value::String(max.trim().to_owned()))?;
+        if max < min {
+            return Err("duration range max must not be less than min");
+        }
+        return Ok((min, Some(max)));
+    }
+    duration_secs(value).map(|secs| (secs, None))
+}
+
 pub(super) fn duration_alias(
     mapping: &Mapping,
     keys: &[&str],
@@ -146,6 +165,16 @@ pub(super) fn duration_alias(
     parsed_alias(mapping, keys, |value| match value {
         Value::Null => Ok(None),
         value => duration_secs(value).map(Some),
+    })
+}
+
+pub(super) fn duration_range_alias(
+    mapping: &Mapping,
+    keys: &[&str],
+) -> Result<Option<(u64, Option<u64>)>, &'static str> {
+    parsed_alias(mapping, keys, |value| match value {
+        Value::Null => Ok(None),
+        value => duration_range_secs(value).map(Some),
     })
 }
 
@@ -167,14 +196,14 @@ pub(super) fn rate_alias(mapping: &Mapping, keys: &[&str]) -> Result<Option<u32>
     parsed_alias(mapping, keys, rate_mbps)
 }
 
-fn list_text(value: &Value) -> Result<Option<String>, &'static str> {
+fn list_text_with_sep(value: &Value, sep: char) -> Result<Option<String>, &'static str> {
     match value {
         Value::Null => Ok(None),
         Value::Sequence(values) => {
             let mut joined = String::new();
             for (index, value) in values.iter().enumerate() {
                 if index != 0 {
-                    joined.push(',');
+                    joined.push(sep);
                 }
                 if let Some(value) = text(value)? {
                     joined.push_str(&value);
@@ -187,7 +216,16 @@ fn list_text(value: &Value) -> Result<Option<String>, &'static str> {
 }
 
 pub(super) fn list_alias(mapping: &Mapping, keys: &[&str]) -> Result<Option<String>, &'static str> {
-    parsed_alias(mapping, keys, list_text)
+    parsed_alias(mapping, keys, |value| list_text_with_sep(value, ','))
+}
+
+pub(super) fn newline_list_alias(
+    mapping: &Mapping,
+    keys: &[&str],
+) -> Result<Option<String>, &'static str> {
+    parsed_alias(mapping, keys, |value| {
+        Ok(list_text_with_sep(value, '\n')?.filter(|s| !s.trim().is_empty()))
+    })
 }
 
 pub(super) fn alpn_list(value: &Value) -> Result<Vec<String>, &'static str> {
@@ -228,7 +266,7 @@ fn port_hopping_claim(value: &Value) -> Result<Option<PortHoppingClaim>, &'stati
         Value::Sequence(values) if values.is_empty() => return Ok(None),
         _ => {}
     }
-    let Some(raw) = list_text(value)? else {
+    let Some(raw) = list_text_with_sep(value, ',')? else {
         return Ok(None);
     };
     let mut normalized = String::new();

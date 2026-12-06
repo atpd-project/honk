@@ -1112,7 +1112,14 @@ fn test_hysteria2_auth_and_obfs_params() {
         Some("20000-20010,30000")
     );
     assert_eq!(node.hysteria2().unwrap().hop_interval, Some(15));
+    assert_eq!(node.hysteria2().unwrap().hop_interval_max, None);
     assert_eq!(node.tls().unwrap().pin_sha256.as_deref(), Some("aabbcc"));
+
+    let range =
+        Node::from_share_link("hysteria2://pass@example.com:443/?mport=20000-20010&mhop=10-25")
+            .unwrap();
+    assert_eq!(range.hysteria2().unwrap().hop_interval, Some(10));
+    assert_eq!(range.hysteria2().unwrap().hop_interval_max, Some(25));
 }
 
 #[test]
@@ -2066,6 +2073,7 @@ fn shadowrocket_vmess_uot_requires_explicit_encoding() {
     for (query, uot, udp) in [
         ("udp=1", false, false),
         ("packetEncoding=none", false, false),
+        ("packetEncoding=xudp", false, true),
         ("packetEncoding=uot-v2", true, true),
         ("packetEncoding=uot-v2&udp=1&udp=1", true, true),
         ("packetEncoding=uot-v2&udp=1&udp=true", true, true),
@@ -2082,7 +2090,6 @@ fn shadowrocket_vmess_uot_requires_explicit_encoding() {
         );
     }
     for query in [
-        "packetEncoding=xudp",
         "packetEncoding=auto",
         "udp=2",
         "udp=1&udp=0",
@@ -2172,8 +2179,8 @@ fn shadowrocket_vmess_rejects_bad_authorities_and_conflicts() {
         "security=reality",
         "security=reality&encryption=auto",
         "tls=1&pbk=active-reality-key",
-        "encryption=chacha20-poly1305",
-        "scy=none",
+        "encryption=aes-128-cfb",
+        "scy=aes-128-cfb",
     ] {
         assert!(
             Node::from_share_link(&format!("vmess://{}?{query}", b64(valid))).is_err(),
@@ -2551,6 +2558,13 @@ fn c12_vmess_cipher_claims_resolve_before_assignment() {
         ("", "auto", Some("auto")),
         ("AUTO", "auto", Some("auto")),
         ("aes-128-gcm", "AES-128-GCM", Some("aes-128-gcm")),
+        (
+            "chacha20-ietf-poly1305",
+            "chacha20-poly1305",
+            Some("chacha20-poly1305"),
+        ),
+        ("none", "NONE", Some("none")),
+        ("zero", "ZERO", Some("zero")),
         ("", "", None),
     ] {
         let mut fixture: serde_json::Value =
@@ -2610,8 +2624,16 @@ fn c13_tuic_relay_claims_cannot_be_discarded() {
             control.outbound
         );
     }
+    let quic_node = Node::from_share_link(&format!(
+        "{link}?udp-relay-mode=quic&reduce-rtt=1&heartbeat=20s"
+    ))
+    .unwrap();
+    let tuic = quic_node.tuic().unwrap();
+    assert_eq!(tuic.udp_relay_mode.as_deref(), Some("quic"));
+    assert!(tuic.zero_rtt);
+    assert_eq!(tuic.heartbeat_interval, Some(20));
+
     for query in [
-        "udp-relay-mode=quic",
         "udp_relay_mode=unknown",
         "udp-relay-mode=quic&udp-relay-mode=native",
     ] {

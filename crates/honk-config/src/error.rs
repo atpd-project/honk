@@ -142,7 +142,7 @@ impl DetailedConfigError {
                 "unsupported VMess cipher" | "conflicting VMess cipher aliases" => Some((
                     "invalid-config-value",
                     SettingPath::new("nodes").field("encryption"),
-                    "VMess cipher must be auto or aes-128-gcm; aliases must agree",
+                    "VMess cipher must be auto, aes-128-gcm, chacha20-poly1305, none, or zero; aliases must agree",
                 )),
                 "unsupported stream transport"
                 | "conflicting stream transport aliases"

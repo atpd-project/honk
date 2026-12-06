@@ -70,7 +70,7 @@ impl GenerationRuntime {
     ) -> ProtocolRuntime {
         match self {
             Self::None => ProtocolRuntime::None,
-            Self::AnyTls => ProtocolRuntime::AnyTls(AnyTlsRuntime::new()),
+            Self::AnyTls => ProtocolRuntime::AnyTls(AnyTlsRuntime::from_node(node)),
             #[cfg(any(feature = "rprx", test))]
             Self::Vless => ProtocolRuntime::Vless(VlessRuntime::new(
                 node.vless().expect("VLESS runtime requires VLESS config"),
@@ -326,14 +326,26 @@ impl TlsConnectorSlot {
 #[derive(Debug)]
 pub struct AnyTlsRuntime {
     pub(crate) pool: Arc<crate::proxy::anytls::AnyTlsPool>,
+    padding_error: Option<String>,
     tls: TlsConnectorSlot,
 }
 
 impl AnyTlsRuntime {
-    fn new() -> Self {
-        Self {
-            pool: Arc::new(crate::proxy::anytls::AnyTlsPool::new()),
-            tls: TlsConnectorSlot::default(),
+    fn from_node(node: &Node) -> Self {
+        let raw = node
+            .anytls()
+            .and_then(|config| config.padding_scheme.as_deref());
+        match crate::proxy::anytls::AnyTlsPool::with_padding_scheme(raw) {
+            Ok(pool) => Self {
+                pool: Arc::new(pool),
+                padding_error: None,
+                tls: TlsConnectorSlot::default(),
+            },
+            Err(error) => Self {
+                pool: Arc::new(crate::proxy::anytls::AnyTlsPool::new()),
+                padding_error: Some(error.to_string()),
+                tls: TlsConnectorSlot::default(),
+            },
         }
     }
 }
@@ -605,6 +617,9 @@ impl NodeRuntime {
         let ProtocolRuntime::AnyTls(runtime) = &self.runtime else {
             anyhow::bail!("node '{}' has no AnyTLS runtime", self.node.name);
         };
+        if let Some(err) = &runtime.padding_error {
+            anyhow::bail!("{err}");
+        }
         Ok(Arc::clone(&runtime.pool))
     }
 

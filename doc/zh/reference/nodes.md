@@ -28,8 +28,8 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `host` | string | `""` | 显式服务端主机；否则 `Node::host()` 从 `address` 派生。 |
 | `port` | u16 | `0` | 服务端端口；URL 形链接省略端口时使用 `443`，v2rayN VMess 载荷则必须带有效端口。 |
 | `username` / `password` | string? | `null` | 协议凭据；扁平 VMess 和 VLESS 从 `password` 读取用户 UUID。 |
-| `encryption` | string? | `null` | SS/VMess 加密方式或 VLESS Encryption 客户端字符串；Shadowsocks 省略时在拨号阶段回退到 `aes-128-gcm`。见 [Encryption](#encryption)。 |
-| `packet_encoding` | `VlessUdpEncoding` | VLESS 为 `auto` | VLESS 回退编码：`auto`、`native`、`xudp` 或 `uot-v2`；规范 URI 的 `packetEncoding=none` 映射为 `native`。 |
+| `encryption` | string? | `null` | SS 加密方式、VMess 加密方式（`auto`、`aes-128-gcm`、`chacha20-poly1305`、`none`、`zero`）或 VLESS Encryption 客户端字符串；Shadowsocks 省略时在拨号阶段回退到 `aes-128-gcm`。见 [Encryption](#encryption)。 |
+| `packet_encoding` | string / `VlessUdpEncoding` | VLESS 为 `auto` / VMess 省略 | VLESS 回退编码（`auto`、`native`、`xudp`、`uot-v2`）或 VMess UDP 编码（`native` = `CMD_UDP`、`xudp` = `CMD_MUX`）；规范 URI 的 `packetEncoding=none` 映射为 `native`。 |
 | `multiplex` | `VlessMultiplex` | VLESS 为 `{"protocol":"off"}` | VLESS carrier 选择：`off`、`h2` 或 `xray`；形态见 [VLESS UDP 与多路复用](#vless-udp-and-multiplexing)。 |
 | `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 插件名称与参数。目前仅在 Shadowsocks TCP 上执行 `simple-obfs`（`obfs` / `obfs-local` / `simple-obfs`，支持 `http` 与 `tls` 模式）；其他不支持的插件会在订阅导入时跳过并在拨号阶段拒绝。 |
 | `transport` | string | `"tcp"` | 流传输：空值或 `tcp`、`ws`、`grpc`，或输入 `splithttp` 规范化成的 `xhttp`；见[流传输](#流传输)。 |
@@ -52,7 +52,7 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `xhttp` | object? | 省略 | 扁平结构化输入与输出中的规范 XHTTP 参数。见 [`xhttp`](#xhttp)。 |
 | `hy2_auth` / `hy2_obfs` | string? | `null` | Hysteria2 认证与 salamander 密码。 |
 | `hy2_up_mbps` / `hy2_down_mbps` | u32? | `null` | Hysteria2 brutal 发送端与接收端带宽提示。 |
-| `hy2_port_hopping` / `hy2_hop_interval` | string? / u64? | `null` | Hysteria2 `mport` 端口列表与 `mhop` 跳跃秒数。见 [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval)。 |
+| `hy2_port_hopping` / `hy2_hop_interval` / `hy2_hop_interval_max` | string? / u64? / u64? | `null` | Hysteria2 `mport` 端口列表与 `mhop` 跳跃秒数区间（`[hop_interval, hop_interval_max]`）。见 [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval)。 |
 | `hy2_init_stream_recv_window` / `hy2_init_conn_recv_window` | u64? | `null` | Hysteria2 QUIC 接收窗口。见 [`hy2_init_stream_recv_window` / `hy2_init_conn_recv_window`](#hy2_init_stream_recv_window--hy2_init_conn_recv_window)。 |
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 专用的 `quic_disable_mtu_discovery` 兼容别名。两个布尔值冲突时，honk 拒绝该节点。值为 `true` 时输出两个键。值为 `false` 时，JSON 和 YAML 只输出值为 `null` 的旧键，TOML 省略两个键。 |
 | `quic_disable_mtu_discovery` | bool | `false`（输出时省略） | 关闭 Hysteria2、TUIC 和 Juicity 的 QUIC 路径 MTU 发现。 |
@@ -60,19 +60,23 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `tls_pin_sha256` | string? | `null` | 来自 `pinSHA256` 或 `pin_sha256` 的叶证书 SHA-256 pin。见 [`tls_pin_sha256`](#tls_pin_sha256)。 |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC 凭据；扁平字段须与 `username` / `password` 一致。 |
 | `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` 与逗号分隔的 `alpn`；见 [TUIC 与 Juicity](#tuic-与-juicity)。 |
+| `tuic_udp_relay_mode` / `tuic_zero_rtt` / `tuic_heartbeat_interval` | string? / bool / u64? | 省略 | TUIC UDP 中继模式（`native` 或 `quic` UDP-over-stream）、QUIC 0-RTT early-data 建连与心跳间隔（秒，默认 10 秒）。 |
 | `tuic_init_stream_recv_window` / `tuic_init_conn_recv_window` | u64? | `null` | TUIC QUIC 接收窗口；有效默认值为 8 MiB / 8 MiB，conn 窗口自动增长至最多 32 MiB。 |
 | `juicity_uuid` / `juicity_password` | string? | `null` | Juicity 凭据；扁平字段须与 `username` / `password` 一致。 |
 | `anytls_password` | string? | `null` | 从链接 userinfo 复制的 AnyTLS secret。 |
 | `anytls_min_idle_session` | usize? | `null` | 来自 `min_idle_session` 的空闲 session 目标下限；有效默认值 `0`，受八条 session 的池上限约束。 |
 | `anytls_idle_session_check_interval` | u64? | `null` | 解析后的 `idle_session_check_interval` 秒数；当前运行时 janitor 周期仍固定为 30 秒。 |
 | `anytls_idle_session_timeout` | u64? | `null` | 来自 `idle_session_timeout` 的空闲驱逐；有效默认值 30 秒。 |
+| `anytls_padding_scheme` / `anytls_disable_reuse` | string? / bool | 省略 | 可选的 AnyTLS 自定义初始 padding 方案（`stop=...`）与单连接不复用模式（`disable_reuse`）。 |
 | `hops` | string[] | 省略 | 链式节点从入口到出口的各跳节点名。其他协议携带非空列表时，honk 会移除该列表并发出警告。 |
 | `snell_psk` | string? | `null` | Snell 预共享密钥；`password` 的扁平别名。 |
 | `snell_version` | u8? | `null` | Snell 协议版本 3–6；有效默认值 4（v5 使用 v4 TCP 线格式）。支持通过 TCP 进行 UDP 转发；`network` 如 AnyTLS 一样控制 UDP 能力。 |
+| `snell_cipher` | string? | 省略 | Snell v3 加密方式：`aes-128-gcm`、`aes-256-gcm` 或 `chacha20-ietf-poly1305`。 |
+| `snell_userkey` | string? | 省略 | 可选的 Snell 每用户认证 key（1–255 字节）。 |
 | `snell_mode` | string? | `null` | Snell v6 记录分帧 `default`、`unshaped` 或 `unsafe-raw`；仅在版本 6 时有效，有效默认值 `default`。 |
 | `snell_reuse` | bool? | `null` | 针对 TCP 的 CommandConnectV2 连接复用，仅限 v4+；每个节点保留空闲连接（最多 10 个，空闲 15 秒，v6 为 60 秒）；UDP 始终使用新建连接。 |
 | `snell_obfs` | string? | `null` | simple-obfs 模式 `http` 或 `tls`，包装 TCP 连接（TCP、UDP 与复用连接）；仅限 v3–v5。Surge 官方 `snell-server` 不接受 honk 及其他开源客户端（mihomo、opensnell）的 `tls` 模式，请改用 `http`。 |
-| `snell_obfs_host` | string? | `null` | obfs 的 HTTP `Host` 头或 TLS SNI；须同时设置 `snell_obfs`；默认使用服务器地址。 |
+| `snell_obfs_host` / `snell_obfs_uri` | string? | `null` / 省略 | obfs 的 HTTP `Host` 头或 TLS SNI，以及 `obfs = http` 时的请求路径（`/` 开头）；`snell_obfs_host` 须同时设置 `snell_obfs`；默认使用服务器地址。 |
 | `mark` | u32? | `null` | 结构化模型中的出站 `SO_MARK`；不是 dae 分享链接查询参数。 |
 | `tags` | string[] | `[]` | 分类元数据；不是 dae 分享链接查询参数。 |
 | `subscription_id` / `group_id` | UUID? | `null` | 导入与运行时归属元数据。 |
@@ -212,7 +216,7 @@ TUIC 和 Juicity 会移除 `hy2_disable_mtu_discovery`。非 QUIC 协议会移�
 
 VMess 加密方式接受 `auto` 和 `aes-128-gcm`，忽略大小写并存储为小写；空的可选声明使用默认值。所有加密方式来源必须在赋值前比较一致，包括：JSON 里的 `scy` 和 `security`；编码分享链接里的 `encryption`、`scy`，以及表示加密方式的 `security`；订阅支持的加密方式别名。值不受支持或彼此冲突时，节点被拒绝。编码分享链接中的 `security=none` 和 `security=tls` 仍控制 TLS，不表示加密方式。记录格式的位置参数仍是低优先级备用值。
 
-TUIC 分享链接和订阅的转发模式只接受未指定、空值或 `native`。即使存在有效别名，不支持的 `udp-relay-mode`/`udp_relay_mode` 仍会使条目被拒绝。
+TUIC 分享链接和订阅的转发模式接受未指定、空值、`native` 或 `quic`（`udp-relay-mode` / `udp_relay_mode`）。存在冲突或不支持的转发模式声明仍会使条目被拒绝。
 
 | Hysteria2 来源 | 混淆规则 |
 | --- | --- |

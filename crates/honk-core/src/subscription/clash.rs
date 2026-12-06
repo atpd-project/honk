@@ -11,12 +11,16 @@ use honk_config::options::vocab::{optional_flow, packet_network, xhttp_stream_tr
 use honk_config::types::NodeProtocol;
 use serde_yaml::Mapping;
 
-pub(super) use self::fields::duration_secs as parse_feed_duration_secs;
 use self::fields::{
     active as yaml_active, active_for_key as yaml_active_for_key, bool_alias as yaml_bool_alias,
-    duration_alias as yaml_duration_alias, list_alias as yaml_list_alias, optional_text_alias,
-    port_hopping_alias, rate_alias as yaml_rate_alias, text as yaml_text,
-    text_alias as yaml_text_alias, u64_alias as yaml_u64_alias,
+    duration_alias as yaml_duration_alias, duration_range_alias as yaml_duration_range_alias,
+    list_alias as yaml_list_alias, newline_list_alias, optional_text_alias, port_hopping_alias,
+    rate_alias as yaml_rate_alias, text as yaml_text, text_alias as yaml_text_alias,
+    u64_alias as yaml_u64_alias,
+};
+pub(super) use self::fields::{
+    duration_range_secs as parse_feed_duration_range_secs,
+    duration_secs as parse_feed_duration_secs,
 };
 use super::yaml_value;
 
@@ -207,12 +211,15 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         ),
         "encryption settings are unsupported for this protocol",
     )?;
+    if !matches!(protocol, NodeProtocol::VLess | NodeProtocol::VMess)
+        && has_active_for_key(mapping, &["packet-encoding", "packet_encoding"])
+    {
+        return Err("packet encoding is unsupported for this protocol");
+    }
     if protocol != NodeProtocol::VLess
         && has_active_for_key(
             mapping,
             &[
-                "packet-encoding",
-                "packet_encoding",
                 "packet-addr",
                 "packet_addr",
                 "xudp",
@@ -266,6 +273,10 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
             "hop-interval",
             "hop_interval",
             "mhop",
+            "hop-interval-max",
+            "hop_interval_max",
+            "mhop-max",
+            "mhop_max",
         ],
         protocol == NodeProtocol::Hysteria2,
         "Hysteria2 options are unsupported for this protocol",
@@ -338,6 +349,18 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             config.uuid = yaml_text_alias(mapping, &["uuid"])?.or(password);
             config.encryption = fields::vmess_cipher_alias(mapping, &["encryption", "cipher"])?;
             config.udp_over_tcp = options::parse_uot(mapping, NodeProtocol::VMess)?;
+            if let Some(raw_encoding) =
+                yaml_text_alias(mapping, &["packet-encoding", "packet_encoding"])?
+            {
+                let encoding =
+                    honk_config::options::vocab::vmess_packet_encoding([raw_encoding.as_str()])?;
+                if let Some(encoding) = encoding {
+                    if config.udp_over_tcp {
+                        return Err("unsupported VMess packet-encoding with udp-over-tcp");
+                    }
+                    config.packet_encoding = Some(encoding.to_owned());
+                }
+            }
             if config.udp_over_tcp
                 && yaml_u64_alias(mapping, &["alterId", "alter_id", "alter-id"])?
                     .is_some_and(|id| id != 0)
@@ -399,12 +422,23 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             )?;
             config.idle_session_timeout =
                 yaml_duration_alias(mapping, &["idle-session-timeout", "idle_session_timeout"])?;
+            config.padding_scheme =
+                newline_list_alias(mapping, &["padding-scheme", "padding_scheme"])?;
+            config.disable_reuse =
+                yaml_bool_alias(mapping, &["disable-reuse", "disable_reuse"])?.unwrap_or(false);
         }
         OutboundConfig::Snell(config) => {
             config.psk = yaml_text_alias(mapping, &["psk"])?.or(password);
             config.version = yaml_u64_alias(mapping, &["version"])?
                 .map(|v| u8::try_from(v).map_err(|_| "Snell version must be 3, 4, 5, or 6"))
                 .transpose()?;
+            config.cipher = yaml_text_alias(mapping, &["cipher"])?
+                .as_deref()
+                .map(|value| honk_config::options::vocab::snell_cipher([value]))
+                .transpose()?
+                .flatten()
+                .map(str::to_owned);
+            config.userkey = yaml_text_alias(mapping, &["userkey", "user-key", "user_key"])?;
             config.mode = yaml_text_alias(mapping, &["mode"])?;
             config.reuse = yaml_bool_alias(mapping, &["reuse"])?;
 
@@ -436,6 +470,18 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
                                 }
                             }
                             _ => None,
+                        };
+                        config.obfs_uri = match yaml_value(opts, "uri") {
+                            None | Some(serde_yaml::Value::Null) => None,
+                            Some(serde_yaml::Value::String(uri)) => {
+                                let trimmed = uri.trim();
+                                if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(trimmed.to_string())
+                                }
+                            }
+                            Some(_) => return Err("Snell obfs-opts.uri must be a string"),
                         };
                     }
                 }
@@ -798,7 +844,8 @@ fn apply_quic(
             return Err("unsupported fixed QUIC ALPN");
         }
     }
-    if fields::tuic_relay_alias(mapping)?.is_some() && protocol != NodeProtocol::Tuic {
+    let tuic_relay_mode = fields::tuic_relay_alias(mapping)?;
+    if tuic_relay_mode.is_some() && protocol != NodeProtocol::Tuic {
         return Err("unsupported TUIC UDP relay mode");
     }
     if protocol == NodeProtocol::Juicity {
@@ -821,8 +868,28 @@ fn apply_quic(
                 &["down", "download-bandwidth", "down-speed", "down_mbps"],
             )?;
             config.port_hopping = port_hopping_alias(mapping)?;
-            config.hop_interval =
-                yaml_duration_alias(mapping, &["hop-interval", "hop_interval", "mhop"])?;
+            let hop_range =
+                yaml_duration_range_alias(mapping, &["hop-interval", "hop_interval", "mhop"])?;
+            let explicit_max = yaml_duration_alias(
+                mapping,
+                &[
+                    "hop-interval-max",
+                    "hop_interval_max",
+                    "mhop-max",
+                    "mhop_max",
+                ],
+            )?;
+            let (hop_min, range_max) = match hop_range {
+                Some((min, max)) => (Some(min), max),
+                None => (None, None),
+            };
+            if let (Some(rm), Some(em)) = (range_max, explicit_max)
+                && rm != em
+            {
+                return Err("conflicting Hysteria2 hop interval max aliases");
+            }
+            config.hop_interval = hop_min;
+            config.hop_interval_max = explicit_max.or(range_max);
             config.init_stream_recv_window = yaml_u64_alias(mapping, STREAM_WINDOW_KEYS)?;
             config.init_conn_recv_window = yaml_u64_alias(mapping, CONN_WINDOW_KEYS)?;
         }
@@ -838,6 +905,24 @@ fn apply_quic(
             )?;
             config.alpn = yaml_list_alias(mapping, &["alpn"])?
                 .or_else(|| tuic_default_alpn.map(str::to_owned));
+            config.udp_relay_mode = tuic_relay_mode.flatten().map(str::to_owned);
+            config.zero_rtt = yaml_bool_alias(
+                mapping,
+                &[
+                    "reduce-rtt",
+                    "reduce_rtt",
+                    "zero-rtt",
+                    "zero_rtt",
+                    "zero-rtt-handshake",
+                    "zero_rtt_handshake",
+                ],
+            )?
+            .unwrap_or(false);
+            config.heartbeat_interval = yaml_duration_alias(
+                mapping,
+                &["heartbeat", "heartbeat-interval", "heartbeat_interval"],
+            )?
+            .filter(|secs| *secs > 0);
             config.init_stream_recv_window = yaml_u64_alias(mapping, STREAM_WINDOW_KEYS)?;
             config.init_conn_recv_window = yaml_u64_alias(mapping, CONN_WINDOW_KEYS)?;
         }

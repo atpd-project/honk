@@ -176,6 +176,17 @@ impl Node {
                         .and_then(|cipher| cipher.ok_or("unsupported VMess cipher"))
                         .map_err(|message| invalid(Some("encryption"), message))?;
                 }
+                if config.packet_encoding.is_some() {
+                    if config.udp_over_tcp {
+                        return Err(invalid(
+                            Some("packet_encoding"),
+                            "VMess packet_encoding conflicts with udp_over_tcp",
+                        ));
+                    }
+                    crate::options::vocab::vmess_packet_encoding(config.packet_encoding.as_deref())
+                        .and_then(|encoding| encoding.ok_or("unsupported VMess packet encoding"))
+                        .map_err(|message| invalid(Some("packet_encoding"), message))?;
+                }
                 config.uuid.as_deref()
             }
             OutboundConfig::Vless(config) => {
@@ -219,6 +230,15 @@ impl Node {
                         "hopping ports must be nonzero, valid ranges, and nonrepeating",
                     ));
                 }
+                if let Some(max) = config.hop_interval_max {
+                    let min = config.hop_interval.unwrap_or(5);
+                    if max < min {
+                        return Err(invalid(
+                            Some("hy2_hop_interval_max"),
+                            "hop_interval_max must not be less than hop_interval",
+                        ));
+                    }
+                }
                 return self.validate_protocol_inner();
             }
             OutboundConfig::Snell(config) => {
@@ -232,6 +252,25 @@ impl Node {
                     return Err(invalid(
                         Some("snell_version"),
                         "snell: version must be 3, 4, 5, or 6",
+                    ));
+                }
+                if let Some(cipher) = &config.cipher {
+                    crate::options::vocab::snell_cipher([cipher.as_str()])
+                        .and_then(|normalized| normalized.ok_or("snell: cipher must not be empty"))
+                        .map_err(|msg| invalid(Some("snell_cipher"), msg))?;
+                    if config.version != Some(3) {
+                        return Err(invalid(
+                            Some("snell_cipher"),
+                            "snell: cipher is only supported with version 3",
+                        ));
+                    }
+                }
+                if let Some(userkey) = &config.userkey
+                    && (userkey.is_empty() || userkey.len() > 255)
+                {
+                    return Err(invalid(
+                        Some("snell_userkey"),
+                        "snell: userkey must be 1..=255 bytes",
                     ));
                 }
                 if config.mode.is_some() && config.version != Some(6) {
@@ -270,6 +309,20 @@ impl Node {
                     && !super::is_valid_obfs_host(host)
                 {
                     return Err(invalid(Some("snell_obfs_host"), "snell: invalid obfs host"));
+                }
+                if let Some(uri) = &config.obfs_uri {
+                    if config.obfs.as_deref() != Some("http") {
+                        return Err(invalid(
+                            Some("snell_obfs_uri"),
+                            "snell: obfs_uri requires obfs = http",
+                        ));
+                    }
+                    if !super::is_valid_obfs_uri(uri) {
+                        return Err(invalid(
+                            Some("snell_obfs_uri"),
+                            "snell: invalid obfs URI (must start with '/' and omit control/whitespace)",
+                        ));
+                    }
                 }
                 return self.validate_protocol_inner();
             }
@@ -312,6 +365,28 @@ impl Node {
         }
         if let Some(config) = self.vless() {
             config.validate_fields()?;
+        }
+        if let OutboundConfig::Tuic(config) = &self.outbound {
+            if let Some(mode) = config.udp_relay_mode.as_deref()
+                && !matches!(mode, "native" | "quic")
+            {
+                return Err(ValidationFailure::new(
+                    Some("tuic_udp_relay_mode"),
+                    "tuic: udp_relay_mode must be native or quic",
+                ));
+            }
+            if config.heartbeat_interval == Some(0) {
+                return Err(ValidationFailure::new(
+                    Some("tuic_heartbeat_interval"),
+                    "tuic: heartbeat interval must be positive",
+                ));
+            }
+        }
+        if let OutboundConfig::AnyTls(config) = &self.outbound
+            && let Some(scheme) = config.padding_scheme.as_deref()
+        {
+            validate_anytls_padding_scheme(scheme)
+                .map_err(|msg| ValidationFailure::new(Some("anytls_padding_scheme"), msg))?;
         }
         let Some(tls) = self.tls() else { return Ok(()) };
         tls.validate_alpn()?;
@@ -363,6 +438,32 @@ impl Node {
         }
         Ok(())
     }
+}
+
+fn validate_anytls_padding_scheme(raw: &str) -> Result<(), &'static str> {
+    let mut stop = None;
+    let mut packet0 = None;
+    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some((key, value)) = line.split_once('=') else {
+            return Err("anytls: padding_scheme lines must be key=value");
+        };
+        if key == "stop" {
+            stop = Some(
+                value
+                    .parse::<u32>()
+                    .map_err(|_| "anytls: padding_scheme stop must be an unsigned integer")?,
+            );
+        } else if key == "0" {
+            packet0 = Some(value);
+        }
+    }
+    if stop.is_none() {
+        return Err("anytls: padding_scheme requires stop=<count>");
+    }
+    if packet0.is_some_and(|v| v.split(',').next().is_some_and(|p| p == "c")) {
+        return Err("anytls: padding_scheme packet 0 cannot start with check mark");
+    }
+    Ok(())
 }
 
 fn validate_chain_length(length: usize) -> Result<(), ValidationFailure> {

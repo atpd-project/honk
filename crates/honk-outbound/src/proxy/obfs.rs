@@ -16,6 +16,7 @@ pub struct HttpObfs<S> {
     inner: S,
     host: String,
     port: u16,
+    uri: String,
 
     first_request: bool,
     write_buf: Vec<u8>,
@@ -30,16 +31,27 @@ pub struct HttpObfs<S> {
 
 impl<S> HttpObfs<S> {
     pub fn new(inner: S, host: String, port: u16) -> io::Result<Self> {
+        Self::new_with_uri(inner, host, port, "/".to_owned())
+    }
+
+    pub fn new_with_uri(inner: S, host: String, port: u16, uri: String) -> io::Result<Self> {
         if !honk_config::node::is_valid_obfs_host(&host) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "simple-obfs: invalid host (empty, over 253 bytes, or contains whitespace/control bytes)",
             ));
         }
+        if !honk_config::node::is_valid_obfs_uri(&uri) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "simple-obfs: invalid obfs URI (must start with '/' and omit whitespace/control bytes)",
+            ));
+        }
         Ok(Self {
             inner,
             host,
             port,
+            uri,
             first_request: true,
             write_buf: Vec::new(),
             write_buf_off: 0,
@@ -52,11 +64,11 @@ impl<S> HttpObfs<S> {
     }
 
     fn build_request(&self, body: &[u8]) -> Vec<u8> {
-        build_http_request(&self.host, self.port, body)
+        build_http_request(&self.host, self.port, &self.uri, body)
     }
 }
 
-fn build_http_request(host: &str, port: u16, body: &[u8]) -> Vec<u8> {
+fn build_http_request(host: &str, port: u16, uri: &str, body: &[u8]) -> Vec<u8> {
     let mut rand_bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut rand_bytes);
     let key = base64::engine::general_purpose::STANDARD.encode(rand_bytes);
@@ -74,10 +86,10 @@ fn build_http_request(host: &str, port: u16, body: &[u8]) -> Vec<u8> {
     let ua_min = rng.next_u32() % 2;
 
     use std::io::Write;
-    let mut req = Vec::with_capacity(256 + body.len());
+    let mut req = Vec::with_capacity(256 + uri.len() + body.len());
     let _ = write!(
         req,
-        "GET / HTTP/1.1\r\n\
+        "GET {} HTTP/1.1\r\n\
          Host: {}\r\n\
          User-Agent: curl/7.{}.{}\r\n\
          Upgrade: websocket\r\n\
@@ -85,6 +97,7 @@ fn build_http_request(host: &str, port: u16, body: &[u8]) -> Vec<u8> {
          Sec-WebSocket-Key: {}\r\n\
          Content-Length: {}\r\n\
          \r\n",
+        uri,
         host_header,
         ua_maj,
         ua_min,
@@ -525,7 +538,7 @@ mod tests {
     #[test]
     fn http_request_contains_body_and_headers() {
         let body = b"hello world";
-        let req = build_http_request("example.com", 80, body);
+        let req = build_http_request("example.com", 80, "/", body);
         let s = std::str::from_utf8(&req[..req.len() - body.len()]).unwrap();
         assert!(s.starts_with("GET / HTTP/1.1\r\n"));
         assert!(s.contains("Host: example.com\r\n"));
@@ -552,9 +565,16 @@ mod tests {
 
     #[test]
     fn http_request_uses_host_port_when_not_80() {
-        let req = build_http_request("example.com", 8080, b"x");
+        let req = build_http_request("example.com", 8080, "/", b"x");
         let s = std::str::from_utf8(&req).unwrap();
         assert!(s.contains("Host: example.com:8080\r\n"));
+    }
+
+    #[test]
+    fn http_request_honors_custom_uri() {
+        let req = build_http_request("example.com", 80, "/custom/ws?k=v", b"x");
+        let s = std::str::from_utf8(&req).unwrap();
+        assert!(s.starts_with("GET /custom/ws?k=v HTTP/1.1\r\n"));
     }
 
     #[test]
@@ -566,7 +586,7 @@ mod tests {
             ("a?b", 80),
             ("a@b", 80),
         ] {
-            let req = build_http_request(host, port, b"x");
+            let req = build_http_request(host, port, "/", b"x");
             let s = std::str::from_utf8(&req).unwrap();
             assert!(
                 s.contains("\r\nHost: \r\nUser-Agent: "),
@@ -578,7 +598,7 @@ mod tests {
             ("例え.jp", "Host: 例え.jp:8443\r\n"),
             ("a_b-c.example", "Host: a_b-c.example:8443\r\n"),
         ] {
-            let req = build_http_request(host, 8443, b"x");
+            let req = build_http_request(host, 8443, "/", b"x");
             let s = std::str::from_utf8(&req).unwrap();
             assert!(s.contains(want), "{host:?}: {s:?}");
         }

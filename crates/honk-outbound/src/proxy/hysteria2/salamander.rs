@@ -58,7 +58,7 @@ impl Hy2UdpSocket {
     fn new(
         ipv6: bool,
         obfs: Option<Arc<Cipher>>,
-        hop: Option<(Arc<[u16]>, Duration)>,
+        hop: Option<(Arc<[u16]>, Duration, Duration)>,
         mtu: u16,
     ) -> io::Result<Self> {
         let socket = tokio::net::UdpSocket::from_std(crate::quic::marked_udp_socket(ipv6)?)?;
@@ -119,7 +119,7 @@ impl Hy2UdpSocket {
         Ok(Self::with_socket(
             socket,
             password.map(|p| Arc::new(Cipher::new(&p))),
-            hop,
+            hop.map(|(ports, interval)| (ports, interval, interval)),
             #[cfg(target_os = "linux")]
             batch,
         ))
@@ -128,7 +128,7 @@ impl Hy2UdpSocket {
     fn with_socket(
         socket: tokio::net::UdpSocket,
         obfs: Option<Arc<Cipher>>,
-        hop: Option<(Arc<[u16]>, Duration)>,
+        hop: Option<(Arc<[u16]>, Duration, Duration)>,
         #[cfg(target_os = "linux")] batch: Option<BatchIo>,
     ) -> Self {
         Self {
@@ -137,7 +137,9 @@ impl Hy2UdpSocket {
                 cipher,
                 send: Mutex::new(Vec::with_capacity(2048)),
             }),
-            hop: hop.map(|(ports, interval)| Mutex::new(HopState::new(ports, interval))),
+            hop: hop.map(|(ports, min, max)| {
+                Mutex::new(HopState::with_interval_range(ports, min, max))
+            }),
             #[cfg(target_os = "linux")]
             batch,
         }
@@ -356,7 +358,9 @@ impl Hy2UdpSocket {
 #[derive(Debug)]
 pub(super) struct HopState {
     ports: Arc<[u16]>,
-    interval: Duration,
+    min_interval: Duration,
+    max_interval: Duration,
+    pub(super) next_interval: Duration,
     pub(super) last_hop: Instant,
     current: Option<u16>,
     /// The connection's nominal remote port (learned from the first send).
@@ -368,10 +372,22 @@ pub(super) struct HopState {
 }
 
 impl HopState {
+    #[cfg(test)]
     pub(super) fn new(ports: Arc<[u16]>, interval: Duration) -> Self {
+        Self::with_interval_range(ports, interval, interval)
+    }
+
+    pub(super) fn with_interval_range(
+        ports: Arc<[u16]>,
+        min_interval: Duration,
+        max_interval: Duration,
+    ) -> Self {
+        let max_interval = max_interval.max(min_interval);
         Self {
             ports,
-            interval,
+            min_interval,
+            max_interval,
+            next_interval: sample_hop_interval(min_interval, max_interval),
             last_hop: Instant::now(),
             current: None,
             base: None,
@@ -387,7 +403,7 @@ impl HopState {
         }
         self.base.get_or_insert(base);
         if let Some(current) = self.current
-            && self.last_hop.elapsed() < self.interval
+            && self.last_hop.elapsed() < self.next_interval
         {
             return current;
         }
@@ -403,6 +419,7 @@ impl HopState {
             }
         };
         self.current = Some(next);
+        self.next_interval = sample_hop_interval(self.min_interval, self.max_interval);
         self.last_hop = Instant::now();
         next
     }
@@ -411,6 +428,15 @@ impl HopState {
     pub(super) fn base_port(&self) -> Option<u16> {
         self.base
     }
+}
+
+fn sample_hop_interval(min: Duration, max: Duration) -> Duration {
+    if max <= min {
+        return min;
+    }
+    let min_ms = u64::try_from(min.as_millis()).unwrap_or(u64::MAX);
+    let max_ms = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(rand::rng().random_range(min_ms..=max_ms))
 }
 
 #[derive(Debug)]
@@ -493,7 +519,7 @@ impl AsyncUdpSocket for Hy2UdpSocket {
 /// obfuscation and/or port hopping (`client.go:275-277`).
 pub(super) fn hy2_endpoint_factory(
     obfs: Option<&[u8]>,
-    hop: Option<(Arc<[u16]>, Duration)>,
+    hop: Option<(Arc<[u16]>, Duration, Duration)>,
     mtu: u16,
 ) -> impl Fn(bool) -> io::Result<Endpoint> + Send + Sync + use<> {
     let obfs = obfs.map(|password| Arc::new(Cipher::new(password)));

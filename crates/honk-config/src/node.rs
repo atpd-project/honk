@@ -182,7 +182,9 @@ impl Node {
                     Ok(Some(true))
                 )
             }),
-            OutboundConfig::Vmess(config) => config.udp_enabled(),
+            OutboundConfig::Vmess(config) => {
+                config.udp_enabled() && config.packet_encoding.as_deref() != Some("xudp")
+            }
             OutboundConfig::Vless(config) => {
                 config.multiplex == VlessMultiplex::Off
                     && config.udp_enabled()

@@ -149,6 +149,8 @@ struct FlatNode {
     #[serde(default)]
     hy2_hop_interval: Option<u64>,
     #[serde(default)]
+    hy2_hop_interval_max: Option<u64>,
+    #[serde(default)]
     tls_pin_sha256: Option<String>,
     #[serde(default)]
     hy2_init_stream_recv_window: Option<u64>,
@@ -169,6 +171,12 @@ struct FlatNode {
     #[serde(default)]
     tuic_alpn: Option<String>,
     #[serde(default)]
+    tuic_udp_relay_mode: Option<String>,
+    #[serde(default)]
+    tuic_zero_rtt: Option<bool>,
+    #[serde(default)]
+    tuic_heartbeat_interval: Option<u64>,
+    #[serde(default)]
     tuic_init_stream_recv_window: Option<u64>,
     #[serde(default)]
     tuic_init_conn_recv_window: Option<u64>,
@@ -185,9 +193,17 @@ struct FlatNode {
     #[serde(default)]
     anytls_idle_session_timeout: Option<u64>,
     #[serde(default)]
+    anytls_padding_scheme: Option<String>,
+    #[serde(default)]
+    anytls_disable_reuse: Option<bool>,
+    #[serde(default)]
     snell_psk: Option<String>,
     #[serde(default)]
     snell_version: Option<u8>,
+    #[serde(default)]
+    snell_cipher: Option<String>,
+    #[serde(default)]
+    snell_userkey: Option<String>,
     #[serde(default)]
     snell_mode: Option<String>,
     #[serde(default)]
@@ -196,6 +212,8 @@ struct FlatNode {
     snell_obfs: Option<String>,
     #[serde(default)]
     snell_obfs_host: Option<String>,
+    #[serde(default)]
+    snell_obfs_uri: Option<String>,
     #[serde(default)]
     hops: Vec<String>,
     #[serde(default)]
@@ -377,7 +395,7 @@ impl FlatNode {
             vless_mode
         );
         strip!(
-            self.protocol != NodeProtocol::VLess
+            !matches!(self.protocol, NodeProtocol::VLess | NodeProtocol::VMess)
                 && self
                     .packet_encoding
                     .is_some_and(|encoding| encoding != VlessUdpEncoding::Auto),
@@ -455,6 +473,10 @@ impl FlatNode {
         strip!(self.hy2_port_hopping.is_some() && !hy2, hy2_port_hopping);
         strip!(self.hy2_hop_interval.is_some() && !hy2, hy2_hop_interval);
         strip!(
+            self.hy2_hop_interval_max.is_some() && !hy2,
+            hy2_hop_interval_max
+        );
+        strip!(
             self.hy2_init_stream_recv_window.is_some() && !hy2,
             hy2_init_stream_recv_window
         );
@@ -483,6 +505,15 @@ impl FlatNode {
         strip!(self.tuic_password.is_some() && !tuic, tuic_password);
         strip!(self.tuic_congestion.is_some() && !tuic, tuic_congestion);
         strip!(self.tuic_alpn.is_some() && !tuic, tuic_alpn);
+        strip!(
+            self.tuic_udp_relay_mode.is_some() && !tuic,
+            tuic_udp_relay_mode
+        );
+        strip!(self.tuic_zero_rtt.is_some() && !tuic, tuic_zero_rtt);
+        strip!(
+            self.tuic_heartbeat_interval.is_some() && !tuic,
+            tuic_heartbeat_interval
+        );
         strip!(
             self.tuic_init_stream_recv_window.is_some() && !tuic,
             tuic_init_stream_recv_window
@@ -513,14 +544,25 @@ impl FlatNode {
             self.anytls_idle_session_timeout.is_some() && !anytls,
             anytls_idle_session_timeout
         );
+        strip!(
+            self.anytls_padding_scheme.is_some() && !anytls,
+            anytls_padding_scheme
+        );
+        strip!(
+            self.anytls_disable_reuse.is_some() && !anytls,
+            anytls_disable_reuse
+        );
 
         let snell = self.protocol == NodeProtocol::Snell;
         strip!(self.snell_psk.is_some() && !snell, snell_psk);
         strip!(self.snell_version.is_some() && !snell, snell_version);
+        strip!(self.snell_cipher.is_some() && !snell, snell_cipher);
+        strip!(self.snell_userkey.is_some() && !snell, snell_userkey);
         strip!(self.snell_mode.is_some() && !snell, snell_mode);
         strip!(self.snell_reuse.is_some() && !snell, snell_reuse);
         strip!(self.snell_obfs.is_some() && !snell, snell_obfs);
         strip!(self.snell_obfs_host.is_some() && !snell, snell_obfs_host);
+        strip!(self.snell_obfs_uri.is_some() && !snell, snell_obfs_uri);
 
         if !dropped.is_empty() {
             diagnostics.push(DetailedDiagnostic::warning(
@@ -624,7 +666,7 @@ impl FlatNode {
                     semantic_error(
                         source,
                         setting.clone().field("encryption"),
-                        "VMess cipher must be auto or aes-128-gcm; aliases must agree",
+                        "VMess cipher must be auto, aes-128-gcm, chacha20-poly1305, none, or zero; aliases must agree",
                     )
                 })?
                 .map(str::to_owned);
@@ -676,6 +718,18 @@ impl FlatNode {
                 })
             }
             NodeProtocol::VMess => {
+                let packet_encoding = match flat.packet_encoding.take() {
+                    None | Some(VlessUdpEncoding::Auto) => None,
+                    Some(VlessUdpEncoding::Native) => Some("native".to_owned()),
+                    Some(VlessUdpEncoding::Xudp) => Some("xudp".to_owned()),
+                    Some(VlessUdpEncoding::UotV2) => {
+                        return Err(semantic_error(
+                            source,
+                            setting.clone().field("packet_encoding"),
+                            "VMess UoT v2 must use udp_over_tcp",
+                        ));
+                    }
+                };
                 let transport = flat.take_transport();
                 let tls = flat.take_tls();
                 OutboundConfig::Vmess(VmessConfig {
@@ -683,6 +737,7 @@ impl FlatNode {
                     encryption: flat.encryption.take(),
                     network: flat.network.take(),
                     udp_over_tcp: flat.udp_over_tcp,
+                    packet_encoding,
                     transport,
                     tls,
                 })
@@ -712,6 +767,7 @@ impl FlatNode {
                 down_mbps: flat.hy2_down_mbps,
                 port_hopping: flat.hy2_port_hopping.take(),
                 hop_interval: flat.hy2_hop_interval,
+                hop_interval_max: flat.hy2_hop_interval_max,
                 init_stream_recv_window: flat.hy2_init_stream_recv_window,
                 init_conn_recv_window: flat.hy2_init_conn_recv_window,
                 quic: flat.take_quic(),
@@ -721,6 +777,9 @@ impl FlatNode {
                 password: flat.tuic_password.take(),
                 congestion: flat.tuic_congestion.take(),
                 alpn: flat.tuic_alpn.take(),
+                udp_relay_mode: flat.tuic_udp_relay_mode.take(),
+                zero_rtt: flat.tuic_zero_rtt.unwrap_or(false),
+                heartbeat_interval: flat.tuic_heartbeat_interval,
                 init_stream_recv_window: flat.tuic_init_stream_recv_window,
                 init_conn_recv_window: flat.tuic_init_conn_recv_window,
                 quic: flat.take_quic(),
@@ -738,18 +797,36 @@ impl FlatNode {
                     min_idle_session: flat.anytls_min_idle_session,
                     idle_session_check_interval: flat.anytls_idle_session_check_interval,
                     idle_session_timeout: flat.anytls_idle_session_timeout,
+                    padding_scheme: flat.anytls_padding_scheme.take(),
+                    disable_reuse: flat.anytls_disable_reuse.unwrap_or(false),
                     tls,
                 })
             }
-            NodeProtocol::Snell => OutboundConfig::Snell(SnellConfig {
-                psk: flat.snell_psk.take(),
-                version: flat.snell_version,
-                mode: flat.snell_mode.take(),
-                network: flat.network.take(),
-                reuse: flat.snell_reuse,
-                obfs: flat.snell_obfs.take(),
-                obfs_host: flat.snell_obfs_host.take(),
-            }),
+            NodeProtocol::Snell => {
+                let cipher = flat
+                    .snell_cipher
+                    .take()
+                    .as_deref()
+                    .map(|c| crate::options::vocab::snell_cipher([c]))
+                    .transpose()
+                    .map_err(|msg| {
+                        semantic_error(source, setting.clone().field("snell_cipher"), msg)
+                    })?
+                    .flatten()
+                    .map(str::to_owned);
+                OutboundConfig::Snell(SnellConfig {
+                    psk: flat.snell_psk.take(),
+                    version: flat.snell_version,
+                    cipher,
+                    userkey: flat.snell_userkey.take(),
+                    mode: flat.snell_mode.take(),
+                    network: flat.network.take(),
+                    reuse: flat.snell_reuse,
+                    obfs: flat.snell_obfs.take(),
+                    obfs_host: flat.snell_obfs_host.take(),
+                    obfs_uri: flat.snell_obfs_uri.take(),
+                })
+            }
             NodeProtocol::Direct => OutboundConfig::Direct,
             NodeProtocol::Block => OutboundConfig::Block,
             NodeProtocol::Chain => {
@@ -839,6 +916,8 @@ struct WireOptions<'a> {
     hy2_down_mbps: Option<u32>,
     hy2_port_hopping: Option<&'a str>,
     hy2_hop_interval: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hy2_hop_interval_max: Option<u64>,
     tls_pin_sha256: Option<&'a str>,
     hy2_init_stream_recv_window: Option<u64>,
     hy2_init_conn_recv_window: Option<u64>,
@@ -850,6 +929,12 @@ struct WireOptions<'a> {
     tuic_password: Option<&'a str>,
     tuic_congestion: Option<&'a str>,
     tuic_alpn: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tuic_udp_relay_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tuic_zero_rtt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tuic_heartbeat_interval: Option<u64>,
     tuic_init_stream_recv_window: Option<u64>,
     tuic_init_conn_recv_window: Option<u64>,
     juicity_uuid: Option<&'a str>,
@@ -859,9 +944,17 @@ struct WireOptions<'a> {
     anytls_idle_session_check_interval: Option<u64>,
     anytls_idle_session_timeout: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    anytls_padding_scheme: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anytls_disable_reuse: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     snell_psk: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snell_version: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snell_cipher: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snell_userkey: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snell_mode: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -870,6 +963,8 @@ struct WireOptions<'a> {
     snell_obfs: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snell_obfs_host: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snell_obfs_uri: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hops: Option<&'a [String]>,
     mark: Option<u32>,
@@ -942,6 +1037,14 @@ impl<'a> WireOptions<'a> {
                 wire.encryption = config.encryption.as_deref();
                 wire.network = config.network.as_deref();
                 wire.udp_over_tcp = config.udp_over_tcp.then_some(true);
+                wire.packet_encoding =
+                    config
+                        .packet_encoding
+                        .as_deref()
+                        .map(|encoding| match encoding {
+                            "xudp" => VlessUdpEncoding::Xudp,
+                            _ => VlessUdpEncoding::Native,
+                        });
                 wire.set_transport(&config.transport);
                 wire.set_tls(&config.tls);
             }
@@ -969,6 +1072,7 @@ impl<'a> WireOptions<'a> {
                 wire.hy2_down_mbps = config.down_mbps;
                 wire.hy2_port_hopping = config.port_hopping.as_deref();
                 wire.hy2_hop_interval = config.hop_interval;
+                wire.hy2_hop_interval_max = config.hop_interval_max;
                 wire.hy2_init_stream_recv_window = config.init_stream_recv_window;
                 wire.hy2_init_conn_recv_window = config.init_conn_recv_window;
                 wire.hy2_disable_mtu_discovery = config.quic.disable_mtu_discovery.then_some(true);
@@ -980,6 +1084,9 @@ impl<'a> WireOptions<'a> {
                 wire.tuic_password = config.password.as_deref();
                 wire.tuic_congestion = config.congestion.as_deref();
                 wire.tuic_alpn = config.alpn.as_deref();
+                wire.tuic_udp_relay_mode = config.udp_relay_mode.as_deref();
+                wire.tuic_zero_rtt = config.zero_rtt.then_some(true);
+                wire.tuic_heartbeat_interval = config.heartbeat_interval;
                 wire.tuic_init_stream_recv_window = config.init_stream_recv_window;
                 wire.tuic_init_conn_recv_window = config.init_conn_recv_window;
             }
@@ -997,16 +1104,21 @@ impl<'a> WireOptions<'a> {
                 wire.anytls_min_idle_session = config.min_idle_session;
                 wire.anytls_idle_session_check_interval = config.idle_session_check_interval;
                 wire.anytls_idle_session_timeout = config.idle_session_timeout;
+                wire.anytls_padding_scheme = config.padding_scheme.as_deref();
+                wire.anytls_disable_reuse = config.disable_reuse.then_some(true);
                 wire.set_tls(&config.tls);
             }
             OutboundConfig::Snell(config) => {
                 wire.password = config.psk.as_deref();
                 wire.snell_psk = config.psk.as_deref();
                 wire.snell_version = config.version;
+                wire.snell_cipher = config.cipher.as_deref();
+                wire.snell_userkey = config.userkey.as_deref();
                 wire.snell_mode = config.mode.as_deref();
                 wire.snell_reuse = config.reuse;
                 wire.snell_obfs = config.obfs.as_deref();
                 wire.snell_obfs_host = config.obfs_host.as_deref();
+                wire.snell_obfs_uri = config.obfs_uri.as_deref();
                 wire.network = config.network.as_deref();
             }
             OutboundConfig::Chain(config) => wire.hops = Some(&config.hops),

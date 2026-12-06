@@ -268,9 +268,9 @@ Compatibility sniffing timeout; the current control plane does not use it. Durat
 
 ### utls_imitate
 
-Compatibility fingerprint request. The `utls` mode uses one Chrome-oriented profile, so this value does not switch profiles.
+Selects the Chrome-oriented TLS fingerprint profile in `utls` mode. Versions at or above Chrome 133 (`chrome_133` or later) switch the h2 ALPS extension codepoint to `0x44cd`; older values and `chrome_auto` keep the historical `0x4469` codepoint.
 
-A value that is not empty and does not start with lowercase `chrome` logs a warning at startup.
+A value that is not empty and does not start with lowercase `chrome` logs a warning at startup and uses the default profile.
 
 ### bootstrap_resolver
 

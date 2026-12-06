@@ -324,6 +324,12 @@ fn sing_box_vmess_uot_versions_and_restrictions() {
             "{fields}"
         );
     }
+    for (encoding, expected) in [("native", "native"), ("none", "native"), ("xudp", "xudp")] {
+        let nodes = parse(&format!(r#""packet_encoding":"{encoding}""#)).unwrap();
+        let config = nodes[0].vmess().unwrap();
+        assert_eq!(config.packet_encoding.as_deref(), Some(expected));
+        assert!(config.udp_enabled());
+    }
     for value in [
         r#"{"enabled":true,"version":1}"#,
         r#"{"enabled":true,"version":0}"#,
@@ -497,7 +503,7 @@ fn malformed_nodes_do_not_poison_valid_siblings() {
 fn malformed_or_unrepresentable_json_inputs_fail_without_echoing_values() {
     for input in [
         r#"{"outbounds":[{"type":"vless","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","packet_encoding":"packetaddr"}]}"#,
-        r#"{"outbounds":[{"type":"vmess","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","security":"chacha20-poly1305"}]}"#,
+        r#"{"outbounds":[{"type":"vmess","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","security":"aes-128-cfb"}]}"#,
         r#"{"outbounds":[{"type":"vless","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","packet_encoding":"","multiplex":{"enabled":true,"protocol":"yamux"}}]}"#,
         r#"{"outbounds":[{"type":"trojan","server":"secret.example","server_port":443,"password":"secret-password","tls":{"enabled":true},"transport":{"type":"http","path":"/secret"}}]}"#,
         r#"{"outbounds":[{"type":"trojan","server":"secret.example","server_port":443,"password":"secret-password"}]}"#,
@@ -681,4 +687,47 @@ fn sing_box_imports_snell_v6() {
     assert_eq!(snell.version, Some(6));
     assert_eq!(snell.reuse, Some(true));
     assert_eq!(snell.mode, None);
+}
+
+#[test]
+fn sing_box_imports_hysteria2_hop_interval_max() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {"type":"hysteria2","tag":"hy2-range","server":"hy2.example","server_ports":["20000:20010"],"hop_interval":"10s","hop_interval_max":"30s","password":"secret","tls":{"enabled":true}}
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    let hy2 = nodes[0].hysteria2().unwrap();
+    assert_eq!(hy2.hop_interval, Some(10));
+    assert_eq!(hy2.hop_interval_max, Some(30));
+}
+
+#[test]
+fn sing_box_imports_tuic_and_anytls_extended_options() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {"type":"tuic","tag":"tuic-quic","server":"tuic.example","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","password":"secret","udp_relay_mode":"quic","zero_rtt_handshake":true,"heartbeat":"15s","tls":{"enabled":true}},
+              {"type":"tuic","tag":"tuic-uos","server":"tuic2.example","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","password":"secret","udp_over_stream":true,"tls":{"enabled":true}},
+              {"type":"anytls","tag":"anytls-ext","server":"anytls.example","server_port":443,"password":"secret","disable_reuse":true,"padding_scheme":["stop=2","0=32-32"],"tls":{"enabled":true}}
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 3);
+    let t1 = nodes[0].tuic().unwrap();
+    assert_eq!(t1.udp_relay_mode.as_deref(), Some("quic"));
+    assert!(t1.zero_rtt);
+    assert_eq!(t1.heartbeat_interval, Some(15));
+    assert_eq!(
+        nodes[1].tuic().unwrap().udp_relay_mode.as_deref(),
+        Some("quic")
+    );
+    let any = nodes[2].anytls().unwrap();
+    assert!(any.disable_reuse);
+    assert_eq!(any.padding_scheme.as_deref(), Some("stop=2\n0=32-32"));
 }

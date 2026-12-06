@@ -511,9 +511,7 @@ emulation profile process-wide. It configures:
 - `X25519MLKEM768` followed by `X25519` key shares;
 - Chrome-derived signature algorithms, curves, cipher set, and ALPN;
 - brotli certificate compression;
-- ALPS for h2 using the historical `0x4469` codepoint; the reviewed
-  [uTLS Chrome_133 profile](https://github.com/refraction-networking/utls/blob/aa6edf4b11af/u_parrots.go)
-  uses `0x44cd`; and
+- ALPS for h2 using `0x44cd` when `utls_imitate` specifies Chrome 133 or later (`chrome_133`+), and `0x4469` for `chrome_auto` or older Chrome profiles; and
 - ECH GREASE enabled orthogonally (BoringSSL sends GREASE whenever no real
   ECHConfig is selected, including when a valid `ECHConfigList` offers no
   supported parameters).

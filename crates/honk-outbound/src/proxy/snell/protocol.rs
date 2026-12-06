@@ -18,7 +18,7 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-use super::v3::{V3Conn, is_zero_chunk as is_v3_zero_chunk};
+use super::v3::{SnellV3Cipher, V3Conn, is_zero_chunk as is_v3_zero_chunk};
 use super::v4::{MAX_PAYLOAD_LENGTH, V4Conn, is_zero_chunk as is_v4_zero_chunk};
 use super::v6::{MAX_RECORD_PAYLOAD as V6_MAX_RECORD_PAYLOAD, V6Codec, V6Conn};
 
@@ -64,20 +64,37 @@ impl std::error::Error for AppError {}
 /// Encode a TCP CONNECT request. The host is sent as text, IP literals
 /// included.
 pub fn connect_request(host: &str, port: u16, reuse: bool) -> io::Result<Vec<u8>> {
+    connect_request_with_user(host, port, reuse, None)
+}
+
+pub fn connect_request_with_user(
+    host: &str,
+    port: u16,
+    reuse: bool,
+    userkey: Option<&str>,
+) -> io::Result<Vec<u8>> {
     if host.len() > 255 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "snell: host name too long",
         ));
     }
-    let mut buf = Vec::with_capacity(5 + host.len() + 2);
+    let client_id = userkey.unwrap_or("").as_bytes();
+    if client_id.len() > 255 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "snell: userkey exceeds 255 bytes",
+        ));
+    }
+    let mut buf = Vec::with_capacity(5 + client_id.len() + host.len() + 2);
     buf.push(HEADER_VERSION);
     buf.push(if reuse {
         COMMAND_CONNECT_V2
     } else {
         COMMAND_CONNECT
     });
-    buf.push(0); // empty client ID
+    buf.push(client_id.len() as u8);
+    buf.extend_from_slice(client_id);
     buf.push(host.len() as u8);
     buf.extend_from_slice(host.as_bytes());
     buf.extend_from_slice(&port.to_be_bytes());
@@ -91,7 +108,19 @@ pub async fn write_header<W: AsyncWrite + Unpin>(
     port: u16,
     reuse: bool,
 ) -> io::Result<()> {
-    stream.write_all(&connect_request(host, port, reuse)?).await
+    write_header_with_user(stream, host, port, reuse, None).await
+}
+
+pub async fn write_header_with_user<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    host: &str,
+    port: u16,
+    reuse: bool,
+    userkey: Option<&str>,
+) -> io::Result<()> {
+    stream
+        .write_all(&connect_request_with_user(host, port, reuse, userkey)?)
+        .await
 }
 
 /// Emit a zero-chunk (`payload_len == 0 && padding_len == 0`) — the
@@ -112,9 +141,32 @@ pub async fn write_zero_chunk<W: AsyncWrite + Unpin>(stream: &mut W) -> io::Resu
 /// UDP-ASSOCIATE request (empty client ID).
 pub const UDP_REQUEST: [u8; 3] = [HEADER_VERSION, COMMAND_UDP, 0x00];
 
+pub fn udp_request_with_user(userkey: Option<&str>) -> io::Result<Vec<u8>> {
+    let client_id = userkey.unwrap_or("").as_bytes();
+    if client_id.len() > 255 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "snell: userkey exceeds 255 bytes",
+        ));
+    }
+    let mut buf = Vec::with_capacity(3 + client_id.len());
+    buf.push(HEADER_VERSION);
+    buf.push(COMMAND_UDP);
+    buf.push(client_id.len() as u8);
+    buf.extend_from_slice(client_id);
+    Ok(buf)
+}
+
 /// Write a UDP-ASSOCIATE request header.
 pub async fn write_udp_header<W: AsyncWrite + Unpin>(stream: &mut W) -> io::Result<()> {
     stream.write_all(&UDP_REQUEST).await
+}
+
+pub async fn write_udp_header_with_user<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    userkey: Option<&str>,
+) -> io::Result<()> {
+    stream.write_all(&udp_request_with_user(userkey)?).await
 }
 
 /// Cross-poll state for [`Snell::poll_write_packet_frame`]. One instance per
@@ -245,8 +297,15 @@ impl<S> Snell<S> {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        Self::new_v3_with_cipher(inner, psk, SnellV3Cipher::Aes128Gcm)
+    }
+
+    pub fn new_v3_with_cipher(inner: S, psk: Arc<[u8]>, cipher: SnellV3Cipher) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         Self {
-            inner: SnellInner::V3(V3Conn::new(inner, psk)),
+            inner: SnellInner::V3(V3Conn::new_with_cipher(inner, psk, cipher)),
             reply_consumed: false,
             peer_half_closed: false,
             frame_write_torn: false,

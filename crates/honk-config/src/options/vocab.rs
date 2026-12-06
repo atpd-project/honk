@@ -70,6 +70,86 @@ pub fn xhttp_stream_transport(value: &str) -> Result<&'static str, &'static str>
     }
 }
 
+/// Resolve optional Snell v3 cipher claims (`aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`).
+pub fn snell_cipher<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<&'static str>, &'static str> {
+    let mut selected = None;
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let cipher = if value.eq_ignore_ascii_case("aes-128-gcm") {
+            "aes-128-gcm"
+        } else if value.eq_ignore_ascii_case("aes-256-gcm") {
+            "aes-256-gcm"
+        } else if value.eq_ignore_ascii_case("chacha20-ietf-poly1305")
+            || value.eq_ignore_ascii_case("chacha20-poly1305")
+        {
+            "chacha20-ietf-poly1305"
+        } else {
+            return Err("unsupported Snell cipher");
+        };
+        if selected.is_some_and(|previous| previous != cipher) {
+            return Err("conflicting Snell cipher aliases");
+        }
+        selected = Some(cipher);
+    }
+    Ok(selected)
+}
+
+/// Resolve TUIC UDP relay mode (`""` / `"native"` -> `None`, `"quic"` -> `Some("quic")`).
+pub fn tuic_udp_relay_mode<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<&'static str>, &'static str> {
+    let mut selected: Option<&'static str> = None;
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let mode = match value {
+            "native" => "native",
+            "quic" => "quic",
+            _ => return Err("unsupported TUIC UDP relay mode"),
+        };
+        if selected.is_some_and(|previous| previous != mode) {
+            return Err("conflicting TUIC UDP relay modes");
+        }
+        selected = Some(mode);
+    }
+    Ok(selected.filter(|mode| *mode == "quic"))
+}
+
+/// Resolve optional VMess packet encoding claims (`native` or `xudp`).
+pub fn vmess_packet_encoding<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<&'static str>, &'static str> {
+    let mut selected = None;
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let encoding = if value.eq_ignore_ascii_case("native")
+            || value.eq_ignore_ascii_case("none")
+            || value.eq_ignore_ascii_case("legacy")
+        {
+            "native"
+        } else if value.eq_ignore_ascii_case("xudp") {
+            "xudp"
+        } else {
+            return Err("unsupported VMess packet encoding");
+        };
+        if selected.is_some_and(|previous| previous != encoding) {
+            return Err("conflicting VMess packet encoding aliases");
+        }
+        selected = Some(encoding);
+    }
+    Ok(selected)
+}
+
 /// Resolve optional VMess cipher claims before any alias is discarded.
 pub fn vmess_cipher<'a>(
     values: impl IntoIterator<Item = &'a str>,
@@ -84,6 +164,14 @@ pub fn vmess_cipher<'a>(
             "auto"
         } else if value.eq_ignore_ascii_case("aes-128-gcm") {
             "aes-128-gcm"
+        } else if value.eq_ignore_ascii_case("chacha20-poly1305")
+            || value.eq_ignore_ascii_case("chacha20-ietf-poly1305")
+        {
+            "chacha20-poly1305"
+        } else if value.eq_ignore_ascii_case("none") {
+            "none"
+        } else if value.eq_ignore_ascii_case("zero") {
+            "zero"
         } else {
             return Err("unsupported VMess cipher");
         };

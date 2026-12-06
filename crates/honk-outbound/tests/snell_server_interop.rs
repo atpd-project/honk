@@ -439,7 +439,7 @@ fn make_node(
             network: Some("tcp,udp".to_string()),
             reuse: Some(reuse),
             obfs: obfs.map(str::to_string),
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };

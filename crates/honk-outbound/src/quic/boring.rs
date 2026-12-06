@@ -56,6 +56,7 @@ const RETRY_INTEGRITY_NONCE_V1: [u8; 12] = [
 
 // BoringSSL encryption levels (ssl.h ssl_encryption_level_t).
 const LEVEL_INITIAL: usize = 0;
+const LEVEL_EARLY: usize = 1;
 const LEVEL_HANDSHAKE: usize = 2;
 const LEVEL_APPLICATION: usize = 3;
 
@@ -883,12 +884,18 @@ impl Session for BoringQuicSession {
     }
 
     fn early_crypto(&self) -> Option<(Box<dyn HeaderKey>, Box<dyn PacketKey>)> {
-        // 0-RTT is not offered by the QUIC outbounds.
-        None
+        let write = self.state.write_secrets[LEVEL_EARLY].as_ref()?;
+        let header = Box::new(BoringHeaderKey::new(write).ok()?) as Box<dyn HeaderKey>;
+        let packet = Box::new(BoringPacketKey::new(write).ok()?) as Box<dyn PacketKey>;
+        Some((header, packet))
     }
 
     fn early_data_accepted(&self) -> Option<bool> {
-        Some(false)
+        if !self.state.handshake_complete && !self.got_handshake_data {
+            None
+        } else {
+            Some(unsafe { boring_sys::SSL_early_data_accepted(self.ssl.as_ptr()) == 1 })
+        }
     }
 
     fn is_handshaking(&self) -> bool {

@@ -1405,6 +1405,9 @@ fn e2e_node() -> Option<Node> {
                 hop_interval: std::env::var("HONK_HY2_MHOP")
                     .ok()
                     .and_then(|v| v.parse().ok()),
+                hop_interval_max: std::env::var("HONK_HY2_MHOP_MAX")
+                    .ok()
+                    .and_then(|v| v.parse().ok()),
                 init_stream_recv_window: std::env::var("HONK_HY2_STREAM_RWND")
                     .ok()
                     .and_then(|v| v.parse().ok()),
@@ -1787,6 +1790,112 @@ fn test_hop_state_rotation() {
         seen.insert(port);
     }
     assert!(seen.len() > 1, "hops should visit multiple ports: {seen:?}");
+
+    let mut ranged = HopState::with_interval_range(
+        Arc::from([20000, 20001]),
+        Duration::from_millis(20),
+        Duration::from_millis(80),
+    );
+    for _ in 0..8 {
+        ranged.last_hop = Instant::now() - Duration::from_secs(1);
+        let port = ranged.port(8443);
+        assert!(port == 20000 || port == 20001);
+        assert!(
+            (Duration::from_millis(20)..=Duration::from_millis(80)).contains(&ranged.next_interval)
+        );
+    }
+}
+
+#[test]
+fn test_parse_cc_rx_header() {
+    assert_eq!(parse_cc_rx_header(None).unwrap(), None);
+    assert_eq!(parse_cc_rx_header(Some("")).unwrap(), None);
+    assert_eq!(
+        parse_cc_rx_header(Some("auto")).unwrap(),
+        Some(ServerCcRx::Auto)
+    );
+    assert_eq!(
+        parse_cc_rx_header(Some("AUTO")).unwrap(),
+        Some(ServerCcRx::Auto)
+    );
+    assert_eq!(
+        parse_cc_rx_header(Some("0")).unwrap(),
+        Some(ServerCcRx::Rate(0))
+    );
+    assert_eq!(
+        parse_cc_rx_header(Some("1250000")).unwrap(),
+        Some(ServerCcRx::Rate(1_250_000))
+    );
+    assert!(parse_cc_rx_header(Some("invalid")).is_err());
+}
+
+#[tokio::test]
+async fn test_cc_rx_negotiation_clamps_brutal_or_switches_to_auto() {
+    async fn start_cc_rx_server(cc_rx: &'static str) -> SocketAddr {
+        let (endpoint, addr) = testutil::server_endpoint(&[b"h3"], true).unwrap();
+        tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                tokio::spawn(async move {
+                    let Ok(conn) = incoming.await else { return };
+                    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                        let Ok(frame_type) = read_varint_stream(&mut recv).await else {
+                            break;
+                        };
+                        if frame_type == H3_FRAME_HEADERS {
+                            let Ok(len) = read_varint_stream(&mut recv).await else {
+                                break;
+                            };
+                            let mut payload = vec![0u8; len as usize];
+                            if read_exact(&mut recv, &mut payload).await.is_err() {
+                                break;
+                            }
+                            let section = qpack_test_encode(&[
+                                (":status", "233"),
+                                (HEADER_UDP, "true"),
+                                (HEADER_CC_RX, cc_rx),
+                                ("content-length", "0"),
+                            ]);
+                            let _ = send.write_all(&h3_headers_frame(&section)).await;
+                            let _ = send.finish();
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    let clamp_addr = start_cc_rx_server("500000").await;
+    let mut node = test_node(clamp_addr.port(), TEST_PASSWORD);
+    node.hysteria2_mut().unwrap().up_mbps = Some(10); // 1_250_000 B/s
+    let client = Hysteria2Handler::new()
+        .build_client(&node, None)
+        .await
+        .unwrap();
+    let (_, state) = client.connection(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        state.cc_rate.as_ref().map(|r| r.load(Ordering::Relaxed)),
+        Some(500_000)
+    );
+
+    let auto_addr = start_cc_rx_server("auto").await;
+    let mut auto_node = test_node(auto_addr.port(), TEST_PASSWORD);
+    auto_node.hysteria2_mut().unwrap().up_mbps = Some(10);
+    let auto_client = Hysteria2Handler::new()
+        .build_client(&auto_node, None)
+        .await
+        .unwrap();
+    let (_, auto_state) = auto_client
+        .connection(Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        auto_state
+            .cc_rate
+            .as_ref()
+            .map(|r| r.load(Ordering::Relaxed)),
+        Some(0)
+    );
 }
 
 #[test]

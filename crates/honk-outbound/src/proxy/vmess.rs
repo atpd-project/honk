@@ -1,6 +1,7 @@
 //! VMess AEAD outbound handler (alterId = 0).
 
 mod relay;
+mod udp;
 mod uot;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -29,13 +30,78 @@ use super::{
 /// VMess protocol version byte.
 const VMESS_VERSION: u8 = 0x01;
 /// Request options: ChunkStream | ChunkMasking — what Xray's outbound sets
-/// for AES-128-GCM security (`proxy/vmess/outbound/outbound.go`).
+/// for chunk-framed VMess streams (`proxy/vmess/outbound/outbound.go`).
 const REQUEST_OPTION: u8 = 0x01 | 0x04;
-/// Security nibble: AES-128-GCM (`SecurityType_AES128_GCM`, what "auto"
-/// resolves to on any AES-capable host).
+/// Raw unchunked stream (`zero` security).
+const REQUEST_OPTION_NONE: u8 = 0x00;
+/// Security nibbles (`SecurityType_*`).
 const SECURITY_AES128_GCM: u8 = 0x03;
-/// Request command: TCP.
+const SECURITY_CHACHA20_POLY1305: u8 = 0x04;
+const SECURITY_NONE: u8 = 0x05;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VmessSecurity {
+    Aes128Gcm,
+    ChaCha20Poly1305,
+    None,
+    Zero,
+}
+
+impl VmessSecurity {
+    fn resolve(encryption: Option<&str>) -> anyhow::Result<Self> {
+        let value = encryption.map(str::trim).filter(|v| !v.is_empty());
+        match value {
+            None => Ok(Self::auto()),
+            Some(v) if v.eq_ignore_ascii_case("auto") => Ok(Self::auto()),
+            Some(v) if v.eq_ignore_ascii_case("aes-128-gcm") => Ok(Self::Aes128Gcm),
+            Some(v)
+                if v.eq_ignore_ascii_case("chacha20-poly1305")
+                    || v.eq_ignore_ascii_case("chacha20-ietf-poly1305") =>
+            {
+                Ok(Self::ChaCha20Poly1305)
+            }
+            Some(v) if v.eq_ignore_ascii_case("none") => Ok(Self::None),
+            Some(v) if v.eq_ignore_ascii_case("zero") => Ok(Self::Zero),
+            Some(v) => anyhow::bail!("unsupported VMess cipher: {v}"),
+        }
+    }
+
+    fn auto() -> Self {
+        if crate::proxy::aes_gcm_hardware_available() {
+            Self::Aes128Gcm
+        } else {
+            Self::ChaCha20Poly1305
+        }
+    }
+
+    fn request_option(self) -> u8 {
+        match self {
+            Self::Zero => REQUEST_OPTION_NONE,
+            Self::Aes128Gcm | Self::ChaCha20Poly1305 | Self::None => REQUEST_OPTION,
+        }
+    }
+
+    fn wire_byte(self) -> u8 {
+        match self {
+            Self::Aes128Gcm => SECURITY_AES128_GCM,
+            Self::ChaCha20Poly1305 => SECURITY_CHACHA20_POLY1305,
+            Self::None | Self::Zero => SECURITY_NONE,
+        }
+    }
+}
+
+fn chacha20_key(key16: &[u8; 16]) -> [u8; 32] {
+    let first: [u8; 16] = Md5::digest(key16).into();
+    let second: [u8; 16] = Md5::digest(first).into();
+    let mut out = [0u8; 32];
+    out[..16].copy_from_slice(&first);
+    out[16..].copy_from_slice(&second);
+    out
+}
+/// Request commands (`CMD_TCP` / `CMD_UDP` / `CMD_MUX`).
 const CMD_TCP: u8 = 0x01;
+const CMD_UDP: u8 = 0x02;
+const CMD_MUX: u8 = 0x03;
 /// Suffix for cmd_key derivation (`vmess.Account.ID.CmdKey`).
 const CMD_KEY_SUFFIX: &[u8] = b"c48619fe-8f02-49e0-b9e9-edf763e17e21";
 /// Seed of the chained KDF (`aead/kdf.go` KDFSaltConstVMessAEADKDF).
@@ -159,11 +225,12 @@ struct Session {
     resp_key: [u8; 16],
     resp_iv: [u8; 16],
     resp_header: u8,
+    security: VmessSecurity,
     ambiguous_header_io: bool,
 }
 
 impl Session {
-    fn new(ambiguous_header_io: bool) -> Self {
+    fn new(security: VmessSecurity, ambiguous_header_io: bool) -> Self {
         let mut rng = rand::rng();
         let mut req_key = [0u8; 16];
         let mut req_iv = [0u8; 16];
@@ -183,6 +250,7 @@ impl Session {
             resp_key,
             resp_iv,
             resp_header: rng.random(),
+            security,
             ambiguous_header_io,
         }
     }
@@ -472,6 +540,7 @@ impl VmessHandler {
     }
 
     /// Header plaintext per `EncodeRequestHeader` (fnv checksum included).
+    #[cfg(test)]
     fn build_header_plain(
         session: &Session,
         padding_len: u8,
@@ -479,33 +548,63 @@ impl VmessHandler {
         target: SocketAddr,
         target_domain: Option<&str>,
     ) -> anyhow::Result<Vec<u8>> {
+        Self::build_header_plain_with_cmd(
+            session,
+            CMD_TCP,
+            padding_len,
+            padding,
+            Some(target),
+            target_domain,
+        )
+    }
+
+    fn build_header_plain_with_cmd(
+        session: &Session,
+        command: u8,
+        padding_len: u8,
+        padding: &[u8],
+        target: Option<SocketAddr>,
+        target_domain: Option<&str>,
+    ) -> anyhow::Result<Vec<u8>> {
         debug_assert_eq!(padding_len as usize, padding.len());
-        let addr = SocksAddr::new(target, target_domain)?;
-        let mut plain = Vec::with_capacity(41 + addr.encoded_len() + padding.len() + 4);
+        let addr_len = match (command, target) {
+            (CMD_MUX, _) => 0,
+            (_, Some(target)) => {
+                let addr = SocksAddr::new(target, target_domain)?;
+                addr.encoded_len()
+            }
+            (_, None) => anyhow::bail!("VMess request command {command} requires target"),
+        };
+        let mut plain = Vec::with_capacity(41 + addr_len + padding.len() + 4);
         plain.push(VMESS_VERSION);
         plain.extend_from_slice(&session.req_iv);
         plain.extend_from_slice(&session.req_key);
         plain.push(session.resp_header);
-        plain.push(REQUEST_OPTION);
-        plain.push((padding_len << 4) | SECURITY_AES128_GCM);
+        plain.push(session.security.request_option());
+        plain.push((padding_len << 4) | session.security.wire_byte());
         plain.push(0);
-        plain.push(CMD_TCP);
-        plain.extend_from_slice(&target.port().to_be_bytes());
-        // V2Ray writes port first, then ATYP + address
-        // (protocol.AddressSerializer with PortThenAddress).
-        match &addr {
-            SocksAddr::V4(v4) => {
-                plain.push(addr::ATYP_VMESS.ipv4);
-                plain.extend_from_slice(&v4.ip().octets());
-            }
-            SocksAddr::V6(v6) => {
-                plain.push(addr::ATYP_VMESS.ipv6);
-                plain.extend_from_slice(&v6.ip().octets());
-            }
-            SocksAddr::Domain(domain, _) => {
-                plain.push(addr::ATYP_VMESS.domain);
-                plain.push(domain.len() as u8);
-                plain.extend_from_slice(domain.as_bytes());
+        plain.push(command);
+        if command != CMD_MUX
+            && let Some(target) = target
+        {
+            let addr = SocksAddr::new(target, target_domain)?;
+            plain.extend_from_slice(&target.port().to_be_bytes());
+            // V2Ray writes port first, then ATYP + address
+            // (protocol.AddressSerializer with PortThenAddress).
+            match &addr {
+                SocksAddr::V4(v4) => {
+                    plain.push(addr::ATYP_VMESS.ipv4);
+                    plain.extend_from_slice(&v4.ip().octets());
+                }
+                SocksAddr::V6(v6) => {
+                    plain.push(addr::ATYP_VMESS.ipv6);
+                    plain.extend_from_slice(&v6.ip().octets());
+                }
+                SocksAddr::Domain(domain, _) => {
+                    plain.push(addr::ATYP_VMESS.domain);
+                    plain.push(domain.len() as u8);
+                    plain.extend_from_slice(domain.as_bytes());
+                }
             }
         }
         plain.extend_from_slice(padding);
@@ -589,10 +688,29 @@ impl VmessHandler {
         uuid_bytes: &[u8],
         target: SocketAddr,
         target_domain: Option<&str>,
+        security: VmessSecurity,
+        ambiguous_header_io: bool,
+    ) -> anyhow::Result<(Vec<u8>, Session)> {
+        Self::request_header_with_cmd(
+            uuid_bytes,
+            CMD_TCP,
+            Some(target),
+            target_domain,
+            security,
+            ambiguous_header_io,
+        )
+    }
+
+    fn request_header_with_cmd(
+        uuid_bytes: &[u8],
+        command: u8,
+        target: Option<SocketAddr>,
+        target_domain: Option<&str>,
+        security: VmessSecurity,
         ambiguous_header_io: bool,
     ) -> anyhow::Result<(Vec<u8>, Session)> {
         let cmd_key = Self::derive_cmd_key(uuid_bytes);
-        let session = Session::new(ambiguous_header_io);
+        let session = Session::new(security, ambiguous_header_io);
 
         let mut rng = rand::rng();
         let ts = SystemTime::now()
@@ -606,12 +724,19 @@ impl VmessHandler {
         let mut padding = vec![0u8; padding_len as usize];
         rng.fill_bytes(&mut padding);
 
-        let plain =
-            Self::build_header_plain(&session, padding_len, &padding, target, target_domain)?;
+        let plain = Self::build_header_plain_with_cmd(
+            &session,
+            command,
+            padding_len,
+            &padding,
+            target,
+            target_domain,
+        )?;
         let header_wire = Self::seal_request_header(&cmd_key, &auth_id, &conn_nonce, &plain);
         Ok((header_wire, session))
     }
 
+    #[cfg(test)]
     fn perform_handshake(
         uuid_bytes: &[u8],
         stream: Box<dyn AsyncReadWrite>,
@@ -619,8 +744,31 @@ impl VmessHandler {
         target_domain: Option<&str>,
         ambiguous_header_io: bool,
     ) -> anyhow::Result<ProxyStream> {
-        let (header_wire, session) =
-            Self::request_header(uuid_bytes, target, target_domain, ambiguous_header_io)?;
+        Self::perform_handshake_with_security(
+            uuid_bytes,
+            stream,
+            target,
+            target_domain,
+            VmessSecurity::Aes128Gcm,
+            ambiguous_header_io,
+        )
+    }
+
+    fn perform_handshake_with_security(
+        uuid_bytes: &[u8],
+        stream: Box<dyn AsyncReadWrite>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        security: VmessSecurity,
+        ambiguous_header_io: bool,
+    ) -> anyhow::Result<ProxyStream> {
+        let (header_wire, session) = Self::request_header(
+            uuid_bytes,
+            target,
+            target_domain,
+            security,
+            ambiguous_header_io,
+        )?;
 
         Ok(ProxyStream {
             stream: Box::new(VmessStream::start(stream, header_wire, session)?),
@@ -630,9 +778,12 @@ impl VmessHandler {
     }
 }
 
-fn uuid(node: &Node) -> anyhow::Result<uuid::Uuid> {
-    uuid::Uuid::parse_str(node.vmess().unwrap().uuid.as_deref().unwrap_or(""))
-        .map_err(|error| anyhow::anyhow!("invalid VMess UUID: {}", error))
+fn uuid_and_security(node: &Node) -> anyhow::Result<(uuid::Uuid, VmessSecurity)> {
+    let config = node.vmess().unwrap();
+    let uuid = uuid::Uuid::parse_str(config.uuid.as_deref().unwrap_or(""))
+        .map_err(|error| anyhow::anyhow!("invalid VMess UUID: {}", error))?;
+    let security = VmessSecurity::resolve(config.encryption.as_deref())?;
+    Ok((uuid, security))
 }
 
 #[async_trait]
@@ -644,10 +795,17 @@ impl TcpOutbound for VmessHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
-        let uuid = uuid(node)?;
+        let (uuid, security) = uuid_and_security(node)?;
 
         let stream = super::transport::wrap_transport(node, None, connect_timeout).await?;
-        Self::perform_handshake(uuid.as_bytes(), stream, target, target_domain, false)
+        Self::perform_handshake_with_security(
+            uuid.as_bytes(),
+            stream,
+            target,
+            target_domain,
+            security,
+            false,
+        )
     }
 
     async fn dial_with_tcp(
@@ -658,10 +816,17 @@ impl TcpOutbound for VmessHandler {
         tcp: TcpStream,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
-        let uuid = uuid(node)?;
+        let (uuid, security) = uuid_and_security(node)?;
 
         let stream = super::transport::wrap_transport(node, Some(tcp), connect_timeout).await?;
-        Self::perform_handshake(uuid.as_bytes(), stream, target, target_domain, false)
+        Self::perform_handshake_with_security(
+            uuid.as_bytes(),
+            stream,
+            target,
+            target_domain,
+            security,
+            false,
+        )
     }
 
     async fn dial_runtime(
@@ -671,10 +836,17 @@ impl TcpOutbound for VmessHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
-        let uuid = uuid(&runtime.node)?;
+        let (uuid, security) = uuid_and_security(&runtime.node)?;
         let stream =
             super::transport::wrap_transport_runtime(&runtime, None, connect_timeout).await?;
-        Self::perform_handshake(uuid.as_bytes(), stream, target, target_domain, false)
+        Self::perform_handshake_with_security(
+            uuid.as_bytes(),
+            stream,
+            target,
+            target_domain,
+            security,
+            false,
+        )
     }
 
     async fn dial_over(
@@ -685,15 +857,16 @@ impl TcpOutbound for VmessHandler {
         target_domain: Option<&str>,
         options: TunnelDialOptions,
     ) -> anyhow::Result<ProxyStream> {
-        let uuid = uuid(&runtime.node)?;
+        let (uuid, security) = uuid_and_security(&runtime.node)?;
         let stream = super::transport::wrap_tunnel(&runtime.node, carrier, options).await?;
         // Capture the route context before spawning the relay that reads the header.
         let ambiguous_header_io = ROUTED_CARRIER.try_with(|_| ()).is_ok();
-        Self::perform_handshake(
+        Self::perform_handshake_with_security(
             uuid.as_bytes(),
             stream,
             target,
             target_domain,
+            security,
             ambiguous_header_io,
         )
     }
@@ -754,63 +927,108 @@ fn chunk_nonce(iv: &[u8; 16], count: u16) -> [u8; 12] {
     nonce
 }
 
-/// Per-direction body chunk coder: SHAKE128 length masking + AES-128-GCM.
-/// The AEAD runs on BoringSSL (`AeadCtx`): RustCrypto's aes-gcm measured
-/// ~0.4 GB/s single-core vs BoringSSL's multi-GB/s on AES-NI
-/// (benches/ss_aead.rs, same finding as the Shadowsocks `AeadCipher`),
-/// which made the VMess relay single-core-bound. The header AEAD and the
-/// auth-ID block stay on RustCrypto — two AEAD ops and one AES block per
-/// connection are not hot.
+enum BodyCipher {
+    Encrypted {
+        ctx: boring::aead::AeadCtx,
+        iv: [u8; 16],
+        next: Option<u16>,
+    },
+    Plain,
+}
+
+/// Per-direction body chunk coder: SHAKE128 length masking + optional AEAD
+/// (AES-128-GCM or ChaCha20-Poly1305 via BoringSSL `AeadCtx`, or unauthenticated
+/// `none` chunks). `zero` bypasses chunk framing entirely in `relay.rs`.
 struct BodyChunks {
-    ctx: boring::aead::AeadCtx,
-    iv: [u8; 16],
+    cipher: BodyCipher,
     size: ShakeSizeParser,
-    next: Option<u16>,
 }
 
 impl BodyChunks {
+    #[cfg(test)]
     fn new(key: &[u8; 16], iv: &[u8; 16]) -> anyhow::Result<Self> {
+        Self::for_security(VmessSecurity::Aes128Gcm, key, iv)
+    }
+
+    fn for_security(
+        security: VmessSecurity,
+        key: &[u8; 16],
+        iv: &[u8; 16],
+    ) -> anyhow::Result<Self> {
+        let cipher = match security {
+            VmessSecurity::Aes128Gcm => BodyCipher::Encrypted {
+                ctx: boring::aead::AeadCtx::new_default_tag(
+                    &boring::aead::Algorithm::aes_128_gcm(),
+                    key,
+                )?,
+                iv: *iv,
+                next: Some(0),
+            },
+            VmessSecurity::ChaCha20Poly1305 => BodyCipher::Encrypted {
+                ctx: boring::aead::AeadCtx::new_default_tag(
+                    &boring::aead::Algorithm::chacha20_poly1305(),
+                    &chacha20_key(key),
+                )?,
+                iv: *iv,
+                next: Some(0),
+            },
+            VmessSecurity::None => BodyCipher::Plain,
+            VmessSecurity::Zero => {
+                anyhow::bail!("zero security does not use VMess chunk framing")
+            }
+        };
         Ok(Self {
-            ctx: boring::aead::AeadCtx::new_default_tag(
-                &boring::aead::Algorithm::aes_128_gcm(),
-                key,
-            )?,
-            iv: *iv,
+            cipher,
             size: ShakeSizeParser::new(iv),
-            next: Some(0),
         })
     }
 
-    fn take_nonce(&mut self) -> io::Result<[u8; 12]> {
-        let count = self.next.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "VMess AES-GCM nonce budget exhausted",
-            )
-        })?;
-        self.next = count.checked_add(1);
-        Ok(chunk_nonce(&self.iv, count))
+    fn tag_len(&self) -> usize {
+        match &self.cipher {
+            BodyCipher::Encrypted { .. } => GCM_TAG_LEN,
+            BodyCipher::Plain => 0,
+        }
     }
 
-    fn into_terminator(mut self) -> io::Result<([u8; 12], boring::aead::AeadCtx)> {
-        Ok((self.take_nonce()?, self.ctx))
+    fn into_terminator(self) -> io::Result<Option<([u8; 12], boring::aead::AeadCtx)>> {
+        match self.cipher {
+            BodyCipher::Encrypted { iv, next, ctx } => {
+                let count = next.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "VMess AEAD nonce budget exhausted",
+                    )
+                })?;
+                Ok(Some((chunk_nonce(&iv, count), ctx)))
+            }
+            BodyCipher::Plain => Ok(None),
+        }
     }
 
-    /// Seal one chunk: masked length field + AEAD(payload). An empty
+    /// Seal one chunk: masked length field + optional AEAD(payload). An empty
     /// payload is the request-body termination chunk (Xray's outbound
     /// writes an empty MultiBuffer on upload EOF; without it the server
     /// keeps waiting for more request data).
     fn seal_chunk(&mut self, payload: &[u8]) -> io::Result<Vec<u8>> {
         debug_assert!(payload.len() <= CHUNK_MAX_LEN);
-        let nonce = self.take_nonce()?;
-        let mut out = Vec::with_capacity(2 + payload.len() + GCM_TAG_LEN);
-        out.extend_from_slice(&self.size.encode_len((payload.len() + GCM_TAG_LEN) as u16));
+        let tag_len = self.tag_len();
+        let mut out = Vec::with_capacity(2 + payload.len() + tag_len);
+        out.extend_from_slice(&self.size.encode_len((payload.len() + tag_len) as u16));
         out.extend_from_slice(payload);
-        out.resize(out.len() + GCM_TAG_LEN, 0);
-        let (body, tag) = out[2..].split_at_mut(payload.len());
-        self.ctx
-            .seal_in_place(&nonce, body, tag, b"")
-            .map_err(io::Error::other)?;
+        if let BodyCipher::Encrypted { ctx, iv, next } = &mut self.cipher {
+            let count = next.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "VMess AEAD nonce budget exhausted",
+                )
+            })?;
+            *next = count.checked_add(1);
+            let nonce = chunk_nonce(iv, count);
+            out.resize(out.len() + GCM_TAG_LEN, 0);
+            let (body, tag) = out[2..].split_at_mut(payload.len());
+            ctx.seal_in_place(&nonce, body, tag, b"")
+                .map_err(io::Error::other)?;
+        }
         Ok(out)
     }
 
@@ -823,22 +1041,36 @@ impl BodyChunks {
         reader: &mut (impl AsyncRead + Unpin),
         length: usize,
     ) -> anyhow::Result<Vec<u8>> {
-        let nonce = self.take_nonce()?;
-        let payload_len = length
-            .checked_sub(GCM_TAG_LEN)
-            .ok_or_else(|| anyhow::anyhow!("short VMess chunk"))?;
+        if let BodyCipher::Encrypted { next: None, .. } = &self.cipher {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "VMess AEAD nonce budget exhausted",
+            )
+            .into());
+        }
         let mut chunk = vec![0; length];
         reader.read_exact(&mut chunk).await?;
-        let (body, tag) = chunk.split_at_mut(payload_len);
-        self.ctx
-            .open_in_place(&nonce, body, tag, b"")
-            .map_err(|e| {
+        if let BodyCipher::Encrypted { ctx, iv, next } = &mut self.cipher {
+            let count = next.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "VMess AEAD nonce budget exhausted",
+                )
+            })?;
+            *next = count.checked_add(1);
+            let nonce = chunk_nonce(iv, count);
+            let payload_len = length
+                .checked_sub(GCM_TAG_LEN)
+                .ok_or_else(|| anyhow::anyhow!("short VMess chunk"))?;
+            let (body, tag) = chunk.split_at_mut(payload_len);
+            ctx.open_in_place(&nonce, body, tag, b"").map_err(|e| {
                 crate::proxy::NodeFailure(
                     anyhow::anyhow!("VMess response chunk decrypt failed: {e}")
                         .context("VMess response body"),
                 )
             })?;
-        chunk.truncate(payload_len);
+            chunk.truncate(payload_len);
+        }
         Ok(chunk)
     }
 }

@@ -339,9 +339,7 @@ async fn snell_udp_v6_roundtrip_through_handler() {
             version: Some(6),
             mode: Some("default".into()),
             network: Some("tcp,udp".into()),
-            reuse: None,
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };

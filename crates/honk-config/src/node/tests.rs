@@ -74,6 +74,29 @@ fn vmess_uot_identity_and_packet_permission_follow_the_effective_network() {
     node.tls_mut().unwrap().ech_enabled = false;
     node.transport_mut().unwrap().transport = "xhttp".into();
     assert!(!node.supports_tunneled_udp());
+
+    use base64::Engine as _;
+    let auth = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode("auto:00000000-0000-0000-0000-000000000001@example.com:443");
+    let native_vmess =
+        Node::from_share_link(&format!("vmess://{auth}?packetEncoding=native#vmess-nat")).unwrap();
+    assert_eq!(
+        native_vmess.vmess().unwrap().packet_encoding.as_deref(),
+        Some("native")
+    );
+    assert!(native_vmess.vmess().unwrap().udp_enabled());
+    assert!(native_vmess.supports_tunneled_udp());
+    assert_ne!(native_vmess.derive_id(), legacy);
+
+    let xudp_vmess =
+        Node::from_share_link(&format!("vmess://{auth}?packetEncoding=xudp#vmess-xudp")).unwrap();
+    assert_eq!(
+        xudp_vmess.vmess().unwrap().packet_encoding.as_deref(),
+        Some("xudp")
+    );
+    assert!(xudp_vmess.vmess().unwrap().udp_enabled());
+    assert!(!xudp_vmess.supports_tunneled_udp());
+    assert_ne!(xudp_vmess.derive_id(), native_vmess.derive_id());
 }
 
 #[test]
@@ -845,11 +868,7 @@ fn test_snell_obfs_validation() {
     let base_config = SnellConfig {
         psk: Some("secret".to_string()),
         version: Some(4),
-        mode: None,
-        network: None,
-        reuse: None,
-        obfs: None,
-        obfs_host: None,
+        ..Default::default()
     };
 
     let base_node = |config: SnellConfig| Node {
@@ -925,11 +944,7 @@ fn test_snell_obfs_identity_and_wire_roundtrip() {
         outbound: OutboundConfig::Snell(SnellConfig {
             psk: Some("secret".to_string()),
             version: Some(4),
-            mode: None,
-            network: None,
-            reuse: None,
-            obfs: None,
-            obfs_host: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -964,6 +979,48 @@ fn test_snell_obfs_identity_and_wire_roundtrip() {
         deserialized.snell().unwrap().obfs_host.as_deref(),
         Some("example.com")
     );
+}
+
+#[test]
+fn test_snell_cipher_userkey_and_obfs_uri_validation_and_roundtrip() {
+    let mut cfg = SnellConfig {
+        psk: Some("secret".to_string()),
+        version: Some(3),
+        cipher: Some("aes-256-gcm".to_string()),
+        userkey: Some("alice-key".to_string()),
+        obfs: Some("http".to_string()),
+        obfs_uri: Some("/api/v1/upload".to_string()),
+        ..Default::default()
+    };
+    let make = |c: SnellConfig| Node {
+        name: "snell-v3".into(),
+        host: "127.0.0.1".into(),
+        address: "127.0.0.1:8388".into(),
+        port: 8388,
+        outbound: OutboundConfig::Snell(c),
+        ..Default::default()
+    };
+    let n1 = make(cfg.clone());
+    n1.validate().unwrap();
+    let wire = serde_json::to_string(&n1).unwrap();
+    assert!(wire.contains("\"snell_cipher\":\"aes-256-gcm\""));
+    assert!(wire.contains("\"snell_userkey\":\"alice-key\""));
+    assert!(wire.contains("\"snell_obfs_uri\":\"/api/v1/upload\""));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.snell(), n1.snell());
+    assert_eq!(roundtrip.derive_id(), n1.derive_id());
+
+    // cipher requires v3
+    let mut bad = cfg.clone();
+    bad.version = Some(4);
+    assert!(make(bad).validate().is_err());
+
+    // obfs_uri requires obfs=http
+    let mut bad_uri = cfg.clone();
+    bad_uri.obfs = Some("tls".into());
+    assert!(make(bad_uri).validate().is_err());
+    cfg.obfs_uri = Some("relative/path".into());
+    assert!(make(cfg).validate().is_err());
 }
 
 #[test]
@@ -1006,4 +1063,56 @@ fn test_shadowsocks_simple_obfs_and_network() {
     let deserialized: Node = serde_json::from_str(&serialized).unwrap();
     assert_eq!(deserialized.network(), Some("tcp"));
     assert_eq!(deserialized.shadowsocks(), node2.shadowsocks());
+}
+
+#[test]
+fn test_hysteria2_hop_interval_max_validation_and_roundtrip() {
+    let mut node = Node::from_share_link(
+        "hysteria2://pass@example.com:443/?mport=20000-20010&mhop=10-30#hy2-range",
+    )
+    .unwrap();
+    let hy2 = node.hysteria2().unwrap();
+    assert_eq!(hy2.hop_interval, Some(10));
+    assert_eq!(hy2.hop_interval_max, Some(30));
+
+    let serialized = serde_json::to_string(&node).unwrap();
+    assert!(serialized.contains("\"hy2_hop_interval_max\":30"));
+    let roundtrip: Node = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(roundtrip.hysteria2(), node.hysteria2());
+
+    node.hysteria2_mut().unwrap().hop_interval_max = Some(5);
+    assert!(node.validate().is_err());
+}
+
+#[test]
+fn test_tuic_and_anytls_parity_fields_roundtrip_and_validate() {
+    let mut tuic_node = Node::from_share_link(
+        "tuic://11111111-1111-4111-8111-111111111111:secret@example.com:443?udp-relay-mode=quic&zero-rtt=1&heartbeat=15#tuic",
+    )
+    .unwrap();
+    tuic_node.validate().unwrap();
+    let wire = serde_json::to_string(&tuic_node).unwrap();
+    assert!(wire.contains("\"tuic_udp_relay_mode\":\"quic\""));
+    assert!(wire.contains("\"tuic_zero_rtt\":true"));
+    assert!(wire.contains("\"tuic_heartbeat_interval\":15"));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.tuic(), tuic_node.tuic());
+    assert_eq!(roundtrip.derive_id(), tuic_node.derive_id());
+
+    tuic_node.tuic_mut().unwrap().heartbeat_interval = Some(0);
+    assert!(tuic_node.validate().is_err());
+
+    let mut anytls_node = Node::from_share_link(
+        "anytls://secret@example.com:443?disable-reuse=1&padding-scheme=stop%3D2%0A0%3D30-30#anytls",
+    )
+    .unwrap();
+    anytls_node.validate().unwrap();
+    let wire = serde_json::to_string(&anytls_node).unwrap();
+    assert!(wire.contains("\"anytls_disable_reuse\":true"));
+    assert!(wire.contains("\"anytls_padding_scheme\":\"stop=2\\n0=30-30\""));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.anytls(), anytls_node.anytls());
+
+    anytls_node.anytls_mut().unwrap().padding_scheme = Some("0=30-30".into());
+    assert!(anytls_node.validate().is_err());
 }

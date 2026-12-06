@@ -437,9 +437,7 @@ REALITY；REALITY 用自己的握手后检查替代 PKI。
 - 先 `X25519MLKEM768`、后 `X25519` 的 key share；
 - Chrome-derived signature algorithm、curve、cipher 集与 ALPN；
 - brotli 证书压缩；
-- h2 ALPS 使用历史 `0x4469` codepoint；本次核对的[uTLS Chrome_133
-  profile](https://github.com/refraction-networking/utls/blob/aa6edf4b11af/u_parrots.go)
-  使用 `0x44cd`；
+- `utls_imitate` 指定 Chrome 133 及以上（`chrome_133`+）时使用 `0x44cd` 的 h2 ALPS，其余情况与 `chrome_auto` 保持历史 `0x4469` codepoint；
 - 正交启用的 ECH GREASE（未选中真实 ECHConfig 时由 BoringSSL 发送 GREASE，包括有效 `ECHConfigList` 不含受支持参数的情况）。
 
 其他 `utls_imitate` 名称会记录 warning，并使用这个 profile。

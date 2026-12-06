@@ -205,7 +205,7 @@ impl ClientConfig {
         self: &Arc<Self>,
         mut stream: Box<dyn AsyncReadWrite>,
     ) -> anyhow::Result<EncryptedStream> {
-        let use_aes = aes_gcm_hardware_available();
+        let use_aes = crate::proxy::aes_gcm_hardware_available();
         let mut iv = [0u8; IV_LEN];
         rand::rng().fill_bytes(&mut iv);
         let (relays, nfs_key) = self.build_relays(&iv)?;
@@ -511,25 +511,6 @@ fn encode_length(length: usize) -> [u8; 2] {
 
 fn derive_key(context: &[u8], material: &[u8]) -> [u8; 32] {
     raw_blake3::derive_key(context, material)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn aes_gcm_hardware_available() -> bool {
-    std::is_x86_feature_detected!("aes")
-        && std::is_x86_feature_detected!("pclmulqdq")
-        && std::is_x86_feature_detected!("sse4.1")
-        && std::is_x86_feature_detected!("ssse3")
-}
-
-#[cfg(target_arch = "aarch64")]
-fn aes_gcm_hardware_available() -> bool {
-    std::arch::is_aarch64_feature_detected!("aes")
-        && std::arch::is_aarch64_feature_detected!("pmull")
-}
-
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-fn aes_gcm_hardware_available() -> bool {
-    false
 }
 
 struct AesCtr {

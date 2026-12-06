@@ -9,8 +9,12 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tracing::debug;
 
-use super::protocol::{Snell, UDP_REQUEST, connect_request, write_header, write_udp_header};
+use super::protocol::{
+    Snell, connect_request_with_user, udp_request_with_user, write_header_with_user,
+    write_udp_header_with_user,
+};
 use super::udp::SnellUdpTransport;
+use super::v3::SnellV3Cipher;
 use super::v6::{SnellV6Mode, V6Codec};
 use crate::proxy::obfs::{HttpObfs, TlsObfs};
 use crate::proxy::{
@@ -282,14 +286,29 @@ impl SnellHandler {
             Some(_) if version == SnellVersion::V6 => {
                 anyhow::bail!("snell: obfs is not supported by snell v6")
             }
-            Some("http") => Box::new(HttpObfs::new(stream, host(), node.port)?),
+            Some("http") => {
+                let uri = config.obfs_uri.as_deref().unwrap_or("/");
+                Box::new(HttpObfs::new_with_uri(
+                    stream,
+                    host(),
+                    node.port,
+                    uri.to_owned(),
+                )?)
+            }
             Some("tls") => Box::new(TlsObfs::new(stream, host())?),
             Some(other) => anyhow::bail!("snell: unsupported obfs mode '{other}'"),
         };
 
         let psk_bytes: Arc<[u8]> = Arc::from(psk.as_bytes());
         let snell = match version {
-            SnellVersion::V3 => Snell::new_v3(stream, psk_bytes),
+            SnellVersion::V3 => {
+                let cipher = match config.cipher.as_deref() {
+                    Some(c) => SnellV3Cipher::parse(c)
+                        .ok_or_else(|| anyhow::anyhow!("snell: unsupported v3 cipher '{c}'"))?,
+                    None => SnellV3Cipher::Aes128Gcm,
+                };
+                Snell::new_v3_with_cipher(stream, psk_bytes, cipher)
+            }
             SnellVersion::V4 | SnellVersion::V5 => Snell::new(stream, psk_bytes),
             SnellVersion::V6 => {
                 Snell::new_v6(stream, psk_bytes, V6Codec::new(mode, psk.as_bytes()))
@@ -355,11 +374,12 @@ impl SnellHandler {
         let boxed: Box<dyn crate::proxy::AsyncReadWrite> = Box::new(stream);
         let (mut snell, version) = Self::build_snell(node, boxed)?;
 
+        let userkey = node.snell().and_then(|c| c.userkey.as_deref());
         if version == SnellVersion::V6 {
-            snell.defer_request(UDP_REQUEST.to_vec())?;
+            snell.defer_request(udp_request_with_user(userkey)?)?;
             snell.flush().await?;
         } else {
-            write_udp_header(&mut snell).await?;
+            write_udp_header_with_user(&mut snell, userkey).await?;
         }
         snell.read_reply().await?;
 
@@ -404,11 +424,12 @@ impl TcpOutbound for SnellHandler {
             (target.ip().to_string(), target.port())
         };
 
+        let userkey = node.snell().and_then(|c| c.userkey.as_deref());
         if version == SnellVersion::V6 {
-            let req = connect_request(&host, port, true)?;
+            let req = connect_request_with_user(&host, port, true, userkey)?;
             snell.defer_request(req)?;
         } else {
-            write_header(&mut snell, &host, port, false).await?;
+            write_header_with_user(&mut snell, &host, port, false, userkey).await?;
         }
 
         let wrapped = SnellStream::new(snell);
@@ -438,9 +459,10 @@ impl TcpOutbound for SnellHandler {
         };
         let host = target_domain.map_or_else(|| target.ip().to_string(), str::to_string);
         let port = target.port();
+        let userkey = config.and_then(|c| c.userkey.as_deref());
         let v6_request = config
             .is_some_and(|c| c.version == Some(6))
-            .then(|| connect_request(&host, port, true))
+            .then(|| connect_request_with_user(&host, port, true, userkey))
             .transpose()?;
         let into_stream = |snell| ProxyStream {
             stream: Box::new(SnellStream::pooled(snell, Arc::clone(&pool))),
@@ -450,7 +472,9 @@ impl TcpOutbound for SnellHandler {
 
         while let Some(mut snell) = pool.take_idle() {
             snell.reset_reply_state();
-            if let Err(e) = start_session(&mut snell, v6_request.as_deref(), &host, port).await {
+            if let Err(e) =
+                start_session(&mut snell, v6_request.as_deref(), &host, port, userkey).await
+            {
                 debug!("snell: pooled connection unusable: {e}");
                 continue;
             }
@@ -474,7 +498,7 @@ impl TcpOutbound for SnellHandler {
         );
         let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
         let (mut snell, _) = Self::build_snell(node, boxed)?;
-        start_session(&mut snell, v6_request.as_deref(), &host, port).await?;
+        start_session(&mut snell, v6_request.as_deref(), &host, port, userkey).await?;
         Ok(into_stream(snell))
     }
 }
@@ -486,10 +510,11 @@ async fn start_session(
     v6_request: Option<&[u8]>,
     host: &str,
     port: u16,
+    userkey: Option<&str>,
 ) -> io::Result<()> {
     match v6_request {
         Some(request) => snell.defer_request(request.to_vec()),
-        None => write_header(snell, host, port, true).await,
+        None => write_header_with_user(snell, host, port, true, userkey).await,
     }
 }
 

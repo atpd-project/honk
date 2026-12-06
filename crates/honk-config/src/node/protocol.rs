@@ -332,13 +332,14 @@ pub struct VmessConfig {
     pub encryption: Option<String>,
     pub network: Option<String>,
     pub udp_over_tcp: bool,
+    pub packet_encoding: Option<String>,
     pub transport: StreamTransportOptions,
     pub tls: TlsOptions,
 }
 
 impl VmessConfig {
     pub fn udp_enabled(&self) -> bool {
-        self.udp_over_tcp
+        (self.udp_over_tcp || self.packet_encoding.is_some())
             && self.network.as_deref().is_none_or(|network| {
                 matches!(
                     crate::options::vocab::packet_network(network),
@@ -356,6 +357,7 @@ pub struct Hysteria2Config {
     pub down_mbps: Option<u32>,
     pub port_hopping: Option<String>,
     pub hop_interval: Option<u64>,
+    pub hop_interval_max: Option<u64>,
     pub init_stream_recv_window: Option<u64>,
     pub init_conn_recv_window: Option<u64>,
     pub quic: QuicOptions,
@@ -367,6 +369,9 @@ pub struct TuicConfig {
     pub password: Option<String>,
     pub congestion: Option<String>,
     pub alpn: Option<String>,
+    pub udp_relay_mode: Option<String>,
+    pub zero_rtt: bool,
+    pub heartbeat_interval: Option<u64>,
     pub init_stream_recv_window: Option<u64>,
     pub init_conn_recv_window: Option<u64>,
     pub quic: QuicOptions,
@@ -386,6 +391,8 @@ pub struct AnyTlsConfig {
     pub min_idle_session: Option<usize>,
     pub idle_session_check_interval: Option<u64>,
     pub idle_session_timeout: Option<u64>,
+    pub padding_scheme: Option<String>,
+    pub disable_reuse: bool,
     pub tls: TlsOptions,
 }
 
@@ -409,17 +416,25 @@ impl ChainConfig {
 pub struct SnellConfig {
     pub psk: Option<String>,
     pub version: Option<u8>,
+    pub cipher: Option<String>,
+    pub userkey: Option<String>,
     pub mode: Option<String>,
     pub network: Option<String>,
     pub reuse: Option<bool>,
     pub obfs: Option<String>,
     pub obfs_host: Option<String>,
+    pub obfs_uri: Option<String>,
 }
 
 /// Rejects empty hostnames, values exceeding the RFC 1034 253-byte FQDN ceiling,
 /// or any control/whitespace byte that could split headers or smuggle request data.
 pub fn is_valid_obfs_host(host: &str) -> bool {
     !host.is_empty() && host.len() <= 253 && !host.bytes().any(|b| b <= b' ' || b == 0x7f)
+}
+
+/// Validates an HTTP simple-obfs request target path.
+pub fn is_valid_obfs_uri(uri: &str) -> bool {
+    uri.starts_with('/') && uri.len() <= 2048 && !uri.bytes().any(|b| b <= b' ' || b == 0x7f)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -636,11 +651,16 @@ impl OutboundConfig {
             Self::AnyTls(config) => identity_join(&[config.password.as_deref().unwrap_or("")]),
             Self::Snell(config) => {
                 let version_str = config.version.map_or(String::new(), |v| v.to_string());
-                identity_join(&[
+                let mut fp = identity_join(&[
                     config.psk.as_deref().unwrap_or(""),
                     &version_str,
                     config.mode.as_deref().unwrap_or(""),
-                ])
+                ]);
+                if let Some(userkey) = config.userkey.as_deref().filter(|k| !k.is_empty()) {
+                    fp.push_str("|userkey:");
+                    fp.push_str(&identity_field(userkey));
+                }
+                fp
             }
             Self::Direct | Self::Block | Self::Chain(_) | Self::Tailscale => String::new(),
         }
@@ -692,12 +712,23 @@ impl OutboundConfig {
             fingerprint
                 .push_str(&serde_json::to_string(headers).expect("WebSocket headers serialize"));
         }
-        if let Self::Snell(config) = self
-            && config.obfs.is_some()
-            && let Some(host) = &config.obfs_host
-        {
-            fingerprint.push_str("|snell-obfs-host:");
-            fingerprint.push_str(&identity_field(host));
+        if let Self::Snell(config) = self {
+            if let Some(cipher) = config.cipher.as_deref().filter(|c| *c != "aes-128-gcm") {
+                fingerprint.push_str("|snell-cipher:");
+                fingerprint.push_str(&identity_field(cipher));
+            }
+            if config.obfs.is_some()
+                && let Some(host) = &config.obfs_host
+            {
+                fingerprint.push_str("|snell-obfs-host:");
+                fingerprint.push_str(&identity_field(host));
+            }
+            if config.obfs.as_deref() == Some("http")
+                && let Some(uri) = &config.obfs_uri
+            {
+                fingerprint.push_str("|snell-obfs-uri:");
+                fingerprint.push_str(&identity_field(uri));
+            }
         }
         if let Self::Shadowsocks(config) = self
             && let Ok(Some(obfs)) = config.simple_obfs()
@@ -726,13 +757,40 @@ impl OutboundConfig {
                 "|xhttp-tls:0"
             });
         }
-        if let Self::Vmess(config) = self
-            && config.udp_over_tcp
-        {
-            fingerprint.push_str("|uot:v2");
-            if !config.udp_enabled() {
-                fingerprint.push_str("|net:tcp");
+        if let Self::Vmess(config) = self {
+            if let Some(cipher) = config
+                .encryption
+                .as_deref()
+                .filter(|c| matches!(*c, "chacha20-poly1305" | "none" | "zero"))
+            {
+                fingerprint.push_str("|vmess-cipher:");
+                fingerprint.push_str(cipher);
             }
+            if config.udp_over_tcp {
+                fingerprint.push_str("|uot:v2");
+                if !config.udp_enabled() {
+                    fingerprint.push_str("|net:tcp");
+                }
+            } else if let Some(encoding) = config.packet_encoding.as_deref() {
+                fingerprint.push_str("|vmess-udp:");
+                fingerprint.push_str(encoding);
+                if !config.udp_enabled() {
+                    fingerprint.push_str("|net:tcp");
+                }
+            }
+        }
+        if let Self::Tuic(config) = self {
+            if config.udp_relay_mode.as_deref() == Some("quic") {
+                fingerprint.push_str("|tuic-udp:quic");
+            }
+            if config.zero_rtt {
+                fingerprint.push_str("|tuic-0rtt:1");
+            }
+        }
+        if let Self::AnyTls(config) = self
+            && config.disable_reuse
+        {
+            fingerprint.push_str("|anytls-reuse:0");
         }
         fingerprint
     }

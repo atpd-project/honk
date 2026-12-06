@@ -762,6 +762,21 @@ fn parse_packet_inner(ctx: &TcContext, link_h_len: u32, out: &mut ParsedPacket) 
         };
     }
 
+    unsafe { honk_parse_publish() as c_long }
+}
+
+/// Publishes the parse scratch into the packet scratch. A global subprogram, so
+/// the verifier checks these copies once instead of once per parse path.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_parse_publish() -> i32 {
+    let (Some(tctx), Some(out)) = (
+        PARSE_CTX_MAP.get_ptr_mut(0),
+        crate::maps::PKT_SCRATCH_KEY.get_ptr_mut(0),
+    ) else {
+        return ERR_MALFORMED as i32;
+    };
+    let (tctx, out) = unsafe { (&*tctx, &mut *out) };
     // Miss-only routing scratch must not add clearing work to cached packets.
     unsafe {
         ptr::copy_nonoverlapping(&tctx.ethh, &mut out.ethh, 1);

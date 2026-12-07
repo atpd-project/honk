@@ -144,7 +144,11 @@ impl Node {
     /// Later hops require this capability. Domain-based TLS ECH discovery
     /// needs a local DNS lookup, which the tunneled path refuses.
     pub fn supports_tunneled_dial(&self) -> bool {
-        if self.multiplex().is_some_and(|mux| mux.enabled) {
+        if self.multiplex().is_some_and(|mux| mux.enabled)
+            || self
+                .transport()
+                .is_some_and(|transport| transport.transport == "quic")
+        {
             return false;
         }
         if self.uses_tls()
@@ -154,7 +158,10 @@ impl Node {
             return false;
         }
         match &self.outbound {
-            OutboundConfig::Socks5(_) => true,
+            OutboundConfig::Socks5(_)
+            | OutboundConfig::Http(_)
+            | OutboundConfig::Naive(_)
+            | OutboundConfig::ShadowTls(_) => true,
             OutboundConfig::Shadowsocks(_) => !self.is_xhttp(),
             OutboundConfig::Trojan(_) | OutboundConfig::Vmess(_) => !self.is_xhttp(),
             OutboundConfig::Vless(config) => {
@@ -168,6 +175,7 @@ impl Node {
             | OutboundConfig::Juicity(_)
             | OutboundConfig::AnyTls(_)
             | OutboundConfig::Snell(_)
+            | OutboundConfig::WireGuard(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
             | OutboundConfig::Chain(_)
@@ -242,9 +250,16 @@ impl Node {
     pub fn normalize_stream_transport(&mut self) -> Result<(), (&'static str, &'static str)> {
         if let Some(tls) = self.tls_mut() {
             tls.normalize_reality();
+            tls.normalize_key_exchange_groups();
         }
         if let Some(transport) = self.transport_mut() {
             transport.normalize()?;
+        }
+        if let Some(http) = self.http_mut() {
+            http.normalize()?;
+        }
+        if let Some(naive) = self.naive_mut() {
+            naive.normalize()?;
         }
         if self.is_xhttp() {
             let tls = self.tls_mut().expect("stream transports have TLS options");
@@ -447,6 +462,62 @@ impl Node {
         self.outbound.snell_mut()
     }
 
+    pub fn http(&self) -> Option<&HttpConfig> {
+        match &self.outbound {
+            OutboundConfig::Http(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn http_mut(&mut self) -> Option<&mut HttpConfig> {
+        match &mut self.outbound {
+            OutboundConfig::Http(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn naive(&self) -> Option<&NaiveConfig> {
+        match &self.outbound {
+            OutboundConfig::Naive(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn naive_mut(&mut self) -> Option<&mut NaiveConfig> {
+        match &mut self.outbound {
+            OutboundConfig::Naive(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn shadow_tls(&self) -> Option<&ShadowTlsConfig> {
+        match &self.outbound {
+            OutboundConfig::ShadowTls(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn shadow_tls_mut(&mut self) -> Option<&mut ShadowTlsConfig> {
+        match &mut self.outbound {
+            OutboundConfig::ShadowTls(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn wireguard(&self) -> Option<&WireGuardConfig> {
+        match &self.outbound {
+            OutboundConfig::WireGuard(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn wireguard_mut(&mut self) -> Option<&mut WireGuardConfig> {
+        match &mut self.outbound {
+            OutboundConfig::WireGuard(config) => Some(config),
+            _ => None,
+        }
+    }
+
     pub fn tls(&self) -> Option<&TlsOptions> {
         self.outbound.tls()
     }
@@ -466,9 +537,18 @@ impl Node {
     /// Whether this node runs an ordinary (non-REALITY) TLS or QUIC TLS handshake.
     /// QUIC and AnyTLS always dial TLS even when `tls.enabled` is left `false`;
     /// REALITY runs its own handshake and ignores ordinary TLS pins and ECH.
+    pub fn uses_quic_transport(&self) -> bool {
+        self.quic().is_some()
+            || self
+                .transport()
+                .is_some_and(|transport| transport.transport == "quic")
+    }
+
     pub fn uses_tls(&self) -> bool {
         self.quic().is_some()
             || self.anytls().is_some()
+            || self.naive().is_some()
+            || self.shadow_tls().is_some()
             || self.tls().is_some_and(|tls| {
                 tls.enabled && matches!(tls.effective_reality_public_key(), Ok(None))
             })
@@ -527,14 +607,23 @@ impl Node {
             );
         }
         let material = self.identity_material();
-        let legacy_id = uuid::Uuid::new_v5(&NODE_ID_NAMESPACE, material.as_bytes());
+        let mut id = uuid::Uuid::new_v5(&NODE_ID_NAMESPACE, material.as_bytes());
         if let Some(tls) = self.tls().filter(|tls| !tls.alpn.is_empty()) {
             let alpn = serde_json::to_vec(&("tls-alpn", &tls.alpn))
                 .expect("TLS ALPN strings are JSON serializable");
-            uuid::Uuid::new_v5(&legacy_id, &alpn)
-        } else {
-            legacy_id
+            id = uuid::Uuid::new_v5(&id, &alpn);
         }
+        if let Some(tls) = self.tls().filter(|tls| !tls.key_exchange_groups.is_empty()) {
+            let kx = serde_json::to_vec(&("tls-kx", &tls.key_exchange_groups))
+                .expect("TLS key exchange group strings are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &kx);
+        }
+        if let Some(sudoku) = self.transport().and_then(|t| t.sudoku_mask.as_ref()) {
+            let mask = serde_json::to_vec(&("sudoku-mask", sudoku))
+                .expect("SudokuMask options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &mask);
+        }
+        id
     }
 }
 

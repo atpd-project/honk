@@ -28,6 +28,10 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         "juicity" => NodeProtocol::Juicity,
         "anytls" => NodeProtocol::AnyTLS,
         "snell" => NodeProtocol::Snell,
+        "http" => NodeProtocol::Http,
+        "naive" => NodeProtocol::Naive,
+        "shadowtls" => NodeProtocol::ShadowTls,
+        "wireguard" => NodeProtocol::WireGuard,
         "selector" | "urltest" | "direct" | "block" | "dns" => {
             return Ok(NormalizedEntry::Profile(
                 "sing-box non-proxy profile outbound",
@@ -80,6 +84,10 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         NodeProtocol::Juicity => normalize_juicity(source, proxy),
         NodeProtocol::AnyTLS => normalize_anytls(source, proxy),
         NodeProtocol::Snell => normalize_snell(source, proxy),
+        NodeProtocol::Http => normalize_http(source, proxy),
+        NodeProtocol::Naive => normalize_naive(source, proxy),
+        NodeProtocol::ShadowTls => normalize_shadowtls(source, proxy),
+        NodeProtocol::WireGuard => normalize_wireguard(source, proxy),
         NodeProtocol::Direct
         | NodeProtocol::Block
         | NodeProtocol::Chain
@@ -125,6 +133,198 @@ fn normalize_socks5(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, 
     reject_packet_network(&mut source)?;
     normalize_uot(&mut source, &mut proxy, NodeProtocol::Socks5)?;
     Ok(proxy)
+}
+
+fn normalize_http(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
+    move_credential_strings(
+        &mut source,
+        &mut proxy,
+        &[("username", "username"), ("password", "password")],
+    )?;
+    if let Some(headers) = source.remove("headers").filter(active) {
+        put(&mut proxy, "headers", headers);
+    }
+    if let Some(version) = source.remove("version")
+        && !matches!(version, Value::Null)
+    {
+        match version.as_u64() {
+            Some(0) => {}
+            Some(1) => put(&mut proxy, "http-version", Value::String("http/1.1".into())),
+            Some(2) => put(&mut proxy, "http-version", Value::String("h2".into())),
+            _ => return Err("unsupported sing-box HTTP proxy version"),
+        }
+    }
+    if let Some(path) = take_optional_string(&mut source, "path")?
+        && !path.is_empty()
+    {
+        return Err("sing-box HTTP proxy path is unsupported");
+    }
+    normalize_tls(&mut source, &mut proxy)?;
+    Ok(proxy)
+}
+
+fn normalize_naive(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
+    move_credential_strings(
+        &mut source,
+        &mut proxy,
+        &[("username", "username"), ("password", "password")],
+    )?;
+    if let Some(headers) = source.remove("extra_headers").filter(active) {
+        put(&mut proxy, "extra-headers", headers);
+    }
+    if let Some(concurrency) = source.remove("insecure_concurrency")
+        && !matches!(concurrency, Value::Null)
+    {
+        let Some(n) = concurrency.as_u64() else {
+            return Err("sing-box NaiveProxy insecure_concurrency must be an integer");
+        };
+        if !(1..=255).contains(&n) {
+            return Err("sing-box NaiveProxy insecure_concurrency must be 1..=255");
+        }
+        put(&mut proxy, "insecure-concurrency", Value::Number(n.into()));
+    }
+    if take_bool(&mut source, "quic")? == Some(true) {
+        return Err("sing-box NaiveProxy QUIC mode is unsupported");
+    }
+    if source.remove("udp_over_tcp").is_some_and(|v| active(&v)) {
+        return Err("sing-box NaiveProxy udp_over_tcp is unsupported");
+    }
+    source.remove("quic_congestion_control");
+    source.remove("quic_session_receive_window");
+    source.remove("stream_receive_window");
+    normalize_tls(&mut source, &mut proxy)?;
+    Ok(proxy)
+}
+
+fn normalize_shadowtls(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
+    move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
+    if let Some(version) = source.remove("version")
+        && !matches!(version, Value::Null)
+    {
+        let Some(n) = version.as_u64() else {
+            return Err("sing-box ShadowTLS version must be an integer");
+        };
+        if n != 3 {
+            return Err("only ShadowTLS version 3 is supported");
+        }
+        put(&mut proxy, "version", Value::Number(n.into()));
+    }
+    if take_bool(&mut source, "strict_mode")? == Some(true) {
+        put(&mut proxy, "strict-mode", Value::Bool(true));
+    }
+    normalize_tls(&mut source, &mut proxy)?;
+    Ok(proxy)
+}
+
+fn normalize_wireguard(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
+    move_credential_strings(
+        &mut source,
+        &mut proxy,
+        &[
+            ("private_key", "private-key"),
+            ("peer_public_key", "public-key"),
+            ("public_key", "public-key"),
+            ("pre_shared_key", "pre-shared-key"),
+        ],
+    )?;
+    if let Some(addrs) = source
+        .remove("local_address")
+        .or_else(|| source.remove("address"))
+        && !matches!(addrs, Value::Null)
+    {
+        put(&mut proxy, "local-address", addrs);
+    }
+    if let Some(mtu) = source.remove("mtu")
+        && !matches!(mtu, Value::Null)
+    {
+        put(&mut proxy, "mtu", mtu);
+    }
+    if let Some(keepalive) = source.remove("persistent_keepalive_interval")
+        && !matches!(keepalive, Value::Null)
+    {
+        put(&mut proxy, "persistent-keepalive", keepalive);
+    }
+    if let Some(reserved) = source.remove("reserved")
+        && !matches!(reserved, Value::Null)
+    {
+        put_wg_reserved(&mut proxy, reserved)?;
+    }
+    if let Some(peers) = source.remove("peers")
+        && !matches!(peers, Value::Null)
+    {
+        let Value::Sequence(mut seq) = peers else {
+            return Err("sing-box WireGuard peers must be an array");
+        };
+        if seq.len() > 1 {
+            return Err("multiple WireGuard peers are unsupported");
+        }
+        if let Some(first) = seq.drain(..).next() {
+            let Value::Mapping(mut peer) = first else {
+                return Err("sing-box WireGuard peer must be an object");
+            };
+            if !proxy.contains_key("server")
+                && let Some(server) = peer
+                    .remove("address")
+                    .or_else(|| peer.remove("server"))
+                    .filter(|v| !matches!(v, Value::Null))
+            {
+                put(&mut proxy, "server", server);
+            }
+            if !proxy.contains_key("port")
+                && let Some(port) = peer
+                    .remove("port")
+                    .or_else(|| peer.remove("server_port"))
+                    .filter(|v| !matches!(v, Value::Null))
+            {
+                put(&mut proxy, "port", port);
+            }
+            move_credential_strings(
+                &mut peer,
+                &mut proxy,
+                &[
+                    ("public_key", "public-key"),
+                    ("pre_shared_key", "pre-shared-key"),
+                ],
+            )?;
+            if let Some(reserved) = peer.remove("reserved")
+                && !matches!(reserved, Value::Null)
+            {
+                put_wg_reserved(&mut proxy, reserved)?;
+            }
+            if let Some(keepalive) = peer.remove("persistent_keepalive_interval")
+                && !matches!(keepalive, Value::Null)
+            {
+                put(&mut proxy, "persistent-keepalive", keepalive);
+            }
+        }
+    }
+    normalize_packet_network(&mut source, &mut proxy)?;
+    Ok(proxy)
+}
+
+fn put_wg_reserved(proxy: &mut Mapping, reserved: Value) -> Result<(), &'static str> {
+    use base64::Engine as _;
+    match reserved {
+        Value::Sequence(_) => {
+            put(proxy, "reserved", reserved);
+            Ok(())
+        }
+        Value::String(encoded) => {
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(encoded.trim())
+                .map_err(|_| "sing-box WireGuard reserved string must be base64")?;
+            if raw.len() != 3 {
+                return Err("sing-box WireGuard reserved must decode to 3 bytes");
+            }
+            put(
+                proxy,
+                "reserved",
+                Value::Sequence(raw.into_iter().map(|b| Value::Number(b.into())).collect()),
+            );
+            Ok(())
+        }
+        _ => Err("sing-box WireGuard reserved must be a 3-byte array or base64 string"),
+    }
 }
 
 fn normalize_vmess(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {

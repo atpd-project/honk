@@ -29,6 +29,9 @@ pub trait TailscaleOutboundBackend: Send + Sync {
 }
 
 #[cfg(feature = "tailscale")]
+pub(super) use engine_adapter::TailscalePacketTransport;
+
+#[cfg(feature = "tailscale")]
 mod engine_adapter {
     use std::io;
     use std::pin::Pin;
@@ -74,7 +77,9 @@ mod engine_adapter {
         }
     }
 
-    struct TailscalePacketTransport(honk_tailscale::netstack::NetstackUdpSocket);
+    pub(in crate::proxy) struct TailscalePacketTransport(
+        pub(in crate::proxy) honk_tailscale::netstack::NetstackUdpSocket,
+    );
 
     impl std::fmt::Debug for TailscalePacketTransport {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

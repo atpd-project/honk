@@ -7,6 +7,7 @@ pub mod handler;
 pub mod obfs_server;
 pub mod pool;
 pub mod protocol;
+pub mod quic_proxy;
 pub mod udp;
 pub mod v3;
 pub mod v4;

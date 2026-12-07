@@ -335,7 +335,7 @@ impl SnellHandler {
         domain: Option<&str>,
         timeout: std::time::Duration,
     ) -> anyhow::Result<PreparedUdpTransport> {
-        let transport = Self::open_udp_stream(node, target, domain, timeout).await?;
+        let transport = Self::open_udp_transport(node, target, domain, timeout).await?;
         Ok(PreparedUdpTransport::ready(
             transport as Arc<dyn PacketTransport>,
         ))
@@ -347,13 +347,58 @@ impl SnellHandler {
         domain: Option<&str>,
         timeout: std::time::Duration,
     ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
-        let transport = Self::open_udp_stream(node, target, domain, timeout).await?;
-        Ok(PreparedUdpTransport::ready(
-            transport as Arc<dyn MultiTargetTransport>,
-        ))
+        let transport = Self::open_udp_transport(node, target, domain, timeout).await?;
+        Ok(PreparedUdpTransport::ready(transport))
     }
 
-    pub(crate) async fn open_udp_stream(
+    async fn open_udp_transport(
+        node: &Node,
+        target: SocketAddr,
+        domain: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Arc<dyn MultiTargetTransport>> {
+        if !crate::descriptor::network_allows_udp(node) {
+            anyhow::bail!(
+                "Snell UDP: node network {:?} does not include \"udp\"",
+                node.network()
+            );
+        }
+        if let Some(config) = node.snell()
+            && config.quic_proxy
+            && config.version.unwrap_or(4) >= 5
+        {
+            let psk = config
+                .psk
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("snell: psk is required"))?;
+            let resolution = crate::bootstrap::resolve(node.host());
+            let (resolved, selection) =
+                crate::runtime::flow_observation::observe_resolution(resolution).await;
+            let ip = resolved?
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("snell quic_proxy: resolved no addresses"))?;
+            if let Some(selection) = selection {
+                selection.selected_ip(ip);
+            }
+            let server_addr = SocketAddr::new(ip, node.port);
+            let psk_bytes: Arc<[u8]> = Arc::from(psk.as_bytes());
+            let userkey = config.userkey.as_deref().unwrap_or("").as_bytes().to_vec();
+            return Ok(Arc::new(super::quic_proxy::SnellQuicProxyTransport::new(
+                node.clone(),
+                target,
+                domain,
+                psk_bytes,
+                userkey,
+                server_addr,
+                connect_timeout,
+            )));
+        }
+        Ok(Self::open_tcp_udp_stream(node, target, domain, connect_timeout).await?)
+    }
+
+    pub(crate) async fn open_tcp_udp_stream(
         node: &Node,
         target: SocketAddr,
         domain: Option<&str>,

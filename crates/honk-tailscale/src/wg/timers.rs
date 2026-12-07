@@ -177,6 +177,23 @@ impl WgPeerTunn {
         }
     }
 
+    pub fn from_raw_keys(
+        local_private: [u8; 32],
+        peer_public: [u8; 32],
+        preshared_key: Option<[u8; 32]>,
+        persistent_keepalive: Option<u16>,
+        hybrid: bool,
+    ) -> Self {
+        Self::new(
+            StaticSecret::from(local_private),
+            PublicKey::from(peer_public),
+            preshared_key,
+            persistent_keepalive,
+            IndexTable::from_os_rng(),
+            hybrid,
+        )
+    }
+
     pub fn set_hybrid(&mut self, hybrid: bool) {
         self.handshake.set_hybrid(hybrid);
     }

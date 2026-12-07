@@ -32,6 +32,7 @@ impl VLessHandler {
         if encryption.is_none()
             && vision.is_some()
             && matches!(vless.transport.transport.as_str(), "" | "tcp")
+            && vless.transport.sudoku_mask.is_none()
         {
             let stream: Box<dyn AsyncReadWrite> =
                 match crate::proxy::transport::maybe_tls_wrap_concrete(node, tcp, connect_timeout)
@@ -60,6 +61,7 @@ impl VLessHandler {
             && encryption.is_none()
             && vision.is_none()
             && matches!(vless.transport.transport.as_str(), "" | "tcp")
+            && vless.transport.sudoku_mask.is_none()
         {
             return Ok(
                 match crate::proxy::transport::maybe_tls_wrap_concrete(node, tcp, connect_timeout)

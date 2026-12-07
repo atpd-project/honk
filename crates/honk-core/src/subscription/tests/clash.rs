@@ -527,7 +527,7 @@ proxies:
 
 #[test]
 fn test_parse_clash_skips_removed_protocols() {
-    // ssr/http/trojan-go support was removed: subscription entries are
+    // ssr/brook/trojan-go support is absent: subscription entries are
     // skipped with a warning instead of failing the whole fetch.
     let yaml = r#"
 proxies:
@@ -535,8 +535,8 @@ proxies:
     type: ssr
     server: 10.0.0.2
     port: 8388
-  - name: "HTTP node"
-    type: http
+  - name: "Brook node"
+    type: brook
     server: 10.0.0.3
     port: 8080
   - name: "Trojan-Go node"
@@ -1519,4 +1519,208 @@ fn clash_imports_tuic_and_anytls_extended_options() {
     let anytls = nodes[1].anytls().unwrap();
     assert!(anytls.disable_reuse);
     assert_eq!(anytls.padding_scheme.as_deref(), Some("stop=2\n0=20-40"));
+}
+
+#[test]
+fn clash_imports_http_and_https_proxies_with_headers_and_tls() {
+    let yaml = r#"proxies:
+  - name: http-proxy
+    type: http
+    server: http.example
+    port: 8080
+    username: u1
+    password: p1
+    resolve-hostname: true
+    http-version: h2
+    headers:
+      X-Custom: val1
+  - name: https-proxy
+    type: https
+    server: https.example
+    port: 8443
+    sni: cdn.example
+    skip-cert-verify: true
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 2);
+    let h1 = nodes[0].http().unwrap();
+    assert!(!h1.tls.enabled);
+    assert_eq!(h1.username.as_deref(), Some("u1"));
+    assert_eq!(h1.password.as_deref(), Some("p1"));
+    assert!(h1.resolve_hostname);
+    assert_eq!(h1.http_version.as_deref(), Some("h2"));
+    assert_eq!(h1.headers.get("x-custom").map(String::as_str), Some("val1"));
+
+    let h2 = nodes[1].http().unwrap();
+    assert!(h2.tls.enabled);
+    assert_eq!(h2.tls.sni.as_deref(), Some("cdn.example"));
+    assert!(h2.tls.skip_cert_verify);
+}
+
+#[test]
+fn clash_imports_naive_proxy_with_padding_concurrency_and_extra_headers() {
+    let yaml = r#"proxies:
+  - name: naive-node
+    type: naive
+    server: naive.example
+    port: 443
+    username: bob
+    password: secret
+    sni: naive-sni.example
+    padding: true
+    insecure-concurrency: 3
+    extra-headers:
+      X-Extra: naive
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::Naive);
+    let naive = nodes[0].naive().unwrap();
+    assert!(naive.tls.enabled);
+    assert_eq!(naive.tls.sni.as_deref(), Some("naive-sni.example"));
+    assert_eq!(naive.username.as_deref(), Some("bob"));
+    assert_eq!(naive.password.as_deref(), Some("secret"));
+    assert_eq!(naive.padding, Some(true));
+    assert_eq!(naive.insecure_concurrency, Some(3));
+    assert_eq!(
+        naive.headers.get("x-extra").map(String::as_str),
+        Some("naive")
+    );
+}
+
+#[test]
+fn clash_imports_shadowtls_node_and_shadowsocks_shadowtls_plugin() {
+    let yaml = r#"proxies:
+  - name: st-standalone
+    type: shadowtls
+    server: st.example
+    port: 443
+    password: secret
+    version: 3
+    strict-mode: true
+    sni: decoy.example
+  - name: ss-shadowtls
+    type: ss
+    server: ss.example
+    port: 443
+    cipher: aes-128-gcm
+    password: ss-pw
+    plugin: shadow-tls
+    plugin-opts:
+      version: 3
+      password: plugin-pw
+      host: decoy-ss.example
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::ShadowTls);
+    let st = nodes[0].shadow_tls().unwrap();
+    assert_eq!(st.version, Some(3));
+    assert_eq!(st.password.as_deref(), Some("secret"));
+    assert!(st.strict_mode);
+    assert!(st.tls.enabled);
+    assert_eq!(st.tls.sni.as_deref(), Some("decoy.example"));
+
+    assert_eq!(nodes[1].protocol(), NodeProtocol::SS);
+    let ss = nodes[1].shadowsocks().unwrap();
+    assert_eq!(ss.plugin.as_deref(), Some("shadow-tls"));
+    let plugin = ss.shadow_tls().unwrap().unwrap();
+    assert_eq!(plugin.version, 3);
+    assert_eq!(plugin.password, "plugin-pw");
+    assert_eq!(plugin.host.as_deref(), Some("decoy-ss.example"));
+}
+
+#[test]
+fn clash_imports_snell_quic_proxy_and_quic_transport() {
+    let yaml = r#"proxies:
+  - name: snell-qp
+    type: snell
+    server: snell.example
+    port: 443
+    psk: secret
+    version: 5
+    quic-proxy: true
+  - name: trojan-quic
+    type: trojan
+    server: quic.example
+    port: 443
+    password: pw
+    network: quic
+    sni: sni.example
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::Snell);
+    let snell = nodes[0].snell().unwrap();
+    assert_eq!(snell.version, Some(5));
+    assert!(snell.quic_proxy);
+
+    assert_eq!(nodes[1].protocol(), NodeProtocol::Trojan);
+    assert_eq!(nodes[1].transport().unwrap().transport, "quic");
+}
+
+#[test]
+fn clash_imports_wireguard() {
+    let yaml = r#"proxies:
+  - name: wg-warp
+    type: wireguard
+    server: engage.cloudflareclient.com
+    port: 2408
+    private-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    public-key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+    pre-shared-key: AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=
+    ip: 172.16.0.2/32
+    ipv6: fd01:5ca1:ab1e::2/128
+    mtu: 1280
+    reserved: [12, 34, 56]
+    keepalive: 25
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::WireGuard);
+    let wg = nodes[0].wireguard().unwrap();
+    assert_eq!(wg.mtu, Some(1280));
+    assert_eq!(wg.reserved, Some([12, 34, 56]));
+    assert_eq!(wg.persistent_keepalive, Some(25));
+    assert_eq!(
+        wg.local_address,
+        vec![
+            "172.16.0.2/32".to_string(),
+            "fd01:5ca1:ab1e::2/128".to_string()
+        ]
+    );
+}
+
+#[test]
+fn clash_wireguard_udp_false_and_shadow_tls_password_validation() {
+    let yaml = r#"proxies:
+  - name: wg-tcp-only
+    type: wireguard
+    server: 198.51.100.1
+    port: 51820
+    private-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    public-key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+    ip: 10.0.0.2/32
+    udp: false
+"#;
+    let nodes = parse_clash_subscription(yaml, None).unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(
+        nodes[0].wireguard().unwrap().network.as_deref(),
+        Some("tcp")
+    );
+
+    let bad_st = r#"proxies:
+  - name: ss-bad-st
+    type: ss
+    server: example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    plugin: shadow-tls
+    plugin-opts:
+      version: 3
+      password: "bad;password"
+"#;
+    assert!(parse_clash_subscription(bad_st, None).is_err());
 }

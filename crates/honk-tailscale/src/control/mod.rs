@@ -112,8 +112,14 @@ impl ControlSession {
     fn wire_hostinfo(&self) -> WireHostinfo {
         WireHostinfo {
             ipn_version: Some(self.config.ipn_version()),
+            backend_log_id: backend_log_id(&self.identity.machine.public),
             hostname: self.config.hostname.clone(),
             os: std::env::consts::OS.to_owned(),
+            os_version: os_version(),
+            machine: std::env::consts::ARCH.to_owned(),
+            go_arch: go_arch().to_owned(),
+            userspace: Some(true),
+            userspace_router: Some(true),
             routable_ips: self.config.routable_ips(),
             request_tags: self.config.advertise_tags.clone(),
         }
@@ -323,6 +329,35 @@ impl ControlSession {
         let hostinfo = self.wire_hostinfo();
         let node_key = encode_prefixed_hex_key("nodekey:", &self.identity.node.public);
         let disco_key = encode_prefixed_hex_key("discokey:", &self.identity.disco.public);
+        // CapVer >= 68 treats `Stream: true` as read-only and ignores `Hostinfo` and `Endpoints`.
+        // Push an initial non-streaming update so reconnecting nodes refresh Hostinfo without key rotation.
+        let init_update = serde_json::to_vec(&WireMapRequest {
+            version: CAPABILITY_VERSION,
+            node_key: node_key.clone(),
+            disco_key: disco_key.clone(),
+            endpoints: initial_endpoints.clone(),
+            stream: false,
+            omit_peers: true,
+            hostinfo: hostinfo.clone(),
+        })?;
+        match tokio::time::timeout(Duration::from_secs(5), async {
+            let mut resp_body =
+                h2_post_stream(send_req, endpoint, &path, Bytes::from(init_update)).await?;
+            while let Some(Ok(chunk)) = resp_body.data().await {
+                let _ = resp_body.flow_control().release_capacity(chunk.len());
+            }
+            anyhow::Ok(())
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "initial TS2021 hostinfo map update failed");
+            }
+            Err(_) => {
+                tracing::warn!("initial TS2021 hostinfo map update timed out");
+            }
+        }
         let payload = serde_json::to_vec(&WireMapRequest {
             version: CAPABILITY_VERSION,
             node_key: node_key.clone(),
@@ -330,7 +365,7 @@ impl ControlSession {
             endpoints: initial_endpoints,
             stream: true,
             omit_peers: false,
-            hostinfo: self.wire_hostinfo(),
+            hostinfo: hostinfo.clone(),
         })?;
 
         let mut body = h2_post_stream(send_req, endpoint, &path, Bytes::from(payload)).await?;
@@ -557,6 +592,50 @@ async fn h2_post_stream_with_host(
         anyhow::bail!("POST {path} returned H2 status {}", resp.status());
     }
     Ok(resp.into_body())
+}
+
+fn backend_log_id(machine_pub: &[u8; 32]) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(b"honk-tailscale-backend-log-id:");
+    ctx.update(machine_pub);
+    let digest = ctx.finish();
+    let mut raw = [0u8; 32];
+    raw.copy_from_slice(digest.as_ref());
+    encode_prefixed_hex_key("", &raw)
+}
+
+fn os_version() -> Option<String> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        None
+    }
+}
+
+fn go_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        "arm" => "arm",
+        "riscv64" => "riscv64",
+        "loongarch64" => "loong64",
+        "s390x" => "s390x",
+        "powerpc64" => {
+            if cfg!(target_endian = "little") {
+                "ppc64le"
+            } else {
+                "ppc64"
+            }
+        }
+        other => other,
+    }
 }
 
 struct ControlEndpoint {

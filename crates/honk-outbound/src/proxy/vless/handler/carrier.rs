@@ -57,8 +57,7 @@ impl VLessHandler {
             });
         }
 
-        if permit.is_none()
-            && encryption.is_none()
+        if encryption.is_none()
             && vision.is_none()
             && matches!(vless.transport.transport.as_str(), "" | "tcp")
             && vless.transport.sudoku_mask.is_none()
@@ -68,10 +67,11 @@ impl VLessHandler {
                     .await?
                 {
                     crate::proxy::transport::MaybeTls::Tls(tls) => {
-                        start(crate::tls::TlsBatchStream::new(tls), &header, None).await?
+                        start_maybe_owned(crate::tls::TlsBatchStream::new(tls), &header, permit)
+                            .await?
                     }
                     crate::proxy::transport::MaybeTls::Plain(plain) => {
-                        start(*plain, &header, None).await?
+                        start_maybe_owned(*plain, &header, permit).await?
                     }
                 },
             );
@@ -258,6 +258,29 @@ impl VLessHandler {
         )?;
         self.prepare_retained_carrier(runtime, uuid, header, timeout)
             .await
+    }
+}
+
+/// Completes the VLESS request on a concrete carrier, keeping optional runtime
+/// permit ownership inside the same allocation when `permit` is present.
+async fn start_maybe_owned<S>(
+    inner: S,
+    header: &[u8],
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> std::io::Result<Box<dyn AsyncReadWrite>>
+where
+    S: AsyncReadWrite + super::stream::DirectIo + 'static,
+{
+    match permit {
+        Some(permit) => {
+            start(
+                crate::proxy::RuntimeOwnedIo::new(inner, permit),
+                header,
+                None,
+            )
+            .await
+        }
+        None => start(inner, header, None).await,
     }
 }
 

@@ -162,6 +162,7 @@ impl TlsBatchStream {
 }
 
 impl tokio::io::AsyncRead for TlsBatchStream {
+    #[inline]
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -218,6 +219,7 @@ impl Drop for StageGuard<'_> {
 }
 
 impl tokio::io::AsyncWrite for TlsBatchStream {
+    #[inline]
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -263,6 +265,7 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
         }
     }
 
+    #[inline]
     fn poll_flush(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,

@@ -149,6 +149,11 @@ impl CarrierSampler {
         }
     }
 
+    #[inline]
+    pub(crate) fn has_baseline_sample(&self) -> bool {
+        self.previous.is_some()
+    }
+
     pub(crate) fn reset(&mut self) {
         self.previous = None;
         self.baseline = Duration::ZERO;

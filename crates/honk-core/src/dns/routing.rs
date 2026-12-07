@@ -34,6 +34,10 @@ mod compiler {
     pub(super) struct CompiledRouting {
         pub(super) request_rules: Vec<CompiledRequestRule>,
         pub(super) response_rules: Vec<CompiledResponseRule>,
+        #[cfg(feature = "native-api")]
+        pub(super) observed_request_rules: Option<Vec<CompiledRequestRule>>,
+        #[cfg(feature = "native-api")]
+        pub(super) observed_response_rules: Option<Vec<CompiledResponseRule>>,
     }
 
     pub(super) fn requirements(
@@ -52,6 +56,96 @@ mod compiler {
         requirements
     }
 
+    fn positive_qname_matchers(conditions: &[DnsCond]) -> Option<&[DnsDomainMatcher]> {
+        match conditions {
+            [
+                DnsCond::Qname {
+                    not: false,
+                    matchers,
+                },
+            ] => Some(matchers),
+            _ => None,
+        }
+    }
+
+    struct CompileCtx<'a, 'b> {
+        modes: &'a [String],
+        assets: &'a GeoAssets<'a>,
+        shared: &'b mut SharedMatchers,
+        allow_sip: bool,
+    }
+
+    fn flush_qname_batch<'a, A, C>(
+        compiled: &mut Vec<C>,
+        pending_action: &mut Option<&'a A>,
+        pending_matchers: &mut Vec<&'a DnsDomainMatcher>,
+        ctx: &mut CompileCtx<'_, '_>,
+        build_rule: &mut impl FnMut(Vec<CompiledCond>, &'a A, &[DnsCond]) -> C,
+    ) -> anyhow::Result<()> {
+        if let Some(action) = pending_action.take() {
+            let qnames =
+                compile_qname_matchers(pending_matchers.drain(..), ctx.assets, ctx.shared)?;
+            compiled.push(build_rule(
+                vec![CompiledCond::Qname { not: false, qnames }],
+                action,
+                &[],
+            ));
+        }
+        Ok(())
+    }
+
+    fn compile_coalesced<'a, R, A, C>(
+        rules: &'a [R],
+        conditions_of: impl Fn(&'a R) -> &'a [DnsCond],
+        action_of: impl Fn(&'a R) -> &'a A,
+        mut build_rule: impl FnMut(Vec<CompiledCond>, &'a A, &[DnsCond]) -> C,
+        ctx: &mut CompileCtx<'_, '_>,
+    ) -> anyhow::Result<Vec<C>>
+    where
+        A: PartialEq + 'a,
+    {
+        let mut compiled = Vec::with_capacity(rules.len());
+        let mut pending_action: Option<&'a A> = None;
+        let mut pending_matchers: Vec<&'a DnsDomainMatcher> = Vec::new();
+
+        for rule in rules {
+            let conditions = conditions_of(rule);
+            let action = action_of(rule);
+            if let Some(matchers) = positive_qname_matchers(conditions) {
+                if pending_action.is_some_and(|prev| prev != action) {
+                    flush_qname_batch(
+                        &mut compiled,
+                        &mut pending_action,
+                        &mut pending_matchers,
+                        ctx,
+                        &mut build_rule,
+                    )?;
+                }
+                pending_action = Some(action);
+                pending_matchers.extend(matchers.iter());
+                continue;
+            }
+            flush_qname_batch(
+                &mut compiled,
+                &mut pending_action,
+                &mut pending_matchers,
+                ctx,
+                &mut build_rule,
+            )?;
+            let compiled_conds =
+                compile_conditions(conditions, ctx.modes, ctx.assets, ctx.shared, ctx.allow_sip)?;
+            compiled.push(build_rule(compiled_conds, action, conditions));
+        }
+        flush_qname_batch(
+            &mut compiled,
+            &mut pending_action,
+            &mut pending_matchers,
+            ctx,
+            &mut build_rule,
+        )?;
+        Ok(compiled)
+    }
+
     pub(super) fn compile(
         request: &DnsRequestRouting,
         response: &DnsResponseRouting,
@@ -59,33 +153,88 @@ mod compiler {
         assets: &GeoAssets<'_>,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<CompiledRouting> {
-        let request_rules = request
-            .rules
-            .iter()
-            .map(|rule| {
-                Ok(CompiledRequestRule {
-                    conditions: compile_conditions(&rule.conditions, modes, assets, shared, true)?,
-                    action: rule.action.clone(),
-                    #[cfg(feature = "native-api")]
-                    source_conditions: rule.conditions.clone(),
-                })
+        let mut ctx = CompileCtx {
+            modes,
+            assets,
+            shared,
+            allow_sip: true,
+        };
+        let request_rules = compile_coalesced(
+            &request.rules,
+            |rule| &rule.conditions,
+            |rule| &rule.action,
+            |conditions, action, _source| CompiledRequestRule {
+                conditions,
+                action: action.clone(),
+                #[cfg(feature = "native-api")]
+                source_conditions: _source.to_vec(),
+            },
+            &mut ctx,
+        )?;
+        ctx.allow_sip = false;
+        let response_rules = compile_coalesced(
+            &response.rules,
+            |rule| &rule.conditions,
+            |rule| &rule.action,
+            |conditions, action, _source| CompiledResponseRule {
+                conditions,
+                action: action.clone(),
+                #[cfg(feature = "native-api")]
+                source_conditions: _source.to_vec(),
+            },
+            &mut ctx,
+        )?;
+        #[cfg(feature = "native-api")]
+        let observed_request_rules = (request_rules.len() < request.rules.len())
+            .then(|| {
+                request
+                    .rules
+                    .iter()
+                    .map(|rule| {
+                        Ok(CompiledRequestRule {
+                            conditions: compile_conditions(
+                                &rule.conditions,
+                                modes,
+                                assets,
+                                shared,
+                                true,
+                            )?,
+                            action: rule.action.clone(),
+                            source_conditions: rule.conditions.clone(),
+                        })
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()
             })
-            .collect::<anyhow::Result<_>>()?;
-        let response_rules = response
-            .rules
-            .iter()
-            .map(|rule| {
-                Ok(CompiledResponseRule {
-                    conditions: compile_conditions(&rule.conditions, modes, assets, shared, false)?,
-                    action: rule.action.clone(),
-                    #[cfg(feature = "native-api")]
-                    source_conditions: rule.conditions.clone(),
-                })
+            .transpose()?;
+        #[cfg(feature = "native-api")]
+        let observed_response_rules = (response_rules.len() < response.rules.len())
+            .then(|| {
+                response
+                    .rules
+                    .iter()
+                    .map(|rule| {
+                        Ok(CompiledResponseRule {
+                            conditions: compile_conditions(
+                                &rule.conditions,
+                                modes,
+                                assets,
+                                shared,
+                                false,
+                            )?,
+                            action: rule.action.clone(),
+                            source_conditions: rule.conditions.clone(),
+                        })
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()
             })
-            .collect::<anyhow::Result<_>>()?;
+            .transpose()?;
         Ok(CompiledRouting {
             request_rules,
             response_rules,
+            #[cfg(feature = "native-api")]
+            observed_request_rules,
+            #[cfg(feature = "native-api")]
+            observed_response_rules,
         })
     }
 
@@ -193,6 +342,14 @@ mod compiler {
 
     fn compile_qname_set(
         matchers: &[DnsDomainMatcher],
+        assets: &GeoAssets<'_>,
+        shared: &mut SharedMatchers,
+    ) -> anyhow::Result<CompiledQnameSet> {
+        compile_qname_matchers(matchers.iter(), assets, shared)
+    }
+
+    fn compile_qname_matchers<'a>(
+        matchers: impl IntoIterator<Item = &'a DnsDomainMatcher>,
         assets: &GeoAssets<'_>,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<CompiledQnameSet> {
@@ -450,8 +607,12 @@ pub enum DnsResponseDecision {
 #[derive(Clone)]
 pub struct DnsRouter {
     request_rules: Vec<CompiledRequestRule>,
+    #[cfg(feature = "native-api")]
+    observed_request_rules: Option<Vec<CompiledRequestRule>>,
     request_fallback: DnsRequestAction,
     response_rules: Vec<CompiledResponseRule>,
+    #[cfg(feature = "native-api")]
+    observed_response_rules: Option<Vec<CompiledResponseRule>>,
     response_fallback: DnsResponseAction,
     fixed_domain_ttl: HashMap<String, u32>,
     rule_count: usize,
@@ -550,10 +711,14 @@ impl DnsRouter {
         let assets = GeoAssets::from_sources(&uncached, geo_sources);
         let compiled = compile(request, response, modes, &assets, shared)?;
         Ok(Self {
-            rule_count: compiled.request_rules.len() + compiled.response_rules.len(),
+            rule_count: request.rules.len() + response.rules.len(),
             request_rules: compiled.request_rules,
+            #[cfg(feature = "native-api")]
+            observed_request_rules: compiled.observed_request_rules,
             request_fallback: request.fallback.clone(),
             response_rules: compiled.response_rules,
+            #[cfg(feature = "native-api")]
+            observed_response_rules: compiled.observed_response_rules,
             response_fallback: response.fallback.clone(),
             fixed_domain_ttl: fixed_domain_ttl.clone(),
             geo_fingerprint: geo_sources.fingerprint_for(requirements),
@@ -586,7 +751,17 @@ impl DnsRouter {
         let evaluation = Evaluation::request(domain, qtype, source_ip, clash_mode);
         let mut capture =
             crate::observe::flows::dns::RuleCapture::request(domain, qtype, source_ip);
-        for (_index, rule) in self.request_rules.iter().enumerate() {
+        #[cfg(feature = "native-api")]
+        let rules = if capture.is_some() {
+            self.observed_request_rules
+                .as_deref()
+                .unwrap_or(&self.request_rules)
+        } else {
+            &self.request_rules
+        };
+        #[cfg(not(feature = "native-api"))]
+        let rules = &self.request_rules;
+        for (_index, rule) in rules.iter().enumerate() {
             #[cfg(feature = "native-api")]
             if let Some(capture) = &mut capture {
                 capture.begin_rule(Some(_index), &rule.source_conditions);
@@ -656,7 +831,17 @@ impl DnsRouter {
             answer_ips,
             from_upstream,
         );
-        for (_index, rule) in self.response_rules.iter().enumerate() {
+        #[cfg(feature = "native-api")]
+        let rules = if capture.is_some() {
+            self.observed_response_rules
+                .as_deref()
+                .unwrap_or(&self.response_rules)
+        } else {
+            &self.response_rules
+        };
+        #[cfg(not(feature = "native-api"))]
+        let rules = &self.response_rules;
+        for (_index, rule) in rules.iter().enumerate() {
             #[cfg(feature = "native-api")]
             if let Some(capture) = &mut capture {
                 capture.begin_rule(Some(_index), &rule.source_conditions);

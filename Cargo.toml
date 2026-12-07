@@ -160,6 +160,20 @@ lto = true
 codegen-units = 1
 strip = true
 
+# Optimize BoringSSL and AEAD/hash crypto crates for speed while keeping
+# control-plane and framing code compact under `opt-level = "s"`.
+[profile.release.package]
+aes = { opt-level = 3 }
+aes-gcm = { opt-level = 3 }
+blake3 = { opt-level = 3 }
+boring-sys = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+chacha20poly1305 = { opt-level = 3 }
+ghash = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+polyval = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+
 # Keep the shipping profile size-oriented; opt-in profiles isolate LTO effects
 # for controlled benchmarks.
 [profile.release-size]

@@ -639,7 +639,7 @@ fn append_conditions(
     not: bool,
     rule: &RoutingRule,
     modes: &[String],
-    assets: &GeoAssets,
+    assets: &GeoAssets<'_>,
     registry: &mut DomainRegistry,
     shared: &mut SharedMatchers,
 ) -> anyhow::Result<()> {

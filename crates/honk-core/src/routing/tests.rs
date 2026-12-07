@@ -1277,7 +1277,7 @@ fn test_geosite_matcher_semantics() {
         GeositeDomain::Full("Example.COM".into()),
         GeositeDomain::Domain("google.com".into()),
         GeositeDomain::Keyword("Tube".into()),
-        GeositeDomain::Regex(Regex::new(r"^ads\.").unwrap()),
+        GeositeDomain::Regex(r"^ads\.".into()),
     ];
     let m = GeositeMatcher::build(&domains);
 
@@ -1858,9 +1858,10 @@ fn shared_matchers_intern_exact_ordered_lists_among_many_distinct_ones() {
 fn shared_matchers_geosite_skips_closure_on_cache_hit() {
     let mut shared = SharedMatchers::default();
     let first_called = std::cell::Cell::new(false);
+    let entry = GeositeDomain::Full("a.example".into());
     let first = shared.geosite("Example", || {
         first_called.set(true);
-        vec![GeositeDomain::Full("a.example".into())]
+        vec![&entry]
     });
     assert!(first_called.get());
 

@@ -86,15 +86,15 @@ impl SharedMatchers {
     }
 
     /// One matcher per selector (a category plus its attribute filter).
-    pub(crate) fn geosite(
+    pub(crate) fn geosite<'a: 'b, 'b>(
         &mut self,
         code: &str,
-        expand: impl FnOnce() -> Vec<GeositeDomain>,
+        expand: impl FnOnce() -> Vec<&'b GeositeDomain<'a>>,
     ) -> Arc<GeositeMatcher> {
         let matcher = self
             .geosite
             .entry(super::geo::normalize_geosite_selector(code));
-        Arc::clone(matcher.or_insert_with(|| Arc::new(GeositeMatcher::build(&expand()))))
+        Arc::clone(matcher.or_insert_with(|| Arc::new(GeositeMatcher::build(expand()))))
     }
 
     pub(crate) fn has_geosite(&self, code: &str) -> bool {

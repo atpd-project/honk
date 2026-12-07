@@ -391,6 +391,7 @@ async fn xhttp_h1_stream_one_loopback_round_trip() {
     tokio::time::timeout(DEADLINE, async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let service = hyper::service::service_fn(
@@ -411,10 +412,12 @@ async fn xhttp_h1_stream_one_loopback_round_trip() {
                     ))))
                 },
             );
-            hyper::server::conn::http1::Builder::new()
-                .serve_connection(hyper_util::rt::TokioIo::new(tcp), service)
-                .await
-                .unwrap();
+            let conn = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(tcp), service);
+            tokio::select! {
+                result = conn => result.unwrap(),
+                _ = done_rx => {}
+            }
         });
         let mut node = Node::from_share_link(&format!(
             "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:{}?type=xhttp&mode=stream-one&security=none&alpn=http/1.1",
@@ -439,7 +442,8 @@ async fn xhttp_h1_stream_one_loopback_round_trip() {
         stream.read_to_end(&mut reply).await.unwrap();
         assert_eq!(reply, b"hello h1");
         drop(stream);
-        let _ = server.await;
+        let _ = done_tx.send(());
+        server.await.unwrap();
     })
     .await
     .unwrap();

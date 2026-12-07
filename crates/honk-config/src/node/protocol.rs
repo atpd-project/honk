@@ -153,6 +153,9 @@ impl TlsOptions {
         if has_duplicates {
             return Err("XHTTP ALPN must not contain duplicate entries");
         }
+        if self.alpn.iter().any(|protocol| protocol == "h3") && self.alpn.len() > 1 {
+            return Err("XHTTP H3 ALPN cannot be combined with TCP ALPNs");
+        }
         if !self.alpn.is_empty()
             && self
                 .alpn

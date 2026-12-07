@@ -482,3 +482,87 @@ fn clash_mode_matches_the_active_mode_id_and_rejects_undeclared_names() {
     });
     assert!(builtins_only.is_err());
 }
+
+#[test]
+fn consecutive_positive_qname_rules_coalesce_preserving_order_and_rule_count() {
+    let rules = vec![
+        rule(
+            DnsCond::Qname {
+                not: false,
+                matchers: vec![DnsDomainMatcher::Full("a.example".into())],
+            },
+            DnsRequestAction::Reject,
+        ),
+        rule(
+            DnsCond::Qname {
+                not: false,
+                matchers: vec![DnsDomainMatcher::Suffix("b.example".into())],
+            },
+            DnsRequestAction::Reject,
+        ),
+        rule(
+            DnsCond::Qname {
+                not: false,
+                matchers: vec![DnsDomainMatcher::Regex(r"^ad-\d+\.example$".into())],
+            },
+            DnsRequestAction::Reject,
+        ),
+        // Different action stops coalescing so first-match precedence stays intact.
+        rule(
+            DnsCond::Qname {
+                not: false,
+                matchers: vec![DnsDomainMatcher::Full("a.example".into())],
+            },
+            DnsRequestAction::Upstream("override".into()),
+        ),
+        rule(
+            DnsCond::Qname {
+                not: false,
+                matchers: vec![DnsDomainMatcher::Full("c.example".into())],
+            },
+            DnsRequestAction::Upstream("override".into()),
+        ),
+        // Negated or multi-condition rules stay separate.
+        rule(
+            DnsCond::Qname {
+                not: true,
+                matchers: vec![DnsDomainMatcher::Suffix("keep.example".into())],
+            },
+            DnsRequestAction::Upstream("override".into()),
+        ),
+        rule(
+            DnsCond::Qname {
+                not: false,
+                matchers: vec![DnsDomainMatcher::Full("d.example".into())],
+            },
+            DnsRequestAction::Upstream("override".into()),
+        ),
+    ];
+    let router = router_from_request(request(rules));
+    assert_eq!(router.rule_count(), 7);
+    assert!(router.request_rules.len() < 7);
+    assert_eq!(
+        router.select_request("a.example", 1),
+        DnsRequestDecision::Reject
+    );
+    assert_eq!(
+        router.select_request("sub.b.example", 1),
+        DnsRequestDecision::Reject
+    );
+    assert_eq!(
+        router.select_request("ad-42.example", 1),
+        DnsRequestDecision::Reject
+    );
+    assert_eq!(
+        router.select_request("c.example", 1),
+        DnsRequestDecision::Upstream("override".into())
+    );
+    assert_eq!(
+        router.select_request("other.example", 1),
+        DnsRequestDecision::Upstream("override".into())
+    );
+    assert_eq!(
+        router.select_request("sub.keep.example", 1),
+        DnsRequestDecision::Upstream("default".into())
+    );
+}

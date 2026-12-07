@@ -556,7 +556,15 @@ impl FlatNode {
             ws_early_data_header
         );
         strip!(self.grpc_service.is_some() && !stream, grpc_service);
-        strip!(self.sudoku_mask.is_some() && !stream, sudoku_mask);
+        strip!(
+            self.sudoku_mask.is_some()
+                && !stream
+                && !matches!(
+                    self.protocol,
+                    NodeProtocol::Socks5 | NodeProtocol::Http | NodeProtocol::Snell
+                ),
+            sudoku_mask
+        );
 
         let hy2 = self.protocol == NodeProtocol::Hysteria2;
         strip!(self.hy2_auth.is_some() && !hy2, hy2_auth);
@@ -962,6 +970,7 @@ impl FlatNode {
                 username: flat.username.take(),
                 password: flat.password.take(),
                 udp_over_tcp: flat.udp_over_tcp,
+                sudoku_mask: flat.sudoku_mask.take(),
             }),
             NodeProtocol::Hysteria2 => OutboundConfig::Hysteria2(Hysteria2Config {
                 auth: flat.hy2_auth.take(),
@@ -1029,6 +1038,7 @@ impl FlatNode {
                     obfs_host: flat.snell_obfs_host.take(),
                     obfs_uri: flat.snell_obfs_uri.take(),
                     quic_proxy: flat.snell_quic_proxy.unwrap_or(false),
+                    sudoku_mask: flat.sudoku_mask.take(),
                 })
             }
             NodeProtocol::Http => {
@@ -1040,6 +1050,7 @@ impl FlatNode {
                     headers: std::mem::take(&mut flat.http_headers),
                     http_version: flat.http_version.take(),
                     resolve_hostname: flat.http_resolve_hostname,
+                    sudoku_mask: flat.sudoku_mask.take(),
                 };
                 config.normalize().map_err(|(field, message)| {
                     semantic_error(source, setting.clone().field(field), message)
@@ -1409,6 +1420,7 @@ impl<'a> WireOptions<'a> {
                 wire.username = config.username.as_deref();
                 wire.password = config.password.as_deref();
                 wire.udp_over_tcp = config.udp_over_tcp.then_some(true);
+                wire.sudoku_mask = config.sudoku_mask.as_ref();
             }
             OutboundConfig::Hysteria2(config) => {
                 wire.username = config.auth.as_deref();
@@ -1468,6 +1480,7 @@ impl<'a> WireOptions<'a> {
                 wire.snell_obfs_uri = config.obfs_uri.as_deref();
                 wire.snell_quic_proxy = config.quic_proxy.then_some(true);
                 wire.network = config.network.as_deref();
+                wire.sudoku_mask = config.sudoku_mask.as_ref();
             }
             OutboundConfig::Http(config) => {
                 wire.username = config.username.as_deref();
@@ -1475,6 +1488,7 @@ impl<'a> WireOptions<'a> {
                 wire.http_headers = (!config.headers.is_empty()).then_some(&config.headers);
                 wire.http_version = config.http_version.as_deref();
                 wire.http_resolve_hostname = config.resolve_hostname.then_some(true);
+                wire.sudoku_mask = config.sudoku_mask.as_ref();
                 wire.set_tls(&config.tls);
             }
             OutboundConfig::Naive(config) => {

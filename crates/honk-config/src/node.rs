@@ -255,6 +255,11 @@ impl Node {
         if let Some(transport) = self.transport_mut() {
             transport.normalize()?;
         }
+        if self.transport().is_none()
+            && let Some(sudoku) = self.sudoku_mask_mut()
+        {
+            sudoku.normalize();
+        }
         if let Some(http) = self.http_mut() {
             http.normalize()?;
         }
@@ -562,6 +567,28 @@ impl Node {
         self.outbound.transport_mut()
     }
 
+    pub fn sudoku_mask(&self) -> Option<&SudokuMaskOptions> {
+        match &self.outbound {
+            OutboundConfig::Socks5(config) => config.sudoku_mask.as_ref(),
+            OutboundConfig::Http(config) => config.sudoku_mask.as_ref(),
+            OutboundConfig::Snell(config) => config.sudoku_mask.as_ref(),
+            _ => self
+                .transport()
+                .and_then(|transport| transport.sudoku_mask.as_ref()),
+        }
+    }
+
+    pub fn sudoku_mask_mut(&mut self) -> Option<&mut SudokuMaskOptions> {
+        match &mut self.outbound {
+            OutboundConfig::Socks5(config) => config.sudoku_mask.as_mut(),
+            OutboundConfig::Http(config) => config.sudoku_mask.as_mut(),
+            OutboundConfig::Snell(config) => config.sudoku_mask.as_mut(),
+            other => other
+                .transport_mut()
+                .and_then(|transport| transport.sudoku_mask.as_mut()),
+        }
+    }
+
     pub fn multiplex(&self) -> Option<&MultiplexOptions> {
         self.outbound.multiplex()
     }
@@ -618,7 +645,7 @@ impl Node {
                 .expect("TLS key exchange group strings are JSON serializable");
             id = uuid::Uuid::new_v5(&id, &kx);
         }
-        if let Some(sudoku) = self.transport().and_then(|t| t.sudoku_mask.as_ref()) {
+        if let Some(sudoku) = self.sudoku_mask() {
             let mask = serde_json::to_vec(&("sudoku-mask", sudoku))
                 .expect("SudokuMask options are JSON serializable");
             id = uuid::Uuid::new_v5(&id, &mask);

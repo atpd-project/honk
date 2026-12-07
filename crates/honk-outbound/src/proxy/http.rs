@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tracing::debug;
 
-use super::transport::{MaybeTls, PrependStream, maybe_tls_wrap_concrete, read_http1_head};
+use super::transport::{PrependStream, maybe_tls_wrap_with_alpn, read_http1_head};
 use super::{
     AsyncReadWrite, ProbeableOutbound, ProxyStream, TcpOutbound, TunnelDialOptions,
     TunnelUnsupported,
@@ -527,23 +527,12 @@ impl TcpOutbound for HttpProxyHandler {
             .http()
             .ok_or_else(|| anyhow::anyhow!("expected Http outbound config"))?;
         node.validate_protocol()?;
-        let (stream, negotiated_alpn): (Box<dyn AsyncReadWrite>, Option<Vec<u8>>) =
-            match tokio::time::timeout(
-                connect_timeout,
-                maybe_tls_wrap_concrete(node, Some(tcp), connect_timeout),
-            )
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "HTTP CONNECT TLS timeout"))??
-            {
-                MaybeTls::Tls(tls_stream) => {
-                    let alpn = tls_stream
-                        .ssl()
-                        .selected_alpn_protocol()
-                        .map(<[u8]>::to_vec);
-                    (Box::new(crate::tls::TlsBatchStream::new(tls_stream)), alpn)
-                }
-                MaybeTls::Plain(plain) => (plain, None),
-            };
+        let (stream, negotiated_alpn) = tokio::time::timeout(
+            connect_timeout,
+            maybe_tls_wrap_with_alpn(node, Some(tcp), connect_timeout),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "HTTP CONNECT TLS timeout"))??;
         let wrapped = tokio::time::timeout(
             connect_timeout,
             connect_tunnel(
@@ -576,6 +565,7 @@ impl TcpOutbound for HttpProxyHandler {
             .http()
             .ok_or_else(|| anyhow::anyhow!("expected Http outbound config"))?;
         node.validate_protocol()?;
+        let carrier = super::sudoku_mask::wrap_if_configured(node, carrier)?;
         if node
             .tls()
             .is_some_and(|tls| tls.effective_reality_public_key().ok().flatten().is_some())

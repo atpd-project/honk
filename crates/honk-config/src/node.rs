@@ -21,7 +21,7 @@ pub use vless::*;
 pub use wire::NodeSeed;
 pub(crate) use wire::RawNodeSeed;
 pub use xhttp::{
-    DefaultXmux, XhttpDownload, XhttpMode, XhttpOptions, XhttpRange, XhttpResolvedMode,
+    DefaultXmux, XhttpDownload, XhttpMode, XhttpOptions, XhttpRange, XhttpResolvedMode, XhttpXmux,
     XrayDownload,
 };
 pub(crate) use xhttp::{XrayExtra, deserialize_xray_extra, present_option};
@@ -144,6 +144,9 @@ impl Node {
     /// Later hops require this capability. Domain-based TLS ECH discovery
     /// needs a local DNS lookup, which the tunneled path refuses.
     pub fn supports_tunneled_dial(&self) -> bool {
+        if self.multiplex().is_some_and(|mux| mux.enabled) {
+            return false;
+        }
         if self.uses_tls()
             && self.tls().is_some_and(TlsOptions::uses_ech_discovery)
             && ech_discovery_name(&self.tls_server_name()).is_some()
@@ -151,7 +154,8 @@ impl Node {
             return false;
         }
         match &self.outbound {
-            OutboundConfig::Socks5(_) | OutboundConfig::Shadowsocks(_) => true,
+            OutboundConfig::Socks5(_) => true,
+            OutboundConfig::Shadowsocks(_) => !self.is_xhttp(),
             OutboundConfig::Trojan(_) | OutboundConfig::Vmess(_) => !self.is_xhttp(),
             OutboundConfig::Vless(config) => {
                 !self.is_xhttp()
@@ -176,14 +180,19 @@ impl Node {
     /// stream and cannot open an XUDP session. Multiplexing is ineligible.
     pub fn supports_tunneled_udp(&self) -> bool {
         let can_frame = match &self.outbound {
-            OutboundConfig::Trojan(_) => self.network().is_none_or(|network| {
-                matches!(
-                    crate::options::vocab::packet_network(network),
-                    Ok(Some(true))
-                )
-            }),
+            OutboundConfig::Trojan(config) => {
+                !config.multiplex.enabled
+                    && self.network().is_none_or(|network| {
+                        matches!(
+                            crate::options::vocab::packet_network(network),
+                            Ok(Some(true))
+                        )
+                    })
+            }
             OutboundConfig::Vmess(config) => {
-                config.udp_enabled() && config.packet_encoding.as_deref() != Some("xudp")
+                !config.multiplex.enabled
+                    && config.udp_enabled()
+                    && config.packet_encoding.as_deref() != Some("xudp")
             }
             OutboundConfig::Vless(config) => {
                 config.multiplex == VlessMultiplex::Off
@@ -205,7 +214,7 @@ impl Node {
         }
         if let Some(host) = self
             .transport()
-            .filter(|transport| transport.transport == "ws")
+            .filter(|transport| matches!(transport.transport.as_str(), "ws" | "httpupgrade"))
             .and_then(|transport| transport.ws_host.as_deref())
         {
             if host.parse::<Ipv6Addr>().is_ok() {
@@ -231,6 +240,9 @@ impl Node {
     /// Canonicalize stream transports at every adapter boundary before
     /// deriving identity.
     pub fn normalize_stream_transport(&mut self) -> Result<(), (&'static str, &'static str)> {
+        if let Some(tls) = self.tls_mut() {
+            tls.normalize_reality();
+        }
         if let Some(transport) = self.transport_mut() {
             transport.normalize()?;
         }
@@ -250,9 +262,7 @@ impl Node {
         self.transport()?.xhttp.as_ref()?.download.as_deref()
     }
 
-    /// The XHTTP download peer as its own dial target. Only protocol
-    /// credentials and upload-only request options carry over; TLS is rebuilt
-    /// so upload pins, insecure verification, ECH and REALITY never apply.
+    /// The XHTTP download peer as its own dial target.
     pub fn xhttp_download_view(&self) -> Option<Node> {
         self.xhttp_download()?;
         let mut view = self.clone();
@@ -262,14 +272,40 @@ impl Node {
         options.host = download.host;
         options.headers.clear();
         options.x_padding_bytes = download.x_padding_bytes;
-        view.address = format!("{}:{}", download.address, download.port);
+        view.address = match download.address.parse::<Ipv6Addr>() {
+            Ok(ip) => format!("[{ip}]:{}", download.port),
+            Err(_) => format!("{}:{}", download.address, download.port),
+        };
         view.host = download.address;
         view.port = download.port;
-        *view.tls_mut()? = TlsOptions {
-            enabled: true,
-            sni: download.server_name,
-            alpn: vec!["h2".into()],
-            ..TlsOptions::default()
+        let alpn = if download.alpn.is_empty() {
+            vec!["h2".into()]
+        } else {
+            download.alpn
+        };
+        let security = download.security.as_deref();
+        *view.tls_mut()? = match security {
+            Some("none") => TlsOptions {
+                enabled: false,
+                alpn,
+                ..TlsOptions::default()
+            },
+            Some("reality") => TlsOptions {
+                enabled: true,
+                sni: download.server_name,
+                reality_public_key: download.reality_public_key,
+                reality_short_id: download.reality_short_id,
+                reality_spider_x: download.reality_spider_x,
+                reality_mldsa65_verify: download.reality_mldsa65_verify,
+                alpn,
+                ..TlsOptions::default()
+            },
+            _ => TlsOptions {
+                enabled: true,
+                sni: download.server_name,
+                alpn,
+                ..TlsOptions::default()
+            },
         };
         Some(view)
     }
@@ -444,6 +480,14 @@ impl Node {
 
     pub fn transport_mut(&mut self) -> Option<&mut StreamTransportOptions> {
         self.outbound.transport_mut()
+    }
+
+    pub fn multiplex(&self) -> Option<&MultiplexOptions> {
+        self.outbound.multiplex()
+    }
+
+    pub fn multiplex_mut(&mut self) -> Option<&mut MultiplexOptions> {
+        self.outbound.multiplex_mut()
     }
 
     pub fn network(&self) -> Option<&str> {

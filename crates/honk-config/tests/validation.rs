@@ -1053,3 +1053,93 @@ fn subscription_entry_route_is_validated_as_download_detour() {
 
 #[path = "validation/dns_syslog.rs"]
 mod dns_syslog;
+
+#[test]
+fn phase3_step4_multiplex_ss_trojan_socks5_validation_and_ids() {
+    use honk_config::node::{
+        MultiplexOptions, MultiplexProtocol, Node, OutboundConfig, ShadowsocksConfig, Socks5Config,
+        TrojanConfig, TrojanShadowsocksConfig,
+    };
+
+    let base_ss = Node {
+        name: "ss".into(),
+        address: "127.0.0.1:8388".into(),
+        host: "127.0.0.1".into(),
+        port: 8388,
+        outbound: OutboundConfig::Shadowsocks(ShadowsocksConfig {
+            encryption: Some("aes-128-gcm".into()),
+            password: Some("pw".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let legacy_ss_id = base_ss.derive_id();
+    assert!(base_ss.supports_tunneled_dial());
+    assert!(!base_ss.uses_tls());
+
+    let mut tls_ws_ss = base_ss.clone();
+    tls_ws_ss.shadowsocks_mut().unwrap().tls.enabled = true;
+    tls_ws_ss.shadowsocks_mut().unwrap().transport.transport = "ws".into();
+    assert!(tls_ws_ss.uses_tls());
+    assert_ne!(tls_ws_ss.derive_id(), legacy_ss_id);
+    tls_ws_ss.validate().unwrap();
+
+    let mut reality_ss = base_ss.clone();
+    reality_ss.shadowsocks_mut().unwrap().tls.enabled = true;
+    reality_ss.shadowsocks_mut().unwrap().tls.reality_public_key = Some("k".into());
+    assert!(reality_ss.validate().is_err());
+
+    let mut plugin_ws_ss = base_ss.clone();
+    plugin_ws_ss.shadowsocks_mut().unwrap().plugin = Some("simple-obfs".into());
+    plugin_ws_ss.shadowsocks_mut().unwrap().plugin_opts = Some("obfs=http".into());
+    plugin_ws_ss.shadowsocks_mut().unwrap().transport.transport = "ws".into();
+    assert!(plugin_ws_ss.validate().is_err());
+
+    let mut mux_ss = base_ss.clone();
+    mux_ss.shadowsocks_mut().unwrap().multiplex = MultiplexOptions {
+        enabled: true,
+        protocol: MultiplexProtocol::Yamux,
+        ..Default::default()
+    };
+    assert!(!mux_ss.supports_tunneled_dial());
+    mux_ss.shadowsocks_mut().unwrap().udp_over_tcp = true;
+    assert!(mux_ss.validate().is_err());
+
+    let mut trojan = Node {
+        name: "tr".into(),
+        address: "127.0.0.1:443".into(),
+        host: "127.0.0.1".into(),
+        port: 443,
+        outbound: OutboundConfig::Trojan(TrojanConfig {
+            password: Some("pw".into()),
+            shadowsocks: Some(TrojanShadowsocksConfig {
+                method: "aes-128-gcm".into(),
+                password: "inner".into(),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    trojan.validate().unwrap();
+    trojan
+        .trojan_mut()
+        .unwrap()
+        .shadowsocks
+        .as_mut()
+        .unwrap()
+        .method = "2022-blake3-aes-128-gcm".into();
+    assert!(trojan.validate().is_err());
+
+    let socks_uot = Node {
+        name: "s5".into(),
+        address: "127.0.0.1:1080".into(),
+        host: "127.0.0.1".into(),
+        port: 1080,
+        outbound: OutboundConfig::Socks5(Socks5Config {
+            udp_over_tcp: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    socks_uot.validate().unwrap();
+}

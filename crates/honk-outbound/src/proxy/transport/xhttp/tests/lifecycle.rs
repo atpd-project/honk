@@ -219,7 +219,7 @@ async fn closed_private_upload_carrier_releases_its_slot_before_winner_commit() 
             true,
         )
         .await;
-        let download_response = (&mut requests[0].response).await.unwrap();
+        let download_response = requests[0].response.h2_response_mut().await.unwrap();
         assert_eq!(download_response.status(), 200);
         let mut body = download_response.into_body();
         assert_eq!(receive(&mut body, 21).await, b"accepted GET survives");

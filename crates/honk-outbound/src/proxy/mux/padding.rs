@@ -1,4 +1,4 @@
-//! sing-mux record padding around the H2MUX carrier and its physical preface.
+//! sing-mux record padding around a multiplexed carrier and its physical preface.
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -7,9 +7,11 @@ use bytes::{Bytes, BytesMut};
 use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub(super) const PADDED_RECORDS: u8 = 16;
+pub(crate) const PADDED_RECORDS: u8 = 16;
 const MAX_RECORD_DATA: usize = u16::MAX as usize;
-pub(super) const H2MUX_BACKEND: u8 = 2;
+pub(crate) const SMUX_BACKEND: u8 = 0;
+pub(crate) const YAMUX_BACKEND: u8 = 1;
+pub(crate) const H2MUX_BACKEND: u8 = 2;
 
 #[derive(Default)]
 struct PaddingReadState {
@@ -27,15 +29,23 @@ struct PaddingWriteState {
     offset: usize,
 }
 
-pub(super) struct PaddingStream<S> {
+pub(crate) struct PaddingStream<S> {
     inner: S,
     enabled: bool,
     read: PaddingReadState,
     write: PaddingWriteState,
 }
 
+impl<S> std::fmt::Debug for PaddingStream<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaddingStream")
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S> PaddingStream<S> {
-    pub(super) fn new(inner: S, enabled: bool) -> Self {
+    pub(crate) fn new(inner: S, enabled: bool) -> Self {
         Self {
             inner,
             enabled,
@@ -44,6 +54,7 @@ impl<S> PaddingStream<S> {
         }
     }
 }
+
 impl<S: AsyncRead + Unpin> AsyncRead for PaddingStream<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -206,13 +217,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PaddingStream<S> {
     }
 }
 
-pub(super) fn mux_preface(padded: bool) -> Bytes {
+pub(crate) fn mux_preface(backend: u8, padded: bool) -> Bytes {
     if !padded {
-        return Bytes::from_static(&[0, H2MUX_BACKEND]);
+        return Bytes::from(vec![0, backend]);
     }
     let padding_len = rand::rng().random_range(256..768);
     let mut preface = BytesMut::with_capacity(5 + padding_len);
-    preface.extend_from_slice(&[1, H2MUX_BACKEND, 1]);
+    preface.extend_from_slice(&[1, backend, 1]);
     preface.extend_from_slice(&(padding_len as u16).to_be_bytes());
     preface.resize(preface.len() + padding_len, 0);
     preface.freeze()

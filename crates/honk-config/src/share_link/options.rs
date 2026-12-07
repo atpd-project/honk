@@ -210,7 +210,7 @@ pub(super) fn apply_tls(
         Some(_) if !shadowrocket_vmess => Some(true),
         _ => None,
     };
-    let reality_fields = ["pbk", "sid", "spx"]
+    let reality_fields = ["pbk", "sid", "spx", "pqv"]
         .iter()
         .any(|key| query.contains_key(key));
     let reality = security == Some("reality") || reality_fields;
@@ -243,6 +243,7 @@ pub(super) fn apply_tls(
                 explicit_tls.or(security_tls).unwrap_or(false)
             }
             NodeProtocol::VMess => security.is_some_and(|value| value != "none"),
+            NodeProtocol::SS => security_tls.or(explicit_tls).unwrap_or(false),
             _ => tls.enabled,
         };
         tls.sni = optional_text(
@@ -313,6 +314,7 @@ pub(super) fn apply_tls(
                     .cloned()
                     .unwrap_or_else(|| "/".to_string()),
             );
+            tls.reality_mldsa65_verify = query.get("pqv").cloned();
         }
     }
     Ok(())
@@ -388,6 +390,40 @@ pub(super) fn apply_transport(
         })?;
         match transport_kind {
             "ws" => {
+                if let Some(value) = host_fallback.or(obfs_host) {
+                    transport.ws_host = Some(value.to_string());
+                    host_consumed = true;
+                }
+                transport.ws_path = query.get("path").cloned();
+                transport.extract_ws_ed_query().map_err(|msg| {
+                    query_error(source, &["ws_max_early_data"], "invalid-config-value", msg)
+                })?;
+                if let Some(ed) = query.get("ed") {
+                    let ed: u32 = ed
+                        .parse()
+                        .ok()
+                        .filter(|&n| n <= crate::node::StreamTransportOptions::MAX_EARLY_DATA)
+                        .ok_or_else(|| {
+                            query_error(
+                                source,
+                                &["ws_max_early_data"],
+                                "invalid-config-value",
+                                "WebSocket ed early data limit must be 0..=65535",
+                            )
+                        })?;
+                    if ed > 0 {
+                        transport.ws_max_early_data = ed;
+                        if transport.ws_early_data_header.is_none() {
+                            transport.ws_early_data_header =
+                                Some("sec-websocket-protocol".to_string());
+                        }
+                    }
+                }
+                if let Some(header) = query.get("eh").filter(|v| !v.is_empty()) {
+                    transport.ws_early_data_header = Some(header.clone());
+                }
+            }
+            "httpupgrade" => {
                 if let Some(value) = host_fallback.or(obfs_host) {
                     transport.ws_host = Some(value.to_string());
                     host_consumed = true;

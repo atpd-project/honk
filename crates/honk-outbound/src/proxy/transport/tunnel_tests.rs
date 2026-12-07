@@ -388,7 +388,7 @@ async fn shapes_that_need_more_than_the_carrier_are_refused() {
     let cases = [
         (xhttp, "xhttp"),
         (ech_discovery, "tls ech discovery"),
-        (without_stream_transport(NodeProtocol::SS), "ss"),
+        (without_stream_transport(NodeProtocol::Snell), "snell"),
         (
             without_stream_transport(NodeProtocol::Hysteria2),
             "hysteria2",

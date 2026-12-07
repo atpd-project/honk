@@ -300,3 +300,211 @@ fn absent_user_agent_sends_xrays_chrome_fetch_headers() {
     assert_eq!(headers["user-agent"], "custom/1");
     assert!(!headers.contains_key("sec-ch-ua") && !headers.contains_key("accept"));
 }
+
+#[test]
+fn x_padding_obfs_mode_uses_x_padding_header_instead_of_referer() {
+    let mut node = Node::from_share_link(
+        "vless://11111111-1111-1111-1111-111111111111@peer.example:443?type=xhttp",
+    )
+    .unwrap();
+    node.transport_mut()
+        .unwrap()
+        .xhttp
+        .as_mut()
+        .unwrap()
+        .x_padding_obfs_mode = true;
+    let template = super::super::request::RequestTemplate::new(&node).unwrap();
+    let request = template.request("sess", Some(0), true, Some(4)).unwrap();
+    let headers = request.headers();
+    assert!(!headers.contains_key(http::header::REFERER));
+    assert!(headers.contains_key("x-padding"));
+    let padding_len = headers["x-padding"].to_str().unwrap().len();
+    assert!((100..=1000).contains(&padding_len));
+}
+
+#[tokio::test]
+async fn xhttp_xmux_max_request_times_drains_session() {
+    tokio::time::timeout(DEADLINE, async {
+        let mut peer = Peer::new(32).await;
+        let tcp = TcpStream::connect(peer.address).await.unwrap();
+        let session = super::super::session::connect_h2_with_settings(
+            Box::new(tcp),
+            super::super::session::CarrierSettings {
+                max_requests: Some(2),
+                keep_alive_period: None,
+            },
+        )
+        .await
+        .unwrap();
+        peer.settings.recv().await.unwrap();
+        while !session.has_capacity() {
+            tokio::task::yield_now().await;
+        }
+        let p1 = session.try_reserve().unwrap();
+        let mut req1 = Some(http::Request::get("http://peer/1").body(()).unwrap());
+        let r1 = session
+            .clone()
+            .request(RequestOwner::Pool { _permit: p1 }, &mut req1, true)
+            .await
+            .unwrap_or_else(|_| panic!("first request failed"));
+        assert_eq!(session.state(), SessionState::Active);
+        assert!(session.admits_more());
+        let p2 = session.try_reserve().unwrap();
+        let mut req2 = Some(http::Request::get("http://peer/2").body(()).unwrap());
+        let r2 = session
+            .clone()
+            .request(RequestOwner::Pool { _permit: p2 }, &mut req2, true)
+            .await
+            .unwrap_or_else(|_| panic!("second request failed"));
+        assert_eq!(session.state(), SessionState::Draining);
+        assert!(session.try_reserve().is_none());
+        let mut peer1 = peer.next().await;
+        response(&mut peer1.respond, 200, true);
+        let mut peer2 = peer.next().await;
+        response(&mut peer2.respond, 200, true);
+        drop((r1, r2));
+        tokio::task::yield_now().await;
+        assert_eq!(session.state(), SessionState::Closed);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn xhttp_h1_stream_one_loopback_round_trip() {
+    use bytes::Buf;
+    use hyper::body::Body as _;
+    use std::pin::Pin;
+
+    struct EchoBody(Option<Bytes>);
+    impl hyper::body::Body for EchoBody {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(self.0.take().map(|b| Ok(hyper::body::Frame::data(b))))
+        }
+    }
+
+    tokio::time::timeout(DEADLINE, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let service = hyper::service::service_fn(
+                |mut req: http::Request<hyper::body::Incoming>| async move {
+                    assert_eq!(req.method(), http::Method::POST);
+                    assert!(req.headers().contains_key(http::header::HOST));
+                    let mut received = Vec::new();
+                    while let Some(frame) =
+                        poll_fn(|cx| Pin::new(req.body_mut()).poll_frame(cx)).await
+                    {
+                        let frame = frame.unwrap();
+                        if let Ok(mut data) = frame.into_data() {
+                            received.extend_from_slice(&data.copy_to_bytes(data.remaining()));
+                        }
+                    }
+                    Ok::<_, std::convert::Infallible>(http::Response::new(EchoBody(Some(
+                        Bytes::from(received),
+                    ))))
+                },
+            );
+            let conn = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(tcp), service);
+            tokio::select! {
+                result = conn => result.unwrap(),
+                _ = done_rx => {}
+            }
+        });
+        let mut node = Node::from_share_link(&format!(
+            "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:{}?type=xhttp&mode=stream-one&security=none&alpn=http/1.1",
+            addr.port()
+        ))
+        .unwrap();
+        node.name = "xhttp-h1".into();
+        node.id = node.derive_id();
+        let owner = NodeRuntime::try_ephemeral_guarded(&node).unwrap();
+        let runtime = owner.runtime();
+        let (mut stream, prep) = runtime
+            .xhttp
+            .as_ref()
+            .unwrap()
+            .prepare(&runtime, None, Duration::from_secs(2))
+            .await
+            .unwrap();
+        prep.commit().unwrap();
+        stream.write_all(b"hello h1").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).await.unwrap();
+        assert_eq!(reply, b"hello h1");
+        drop(stream);
+        let _ = done_tx.send(());
+        server.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn xhttp_h3_stream_one_loopback_round_trip() {
+    use bytes::Buf;
+
+    tokio::time::timeout(DEADLINE, async {
+        let (endpoint, addr) = crate::quic::testutil::server_endpoint(&[b"h3"], false).unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let incoming = endpoint.accept().await.unwrap();
+            let conn = incoming.await.unwrap();
+            let mut h3 = h3::server::builder()
+                .build::<_, Bytes>(h3_quinn::Connection::new(conn))
+                .await
+                .unwrap();
+            let resolver = h3.accept().await.unwrap().unwrap();
+            let (req, mut stream) = resolver.resolve_request().await.unwrap();
+            assert_eq!(req.method(), http::Method::POST);
+            let mut received = Vec::new();
+            while let Some(mut chunk) = stream.recv_data().await.unwrap() {
+                received.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
+            }
+            stream
+                .send_response(http::Response::builder().status(200).body(()).unwrap())
+                .await
+                .unwrap();
+            stream.send_data(Bytes::from(received)).await.unwrap();
+            stream.finish().await.unwrap();
+            let _ = done_rx.await;
+            drop(h3);
+        });
+        let mut node = Node::from_share_link(&format!(
+            "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:{}?type=xhttp&mode=stream-one&security=tls&sni=localhost&alpn=h3&allowInsecure=1",
+            addr.port()
+        ))
+        .unwrap();
+        node.name = "xhttp-h3".into();
+        node.id = node.derive_id();
+        let owner = NodeRuntime::try_ephemeral_guarded(&node).unwrap();
+        let runtime = owner.runtime();
+        let (mut stream, prep) = runtime
+            .xhttp
+            .as_ref()
+            .unwrap()
+            .prepare(&runtime, None, Duration::from_secs(2))
+            .await
+            .unwrap();
+        prep.commit().unwrap();
+        stream.write_all(b"hello h3").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).await.unwrap();
+        assert_eq!(reply, b"hello h3");
+        drop(stream);
+        let _ = done_tx.send(());
+        server.await.unwrap();
+    })
+    .await
+    .unwrap();
+}

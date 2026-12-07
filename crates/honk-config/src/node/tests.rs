@@ -117,8 +117,14 @@ fn vmess_uot_flat_roundtrip_and_incompatible_field_warning() {
     assert_eq!(wire["udp_over_tcp"], true);
     assert_eq!(serde_json::from_value::<Node>(wire).unwrap(), node);
 
-    let socks = Node::from_share_link("socks5://example.com:1080").unwrap();
-    let mut wire = serde_json::to_value(&socks).unwrap();
+    let mut socks = Node::from_share_link("socks5://example.com:1080").unwrap();
+    socks.socks5_mut().unwrap().udp_over_tcp = true;
+    socks.id = socks.derive_id();
+    let wire = serde_json::to_value(&socks).unwrap();
+    assert_eq!(serde_json::from_value::<Node>(wire).unwrap(), socks);
+
+    let trojan = Node::from_share_link("trojan://secret@example.com:443").unwrap();
+    let mut wire = serde_json::to_value(&trojan).unwrap();
     wire["udp_over_tcp"] = true.into();
     let mut diagnostics = Vec::new();
     let decoded = NodeSeed {
@@ -128,7 +134,7 @@ fn vmess_uot_flat_roundtrip_and_incompatible_field_warning() {
     }
     .deserialize(wire)
     .unwrap();
-    assert_eq!(decoded, socks);
+    assert_eq!(decoded, trojan);
     let [warning] = diagnostics.as_slice() else {
         panic!("expected one stripped field")
     };

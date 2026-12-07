@@ -9,6 +9,7 @@ mod chain;
 pub mod direct;
 pub mod hysteria2;
 pub mod juicity;
+pub(crate) mod mux;
 pub(crate) mod obfs;
 pub mod shadowsocks;
 pub mod snell;

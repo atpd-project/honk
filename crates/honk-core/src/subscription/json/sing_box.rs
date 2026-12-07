@@ -102,16 +102,10 @@ fn normalize_shadowsocks(mut source: Mapping, mut proxy: Mapping) -> Result<Mapp
     )?;
     move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
     normalize_packet_network(&mut source, &mut proxy)?;
-    reject_enabled(
-        &mut source,
-        "udp_over_tcp",
-        "sing-box Shadowsocks UoT is unsupported",
-    )?;
-    reject_enabled(
-        &mut source,
-        "multiplex",
-        "sing-box Shadowsocks multiplex is unsupported",
-    )?;
+    normalize_uot(&mut source, &mut proxy, NodeProtocol::SS)?;
+    normalize_multiplex(&mut source, &mut proxy, true)?;
+    normalize_transport(&mut source, &mut proxy)?;
+    normalize_tls(&mut source, &mut proxy)?;
     Ok(proxy)
 }
 
@@ -129,11 +123,7 @@ fn normalize_socks5(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, 
         &[("username", "username"), ("password", "password")],
     )?;
     reject_packet_network(&mut source)?;
-    reject_enabled(
-        &mut source,
-        "udp_over_tcp",
-        "sing-box SOCKS UoT is unsupported",
-    )?;
+    normalize_uot(&mut source, &mut proxy, NodeProtocol::Socks5)?;
     Ok(proxy)
 }
 
@@ -172,15 +162,14 @@ fn normalize_vmess(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
         Some(_) => return Err("sing-box VMess packet encoding must be a string"),
     };
     normalize_packet_network(&mut source, &mut proxy)?;
-    reject_enabled(
-        &mut source,
-        "multiplex",
-        "sing-box VMess multiplex is unsupported",
-    )?;
+    let multiplex = normalize_multiplex(&mut source, &mut proxy, true)?;
     let uot = normalize_uot(&mut source, &mut proxy, NodeProtocol::VMess)?;
     if let Some(packet_encoding) = packet_encoding {
         if uot {
             return Err("sing-box VMess packet encoding conflicts with udp_over_tcp");
+        }
+        if multiplex && packet_encoding == "xudp" {
+            return Err("VMess XUDP cannot combine with multiplex");
         }
         put(
             &mut proxy,
@@ -198,7 +187,7 @@ fn normalize_vless(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
     move_strings(&mut source, &mut proxy, &[("flow", "flow")])?;
     normalize_packet_network(&mut source, &mut proxy)?;
     let packet_encoding = source.remove("packet_encoding");
-    let multiplex = normalize_vless_multiplex(&mut source, &mut proxy)?;
+    let multiplex = normalize_multiplex(&mut source, &mut proxy, false)?;
     let uot = normalize_uot(&mut source, &mut proxy, NodeProtocol::VLess)?;
     let packet_encoding = match packet_encoding {
         None | Some(Value::Null) if !multiplex && !uot => Some("xudp"),
@@ -228,11 +217,7 @@ fn normalize_vless(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
 fn normalize_trojan(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
     move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
     normalize_packet_network(&mut source, &mut proxy)?;
-    reject_enabled(
-        &mut source,
-        "multiplex",
-        "sing-box Trojan multiplex is unsupported",
-    )?;
+    normalize_multiplex(&mut source, &mut proxy, true)?;
     reject_enabled(
         &mut source,
         "udp_over_tcp",
@@ -429,9 +414,10 @@ fn reject_packet_network(source: &mut Mapping) -> Result<(), &'static str> {
     Err("sing-box packet network restriction is unsupported for this protocol")
 }
 
-fn normalize_vless_multiplex(
+fn normalize_multiplex(
     source: &mut Mapping,
     proxy: &mut Mapping,
+    allow_all_protocols: bool,
 ) -> Result<bool, &'static str> {
     let Some(value) = source.remove("multiplex") else {
         return Ok(false);
@@ -440,7 +426,7 @@ fn normalize_vless_multiplex(
         return Ok(false);
     }
     let Value::Mapping(mut multiplex) = value else {
-        return Err("sing-box VLESS multiplex settings must be an object");
+        return Err("sing-box multiplex settings must be an object");
     };
     if !take_bool(&mut multiplex, "enabled")?.unwrap_or(false) {
         return Ok(false);
@@ -450,8 +436,13 @@ fn normalize_vless_multiplex(
         Some(Value::String(protocol)) if protocol.is_empty() || protocol == "h2mux" => {
             put(&mut multiplex, "protocol", Value::String("h2mux".into()))
         }
-        Some(Value::String(_)) => return Err("unsupported sing-box VLESS multiplex protocol"),
-        Some(_) => return Err("sing-box VLESS multiplex protocol must be a string"),
+        Some(Value::String(protocol))
+            if allow_all_protocols && matches!(protocol.as_str(), "smux" | "yamux") =>
+        {
+            put(&mut multiplex, "protocol", Value::String(protocol))
+        }
+        Some(Value::String(_)) => return Err("unsupported sing-box multiplex protocol"),
+        Some(_) => return Err("sing-box multiplex protocol must be a string"),
     }
     reject_unknown_active(
         &multiplex,
@@ -463,7 +454,7 @@ fn normalize_vless_multiplex(
             "min_streams",
             "max_streams",
         ],
-        "unsupported sing-box VLESS multiplex setting",
+        "unsupported sing-box multiplex setting",
     )?;
     put(&mut multiplex, "enabled", Value::Bool(true));
     put(proxy, "multiplex", Value::Mapping(multiplex));
@@ -536,6 +527,7 @@ fn normalize_transport(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), 
             Ok(())
         }
         "ws" => normalize_ws_transport(transport, proxy),
+        "httpupgrade" => normalize_httpupgrade_transport(transport, proxy),
         "grpc" => normalize_grpc_transport(transport, proxy),
         _ => unreachable!("stream_transport returned an unknown transport"),
     }
@@ -544,42 +536,97 @@ fn normalize_transport(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), 
 fn normalize_ws_transport(mut transport: Mapping, proxy: &mut Mapping) -> Result<(), &'static str> {
     let mut options = Mapping::new();
     move_strings(&mut transport, &mut options, &[("path", "path")])?;
-    if let Some(headers) = transport.remove("headers") {
-        let Value::Mapping(headers) = headers else {
-            return Err("sing-box WebSocket headers must be an object");
+    let headers = normalize_ws_headers(transport.remove("headers"), None, "WebSocket")?;
+    if !headers.is_empty() {
+        put(&mut options, "headers", Value::Mapping(headers));
+    }
+    if let Some(max_early_data) = transport.remove("max_early_data")
+        && !max_early_data.is_null()
+    {
+        let Some(value) = max_early_data.as_u64().and_then(|n| u32::try_from(n).ok()) else {
+            return Err("sing-box WebSocket max_early_data must be an unsigned 32-bit integer");
         };
-        let mut normalized = Mapping::new();
-        for (key, value) in headers {
-            let Some(key) = key.as_str() else {
-                return Err("sing-box WebSocket header names must be strings");
-            };
-            if key.eq_ignore_ascii_case("host") {
-                if !value.is_string() {
-                    return Err("sing-box WebSocket Host header must be a string");
-                }
-                if normalized
-                    .insert(Value::String("Host".into()), value)
-                    .is_some()
-                {
-                    return Err("duplicate sing-box WebSocket Host headers");
-                }
-            } else if !value.is_null() {
-                if !value.is_string() {
-                    return Err("sing-box WebSocket header values must be strings");
-                }
-                normalized.insert(Value::String(key.into()), value);
-            }
-        }
-        if !normalized.is_empty() {
-            put(&mut options, "headers", Value::Mapping(normalized));
+        if value > 0 {
+            put(&mut options, "max-early-data", Value::Number(value.into()));
         }
     }
+    move_strings(
+        &mut transport,
+        &mut options,
+        &[("early_data_header_name", "early-data-header-name")],
+    )?;
     reject_active_remainder(&transport, "unsupported sing-box WebSocket settings")?;
     put(proxy, "network", Value::String("ws".into()));
     if !options.is_empty() {
         put(proxy, "ws-opts", Value::Mapping(options));
     }
     Ok(())
+}
+
+fn normalize_httpupgrade_transport(
+    mut transport: Mapping,
+    proxy: &mut Mapping,
+) -> Result<(), &'static str> {
+    let mut options = Mapping::new();
+    move_strings(&mut transport, &mut options, &[("path", "path")])?;
+    let host = take_optional_string(&mut transport, "host")?;
+    let headers =
+        normalize_ws_headers(transport.remove("headers"), host.as_deref(), "HTTPUpgrade")?;
+    if !headers.is_empty() {
+        put(&mut options, "headers", Value::Mapping(headers));
+    }
+    reject_active_remainder(&transport, "unsupported sing-box HTTPUpgrade settings")?;
+    put(proxy, "network", Value::String("httpupgrade".into()));
+    if !options.is_empty() {
+        put(proxy, "ws-opts", Value::Mapping(options));
+    }
+    Ok(())
+}
+
+fn normalize_ws_headers(
+    headers: Option<Value>,
+    host: Option<&str>,
+    label: &str,
+) -> Result<Mapping, &'static str> {
+    let mut normalized = Mapping::new();
+    if let Some(host) = host.filter(|h| !h.trim().is_empty()) {
+        put(&mut normalized, "Host", Value::String(host.to_owned()));
+    }
+    let Some(headers) = headers else {
+        return Ok(normalized);
+    };
+    if matches!(headers, Value::Null) {
+        return Ok(normalized);
+    }
+    let Value::Mapping(headers) = headers else {
+        return Err(if label == "HTTPUpgrade" {
+            "sing-box HTTPUpgrade headers must be an object"
+        } else {
+            "sing-box WebSocket headers must be an object"
+        });
+    };
+    for (key, value) in headers {
+        let Some(key) = key.as_str() else {
+            return Err("sing-box WebSocket header names must be strings");
+        };
+        if key.eq_ignore_ascii_case("host") {
+            if !value.is_string() {
+                return Err("sing-box WebSocket Host header must be a string");
+            }
+            if normalized
+                .insert(Value::String("Host".into()), value)
+                .is_some()
+            {
+                return Err("duplicate sing-box WebSocket Host headers");
+            }
+        } else if !value.is_null() {
+            if !value.is_string() {
+                return Err("sing-box WebSocket header values must be strings");
+            }
+            normalized.insert(Value::String(key.into()), value);
+        }
+    }
+    Ok(normalized)
 }
 
 fn normalize_grpc_transport(
@@ -667,11 +714,28 @@ fn normalize_reality(value: Value, proxy: &mut Mapping) -> Result<(), &'static s
         return Err("sing-box REALITY public key is missing");
     };
     let short_id = take_optional_string(&mut reality, "short_id")?;
+    let mldsa65_verify = take_optional_string(&mut reality, "mldsa65_verify")?;
+    let cipher_suites = reality.remove("cipher_suites");
+    if let Some(ref suites) = cipher_suites
+        && !matches!(suites, Value::Null)
+    {
+        validate_alpn(suites)?;
+    }
     reject_active_remainder(&reality, "unsupported sing-box REALITY settings")?;
     let mut options = Mapping::new();
     put(&mut options, "public-key", Value::String(public_key));
     if let Some(short_id) = short_id {
         put(&mut options, "short-id", Value::String(short_id));
+    }
+    if let Some(mldsa65_verify) = mldsa65_verify {
+        put(
+            &mut options,
+            "mldsa65-verify",
+            Value::String(mldsa65_verify),
+        );
+    }
+    if let Some(suites) = cipher_suites.filter(|value| !value.is_null()) {
+        put(&mut options, "cipher-suites", suites);
     }
     put(proxy, "reality-opts", Value::Mapping(options));
     Ok(())

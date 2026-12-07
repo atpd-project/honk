@@ -395,6 +395,8 @@ pub struct NodeRuntime {
     pub runtime: ProtocolRuntime,
     /// Transport-owned physical H2 sessions, independent of protocol UDP/mux state.
     pub(crate) xhttp: Option<Arc<crate::proxy::transport::xhttp::XhttpRuntime>>,
+    /// Generic sing-mux session pool for Shadowsocks, Trojan, and VMess.
+    pub(crate) mux: Option<Arc<crate::proxy::mux::MuxRuntime>>,
     transport_quality: Arc<crate::transport_quality::TransportQuality>,
     /// One-shot runtime outside any generation (see [`Self::ephemeral`]).
     /// Session protocols skip their standby janitor for these: there is no
@@ -434,6 +436,16 @@ impl NodeRuntime {
         crate::proxy::transport::xhttp::XhttpRuntime::new(node)
     }
 
+    fn build_mux(node: &Node) -> Option<Arc<crate::proxy::mux::MuxRuntime>> {
+        #[cfg(not(any(feature = "rprx", test)))]
+        if !crate::proxy::ProxyRegistry::builtin_protocol_available(node.protocol()) {
+            return None;
+        }
+        node.multiplex()
+            .filter(|mux| mux.enabled)
+            .map(|mux| Arc::new(crate::proxy::mux::MuxRuntime::new(mux)))
+    }
+
     fn build(
         node: &Node,
         ephemeral: bool,
@@ -458,6 +470,7 @@ impl NodeRuntime {
                         .build(node, !ephemeral, Arc::clone(&transport_quality)),
                 },
                 xhttp: Self::build_xhttp(node),
+                mux: Self::build_mux(node),
                 ephemeral,
                 transport_quality,
                 #[cfg(feature = "owned-tasks")]

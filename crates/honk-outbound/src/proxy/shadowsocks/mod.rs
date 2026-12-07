@@ -47,6 +47,7 @@ use super::packet::send_with_admission_check;
 use super::{
     AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketTransport, PreparedUdpTransport,
     ProbeableOutbound, ProxyStream, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
+    WarmRequirement, WarmableOutbound,
 };
 use aead2022::{Ss2022Method, Ss2022UdpSession};
 
@@ -344,9 +345,63 @@ impl fmt::Debug for AeadCipher {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ShadowsocksHandler;
 
+/// Wrap `server` in a legacy Shadowsocks AEAD stream and write the salt plus
+/// an optional sealed `initial_payload` (e.g. SS target address or Trojan header).
+pub(super) async fn start_legacy_aead_stream<T: stream::SsTransport>(
+    method: &str,
+    password: &str,
+    mut server: T,
+    initial_payload: &[u8],
+) -> anyhow::Result<stream::SsStream<T>> {
+    let conf = CipherConf::for_method(method)?;
+    let master_key = ShadowsocksHandler::master_key(password, conf.key_len);
+    let mut send_salt = vec![0u8; conf.salt_len];
+    rand::rng().fill_bytes(&mut send_salt);
+    let mut send_subkey = vec![0u8; conf.key_len];
+    hkdf_sha1_derive(&master_key, &send_salt, &mut send_subkey);
+    let send_cipher = AeadCipher::new(method, &send_subkey)?;
+    server.write_all(&send_salt).await?;
+
+    let mut send_nonce = vec![0u8; conf.nonce_len];
+    if !initial_payload.is_empty() {
+        stream::write_all_sealed(&mut server, &send_cipher, &mut send_nonce, initial_payload)
+            .await?;
+    }
+    server.flush().await?;
+
+    let prologue = stream::LegacyPrologue {
+        conf,
+        master_key,
+        method: method.to_string(),
+    };
+    Ok(stream::SsStream::new_legacy(
+        server,
+        send_cipher,
+        send_nonce,
+        prologue,
+    ))
+}
+
 impl ShadowsocksHandler {
     pub fn new() -> Self {
         Self
+    }
+
+    fn uses_transport_wrap(node: &Node) -> bool {
+        let config = node.shadowsocks().unwrap();
+        config.tls.enabled || !matches!(config.transport.transport.as_str(), "" | "tcp")
+    }
+
+    fn validate_dial_config(config: &ShadowsocksConfig) -> anyhow::Result<()> {
+        let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
+        let password = config.password.as_deref().unwrap_or("");
+        if is_2022_method(method) {
+            Ss2022Method::new(method, password)?;
+        } else {
+            CipherConf::for_method(method)?;
+        }
+        supported_simple_obfs(config)?;
+        Ok(())
     }
 
     /// Derive the master key from the password using OpenSSL's EVP_BytesToKey.
@@ -381,37 +436,7 @@ impl ShadowsocksHandler {
                 let method_2022 = Ss2022Method::new(method, password)?;
                 Box::new(aead2022::dial_stream(server, method_2022, header).await?)
             } else {
-                let conf = CipherConf::for_method(method)?;
-                let master_key = Self::master_key(password, conf.key_len);
-                let mut server = server;
-
-                // Legacy prologue: send salt and the header chunk, then return.
-                // The response salt is read from the read path (2022 parity) —
-                // servers may delay it until the first target payload, so
-                // reading it here would deadlock dial().
-                let mut send_salt = vec![0u8; conf.salt_len];
-                rand::rng().fill_bytes(&mut send_salt);
-                let mut send_subkey = vec![0u8; conf.key_len];
-                hkdf_sha1_derive(&master_key, &send_salt, &mut send_subkey);
-                let send_cipher = AeadCipher::new(method, &send_subkey)?;
-                server.write_all(&send_salt).await?;
-
-                let mut send_nonce = vec![0u8; conf.nonce_len];
-                stream::write_all_sealed(&mut server, &send_cipher, &mut send_nonce, &header)
-                    .await?;
-                server.flush().await?;
-
-                let prologue = stream::LegacyPrologue {
-                    conf,
-                    master_key,
-                    method: method.to_string(),
-                };
-                Box::new(stream::SsStream::new_legacy(
-                    server,
-                    send_cipher,
-                    send_nonce,
-                    prologue,
-                ))
+                Box::new(start_legacy_aead_stream(method, password, server, &header).await?)
             };
             anyhow::Ok(stream)
         };
@@ -422,6 +447,162 @@ impl ShadowsocksHandler {
             target_addr: target,
             target_domain: target_domain.map(|s| s.to_string()),
         })
+    }
+
+    async fn dial_physical(
+        node: &Node,
+        runtime: Option<&Arc<crate::runtime::NodeRuntime>>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        tcp: Option<TcpStream>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<ProxyStream> {
+        let config = node.shadowsocks().unwrap();
+        Self::validate_dial_config(config)?;
+        let handler = ShadowsocksHandler::new();
+        if Self::uses_transport_wrap(node) {
+            let (carrier, preparation) =
+                super::transport::prepare_transport(node, runtime, tcp, connect_timeout).await?;
+            preparation.commit()?;
+            return handler
+                .start_node_relay(node, carrier, target, target_domain)
+                .await;
+        }
+        let server = match tcp {
+            Some(server) => server,
+            None => {
+                let addr = format!("{}:{}", node.host(), node.port);
+                debug!("Shadowsocks: connecting to {} for target {}", addr, target);
+                crate::util::connect_proxy(&addr, connect_timeout).await?
+            }
+        };
+        crate::runtime::flow_observation::milestone(
+            crate::runtime::flow_observation::Milestone::TransportReady,
+        );
+        handler
+            .start_node_relay(node, server, target, target_domain)
+            .await
+    }
+
+    async fn dial_mux_carrier(
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+        let (mux_addr, mux_domain) = super::mux::physical_target();
+        let stream = Self::dial_physical(
+            &runtime.node,
+            Some(&runtime),
+            mux_addr,
+            Some(mux_domain),
+            None,
+            connect_timeout,
+        )
+        .await?;
+        Ok(stream.stream)
+    }
+
+    async fn dial_uot_transport(
+        node: &Node,
+        runtime: Option<&Arc<crate::runtime::NodeRuntime>>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Arc<super::uot::StreamUotTransport>> {
+        if !crate::descriptor::network_allows_udp(node) {
+            anyhow::bail!("Shadowsocks UDP disabled by node network setting");
+        }
+        let uot_addr = SocketAddr::from(([0; 4], 0));
+        let request = super::uot::request(false, target, target_domain)?;
+        let stream = Self::dial_physical(
+            node,
+            runtime,
+            uot_addr,
+            Some(super::uot::MAGIC_ADDRESS),
+            None,
+            connect_timeout,
+        )
+        .await?;
+        Ok(Arc::new(super::uot::StreamUotTransport::new(
+            stream.stream,
+            target,
+            target_domain.map(Box::from),
+            request,
+            super::chain::native_udp_writer_handoff(node),
+            None,
+        )))
+    }
+
+    async fn dial_runtime_inner(
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<ProxyStream> {
+        if let Some(mux) = &runtime.mux {
+            return mux
+                .dial_tcp(
+                    &runtime,
+                    target,
+                    target_domain,
+                    connect_timeout,
+                    Self::dial_mux_carrier,
+                )
+                .await;
+        }
+        Self::dial_physical(
+            &runtime.node,
+            Some(&runtime),
+            target,
+            target_domain,
+            None,
+            connect_timeout,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_udp_runtime<T: ?Sized + Send + Sync + 'static>(
+        runtime: &Arc<crate::runtime::NodeRuntime>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: std::time::Duration,
+        speculative: bool,
+        project_mux: fn(Arc<super::mux::MuxUdpTransport>) -> Arc<T>,
+        project_uot: fn(Arc<super::uot::StreamUotTransport>) -> Arc<T>,
+        project_native: fn(Arc<SsUdpTransport>) -> Arc<T>,
+    ) -> anyhow::Result<PreparedUdpTransport<T>> {
+        if !crate::descriptor::network_allows_udp(&runtime.node) {
+            anyhow::bail!("Shadowsocks UDP disabled by node network setting");
+        }
+        if let Some(mux) = &runtime.mux {
+            return mux
+                .prepare_udp(
+                    runtime,
+                    target,
+                    target_domain,
+                    connect_timeout,
+                    speculative,
+                    project_mux,
+                    Self::dial_mux_carrier,
+                )
+                .await;
+        }
+        if runtime.node.shadowsocks().unwrap().udp_over_tcp {
+            let transport = Self::dial_uot_transport(
+                &runtime.node,
+                Some(runtime),
+                target,
+                target_domain,
+                connect_timeout,
+            )
+            .await?;
+            return Ok(PreparedUdpTransport::ready(project_uot(transport)));
+        }
+        let transport =
+            Self::udp_transport(&runtime.node, target, target_domain, connect_timeout).await?;
+        Ok(PreparedUdpTransport::ready(project_native(Arc::new(
+            transport,
+        ))))
     }
 
     async fn start_node_relay<S: stream::SsTransport + AsyncReadWrite>(
@@ -478,25 +659,23 @@ impl TcpOutbound for ShadowsocksHandler {
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
         let config = node.shadowsocks().unwrap();
-        let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
-        let password = config.password.as_deref().unwrap_or("");
-        // Validate the cipher/key material and plugin up front so dial fails fast.
-        if is_2022_method(method) {
-            Ss2022Method::new(method, password)?;
-        } else {
-            CipherConf::for_method(method)?;
+        if config.multiplex.enabled {
+            let domain = target_domain.map(str::to_owned);
+            return super::mux::dial_cold_tcp(
+                node,
+                target,
+                target_domain,
+                connect_timeout,
+                move |rt, target, _, timeout| {
+                    let domain = domain.clone();
+                    Box::pin(async move {
+                        Self::dial_runtime_inner(rt, target, domain.as_deref(), timeout).await
+                    })
+                },
+            )
+            .await;
         }
-        supported_simple_obfs(config)?;
-
-        let addr = format!("{}:{}", node.host(), node.port);
-        debug!("Shadowsocks: connecting to {} for target {}", addr, target);
-        let server = crate::util::connect_proxy(&addr, connect_timeout).await?;
-
-        crate::runtime::flow_observation::milestone(
-            crate::runtime::flow_observation::Milestone::TransportReady,
-        );
-        self.start_node_relay(node, server, target, target_domain)
-            .await
+        Self::dial_physical(node, None, target, target_domain, None, connect_timeout).await
     }
 
     async fn dial_with_tcp(
@@ -505,13 +684,31 @@ impl TcpOutbound for ShadowsocksHandler {
         target: SocketAddr,
         target_domain: Option<&str>,
         server: TcpStream,
-        _connect_timeout: std::time::Duration,
+        connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
-        crate::runtime::flow_observation::milestone(
-            crate::runtime::flow_observation::Milestone::TransportReady,
+        anyhow::ensure!(
+            !node.shadowsocks().unwrap().multiplex.enabled,
+            "Shadowsocks multiplex cannot reuse supplied raw TCP"
         );
-        self.start_node_relay(node, server, target, target_domain)
-            .await
+        Self::dial_physical(
+            node,
+            None,
+            target,
+            target_domain,
+            Some(server),
+            connect_timeout,
+        )
+        .await
+    }
+
+    async fn dial_runtime(
+        &self,
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<ProxyStream> {
+        Self::dial_runtime_inner(runtime, target, target_domain, connect_timeout).await
     }
 
     async fn dial_over(
@@ -520,9 +717,16 @@ impl TcpOutbound for ShadowsocksHandler {
         carrier: Box<dyn AsyncReadWrite>,
         target: SocketAddr,
         target_domain: Option<&str>,
-        _options: TunnelDialOptions,
+        options: TunnelDialOptions,
     ) -> anyhow::Result<ProxyStream> {
-        self.start_node_relay(&runtime.node, carrier, target, target_domain)
+        let node = &runtime.node;
+        Self::validate_dial_config(node.shadowsocks().unwrap())?;
+        let carrier = if Self::uses_transport_wrap(node) {
+            super::transport::wrap_tunnel(node, carrier, options).await?
+        } else {
+            carrier
+        };
+        self.start_node_relay(node, carrier, target, target_domain)
             .await
     }
 }
@@ -537,12 +741,17 @@ impl SharedSourceOutbound for ShadowsocksHandler {
         connect_timeout: std::time::Duration,
         speculative: bool,
     ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
-        let _ = speculative;
-        // Nothing outside the transport owns its socket, so a losing
-        // preparation closes it by dropping.
-        let transport =
-            Self::udp_transport(&runtime.node, target, target_domain, connect_timeout).await?;
-        Ok(PreparedUdpTransport::ready(Arc::new(transport)))
+        Self::prepare_udp_runtime(
+            &runtime,
+            target,
+            target_domain,
+            connect_timeout,
+            speculative,
+            |t| t as Arc<dyn MultiTargetTransport>,
+            |t| t as Arc<dyn MultiTargetTransport>,
+            |t| t as Arc<dyn MultiTargetTransport>,
+        )
+        .await
     }
 }
 
@@ -555,9 +764,96 @@ impl PacketOutbound for ShadowsocksHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        if node.shadowsocks().unwrap().multiplex.enabled {
+            let domain = target_domain.map(str::to_owned);
+            return super::mux::dial_cold_udp(
+                node,
+                target,
+                target_domain,
+                connect_timeout,
+                move |rt, target, _, timeout| {
+                    let domain = domain.clone();
+                    Box::pin(async move {
+                        Self::prepare_udp_runtime(
+                            &rt,
+                            target,
+                            domain.as_deref(),
+                            timeout,
+                            false,
+                            |t| t as Arc<dyn PacketTransport>,
+                            |t| t as Arc<dyn PacketTransport>,
+                            |t| t as Arc<dyn PacketTransport>,
+                        )
+                        .await?
+                        .commit()
+                        .await
+                    })
+                },
+            )
+            .await;
+        }
+        if node.shadowsocks().unwrap().udp_over_tcp {
+            return Ok(Self::dial_uot_transport(
+                node,
+                None,
+                target,
+                target_domain,
+                connect_timeout,
+            )
+            .await?);
+        }
         Ok(Arc::new(
             Self::udp_transport(node, target, target_domain, connect_timeout).await?,
         ))
+    }
+
+    async fn dial_udp_transport_runtime(
+        &self,
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        self.dial_udp_transport_speculative_runtime(runtime, target, target_domain, connect_timeout)
+            .await?
+            .commit()
+            .await
+    }
+
+    async fn dial_udp_transport_speculative_runtime(
+        &self,
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<PreparedUdpTransport> {
+        Self::prepare_udp_runtime(
+            &runtime,
+            target,
+            target_domain,
+            connect_timeout,
+            true,
+            |t| t as Arc<dyn PacketTransport>,
+            |t| t as Arc<dyn PacketTransport>,
+            |t| t as Arc<dyn PacketTransport>,
+        )
+        .await
+    }
+}
+
+#[async_trait]
+impl WarmableOutbound for ShadowsocksHandler {
+    async fn warm(
+        &self,
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        connect_timeout: std::time::Duration,
+        _requirement: WarmRequirement,
+    ) -> anyhow::Result<()> {
+        let Some(mux) = &runtime.mux else {
+            return Ok(());
+        };
+        mux.warm(&runtime, connect_timeout, Self::dial_mux_carrier)
+            .await
     }
 }
 

@@ -32,7 +32,7 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `packet_encoding` | string / `VlessUdpEncoding` | VLESS 為 `auto` / VMess 省略 | VLESS 回退編碼（`auto`、`native`、`xudp`、`uot-v2`）或 VMess UDP 編碼（`native` = `CMD_UDP`、`xudp` = `CMD_MUX`）；標準 URI 的 `packetEncoding=none` 對映為 `native`。 |
 | `multiplex` | `VlessMultiplex` | VLESS 為 `{"protocol":"off"}` | VLESS carrier 選擇：`off`、`h2` 或 `xray`；形態見 [VLESS UDP 與多路複用](#vless-udp-and-multiplexing)。 |
 | `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 外掛名稱與選項。目前僅在 Shadowsocks TCP 上執行 `simple-obfs`（`obfs` / `obfs-local` / `simple-obfs`，支援 `http` 與 `tls` 模式）；其他不支援的外掛會在訂閱匯入時略過並在撥號階段拒絕。 |
-| `transport` | string | `"tcp"` | 流傳輸：空值或 `tcp`、`ws`、`grpc`，或輸入 `splithttp` 正規化成的 `xhttp`；見[流傳輸](#流傳輸)。 |
+| `transport` | string | `"tcp"` | 流傳輸：空值或 `tcp`、`ws`、`httpupgrade`、`grpc`，或輸入 `splithttp` 正規化成的 `xhttp`；見[流傳輸](#流傳輸)。 |
 | `tls` | bool | `false` | 流 TLS 旗標；Trojan 與 AnyTLS 連結會開啟它，標準 VLESS 連結保留歷史上預設開啟的行為。 |
 | `sni` | string? | `null` | TLS 伺服器端名稱；非空的 `sni` 與 `peer` 必須一致，未被傳輸層使用的 `host` 作為回退值。 |
 | `tls_alpn` | string[] | `[]` | AnyTLS 與 TCP 傳輸的 Trojan/VMess/VLESS 使用的裸 TCP TLS ALPN 名稱。見 [`tls_alpn`](#tls_alpn)。 |
@@ -45,7 +45,11 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `reality_spider_x` | string? | `null` | 儲存的 `spx`；REALITY 連結預設設為 `/`。 |
 | `flow` | string? | `null` | VLESS `xtls-rprx-vision` 或 `xtls-rprx-vision-udp443`；Shadowrocket `xtls=2` 選擇基礎 flow。 |
 | `network` | string? | `null` | 受支援協定的封包 capability；與 VMess JSON `net` 等流傳輸欄位獨立。 |
-| `udp_over_tcp` | bool | `false`（輸出時省略） | 僅適用於 VMess。啟用且 `network` 允許 UDP 時，使用非連線模式的 UoT v2。 |
+| `udp_over_tcp` | bool | `false`（輸出時省略） | 為 Shadowsocks、SOCKS5 和 VMess 在 `network` 允許 UDP 時啟用非連線模式 UoT v2。 |
+| `reality_mldsa65_verify` | string? | `null` | 可選的 REALITY ML-DSA-65 擴充驗簽公鑰（`pqv` 查詢或 sing-box `mldsa65_verify`）。 |
+| `reality_cipher_suites` | string[] | `[]` | 可選的 REALITY 交握後允許的 TLS 1.3 密碼套件列表。 |
+| `multiplex` | object? | `null` | Shadowsocks、Trojan 和 VMess 的串流多工設定（`enabled`、`protocol`：`h2mux`/`smux`/`yamux`、`max_connections`、`min_streams`、`max_streams`、`padding`）。 |
+| `ss_opts` | object? | `null` | Trojan 的 Shadowsocks AEAD 內層選項（`enabled`、`method`：`aes-128-gcm`/`aes-256-gcm`/`chacha20-ietf-poly1305`、`password`）。 |
 | `ws_path` / `ws_host` | string? | `null` | WebSocket 交握時，空路徑使用 `/`，相對路徑會補上開頭的 `/`，保留既有的跳脫字元與查詢字串。請求 URI 與 Host 標頭會替裸 IPv6 位址加上方括號，明確指定的 Host 會保留連接埠。 |
 | `ws_headers` | object | `{}`；輸出時省略空 map | 附加的 WebSocket 升級 header。見 [`ws_headers`](#ws_headers)。 |
 | `grpc_service` | string? | `null` | gRPC `serviceName` 或 `service_name`。 |
@@ -540,23 +544,24 @@ CDN 的機器人過濾規則可能拒絕不含這些 header 的 XHTTP 請求。�
 | `headers` 查詢參數 | 僅接受只有 `Referer` 成員的 JSON 物件，隨後丟棄。Xray 的填充會覆蓋該 header，因此不會傳送。 |
 | `allowInsecure`、`allow_insecure`、`insecure` | 保留共用 TLS 語義；別名必須一致。 |
 | Extra 中的 `noSSEHeader`、`scMaxBufferedPosts`、`scStreamUpServerSecs` | 僅作用於 Xray 伺服器端；檢查型別後丟棄。 |
-| `xmux` | 僅在全為零或恰好等於 Xray 的預設 XMUX 填充值時接受並丟棄：`maxConcurrency` 為 1、`hMaxRequestTimes` 為 600–900、`hMaxReusableSecs` 為 1800–3000，其餘為 0。其他值拒絕。 |
+| `xmux` | 控制單一工作階段重用策略（`maxConcurrency`、`maxConnections`、`cMaxReuseTimes`、`hMaxRequestTimes`、`hMaxReusableSecs`、`hKeepAlivePeriod`），接入 XHTTP 工作階段集區、單工作階段請求上限與 HTTP/2 keepalive。 |
+| `xPaddingObfsMode` / `xPaddingKey` / `xPaddingHeader` / `xPaddingPlacement` | 控制 XHTTP 填充位置（`X-Padding` 標頭或 `Referer` 查詢混淆）。 |
 
-未知或不支援的參數會使整個節點被拒絕，即使值為 null 或空值也不例外。這包括其他 session、序號或酬載位置、自訂上傳方法和填充混淆設定。Mihomo 訂閱使用對應的 `xhttp-opts` 欄位。官方 sing-box 和用戶端記錄格式仍不支援 XHTTP 傳輸。
+未知或不支援的參數會使整個節點被拒絕，即使值為 null 或空值也不例外。這包括其他 session、序號或酬載位置及自訂上傳方法。Mihomo 訂閱使用對應的 `xhttp-opts` 欄位。官方 sing-box 和用戶端記錄格式仍不支援 XHTTP 傳輸。
 
 Extra 中的 `downloadSettings` 是 Xray StreamConfig，用於把 GET 發往獨立 endpoint。下載端不繼承上傳端的任何設定，包括 header。因此，即使上傳端設定了 `User-Agent`，下載 GET 仍攜帶預設的 Chrome `fetch()` header。
 
 | 下載設定 | 要求或對映 |
 | --- | --- |
-| 必需欄位 | `address`、`port`、`network: xhttp`、`security: tls`。 |
-| `address` | 去除首尾空白並轉為小寫。必須是主機名稱或 IPv4 字面量，因為撥號時依文字與埠拼接。 |
+| 必需欄位 | `address`、`port`、`network: xhttp` 以及 `security`（`none`、`tls` 或 `reality`）。 |
+| `address` | 去除首尾空白的主機名稱、IPv4 字面量或 IPv6 字面量（`[...]`）。 |
 | `tlsSettings.serverName`、`xhttpSettings.path`、`xhttpSettings.host` | 對映到 `xhttp.download.server_name`、`path`、`host`。扁平 `xhttp.download` 物件還包含 `address`、`port` 和預設值為 `100-1000` 的 `x_padding_bytes`。 |
-| 頂層或 `tlsSettings` 的 ALPN | 只能預設或為 `h2`。 |
-| `tlsSettings.fingerprint`、`xhttpSettings.mode` | 檢查後忽略。 |
+| 頂層或 `tlsSettings` 的 ALPN | 支援 `http/1.1`、`h2` 或 `h3`（非 REALITY 且 `alpn == ["h3"]` 時走 HTTP/3 QUIC）；明文預設或 `h2` 走 H2C。 |
+| `tlsSettings.fingerprint`、`xhttpSettings.mode` | 依設定檢查並套用或忽略。 |
 | 值為 null 的已知成員 | 視為預設。 |
 | HTTP 主機名稱 | 依次回退到下載端的伺服器名稱、位址。 |
 
-下載端始終驗證 TLS。上傳端的憑證固定、不安全驗證、ECH 和 REALITY 設定不作用於下載端。`allowInsecure: true`、REALITY、`sockopt`、下載端 `headers` 或 `extra`，以及其他任何成員都會使節點被拒絕。下載設定也不能與 `stream-one` 模式或 REALITY 上傳端組合。
+下載端依設定驗證 `none`、`tls`（含依需設定的 `allowInsecure` 與 ECH）或 `reality`（`publicKey`/`shortId`/`spiderX`/`mldsa65Verify`）。`sockopt`、下載端 `headers` 或 `extra` 以及未知成員都會使節點被拒絕。下載設定仍不能與 `stream-one` 模式組合，上傳端為 REALITY 時的分離模式已支援。
 
 每個對端各有獨立的 carrier 池。因此，Trojan 或 VMess 節點最多可持有四條不佔 VLESS 行程 permit 的可重複使用 carrier。延遲探測與 `honk-tool sub` 的位址族列只反映上傳 endpoint。
 

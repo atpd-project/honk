@@ -483,7 +483,7 @@ pub async fn client_config(
             node.protocol().as_str()
         )
     })?;
-    if !tls.alpn.is_empty() {
+    if !tls.alpn.is_empty() && !(node.is_xhttp() && tls.alpn.len() == 1 && tls.alpn[0] == "h3") {
         return Err(honk_config::ConfigError::Validation(
             "TCP TLS ALPN is unsupported for QUIC; use protocol-specific ALPN".into(),
         )

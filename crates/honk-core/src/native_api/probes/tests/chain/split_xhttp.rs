@@ -296,6 +296,12 @@ fn split_config(
             host: Some(DOWNLOAD_AUTHORITY.into()),
             path: "/download/".into(),
             x_padding_bytes: XhttpRange { min: 8, max: 8 },
+            security: None,
+            alpn: Vec::new(),
+            reality_public_key: None,
+            reality_short_id: None,
+            reality_spider_x: None,
+            reality_mldsa65_verify: None,
         })),
         ..Default::default()
     });

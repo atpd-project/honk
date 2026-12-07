@@ -244,6 +244,7 @@ impl ProxyRegistry {
                 .with_tunneled_tcp(shadowsocks.clone())
                 .with_packet(shadowsocks.clone())
                 .with_shared(shadowsocks.clone())
+                .with_warmable(shadowsocks.clone())
                 .with_probeable(shadowsocks),
         );
         #[cfg(feature = "rprx")]

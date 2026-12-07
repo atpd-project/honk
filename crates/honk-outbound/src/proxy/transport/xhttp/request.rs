@@ -13,6 +13,7 @@ pub(super) struct RequestTemplate {
     referer: String,
     no_grpc_header: bool,
     padding: XhttpRange,
+    x_padding_obfs_mode: bool,
     pub(super) post_bytes: XhttpRange,
     pub(super) post_interval: XhttpRange,
 }
@@ -66,6 +67,7 @@ impl RequestTemplate {
             referer,
             no_grpc_header: options.no_grpc_header,
             padding: options.x_padding_bytes,
+            x_padding_obfs_mode: options.x_padding_obfs_mode,
             post_bytes: options.sc_max_each_post_bytes,
             post_interval: options.sc_min_posts_interval_ms,
         })
@@ -112,12 +114,20 @@ impl RequestTemplate {
                 .headers_mut()
                 .insert(http::header::CONTENT_LENGTH, length.to_string().parse()?);
         }
-        // Legacy padding uses the base URL, before session/sequence placement.
-        let padding = "X".repeat(sample(self.padding) as usize);
-        request.headers_mut().insert(
-            http::header::REFERER,
-            format!("{}{padding}", self.referer).parse()?,
-        );
+        if self.x_padding_obfs_mode {
+            let padding = random_obfs_padding(sample(self.padding) as usize);
+            request.headers_mut().insert(
+                http::header::HeaderName::from_static("x-padding"),
+                padding.parse()?,
+            );
+        } else {
+            // Legacy padding uses the base URL, before session/sequence placement.
+            let padding = "X".repeat(sample(self.padding) as usize);
+            request.headers_mut().insert(
+                http::header::REFERER,
+                format!("{}{padding}", self.referer).parse()?,
+            );
+        }
         Ok(request)
     }
 }
@@ -144,6 +154,17 @@ fn escape_path(path: String) -> String {
         }
     }
     escaped
+}
+
+fn random_obfs_padding(len: usize) -> String {
+    use rand::RngExt;
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    let mut rng = rand::rng();
+    let mut out = String::with_capacity(len);
+    for _ in 0..len {
+        out.push(CHARS[rng.random_range(0..CHARS.len())] as char);
+    }
+    out
 }
 
 pub(super) fn sample(range: XhttpRange) -> u32 {

@@ -187,6 +187,24 @@ impl Node {
                         .and_then(|encoding| encoding.ok_or("unsupported VMess packet encoding"))
                         .map_err(|message| invalid(Some("packet_encoding"), message))?;
                 }
+                if config.multiplex.enabled && config.udp_over_tcp {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "VMess multiplex and udp_over_tcp cannot both be enabled",
+                    ));
+                }
+                if config.multiplex.enabled && config.packet_encoding.as_deref() == Some("xudp") {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "VMess XUDP cannot combine with multiplex",
+                    ));
+                }
+                if config.multiplex.enabled && config.transport.is_xhttp() {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "VMess XHTTP cannot combine with multiplex",
+                    ));
+                }
                 config.uuid.as_deref()
             }
             OutboundConfig::Vless(config) => {
@@ -211,12 +229,46 @@ impl Node {
                 }
                 config.uuid.as_deref()
             }
+            OutboundConfig::Trojan(config) => {
+                if let Some(ss) = &config.shadowsocks {
+                    ss.validate()
+                        .map_err(|message| invalid(Some("trojan_ss_method"), message))?;
+                }
+                if config.multiplex.enabled && config.transport.is_xhttp() {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "Trojan XHTTP cannot combine with multiplex",
+                    ));
+                }
+                return self.validate_protocol_inner();
+            }
             OutboundConfig::Tuic(config) => config.uuid.as_deref(),
             OutboundConfig::Juicity(config) => config.uuid.as_deref(),
             OutboundConfig::Shadowsocks(config) => {
                 config
                     .validate_plugin()
                     .map_err(|message| invalid(Some("plugin_opts"), message))?;
+                if config.transport.is_xhttp() {
+                    return Err(invalid(
+                        Some("transport"),
+                        "Shadowsocks does not support XHTTP transport",
+                    ));
+                }
+                if config.plugin.is_some()
+                    && (config.tls.enabled
+                        || !matches!(config.transport.transport.as_str(), "" | "tcp"))
+                {
+                    return Err(invalid(
+                        Some("plugin"),
+                        "Shadowsocks legacy plugin cannot combine with TLS or stream transport",
+                    ));
+                }
+                if config.udp_over_tcp && config.multiplex.enabled {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "Shadowsocks multiplex and udp_over_tcp cannot both be enabled",
+                    ));
+                }
                 return self.validate_protocol_inner();
             }
             OutboundConfig::Hysteria2(config) => {
@@ -358,6 +410,10 @@ impl Node {
     }
 
     fn validate_protocol_inner(&self) -> Result<(), ValidationFailure> {
+        if let Some(mux) = self.multiplex() {
+            mux.validate()
+                .map_err(|message| ValidationFailure::new(Some("multiplex"), message))?;
+        }
         if let Some(transport) = self.transport() {
             transport
                 .check()
@@ -394,6 +450,13 @@ impl Node {
             .effective_reality_public_key()
             .map_err(|message| ValidationFailure::new(Some("reality_public_key"), message))?
             .is_some();
+        if reality && self.protocol() == crate::types::NodeProtocol::SS {
+            return Err(ValidationFailure::new(
+                Some("reality_public_key"),
+                "Shadowsocks does not support REALITY",
+            ));
+        }
+        tls.validate_reality()?;
         if !self.uses_tls()
             && !reality
             && (tls.ech_enabled || tls.ech_config.is_some() || tls.ech_config_path.is_some())
@@ -409,15 +472,17 @@ impl Node {
         }
         if self.is_xhttp() {
             if let Some(view) = self.xhttp_download_view() {
-                // REALITY's auto mode would also need Xray's stream-up switch for download peers.
-                if reality {
-                    return Err(ValidationFailure::new(
-                        Some("xhttp"),
-                        "XHTTP download settings require a non-REALITY upload",
-                    ));
-                }
                 view.validate_inner()
                     .map_err(|failure| ValidationFailure::new(Some("xhttp"), failure.message))?;
+            }
+            if tls.alpn.is_empty() {
+                return Ok(());
+            }
+            if tls.alpn.iter().any(|protocol| protocol == "h3") && (!tls.enabled || reality) {
+                return Err(ValidationFailure::new(
+                    Some("tls_alpn"),
+                    "XHTTP H3 requires enabled non-REALITY TLS",
+                ));
             }
             return tls
                 .check_xhttp_alpn()

@@ -229,7 +229,7 @@ fn clash_ech_opts_imports_valid_configs_and_enforces_strict_validation() {
             (1, "malformed-subscription-entry"),
             (2, "unsupported-subscription-entry"),
             (3, "unsupported-subscription-entry"),
-            (4, "unsupported-subscription-entry"),
+            (4, "malformed-subscription-entry"),
             (5, "malformed-subscription-entry"),
             (6, "malformed-subscription-entry"),
             (7, "malformed-subscription-entry"),

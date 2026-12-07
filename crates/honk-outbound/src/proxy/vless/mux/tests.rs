@@ -1,5 +1,5 @@
-use super::padding::{H2MUX_BACKEND, PADDED_RECORDS};
 use super::*;
+use crate::proxy::mux::padding::{H2MUX_BACKEND, PADDED_RECORDS};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[test]
@@ -15,8 +15,8 @@ fn receive_windows_cover_every_maximum_udp_frame() {
 
 #[test]
 fn physical_preface_matches_sing_mux() {
-    assert_eq!(&mux_preface(false)[..], &[0, H2MUX_BACKEND]);
-    let padded = mux_preface(true);
+    assert_eq!(&mux_preface(H2MUX_BACKEND, false)[..], &[0, H2MUX_BACKEND]);
+    let padded = mux_preface(H2MUX_BACKEND, true);
     assert_eq!(&padded[..3], &[1, H2MUX_BACKEND, 1]);
     let length = u16::from_be_bytes([padded[3], padded[4]]) as usize;
     assert!((256..768).contains(&length));

@@ -776,6 +776,25 @@ impl VmessHandler {
             target_domain: target_domain.map(|s| s.to_string()),
         })
     }
+
+    pub(super) async fn dial_mux_carrier(
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+        let (mux_addr, mux_domain) = super::mux::physical_target();
+        let (uuid, security) = uuid_and_security(&runtime.node)?;
+        let stream =
+            super::transport::wrap_transport_runtime(&runtime, None, connect_timeout).await?;
+        let proxy = Self::perform_handshake_with_security(
+            uuid.as_bytes(),
+            stream,
+            mux_addr,
+            Some(mux_domain),
+            security,
+            false,
+        )?;
+        Ok(proxy.stream)
+    }
 }
 
 fn uuid_and_security(node: &Node) -> anyhow::Result<(uuid::Uuid, VmessSecurity)> {
@@ -795,6 +814,32 @@ impl TcpOutbound for VmessHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
+        if node.vmess().unwrap().multiplex.enabled {
+            let domain = target_domain.map(str::to_owned);
+            return super::mux::dial_cold_tcp(
+                node,
+                target,
+                target_domain,
+                connect_timeout,
+                move |rt, target, _, timeout| {
+                    let domain = domain.clone();
+                    Box::pin(async move {
+                        rt.mux
+                            .as_ref()
+                            .unwrap()
+                            .dial_tcp(
+                                &rt,
+                                target,
+                                domain.as_deref(),
+                                timeout,
+                                Self::dial_mux_carrier,
+                            )
+                            .await
+                    })
+                },
+            )
+            .await;
+        }
         let (uuid, security) = uuid_and_security(node)?;
 
         let stream = super::transport::wrap_transport(node, None, connect_timeout).await?;
@@ -816,6 +861,10 @@ impl TcpOutbound for VmessHandler {
         tcp: TcpStream,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
+        anyhow::ensure!(
+            !node.vmess().unwrap().multiplex.enabled,
+            "VMess multiplex cannot reuse supplied raw TCP"
+        );
         let (uuid, security) = uuid_and_security(node)?;
 
         let stream = super::transport::wrap_transport(node, Some(tcp), connect_timeout).await?;
@@ -836,6 +885,17 @@ impl TcpOutbound for VmessHandler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
+        if let Some(mux) = &runtime.mux {
+            return mux
+                .dial_tcp(
+                    &runtime,
+                    target,
+                    target_domain,
+                    connect_timeout,
+                    Self::dial_mux_carrier,
+                )
+                .await;
+        }
         let (uuid, security) = uuid_and_security(&runtime.node)?;
         let stream =
             super::transport::wrap_transport_runtime(&runtime, None, connect_timeout).await?;
@@ -880,6 +940,11 @@ impl WarmableOutbound for VmessHandler {
         connect_timeout: std::time::Duration,
         _requirement: WarmRequirement,
     ) -> anyhow::Result<()> {
+        if let Some(mux) = &runtime.mux {
+            return mux
+                .warm(&runtime, connect_timeout, Self::dial_mux_carrier)
+                .await;
+        }
         super::transport::xhttp::XhttpRuntime::warm(&runtime, connect_timeout).await
     }
 }

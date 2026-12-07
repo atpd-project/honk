@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::{
     AnyTlsRuntime, CapturedDialAdmission, NodeRuntime, ProtocolRuntime, SnellRuntime, WarmRetention,
 };
+use crate::proxy::mux::MuxRuntime;
 use crate::proxy::transport::xhttp::XhttpRuntime;
 
 trait PooledLifecycle {
@@ -89,6 +90,30 @@ impl PooledLifecycle for XhttpRuntime {
     }
 }
 
+impl PooledLifecycle for MuxRuntime {
+    fn sync_warm_retention(&self, retention: u8, _: bool) {
+        self.set_warm_retained(retention != 0);
+    }
+    fn retire(&self) {
+        self.retire();
+    }
+    fn shutdown(&self) {
+        self.shutdown();
+    }
+    fn reap_unretained_idle(&self) -> usize {
+        self.reap_unretained_idle()
+    }
+    fn live_session_count(&self) -> usize {
+        self.live_session_count()
+    }
+    fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
+        self.has_usable_session()
+    }
+    fn bind_dial_admission(&self, admission: &CapturedDialAdmission) {
+        self.set_dial_admission(admission.clone());
+    }
+}
+
 impl PooledLifecycle for SnellRuntime {
     fn sync_warm_retention(&self, _retention: u8, _was_unretained: bool) {}
     fn retire(&self) {
@@ -126,9 +151,16 @@ impl NodeRuntime {
             .map(|runtime| runtime as &dyn PooledLifecycle)
     }
 
+    fn mux_pool(&self) -> Option<&dyn PooledLifecycle> {
+        self.mux
+            .as_deref()
+            .map(|runtime| runtime as &dyn PooledLifecycle)
+    }
+
     fn pooled_lifecycles(&self) -> impl DoubleEndedIterator<Item = &dyn PooledLifecycle> {
         self.transport_pool()
             .into_iter()
+            .chain(self.mux_pool())
             .chain(self.protocol_pool())
     }
 

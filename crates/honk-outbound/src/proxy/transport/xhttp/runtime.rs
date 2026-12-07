@@ -1,20 +1,25 @@
 use super::preparation::PreparationState;
 use super::request::{RequestTemplate, ResolvedMode, sample};
-use super::session::connect;
+use super::session::{
+    CarrierSettings, connect_h1_with_settings, connect_h2_with_settings, connect_h3_with_settings,
+};
 use super::stream::{Flow, FlowPermit, FlushBarriers, XhttpStream};
 use super::upload::{
     RequestContext, Upload, UploadLane, UploadRequest, carrier_closed, packet_upload,
     streaming_upload,
 };
 use super::{MAX_CARRIERS, MAX_REQUESTS, STREAM_WRITE, XhttpPreparation, XhttpSession};
-use crate::proxy::{AsyncReadWrite, transport::maybe_tls_wrap};
+use crate::proxy::{
+    AsyncReadWrite,
+    transport::{MaybeTls, maybe_tls_wrap_concrete},
+};
 use crate::runtime::NodeRuntime;
 use crate::session::{OpenError, SessionPermit, SessionPool, SessionPoolConfig};
 use bytes::Bytes;
 use futures_util::FutureExt;
 use honk_config::node::Node;
 use parking_lot::Mutex;
-use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 use tokio::{
     net::TcpStream,
     sync::{Notify, Semaphore},
@@ -50,16 +55,133 @@ pub(crate) struct Peer {
     template: SharedTemplate,
 }
 
+fn pool_config_for(node: &Node) -> SessionPoolConfig {
+    let xmux = node
+        .transport()
+        .and_then(|t| t.xhttp.as_ref())
+        .and_then(|x| x.xmux.as_ref());
+    let max_sessions = xmux
+        .filter(|x| x.max_connections.max > 0)
+        .map_or(MAX_CARRIERS, |x| sample(x.max_connections).max(1) as usize);
+    let max_streams_per_session = if uses_h1_explicit(node) {
+        1
+    } else {
+        xmux.filter(|x| x.max_concurrency.max > 0)
+            .map_or(MAX_REQUESTS, |x| {
+                (sample(x.max_concurrency) as usize).clamp(1, MAX_REQUESTS)
+            })
+    };
+    let max_session_age = xmux
+        .filter(|x| x.h_max_reusable_secs.max > 0)
+        .map(|x| Duration::from_secs(u64::from(sample(x.h_max_reusable_secs).max(1))));
+    SessionPoolConfig {
+        max_sessions,
+        max_streams_per_session,
+        max_session_age,
+        ..SessionPoolConfig::default()
+    }
+}
+
+fn carrier_settings_for(node: &Node) -> CarrierSettings {
+    let Some(xmux) = node
+        .transport()
+        .and_then(|t| t.xhttp.as_ref())
+        .and_then(|x| x.xmux.as_ref())
+    else {
+        return CarrierSettings::default();
+    };
+    let mut cap: Option<usize> = None;
+    for range in [xmux.c_max_reuse_times, xmux.h_max_request_times] {
+        if range.max > 0 {
+            let sampled = sample(range).max(1) as usize;
+            cap = Some(cap.map_or(sampled, |prev| prev.min(sampled)));
+        }
+    }
+    let keep_alive_period = (xmux.h_keep_alive_period > 0)
+        .then(|| Duration::from_secs(xmux.h_keep_alive_period as u64));
+    CarrierSettings {
+        max_requests: cap,
+        keep_alive_period,
+    }
+}
+
+fn uses_h1_explicit(node: &Node) -> bool {
+    node.tls()
+        .is_some_and(|tls| !tls.alpn.is_empty() && tls.alpn.iter().all(|a| a == "http/1.1"))
+}
+
+fn uses_h3(node: &Node) -> bool {
+    node.is_xhttp()
+        && node
+            .tls()
+            .is_some_and(|tls| tls.enabled && !tls.has_reality_fields() && tls.alpn == ["h3"])
+}
+
+async fn connect_quic_for_xhttp(
+    node: &Node,
+    carrier_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    settings: CarrierSettings,
+    timeout: Duration,
+) -> anyhow::Result<Arc<XhttpSession>> {
+    let resolved = crate::bootstrap::resolve(node.host()).await?;
+    let addrs: Vec<SocketAddr> = resolved
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, node.port))
+        .collect();
+    if addrs.is_empty() {
+        anyhow::bail!(
+            "resolve {}:{} produced no addresses",
+            node.host(),
+            node.port
+        );
+    }
+    let server_name = node.tls_server_name();
+    let config = crate::quic::client_config(
+        node,
+        &[b"h3"],
+        crate::quic::QuicClientOptions {
+            keep_alive: settings.keep_alive_period,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let (conn, endpoint) = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
+        let config = config.clone();
+        let server_name = server_name.clone();
+        async move {
+            let endpoint = crate::runtime::new_owned_quic_endpoint(|| {
+                crate::quic::client_endpoint(server_addr.is_ipv6())
+            })?;
+            let connecting = endpoint.connect_with(config, server_addr, &server_name)?;
+            let conn = tokio::time::timeout(timeout, connecting)
+                .await
+                .map_err(|_| {
+                    anyhow::Error::new(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "XHTTP H3 QUIC connect timeout",
+                    ))
+                })??;
+            Ok::<_, anyhow::Error>((conn, endpoint))
+        }
+    })
+    .await
+    .ok_or_else(|| {
+        anyhow::anyhow!(
+            "resolve {}:{} produced no addresses",
+            node.host(),
+            node.port
+        )
+    })??;
+    connect_h3_with_settings(conn, endpoint, carrier_permit, settings).await
+}
+
 impl Peer {
     fn new(node: Node) -> Self {
+        let pool_config = pool_config_for(&node);
         Self {
             template: Arc::new(RequestTemplate::new(&node).map_err(crate::SharedError::new)),
             node: Arc::new(node),
-            pool: Arc::new(SessionPool::new(SessionPoolConfig {
-                max_sessions: MAX_CARRIERS,
-                max_streams_per_session: MAX_REQUESTS,
-                ..SessionPoolConfig::default()
-            })),
+            pool: Arc::new(SessionPool::new(pool_config)),
         }
     }
 
@@ -215,8 +337,26 @@ impl XhttpRuntime {
             let deadline = Instant::now() + timeout * 3;
             let setup = scope.scope(quality.scope(async move {
                 let permit = runtime.acquire_carrier_permit()?;
+                let settings = carrier_settings_for(&node);
+                if uses_h3(&node) {
+                    return connect_quic_for_xhttp(&node, permit, settings, timeout).await;
+                }
                 let tcp = tcp.lock().take();
-                let stream = maybe_tls_wrap(&node, tcp, timeout).await?;
+                let (stream, use_h1): (Box<dyn AsyncReadWrite>, bool) =
+                    match maybe_tls_wrap_concrete(&node, tcp, timeout).await? {
+                        MaybeTls::Tls(tls_stream) => {
+                            let use_h1 = match tls_stream.ssl().selected_alpn_protocol() {
+                                Some(b"http/1.1") => true,
+                                Some(_) => false,
+                                None => uses_h1_explicit(&node),
+                            };
+                            (
+                                Box::new(crate::tls::TlsBatchStream::new(tls_stream)),
+                                use_h1,
+                            )
+                        }
+                        MaybeTls::Plain(tcp) => (tcp, uses_h1_explicit(&node)),
+                    };
                 let stream: Box<dyn AsyncReadWrite> = match permit {
                     Some(permit) => Box::new(crate::proxy::RuntimeOwnedIo {
                         inner: stream,
@@ -224,7 +364,11 @@ impl XhttpRuntime {
                     }),
                     None => stream,
                 };
-                connect(stream).await
+                if use_h1 {
+                    connect_h1_with_settings(stream, settings).await
+                } else {
+                    connect_h2_with_settings(stream, settings).await
+                }
             }));
             tokio::pin!(setup);
             tokio::select! {

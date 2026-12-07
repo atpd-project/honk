@@ -1,4 +1,6 @@
-use honk_config::node::{Udp443Policy, VlessMultiplex, VlessUdpEncoding};
+use honk_config::node::{
+    MultiplexOptions, MultiplexProtocol, Udp443Policy, VlessMultiplex, VlessUdpEncoding,
+};
 use honk_config::types::NodeProtocol;
 use serde_yaml::{Mapping, Value};
 
@@ -93,6 +95,83 @@ pub(super) fn parse_uot(mapping: &Mapping, protocol: NodeProtocol) -> Result<boo
         }
         Some(_) => Err("udp-over-tcp must be boolean or a mapping"),
     }
+}
+
+pub(in crate::subscription) fn parse_stream_multiplex(
+    mapping: &Mapping,
+) -> Result<MultiplexOptions, &'static str> {
+    let Some(value) = raw_alias(mapping, &["smux", "multiplex"])?.filter(|value| active(value))
+    else {
+        return Ok(MultiplexOptions::default());
+    };
+    let options = value
+        .as_mapping()
+        .ok_or("multiplex settings must be a mapping")?;
+    let enabled = yaml_value(options, "enabled")
+        .map(|value| value.as_bool().ok_or("multiplex.enabled must be boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    if !enabled {
+        return Ok(MultiplexOptions::default());
+    }
+    let protocol = match yaml_value(options, "protocol")
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::trim)
+                .ok_or("multiplex.protocol must be a string")
+        })
+        .transpose()?
+        .filter(|protocol| !protocol.is_empty())
+    {
+        None | Some("h2mux") => MultiplexProtocol::H2Mux,
+        Some("smux") => MultiplexProtocol::Smux,
+        Some("yamux") => MultiplexProtocol::Yamux,
+        Some(_) => return Err("unsupported multiplex protocol"),
+    };
+    if bool_alias(options, &["only-tcp", "only_tcp"])? == Some(true) {
+        return Err("multiplex.only-tcp is unsupported");
+    }
+    if let Some(value) = raw_alias(options, &["brutal", "brutal-opts", "brutal_opts"])? {
+        let disabled = match value {
+            Value::Bool(false) => true,
+            Value::Mapping(brutal) if brutal.is_empty() => true,
+            Value::Mapping(brutal) => match yaml_value(brutal, "enabled") {
+                Some(value) => !value
+                    .as_bool()
+                    .ok_or("multiplex Brutal enabled must be boolean")?,
+                None => false,
+            },
+            _ => false,
+        };
+        if !disabled {
+            return Err("multiplex Brutal is unsupported");
+        }
+    }
+    let parse_u16 = |keys: &[&str]| -> Result<u16, &'static str> {
+        match u64_alias(options, keys)? {
+            None => Ok(0),
+            Some(v) => u16::try_from(v).map_err(|_| "multiplex limit out of range"),
+        }
+    };
+    let max_connections = parse_u16(&["max-connections", "max_connections"])?;
+    let min_streams = parse_u16(&["min-streams", "min_streams"])?;
+    let max_streams = parse_u16(&["max-streams", "max_streams"])?;
+    let padding = yaml_value(options, "padding")
+        .map(|value| value.as_bool().ok_or("multiplex.padding must be boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    let mut parsed = MultiplexOptions {
+        enabled: true,
+        protocol,
+        max_connections,
+        min_streams,
+        max_streams,
+        padding,
+    };
+    parsed.normalize();
+    parsed.validate()?;
+    Ok(parsed)
 }
 
 pub(in crate::subscription) fn parse_vless_external_options(

@@ -1,10 +1,54 @@
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
+use base64::engine::general_purpose;
+use serde::{Deserialize, Serialize};
+
 use super::headers;
 use super::validation::ValidationFailure;
 use crate::types::NodeProtocol;
 
 use super::{VlessConfig, identity_field};
+
+pub const MLDSA65_VERIFY_KEY_LEN: usize = 1952;
+
+/// Decode an encoded REALITY ML-DSA-65 verification key (`pqv`) into 1952 bytes.
+pub fn decode_reality_mldsa65_verify(encoded: &str) -> Option<[u8; MLDSA65_VERIFY_KEY_LEN]> {
+    let encoded = encoded.trim();
+    for engine in [
+        &general_purpose::URL_SAFE_NO_PAD,
+        &general_purpose::URL_SAFE,
+        &general_purpose::STANDARD_NO_PAD,
+        &general_purpose::STANDARD,
+    ] {
+        if let Ok(bytes) = engine.decode(encoded)
+            && let Ok(key) = <[u8; MLDSA65_VERIFY_KEY_LEN]>::try_from(bytes.as_slice())
+        {
+            return Some(key);
+        }
+    }
+    None
+}
+
+/// Map a canonical TLS 1.3 cipher suite name supported by BoringSSL REALITY.
+pub fn reality_cipher_suite_id(name: &str) -> Option<u16> {
+    match name.trim().to_ascii_uppercase().as_str() {
+        "TLS_AES_128_GCM_SHA256" => Some(0x1301),
+        "TLS_AES_256_GCM_SHA384" => Some(0x1302),
+        "TLS_CHACHA20_POLY1305_SHA256" => Some(0x1303),
+        _ => None,
+    }
+}
+
+/// Return the canonical uppercase TLS 1.3 cipher suite name if supported.
+pub fn canonical_reality_cipher_suite(name: &str) -> Option<&'static str> {
+    match reality_cipher_suite_id(name)? {
+        0x1301 => Some("TLS_AES_128_GCM_SHA256"),
+        0x1302 => Some("TLS_AES_256_GCM_SHA384"),
+        0x1303 => Some("TLS_CHACHA20_POLY1305_SHA256"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TlsOptions {
@@ -17,6 +61,8 @@ pub struct TlsOptions {
     pub reality_public_key: Option<String>,
     pub reality_short_id: Option<String>,
     pub reality_spider_x: Option<String>,
+    pub reality_mldsa65_verify: Option<String>,
+    pub reality_cipher_suites: Vec<String>,
     pub pin_sha256: Option<String>,
     pub alpn: Vec<String>,
 }
@@ -29,14 +75,64 @@ pub fn ech_discovery_name(server_name: &str) -> Option<&str> {
 }
 
 impl TlsOptions {
+    /// True when any REALITY parameter (including auxiliary fields) is present.
+    pub fn has_reality_fields(&self) -> bool {
+        self.reality_public_key.is_some()
+            || self.reality_short_id.is_some()
+            || self.reality_spider_x.is_some()
+            || self.reality_mldsa65_verify.is_some()
+            || !self.reality_cipher_suites.is_empty()
+    }
+
     /// Resolve key presence without turning incomplete REALITY intent into ordinary TLS.
     /// Decoding the key and short ID belongs to the outbound handshake parser.
     pub fn effective_reality_public_key(&self) -> Result<Option<&str>, &'static str> {
         match self.reality_public_key.as_deref().map(str::trim) {
             Some(key) if !key.is_empty() => Ok(Some(key)),
-            None if self.reality_short_id.is_none() && self.reality_spider_x.is_none() => Ok(None),
+            None if !self.has_reality_fields() => Ok(None),
             _ => Err("REALITY requires reality_public_key"),
         }
+    }
+
+    pub fn normalize_reality(&mut self) {
+        self.reality_mldsa65_verify = self
+            .reality_mldsa65_verify
+            .take()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let mut suites = Vec::with_capacity(self.reality_cipher_suites.len());
+        for raw in std::mem::take(&mut self.reality_cipher_suites) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized = canonical_reality_cipher_suite(trimmed)
+                .map_or_else(|| trimmed.to_owned(), str::to_owned);
+            if !suites.contains(&normalized) {
+                suites.push(normalized);
+            }
+        }
+        self.reality_cipher_suites = suites;
+    }
+
+    pub(super) fn validate_reality(&self) -> Result<(), ValidationFailure> {
+        if let Some(encoded) = self.reality_mldsa65_verify.as_deref()
+            && decode_reality_mldsa65_verify(encoded).is_none()
+        {
+            return Err(ValidationFailure::new(
+                Some("reality_mldsa65_verify"),
+                "REALITY reality_mldsa65_verify must decode to a 1952-byte ML-DSA-65 key",
+            ));
+        }
+        for suite in &self.reality_cipher_suites {
+            if reality_cipher_suite_id(suite).is_none() {
+                return Err(ValidationFailure::new(
+                    Some("reality_cipher_suites"),
+                    "unsupported REALITY TLS 1.3 cipher suite",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// True when the dial speaks TLS or authenticated REALITY.
@@ -49,10 +145,26 @@ impl TlsOptions {
     }
 
     pub(super) fn check_xhttp_alpn(&self) -> Result<(), &'static str> {
-        if self.alpn == ["h2"] {
+        let has_duplicates = self
+            .alpn
+            .iter()
+            .enumerate()
+            .any(|(idx, proto)| self.alpn[idx + 1..].contains(proto));
+        if has_duplicates {
+            return Err("XHTTP ALPN must not contain duplicate entries");
+        }
+        if self.alpn.iter().any(|protocol| protocol == "h3") && self.alpn.len() > 1 {
+            return Err("XHTTP H3 ALPN cannot be combined with TCP ALPNs");
+        }
+        if !self.alpn.is_empty()
+            && self
+                .alpn
+                .iter()
+                .all(|protocol| matches!(protocol.as_str(), "h2" | "http/1.1" | "h3"))
+        {
             Ok(())
         } else {
-            Err("XHTTP requires H2-only ALPN")
+            Err("XHTTP ALPN only supports h2, http/1.1, or h3")
         }
     }
 
@@ -83,8 +195,12 @@ pub struct StreamTransportOptions {
     pub transport: String,
     pub ws_path: Option<String>,
     pub ws_host: Option<String>,
-    /// Additional WebSocket upgrade headers (`Host` stays in [`Self::ws_host`]).
+    /// Additional WebSocket/HTTPUpgrade upgrade headers (`Host` stays in [`Self::ws_host`]).
     pub ws_headers: BTreeMap<String, String>,
+    /// WebSocket 0-RTT early data byte limit (`0` disables early data).
+    pub ws_max_early_data: u32,
+    /// HTTP header carrying base64url early data (e.g. `sec-websocket-protocol`), or `None` for URI path mode.
+    pub ws_early_data_header: Option<String>,
     pub grpc_service: Option<String>,
     pub xhttp: Option<super::XhttpOptions>,
 }
@@ -96,6 +212,8 @@ impl Default for StreamTransportOptions {
             ws_path: None,
             ws_host: None,
             ws_headers: BTreeMap::new(),
+            ws_max_early_data: 0,
+            ws_early_data_header: None,
             grpc_service: None,
             xhttp: None,
         }
@@ -103,8 +221,52 @@ impl Default for StreamTransportOptions {
 }
 
 impl StreamTransportOptions {
+    pub const MAX_EARLY_DATA: u32 = 65_535;
+
     pub fn is_xhttp(&self) -> bool {
         self.transport == "xhttp"
+    }
+
+    /// Extract Xray-style `?ed=<N>` early data parameter from [`Self::ws_path`].
+    pub fn extract_ws_ed_query(&mut self) -> Result<(), &'static str> {
+        let Some(path) = self.ws_path.as_deref() else {
+            return Ok(());
+        };
+        let Some((base, query)) = path.split_once('?') else {
+            return Ok(());
+        };
+        let mut kept = Vec::new();
+        let mut parsed_ed: Option<u32> = None;
+        for pair in query.split('&') {
+            if let Some((key, value)) = pair.split_once('=')
+                && key == "ed"
+            {
+                let value: u32 = value
+                    .parse()
+                    .ok()
+                    .filter(|&n| n <= Self::MAX_EARLY_DATA)
+                    .ok_or("WebSocket ed early data limit must be 0..=65535")?;
+                if parsed_ed.replace(value).is_some_and(|prev| prev != value) {
+                    return Err("conflicting WebSocket ed early data parameters");
+                }
+            } else if !pair.is_empty() {
+                kept.push(pair);
+            }
+        }
+        if let Some(ed) = parsed_ed {
+            self.ws_path = Some(if kept.is_empty() {
+                base.to_owned()
+            } else {
+                format!("{base}?{}", kept.join("&"))
+            });
+            if ed > 0 && self.ws_max_early_data == 0 {
+                self.ws_max_early_data = ed;
+                if self.ws_early_data_header.is_none() {
+                    self.ws_early_data_header = Some("sec-websocket-protocol".to_owned());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn normalize(&mut self) -> Result<(), (&'static str, &'static str)> {
@@ -117,6 +279,11 @@ impl StreamTransportOptions {
                 .normalize()
                 .map_err(|message| ("xhttp", message))?;
         }
+        self.ws_early_data_header = self
+            .ws_early_data_header
+            .take()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
         headers::normalize(&mut self.ws_headers).map_err(|message| ("ws_headers", message))?;
         self.check()
     }
@@ -132,6 +299,20 @@ impl StreamTransportOptions {
         "sec-websocket-extensions",
         "sec-websocket-accept",
         "sec-websocket-protocol",
+        "content-length",
+        "transfer-encoding",
+    ];
+
+    /// Headers reserved for HTTP framing or WebSocket handshake integrity, excluding
+    /// `sec-websocket-protocol` which carries early data in Xray/sing-box configs.
+    const FORBIDDEN_EARLY_DATA_HEADERS: &[&str] = &[
+        "host",
+        "connection",
+        "upgrade",
+        "sec-websocket-key",
+        "sec-websocket-version",
+        "sec-websocket-extensions",
+        "sec-websocket-accept",
         "content-length",
         "transfer-encoding",
     ];
@@ -154,6 +335,8 @@ impl StreamTransportOptions {
             if self.ws_path.is_some()
                 || self.ws_host.is_some()
                 || !self.ws_headers.is_empty()
+                || self.ws_max_early_data > 0
+                || self.ws_early_data_header.is_some()
                 || self.grpc_service.is_some()
             {
                 return Err(("xhttp", "XHTTP cannot use WebSocket or gRPC options"));
@@ -162,14 +345,49 @@ impl StreamTransportOptions {
             return Err(("xhttp", "XHTTP options require XHTTP transport"));
         }
         if !self.ws_headers.is_empty() {
-            if kind != "ws" {
+            if !matches!(kind, "ws" | "httpupgrade") {
                 return Err((
                     "ws_headers",
-                    "WebSocket headers require WebSocket transport",
+                    "WebSocket headers require WebSocket or HTTPUpgrade transport",
                 ));
             }
             headers::validate(&self.ws_headers, Self::MANAGED_WS_HEADERS)
                 .map_err(|message| ("ws_headers", message))?;
+        }
+        if self.ws_max_early_data > 0 || self.ws_early_data_header.is_some() {
+            if kind != "ws" {
+                return Err((
+                    "ws_max_early_data",
+                    "WebSocket early data requires WebSocket transport",
+                ));
+            }
+            if self.ws_max_early_data == 0 || self.ws_max_early_data > Self::MAX_EARLY_DATA {
+                return Err((
+                    "ws_max_early_data",
+                    "WebSocket max early data must be 1..=65535 when enabled",
+                ));
+            }
+            if let Some(header) = self.ws_early_data_header.as_deref() {
+                let normalized = header.to_ascii_lowercase();
+                if http::header::HeaderName::from_bytes(normalized.as_bytes()).is_err() {
+                    return Err((
+                        "ws_early_data_header",
+                        "invalid WebSocket early data header name",
+                    ));
+                }
+                if Self::FORBIDDEN_EARLY_DATA_HEADERS.contains(&normalized.as_str()) {
+                    return Err((
+                        "ws_early_data_header",
+                        "reserved WebSocket early data header name",
+                    ));
+                }
+                if self.ws_headers.contains_key(&normalized) {
+                    return Err((
+                        "ws_early_data_header",
+                        "WebSocket early data header collides with ws_headers",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -210,6 +428,103 @@ pub enum ShadowsocksPlugin {
     Unsupported,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MultiplexProtocol {
+    #[default]
+    H2Mux,
+    Smux,
+    Yamux,
+}
+
+impl MultiplexProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::H2Mux => "h2mux",
+            Self::Smux => "smux",
+            Self::Yamux => "yamux",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct MultiplexOptions {
+    pub enabled: bool,
+    pub protocol: MultiplexProtocol,
+    pub max_connections: u16,
+    pub min_streams: u16,
+    pub max_streams: u16,
+    pub padding: bool,
+}
+
+impl MultiplexOptions {
+    pub fn normalize(&mut self) {
+        if !self.enabled {
+            *self = Self::default();
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.max_connections > 128 {
+            return Err("multiplex max_connections must be at most 128");
+        }
+        if self.min_streams > 1024 || self.max_streams > 1024 {
+            return Err("multiplex min_streams/max_streams must be at most 1024");
+        }
+        if self.max_streams > 0 && (self.max_connections > 0 || self.min_streams > 0) {
+            return Err("multiplex max_streams cannot combine with max_connections or min_streams");
+        }
+        Ok(())
+    }
+
+    pub(super) fn fingerprint_into(&self, out: &mut String) {
+        if !self.enabled {
+            return;
+        }
+        use std::fmt::Write;
+        let _ = write!(
+            out,
+            "|mux:{},{},{},{},{}",
+            self.protocol.as_str(),
+            self.max_connections,
+            self.min_streams,
+            self.max_streams,
+            u8::from(self.padding)
+        );
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrojanShadowsocksConfig {
+    pub method: String,
+    pub password: String,
+}
+
+impl TrojanShadowsocksConfig {
+    pub fn normalize(&mut self) {
+        self.method = self.method.trim().to_ascii_lowercase();
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !matches!(
+            self.method.as_str(),
+            "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305" | "chacha20-poly1305"
+        ) {
+            return Err(
+                "trojan ss_opts method must be aes-128-gcm, aes-256-gcm, or chacha20-ietf-poly1305",
+            );
+        }
+        if self.password.is_empty() {
+            return Err("trojan ss_opts requires non-empty password");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShadowsocksConfig {
     pub password: Option<String>,
@@ -217,6 +532,10 @@ pub struct ShadowsocksConfig {
     pub plugin: Option<String>,
     pub plugin_opts: Option<String>,
     pub network: Option<String>,
+    pub udp_over_tcp: bool,
+    pub multiplex: MultiplexOptions,
+    pub transport: StreamTransportOptions,
+    pub tls: TlsOptions,
 }
 
 impl ShadowsocksConfig {
@@ -316,12 +635,15 @@ impl ShadowsocksConfig {
 pub struct Socks5Config {
     pub username: Option<String>,
     pub password: Option<String>,
+    pub udp_over_tcp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrojanConfig {
     pub password: Option<String>,
     pub network: Option<String>,
+    pub shadowsocks: Option<TrojanShadowsocksConfig>,
+    pub multiplex: MultiplexOptions,
     pub transport: StreamTransportOptions,
     pub tls: TlsOptions,
 }
@@ -333,13 +655,14 @@ pub struct VmessConfig {
     pub network: Option<String>,
     pub udp_over_tcp: bool,
     pub packet_encoding: Option<String>,
+    pub multiplex: MultiplexOptions,
     pub transport: StreamTransportOptions,
     pub tls: TlsOptions,
 }
 
 impl VmessConfig {
     pub fn udp_enabled(&self) -> bool {
-        (self.udp_over_tcp || self.packet_encoding.is_some())
+        (self.udp_over_tcp || self.packet_encoding.is_some() || self.multiplex.enabled)
             && self.network.as_deref().is_none_or(|network| {
                 matches!(
                     crate::options::vocab::packet_network(network),
@@ -502,6 +825,7 @@ impl OutboundConfig {
 
     pub fn tls(&self) -> Option<&TlsOptions> {
         match self {
+            Self::Shadowsocks(config) => Some(&config.tls),
             Self::Trojan(config) => Some(&config.tls),
             Self::Vmess(config) => Some(&config.tls),
             Self::Vless(config) => Some(&config.tls),
@@ -509,8 +833,7 @@ impl OutboundConfig {
             Self::Tuic(config) => Some(&config.quic.tls),
             Self::Juicity(config) => Some(&config.quic.tls),
             Self::AnyTls(config) => Some(&config.tls),
-            Self::Shadowsocks(_)
-            | Self::Socks5(_)
+            Self::Socks5(_)
             | Self::Snell(_)
             | Self::Direct
             | Self::Block
@@ -521,6 +844,7 @@ impl OutboundConfig {
 
     pub fn tls_mut(&mut self) -> Option<&mut TlsOptions> {
         match self {
+            Self::Shadowsocks(config) => Some(&mut config.tls),
             Self::Trojan(config) => Some(&mut config.tls),
             Self::Vmess(config) => Some(&mut config.tls),
             Self::Vless(config) => Some(&mut config.tls),
@@ -528,8 +852,7 @@ impl OutboundConfig {
             Self::Tuic(config) => Some(&mut config.quic.tls),
             Self::Juicity(config) => Some(&mut config.quic.tls),
             Self::AnyTls(config) => Some(&mut config.tls),
-            Self::Shadowsocks(_)
-            | Self::Socks5(_)
+            Self::Socks5(_)
             | Self::Snell(_)
             | Self::Direct
             | Self::Block
@@ -558,6 +881,7 @@ impl OutboundConfig {
 
     pub fn transport(&self) -> Option<&StreamTransportOptions> {
         match self {
+            Self::Shadowsocks(config) => Some(&config.transport),
             Self::Trojan(config) => Some(&config.transport),
             Self::Vmess(config) => Some(&config.transport),
             Self::Vless(config) => Some(&config.transport),
@@ -567,9 +891,28 @@ impl OutboundConfig {
 
     pub fn transport_mut(&mut self) -> Option<&mut StreamTransportOptions> {
         match self {
+            Self::Shadowsocks(config) => Some(&mut config.transport),
             Self::Trojan(config) => Some(&mut config.transport),
             Self::Vmess(config) => Some(&mut config.transport),
             Self::Vless(config) => Some(&mut config.transport),
+            _ => None,
+        }
+    }
+
+    pub fn multiplex(&self) -> Option<&MultiplexOptions> {
+        match self {
+            Self::Shadowsocks(config) => Some(&config.multiplex),
+            Self::Trojan(config) => Some(&config.multiplex),
+            Self::Vmess(config) => Some(&config.multiplex),
+            _ => None,
+        }
+    }
+
+    pub fn multiplex_mut(&mut self) -> Option<&mut MultiplexOptions> {
+        match self {
+            Self::Shadowsocks(config) => Some(&mut config.multiplex),
+            Self::Trojan(config) => Some(&mut config.multiplex),
+            Self::Vmess(config) => Some(&mut config.multiplex),
             _ => None,
         }
     }
@@ -671,7 +1014,10 @@ impl OutboundConfig {
         let transport = self.transport();
         let mut fingerprint = [
             tls.and_then(|tls| tls.sni.as_deref()).unwrap_or(""),
-            transport.map_or("tcp", |transport| transport.transport.as_str()),
+            transport
+                .map(|transport| transport.transport.as_str())
+                .filter(|transport| !transport.is_empty())
+                .unwrap_or("tcp"),
             transport
                 .and_then(|transport| transport.ws_path.as_deref())
                 .unwrap_or(""),
@@ -704,13 +1050,32 @@ impl OutboundConfig {
         ]
         .map(identity_field)
         .join("|");
-        if let Some(headers) = transport
-            .map(|transport| &transport.ws_headers)
-            .filter(|headers| !headers.is_empty())
-        {
-            fingerprint.push_str("|ws-headers:");
-            fingerprint
-                .push_str(&serde_json::to_string(headers).expect("WebSocket headers serialize"));
+        if let Some(tls) = tls {
+            if let Some(verify) = tls.reality_mldsa65_verify.as_deref() {
+                fingerprint.push_str("|reality-mldsa65:");
+                fingerprint.push_str(&identity_field(verify));
+            }
+            if !tls.reality_cipher_suites.is_empty() {
+                fingerprint.push_str("|reality-ciphers:");
+                fingerprint.push_str(&tls.reality_cipher_suites.join(","));
+            }
+        }
+        if let Some(transport) = transport {
+            if !transport.ws_headers.is_empty() {
+                fingerprint.push_str("|ws-headers:");
+                fingerprint.push_str(
+                    &serde_json::to_string(&transport.ws_headers)
+                        .expect("WebSocket headers serialize"),
+                );
+            }
+            if transport.ws_max_early_data > 0 {
+                fingerprint.push_str("|ws-ed:");
+                fingerprint.push_str(&transport.ws_max_early_data.to_string());
+                if let Some(header) = &transport.ws_early_data_header {
+                    fingerprint.push_str("|ws-edh:");
+                    fingerprint.push_str(&identity_field(header));
+                }
+            }
         }
         if let Self::Snell(config) = self {
             if let Some(cipher) = config.cipher.as_deref().filter(|c| *c != "aes-128-gcm") {
@@ -730,12 +1095,33 @@ impl OutboundConfig {
                 fingerprint.push_str(&identity_field(uri));
             }
         }
-        if let Self::Shadowsocks(config) = self
-            && let Ok(Some(obfs)) = config.simple_obfs()
-            && let Some(host) = &obfs.host
+        if let Self::Shadowsocks(config) = self {
+            if let Ok(Some(obfs)) = config.simple_obfs()
+                && let Some(host) = &obfs.host
+            {
+                fingerprint.push_str("|ss-obfs-host:");
+                fingerprint.push_str(&identity_field(host));
+            }
+            if config.tls.enabled {
+                fingerprint.push_str("|ss-tls:1");
+            }
+            if config.udp_over_tcp {
+                fingerprint.push_str("|uot:1");
+            }
+        }
+        if let Self::Socks5(config) = self
+            && config.udp_over_tcp
         {
-            fingerprint.push_str("|ss-obfs-host:");
-            fingerprint.push_str(&identity_field(host));
+            fingerprint.push_str("|uot:1");
+        }
+        if let Self::Trojan(config) = self
+            && let Some(ss) = &config.shadowsocks
+        {
+            fingerprint.push_str("|trojan-ss:");
+            fingerprint.push_str(&identity_join(&[&ss.method, &ss.password]));
+        }
+        if let Some(mux) = self.multiplex() {
+            mux.fingerprint_into(&mut fingerprint);
         }
         if let Self::Vless(config) = self {
             fingerprint.push('|');

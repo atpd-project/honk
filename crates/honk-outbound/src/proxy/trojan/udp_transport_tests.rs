@@ -566,3 +566,46 @@ async fn tunneled_associate_carries_every_destination_on_the_carrier() {
     let error = transport.recv_packet(&mut buf).await.unwrap_err();
     assert_eq!(crate::proxy::error::hop_io_failure(&error), Some(1));
 }
+
+#[tokio::test]
+async fn trojan_ss_opts_encrypts_trojan_header_over_carrier() {
+    let target: SocketAddr = "192.0.2.9:443".parse().unwrap();
+    let mut node = Node {
+        name: "trojan-ss".into(),
+        host: "must-not-resolve.invalid".into(),
+        port: 443,
+        outbound: honk_config::node::OutboundConfig::Trojan(honk_config::node::TrojanConfig {
+            password: Some("trojan-pw".into()),
+            shadowsocks: Some(honk_config::node::TrojanShadowsocksConfig {
+                method: "aes-128-gcm".into(),
+                password: "ss-inner-password".into(),
+            }),
+            tls: honk_config::node::TlsOptions {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    node.id = node.derive_id();
+    let runtime = crate::runtime::NodeRuntime::try_ephemeral(&node).unwrap();
+    let (carrier, mut server) = tokio::io::duplex(4096);
+    let handler = TrojanHandler::new();
+    let mut proxy = handler
+        .dial_over(
+            runtime,
+            Box::new(carrier),
+            target,
+            None,
+            TunnelDialOptions::new(std::time::Duration::from_secs(3)),
+        )
+        .await
+        .unwrap();
+    let mut first_bytes = vec![0u8; 64];
+    let n = server.read(&mut first_bytes).await.unwrap();
+    assert!(n > 16);
+    // Outer wire begins with SS salt + AEAD tag, never raw ASCII SHA224 password hash.
+    assert!(!first_bytes[..n].windows(2).any(|w| w == b"\r\n"));
+    drop(proxy.stream.shutdown().await);
+}

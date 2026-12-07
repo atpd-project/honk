@@ -14,15 +14,13 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::Instant;
 
+use crate::proxy::mux::padding::{H2MUX_BACKEND, PaddingStream, mux_preface};
 use crate::proxy::uot::{AddrDecoder, AddrFraming};
 use crate::proxy::{AsyncReadWrite, MultiTargetTransport, MuxSession, PacketTransport};
 use crate::session::{
     IdleClock, ManagedSession, OpenError, SessionPermit, SessionPool, SessionPoolConfig,
     SessionState,
 };
-use padding::{PaddingStream, mux_preface};
-
-mod padding;
 
 pub(crate) const MAX_SESSIONS: usize = 2;
 pub(crate) const MAX_STREAMS_PER_SESSION: usize = 128;
@@ -214,7 +212,9 @@ pub(crate) async fn connect(
     mut stream: Box<dyn AsyncReadWrite>,
     padded: bool,
 ) -> anyhow::Result<Arc<VlessMuxSession>> {
-    stream.write_all(&mux_preface(padded)).await?;
+    stream
+        .write_all(&mux_preface(H2MUX_BACKEND, padded))
+        .await?;
     stream.flush().await?;
     let carrier = PaddingStream::new(stream, padded);
     let mut builder = h2::client::Builder::new();

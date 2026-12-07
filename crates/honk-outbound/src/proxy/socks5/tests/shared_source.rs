@@ -355,3 +355,80 @@ async fn socks5_checked_send_admits_the_addressed_datagram() {
     );
     server.close_control();
 }
+
+#[tokio::test]
+async fn socks5_udp_over_tcp_round_trip() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let peer_addr: SocketAddr = "198.51.100.7:5353".parse().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut greeting = [0u8; 3];
+        stream.read_exact(&mut greeting).await.unwrap();
+        stream.write_all(&[0x05, 0x00]).await.unwrap();
+
+        let mut req_head = [0u8; 5];
+        stream.read_exact(&mut req_head).await.unwrap();
+        assert_eq!(req_head[1], CMD_CONNECT);
+        assert_eq!(req_head[3], ATYP_DOMAIN);
+        let domain_len = req_head[4] as usize;
+        let mut rest = vec![0u8; domain_len + 2];
+        stream.read_exact(&mut rest).await.unwrap();
+        assert_eq!(
+            &rest[..domain_len],
+            crate::proxy::uot::MAGIC_ADDRESS.as_bytes()
+        );
+        assert_eq!(
+            u16::from_be_bytes([rest[domain_len], rest[domain_len + 1]]),
+            0
+        );
+        stream
+            .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+            .await
+            .unwrap();
+
+        // UoT v2 non-connect header: [isConnect=0][ATYP=1][ip][port]
+        let mut uot_req = [0u8; 8];
+        stream.read_exact(&mut uot_req).await.unwrap();
+        assert_eq!(uot_req[0], 0);
+        // Packet frame: [ATYP_UOT_V1(0=ipv4)][ip][port][u16 len][payload]
+        let mut pkt_head = [0u8; 9];
+        stream.read_exact(&mut pkt_head).await.unwrap();
+        assert_eq!(pkt_head[0], 0x00);
+        let len = u16::from_be_bytes([pkt_head[7], pkt_head[8]]) as usize;
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"hello-uot");
+
+        let mut reply = vec![0x00, 198, 51, 100, 7];
+        reply.extend_from_slice(&5353u16.to_be_bytes());
+        reply.extend_from_slice(&(b"uot-ok".len() as u16).to_be_bytes());
+        reply.extend_from_slice(b"uot-ok");
+        stream.write_all(&reply).await.unwrap();
+    });
+
+    let mut node = Node {
+        name: "socks5-uot".into(),
+        address: proxy_addr.to_string(),
+        host: proxy_addr.ip().to_string(),
+        port: proxy_addr.port(),
+        outbound: honk_config::node::OutboundConfig::Socks5(honk_config::node::Socks5Config {
+            udp_over_tcp: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    node.id = node.derive_id();
+    let handler = Socks5Handler::new();
+    let transport = handler
+        .dial_udp_transport(&node, peer_addr, None, std::time::Duration::from_secs(3))
+        .await
+        .unwrap();
+    transport.send_packet(b"hello-uot").await.unwrap();
+    let mut recv = [0u8; 64];
+    let (n, src) = transport.recv_packet(&mut recv).await.unwrap();
+    assert_eq!(src, peer_addr);
+    assert_eq!(&recv[..n], b"uot-ok");
+    server.await.unwrap();
+}

@@ -431,6 +431,36 @@ impl Socks5Handler {
         Ok((udp_socket, relay_addr, control))
     }
 
+    async fn open_uot_transport(
+        node: &Node,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Arc<super::uot::StreamUotTransport>> {
+        let config = node.socks5().unwrap();
+        let addr = format!("{}:{}", node.host(), node.port);
+        let mut stream = crate::util::connect_proxy(&addr, connect_timeout).await?;
+        let uot_addr = SocketAddr::from(([0; 4], 0));
+        Self::handshake_with_timeout(
+            &mut stream,
+            uot_addr,
+            Some(super::uot::MAGIC_ADDRESS),
+            config.username.as_deref(),
+            config.password.as_deref(),
+            connect_timeout,
+        )
+        .await?;
+        let request = super::uot::request(false, target, target_domain)?;
+        Ok(Arc::new(super::uot::StreamUotTransport::new(
+            Box::new(stream),
+            target,
+            target_domain.map(Box::from),
+            request,
+            None,
+            None,
+        )))
+    }
+
     async fn open_udp(
         node: &Node,
         target: SocketAddr,
@@ -779,6 +809,21 @@ impl SharedSourceOutbound for Socks5Handler {
         speculative: bool,
     ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
         let _ = speculative;
+        if runtime.node.socks5().unwrap().udp_over_tcp {
+            let transport = Self::open_uot_transport(
+                runtime.node.as_ref(),
+                target,
+                target_domain,
+                connect_timeout,
+            )
+            .await?;
+            crate::runtime::flow_observation::milestone(
+                crate::runtime::flow_observation::Milestone::TransportReady,
+            );
+            return Ok(PreparedUdpTransport::ready(
+                transport as Arc<dyn MultiTargetTransport>,
+            ));
+        }
         // Publishes no node state, so a losing preparation just drops the
         // control stream and socket.
         let transport = Self::open_udp(
@@ -801,6 +846,14 @@ impl PacketOutbound for Socks5Handler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        if node.socks5().unwrap().udp_over_tcp {
+            let transport =
+                Self::open_uot_transport(node, target, target_domain, connect_timeout).await?;
+            crate::runtime::flow_observation::milestone(
+                crate::runtime::flow_observation::Milestone::TransportReady,
+            );
+            return Ok(transport);
+        }
         let transport = Self::open_udp(node, target, target_domain, connect_timeout).await?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,

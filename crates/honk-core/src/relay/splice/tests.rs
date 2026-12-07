@@ -300,8 +300,8 @@ async fn test_relay_splice_live_progress_matches_stats() {
         down.store(13, Ordering::Relaxed);
         let aggregate_up = Arc::new(AtomicU64::new(101));
         let aggregate_down = Arc::new(AtomicU64::new(103));
-        progress.outbound_upload = Some(aggregate_up.clone());
-        progress.outbound_download = Some(aggregate_down.clone());
+        progress.outbound_upload = Some(aggregate_up.clone().into());
+        progress.outbound_download = Some(aggregate_down.clone().into());
         let relay = tokio::spawn(async move {
             let (mut client, client_addr) = listener.accept().await.unwrap();
             let upstream = TcpStream::connect(echo).await.unwrap();

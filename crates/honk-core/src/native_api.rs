@@ -852,14 +852,14 @@ mod tests {
         let (upload, _) = state
             .stats
             .byte_counters("first", crate::stats::OutboundKind::Node);
-        upload.store(100, Ordering::Relaxed);
+        upload.store_for_test(100);
         let (stop, receiver) = watch::channel(false);
         let sampler = tokio::spawn(sample_traffic(state.clone(), receiver));
         while state.sample.read().is_none() {
             tokio::task::yield_now().await;
         }
         assert!(state.sample.read().as_ref().unwrap().rates.is_none());
-        upload.store(50, Ordering::Relaxed);
+        upload.store_for_test(50);
         tokio::time::advance(Duration::from_secs(1)).await;
         while state
             .sample

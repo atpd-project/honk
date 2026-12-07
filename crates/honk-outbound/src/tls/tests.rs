@@ -323,6 +323,7 @@ async fn ws_and_endpoint_ipv6_verify_ip_san_certificate() {
             alps: false,
             ech_config_list: None,
             ech_discovery: false,
+            custom_curves: false,
         };
 
         for (endpoint, ws_host, expect_ok) in [
@@ -748,4 +749,55 @@ async fn ech_discovery_cache_enforces_bound_and_eviction_order() {
     assert_eq!(len(), MAX_ECH_CACHE_ENTRIES);
     assert!(!has("tie-b.test") && has("tie-a.test"));
     crate::bootstrap::set_global(None);
+}
+
+#[tokio::test]
+async fn key_exchange_groups_enforces_pq_and_classical_curves_in_boring_handshake() {
+    use boring::ssl::{SslAcceptor, SslMethod, SslVersion};
+    use boring::x509::X509;
+    use tokio::io::duplex;
+
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let x509 = X509::from_der(cert.cert.der()).unwrap();
+    let pkey = PKey::private_key_from_der(&cert.signing_key.serialize_der()).unwrap();
+
+    let mut server_builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+    server_builder
+        .set_min_proto_version(Some(SslVersion::TLS1_3))
+        .unwrap();
+    server_builder
+        .set_max_proto_version(Some(SslVersion::TLS1_3))
+        .unwrap();
+    server_builder.set_private_key(&pkey).unwrap();
+    server_builder.set_certificate(&x509).unwrap();
+    server_builder.set_curves_list("X25519MLKEM768").unwrap();
+    let acceptor = Arc::new(server_builder.build());
+
+    let mut pq_node = test_node();
+    pq_node.tls_mut().unwrap().key_exchange_groups = vec!["X25519MLKEM768".into()];
+    let pq_connector = build_connector(&pq_node).unwrap();
+
+    let (client_io, server_io) = duplex(32 * 1024);
+    let srv_acc = Arc::clone(&acceptor);
+    let srv = tokio::spawn(async move {
+        tokio_boring::accept(&srv_acc, server_io).await.unwrap();
+    });
+    pq_connector.connect("localhost", client_io).await.unwrap();
+    srv.await.unwrap();
+
+    let mut p256_node = test_node();
+    p256_node.tls_mut().unwrap().key_exchange_groups = vec!["SecP256r1".into()];
+    let p256_connector = build_connector(&p256_node).unwrap();
+
+    let (client_io, server_io) = duplex(32 * 1024);
+    let srv = tokio::spawn(async move {
+        let _ = tokio_boring::accept(&acceptor, server_io).await;
+    });
+    assert!(
+        p256_connector
+            .connect("localhost", client_io)
+            .await
+            .is_err()
+    );
+    srv.await.unwrap();
 }

@@ -35,6 +35,8 @@
 | VMess | `proxy/vmess/uot.rs` 準備 UoT 串流，`proxy/vmess/relay.rs` 轉送加密記錄。VMess 與 Trojan 共用 `transport::prepare_transport` 建立底層連線。 |
 | QUIC | `quic/{path_health,flow_control,metrics,endpoint,client,stream,boring}.rs` |
 | AnyTLS | `proxy/anytls/{padding,writer,overflow}.rs` |
+| HTTP / Naive / ShadowTLS / Sudoku | `proxy/http.rs`, `proxy/naive/`, `proxy/shadow_tls/`, `proxy/sudoku_mask/` |
+| Tailscale / WireGuard | `proxy/tailscale.rs`, `proxy/wireguard.rs`（基於 `honk-tailscale`） |
 | Score 與健康 | `group/score/{evidence,ranking,feedback}.rs`；`alive/{health,urltest}.rs` |
 | Session pool | `session/{maintenance,speculative}.rs` |
 | Stream transport | `proxy/transport/{grpc,h2_io}.rs`；`proxy/transport/xhttp/{browser,preparation,request,response,runtime,session,stream,upload}.rs` |

@@ -214,10 +214,16 @@ pub(super) fn apply_tls(
         .iter()
         .any(|key| query.contains_key(key));
     let reality = security == Some("reality") || reality_fields;
+    let https_initial_tls =
+        protocol == NodeProtocol::Http && node.tls().is_some_and(|tls| tls.enabled);
     if explicit_tls.is_some_and(|enabled| security_tls.is_some_and(|claim| claim != enabled))
         || reality_fields && security.is_some_and(|value| value != "reality")
         || reality && explicit_tls == Some(false)
-        || matches!(protocol, NodeProtocol::Trojan | NodeProtocol::AnyTLS)
+        || (https_initial_tls
+            || matches!(
+                protocol,
+                NodeProtocol::Trojan | NodeProtocol::AnyTLS | NodeProtocol::Naive
+            ))
             && (explicit_tls == Some(false) || security_tls == Some(false))
     {
         return Err(invalid_tls());
@@ -233,7 +239,7 @@ pub(super) fn apply_tls(
 
     if let Some(tls) = node.tls_mut() {
         tls.enabled = match protocol {
-            NodeProtocol::Trojan | NodeProtocol::AnyTLS => true,
+            NodeProtocol::Trojan | NodeProtocol::AnyTLS | NodeProtocol::Naive => true,
             NodeProtocol::VLess => match security {
                 Some("none") => false,
                 Some(_) => true,
@@ -243,7 +249,9 @@ pub(super) fn apply_tls(
                 explicit_tls.or(security_tls).unwrap_or(false)
             }
             NodeProtocol::VMess => security.is_some_and(|value| value != "none"),
-            NodeProtocol::SS => security_tls.or(explicit_tls).unwrap_or(false),
+            NodeProtocol::SS | NodeProtocol::Http => {
+                security_tls.or(explicit_tls).unwrap_or(tls.enabled)
+            }
             _ => tls.enabled,
         };
         tls.sni = optional_text(
@@ -622,6 +630,61 @@ pub(super) fn apply_protocol(
                 .get("disable-reuse")
                 .or_else(|| query.get("disable_reuse"))
                 .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        }
+        OutboundConfig::Http(config) => {
+            config.resolve_hostname = query
+                .get("resolve-hostname")
+                .or_else(|| query.get("resolve_hostname"))
+                .or_else(|| query.get("resolveHostname"))
+                .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+            if let Some(raw_version) = query
+                .get("http-version")
+                .or_else(|| query.get("http_version"))
+                .or_else(|| query.get("httpVersion"))
+            {
+                let version = crate::options::vocab::http_version(raw_version).map_err(|msg| {
+                    query_error(source, &["http_version"], "invalid-config-value", msg)
+                })?;
+                config.http_version = version.map(str::to_owned);
+            }
+            if let Some(raw_alpn) = query.get("alpn") {
+                config.tls.alpn = raw_alpn
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+        }
+        OutboundConfig::Naive(config) => {
+            if let Some(padding) = query.get("padding") {
+                config.padding = Some(match padding.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => true,
+                    "0" | "false" | "no" => false,
+                    _ => {
+                        return Err(query_error(
+                            source,
+                            &["naive_padding"],
+                            "invalid-config-value",
+                            "NaiveProxy padding parameter must be boolean",
+                        ));
+                    }
+                });
+            }
+            if let Some(raw_conc) = query
+                .get("insecure-concurrency")
+                .or_else(|| query.get("insecure_concurrency"))
+            {
+                let parsed = raw_conc.trim().parse::<u8>().map_err(|_| {
+                    query_error(
+                        source,
+                        &["naive_insecure_concurrency"],
+                        "invalid-config-value",
+                        "NaiveProxy insecure_concurrency must be 1..=255",
+                    )
+                })?;
+                config.insecure_concurrency = Some(parsed);
+            }
         }
         _ => {}
     }

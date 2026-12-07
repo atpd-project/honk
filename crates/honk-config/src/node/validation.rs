@@ -6,6 +6,7 @@ use crate::node::{Node, OutboundConfig};
 use crate::options::vocab::{
     optional_flow, packet_network, parse_port_hopping, vmess_cipher, xhttp_stream_transport,
 };
+use crate::types::NodeProtocol;
 /// Bound chain length to limit per-connection handshake work.
 pub const MAX_CHAIN_HOPS: usize = 4;
 
@@ -376,6 +377,12 @@ impl Node {
                         ));
                     }
                 }
+                if config.quic_proxy && config.version.unwrap_or(4) < 5 {
+                    return Err(invalid(
+                        Some("snell_quic_proxy"),
+                        "snell: quic_proxy requires version 5 or above",
+                    ));
+                }
                 return self.validate_protocol_inner();
             }
             _ => return self.validate_protocol_inner(),
@@ -418,6 +425,23 @@ impl Node {
             transport
                 .check()
                 .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+            if transport.sudoku_mask.is_some() && self.vless().is_some_and(|v| v.is_vision()) {
+                return Err(ValidationFailure::new(
+                    Some("sudoku_mask"),
+                    "sudoku_mask cannot combine with VLESS Vision",
+                ));
+            }
+            if transport.sudoku_mask.is_some()
+                && self.is_xhttp()
+                && self
+                    .tls()
+                    .is_some_and(|tls| tls.alpn.iter().any(|protocol| protocol == "h3"))
+            {
+                return Err(ValidationFailure::new(
+                    Some("sudoku_mask"),
+                    "sudoku_mask requires TCP transport, cannot combine with XHTTP H3",
+                ));
+            }
         }
         if let Some(config) = self.vless() {
             config.validate_fields()?;
@@ -444,16 +468,155 @@ impl Node {
             validate_anytls_padding_scheme(scheme)
                 .map_err(|msg| ValidationFailure::new(Some("anytls_padding_scheme"), msg))?;
         }
+        if let OutboundConfig::Http(config) = &self.outbound {
+            config
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+        }
+        if let OutboundConfig::Naive(config) = &self.outbound {
+            config
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+        }
+        if let OutboundConfig::ShadowTls(config) = &self.outbound {
+            if config.effective_version() != 3 {
+                return Err(ValidationFailure::new(
+                    Some("shadowtls_version"),
+                    "only ShadowTLS version 3 is supported",
+                ));
+            }
+            if config
+                .password
+                .as_deref()
+                .is_none_or(|password| password.trim().is_empty())
+            {
+                return Err(ValidationFailure::new(
+                    Some("password"),
+                    "ShadowTLS requires non-empty password",
+                ));
+            }
+        }
+        if let OutboundConfig::WireGuard(config) = &self.outbound {
+            if config
+                .private_key
+                .as_deref()
+                .and_then(super::decode_wireguard_key)
+                .is_none()
+            {
+                return Err(ValidationFailure::new(
+                    Some("wg_private_key"),
+                    "WireGuard requires a valid 32-byte base64 private_key",
+                ));
+            }
+            if config
+                .public_key
+                .as_deref()
+                .and_then(super::decode_wireguard_key)
+                .is_none()
+            {
+                return Err(ValidationFailure::new(
+                    Some("wg_public_key"),
+                    "WireGuard requires a valid 32-byte base64 peer public_key",
+                ));
+            }
+            if let Some(psk) = config.preshared_key.as_deref()
+                && super::decode_wireguard_key(psk).is_none()
+            {
+                return Err(ValidationFailure::new(
+                    Some("wg_preshared_key"),
+                    "WireGuard preshared_key must decode to 32 bytes",
+                ));
+            }
+            if config.local_address.is_empty()
+                || config
+                    .local_address
+                    .iter()
+                    .any(|addr| super::parse_wireguard_local_ip(addr).is_none())
+            {
+                return Err(ValidationFailure::new(
+                    Some("wg_local_address"),
+                    "WireGuard requires at least one valid local_address IP/CIDR",
+                ));
+            }
+            if config.mtu.is_some_and(|mtu| mtu < 576) {
+                return Err(ValidationFailure::new(
+                    Some("wg_mtu"),
+                    "WireGuard mtu must be at least 576",
+                ));
+            }
+        }
+        if let OutboundConfig::Shadowsocks(config) = &self.outbound
+            && matches!(
+                config.resolve_plugin(),
+                Ok(super::ShadowsocksPlugin::ShadowTls(_))
+            )
+            && (config.tls.enabled || !matches!(config.transport.transport.as_str(), "" | "tcp"))
+        {
+            return Err(ValidationFailure::new(
+                Some("plugin"),
+                "Shadowsocks shadow-tls plugin cannot combine with TLS or non-tcp transport",
+            ));
+        }
+        let quic_stream = self
+            .transport()
+            .is_some_and(|transport| transport.transport == "quic");
+        if quic_stream {
+            if self.vless().is_some_and(|vless| vless.is_vision()) {
+                return Err(ValidationFailure::new(
+                    Some("transport"),
+                    "VLESS Vision cannot combine with QUIC transport",
+                ));
+            }
+            if let OutboundConfig::Shadowsocks(config) = &self.outbound
+                && !matches!(config.resolve_plugin(), Ok(super::ShadowsocksPlugin::None))
+            {
+                return Err(ValidationFailure::new(
+                    Some("plugin"),
+                    "Shadowsocks plugins cannot combine with QUIC transport",
+                ));
+            }
+        }
         let Some(tls) = self.tls() else { return Ok(()) };
         tls.validate_alpn()?;
+        tls.validate_key_exchange_groups()?;
         let reality = tls
             .effective_reality_public_key()
             .map_err(|message| ValidationFailure::new(Some("reality_public_key"), message))?
             .is_some();
-        if reality && self.protocol() == crate::types::NodeProtocol::SS {
+        if quic_stream && reality {
             return Err(ValidationFailure::new(
                 Some("reality_public_key"),
-                "Shadowsocks does not support REALITY",
+                "QUIC transport cannot combine with REALITY",
+            ));
+        }
+        if !tls.key_exchange_groups.is_empty() {
+            if reality || (!self.uses_tls() && !self.uses_quic_transport()) {
+                return Err(ValidationFailure::new(
+                    Some("tls_key_exchange_groups"),
+                    "TLS key_exchange_groups requires enabled non-REALITY TLS or QUIC",
+                ));
+            }
+            if tls.requires_hybrid_key_exchange()
+                && self.vless().is_some_and(|vless| vless.is_vision())
+            {
+                return Err(ValidationFailure::new(
+                    Some("tls_key_exchange_groups"),
+                    "hybrid-only TLS key_exchange_groups cannot combine with VLESS Vision",
+                ));
+            }
+        }
+        if reality
+            && matches!(
+                self.protocol(),
+                NodeProtocol::SS
+                    | NodeProtocol::Http
+                    | NodeProtocol::Naive
+                    | NodeProtocol::ShadowTls
+            )
+        {
+            return Err(ValidationFailure::new(
+                Some("reality_public_key"),
+                "this protocol does not support REALITY",
             ));
         }
         tls.validate_reality()?;
@@ -492,10 +655,13 @@ impl Node {
             return Ok(());
         }
         let raw_tcp = self.anytls().is_some()
-            || self
-                .transport()
-                .is_some_and(|transport| matches!(transport.transport.as_str(), "" | "tcp"));
-        if !tls.enabled || reality || !raw_tcp {
+            || self.http().is_some()
+            || self.naive().is_some()
+            || self.shadow_tls().is_some()
+            || self.transport().is_some_and(|transport| {
+                matches!(transport.transport.as_str(), "" | "tcp" | "quic")
+            });
+        if (!tls.enabled && !quic_stream) || reality || !raw_tcp {
             return Err(ValidationFailure::new(
                 Some("tls_alpn"),
                 "TLS ALPN requires enabled non-REALITY raw TCP TLS",

@@ -332,6 +332,7 @@ pub struct TlsConnector {
     connector: SslConnector,
     chrome: bool,
     alps: bool,
+    custom_curves: bool,
     ech_config_list: Option<Arc<Vec<u8>>>,
     /// `ech_enabled` without a static config: discover via DNS HTTPS RR at
     /// connect time (best-effort, fail-open).
@@ -342,11 +343,13 @@ impl TlsConnector {
     /// Per-connection `Ssl` configuration: applies the parts of the Chrome
     /// profile that only exist per-SSL (permuted extensions, key shares,
     /// ALPS, ECH) — BoringSSL has no ctx-level API for these.
-    fn configuration(&self, ech: Option<&[u8]>) -> anyhow::Result<ConnectConfiguration> {
+    pub(crate) fn configuration(&self, ech: Option<&[u8]>) -> anyhow::Result<ConnectConfiguration> {
         let mut cfg = self.connector.configure()?;
         if self.chrome {
             cfg.set_permute_extensions(true);
-            set_chrome_key_shares_ssl_ref(&cfg)?;
+            if !self.custom_curves {
+                set_chrome_key_shares_ssl_ref(&cfg)?;
+            }
             // BoringSSL sends ECH GREASE only when no supported ECHConfig is selected.
             cfg.set_enable_ech_grease(true);
             if self.alps {
@@ -374,20 +377,27 @@ impl TlsConnector {
         self.chrome
     }
 
+    pub(crate) async fn connect_configuration(
+        &self,
+        domain: &str,
+    ) -> anyhow::Result<(ConnectConfiguration, bool)> {
+        match &self.ech_config_list {
+            Some(list) => Ok((self.configuration(Some(list.as_slice()))?, true)),
+            None if self.ech_discovery => {
+                let ech = discover_ech_config(domain).await;
+                Ok((self.configuration(ech.as_deref())?, ech.is_some()))
+            }
+            None => Ok((self.configuration(None)?, false)),
+        }
+    }
+
     /// TLS client handshake over `stream`, verifying the peer against
     /// `domain` (unless the node skips verification).
     pub async fn connect<S>(&self, domain: &str, stream: S) -> anyhow::Result<TlsStream<S>>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        let (cfg, has_ech) = match &self.ech_config_list {
-            Some(list) => (self.configuration(Some(list.as_slice()))?, true),
-            None if self.ech_discovery => {
-                let ech = discover_ech_config(domain).await;
-                (self.configuration(ech.as_deref())?, ech.is_some())
-            }
-            None => (self.configuration(None)?, false),
-        };
+        let (cfg, has_ech) = self.connect_configuration(domain).await?;
         match tokio_boring::connect(cfg, domain, stream).await {
             Ok(stream) => {
                 if has_ech {
@@ -709,6 +719,7 @@ struct ConnectorKey {
     read_ahead: bool,
     pin: Option<[u8; 32]>,
     alpn: Option<Vec<u8>>,
+    curves: Option<String>,
     chrome: bool,
 }
 
@@ -790,24 +801,71 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
             node.protocol().as_str()
         )
     })?;
-    let chrome = chrome_mode();
+    let http1_only = node
+        .transport()
+        .is_some_and(|transport| matches!(transport.transport.as_str(), "ws" | "httpupgrade"))
+        || node.http().and_then(|http| http.http_version.as_deref()) == Some("http/1.1");
+    let h2_only = node
+        .transport()
+        .is_some_and(|transport| matches!(transport.transport.as_str(), "grpc" | "xhttp"))
+        || node.http().and_then(|http| http.http_version.as_deref()) == Some("h2")
+        || node.naive().is_some();
+    let read_ahead = node.vless().is_none_or(|vless| !vless.is_vision());
     let ech_config_list = load_ech_config_list(node)?;
+    if !tls.alpn.is_empty() {
+        node.validate_protocol()?;
+    }
+    build_connector_from_tls(
+        &node.name,
+        tls,
+        ech_config_list,
+        http1_only,
+        h2_only,
+        read_ahead,
+    )
+}
 
+pub(crate) fn boring_curves_list(groups: &[String]) -> anyhow::Result<Option<String>> {
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let mut names = Vec::with_capacity(groups.len());
+    for group in groups {
+        let mapped = match honk_config::node::canonical_tls_key_exchange_group(group) {
+            Some("X25519MLKEM768") => "X25519MLKEM768",
+            Some("SecP256r1MLKEM768") => "SecP256r1MLKEM768",
+            Some("X25519") => "X25519",
+            Some("SecP256r1") => "P-256",
+            Some("SecP384r1") => "P-384",
+            _ => anyhow::bail!("unsupported TLS key_exchange_group '{group}'"),
+        };
+        if !names.contains(&mapped) {
+            names.push(mapped);
+        }
+    }
+    Ok(Some(names.join(":")))
+}
+
+pub(crate) fn build_connector_from_tls(
+    name: &str,
+    tls: &honk_config::node::TlsOptions,
+    ech_config_list: Option<Vec<u8>>,
+    http1_only: bool,
+    h2_only: bool,
+    read_ahead: bool,
+) -> anyhow::Result<TlsConnector> {
+    let chrome = chrome_mode();
     let pin = match tls.pin_sha256.as_deref() {
         Some(s) => Some(parse_pin_sha256(s).ok_or_else(|| {
             // pinSHA256 is a security assertion: an unparseable pin
             // must fail closed, never degrade to plain PKI.
-            anyhow::anyhow!(
-                "node '{}': invalid tls_pin_sha256 (expected 64 hex chars)",
-                node.name
-            )
+            anyhow::anyhow!("node '{name}': invalid tls_pin_sha256 (expected 64 hex chars)",)
         })?),
         None => None,
     };
     let custom_alpn = if tls.alpn.is_empty() {
         None
     } else {
-        node.validate_protocol()?;
         let mut wire = Vec::with_capacity(tls.alpn.iter().map(|proto| 1 + proto.len()).sum());
         for proto in &tls.alpn {
             wire.push(proto.len() as u8);
@@ -815,22 +873,16 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
         }
         Some(wire)
     };
-    let websocket = node
-        .transport()
-        .is_some_and(|transport| matches!(transport.transport.as_str(), "ws" | "httpupgrade"));
     let alps = chrome
         && if tls.alpn.is_empty() {
-            !websocket
+            !http1_only
         } else {
             tls.alpn.iter().any(|protocol| protocol == "h2")
         };
-    let default_alpn = if node
-        .transport()
-        .is_some_and(|transport| matches!(transport.transport.as_str(), "grpc" | "xhttp"))
-    {
+    let default_alpn = if h2_only {
         Some(b"\x02h2".as_slice())
     } else {
-        chrome.then_some(if websocket {
+        chrome.then_some(if http1_only {
             HTTP11_ALPN_WIRE
         } else {
             CHROME_ALPN_WIRE
@@ -838,13 +890,15 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
     };
     let alpn_wire = custom_alpn.as_deref().or(default_alpn);
     let skip_verify = tls.skip_cert_verify || pin.is_some();
-    let read_ahead = node.vless().is_none_or(|vless| !vless.is_vision());
+    let curves = boring_curves_list(&tls.key_exchange_groups)?;
+    let custom_curves = curves.is_some();
     let key = ConnectorKey {
         reality: false,
         skip_verify,
         read_ahead,
         pin,
         alpn: alpn_wire.map(<[u8]>::to_vec),
+        curves: curves.clone(),
         chrome,
     };
     let connector = shared_connector(key, || {
@@ -854,6 +908,9 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
         }
         if chrome {
             apply_chrome_ctx(&mut builder)?;
+        }
+        if let Some(ref curves_list) = curves {
+            builder.set_curves_list(curves_list)?;
         }
         if let Some(alpn_wire) = alpn_wire {
             builder.set_alpn_protos(alpn_wire)?;
@@ -865,6 +922,7 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
         connector,
         chrome,
         alps,
+        custom_curves,
         ech_discovery: tls.uses_ech_discovery(),
         ech_config_list: ech_config_list.map(Arc::new),
     })
@@ -883,6 +941,7 @@ pub fn build_dns_connector(
         read_ahead: true,
         pin: None,
         alpn: (!alpn_wire.is_empty()).then(|| alpn_wire.to_vec()),
+        curves: None,
         chrome,
     };
     let connector = shared_connector(key, || {
@@ -899,6 +958,7 @@ pub fn build_dns_connector(
         connector,
         chrome,
         alps: chrome && alpn_wire.windows(3).any(|proto| proto == b"\x02h2"),
+        custom_curves: false,
         ech_config_list: None,
         ech_discovery: false,
     })
@@ -938,6 +998,7 @@ pub fn build_reality_connector(chrome: bool) -> anyhow::Result<SslConnector> {
         read_ahead: false,
         pin: None,
         alpn: None,
+        curves: None,
         chrome,
     };
     shared_connector(key, || {

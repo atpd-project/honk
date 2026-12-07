@@ -483,7 +483,13 @@ pub async fn client_config(
             node.protocol().as_str()
         )
     })?;
-    if !tls.alpn.is_empty() && !(node.is_xhttp() && tls.alpn.len() == 1 && tls.alpn[0] == "h3") {
+    let is_generic_quic = node
+        .transport()
+        .is_some_and(|transport| transport.transport == "quic");
+    if !tls.alpn.is_empty()
+        && !is_generic_quic
+        && !(node.is_xhttp() && tls.alpn.len() == 1 && tls.alpn[0] == "h3")
+    {
         return Err(honk_config::ConfigError::Validation(
             "TCP TLS ALPN is unsupported for QUIC; use protocol-specific ALPN".into(),
         )
@@ -520,6 +526,7 @@ pub async fn client_config(
             chrome: crate::tls::chrome_mode(),
             ech_config_list: ech,
             pin_sha256,
+            key_exchange_groups: tls.key_exchange_groups.clone(),
             ticket_key: Some(format!(
                 "{}|{}|{}|{}",
                 node.host(),

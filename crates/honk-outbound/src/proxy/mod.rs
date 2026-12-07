@@ -7,13 +7,17 @@ pub mod anytls;
 pub mod block;
 mod chain;
 pub mod direct;
+pub mod http;
 pub mod hysteria2;
 pub mod juicity;
 pub(crate) mod mux;
+pub mod naive;
 pub(crate) mod obfs;
+pub mod shadow_tls;
 pub mod shadowsocks;
 pub mod snell;
 pub mod socks5;
+pub(crate) mod sudoku_mask;
 pub mod tailscale;
 pub(crate) mod transport;
 pub mod trojan;
@@ -23,6 +27,7 @@ pub(crate) mod uot;
 pub mod vless;
 #[cfg(feature = "rprx")]
 pub mod vmess;
+pub mod wireguard;
 
 mod error;
 mod outbound;

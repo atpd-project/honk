@@ -533,6 +533,8 @@ pub struct BoringQuicOptions {
     /// name). Include SNI|port to separate servers sharing a certificate;
     /// the backend adds the certificate-verification policy.
     pub ticket_key: Option<String>,
+    /// Optional PQ/classical TLS key-exchange groups list.
+    pub key_exchange_groups: Vec<String>,
 }
 
 /// `crypto::ClientConfig` backed by a BoringSSL `SSL_CTX` (TLS 1.3 only).
@@ -540,6 +542,7 @@ pub struct BoringQuicClientConfig {
     ctx: SslContext,
     alpn_wire: Vec<u8>,
     chrome: bool,
+    has_custom_curves: bool,
     ech_config_list: Option<Arc<Vec<u8>>>,
     /// pinSHA256 is in use: resumption disabled (PSK would bypass the pin).
     has_pin: bool,
@@ -558,7 +561,10 @@ impl BoringQuicClientConfig {
             ech_config_list,
             pin_sha256,
             ticket_key,
+            key_exchange_groups,
         } = options;
+        let curves = crate::tls::boring_curves_list(&key_exchange_groups)?;
+        let has_custom_curves = curves.is_some();
         if let Some(list) = &ech_config_list {
             honk_config::node::validate_ech_config_list(list)
                 .map_err(|msg| anyhow::anyhow!("invalid ECHConfigList: {msg}"))?;
@@ -582,6 +588,9 @@ impl BoringQuicClientConfig {
         }
         if chrome {
             crate::tls::apply_chrome_ctx(&mut builder)?;
+        }
+        if let Some(ref curves_list) = curves {
+            builder.set_curves_list(curves_list)?;
         }
         // Client-side TLS 1.3 session ticket cache: a repeat connection to
         // the same server can resume (and offer 0-RTT early data when the
@@ -607,6 +616,7 @@ impl BoringQuicClientConfig {
             ctx,
             alpn_wire,
             chrome,
+            has_custom_curves,
             ech_config_list,
             has_pin: pin_sha256.is_some(),
             skip_cert_verify,
@@ -668,12 +678,17 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
             offered_session = Some(session);
             tracing::debug!(server_name, "QUIC TLS: offering cached session ticket");
         }
-        ssl.set_alpn_protos(&self.alpn_wire)
-            .expect("invalid ALPN wire format");
+        if !self.alpn_wire.is_empty() {
+            ssl.set_alpn_protos(&self.alpn_wire)
+                .expect("invalid ALPN wire format");
+        }
 
         if self.chrome {
             ssl.set_permute_extensions(true);
-            crate::tls::set_chrome_key_shares_ssl_ref(&ssl).expect("SSL_set1_client_key_shares");
+            if !self.has_custom_curves {
+                crate::tls::set_chrome_key_shares_ssl_ref(&ssl)
+                    .expect("SSL_set1_client_key_shares");
+            }
             // BoringSSL sends ECH GREASE only when no supported ECHConfig is selected.
             ssl.set_enable_ech_grease(true);
         }

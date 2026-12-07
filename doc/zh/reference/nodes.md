@@ -346,6 +346,10 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `tuic` | — | 是 | 是 | QUIC 上的 TUIC v5 |
 | `juicity` | — | 是 | 是 | QUIC 上的 Juicity |
 | `anytls` | — | 是 | 是* | 多路复用 TLS session 与 UoT v2 |
+| `http` | `https` | 是 | 否 | HTTP/1.1 与 HTTP/2 CONNECT |
+| `naive` | `naive+https` | 是 | 否 | 复用 H2 CONNECT、Chrome TLS 与 Variant 1 填充 |
+| `shadowtls` | `shadow-tls` | 是 | 否 | ShadowTLS v3 TLSv1.3 载体封装与链式前序跳 |
+| `wireguard` | `wg` | 是 | 是* | 用户态 Noise + netstack WireGuard 节点（需 `tailscale` feature） |
 | `direct` | — | 是 | 是 | 保留的内置直连出站；没有分享链接协议方案 |
 | `block` | — | 否 | 否 | 保留的内置拒绝出站；没有分享链接协议方案 |
 | `chain` | — | 是 | 需要合格的前序跳和出口 | 按顺序经过两个至四个节点拨号。见[链式节点](#链式节点)。 |
@@ -953,6 +957,8 @@ XHTTP 以外，未知查询 key 会被忽略，因此拼错 key 名不会报错�
 | `tuic://` | 上述 TUIC userinfo 与 QUIC 调优 |
 | `juicity://` | Juicity userinfo 与共用 QUIC/TLS 查询参数 |
 | `socks5://` | SOCKS5 userinfo；也接受 `socks4://` 和 `socks4a://`，但仍使用 SOCKS5 协议，因此不能连接仅支持 SOCKS4 的服务端 |
+| `http://` / `https://` | HTTP/HTTPS CONNECT 代理（`https://` 默认启用 TLS），支持 userinfo 与 TLS 参数 |
+| `naive://` / `naive+https://` | NaiveProxy HTTPS/H2 CONNECT 代理，支持 userinfo 与 `insecure_concurrency` 参数 |
 
 明文 `method:password` userinfo 中的方法本身可以是 Base64，例如 `ss://YWVzLTEyOC1nY20=:password@host:port`。无法得到方法和密码的 userinfo 会整体作为密码，方法回退到 `aes-128-gcm`。
 

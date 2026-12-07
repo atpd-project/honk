@@ -59,6 +59,8 @@ pub enum GenerationRuntime {
     Vless,
     Quic,
     Snell,
+    Naive,
+    WireGuard,
 }
 
 impl GenerationRuntime {
@@ -82,6 +84,12 @@ impl GenerationRuntime {
             }
             Self::Quic => ProtocolRuntime::Quic(QuicRuntime::new(metrics_enabled, quality)),
             Self::Snell => ProtocolRuntime::Snell(SnellRuntime::new(node)),
+            Self::Naive => {
+                ProtocolRuntime::Naive(crate::proxy::naive::NaiveRuntime::from_node(node))
+            }
+            Self::WireGuard => ProtocolRuntime::WireGuard(
+                crate::proxy::wireguard::WireGuardRuntime::from_node(node),
+            ),
         }
     }
 }
@@ -104,6 +112,10 @@ pub enum ProtocolRuntime {
     Chain(ChainRuntime),
     /// Node-local Snell connection reuse pool.
     Snell(SnellRuntime),
+    /// Node-local NaiveProxy HTTP/2 session pool.
+    Naive(crate::proxy::naive::NaiveRuntime),
+    /// Node-local WireGuard tunnel and userspace netstack.
+    WireGuard(crate::proxy::wireguard::WireGuardRuntime),
 }
 
 #[derive(Debug, Clone)]

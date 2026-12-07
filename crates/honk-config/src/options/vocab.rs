@@ -67,6 +67,7 @@ pub fn stream_transport(value: &str) -> Result<&'static str, &'static str> {
 pub fn xhttp_stream_transport(value: &str) -> Result<&'static str, &'static str> {
     match value {
         "xhttp" | "splithttp" => Ok("xhttp"),
+        "quic" => Ok("quic"),
         _ => stream_transport(value),
     }
 }
@@ -203,6 +204,17 @@ pub fn packet_network(value: &str) -> Result<Option<bool>, &'static str> {
         return Err("invalid packet network");
     }
     Ok(Some(allows_udp))
+}
+
+/// Normalize HTTP CONNECT version preferences into canonical ALPN tokens or `None` for auto.
+pub fn http_version(value: &str) -> Result<Option<&'static str>, &'static str> {
+    let normalized = value.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "" | "auto" => Ok(None),
+        "1" | "1.1" | "http1" | "http/1.1" => Ok(Some("http/1.1")),
+        "2" | "h2" | "http2" => Ok(Some("h2")),
+        _ => Err("HTTP proxy version must be auto, http/1.1, or h2"),
+    }
 }
 
 /// Decode share-link certificate-verification text into the skip-verification

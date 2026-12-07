@@ -343,19 +343,26 @@ impl XhttpRuntime {
                 }
                 let tcp = tcp.lock().take();
                 let (stream, use_h1): (Box<dyn AsyncReadWrite>, bool) =
-                    match maybe_tls_wrap_concrete(&node, tcp, timeout).await? {
-                        MaybeTls::Tls(tls_stream) => {
-                            let use_h1 = match tls_stream.ssl().selected_alpn_protocol() {
-                                Some(b"http/1.1") => true,
-                                Some(_) => false,
-                                None => uses_h1_explicit(&node),
-                            };
-                            (
-                                Box::new(crate::tls::TlsBatchStream::new(tls_stream)),
-                                use_h1,
-                            )
+                    if node.transport().is_some_and(|t| t.sudoku_mask.is_some()) {
+                        (
+                            crate::proxy::transport::maybe_tls_wrap(&node, tcp, timeout).await?,
+                            uses_h1_explicit(&node),
+                        )
+                    } else {
+                        match maybe_tls_wrap_concrete(&node, tcp, timeout).await? {
+                            MaybeTls::Tls(tls_stream) => {
+                                let use_h1 = match tls_stream.ssl().selected_alpn_protocol() {
+                                    Some(b"http/1.1") => true,
+                                    Some(_) => false,
+                                    None => uses_h1_explicit(&node),
+                                };
+                                (
+                                    Box::new(crate::tls::TlsBatchStream::new(tls_stream)),
+                                    use_h1,
+                                )
+                            }
+                            MaybeTls::Plain(tcp) => (tcp, uses_h1_explicit(&node)),
                         }
-                        MaybeTls::Plain(tcp) => (tcp, uses_h1_explicit(&node)),
                     };
                 let stream: Box<dyn AsyncReadWrite> = match permit {
                     Some(permit) => Box::new(crate::proxy::RuntimeOwnedIo {

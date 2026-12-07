@@ -414,7 +414,7 @@ fn apply_protocol(
                     ..Default::default()
                 };
                 match probe.resolve_plugin() {
-                    Ok(ShadowsocksPlugin::SimpleObfs(_)) => {
+                    Ok(ShadowsocksPlugin::SimpleObfs(_) | ShadowsocksPlugin::ShadowTls(_)) => {
                         put_str(map, "plugin", probe.plugin.expect("plugin checked"));
                         if let Some(opts) = probe.plugin_opts {
                             put_str(map, "plugin-opts", opts);

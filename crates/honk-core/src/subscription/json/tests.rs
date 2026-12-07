@@ -522,7 +522,7 @@ fn malformed_or_unrepresentable_json_inputs_fail_without_echoing_values() {
 fn structural_or_unknown_only_sing_box_body_is_rejected() {
     for input in [
         r#"{"outbounds":[]}"#,
-        r#"{"outbounds":[{"type":"selector","tag":"select","outbounds":[]},{"type":"direct","tag":"direct"},{"type":"http","tag":"unsupported","server":"proxy.example","server_port":8080}]}"#,
+        r#"{"outbounds":[{"type":"selector","tag":"select","outbounds":[]},{"type":"direct","tag":"direct"},{"type":"brook","tag":"unsupported","server":"proxy.example","server_port":8080}]}"#,
     ] {
         assert!(parse_json_subscription(json(input), None).is_err());
     }
@@ -730,4 +730,147 @@ fn sing_box_imports_tuic_and_anytls_extended_options() {
     let any = nodes[2].anytls().unwrap();
     assert!(any.disable_reuse);
     assert_eq!(any.padding_scheme.as_deref(), Some("stop=2\n0=32-32"));
+}
+
+#[test]
+fn sing_box_imports_http_outbound() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {"type":"http","tag":"http-out","server":"http.example","server_port":8443,"username":"u","password":"p","version":2,"headers":{"X-Trace":"1"},"tls":{"enabled":true,"server_name":"sni.example","alpn":["h2"]}}
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::Http);
+    let http = nodes[0].http().unwrap();
+    assert_eq!(http.username.as_deref(), Some("u"));
+    assert_eq!(http.password.as_deref(), Some("p"));
+    assert_eq!(http.http_version.as_deref(), Some("h2"));
+    assert_eq!(http.headers.get("x-trace").map(String::as_str), Some("1"));
+    assert!(http.tls.enabled);
+    assert_eq!(http.tls.sni.as_deref(), Some("sni.example"));
+    assert_eq!(http.tls.alpn, ["h2"]);
+}
+
+#[test]
+fn sing_box_imports_naive_outbound() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {"type":"naive","tag":"naive-out","server":"naive.example","server_port":443,"username":"u","password":"p","insecure_concurrency":2,"extra_headers":{"X-Custom":"naive"},"tls":{"enabled":true,"server_name":"sni.example"}}
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::Naive);
+    let naive = nodes[0].naive().unwrap();
+    assert_eq!(naive.username.as_deref(), Some("u"));
+    assert_eq!(naive.password.as_deref(), Some("p"));
+    assert_eq!(naive.insecure_concurrency, Some(2));
+    assert_eq!(
+        naive.headers.get("x-custom").map(String::as_str),
+        Some("naive")
+    );
+    assert!(naive.tls.enabled);
+    assert_eq!(naive.tls.sni.as_deref(), Some("sni.example"));
+}
+
+#[test]
+fn sing_box_imports_shadowtls_outbound() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {"type":"shadowtls","tag":"st-out","server":"st.example","server_port":443,"version":3,"password":"secret","strict_mode":true,"tls":{"enabled":true,"server_name":"decoy.example"}}
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::ShadowTls);
+    let st = nodes[0].shadow_tls().unwrap();
+    assert_eq!(st.version, Some(3));
+    assert_eq!(st.password.as_deref(), Some("secret"));
+    assert!(st.strict_mode);
+    assert!(st.tls.enabled);
+    assert_eq!(st.tls.sni.as_deref(), Some("decoy.example"));
+}
+
+#[test]
+fn sing_box_imports_wireguard_top_level_and_peers() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {
+                "type":"wireguard",
+                "tag":"wg-flat",
+                "server":"198.51.100.1",
+                "server_port":51820,
+                "local_address":["10.0.0.2/32"],
+                "private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "peer_public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                "mtu":1420,
+                "reserved":[1,2,3]
+              },
+              {
+                "type":"wireguard",
+                "tag":"wg-peers",
+                "address":["172.16.0.2/32","fd00::2/128"],
+                "private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "mtu":1280,
+                "peers":[{
+                  "address":"198.51.100.2",
+                  "port":2408,
+                  "public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                  "pre_shared_key":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+                  "reserved":"AQID",
+                  "persistent_keepalive_interval":30
+                }]
+              }
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::WireGuard);
+    assert_eq!(nodes[0].wireguard().unwrap().reserved, Some([1, 2, 3]));
+    assert_eq!(nodes[0].wireguard().unwrap().mtu, Some(1420));
+
+    assert_eq!(nodes[1].protocol(), NodeProtocol::WireGuard);
+    assert_eq!(nodes[1].host(), "198.51.100.2");
+    assert_eq!(nodes[1].port, 2408);
+    let peer_wg = nodes[1].wireguard().unwrap();
+    assert_eq!(peer_wg.reserved, Some([1, 2, 3]));
+    assert_eq!(peer_wg.persistent_keepalive, Some(30));
+    assert_eq!(
+        peer_wg.local_address,
+        vec!["172.16.0.2/32".to_string(), "fd00::2/128".to_string()]
+    );
+
+    assert!(
+        parse_json_subscription(
+            json(
+                r#"{"outbounds":[
+                  {
+                    "type":"wireguard",
+                    "tag":"wg-multi-peers",
+                    "local_address":["10.0.0.2/32"],
+                    "private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "peers":[
+                      {"address":"198.51.100.2","port":2408,"public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="},
+                      {"address":"198.51.100.3","port":2409,"public_key":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="}
+                    ]
+                  }
+                ]}"#,
+            ),
+            None,
+        )
+        .is_err()
+    );
 }

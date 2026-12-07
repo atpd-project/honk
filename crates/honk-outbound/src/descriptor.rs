@@ -46,7 +46,11 @@ fn always(_: &Node) -> bool {
 }
 
 fn stream_pool_bare_tcp(node: &Node) -> bool {
-    !node.is_xhttp() && !node.multiplex().is_some_and(|mux| mux.enabled)
+    !node.is_xhttp()
+        && !node.multiplex().is_some_and(|mux| mux.enabled)
+        && !node
+            .transport()
+            .is_some_and(|transport| transport.transport == "quic")
 }
 
 fn stream_supports_warm(node: &Node, requirement: WarmRequirement) -> bool {
@@ -208,6 +212,42 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         generation_runtime: GenerationRuntime::Snell,
         share_link_schemes: &[],
     },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Http,
+        supports_udp: never,
+        pool_ready_streams: never,
+        pool_bare_tcp: always,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &["http", "https"],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Naive,
+        supports_udp: never,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: |_, req| req == WarmRequirement::Session,
+        generation_runtime: GenerationRuntime::Naive,
+        share_link_schemes: &["naive", "naive+https"],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::ShadowTls,
+        supports_udp: never,
+        pool_ready_streams: never,
+        pool_bare_tcp: always,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &[],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::WireGuard,
+        supports_udp: network_allows_udp,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: pooled_supports_warm,
+        generation_runtime: GenerationRuntime::WireGuard,
+        share_link_schemes: &[],
+    },
     // Each direct flow owns a socket carrying its own rule or global mark; a
     // pooled socket would hand one flow another flow's mark.
     ProtocolDescriptor {
@@ -350,6 +390,10 @@ mod tests {
             NodeProtocol::Juicity,
             NodeProtocol::AnyTLS,
             NodeProtocol::Snell,
+            NodeProtocol::Http,
+            NodeProtocol::Naive,
+            NodeProtocol::ShadowTls,
+            NodeProtocol::WireGuard,
             NodeProtocol::Direct,
             NodeProtocol::Block,
             NodeProtocol::Chain,

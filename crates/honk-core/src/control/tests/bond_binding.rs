@@ -117,6 +117,12 @@ fn veth(host: &str, peer: &str, netns: &OwnedFd) -> anyhow::Result<()> {
 fn add_member(peer_ns: &OwnedFd, number: u8) -> anyhow::Result<()> {
     let (member, peer) = (format!("hm{number}"), format!("hp{number}"));
     veth(&member, &peer, peer_ns)?;
+    // A member's own MLD reports carry the bond MAC; one sent from the backup
+    // member re-teaches the peer bridge the wrong port right after a failover.
+    std::fs::write(
+        format!("/proc/sys/net/ipv6/conf/{member}/disable_ipv6"),
+        "1",
+    )?;
     ip(None, &["link", "set", &member, "master", BOND])?;
     ip(
         Some(peer_ns),

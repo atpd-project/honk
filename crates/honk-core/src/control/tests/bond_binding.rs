@@ -117,6 +117,12 @@ fn veth(host: &str, peer: &str, netns: &OwnedFd) -> anyhow::Result<()> {
 fn add_member(peer_ns: &OwnedFd, number: u8) -> anyhow::Result<()> {
     let (member, peer) = (format!("hm{number}"), format!("hp{number}"));
     veth(&member, &peer, peer_ns)?;
+    // A member's own MLD reports carry the bond MAC; one sent from the backup
+    // member re-teaches the peer bridge the wrong port right after a failover.
+    std::fs::write(
+        format!("/proc/sys/net/ipv6/conf/{member}/disable_ipv6"),
+        "1",
+    )?;
     ip(None, &["link", "set", &member, "master", BOND])?;
     ip(
         Some(peer_ns),
@@ -686,18 +692,20 @@ async fn exercise(s: &Scenario, ebpf: &Backend, peer: &mut SharedUdpPeer) -> any
             switch_active("hm0").await?;
         }
         let mut tcp = Client::start("tcp", s.source, tcp_target, s.client_ns.as_ref()).await?;
-        tcp.rounds(8).await?;
+        tcp.rounds(8).await.context("initial TCP rounds")?;
         redirected(ebpf, tcp.local, tcp_target, 6, BOND, from_wan).await?;
         if failover {
             if s.kind == Kind::Lan {
                 member_change(s, ebpf).await?;
             }
-            replies_follow("hm1", "hm0", "TCP", tcp_target, tcp.rounds(32)).await?;
+            replies_follow("hm1", "hm0", "TCP", tcp_target, tcp.rounds(32))
+                .await
+                .context("TCP rounds after failover")?;
             redirected(ebpf, tcp.local, tcp_target, 6, BOND, from_wan).await?;
         }
         tcp.finish().await?;
         let mut udp = Client::start("udp", s.source, udp_target, s.client_ns.as_ref()).await?;
-        udp.rounds(1).await?;
+        udp.rounds(1).await.context("first UDP round")?;
         let packet = tokio::time::timeout(TIMEOUT, peer.packets.recv())
             .await?
             .context("proxy did not observe UDP")?;
@@ -729,7 +737,7 @@ async fn exercise(s: &Scenario, ebpf: &Backend, peer: &mut SharedUdpPeer) -> any
         }
         if failover {
             replies_follow("hm0", "hm1", "UDP", udp_target, async {
-                udp.rounds(16).await?;
+                udp.rounds(16).await.context("UDP rounds after failover")?;
                 let mut final_payload = [0x6b; BLOCK];
                 final_payload[..4].copy_from_slice(&17u32.to_be_bytes());
                 tokio::time::timeout(TIMEOUT, async {

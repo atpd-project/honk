@@ -219,7 +219,7 @@ async fn spawn_mock_ts2021_server(cfg: MockControlConfig) -> (SocketAddr, [u8; 3
                                 let http_resp =
                                     Response::builder().status(StatusCode::OK).body(()).unwrap();
                                 let _ = respond.send_response(http_resp, true);
-                                return;
+                                continue;
                             }
                             let stream_idx = map_streams.fetch_add(1, Ordering::SeqCst);
                             let peer1 = WireNode {
@@ -606,6 +606,18 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
         first_reg.hostinfo.ipn_version.as_deref(),
         Some("1.106.4-0-(honk 0.1.0-deadbeef)")
     );
+    assert_eq!(first_reg.hostinfo.backend_log_id.len(), 64);
+    assert!(
+        first_reg
+            .hostinfo
+            .backend_log_id
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert_eq!(first_reg.hostinfo.machine, std::env::consts::ARCH);
+    assert!(!first_reg.hostinfo.go_arch.is_empty());
+    assert_eq!(first_reg.hostinfo.userspace, Some(true));
+    assert_eq!(first_reg.hostinfo.userspace_router, Some(true));
     assert_eq!(
         first_reg.hostinfo.request_tags,
         vec!["tag:router".to_owned(), "tag:exit".to_owned()]
@@ -617,10 +629,34 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
         second_reg.old_node_key.as_deref(),
         Some(initial_node_key.as_str())
     );
+    assert_eq!(
+        second_reg.hostinfo.backend_log_id,
+        first_reg.hostinfo.backend_log_id
+    );
 
-    let map_req = map_rx.recv().await.expect("map request");
+    let init_map_req = map_rx.recv().await.expect("initial hostinfo map update");
+    assert_eq!(init_map_req.version, 152);
+    assert_eq!(init_map_req.node_key, rotated_key);
+    assert!(!init_map_req.stream);
+    assert!(init_map_req.omit_peers);
+    assert_eq!(
+        init_map_req.hostinfo.backend_log_id,
+        first_reg.hostinfo.backend_log_id
+    );
+    assert_eq!(
+        init_map_req.hostinfo.ipn_version.as_deref(),
+        Some("1.106.4-0-(honk 0.1.0-deadbeef)")
+    );
+    assert_eq!(
+        init_map_req.hostinfo.request_tags,
+        vec!["tag:router".to_owned(), "tag:exit".to_owned()]
+    );
+
+    let map_req = map_rx.recv().await.expect("streaming map request");
     assert_eq!(map_req.version, 152);
     assert_eq!(map_req.node_key, rotated_key);
+    assert!(map_req.stream);
+    assert!(!map_req.omit_peers);
     assert_eq!(
         map_req.hostinfo.ipn_version.as_deref(),
         Some("1.106.4-0-(honk 0.1.0-deadbeef)")
@@ -707,6 +743,68 @@ async fn ts2021_proactively_rotates_on_imminent_key_expiry_and_reauth_cmd() {
     assert_eq!(r2.old_node_key.as_deref(), Some(initial_node_key.as_str()));
     assert_eq!(r3.node_key, key2);
     assert_eq!(r3.old_node_key.as_deref(), Some(key1.as_str()));
+}
+
+#[tokio::test]
+async fn ts2021_sends_non_streaming_hostinfo_update_without_key_rotation() {
+    let (map_tx, mut map_rx) = mpsc::unbounded_channel();
+    let (addr, _) = spawn_mock_ts2021_server(MockControlConfig {
+        keep_stream_open: true,
+        map_tx: Some(map_tx),
+        ..Default::default()
+    })
+    .await;
+
+    let identity = NodeIdentity::generate();
+    let expected_node_key = encode_prefixed_hex_key("nodekey:", &identity.node.public);
+    let mut session = ControlSession::new(
+        ControlConfig {
+            control_url: format!("http://{addr}"),
+            auth_key: Some("tskey-auth-mock".into()),
+            hostname: "honk-pixel".into(),
+            client_version: Some("0.1.0-deadbeef".into()),
+            ..Default::default()
+        },
+        identity,
+        Arc::new(MarkedDirectTransport::new(0x100, None)),
+    );
+    let (tx, mut rx) = mpsc::channel(16);
+    let task = tokio::spawn(async move {
+        let _ = session.run(tx).await;
+    });
+
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for MapSnapshot")
+    {
+        if matches!(ev, ControlEvent::Map(_)) {
+            break;
+        }
+    }
+    task.abort();
+
+    let init_req = map_rx
+        .recv()
+        .await
+        .expect("initial non-streaming map update");
+    assert_eq!(init_req.node_key, expected_node_key);
+    assert!(!init_req.stream);
+    assert!(init_req.omit_peers);
+    assert_eq!(init_req.hostinfo.backend_log_id.len(), 64);
+    assert_eq!(
+        init_req.hostinfo.ipn_version.as_deref(),
+        Some("1.106.4-0-(honk 0.1.0-deadbeef)")
+    );
+    assert_eq!(init_req.hostinfo.os, std::env::consts::OS);
+    assert_eq!(init_req.hostinfo.machine, std::env::consts::ARCH);
+    assert!(!init_req.hostinfo.go_arch.is_empty());
+    assert_eq!(init_req.hostinfo.userspace, Some(true));
+    assert_eq!(init_req.hostinfo.userspace_router, Some(true));
+
+    let stream_req = map_rx.recv().await.expect("streaming map request");
+    assert_eq!(stream_req.node_key, expected_node_key);
+    assert!(stream_req.stream);
+    assert!(!stream_req.omit_peers);
 }
 
 #[tokio::test]

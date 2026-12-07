@@ -271,10 +271,30 @@ pub(crate) struct WireHostinfo {
         skip_serializing_if = "Option::is_none"
     )]
     pub ipn_version: Option<String>,
+    #[serde(
+        rename = "BackendLogID",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub backend_log_id: String,
     #[serde(rename = "Hostname")]
     pub hostname: String,
     #[serde(rename = "OS", default)]
     pub os: String,
+    #[serde(rename = "OSVersion", default, skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    #[serde(rename = "Machine", default, skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    #[serde(rename = "GoArch", default, skip_serializing_if = "String::is_empty")]
+    pub go_arch: String,
+    #[serde(rename = "Userspace", default, skip_serializing_if = "Option::is_none")]
+    pub userspace: Option<bool>,
+    #[serde(
+        rename = "UserspaceRouter",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub userspace_router: Option<bool>,
     #[serde(rename = "RoutableIPs", default, skip_serializing_if = "Vec::is_empty")]
     pub routable_ips: Vec<String>,
     #[serde(rename = "RequestTags", default, skip_serializing_if = "Vec::is_empty")]

@@ -550,7 +550,7 @@ where
     debug!("TCP relay started: {} → {}", client_addr, target_addr);
 
     let (cr, cw) = client.split();
-    let (pr, pw) = tokio::io::split(&mut proxy);
+    let (pr, pw) = split_single_task(&mut proxy);
     let result = match progress {
         Some(progress) => {
             let cr = RelayIo::wrap(
@@ -606,9 +606,90 @@ where
     S1: AsyncRead + AsyncWrite + Send + Unpin,
     S2: AsyncRead + AsyncWrite + Send + Unpin,
 {
-    let (cr, cw) = tokio::io::split(client);
-    let (pr, pw) = tokio::io::split(proxy);
+    let (cr, cw) = split_single_task(client);
+    let (pr, pw) = split_single_task(proxy);
     copy_halves(cr, cw, pr, pw, park, true, true).await
+}
+
+struct SplitHalf<'a, S> {
+    ptr: std::ptr::NonNull<S>,
+    _marker: std::marker::PhantomData<&'a mut S>,
+}
+
+// SAFETY: `SplitHalf` is private to `relay_tcp_split_client` and `copy_phase`,
+// whose `copy_halves` task pins both directions in one `poll_fn` and never
+// polls the read and write halves concurrently.
+unsafe impl<S: Send> Send for SplitHalf<'_, S> {}
+
+fn split_single_task<S>(stream: &mut S) -> (SplitHalf<'_, S>, SplitHalf<'_, S>) {
+    let ptr = std::ptr::NonNull::from(stream);
+    (
+        SplitHalf {
+            ptr,
+            _marker: std::marker::PhantomData,
+        },
+        SplitHalf {
+            ptr,
+            _marker: std::marker::PhantomData,
+        },
+    )
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for SplitHalf<'_, S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for SplitHalf<'_, S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        unsafe { self.ptr.as_ref() }.is_write_vectored()
+    }
 }
 
 async fn copy_halves<CR, CW, PR, PW>(

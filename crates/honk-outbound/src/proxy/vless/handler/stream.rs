@@ -71,6 +71,8 @@ impl DirectIo for ObservedTcp {
     }
 }
 
+impl<S: Send, T: Send> DirectIo for crate::proxy::RuntimeOwnedIo<S, T> {}
+
 impl DirectIo for tokio_boring::SslStream<ObservedTcp> {
     const DIRECT_WRITE: bool = true;
 
@@ -180,6 +182,7 @@ impl<S: AsyncRead + Unpin> ResponseHeaderStrip<S> {
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for ResponseHeaderStrip<S> {
+    #[inline]
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -244,6 +247,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for ResponseHeaderStrip<S> {
 }
 
 impl<S: AsyncWrite + Unpin> AsyncWrite for ResponseHeaderStrip<S> {
+    #[inline]
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -252,14 +256,17 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ResponseHeaderStrip<S> {
         Pin::new(&mut self.inner).poll_write(cx, buf)
     }
 
+    #[inline]
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_flush(cx)
     }
 
+    #[inline]
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 
+    #[inline]
     fn poll_write_vectored(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -268,6 +275,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ResponseHeaderStrip<S> {
         Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
     }
 
+    #[inline]
     fn is_write_vectored(&self) -> bool {
         self.inner.is_write_vectored()
     }

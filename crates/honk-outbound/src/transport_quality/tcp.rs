@@ -30,12 +30,15 @@ impl TcpPressure {
         }
     }
 
+    #[inline]
     pub(crate) fn observe(&mut self, socket: &TcpStream) {
         let Some(sampler) = self.sampler.as_mut() else {
             return;
         };
         if !sampler.quality.is_enabled() {
-            sampler.reset();
+            if sampler.has_baseline_sample() {
+                sampler.reset();
+            }
             return;
         }
         let now = Instant::now();
@@ -153,6 +156,7 @@ impl ObservedTcp {
         self.pressure.observe(&self.inner);
     }
 
+    #[inline]
     fn observe(&mut self) {
         if self.active {
             self.pressure.observe(&self.inner);
@@ -199,6 +203,7 @@ impl RawObserver<'_> {
 }
 
 impl AsyncRead for ObservedTcp {
+    #[inline]
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -215,6 +220,7 @@ impl AsyncRead for ObservedTcp {
 }
 
 impl AsyncWrite for ObservedTcp {
+    #[inline]
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,

@@ -183,11 +183,16 @@ fn android_profile_matchers_stay_within_heap_budget() {
     assert_eq!(router.route(&conn("r7-28.example.org")), "direct");
     drop(dns);
 
+    // Measured with the pinned assets: 3.36 MB retained, 51.2 MB and 142k
+    // allocations in total. Before geoip decoding skipped unreferenced codes
+    // and geosite regexes were compiled only into the set: 185.6 MB, 454k.
     const MIB: isize = 1 << 20;
-    assert!(retained < 24 * MIB, "{report}");
+    assert!(retained < 4 * MIB, "{report}");
     let allocated: u64 = stages
         .iter()
         .map(|stage| stage.stats.bytes_allocated as u64)
         .sum();
-    assert!(allocated < 160 * MIB as u64, "{report}");
+    assert!(allocated < 56 * MIB as u64, "{report}");
+    let allocations: usize = stages.iter().map(|stage| stage.stats.allocations).sum();
+    assert!(allocations < 180_000, "{report}");
 }

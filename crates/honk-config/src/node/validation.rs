@@ -512,12 +512,16 @@ fn validate_anytls_padding_scheme(raw: &str) -> Result<(), &'static str> {
         let Some((key, value)) = line.split_once('=') else {
             return Err("anytls: padding_scheme lines must be key=value");
         };
+        let (key, value) = (key.trim(), value.trim());
         if key == "stop" {
-            stop = Some(
-                value
-                    .parse::<u32>()
-                    .map_err(|_| "anytls: padding_scheme stop must be an unsigned integer")?,
-            );
+            stop = Some(match value.parse::<i64>() {
+                Ok(-1) => u32::MAX,
+                Ok(n) => u32::try_from(n)
+                    .map_err(|_| "anytls: padding_scheme stop must be an unsigned integer or -1")?,
+                Err(_) => {
+                    return Err("anytls: padding_scheme stop must be an unsigned integer or -1");
+                }
+            });
         } else if key == "0" {
             packet0 = Some(value);
         }
@@ -525,7 +529,7 @@ fn validate_anytls_padding_scheme(raw: &str) -> Result<(), &'static str> {
     if stop.is_none() {
         return Err("anytls: padding_scheme requires stop=<count>");
     }
-    if packet0.is_some_and(|v| v.split(',').next().is_some_and(|p| p == "c")) {
+    if packet0.is_some_and(|v| v.split(',').next().is_some_and(|p| p.trim() == "c")) {
         return Err("anytls: padding_scheme packet 0 cannot start with check mark");
     }
     Ok(())

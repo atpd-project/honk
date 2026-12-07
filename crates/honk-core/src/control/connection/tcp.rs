@@ -800,7 +800,7 @@ impl ControlPlaneHandle {
                             result = write_sniff_prefix(
                                 &mut *proxy_stream.stream, &sniff_result.buffered, |bytes| {
                                     conn_upload.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
-                                    outbound_upload.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+                                    outbound_upload.add(bytes as u64);
                                     #[cfg(feature = "native-api")]
                                     if let Some(flow) = observation.flow() {
                                         flow.accepted_send();
@@ -928,8 +928,8 @@ impl ControlPlaneHandle {
                 let conn_progress = relay::RelayProgress {
                     upload: conn_upload.clone(),
                     download: conn_download.clone(),
-                    outbound_upload: Some(outbound_upload),
-                    outbound_download: Some(outbound_download),
+                    outbound_upload: Some(outbound_upload.into()),
+                    outbound_download: Some(outbound_download.into()),
                     first_response,
                     on_transfer,
                 };

@@ -258,7 +258,7 @@ async fn pump(
             total += n as u64;
             counter.fetch_add(n as u64, Ordering::Relaxed);
             if let Some(counter) = aggregate {
-                counter.fetch_add(n as u64, Ordering::Relaxed);
+                counter.add(n as u64);
             }
             if let Some(callback) = &progress.on_transfer {
                 if upload {

@@ -146,13 +146,44 @@ pub struct RelayStats {
     pub duration_ms: u64,
 }
 
+/// Shared outbound byte aggregate updated on every relay read/splice.
+#[derive(Clone)]
+pub enum AggregateCounter {
+    Atomic(std::sync::Arc<std::sync::atomic::AtomicU64>),
+    Sharded(std::sync::Arc<crate::stats::ShardedCounter>),
+}
+
+impl AggregateCounter {
+    #[inline]
+    pub(crate) fn add(&self, bytes: u64) {
+        match self {
+            Self::Atomic(counter) => {
+                counter.fetch_add(bytes, Ordering::Relaxed);
+            }
+            Self::Sharded(counter) => counter.add(bytes),
+        }
+    }
+}
+
+impl From<std::sync::Arc<std::sync::atomic::AtomicU64>> for AggregateCounter {
+    fn from(value: std::sync::Arc<std::sync::atomic::AtomicU64>) -> Self {
+        Self::Atomic(value)
+    }
+}
+
+impl From<std::sync::Arc<crate::stats::ShardedCounter>> for AggregateCounter {
+    fn from(value: std::sync::Arc<crate::stats::ShardedCounter>) -> Self {
+        Self::Sharded(value)
+    }
+}
+
 /// Live relay counters, source-arrival notification and accepted-write observation.
 #[derive(Clone)]
 pub struct RelayProgress {
     pub upload: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub download: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    pub outbound_upload: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
-    pub outbound_download: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    pub outbound_upload: Option<AggregateCounter>,
+    pub outbound_download: Option<AggregateCounter>,
     /// First nonempty upstream read, independent of client write backpressure.
     pub first_response: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Accepted destination writes as `(upload_bytes, download_bytes)`.
@@ -165,7 +196,7 @@ pub type OptionalRelayProgress = Option<RelayProgress>;
 pub(crate) struct RelayIo<S> {
     inner: S,
     counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    aggregate: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    aggregate: Option<AggregateCounter>,
     on_progress: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     on_transfer: Option<std::sync::Arc<dyn Fn(u64, u64) + Send + Sync>>,
     write_is_upload: bool,
@@ -175,7 +206,7 @@ impl<S> RelayIo<S> {
     pub(crate) fn wrap(
         inner: S,
         counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
-        aggregate: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+        aggregate: Option<AggregateCounter>,
         on_progress: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
         on_transfer: Option<std::sync::Arc<dyn Fn(u64, u64) + Send + Sync>>,
         write_is_upload: bool,
@@ -190,6 +221,7 @@ impl<S> RelayIo<S> {
         }
     }
 
+    #[inline]
     fn transferred(&self, n: usize) {
         if n > 0
             && let Some(callback) = &self.on_transfer
@@ -231,6 +263,7 @@ fn relay_io_pair<S1, S2>(
 }
 
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for RelayIo<S> {
+    #[inline]
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -244,7 +277,7 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for RelayIo<S> {
                 self.counter
                     .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
                 if let Some(aggregate) = &self.aggregate {
-                    aggregate.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                    aggregate.add(n as u64);
                 }
                 if let Some(callback) = self.on_progress.take() {
                     callback();
@@ -256,6 +289,7 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for RelayIo<S> {
 }
 
 impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RelayIo<S> {
+    #[inline]
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -265,18 +299,21 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RelayIo<S> {
         self.transferred(n);
         std::task::Poll::Ready(Ok(n))
     }
+    #[inline]
     fn poll_flush(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         std::pin::Pin::new(&mut self.inner).poll_flush(cx)
     }
+    #[inline]
     fn poll_shutdown(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
+    #[inline]
     fn poll_write_vectored(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -550,7 +587,7 @@ where
     debug!("TCP relay started: {} → {}", client_addr, target_addr);
 
     let (cr, cw) = client.split();
-    let (pr, pw) = tokio::io::split(&mut proxy);
+    let (pr, pw) = split_single_task(&mut proxy);
     let result = match progress {
         Some(progress) => {
             let cr = RelayIo::wrap(
@@ -606,9 +643,95 @@ where
     S1: AsyncRead + AsyncWrite + Send + Unpin,
     S2: AsyncRead + AsyncWrite + Send + Unpin,
 {
-    let (cr, cw) = tokio::io::split(client);
-    let (pr, pw) = tokio::io::split(proxy);
+    let (cr, cw) = split_single_task(client);
+    let (pr, pw) = split_single_task(proxy);
     copy_halves(cr, cw, pr, pw, park, true, true).await
+}
+
+struct SplitHalf<'a, S> {
+    ptr: std::ptr::NonNull<S>,
+    _marker: std::marker::PhantomData<&'a mut S>,
+}
+
+// SAFETY: `SplitHalf` is private to `relay_tcp_split_client` and `copy_phase`,
+// whose `copy_halves` task pins both directions in one `poll_fn` and never
+// polls the read and write halves concurrently.
+unsafe impl<S: Send> Send for SplitHalf<'_, S> {}
+
+fn split_single_task<S>(stream: &mut S) -> (SplitHalf<'_, S>, SplitHalf<'_, S>) {
+    let ptr = std::ptr::NonNull::from(stream);
+    (
+        SplitHalf {
+            ptr,
+            _marker: std::marker::PhantomData,
+        },
+        SplitHalf {
+            ptr,
+            _marker: std::marker::PhantomData,
+        },
+    )
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for SplitHalf<'_, S> {
+    #[inline]
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for SplitHalf<'_, S> {
+    #[inline]
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_write(cx, buf)
+    }
+
+    #[inline]
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_flush(cx)
+    }
+
+    #[inline]
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_shutdown(cx)
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        let inner = unsafe { self.ptr.as_mut() };
+        std::pin::Pin::new(inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        // SAFETY: `copy_halves` polls `c2p` and `p2c` sequentially on one task.
+        unsafe { self.ptr.as_ref() }.is_write_vectored()
+    }
 }
 
 async fn copy_halves<CR, CW, PR, PW>(
@@ -688,7 +811,11 @@ where
         state.parent.register(cx.waker());
         let mut spins = 0u8;
         loop {
-            let bits = state.ready.swap(0, Ordering::AcqRel);
+            let bits = if spins == 0 || state.ready.load(Ordering::Acquire) != 0 {
+                state.ready.swap(0, Ordering::AcqRel)
+            } else {
+                return Poll::Pending;
+            };
             if bits == 0 {
                 return Poll::Pending;
             }
@@ -1407,7 +1534,7 @@ mod tests {
             let progress = RelayProgress {
                 upload: upload.clone(),
                 download: Arc::new(AtomicU64::new(0)),
-                outbound_upload: Some(aggregate.clone()),
+                outbound_upload: Some(aggregate.clone().into()),
                 outbound_download: None,
                 first_response: None,
                 on_transfer: None,

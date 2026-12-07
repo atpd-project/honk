@@ -231,6 +231,7 @@ impl<T: SsTransport> std::fmt::Debug for SsStream<T> {
 }
 
 impl<T: SsTransport> AsyncRead for SsStream<T> {
+    #[inline]
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -402,6 +403,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
 }
 
 impl<T: SsTransport> AsyncWrite for SsStream<T> {
+    #[inline]
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -452,6 +454,7 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
         Poll::Ready(Ok(accepted))
     }
 
+    #[inline]
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
         match this.poll_flush_ciphertext(cx) {
@@ -471,6 +474,7 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
 impl<T: SsTransport> SsStream<T> {
     /// Drive the sealed buffer toward the carrier. `Ok(())` means fully
     /// drained (buffer reset).
+    #[inline]
     fn poll_flush_ciphertext(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.send_off < self.send_buf.len() {
             let n = match Pin::new(&mut self.write_half)

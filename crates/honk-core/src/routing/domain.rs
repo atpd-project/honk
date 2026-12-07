@@ -3,14 +3,18 @@
 use super::bounded_any;
 use honk_ebpf_common::ROUTING_FACT_CAPACITY;
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::Arc;
 
+/// A decoded geosite entry, borrowing its text from the asset when it is
+/// valid UTF-8.
 #[derive(Debug, Clone)]
-pub(crate) enum GeositeDomain {
-    Full(String),
-    Domain(String),
-    Keyword(String),
-    Regex(Regex),
+pub(crate) enum GeositeDomain<'a> {
+    Full(Cow<'a, str>),
+    Domain(Cow<'a, str>),
+    Keyword(Cow<'a, str>),
+    /// Pattern text, compiled only into the matcher's shared `RegexSet`.
+    Regex(Cow<'a, str>),
 }
 
 /// Sorted, deduplicated UTF-8 byte arena for exact/suffix domain lookup.
@@ -24,13 +28,13 @@ pub(crate) struct CompactDomainSet {
 }
 
 impl CompactDomainSet {
-    pub(crate) fn from_vec(mut items: Vec<String>) -> Self {
+    pub(crate) fn from_vec<S: AsRef<str> + Ord>(mut items: Vec<S>) -> Self {
         if items.is_empty() {
             return Self::default();
         }
         items.sort_unstable();
         items.dedup();
-        let total_bytes: usize = items.iter().map(String::len).sum();
+        let total_bytes: usize = items.iter().map(|item| item.as_ref().len()).sum();
         assert!(
             u32::try_from(total_bytes).is_ok(),
             "domain arena exceeds 4 GiB"
@@ -38,7 +42,7 @@ impl CompactDomainSet {
         let mut bytes = Vec::with_capacity(total_bytes);
         let mut ends = Vec::with_capacity(items.len());
         for item in items {
-            bytes.extend_from_slice(item.as_bytes());
+            bytes.extend_from_slice(item.as_ref().as_bytes());
             ends.push(bytes.len() as u32);
         }
         Self {
@@ -125,6 +129,25 @@ impl CompiledRegexSet {
         })
     }
 
+    /// Geosite assets may carry patterns this engine rejects; like any other
+    /// malformed entry they are skipped with a warning.
+    fn build_skipping_invalid(patterns: Vec<&str>) -> Self {
+        if let Ok(set) = Self::build(patterns.iter().copied()) {
+            return set;
+        }
+        let valid: Vec<&str> = patterns
+            .into_iter()
+            .filter(|pattern| match Regex::new(pattern) {
+                Ok(_) => true,
+                Err(error) => {
+                    tracing::warn!("skipping invalid geosite regex '{}': {}", pattern, error);
+                    false
+                }
+            })
+            .collect();
+        Self::build(valid).unwrap_or_default()
+    }
+
     pub(crate) fn is_match_bounded<const BOUNDED: bool>(
         &self,
         domain: &str,
@@ -162,30 +185,22 @@ pub(crate) struct GeositeMatcher {
 }
 
 impl GeositeMatcher {
-    pub(crate) fn build(domains: &[GeositeDomain]) -> Self {
+    pub(crate) fn build<'a: 'b, 'b>(
+        domains: impl IntoIterator<Item = &'b GeositeDomain<'a>>,
+    ) -> Self {
         let mut full = Vec::new();
         let mut suffix = Vec::new();
         let mut keywords: Vec<&str> = Vec::new();
         let mut regex_patterns: Vec<&str> = Vec::new();
         for d in domains {
             match d {
-                GeositeDomain::Full(v) => full.push(v.to_lowercase()),
-                GeositeDomain::Domain(v) => suffix.push(v.to_lowercase()),
-                GeositeDomain::Keyword(v) => keywords.push(v.as_str()),
-                GeositeDomain::Regex(re) => regex_patterns.push(re.as_str()),
+                GeositeDomain::Full(v) => full.push(lowercase(v)),
+                GeositeDomain::Domain(v) => suffix.push(lowercase(v)),
+                GeositeDomain::Keyword(v) => keywords.push(v),
+                GeositeDomain::Regex(pattern) => regex_patterns.push(pattern),
             }
         }
-        let regex = CompiledRegexSet::build(regex_patterns).unwrap_or_else(|_| CompiledRegexSet {
-            set: None,
-            overflow: domains
-                .iter()
-                .filter_map(|d| match d {
-                    GeositeDomain::Regex(re) => Some(re.clone()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        });
+        let regex = CompiledRegexSet::build_skipping_invalid(regex_patterns);
         Self {
             full: CompactDomainSet::from_vec(full),
             suffix: CompactDomainSet::from_vec(suffix),

@@ -56,7 +56,7 @@ mod compiler {
         request: &DnsRequestRouting,
         response: &DnsResponseRouting,
         modes: &[String],
-        assets: &GeoAssets,
+        assets: &GeoAssets<'_>,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<CompiledRouting> {
         let request_rules = request
@@ -116,7 +116,7 @@ mod compiler {
     fn compile_conditions(
         conditions: &[DnsCond],
         modes: &[String],
-        assets: &GeoAssets,
+        assets: &GeoAssets<'_>,
         shared: &mut SharedMatchers,
         allow_sip: bool,
     ) -> anyhow::Result<Vec<CompiledCond>> {
@@ -193,7 +193,7 @@ mod compiler {
 
     fn compile_qname_set(
         matchers: &[DnsDomainMatcher],
-        assets: &GeoAssets,
+        assets: &GeoAssets<'_>,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<CompiledQnameSet> {
         let mut full = Vec::new();

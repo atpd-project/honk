@@ -1,6 +1,7 @@
 use super::domain::GeositeDomain;
 use super::*;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::io::Read as _;
 
 pub(crate) fn normalize_geosite_selector(code: &str) -> String {
@@ -403,8 +404,7 @@ fn capture_file(path: &std::path::Path) -> std::io::Result<GeoSource> {
     use std::os::unix::fs::MetadataExt as _;
     let mut file = std::fs::File::open(path)?;
     let before = file.metadata().ok();
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = read_shared(&mut file, before.as_ref().map_or(0, |meta| meta.len()))?;
     let modified_at = before
         .zip(file.metadata().ok())
         .and_then(|(before, after)| {
@@ -417,8 +417,24 @@ fn capture_file(path: &std::path::Path) -> std::io::Result<GeoSource> {
             .then(|| after.modified().ok())
             .flatten()
         });
-    Ok(GeoSource::captured(bytes.into())
-        .with_metadata(Some(std::path::absolute(path)?), modified_at))
+    Ok(GeoSource::captured(bytes).with_metadata(Some(std::path::absolute(path)?), modified_at))
+}
+
+/// Reads straight into the shared buffer: collecting into a `Vec` first and
+/// converting copies the whole asset, briefly doubling a 23 MB geoip.dat.
+fn read_shared(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<Arc<[u8]>> {
+    use std::io::Seek as _;
+    if let Ok(len) = usize::try_from(expected_len) {
+        let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, len).collect();
+        let buffer = Arc::get_mut(&mut bytes).expect("freshly collected Arc is unique");
+        if file.read_exact(buffer).is_ok() && file.read(&mut [0])? == 0 {
+            return Ok(bytes);
+        }
+        file.rewind()?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes.into())
 }
 
 fn probe_source_digest(required: bool, find: fn() -> Option<std::path::PathBuf>) -> GeoSource {
@@ -483,18 +499,18 @@ fn update_source_fingerprint(hash: &mut Sha256, domain: &[u8], source: &GeoSourc
 /// full CPU core for >10 seconds at startup. The databases are now parsed
 /// once into a per-code index, and only codes actually referenced by the
 /// configuration have their regexes compiled / CIDRs decoded.
-pub(crate) struct GeoAssets {
-    geosite: Option<std::collections::HashMap<String, IndexedGeosite>>,
+pub(crate) struct GeoAssets<'a> {
+    geosite: Option<std::collections::HashMap<String, IndexedGeosite<'a>>>,
     geoip: Option<std::collections::HashMap<String, Vec<ipnet::IpNet>>>,
 }
 
 /// Decoded geosite category in the per-code index.
-struct IndexedGeosite {
-    domains: Vec<GeositeDomain>,
+struct IndexedGeosite<'a> {
+    domains: Vec<GeositeDomain<'a>>,
     /// Per-domain attribute keys (original case), parallel to `domains`.
     /// Decoded only when a referenced code selects this category with an
     /// `@attr` filter, so plain categories never pay the memory for it.
-    attrs: Option<Vec<Vec<String>>>,
+    attrs: Option<Vec<Vec<Cow<'a, str>>>>,
 }
 
 /// dae `strings.Cut(code, "@")` semantics: everything after the FIRST `@`
@@ -507,22 +523,8 @@ fn split_geosite_code(code: &str) -> (String, Option<String>) {
     }
 }
 
-impl GeoAssets {
-    /// Load GeoAssets from explicit code sets (for DNS routing and tooling tests).
-    #[cfg(test)]
-    pub(crate) fn load_codes(
-        geosite_codes: &std::collections::HashSet<String>,
-        geoip_codes: &std::collections::HashSet<String>,
-    ) -> Self {
-        let requirements = GeoRequirements {
-            geosite_codes: geosite_codes.clone(),
-            geoip_codes: geoip_codes.clone(),
-        };
-        let sources = GeoSourceSet::load(&requirements);
-        Self::from_sources(&requirements, &sources)
-    }
-
-    pub(crate) fn from_sources(requirements: &GeoRequirements, sources: &GeoSourceSet) -> Self {
+impl<'a> GeoAssets<'a> {
+    pub(crate) fn from_sources(requirements: &GeoRequirements, sources: &'a GeoSourceSet) -> Self {
         let geosite = (!requirements.geosite_codes.is_empty())
             .then(|| load_geosite_index(&sources.geosite, &requirements.geosite_codes))
             .flatten();
@@ -532,11 +534,10 @@ impl GeoAssets {
         Self { geosite, geoip }
     }
 
-    /// Expand geosite codes into compiled domain matchers, cloned from the
-    /// shared per-code index (`Regex` clones are cheap Arc bumps). A
+    /// Expand geosite codes into the entries of the shared per-code index. A
     /// `category@attr` code filters the category down to entries carrying
     /// that attribute key (dae semantics: key presence, case-insensitive).
-    pub(crate) fn geosite_domains(&self, codes: &[String]) -> Vec<GeositeDomain> {
+    pub(crate) fn geosite_domains(&self, codes: &[String]) -> Vec<&GeositeDomain<'a>> {
         let mut out = Vec::new();
         if codes.is_empty() {
             return out;
@@ -549,7 +550,7 @@ impl GeoAssets {
                     let before = out.len();
                     if let Some(cat) = index.get(&base) {
                         match (&attr, &cat.attrs) {
-                            (None, _) => out.extend(cat.domains.iter().cloned()),
+                            (None, _) => out.extend(cat.domains.iter()),
                             (Some(attr), Some(attrs)) => {
                                 out.extend(
                                     cat.domains
@@ -558,7 +559,7 @@ impl GeoAssets {
                                         .filter(|(_, keys)| {
                                             keys.iter().any(|k| k.eq_ignore_ascii_case(attr))
                                         })
-                                        .map(|(d, _)| d.clone()),
+                                        .map(|(d, _)| d),
                                 );
                             }
                             // Index built without attrs for this base means no
@@ -654,10 +655,10 @@ impl GeoAssets {
     }
 }
 
-fn load_geosite_index(
-    source: &GeoSource,
+fn load_geosite_index<'a>(
+    source: &'a GeoSource,
     codes: &std::collections::HashSet<String>,
-) -> Option<std::collections::HashMap<String, IndexedGeosite>> {
+) -> Option<std::collections::HashMap<String, IndexedGeosite<'a>>> {
     match parse_geosite_index(source.bytes()?, codes) {
         Ok(index) => Some(index),
         Err(error) => {
@@ -713,18 +714,18 @@ fn find_dat_from(name: &str, data_dir: &std::path::Path) -> Option<std::path::Pa
 /// are compiled at most once per Router build, and only for referenced codes.
 /// Codes carrying an `@attr` selector index their base category with
 /// per-entry attribute keys so expansion can filter on them.
-fn parse_geosite_index(
-    data: &[u8],
+fn parse_geosite_index<'a>(
+    data: &'a [u8],
     codes: &std::collections::HashSet<String>,
-) -> anyhow::Result<std::collections::HashMap<String, IndexedGeosite>> {
+) -> anyhow::Result<std::collections::HashMap<String, IndexedGeosite<'a>>> {
     parse_geosite_index_inner(data, codes, false)
 }
 
-fn parse_geosite_index_inner(
-    data: &[u8],
+fn parse_geosite_index_inner<'a>(
+    data: &'a [u8],
     codes: &std::collections::HashSet<String>,
     strict: bool,
-) -> anyhow::Result<std::collections::HashMap<String, IndexedGeosite>> {
+) -> anyhow::Result<std::collections::HashMap<String, IndexedGeosite<'a>>> {
     use std::collections::HashSet;
     let mut bases: HashSet<String> = HashSet::with_capacity(codes.len());
     let mut attr_bases: HashSet<String> = HashSet::new();
@@ -737,7 +738,7 @@ fn parse_geosite_index_inner(
     }
 
     let mut decoder = ProtoDecoder::new(data);
-    let mut index: std::collections::HashMap<String, IndexedGeosite> =
+    let mut index: std::collections::HashMap<String, IndexedGeosite<'a>> =
         std::collections::HashMap::new();
 
     while !decoder.is_empty() {
@@ -757,7 +758,7 @@ fn parse_geosite_index_inner(
         let mut domains = Vec::with_capacity(raw_domains.len());
         let mut attrs = keep_attrs.then(|| Vec::with_capacity(raw_domains.len()));
         for raw in raw_domains {
-            match parse_geosite_domain(raw) {
+            match parse_geosite_domain(raw, strict) {
                 Ok(Some((d, keys))) => {
                     domains.push(d);
                     if let Some(attrs) = &mut attrs {
@@ -812,17 +813,22 @@ fn split_geosite_entry(data: &[u8]) -> anyhow::Result<(Option<String>, Vec<&[u8]
 /// Decode one geosite Domain message into its matcher plus attribute keys
 /// (tag 3, v2ray `Domain_Attribute`; only the key matters for routing —
 /// dae filters `category@attr` by key presence, case-insensitively).
-fn parse_geosite_domain(data: &[u8]) -> anyhow::Result<Option<(GeositeDomain, Vec<String>)>> {
+/// Regexes are compiled here only to validate an asset (`check_regex`); the
+/// router compiles them once, into its `RegexSet`.
+fn parse_geosite_domain(
+    data: &[u8],
+    check_regex: bool,
+) -> anyhow::Result<Option<(GeositeDomain<'_>, Vec<Cow<'_, str>>)>> {
     let mut decoder = ProtoDecoder::new(data);
     let mut dtype: Option<i32> = None;
-    let mut value: Option<String> = None;
+    let mut value = None;
     let mut attrs = Vec::new();
 
     while !decoder.is_empty() {
         let (tag, wire) = decoder.read_tag()?;
         match tag {
             1 => dtype = Some(decoder.read_varint()? as i32),
-            2 => value = Some(String::from_utf8_lossy(decoder.read_len_delimited()?).to_string()),
+            2 => value = Some(String::from_utf8_lossy(decoder.read_len_delimited()?)),
             3 => attrs.push(parse_domain_attribute(decoder.read_len_delimited()?)?.0),
             _ => decoder.skip_field(wire)?,
         }
@@ -831,9 +837,12 @@ fn parse_geosite_domain(data: &[u8]) -> anyhow::Result<Option<(GeositeDomain, Ve
     let value = value.ok_or_else(|| anyhow::anyhow!("geosite domain missing value"))?;
     let domain = match dtype {
         Some(0) => GeositeDomain::Keyword(value),
-        Some(1) => GeositeDomain::Regex(
-            Regex::new(&value).map_err(|e| anyhow::anyhow!("invalid geosite regex: {}", e))?,
-        ),
+        Some(1) => {
+            if check_regex {
+                Regex::new(&value).map_err(|e| anyhow::anyhow!("invalid geosite regex: {}", e))?;
+            }
+            GeositeDomain::Regex(value)
+        }
         Some(2) => GeositeDomain::Domain(value),
         Some(3) => GeositeDomain::Full(value),
         _ => return Ok(None),
@@ -843,15 +852,15 @@ fn parse_geosite_domain(data: &[u8]) -> anyhow::Result<Option<(GeositeDomain, Ve
 
 /// v2ray `Domain_Attribute { string key = 1; bool bool_value = 2; int64
 /// typed_value = 3 }` — returns the key and the bool value when present.
-fn parse_domain_attribute(data: &[u8]) -> anyhow::Result<(String, Option<bool>)> {
+fn parse_domain_attribute(data: &[u8]) -> anyhow::Result<(Cow<'_, str>, Option<bool>)> {
     let mut decoder = ProtoDecoder::new(data);
-    let mut key: Option<String> = None;
+    let mut key = None;
     let mut bool_value: Option<bool> = None;
 
     while !decoder.is_empty() {
         let (tag, wire) = decoder.read_tag()?;
         match tag {
-            1 => key = Some(String::from_utf8_lossy(decoder.read_len_delimited()?).to_string()),
+            1 => key = Some(String::from_utf8_lossy(decoder.read_len_delimited()?)),
             2 => bool_value = Some(decoder.read_varint()? != 0),
             _ => decoder.skip_field(wire)?,
         }
@@ -917,32 +926,40 @@ fn parse_geoip_entry(
     data: &[u8],
     codes: &std::collections::HashSet<String>,
 ) -> anyhow::Result<Option<(String, Vec<ipnet::IpNet>)>> {
+    // The code is read before any CIDR is collected: geoip.dat holds millions
+    // of CIDRs across every country, and a configuration references a few.
     let mut decoder = ProtoDecoder::new(data);
-    let mut country_code: Option<String> = None;
-    let mut raw_cidrs: Vec<&[u8]> = Vec::new();
-
+    let mut country_code: Option<&[u8]> = None;
+    let mut cidr_count = 0;
     while !decoder.is_empty() {
         let (tag, wire) = decoder.read_tag()?;
         match tag {
-            1 => {
-                country_code =
-                    Some(String::from_utf8_lossy(decoder.read_len_delimited()?).to_string());
+            1 => country_code = Some(decoder.read_len_delimited()?),
+            2 => {
+                decoder.read_len_delimited()?;
+                cidr_count += 1;
             }
-            2 => raw_cidrs.push(decoder.read_len_delimited()?),
             _ => decoder.skip_field(wire)?,
         }
     }
 
-    let Some(code) = country_code.map(|s| s.to_lowercase()) else {
+    let Some(code) = country_code.map(|s| String::from_utf8_lossy(s).to_lowercase()) else {
         return Ok(None);
     };
     if !codes.contains(&code) {
         return Ok(None);
     }
-    let mut cidrs = Vec::with_capacity(raw_cidrs.len());
-    for raw in raw_cidrs {
-        if let Some(net) = parse_cidr(raw)? {
-            cidrs.push(net);
+    let mut decoder = ProtoDecoder::new(data);
+    let mut cidrs = Vec::with_capacity(cidr_count);
+    while !decoder.is_empty() {
+        let (tag, wire) = decoder.read_tag()?;
+        match tag {
+            2 => {
+                if let Some(net) = parse_cidr(decoder.read_len_delimited()?)? {
+                    cidrs.push(net);
+                }
+            }
+            _ => decoder.skip_field(wire)?,
         }
     }
     Ok(Some((code, cidrs)))
@@ -1244,7 +1261,7 @@ fn parse_geosite_domain_scanned(data: &[u8]) -> anyhow::Result<Option<GeositeEnt
                 let (key, bool_value) = parse_domain_attribute(decoder.read_len_delimited()?)?;
                 attrs.push(match bool_value {
                     Some(false) => format!("!{key}"),
-                    _ => key,
+                    _ => key.into_owned(),
                 });
             }
             _ => decoder.skip_field(wire)?,
@@ -1380,7 +1397,7 @@ fn validate_downloaded_asset(kind: &str, bytes: &[u8]) -> anyhow::Result<()> {
         if kind == "geosite" {
             let (_, domains) = split_geosite_entry(entry)?;
             for domain in domains {
-                parse_geosite_domain(domain)?;
+                parse_geosite_domain(domain, true)?;
             }
         } else {
             let (_, cidrs) = split_geoip_entry(entry)?;
@@ -1395,6 +1412,46 @@ fn validate_downloaded_asset(kind: &str, bytes: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod scan_tests {
     use super::*;
+
+    #[test]
+    fn shared_read_returns_the_file_whatever_length_was_expected() {
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, b"geo-bytes").unwrap();
+        for expected in [0, 4, 9, 64] {
+            std::io::Seek::rewind(&mut file).unwrap();
+            assert_eq!(&*read_shared(&mut file, expected).unwrap(), b"geo-bytes");
+        }
+    }
+
+    #[test]
+    fn geoip_entries_decode_only_referenced_codes_wherever_the_code_sits() {
+        fn cidr(octets: [u8; 4], prefix: u8) -> Vec<u8> {
+            let mut out = vec![0x0a, 4];
+            out.extend_from_slice(&octets);
+            out.extend_from_slice(&[0x10, prefix]);
+            out
+        }
+        let mut code_last = Vec::new();
+        for net in [cidr([10, 0, 0, 0], 8), cidr([192, 168, 0, 0], 16)] {
+            code_last.push(0x12);
+            code_last.push(net.len() as u8);
+            code_last.extend_from_slice(&net);
+        }
+        code_last.extend_from_slice(&[0x0a, 2, b'C', b'N']);
+        let codes = std::collections::HashSet::from(["cn".to_string()]);
+
+        let (code, nets) = parse_geoip_entry(&code_last, &codes).unwrap().unwrap();
+        assert_eq!(code, "cn");
+        assert_eq!(
+            nets,
+            [
+                "10.0.0.0/8".parse().unwrap(),
+                "192.168.0.0/16".parse().unwrap()
+            ]
+        );
+        let other = std::collections::HashSet::from(["us".to_string()]);
+        assert!(parse_geoip_entry(&code_last, &other).unwrap().is_none());
+    }
 
     #[cfg(feature = "native-api")]
     #[test]
@@ -1690,7 +1747,7 @@ mod scan_tests {
         assert!(scan.lookup("9.9.9.9".parse::<IpAddr>().unwrap()).is_empty());
     }
 
-    fn assets_for(dat: &[u8], codes: &[&str]) -> GeoAssets {
+    fn assets_for<'a>(dat: &'a [u8], codes: &[&str]) -> GeoAssets<'a> {
         let set: std::collections::HashSet<String> = codes.iter().map(|c| c.to_string()).collect();
         GeoAssets {
             geosite: Some(parse_geosite_index(dat, &set).unwrap()),
@@ -1735,7 +1792,7 @@ mod scan_tests {
 
         let domains = assets.geosite_domains(&["dup".to_string()]);
         assert_eq!(domains.len(), 1);
-        let matcher = GeositeMatcher::build(&domains);
+        let matcher = GeositeMatcher::build(domains);
         assert!(matcher.matches("www.second.example"));
         assert!(!matcher.matches("www.first.example"));
         assert_eq!(
@@ -1765,7 +1822,7 @@ mod scan_tests {
 
         let filtered = assets.geosite_domains(&["shop@cn".to_string()]);
         assert_eq!(filtered.len(), 2);
-        let matcher = GeositeMatcher::build(&filtered);
+        let matcher = GeositeMatcher::build(filtered);
         assert!(matcher.matches("www.mall.example"));
         assert!(matcher.matches("exact.shop"));
         assert!(!matcher.matches("global.example"));
@@ -1853,7 +1910,12 @@ mod scan_tests {
 
         let codes: std::collections::HashSet<String> =
             [format!("{}@{}", cat.code, attr)].into_iter().collect();
-        let assets = GeoAssets::load_codes(&codes, &std::collections::HashSet::new());
+        let requirements = GeoRequirements {
+            geosite_codes: codes,
+            geoip_codes: Default::default(),
+        };
+        let sources = GeoSourceSet::load(&requirements);
+        let assets = GeoAssets::from_sources(&requirements, &sources);
         let expanded = assets.geosite_domains(&[format!("{}@{}", cat.code, attr)]);
         assert_eq!(expanded.len(), tool_count, "routing vs tool attr count");
     }

@@ -49,6 +49,10 @@ pub mod tailscale;
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    #[global_allocator]
+    pub(crate) static GLOBAL: &stats_alloc::StatsAlloc<std::alloc::System> =
+        &stats_alloc::INSTRUMENTED_SYSTEM;
+
     #[cfg(feature = "ebpf")]
     pub(crate) mod optmem;
     pub(crate) mod routed_udp;

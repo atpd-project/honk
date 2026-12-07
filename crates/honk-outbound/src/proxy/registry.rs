@@ -8,8 +8,11 @@ use super::anytls::AnyTlsHandler;
 use super::block::BlockHandler;
 use super::chain::ChainHandler;
 use super::direct::DirectHandler;
+use super::http::HttpProxyHandler;
 use super::hysteria2::Hysteria2Handler;
 use super::juicity::JuicityHandler;
+use super::naive::NaiveProxyHandler;
+use super::shadow_tls::ShadowTlsHandler;
 use super::shadowsocks::ShadowsocksHandler;
 use super::socks5::Socks5Handler;
 use super::trojan::TrojanHandler;
@@ -18,6 +21,8 @@ use super::tuic::TuicHandler;
 use super::vless::VLessHandler;
 #[cfg(feature = "rprx")]
 use super::vmess::VmessHandler;
+#[cfg(feature = "tailscale")]
+use super::wireguard::WireGuardHandler;
 use super::{
     DirectMark, MissingProtocolHandler, MultiTargetTransport, PacketOutbound, PacketRejection,
     PacketTransport, PreparedUdpTransport, ProbeableOutbound, ProxyStream, SharedSourceOutbound,
@@ -190,6 +195,7 @@ impl ProxyRegistry {
             ($( $name:ident, $handler:ident, [$($slot:ident),*]; )*) => {
                 match protocol {
                     $(NodeProtocol::$name)|* => cfg!(feature = "rprx"),
+                    NodeProtocol::WireGuard => cfg!(feature = "tailscale"),
                     _ => true,
                 }
             };
@@ -294,6 +300,35 @@ impl ProxyRegistry {
                 .with_warmable(juicity.clone())
                 .with_probeable(juicity),
         );
+        let http = Arc::new(HttpProxyHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::Http, http.clone())
+                .with_tunneled_tcp(http.clone())
+                .with_probeable(http),
+        );
+        let naive = Arc::new(NaiveProxyHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::Naive, naive.clone())
+                .with_tunneled_tcp(naive.clone())
+                .with_warmable(naive.clone())
+                .with_probeable(naive),
+        );
+        let shadow_tls = Arc::new(ShadowTlsHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::ShadowTls, shadow_tls.clone())
+                .with_tunneled_tcp(shadow_tls.clone())
+                .with_probeable(shadow_tls),
+        );
+        #[cfg(feature = "tailscale")]
+        {
+            let wg = Arc::new(WireGuardHandler::new());
+            registry.register(
+                ProtocolEntry::new(NodeProtocol::WireGuard, wg.clone())
+                    .with_packet(wg.clone())
+                    .with_warmable(wg.clone())
+                    .with_probeable(wg),
+            );
+        }
         let tailscale = Arc::new(super::tailscale::TailscaleHandler::new());
         registry.register(
             ProtocolEntry::new(NodeProtocol::Tailscale, tailscale.clone())

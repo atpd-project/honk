@@ -193,13 +193,28 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
         "hysteria2" | "hysteria" | "hy2" => OutboundConfig::Hysteria2(Default::default()),
         "tuic" => OutboundConfig::Tuic(Default::default()),
         "juicity" => OutboundConfig::Juicity(Default::default()),
+        "http" => OutboundConfig::Http(Default::default()),
+        "https" => OutboundConfig::Http(crate::node::HttpConfig {
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        "naive" | "naive+https" => OutboundConfig::Naive(crate::node::NaiveConfig {
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
         _ => {
             return Err(DetailedConfigError::new(
                 ErrorCategory::UnknownProtocol,
                 "unknown-protocol",
                 source.clone(),
                 SettingPath::new("config").field("protocol"),
-                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic or juicity",
+                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, juicity, http, https, naive or naive+https",
             ));
         }
     };
@@ -210,6 +225,7 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
     let port = match url.port() {
         Some(0) => return Err(invalid_link(source)),
         Some(port) => port,
+        None if url.scheme() == "http" => 80,
         None => 443,
     };
     let mut node = Node {
@@ -232,6 +248,14 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
         let single = || percent_decode_credential(raw_password.or(raw_username), source);
         match &mut node.outbound {
             OutboundConfig::Socks5(config) => {
+                config.username = username()?;
+                config.password = password()?;
+            }
+            OutboundConfig::Http(config) => {
+                config.username = username()?;
+                config.password = password()?;
+            }
+            OutboundConfig::Naive(config) => {
                 config.username = username()?;
                 config.password = password()?;
             }
@@ -259,6 +283,8 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
             }
             OutboundConfig::Shadowsocks(_)
             | OutboundConfig::Snell(_)
+            | OutboundConfig::ShadowTls(_)
+            | OutboundConfig::WireGuard(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
             | OutboundConfig::Chain(_)

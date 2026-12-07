@@ -1135,3 +1135,267 @@ fn test_tuic_and_anytls_parity_fields_roundtrip_and_validate() {
         assert!(anytls_node.validate().is_err(), "{invalid}");
     }
 }
+
+#[test]
+fn test_shadowtls_and_ss_plugin_validation_and_wire_roundtrip() {
+    let mut node = Node {
+        name: "st".into(),
+        address: "example.com:443".into(),
+        host: "example.com".into(),
+        port: 443,
+        outbound: OutboundConfig::ShadowTls(crate::node::ShadowTlsConfig {
+            version: Some(3),
+            password: Some("secret".into()),
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                sni: Some("decoy.example".into()),
+                ..Default::default()
+            },
+            strict_mode: true,
+        }),
+        ..Default::default()
+    };
+    node.validate().unwrap();
+    let wire = serde_json::to_string(&node).unwrap();
+    assert!(wire.contains("\"shadowtls_version\":3"));
+    assert!(wire.contains("\"shadowtls_strict_mode\":true"));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.shadow_tls(), node.shadow_tls());
+    assert_eq!(roundtrip.derive_id(), node.derive_id());
+
+    node.shadow_tls_mut().unwrap().version = Some(2);
+    assert!(node.validate().is_err());
+    node.shadow_tls_mut().unwrap().version = Some(3);
+    node.shadow_tls_mut().unwrap().password = Some("  ".into());
+    assert!(node.validate().is_err());
+
+    let mut ss = Node {
+        name: "ss-st".into(),
+        address: "example.com:443".into(),
+        host: "example.com".into(),
+        port: 443,
+        outbound: OutboundConfig::Shadowsocks(crate::node::ShadowsocksConfig {
+            encryption: Some("aes-128-gcm".into()),
+            password: Some("pw".into()),
+            plugin: Some("shadow-tls".into()),
+            plugin_opts: Some("version=3;password=secret;host=decoy.example".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    ss.validate().unwrap();
+    ss.shadowsocks_mut().unwrap().tls.enabled = true;
+    assert!(ss.validate().is_err());
+}
+
+#[test]
+fn test_sudoku_mask_validation_normalization_wire_roundtrip_and_derive_id() {
+    let mut node = Node {
+        name: "ss-sudoku".into(),
+        address: "example.com:443".into(),
+        host: "example.com".into(),
+        port: 443,
+        outbound: OutboundConfig::Shadowsocks(crate::node::ShadowsocksConfig {
+            encryption: Some("aes-128-gcm".into()),
+            password: Some("pw".into()),
+            transport: crate::node::StreamTransportOptions {
+                transport: "tcp".into(),
+                sudoku_mask: Some(crate::node::SudokuMaskOptions {
+                    password: "mask-secret".into(),
+                    ascii: " Prefer_ASCII ".into(),
+                    custom_table: Some(" X P X V V P V V ".into()),
+                    padding_min: 10,
+                    padding_max: 30,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    node.normalize_stream_transport().unwrap();
+    node.validate().unwrap();
+    let sudoku = node.transport().unwrap().sudoku_mask.as_ref().unwrap();
+    assert_eq!(sudoku.ascii, "prefer_ascii");
+    assert_eq!(sudoku.custom_table.as_deref(), Some("xpxvvpvv"));
+
+    let masked_id = node.derive_id();
+    let wire = serde_json::to_string(&node).unwrap();
+    assert!(wire.contains("\"sudoku_mask\""));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.derive_id(), masked_id);
+
+    let mut plain = node.clone();
+    plain.transport_mut().unwrap().sudoku_mask = None;
+    assert_ne!(plain.derive_id(), masked_id);
+
+    node.transport_mut()
+        .unwrap()
+        .sudoku_mask
+        .as_mut()
+        .unwrap()
+        .padding_max = 5;
+    assert!(node.validate().is_err());
+}
+
+#[test]
+fn test_snell_quic_proxy_pq_groups_and_quic_transport_validation() {
+    let mut snell = Node {
+        name: "snell-qp".into(),
+        address: "example.com:443".into(),
+        host: "example.com".into(),
+        port: 443,
+        outbound: OutboundConfig::Snell(crate::node::SnellConfig {
+            psk: Some("secret".into()),
+            version: Some(5),
+            quic_proxy: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    snell.validate().unwrap();
+    let qp_id = snell.derive_id();
+    let wire = serde_json::to_string(&snell).unwrap();
+    assert!(wire.contains("\"snell_quic_proxy\":true"));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.derive_id(), qp_id);
+    assert!(roundtrip.snell().unwrap().quic_proxy);
+
+    snell.snell_mut().unwrap().version = Some(4);
+    assert!(snell.validate().is_err());
+
+    let mut quic_trojan = Node {
+        name: "trojan-quic".into(),
+        address: "example.com:443".into(),
+        host: "example.com".into(),
+        port: 443,
+        outbound: OutboundConfig::Trojan(crate::node::TrojanConfig {
+            password: Some("pw".into()),
+            transport: crate::node::StreamTransportOptions {
+                transport: "quic".into(),
+                ..Default::default()
+            },
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                sni: Some("example.com".into()),
+                key_exchange_groups: vec!["X25519MLKEM768".into(), "SecP256r1".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    quic_trojan.normalize_stream_transport().unwrap();
+    quic_trojan.validate().unwrap();
+    assert!(!quic_trojan.supports_tunneled_dial());
+    let qid = quic_trojan.derive_id();
+    let qwire = serde_json::to_string(&quic_trojan).unwrap();
+    assert!(qwire.contains("\"tls_key_exchange_groups\""));
+    let qround: Node = serde_json::from_str(&qwire).unwrap();
+    assert_eq!(qround.derive_id(), qid);
+
+    quic_trojan.tls_mut().unwrap().key_exchange_groups = vec!["invalid-group".into()];
+    assert!(quic_trojan.validate().is_err());
+
+    let vision_hybrid = Node {
+        name: "vless-vision-hybrid".into(),
+        address: "example.com:443".into(),
+        host: "example.com".into(),
+        port: 443,
+        outbound: OutboundConfig::Vless(crate::node::VlessConfig {
+            uuid: Some("11111111-1111-4111-8111-111111111111".into()),
+            flow: Some("xtls-rprx-vision".into()),
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                key_exchange_groups: vec!["X25519MLKEM768".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(vision_hybrid.validate().is_err());
+}
+
+#[test]
+fn wireguard_validation_identity_and_wire_roundtrip() {
+    let mut wg = Node {
+        name: "wg-node".into(),
+        address: "198.51.100.1:51820".into(),
+        host: "198.51.100.1".into(),
+        port: 51820,
+        outbound: OutboundConfig::WireGuard(crate::node::WireGuardConfig {
+            private_key: Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
+            public_key: Some("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=".into()),
+            preshared_key: Some("AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=".into()),
+            local_address: vec!["10.0.0.2/32".into(), "fd00::2/128".into()],
+            mtu: Some(1420),
+            reserved: Some([1, 2, 3]),
+            persistent_keepalive: Some(25),
+            network: Some("tcp,udp".into()),
+        }),
+        ..Default::default()
+    };
+    wg.validate().unwrap();
+    assert!(!wg.supports_tunneled_dial());
+    let id = wg.derive_id();
+    let wire = serde_json::to_string(&wg).unwrap();
+    assert!(wire.contains("\"wg_private_key\""));
+    assert!(wire.contains("\"wg_mtu\":1420"));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.derive_id(), id);
+    let rt_cfg = roundtrip.wireguard().unwrap();
+    assert_eq!(rt_cfg.reserved, Some([1, 2, 3]));
+    assert_eq!(rt_cfg.persistent_keepalive, Some(25));
+
+    wg.wireguard_mut().unwrap().mtu = Some(400);
+    assert!(wg.validate().is_err());
+    wg.wireguard_mut().unwrap().mtu = Some(1420);
+    wg.wireguard_mut().unwrap().local_address = vec!["not-an-ip".into()];
+    assert!(wg.validate().is_err());
+}
+
+#[test]
+fn canonical_key_exchange_groups_and_flat_naive_tls_default() {
+    let mut node_a = Node {
+        name: "kex".into(),
+        address: "example.com:443".into(),
+        host: "example.com".into(),
+        port: 443,
+        outbound: OutboundConfig::Trojan(crate::node::TrojanConfig {
+            password: Some("pw".into()),
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                key_exchange_groups: vec!["X25519MLKEM768".into(), "P-256".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut node_b = node_a.clone();
+    node_b.tls_mut().unwrap().key_exchange_groups = vec![
+        "x25519mlkem768".into(),
+        "secp256r1".into(),
+        "X25519MLKEM768".into(),
+    ];
+    node_a.normalize_stream_transport().unwrap();
+    node_b.normalize_stream_transport().unwrap();
+    assert_eq!(node_a.derive_id(), node_b.derive_id());
+
+    let naive_node: Node = serde_json::from_str(
+        r#"{
+            "name": "flat-naive",
+            "address": "example.com:443",
+            "host": "example.com",
+            "port": 443,
+            "protocol": "naive",
+            "username": "user",
+            "password": "pw"
+        }"#,
+    )
+    .unwrap();
+    assert!(naive_node.tls().unwrap().enabled);
+    assert!(Node::from_share_link("https://user:pw@example.com:443?tls=0").is_err());
+}

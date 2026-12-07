@@ -65,6 +65,31 @@ pub struct TlsOptions {
     pub reality_cipher_suites: Vec<String>,
     pub pin_sha256: Option<String>,
     pub alpn: Vec<String>,
+    pub key_exchange_groups: Vec<String>,
+}
+
+/// Normalize a supported TLS key-exchange group name.
+pub fn canonical_tls_key_exchange_group(name: &str) -> Option<&'static str> {
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case("X25519MLKEM768") {
+        Some("X25519MLKEM768")
+    } else if trimmed.eq_ignore_ascii_case("SecP256r1MLKEM768") {
+        Some("SecP256r1MLKEM768")
+    } else if trimmed.eq_ignore_ascii_case("X25519") {
+        Some("X25519")
+    } else if trimmed.eq_ignore_ascii_case("SecP256r1")
+        || trimmed.eq_ignore_ascii_case("P-256")
+        || trimmed.eq_ignore_ascii_case("P256")
+    {
+        Some("SecP256r1")
+    } else if trimmed.eq_ignore_ascii_case("SecP384r1")
+        || trimmed.eq_ignore_ascii_case("P-384")
+        || trimmed.eq_ignore_ascii_case("P384")
+    {
+        Some("SecP384r1")
+    } else {
+        None
+    }
 }
 
 /// DNS can publish an ECHConfigList for a hostname, not an IP literal.
@@ -113,6 +138,22 @@ impl TlsOptions {
             }
         }
         self.reality_cipher_suites = suites;
+    }
+
+    pub fn normalize_key_exchange_groups(&mut self) {
+        let mut normalized = Vec::with_capacity(self.key_exchange_groups.len());
+        for raw in std::mem::take(&mut self.key_exchange_groups) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let entry = canonical_tls_key_exchange_group(trimmed)
+                .map_or_else(|| trimmed.to_owned(), str::to_owned);
+            if !normalized.contains(&entry) {
+                normalized.push(entry);
+            }
+        }
+        self.key_exchange_groups = normalized;
     }
 
     pub(super) fn validate_reality(&self) -> Result<(), ValidationFailure> {
@@ -188,6 +229,106 @@ impl TlsOptions {
         }
         Ok(())
     }
+
+    pub(super) fn validate_key_exchange_groups(&self) -> Result<(), ValidationFailure> {
+        let mut seen = Vec::with_capacity(self.key_exchange_groups.len());
+        for raw in &self.key_exchange_groups {
+            let Some(canonical) = canonical_tls_key_exchange_group(raw) else {
+                return Err(ValidationFailure::new(
+                    Some("tls_key_exchange_groups"),
+                    "unsupported TLS key_exchange_group",
+                ));
+            };
+            if seen.contains(&canonical) {
+                return Err(ValidationFailure::new(
+                    Some("tls_key_exchange_groups"),
+                    "duplicate TLS key_exchange_groups entry",
+                ));
+            }
+            seen.push(canonical);
+        }
+        Ok(())
+    }
+
+    pub fn requires_hybrid_key_exchange(&self) -> bool {
+        !self.key_exchange_groups.is_empty()
+            && self.key_exchange_groups.iter().all(|raw| {
+                matches!(
+                    canonical_tls_key_exchange_group(raw),
+                    Some("X25519MLKEM768" | "SecP256r1MLKEM768")
+                )
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SudokuMaskOptions {
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub ascii: String,
+    #[serde(default, alias = "customTable")]
+    pub custom_table: Option<String>,
+    #[serde(default, alias = "customTables")]
+    pub custom_tables: Vec<String>,
+    #[serde(default, alias = "paddingMin")]
+    pub padding_min: u32,
+    #[serde(default, alias = "paddingMax")]
+    pub padding_max: u32,
+}
+
+impl SudokuMaskOptions {
+    fn validate_pattern(pattern: &str) -> Result<(), &'static str> {
+        let normalized = pattern.trim().to_ascii_lowercase().replace(' ', "");
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        if normalized.len() != 8 || normalized.bytes().any(|b| !b"xpv".contains(&b)) {
+            return Err("sudoku custom table requires eight x/p/v characters");
+        }
+        let x = normalized.bytes().filter(|&b| b == b'x').count();
+        let p = normalized.bytes().filter(|&b| b == b'p').count();
+        let v = normalized.bytes().filter(|&b| b == b'v').count();
+        if x != 2 || p != 2 || v != 4 {
+            return Err("sudoku custom table requires two x, two p and four v");
+        }
+        Ok(())
+    }
+
+    pub fn normalize(&mut self) {
+        self.ascii = self.ascii.trim().to_ascii_lowercase();
+        self.custom_table = self
+            .custom_table
+            .take()
+            .map(|table| table.trim().to_ascii_lowercase().replace(' ', ""))
+            .filter(|table| !table.is_empty());
+        self.custom_tables = self
+            .custom_tables
+            .drain(..)
+            .map(|table| table.trim().to_ascii_lowercase().replace(' ', ""))
+            .filter(|table| !table.is_empty())
+            .collect();
+    }
+
+    pub fn check(&self) -> Result<(), (&'static str, &'static str)> {
+        if !matches!(
+            self.ascii.trim().to_ascii_lowercase().as_str(),
+            "" | "ascii" | "prefer_ascii" | "entropy" | "prefer_entropy"
+        ) {
+            return Err(("sudoku_mask", "invalid sudoku ascii mode"));
+        }
+        if self.padding_min > 100 || self.padding_max > 100 || self.padding_min > self.padding_max {
+            return Err((
+                "sudoku_mask",
+                "sudoku padding_min/padding_max must satisfy 0 <= min <= max <= 100",
+            ));
+        }
+        for pattern in self.custom_table.iter().chain(self.custom_tables.iter()) {
+            Self::validate_pattern(pattern).map_err(|msg| ("sudoku_mask", msg))?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -203,6 +344,7 @@ pub struct StreamTransportOptions {
     pub ws_early_data_header: Option<String>,
     pub grpc_service: Option<String>,
     pub xhttp: Option<super::XhttpOptions>,
+    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 impl Default for StreamTransportOptions {
@@ -216,6 +358,7 @@ impl Default for StreamTransportOptions {
             ws_early_data_header: None,
             grpc_service: None,
             xhttp: None,
+            sudoku_mask: None,
         }
     }
 }
@@ -285,6 +428,9 @@ impl StreamTransportOptions {
             .map(|value| value.trim().to_ascii_lowercase())
             .filter(|value| !value.is_empty());
         headers::normalize(&mut self.ws_headers).map_err(|message| ("ws_headers", message))?;
+        if let Some(sudoku) = &mut self.sudoku_mask {
+            sudoku.normalize();
+        }
         self.check()
     }
 
@@ -344,6 +490,21 @@ impl StreamTransportOptions {
         } else if self.xhttp.is_some() {
             return Err(("xhttp", "XHTTP options require XHTTP transport"));
         }
+        if kind == "quic"
+            && (self.xhttp.is_some()
+                || self.ws_path.is_some()
+                || self.ws_host.is_some()
+                || !self.ws_headers.is_empty()
+                || self.ws_max_early_data > 0
+                || self.ws_early_data_header.is_some()
+                || self.grpc_service.is_some()
+                || self.sudoku_mask.is_some())
+        {
+            return Err((
+                "transport",
+                "QUIC transport cannot use WebSocket, gRPC, XHTTP or sudoku_mask options",
+            ));
+        }
         if !self.ws_headers.is_empty() {
             if !matches!(kind, "ws" | "httpupgrade") {
                 return Err((
@@ -389,6 +550,9 @@ impl StreamTransportOptions {
                 }
             }
         }
+        if let Some(sudoku) = &self.sudoku_mask {
+            sudoku.check()?;
+        }
         Ok(())
     }
 }
@@ -422,9 +586,17 @@ pub struct SimpleObfsConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShadowTlsPluginConfig {
+    pub version: u8,
+    pub password: String,
+    pub host: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShadowsocksPlugin {
     None,
     SimpleObfs(SimpleObfsConfig),
+    ShadowTls(ShadowTlsPluginConfig),
     Unsupported,
 }
 
@@ -558,10 +730,68 @@ impl ShadowsocksConfig {
             }
             return Ok(ShadowsocksPlugin::None);
         };
-        if !matches!(
-            plugin.to_ascii_lowercase().as_str(),
-            "obfs" | "obfs-local" | "simple-obfs"
-        ) {
+        let plugin_lower = plugin.to_ascii_lowercase();
+        if matches!(plugin_lower.as_str(), "shadow-tls" | "shadowtls") {
+            let mut version: Option<u8> = None;
+            let mut password: Option<String> = None;
+            let mut host: Option<String> = None;
+            if let Some(opts) = opts {
+                for part in opts
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                {
+                    let Some((key, value)) = part.split_once('=') else {
+                        return Err("shadowsocks: invalid shadow-tls option; expected key=value");
+                    };
+                    let value = value.trim();
+                    match key.trim().to_ascii_lowercase().as_str() {
+                        "version" | "ver" => {
+                            let parsed = value
+                                .parse::<u8>()
+                                .map_err(|_| "shadowsocks: invalid shadow-tls version")?;
+                            if parsed != 3 {
+                                return Err("shadowsocks: only shadow-tls version 3 is supported");
+                            }
+                            if version.is_some_and(|existing| existing != parsed) {
+                                return Err("shadowsocks: conflicting shadow-tls versions");
+                            }
+                            version = Some(parsed);
+                        }
+                        "password" | "passwd" | "psk" => {
+                            if !value.is_empty() {
+                                if password
+                                    .as_deref()
+                                    .is_some_and(|existing| existing != value)
+                                {
+                                    return Err("shadowsocks: conflicting shadow-tls passwords");
+                                }
+                                password = Some(value.to_string());
+                            }
+                        }
+                        "host" | "sni" => {
+                            if !value.is_empty() {
+                                if !is_valid_obfs_host(value) {
+                                    return Err("shadowsocks: invalid shadow-tls host");
+                                }
+                                if host.as_deref().is_some_and(|existing| existing != value) {
+                                    return Err("shadowsocks: conflicting shadow-tls hosts");
+                                }
+                                host = Some(value.to_string());
+                            }
+                        }
+                        _ => return Err("shadowsocks: unsupported shadow-tls option"),
+                    }
+                }
+            }
+            let password = password.ok_or("shadowsocks: shadow-tls requires password")?;
+            return Ok(ShadowsocksPlugin::ShadowTls(ShadowTlsPluginConfig {
+                version: version.unwrap_or(3),
+                password,
+                host,
+            }));
+        }
+        if !matches!(plugin_lower.as_str(), "obfs" | "obfs-local" | "simple-obfs") {
             return Ok(ShadowsocksPlugin::Unsupported);
         }
         let mut mode = None;
@@ -615,7 +845,18 @@ impl ShadowsocksConfig {
     pub fn simple_obfs(&self) -> Result<Option<SimpleObfsConfig>, &'static str> {
         match self.resolve_plugin()? {
             ShadowsocksPlugin::SimpleObfs(config) => Ok(Some(config)),
-            ShadowsocksPlugin::None | ShadowsocksPlugin::Unsupported => Ok(None),
+            ShadowsocksPlugin::None
+            | ShadowsocksPlugin::ShadowTls(_)
+            | ShadowsocksPlugin::Unsupported => Ok(None),
+        }
+    }
+
+    pub fn shadow_tls(&self) -> Result<Option<ShadowTlsPluginConfig>, &'static str> {
+        match self.resolve_plugin()? {
+            ShadowsocksPlugin::ShadowTls(config) => Ok(Some(config)),
+            ShadowsocksPlugin::None
+            | ShadowsocksPlugin::SimpleObfs(_)
+            | ShadowsocksPlugin::Unsupported => Ok(None),
         }
     }
 
@@ -719,6 +960,156 @@ pub struct AnyTlsConfig {
     pub tls: TlsOptions,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HttpConfig {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub tls: TlsOptions,
+    pub headers: BTreeMap<String, String>,
+    pub http_version: Option<String>,
+    pub resolve_hostname: bool,
+}
+
+impl HttpConfig {
+    pub fn normalize(&mut self) -> Result<(), (&'static str, &'static str)> {
+        headers::normalize(&mut self.headers).map_err(|msg| ("http_headers", msg))?;
+        self.http_version = match self.http_version.take() {
+            Some(version) => crate::options::vocab::http_version(&version)
+                .map_err(|msg| ("http_version", msg))?
+                .map(str::to_owned),
+            None => None,
+        };
+        Ok(())
+    }
+
+    pub(super) fn check(&self) -> Result<(), (&'static str, &'static str)> {
+        headers::validate(
+            &self.headers,
+            &[
+                "proxy-authorization",
+                "connection",
+                "proxy-connection",
+                "content-length",
+                "transfer-encoding",
+                "upgrade",
+            ],
+        )
+        .map_err(|msg| ("http_headers", msg))?;
+        if let Some(version) = self.http_version.as_deref()
+            && !matches!(version, "http/1.1" | "h2")
+        {
+            return Err((
+                "http_version",
+                "HTTP proxy version must be normalized before validation",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NaiveConfig {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub tls: TlsOptions,
+    pub headers: BTreeMap<String, String>,
+    pub insecure_concurrency: Option<u8>,
+    pub padding: Option<bool>,
+}
+
+impl NaiveConfig {
+    pub fn normalize(&mut self) -> Result<(), (&'static str, &'static str)> {
+        headers::normalize(&mut self.headers).map_err(|msg| ("naive_headers", msg))
+    }
+
+    pub fn padding_enabled(&self) -> bool {
+        self.padding.unwrap_or(true)
+    }
+
+    pub(super) fn check(&self) -> Result<(), (&'static str, &'static str)> {
+        headers::validate(
+            &self.headers,
+            &[
+                "proxy-authorization",
+                "padding",
+                "padding-type-request",
+                "padding-type-reply",
+                "connection",
+                "proxy-connection",
+                "content-length",
+                "transfer-encoding",
+                "upgrade",
+            ],
+        )
+        .map_err(|msg| ("naive_headers", msg))?;
+        if self.insecure_concurrency == Some(0) {
+            return Err((
+                "naive_insecure_concurrency",
+                "NaiveProxy insecure_concurrency must be at least 1",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ShadowTlsConfig {
+    pub version: Option<u8>,
+    pub password: Option<String>,
+    pub tls: TlsOptions,
+    pub strict_mode: bool,
+}
+
+impl ShadowTlsConfig {
+    pub fn effective_version(&self) -> u8 {
+        self.version.unwrap_or(3)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WireGuardConfig {
+    pub private_key: Option<String>,
+    pub public_key: Option<String>,
+    pub preshared_key: Option<String>,
+    pub local_address: Vec<String>,
+    pub mtu: Option<u16>,
+    pub reserved: Option<[u8; 3]>,
+    pub persistent_keepalive: Option<u16>,
+    pub network: Option<String>,
+}
+
+/// Decode a base64-encoded 32-byte WireGuard key (standard or URL-safe, with or without padding).
+pub fn decode_wireguard_key(encoded: &str) -> Option<[u8; 32]> {
+    let encoded = encoded.trim();
+    for engine in [
+        &general_purpose::STANDARD,
+        &general_purpose::STANDARD_NO_PAD,
+        &general_purpose::URL_SAFE,
+        &general_purpose::URL_SAFE_NO_PAD,
+    ] {
+        if let Ok(bytes) = engine.decode(encoded)
+            && let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice())
+        {
+            return Some(key);
+        }
+    }
+    None
+}
+
+/// Parse a WireGuard interface local IP or CIDR (`10.0.0.2/32`, `fd00::2/128`, `10.0.0.2`).
+pub fn parse_wireguard_local_ip(raw: &str) -> Option<std::net::IpAddr> {
+    let trimmed = raw.trim();
+    match trimmed.split_once('/') {
+        Some((ip_str, prefix_str)) => {
+            let ip: std::net::IpAddr = ip_str.trim().parse().ok()?;
+            let prefix: u8 = prefix_str.trim().parse().ok()?;
+            let max = if ip.is_ipv4() { 32 } else { 128 };
+            (prefix <= max).then_some(ip)
+        }
+        None => trimmed.parse().ok(),
+    }
+}
+
 /// A chain declaration and its snapshot-local binding, both entry first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainConfig {
@@ -747,6 +1138,7 @@ pub struct SnellConfig {
     pub obfs: Option<String>,
     pub obfs_host: Option<String>,
     pub obfs_uri: Option<String>,
+    pub quic_proxy: bool,
 }
 
 /// Rejects empty hostnames, values exceeding the RFC 1034 253-byte FQDN ceiling,
@@ -772,6 +1164,10 @@ pub enum OutboundConfig {
     Juicity(JuicityConfig),
     AnyTls(AnyTlsConfig),
     Snell(SnellConfig),
+    Http(HttpConfig),
+    Naive(NaiveConfig),
+    ShadowTls(ShadowTlsConfig),
+    WireGuard(WireGuardConfig),
     Direct,
     Block,
     Chain(ChainConfig),
@@ -797,6 +1193,10 @@ impl OutboundConfig {
             NodeProtocol::Juicity => Self::Juicity(JuicityConfig::default()),
             NodeProtocol::AnyTLS => Self::AnyTls(AnyTlsConfig::default()),
             NodeProtocol::Snell => Self::Snell(SnellConfig::default()),
+            NodeProtocol::Http => Self::Http(HttpConfig::default()),
+            NodeProtocol::Naive => Self::Naive(NaiveConfig::default()),
+            NodeProtocol::ShadowTls => Self::ShadowTls(ShadowTlsConfig::default()),
+            NodeProtocol::WireGuard => Self::WireGuard(WireGuardConfig::default()),
             NodeProtocol::Direct => Self::Direct,
             NodeProtocol::Block => Self::Block,
             NodeProtocol::Chain => Self::Chain(ChainConfig::new(Vec::new())),
@@ -816,6 +1216,10 @@ impl OutboundConfig {
             Self::Juicity(_) => NodeProtocol::Juicity,
             Self::AnyTls(_) => NodeProtocol::AnyTLS,
             Self::Snell(_) => NodeProtocol::Snell,
+            Self::Http(_) => NodeProtocol::Http,
+            Self::Naive(_) => NodeProtocol::Naive,
+            Self::ShadowTls(_) => NodeProtocol::ShadowTls,
+            Self::WireGuard(_) => NodeProtocol::WireGuard,
             Self::Direct => NodeProtocol::Direct,
             Self::Block => NodeProtocol::Block,
             Self::Chain(_) => NodeProtocol::Chain,
@@ -833,8 +1237,12 @@ impl OutboundConfig {
             Self::Tuic(config) => Some(&config.quic.tls),
             Self::Juicity(config) => Some(&config.quic.tls),
             Self::AnyTls(config) => Some(&config.tls),
+            Self::Http(config) => Some(&config.tls),
+            Self::Naive(config) => Some(&config.tls),
+            Self::ShadowTls(config) => Some(&config.tls),
             Self::Socks5(_)
             | Self::Snell(_)
+            | Self::WireGuard(_)
             | Self::Direct
             | Self::Block
             | Self::Chain(_)
@@ -852,8 +1260,12 @@ impl OutboundConfig {
             Self::Tuic(config) => Some(&mut config.quic.tls),
             Self::Juicity(config) => Some(&mut config.quic.tls),
             Self::AnyTls(config) => Some(&mut config.tls),
+            Self::Http(config) => Some(&mut config.tls),
+            Self::Naive(config) => Some(&mut config.tls),
+            Self::ShadowTls(config) => Some(&mut config.tls),
             Self::Socks5(_)
             | Self::Snell(_)
+            | Self::WireGuard(_)
             | Self::Direct
             | Self::Block
             | Self::Chain(_)
@@ -925,6 +1337,7 @@ impl OutboundConfig {
             Self::Vless(config) => config.network.as_deref(),
             Self::AnyTls(config) => config.network.as_deref(),
             Self::Snell(config) => config.network.as_deref(),
+            Self::WireGuard(config) => config.network.as_deref(),
             _ => None,
         }
     }
@@ -982,6 +1395,14 @@ impl OutboundConfig {
                 config.username.as_deref().unwrap_or(""),
                 config.password.as_deref().unwrap_or(""),
             ]),
+            Self::Http(config) => identity_join(&[
+                config.username.as_deref().unwrap_or(""),
+                config.password.as_deref().unwrap_or(""),
+            ]),
+            Self::Naive(config) => identity_join(&[
+                config.username.as_deref().unwrap_or(""),
+                config.password.as_deref().unwrap_or(""),
+            ]),
             Self::Hysteria2(config) => identity_join(&[config.auth.as_deref().unwrap_or("")]),
             Self::Tuic(config) => identity_join(&[
                 config.uuid.as_deref().unwrap_or(""),
@@ -992,6 +1413,12 @@ impl OutboundConfig {
                 config.password.as_deref().unwrap_or(""),
             ]),
             Self::AnyTls(config) => identity_join(&[config.password.as_deref().unwrap_or("")]),
+            Self::ShadowTls(config) => identity_join(&[config.password.as_deref().unwrap_or("")]),
+            Self::WireGuard(config) => identity_join(&[
+                config.private_key.as_deref().unwrap_or(""),
+                config.public_key.as_deref().unwrap_or(""),
+                config.preshared_key.as_deref().unwrap_or(""),
+            ]),
             Self::Snell(config) => {
                 let version_str = config.version.map_or(String::new(), |v| v.to_string());
                 let mut fp = identity_join(&[
@@ -1102,6 +1529,16 @@ impl OutboundConfig {
                 fingerprint.push_str("|ss-obfs-host:");
                 fingerprint.push_str(&identity_field(host));
             }
+            if let Ok(Some(st)) = config.shadow_tls() {
+                fingerprint.push_str("|ss-shadowtls:");
+                fingerprint.push_str(&st.version.to_string());
+                fingerprint.push('|');
+                fingerprint.push_str(&identity_field(&st.password));
+                if let Some(host) = &st.host {
+                    fingerprint.push('|');
+                    fingerprint.push_str(&identity_field(host));
+                }
+            }
             if config.tls.enabled {
                 fingerprint.push_str("|ss-tls:1");
             }
@@ -1177,6 +1614,75 @@ impl OutboundConfig {
             && config.disable_reuse
         {
             fingerprint.push_str("|anytls-reuse:0");
+        }
+        if let Self::Http(config) = self {
+            if config.tls.enabled {
+                fingerprint.push_str("|http-tls:1");
+            }
+            if !config.headers.is_empty() {
+                fingerprint.push_str("|http-headers:");
+                fingerprint.push_str(
+                    &serde_json::to_string(&config.headers).expect("HTTP headers serialize"),
+                );
+            }
+            if let Some(version) = &config.http_version {
+                fingerprint.push_str("|http-ver:");
+                fingerprint.push_str(&identity_field(version));
+            }
+            if config.resolve_hostname {
+                fingerprint.push_str("|http-resolve:1");
+            }
+        }
+        if let Self::Naive(config) = self {
+            if !config.headers.is_empty() {
+                fingerprint.push_str("|naive-headers:");
+                fingerprint.push_str(
+                    &serde_json::to_string(&config.headers).expect("Naive headers serialize"),
+                );
+            }
+            if let Some(concurrency) = config.insecure_concurrency {
+                fingerprint.push_str("|naive-conc:");
+                fingerprint.push_str(&concurrency.to_string());
+            }
+            if !config.padding_enabled() {
+                fingerprint.push_str("|naive-pad:0");
+            }
+        }
+        if let Self::ShadowTls(config) = self {
+            if config.effective_version() != 3 {
+                fingerprint.push_str("|shadowtls-v:");
+                fingerprint.push_str(&config.effective_version().to_string());
+            }
+            if config.strict_mode {
+                fingerprint.push_str("|shadowtls-strict:1");
+            }
+        }
+        if let Self::Snell(config) = self
+            && config.quic_proxy
+        {
+            fingerprint.push_str("|snell-qp:1");
+        }
+        if let Self::WireGuard(config) = self {
+            fingerprint.push_str("|wg-addr:");
+            fingerprint.push_str(&config.local_address.join(","));
+            if let Some(mtu) = config.mtu {
+                fingerprint.push_str("|wg-mtu:");
+                fingerprint.push_str(&mtu.to_string());
+            }
+            if let Some(reserved) = config.reserved {
+                fingerprint.push_str(&format!(
+                    "|wg-res:{},{},{}",
+                    reserved[0], reserved[1], reserved[2]
+                ));
+            }
+            if let Some(ka) = config.persistent_keepalive {
+                fingerprint.push_str("|wg-ka:");
+                fingerprint.push_str(&ka.to_string());
+            }
+            if let Some(network) = config.network.as_deref() {
+                fingerprint.push_str("|wg-net:");
+                fingerprint.push_str(network);
+            }
         }
         fingerprint
     }

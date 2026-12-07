@@ -112,6 +112,15 @@ impl NetstackTcpStream {
     }
 }
 
+impl std::fmt::Debug for NetstackTcpStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetstackTcpStream")
+            .field("local_port", &self.local_port())
+            .field("peer", &self.peer_addr())
+            .finish()
+    }
+}
+
 impl Drop for NetstackTcpStream {
     fn drop(&mut self) {
         let mut io = self.shared.io.lock();

@@ -167,7 +167,8 @@ impl<'a> AdmissionOwner<'a> {
                     !matches!(
                         config.resolve_plugin(),
                         Ok(honk_config::node::ShadowsocksPlugin::None
-                            | honk_config::node::ShadowsocksPlugin::SimpleObfs(_))
+                            | honk_config::node::ShadowsocksPlugin::SimpleObfs(_)
+                            | honk_config::node::ShadowsocksPlugin::ShadowTls(_))
                     )
                 }) {
                     self.emit_indexed(

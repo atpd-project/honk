@@ -66,6 +66,50 @@ impl PooledLifecycle for super::VlessRuntime {
     fn bind_dial_admission(&self, _: &CapturedDialAdmission) {}
 }
 
+impl PooledLifecycle for crate::proxy::naive::NaiveRuntime {
+    fn sync_warm_retention(&self, retention: u8, was_unretained: bool) {
+        if retention == 0 || was_unretained {
+            self.set_warm_retained(retention != 0);
+        }
+    }
+    fn retire(&self) {
+        self.retire();
+    }
+    fn shutdown(&self) {
+        self.shutdown();
+    }
+    fn reap_unretained_idle(&self) -> usize {
+        self.reap_unretained_idle()
+    }
+    fn live_session_count(&self) -> usize {
+        self.live_session_count()
+    }
+    fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
+        self.live_session_count() > 0
+    }
+    fn bind_dial_admission(&self, _: &CapturedDialAdmission) {}
+}
+
+impl PooledLifecycle for crate::proxy::wireguard::WireGuardRuntime {
+    fn sync_warm_retention(&self, _retention: u8, _was_unretained: bool) {}
+    fn retire(&self) {
+        self.retire();
+    }
+    fn shutdown(&self) {
+        self.shutdown();
+    }
+    fn reap_unretained_idle(&self) -> usize {
+        0
+    }
+    fn live_session_count(&self) -> usize {
+        self.live_session_count()
+    }
+    fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
+        self.is_ready()
+    }
+    fn bind_dial_admission(&self, _: &CapturedDialAdmission) {}
+}
+
 impl PooledLifecycle for XhttpRuntime {
     fn sync_warm_retention(&self, retention: u8, _: bool) {
         self.set_warm_retained(retention != 0);
@@ -141,6 +185,8 @@ impl NodeRuntime {
             #[cfg(any(feature = "rprx", test))]
             ProtocolRuntime::Vless(runtime) => Some(runtime),
             ProtocolRuntime::Snell(runtime) => Some(runtime),
+            ProtocolRuntime::Naive(runtime) => Some(runtime),
+            ProtocolRuntime::WireGuard(runtime) => Some(runtime),
             ProtocolRuntime::None | ProtocolRuntime::Quic(_) | ProtocolRuntime::Chain(_) => None,
         }
     }
@@ -297,6 +343,7 @@ impl NodeRuntime {
             match &runtime.runtime {
                 ProtocolRuntime::AnyTls(runtime) => runtime.tls.close(),
                 ProtocolRuntime::Quic(runtime) => runtime.force_close().await,
+                ProtocolRuntime::WireGuard(runtime) => runtime.close().await,
                 _ => {}
             }
         }

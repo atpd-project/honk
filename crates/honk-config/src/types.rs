@@ -15,6 +15,10 @@ pub enum NodeProtocol {
     Juicity,
     AnyTLS,
     Snell,
+    Http,
+    Naive,
+    ShadowTls,
+    WireGuard,
     /// Built-in bypass outbound; reserved, not a configurable protocol.
     Direct,
     /// Built-in reject outbound; reserved, not a configurable protocol.
@@ -38,6 +42,10 @@ impl NodeProtocol {
             NodeProtocol::Juicity => "juicity",
             NodeProtocol::AnyTLS => "anytls",
             NodeProtocol::Snell => "snell",
+            NodeProtocol::Http => "http",
+            NodeProtocol::Naive => "naive",
+            NodeProtocol::ShadowTls => "shadowtls",
+            NodeProtocol::WireGuard => "wireguard",
             NodeProtocol::Direct => "direct",
             NodeProtocol::Block => "block",
             NodeProtocol::Chain => "chain",
@@ -61,6 +69,10 @@ impl std::str::FromStr for NodeProtocol {
             "juicity" => Ok(NodeProtocol::Juicity),
             "anytls" => Ok(NodeProtocol::AnyTLS),
             "snell" => Ok(NodeProtocol::Snell),
+            "http" | "https" => Ok(NodeProtocol::Http),
+            "naive" | "naive+https" => Ok(NodeProtocol::Naive),
+            "shadowtls" | "shadow-tls" => Ok(NodeProtocol::ShadowTls),
+            "wireguard" | "wg" => Ok(NodeProtocol::WireGuard),
             "direct" => Ok(NodeProtocol::Direct),
             "block" => Ok(NodeProtocol::Block),
             "chain" => Ok(NodeProtocol::Chain),
@@ -255,6 +267,24 @@ mod tests {
         assert_eq!(
             NodeProtocol::from_str("snell").unwrap(),
             NodeProtocol::Snell
+        );
+        assert_eq!(NodeProtocol::from_str("http").unwrap(), NodeProtocol::Http);
+        assert_eq!(NodeProtocol::from_str("https").unwrap(), NodeProtocol::Http);
+        assert_eq!(
+            NodeProtocol::from_str("naive").unwrap(),
+            NodeProtocol::Naive
+        );
+        assert_eq!(
+            NodeProtocol::from_str("naive+https").unwrap(),
+            NodeProtocol::Naive
+        );
+        assert_eq!(
+            NodeProtocol::from_str("shadowtls").unwrap(),
+            NodeProtocol::ShadowTls
+        );
+        assert_eq!(
+            NodeProtocol::from_str("shadow-tls").unwrap(),
+            NodeProtocol::ShadowTls
         );
         assert!(NodeProtocol::from_str("unknown").is_err());
     }

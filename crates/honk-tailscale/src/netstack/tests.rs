@@ -785,8 +785,7 @@ async fn syn_is_unscaled_and_retries_are_bounded() {
             Duration::from_secs(120),
         )
         .await
-        .err()
-        .expect("dial must fail");
+        .expect_err("dial must fail");
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     let segs = sink.segments();
     let syns = segs.iter().filter(|s| s.flags == TCP_SYN).count();
@@ -1043,7 +1042,6 @@ async fn dial_after_shutdown_fails_immediately() {
     )
     .await
     .expect("dial must not wait for its connect timeout")
-    .err()
-    .expect("dial after shutdown must fail");
+    .expect_err("dial after shutdown must fail");
     assert_eq!(err.kind(), io::ErrorKind::NotConnected);
 }

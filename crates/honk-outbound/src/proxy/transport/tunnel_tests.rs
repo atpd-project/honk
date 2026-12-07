@@ -598,5 +598,85 @@ mod relayed_request {
     }
 }
 
+#[tokio::test]
+async fn generic_quic_transport_opens_bi_stream_and_rejects_tunneled_wrap() {
+    use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
+    let mut rustls_cfg = tokio_rustls::rustls::ServerConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::ring::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.cert.der().clone()], key)
+    .unwrap();
+    rustls_cfg.alpn_protocols = vec![b"h3".to_vec()];
+    let server_cfg = quinn::ServerConfig::with_crypto(Arc::new(
+        quinn::crypto::rustls::QuicServerConfig::try_from(rustls_cfg).unwrap(),
+    ));
+    let server_endpoint =
+        quinn::Endpoint::server(server_cfg, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server_endpoint.local_addr().unwrap();
+
+    let server_task = tokio::spawn(async move {
+        if let Some(incoming) = server_endpoint.accept().await {
+            let conn = incoming.await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut msg = [0u8; 5];
+            recv.read_exact(&mut msg).await.unwrap();
+            assert_eq!(&msg, b"hello");
+            send.write_all(b"world").await.unwrap();
+            send.finish().unwrap();
+            let _ = conn.closed().await;
+        }
+    });
+
+    let mut node = Node {
+        name: "trojan-quic".into(),
+        address: addr.to_string(),
+        host: "127.0.0.1".into(),
+        port: addr.port(),
+        outbound: OutboundConfig::Trojan(TrojanConfig {
+            password: Some("secret".into()),
+            transport: honk_config::node::StreamTransportOptions {
+                transport: "quic".into(),
+                ..Default::default()
+            },
+            tls: TlsOptions {
+                enabled: true,
+                sni: Some("localhost".into()),
+                skip_cert_verify: true,
+                alpn: vec!["h3".into()],
+                key_exchange_groups: vec!["X25519".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    node.id = node.derive_id();
+
+    let (_, tunnel_server) = tokio::io::duplex(1024);
+    let tunneled_err = wrap_tunnel(
+        &node,
+        Box::new(tunnel_server),
+        TunnelDialOptions::new(TIMEOUT),
+    )
+    .await
+    .unwrap_err();
+    assert!(tunnel_unsupported(&tunneled_err));
+
+    let mut stream = super::wrap_transport(&node, None, TIMEOUT).await.unwrap();
+    stream.write_all(b"hello").await.unwrap();
+    stream.flush().await.unwrap();
+    let mut reply = [0u8; 5];
+    stream.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"world");
+    drop(stream);
+    server_task.await.unwrap();
+}
+
 #[cfg(feature = "flow-observation")]
 mod quic_submission;

@@ -69,6 +69,9 @@ fn supports_tls(protocol: NodeProtocol) -> bool {
             | NodeProtocol::Tuic
             | NodeProtocol::Juicity
             | NodeProtocol::AnyTLS
+            | NodeProtocol::Http
+            | NodeProtocol::Naive
+            | NodeProtocol::ShadowTls
     )
 }
 
@@ -134,6 +137,19 @@ fn protocol_from_name(proxy_type: &str) -> Result<NodeProtocol, &'static str> {
         Ok(NodeProtocol::AnyTLS)
     } else if proxy_type.eq_ignore_ascii_case("snell") {
         Ok(NodeProtocol::Snell)
+    } else if proxy_type.eq_ignore_ascii_case("http") || proxy_type.eq_ignore_ascii_case("https") {
+        Ok(NodeProtocol::Http)
+    } else if proxy_type.eq_ignore_ascii_case("naive")
+        || proxy_type.eq_ignore_ascii_case("naive+https")
+    {
+        Ok(NodeProtocol::Naive)
+    } else if proxy_type.eq_ignore_ascii_case("shadowtls")
+        || proxy_type.eq_ignore_ascii_case("shadow-tls")
+    {
+        Ok(NodeProtocol::ShadowTls)
+    } else if proxy_type.eq_ignore_ascii_case("wireguard") || proxy_type.eq_ignore_ascii_case("wg")
+    {
+        Ok(NodeProtocol::WireGuard)
     } else {
         Err("unsupported proxy type")
     }
@@ -257,6 +273,7 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
             | NodeProtocol::VLess
             | NodeProtocol::AnyTLS
             | NodeProtocol::Snell
+            | NodeProtocol::WireGuard
     );
     if udp == Some(false) && !udp_restrictable {
         return Err("UDP restriction is unsupported for this protocol");
@@ -297,8 +314,11 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         supports_quic(protocol),
         "QUIC MTU discovery options are unsupported for this protocol",
     )?;
+    let quic_mtu_only = protocol == NodeProtocol::WireGuard
+        && has_active(mapping, &["mtu"])
+        && !has_active(mapping, &["quic-mtu", "quic_mtu"]);
     if !supports_quic(protocol)
-        && (has_active(mapping, QUIC_MTU_KEYS)
+        && ((has_active(mapping, QUIC_MTU_KEYS) && !quic_mtu_only)
             || has_active(mapping, STREAM_WINDOW_KEYS)
             || has_active(mapping, CONN_WINDOW_KEYS))
     {
@@ -322,8 +342,14 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
             | NodeProtocol::Tuic
             | NodeProtocol::Juicity
             | NodeProtocol::AnyTLS
+            | NodeProtocol::Naive
+            | NodeProtocol::ShadowTls
     );
-    let tls_enabled = tls_explicit.unwrap_or(mandatory_tls);
+    let https_default_tls = proxy_type.eq_ignore_ascii_case("https");
+    if https_default_tls && tls_explicit == Some(false) {
+        return Err("https proxy conflicts with tls=false");
+    }
+    let tls_enabled = tls_explicit.unwrap_or(mandatory_tls || https_default_tls);
     if mandatory_tls && !tls_enabled {
         return Err("this imported protocol requires TLS");
     }
@@ -337,6 +363,29 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         tls_explicit,
         tls_enabled,
     })
+}
+
+fn parse_yaml_headers(
+    mapping: &Mapping,
+    keys: &[&str],
+    out: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), &'static str> {
+    for key in keys {
+        let Some(headers) = yaml_value(mapping, key).filter(|value| yaml_active(value)) else {
+            continue;
+        };
+        let headers = headers
+            .as_mapping()
+            .ok_or("HTTP headers must be a mapping")?;
+        for (name, value) in headers {
+            let name = name.as_str().ok_or("HTTP header name is invalid")?;
+            if let Some(value) = yaml_text(value)? {
+                out.insert(name.to_owned(), value);
+            }
+        }
+        break;
+    }
+    Ok(())
 }
 
 fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str> {
@@ -359,6 +408,130 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             config.username = username;
             config.password = password;
             config.udp_over_tcp = options::parse_uot(mapping, NodeProtocol::Socks5)?;
+        }
+        OutboundConfig::Http(config) => {
+            config.username = username;
+            config.password = password;
+            config.resolve_hostname =
+                yaml_bool_alias(mapping, &["resolve-hostname", "resolve_hostname"])?
+                    .unwrap_or(false);
+            if let Some(raw_version) = yaml_text_alias(mapping, &["http-version", "http_version"])?
+            {
+                let version = honk_config::options::vocab::http_version(&raw_version)?;
+                config.http_version = version.map(str::to_owned);
+            }
+            parse_yaml_headers(mapping, &["headers"], &mut config.headers)?;
+        }
+        OutboundConfig::Naive(config) => {
+            config.username = username;
+            config.password = password;
+            config.padding = yaml_bool_alias(mapping, &["padding"])?;
+            config.insecure_concurrency =
+                yaml_u64_alias(mapping, &["insecure-concurrency", "insecure_concurrency"])?
+                    .map(|value| {
+                        u8::try_from(value)
+                            .map_err(|_| "NaiveProxy insecure-concurrency must be 1..=255")
+                    })
+                    .transpose()?;
+            parse_yaml_headers(
+                mapping,
+                &["extra-headers", "extra_headers", "headers"],
+                &mut config.headers,
+            )?;
+        }
+        OutboundConfig::ShadowTls(config) => {
+            config.password = password;
+            config.version = yaml_u64_alias(mapping, &["version"])?
+                .map(|v| u8::try_from(v).map_err(|_| "ShadowTLS version must be 3"))
+                .transpose()?;
+            config.strict_mode =
+                yaml_bool_alias(mapping, &["strict-mode", "strict_mode"])?.unwrap_or(false);
+        }
+        OutboundConfig::WireGuard(config) => {
+            config.private_key = yaml_text_alias(mapping, &["private-key", "private_key"])?;
+            config.public_key = yaml_text_alias(
+                mapping,
+                &[
+                    "public-key",
+                    "public_key",
+                    "peer-public-key",
+                    "peer_public_key",
+                ],
+            )?;
+            config.preshared_key = yaml_text_alias(
+                mapping,
+                &[
+                    "pre-shared-key",
+                    "pre_shared_key",
+                    "preshared-key",
+                    "preshared_key",
+                ],
+            )?;
+            if let Some(ip) = yaml_text_alias(mapping, &["ip"])? {
+                config.local_address.push(ip);
+            }
+            if let Some(ipv6) = yaml_text_alias(mapping, &["ipv6"])? {
+                config.local_address.push(ipv6);
+            }
+            if let Some(raw_addrs) = yaml_value(mapping, "local-address")
+                .or_else(|| yaml_value(mapping, "local_address"))
+            {
+                match raw_addrs {
+                    serde_yaml::Value::String(s) => {
+                        for item in s.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            config.local_address.push(item.to_owned());
+                        }
+                    }
+                    serde_yaml::Value::Sequence(seq) => {
+                        for item in seq {
+                            let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                            else {
+                                return Err("WireGuard local-address must contain strings");
+                            };
+                            config.local_address.push(s.to_owned());
+                        }
+                    }
+                    serde_yaml::Value::Null => {}
+                    _ => return Err("WireGuard local-address must be a string or list"),
+                }
+            }
+            if let Some(mtu) = yaml_u64_alias(mapping, &["mtu"])? {
+                let mtu = u16::try_from(mtu).map_err(|_| "WireGuard mtu is invalid")?;
+                config.mtu = Some(mtu);
+            }
+            if let Some(raw_reserved) = yaml_value(mapping, "reserved")
+                && !matches!(raw_reserved, serde_yaml::Value::Null)
+            {
+                let seq = raw_reserved
+                    .as_sequence()
+                    .filter(|s| s.len() == 3)
+                    .ok_or("WireGuard reserved must be a 3-byte array")?;
+                let b0 = seq[0]
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .ok_or("WireGuard reserved bytes must be 0..=255")?;
+                let b1 = seq[1]
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .ok_or("WireGuard reserved bytes must be 0..=255")?;
+                let b2 = seq[2]
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .ok_or("WireGuard reserved bytes must be 0..=255")?;
+                config.reserved = Some([b0, b1, b2]);
+            }
+            config.persistent_keepalive = yaml_u64_alias(
+                mapping,
+                &[
+                    "keepalive",
+                    "persistent-keepalive",
+                    "persistent_keepalive",
+                    "persistent-keepalive-interval",
+                    "persistent_keepalive_interval",
+                ],
+            )?
+            .map(|v| u16::try_from(v).map_err(|_| "WireGuard persistent-keepalive is invalid"))
+            .transpose()?;
         }
         OutboundConfig::Trojan(config) => {
             config.password = password;
@@ -468,6 +641,16 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             config.userkey = yaml_text_alias(mapping, &["userkey", "user-key", "user_key"])?;
             config.mode = yaml_text_alias(mapping, &["mode"])?;
             config.reuse = yaml_bool_alias(mapping, &["reuse"])?;
+            config.quic_proxy = yaml_bool_alias(
+                mapping,
+                &[
+                    "quic-proxy",
+                    "quic_proxy",
+                    "quic-proxy-mode",
+                    "quic_proxy_mode",
+                ],
+            )?
+            .unwrap_or(false);
 
             match yaml_value(mapping, "obfs-opts") {
                 None | Some(serde_yaml::Value::Null) => {}
@@ -590,26 +773,61 @@ fn apply_shadowsocks_plugin(
         }
         return Ok(());
     };
-    if !matches!(
-        plugin.trim().to_ascii_lowercase().as_str(),
-        "obfs" | "obfs-local" | "simple-obfs"
-    ) {
+    let lower_plugin = plugin.trim().to_ascii_lowercase();
+    let is_obfs = matches!(lower_plugin.as_str(), "obfs" | "obfs-local" | "simple-obfs");
+    let is_shadow_tls = matches!(lower_plugin.as_str(), "shadow-tls" | "shadowtls");
+    if !is_obfs && !is_shadow_tls {
         return Err("proxy plugins are unsupported");
     }
     config.plugin = Some(plugin);
     config.plugin_opts = match selected_opts {
         None => None,
         Some(serde_yaml::Value::String(value)) => Some(value.clone()),
+        Some(serde_yaml::Value::Mapping(opts)) if is_shadow_tls => {
+            Some(clash_shadow_tls_mapping_to_opts(opts)?)
+        }
         Some(serde_yaml::Value::Mapping(opts)) => Some(clash_simple_obfs_mapping_to_opts(opts)?),
         Some(_) => return Err("plugin-opts must be a string or mapping"),
     };
     match config.resolve_plugin() {
-        Ok(ShadowsocksPlugin::SimpleObfs(_)) => Ok(()),
+        Ok(ShadowsocksPlugin::SimpleObfs(_) | ShadowsocksPlugin::ShadowTls(_)) => Ok(()),
         Ok(ShadowsocksPlugin::None | ShadowsocksPlugin::Unsupported) => {
             Err("proxy plugins are unsupported")
         }
         Err(reason) => Err(reason),
     }
+}
+
+fn clash_shadow_tls_mapping_to_opts(opts: &Mapping) -> Result<String, &'static str> {
+    let mut parts = Vec::new();
+    for (key, value) in opts {
+        let key = key.as_str().ok_or("plugin-opts key must be a string")?;
+        if matches!(value, serde_yaml::Value::Null) {
+            continue;
+        }
+        match key.trim().to_ascii_lowercase().as_str() {
+            "version" | "ver" => {
+                let text = yaml_text(value)?.ok_or("shadow-tls version must be scalar")?;
+                parts.push(format!("version={}", text.trim()));
+            }
+            "password" | "passwd" | "psk" => {
+                let text = yaml_text(value)?.ok_or("shadow-tls password must be a string")?;
+                if text.contains(';') {
+                    return Err("shadow-tls password cannot contain ';'");
+                }
+                parts.push(format!("password={text}"));
+            }
+            "host" | "sni" => {
+                if let Some(text) = yaml_text(value)?
+                    && !text.trim().is_empty()
+                {
+                    parts.push(format!("host={}", text.trim()));
+                }
+            }
+            _ => return Err("shadowsocks: unsupported shadow-tls option"),
+        }
+    }
+    Ok(parts.join(";"))
 }
 
 fn clash_simple_obfs_mapping_to_opts(opts: &Mapping) -> Result<String, &'static str> {
@@ -727,6 +945,7 @@ fn apply_stream(mapping: &Mapping, node: &mut Node, udp: Option<bool>) -> Result
                 OutboundConfig::Vmess(config) if !udp => config.network = Some(network),
                 OutboundConfig::Vless(config) => config.network = Some(network),
                 OutboundConfig::Snell(config) => config.network = Some(network),
+                OutboundConfig::WireGuard(config) => config.network = Some(network),
                 _ => {}
             }
         }
@@ -1036,17 +1255,15 @@ fn apply_quic(
         _ => {}
     }
 
-    if let Some(quic) = node.quic_mut()
-        && let Some(disabled) = yaml_bool_alias(mapping, QUIC_DISABLE_MTU_DISCOVERY_KEYS)?
-    {
-        quic.disable_mtu_discovery = disabled;
-    }
-    if let Some(mtu) = yaml_u64_alias(mapping, QUIC_MTU_KEYS)? {
-        let mtu = u16::try_from(mtu).map_err(|_| "QUIC MTU is invalid")?;
-        if !(1200..=65527).contains(&mtu) {
-            return Err("QUIC MTU is invalid");
+    if let Some(quic) = node.quic_mut() {
+        if let Some(disabled) = yaml_bool_alias(mapping, QUIC_DISABLE_MTU_DISCOVERY_KEYS)? {
+            quic.disable_mtu_discovery = disabled;
         }
-        if let Some(quic) = node.quic_mut() {
+        if let Some(mtu) = yaml_u64_alias(mapping, QUIC_MTU_KEYS)? {
+            let mtu = u16::try_from(mtu).map_err(|_| "QUIC MTU is invalid")?;
+            if !(1200..=65527).contains(&mtu) {
+                return Err("QUIC MTU is invalid");
+            }
             quic.mtu = Some(mtu);
         }
     }
@@ -1074,8 +1291,18 @@ fn validate_imported_node(node: &Node) -> Result<(), &'static str> {
         OutboundConfig::AnyTls(config) => {
             nonempty(config.password.as_ref())?;
         }
+        OutboundConfig::ShadowTls(config) => {
+            nonempty(config.password.as_ref())?;
+        }
         OutboundConfig::Snell(config) => {
             nonempty(config.psk.as_ref())?;
+        }
+        OutboundConfig::WireGuard(config) => {
+            nonempty(config.private_key.as_ref())?;
+            nonempty(config.public_key.as_ref())?;
+            if config.local_address.is_empty() {
+                return Err("WireGuard requires local_address");
+            }
         }
         _ => {}
     }

@@ -126,7 +126,7 @@ pub(crate) async fn wrap_after_tls(
     stream: Box<dyn AsyncReadWrite>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     match node.transport().unwrap().transport.as_str() {
-        "" | "tcp" => Ok(stream), // raw TCP/TLS
+        "" | "tcp" | "quic" => Ok(stream), // raw TCP/TLS or QUIC stream already established
         #[cfg(feature = "rprx")]
         "ws" if node.protocol() == honk_config::types::NodeProtocol::VMess => {
             wrap_ws(node, ws_close_wire::WsCloseWire::new(stream), false).await
@@ -152,6 +152,31 @@ pub(crate) async fn maybe_tls_wrap(
     tcp: Option<TcpStream>,
     connect_timeout: std::time::Duration,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    if node
+        .transport()
+        .is_some_and(|transport| transport.transport == "quic")
+    {
+        anyhow::ensure!(
+            tcp.is_none(),
+            "node '{}': QUIC transport cannot reuse a supplied TCP stream",
+            node.name
+        );
+        return connect_quic_stream(node, connect_timeout).await;
+    }
+    if let Some(sudoku) = node
+        .transport()
+        .and_then(|transport| transport.sudoku_mask.as_ref())
+    {
+        let tls = node.tls().unwrap();
+        validate_stream_options(node)?;
+        let mut observed = connect_observed_tcp(node, tcp, connect_timeout).await?;
+        observed.activate();
+        crate::runtime::flow_observation::milestone(
+            crate::runtime::flow_observation::Milestone::TransportReady,
+        );
+        let masked = super::sudoku_mask::wrap_client_stream(sudoku, Box::new(observed))?;
+        return wrap_carrier_security(node, masked, tls, true, connect_timeout, true).await;
+    }
     match maybe_tls_wrap_concrete(node, tcp, connect_timeout).await? {
         MaybeTls::Tls(stream) => Ok(Box::new(crate::tls::TlsBatchStream::new(stream))),
         MaybeTls::Plain(stream) => Ok(stream),
@@ -169,16 +194,169 @@ pub(crate) enum MaybeTls {
 /// Run the protocol validator when the node sets a TLS ALPN or WebSocket
 /// headers, for both the physical and the tunneled TLS path.
 fn validate_stream_options(node: &Node) -> anyhow::Result<()> {
-    if node.tls().is_some_and(|tls| !tls.alpn.is_empty())
+    if node
+        .tls()
+        .is_some_and(|tls| !tls.alpn.is_empty() || !tls.key_exchange_groups.is_empty())
         || node.transport().is_some_and(|transport| {
             !transport.ws_headers.is_empty()
                 || transport.ws_max_early_data > 0
                 || transport.ws_early_data_header.is_some()
+                || transport.sudoku_mask.is_some()
         })
     {
         node.validate_protocol()?;
     }
     Ok(())
+}
+
+fn validate_xhttp_alpn(node: &Node, selected: Option<&[u8]>) -> anyhow::Result<()> {
+    if !node.is_xhttp() {
+        return Ok(());
+    }
+    let alpn = &node.tls().unwrap().alpn;
+    if alpn.is_empty() || alpn.iter().all(|a| a == "h2") {
+        anyhow::ensure!(selected == Some(b"h2"), "XHTTP requires negotiated h2 ALPN");
+    } else if alpn.iter().all(|a| a == "http/1.1") {
+        anyhow::ensure!(
+            matches!(selected, Some(b"http/1.1") | None),
+            "XHTTP requires negotiated http/1.1 ALPN"
+        );
+    } else {
+        anyhow::ensure!(
+            matches!(selected, Some(b"h2" | b"http/1.1") | None),
+            "XHTTP requires negotiated h2 or http/1.1 ALPN"
+        );
+    }
+    Ok(())
+}
+
+async fn connect_quic_stream(
+    node: &Node,
+    connect_timeout: std::time::Duration,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    let tls = node.tls().unwrap();
+    node.validate_protocol()?;
+    let alpn_refs: Vec<&[u8]> = tls.alpn.iter().map(String::as_bytes).collect();
+    let client_cfg = crate::quic::client_config(node, &alpn_refs, Default::default()).await?;
+    let server_name = node.tls_server_name();
+    let resolution = crate::bootstrap::resolve(node.host());
+    let (resolved, selection) =
+        crate::runtime::flow_observation::observe_resolution(resolution).await;
+    let addrs: Vec<std::net::SocketAddr> = resolved
+        .map_err(|e| anyhow::anyhow!("resolve {}:{}: {e}", node.host(), node.port))?
+        .into_iter()
+        .map(|ip| std::net::SocketAddr::new(ip, node.port))
+        .collect();
+    anyhow::ensure!(
+        !addrs.is_empty(),
+        "resolve {}:{}: no addresses",
+        node.host(),
+        node.port
+    );
+
+    let (conn, endpoint) = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
+        let dial_config = client_cfg.clone();
+        let server_name = server_name.clone();
+        let selection = selection.as_ref();
+        async move {
+            let endpoint = crate::quic::client_endpoint(server_addr.is_ipv6())?;
+            if let Some(selection) = selection {
+                selection.selected_ip(server_addr.ip());
+            }
+            let connecting = endpoint.connect_with(dial_config, server_addr, &server_name)?;
+            let conn = tokio::time::timeout(connect_timeout, connecting)
+                .await
+                .map_err(|_| anyhow::anyhow!("QUIC connect to {server_addr} timed out"))??;
+            Ok::<_, anyhow::Error>((conn, endpoint))
+        }
+    })
+    .await
+    .ok_or_else(|| anyhow::anyhow!("resolve {}:{}: no addresses", node.host(), node.port))??;
+
+    crate::runtime::flow_observation::milestone(
+        crate::runtime::flow_observation::Milestone::TransportReady,
+    );
+    let (send, recv) = tokio::time::timeout(connect_timeout, conn.open_bi())
+        .await
+        .map_err(|_| anyhow::anyhow!("QUIC open_bi timed out"))??;
+    let close_conn = conn.clone();
+    let close_ep = endpoint;
+    Ok(Box::new(
+        crate::quic::QuicBiStream::new(send, recv).with_on_drop(move || {
+            close_conn.close(quinn::VarInt::from_u32(0), b"stream closed");
+            close_ep.close(quinn::VarInt::from_u32(0), b"endpoint closed");
+        }),
+    ))
+}
+
+async fn connect_observed_tcp(
+    node: &Node,
+    tcp: Option<TcpStream>,
+    connect_timeout: std::time::Duration,
+) -> anyhow::Result<ObservedTcp> {
+    let tcp = match tcp {
+        Some(tcp) => {
+            if let Some(observer) = crate::runtime::flow_observation::current() {
+                observer.publish(
+                    crate::runtime::flow_observation::FlowEvent::TransportAttached {
+                        server_addr: tcp.peer_addr().ok(),
+                        resolution_location:
+                            crate::runtime::flow_observation::ResolutionLocation::Unknown,
+                    },
+                );
+            }
+            tcp
+        }
+        None => {
+            let addr = format!("{}:{}", node.host(), node.port);
+            crate::util::connect_proxy(&addr, connect_timeout).await?
+        }
+    };
+    Ok(ObservedTcp::new(tcp))
+}
+
+async fn wrap_carrier_security(
+    node: &Node,
+    carrier: Box<dyn AsyncReadWrite>,
+    tls: &honk_config::node::TlsOptions,
+    reality_key_shares: bool,
+    connect_timeout: std::time::Duration,
+    allow_ech_discovery: bool,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    if let Some(reality) = crate::reality::parse_reality_config(node)? {
+        let alpn = if node.is_xhttp() {
+            match tls.alpn.first().map(String::as_str) {
+                Some("http/1.1") => Some(b"\x08http/1.1".as_slice()),
+                _ => Some(b"\x02h2".as_slice()),
+            }
+        } else {
+            None
+        };
+        let handshake = crate::reality::reality_connect_with_key_shares(
+            carrier,
+            &reality,
+            crate::tls::chrome_mode(),
+            reality_key_shares,
+            alpn,
+        );
+        let tls_stream = tokio::time::timeout(connect_timeout * 3, handshake)
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "REALITY setup timeout")
+            })??;
+        return Ok(Box::new(crate::tls::BatchRead::new(tls_stream)));
+    }
+    if tls.enabled {
+        let connector = crate::tls::build_connector(node)?;
+        let server_name = node.tls_server_name();
+        if !allow_ech_discovery && connector.discovers_ech(&server_name) {
+            return Err(crate::proxy::TunnelUnsupported("tls ech discovery").into());
+        }
+        let tls_stream = connector.connect(&server_name, carrier).await?;
+        validate_xhttp_alpn(node, tls_stream.ssl().selected_alpn_protocol())?;
+        return Ok(Box::new(crate::tls::BatchRead::new(tls_stream)));
+    }
+    Ok(carrier)
 }
 
 pub(crate) async fn maybe_tls_wrap_concrete(
@@ -275,20 +453,7 @@ pub(crate) async fn maybe_tls_wrap_concrete(
         let server_name = node.tls_server_name();
         let mut tls_stream = connector.connect(&server_name, tcp).await?;
         if node.is_xhttp() {
-            let selected = tls_stream.ssl().selected_alpn_protocol();
-            if tls.alpn.is_empty() || tls.alpn.iter().all(|a| a == "h2") {
-                anyhow::ensure!(selected == Some(b"h2"), "XHTTP requires negotiated h2 ALPN");
-            } else if tls.alpn.iter().all(|a| a == "http/1.1") {
-                anyhow::ensure!(
-                    matches!(selected, Some(b"http/1.1") | None),
-                    "XHTTP requires negotiated http/1.1 ALPN"
-                );
-            } else {
-                anyhow::ensure!(
-                    matches!(selected, Some(b"h2" | b"http/1.1") | None),
-                    "XHTTP requires negotiated h2 or http/1.1 ALPN"
-                );
-            }
+            validate_xhttp_alpn(node, tls_stream.ssl().selected_alpn_protocol())?;
         }
         tls_stream.get_mut().activate();
         crate::runtime::flow_observation::milestone(
@@ -312,42 +477,34 @@ pub(crate) async fn wrap_tunnel(
     carrier: Box<dyn AsyncReadWrite>,
     options: crate::proxy::TunnelDialOptions,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    // XHTTP needs a node-owned pool of physical H2 carriers.
+    // XHTTP needs a node-owned pool of physical H2 carriers; QUIC is datagram-based.
     if node.is_xhttp() {
         return Err(crate::proxy::TunnelUnsupported("xhttp").into());
+    }
+    if node
+        .transport()
+        .is_some_and(|transport| transport.transport == "quic")
+    {
+        return Err(crate::proxy::TunnelUnsupported("quic").into());
     }
     let (Some(tls), Some(transport)) = (node.tls(), node.transport()) else {
         return Err(crate::proxy::TunnelUnsupported(node.protocol().as_str()).into());
     };
     validate_stream_options(node)?;
-    let stream: Box<dyn AsyncReadWrite> =
-        if let Some(reality) = crate::reality::parse_reality_config(node)? {
-            let handshake = crate::reality::reality_connect_with_key_shares(
-                carrier,
-                &reality,
-                crate::tls::chrome_mode(),
-                options.reality_key_shares,
-                None,
-            );
-            let tls_stream = tokio::time::timeout(options.connect_timeout * 3, handshake)
-                .await
-                .map_err(|_| {
-                    std::io::Error::new(std::io::ErrorKind::TimedOut, "REALITY setup timeout")
-                })??;
-            Box::new(crate::tls::BatchRead::new(tls_stream))
-        } else if tls.enabled {
-            let connector = crate::tls::build_connector(node)?;
-            let server_name = node.tls_server_name();
-            // Discovery would send this hop's server name to the local
-            // resolver, outside the tunnel.
-            if connector.discovers_ech(&server_name) {
-                return Err(crate::proxy::TunnelUnsupported("tls ech discovery").into());
-            }
-            let tls_stream = connector.connect(&server_name, carrier).await?;
-            Box::new(crate::tls::BatchRead::new(tls_stream))
-        } else {
-            carrier
-        };
+    let carrier = if let Some(sudoku) = transport.sudoku_mask.as_ref() {
+        super::sudoku_mask::wrap_client_stream(sudoku, carrier)?
+    } else {
+        carrier
+    };
+    let stream = wrap_carrier_security(
+        node,
+        carrier,
+        tls,
+        options.reality_key_shares,
+        options.connect_timeout,
+        false,
+    )
+    .await?;
     if transport.transport == "ws" {
         return wrap_ws(node, stream, true).await;
     }
@@ -577,9 +734,9 @@ async fn wrap_ws<S: WsCarrier>(
 }
 
 #[derive(Debug)]
-struct PrependStream<S> {
-    head: Bytes,
-    inner: S,
+pub(crate) struct PrependStream<S> {
+    pub(crate) head: Bytes,
+    pub(crate) inner: S,
 }
 
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for PrependStream<S> {
@@ -628,15 +785,76 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PrependStream<S
     }
 }
 
+pub(crate) struct Http1Head {
+    pub(crate) status_line: String,
+    pub(crate) status_code: u16,
+    pub(crate) header_lines: Vec<String>,
+    pub(crate) trailing: Bytes,
+}
+
+/// Read an HTTP/1.x status line and headers capped at 16 KiB, returning any trailing bytes.
+pub(crate) async fn read_http1_head(
+    stream: &mut Box<dyn AsyncReadWrite>,
+    label: &str,
+) -> anyhow::Result<Http1Head> {
+    use tokio::io::AsyncReadExt;
+
+    const MAX_HTTP1_HEAD: usize = 16 * 1024;
+    let mut head = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).await?;
+        anyhow::ensure!(n > 0, "{label} peer closed before response headers");
+        head.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            let header_end = pos + 4;
+            anyhow::ensure!(
+                header_end <= MAX_HTTP1_HEAD,
+                "{label} response header exceeds 16 KiB limit"
+            );
+            break header_end;
+        }
+        anyhow::ensure!(
+            head.len() < MAX_HTTP1_HEAD,
+            "{label} response header exceeds 16 KiB limit"
+        );
+    };
+
+    let head_str = std::str::from_utf8(&head[..header_end])
+        .map_err(|_| anyhow::anyhow!("{label} response header is not valid UTF-8"))?;
+    let mut lines = head_str.split("\r\n");
+    let status_line = lines.next().unwrap_or("").to_owned();
+    let mut status_parts = status_line.split_whitespace();
+    let version = status_parts.next().unwrap_or("");
+    let code_str = status_parts.next().unwrap_or("");
+    anyhow::ensure!(
+        matches!(version, "HTTP/1.1" | "HTTP/1.0"),
+        "{label} unexpected HTTP version"
+    );
+    let status_code: u16 = code_str
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{label} invalid HTTP status code"))?;
+    let header_lines = lines
+        .take_while(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let trailing = Bytes::copy_from_slice(&head[header_end..]);
+    Ok(Http1Head {
+        status_line,
+        status_code,
+        header_lines,
+        trailing,
+    })
+}
+
 /// Upgrade an already-connected stream via V2Ray/sing-box HTTPUpgrade (`101`),
 /// then pass the raw TCP/TLS byte stream directly to the inner protocol.
 async fn wrap_httpupgrade(
     node: &Node,
     mut stream: Box<dyn AsyncReadWrite>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
-    const MAX_HTTPUPGRADE_HEAD: usize = 16 * 1024;
     let transport = node.transport().unwrap();
     let ws_path = transport.ws_path.as_deref().unwrap_or("/");
     let slash = if ws_path.starts_with('/') { "" } else { "/" };
@@ -666,43 +884,15 @@ async fn wrap_httpupgrade(
     stream.write_all(req.as_bytes()).await?;
     stream.flush().await?;
 
-    let mut head = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
-    let header_end = loop {
-        let n = stream.read(&mut chunk).await?;
-        anyhow::ensure!(n > 0, "HTTPUpgrade peer closed before 101 response");
-        head.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
-            let header_end = pos + 4;
-            anyhow::ensure!(
-                header_end <= MAX_HTTPUPGRADE_HEAD,
-                "HTTPUpgrade response header exceeds 16 KiB limit"
-            );
-            break header_end;
-        }
-        anyhow::ensure!(
-            head.len() < MAX_HTTPUPGRADE_HEAD,
-            "HTTPUpgrade response header exceeds 16 KiB limit"
-        );
-    };
-
-    let head_str = std::str::from_utf8(&head[..header_end])
-        .map_err(|_| anyhow::anyhow!("HTTPUpgrade response header is not valid UTF-8"))?;
-    let mut lines = head_str.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let mut status_parts = status_line.split_whitespace();
-    let version = status_parts.next().unwrap_or("");
-    let code = status_parts.next().unwrap_or("");
+    let head = read_http1_head(&mut stream, "HTTPUpgrade").await?;
     anyhow::ensure!(
-        matches!(version, "HTTP/1.1" | "HTTP/1.0") && code == "101",
-        "HTTPUpgrade unexpected status: {status_line}"
+        head.status_code == 101,
+        "HTTPUpgrade unexpected status: {}",
+        head.status_line
     );
     let mut has_conn_upgrade = false;
     let mut has_upgrade_ws = false;
-    for line in lines {
-        if line.is_empty() {
-            break;
-        }
+    for line in &head.header_lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
@@ -723,9 +913,8 @@ async fn wrap_httpupgrade(
         "HTTPUpgrade response missing Upgrade: websocket / Connection: Upgrade"
     );
 
-    let trailing = Bytes::copy_from_slice(&head[header_end..]);
     Ok(Box::new(PrependStream {
-        head: trailing,
+        head: head.trailing,
         inner: stream,
     }))
 }

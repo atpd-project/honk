@@ -566,15 +566,14 @@ fn test_vmess_invalid_links_rejected() {
 
 #[test]
 fn test_removed_protocol_links_rejected() {
-    // ssr/trojan-go/http(s) support was removed; the links now fail as
-    // unknown protocols (hard error in config files, skipped with a
-    // warning in subscriptions).
+    // ssr/trojan-go/unsupported schemes fail as unknown protocols (hard
+    // error in config files, skipped with a warning in subscriptions).
     let ssr_link = format!("ssr://{}", b64("example.com:443:origin:none:plain:cHc"));
     for link in [
         ssr_link.as_str(),
         "trojan-go://pw@example.com:443",
-        "http://proxy.example.com:8080",
-        "https://user:pass@proxy.example.com:8443",
+        "brook://proxy.example.com:8080",
+        "ssh://user:pass@proxy.example.com:22",
     ] {
         let err = Node::from_share_link(link).unwrap_err();
         assert!(matches!(err, honk_config::ConfigError::UnknownProtocol(_)));
@@ -2850,4 +2849,49 @@ fn detailed_share_link_validation_preserves_intrinsic_cause() {
             .to_string()
             .contains("VLESS flow requires TLS or REALITY")
     );
+}
+
+#[test]
+fn http_and_https_share_links_parse_auth_tls_and_options() {
+    let http = Node::from_share_link(
+        "http://user%40a:p%3Ass@proxy.example?resolveHostname=1&httpVersion=http1",
+    )
+    .unwrap();
+    assert_eq!(http.protocol(), honk_config::types::NodeProtocol::Http);
+    assert_eq!(http.port, 80);
+    let cfg = http.http().unwrap();
+    assert_eq!(cfg.username.as_deref(), Some("user@a"));
+    assert_eq!(cfg.password.as_deref(), Some("p:ss"));
+    assert!(!cfg.tls.enabled);
+    assert!(cfg.resolve_hostname);
+    assert_eq!(cfg.http_version.as_deref(), Some("http/1.1"));
+
+    let https = Node::from_share_link(
+        "https://alice:secret@edge.example:8443?sni=cdn.example&alpn=h2&httpVersion=2",
+    )
+    .unwrap();
+    assert_eq!(https.protocol(), honk_config::types::NodeProtocol::Http);
+    assert_eq!(https.port, 8443);
+    let cfg = https.http().unwrap();
+    assert!(cfg.tls.enabled);
+    assert_eq!(cfg.tls.sni.as_deref(), Some("cdn.example"));
+    assert_eq!(cfg.tls.alpn, ["h2"]);
+    assert_eq!(cfg.http_version.as_deref(), Some("h2"));
+}
+
+#[test]
+fn naive_share_links_parse_credentials_tls_padding_and_concurrency() {
+    let naive = Node::from_share_link(
+        "naive+https://bob:pass@naive.example:443?sni=edge.example&padding=0&insecure-concurrency=4",
+    )
+    .unwrap();
+    assert_eq!(naive.protocol(), honk_config::types::NodeProtocol::Naive);
+    let cfg = naive.naive().unwrap();
+    assert_eq!(cfg.username.as_deref(), Some("bob"));
+    assert_eq!(cfg.password.as_deref(), Some("pass"));
+    assert!(cfg.tls.enabled);
+    assert_eq!(cfg.tls.sni.as_deref(), Some("edge.example"));
+    assert_eq!(cfg.padding, Some(false));
+    assert!(!cfg.padding_enabled());
+    assert_eq!(cfg.insecure_concurrency, Some(4));
 }

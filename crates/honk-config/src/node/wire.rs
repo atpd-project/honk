@@ -13,10 +13,10 @@ use crate::options::vocab::{coalesce_equal, optional_flow, packet_network};
 use crate::types::NodeProtocol;
 
 use super::{
-    AnyTlsConfig, Hysteria2Config, JuicityConfig, MultiplexOptions, Node, OutboundConfig,
-    QuicOptions, ShadowsocksConfig, SnellConfig, Socks5Config, StreamTransportOptions, TlsOptions,
-    TrojanConfig, TrojanShadowsocksConfig, TuicConfig, VlessConfig, VlessMultiplex,
-    VlessUdpEncoding, VmessConfig,
+    AnyTlsConfig, HttpConfig, Hysteria2Config, JuicityConfig, MultiplexOptions, NaiveConfig, Node,
+    OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config,
+    StreamTransportOptions, TlsOptions, TrojanConfig, TrojanShadowsocksConfig, TuicConfig,
+    VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -110,11 +110,15 @@ struct FlatNode {
     #[serde(default, deserialize_with = "deserialize_xhttp")]
     xhttp: Option<super::XhttpOptions>,
     #[serde(default)]
+    sudoku_mask: Option<super::SudokuMaskOptions>,
+    #[serde(default)]
     tls: bool,
     #[serde(default)]
     sni: Option<String>,
     #[serde(default)]
     tls_alpn: Vec<String>,
+    #[serde(default)]
+    tls_key_exchange_groups: Vec<String>,
     #[serde(default)]
     skip_cert_verify: bool,
     #[serde(default)]
@@ -228,6 +232,38 @@ struct FlatNode {
     #[serde(default)]
     snell_obfs_uri: Option<String>,
     #[serde(default)]
+    snell_quic_proxy: Option<bool>,
+    #[serde(default)]
+    http_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    http_version: Option<String>,
+    #[serde(default)]
+    http_resolve_hostname: bool,
+    #[serde(default)]
+    naive_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    naive_insecure_concurrency: Option<u8>,
+    #[serde(default)]
+    naive_padding: Option<bool>,
+    #[serde(default)]
+    shadowtls_version: Option<u8>,
+    #[serde(default)]
+    shadowtls_strict_mode: Option<bool>,
+    #[serde(default)]
+    wg_private_key: Option<String>,
+    #[serde(default)]
+    wg_public_key: Option<String>,
+    #[serde(default)]
+    wg_preshared_key: Option<String>,
+    #[serde(default)]
+    wg_local_address: Vec<String>,
+    #[serde(default)]
+    wg_mtu: Option<u16>,
+    #[serde(default)]
+    wg_reserved: Option<[u8; 3]>,
+    #[serde(default)]
+    wg_persistent_keepalive: Option<u16>,
+    #[serde(default)]
     hops: Vec<String>,
     #[serde(default)]
     mark: Option<u32>,
@@ -316,6 +352,9 @@ impl FlatNode {
                 | NodeProtocol::Tuic
                 | NodeProtocol::Juicity
                 | NodeProtocol::AnyTLS
+                | NodeProtocol::Http
+                | NodeProtocol::Naive
+                | NodeProtocol::ShadowTls
         );
         let reality = matches!(
             self.protocol,
@@ -376,6 +415,8 @@ impl FlatNode {
                     || !matches!(
                         self.protocol,
                         NodeProtocol::Socks5
+                            | NodeProtocol::Http
+                            | NodeProtocol::Naive
                             | NodeProtocol::Trojan
                             | NodeProtocol::VLess
                             | NodeProtocol::Hysteria2
@@ -393,6 +434,7 @@ impl FlatNode {
                         | NodeProtocol::Block
                         | NodeProtocol::Chain
                         | NodeProtocol::Tailscale
+                        | NodeProtocol::WireGuard
                 ),
             password
         );
@@ -498,6 +540,7 @@ impl FlatNode {
                         | NodeProtocol::VLess
                         | NodeProtocol::AnyTLS
                         | NodeProtocol::Snell
+                        | NodeProtocol::WireGuard
                 ),
             network
         );
@@ -510,6 +553,7 @@ impl FlatNode {
             ws_early_data_header
         );
         strip!(self.grpc_service.is_some() && !stream, grpc_service);
+        strip!(self.sudoku_mask.is_some() && !stream, sudoku_mask);
 
         let hy2 = self.protocol == NodeProtocol::Hysteria2;
         strip!(self.hy2_auth.is_some() && !hy2, hy2_auth);
@@ -609,6 +653,48 @@ impl FlatNode {
         strip!(self.snell_obfs.is_some() && !snell, snell_obfs);
         strip!(self.snell_obfs_host.is_some() && !snell, snell_obfs_host);
         strip!(self.snell_obfs_uri.is_some() && !snell, snell_obfs_uri);
+        strip!(self.snell_quic_proxy.is_some() && !snell, snell_quic_proxy);
+
+        let http = self.protocol == NodeProtocol::Http;
+        strip!(!self.http_headers.is_empty() && !http, http_headers);
+        strip!(self.http_version.is_some() && !http, http_version);
+        strip!(self.http_resolve_hostname && !http, http_resolve_hostname);
+
+        let naive = self.protocol == NodeProtocol::Naive;
+        strip!(!self.naive_headers.is_empty() && !naive, naive_headers);
+        strip!(
+            self.naive_insecure_concurrency.is_some() && !naive,
+            naive_insecure_concurrency
+        );
+        strip!(self.naive_padding.is_some() && !naive, naive_padding);
+
+        let shadowtls = self.protocol == NodeProtocol::ShadowTls;
+        strip!(
+            self.shadowtls_version.is_some() && !shadowtls,
+            shadowtls_version
+        );
+        strip!(
+            self.shadowtls_strict_mode.is_some() && !shadowtls,
+            shadowtls_strict_mode
+        );
+
+        let wireguard = self.protocol == NodeProtocol::WireGuard;
+        strip!(self.wg_private_key.is_some() && !wireguard, wg_private_key);
+        strip!(self.wg_public_key.is_some() && !wireguard, wg_public_key);
+        strip!(
+            self.wg_preshared_key.is_some() && !wireguard,
+            wg_preshared_key
+        );
+        strip!(
+            !self.wg_local_address.is_empty() && !wireguard,
+            wg_local_address
+        );
+        strip!(self.wg_mtu.is_some() && !wireguard, wg_mtu);
+        strip!(self.wg_reserved.is_some() && !wireguard, wg_reserved);
+        strip!(
+            self.wg_persistent_keepalive.is_some() && !wireguard,
+            wg_persistent_keepalive
+        );
 
         if !dropped.is_empty() {
             diagnostics.push(DetailedDiagnostic::warning(
@@ -640,6 +726,7 @@ impl FlatNode {
             reality_cipher_suites: std::mem::take(&mut self.reality_cipher_suites),
             pin_sha256: self.tls_pin_sha256.take(),
             alpn: std::mem::take(&mut self.tls_alpn),
+            key_exchange_groups: std::mem::take(&mut self.tls_key_exchange_groups),
         }
     }
 
@@ -653,6 +740,7 @@ impl FlatNode {
             ws_early_data_header: self.ws_early_data_header.take(),
             grpc_service: self.grpc_service.take(),
             xhttp: self.xhttp.take(),
+            sudoku_mask: self.sudoku_mask.take(),
         }
     }
 
@@ -937,8 +1025,60 @@ impl FlatNode {
                     obfs: flat.snell_obfs.take(),
                     obfs_host: flat.snell_obfs_host.take(),
                     obfs_uri: flat.snell_obfs_uri.take(),
+                    quic_proxy: flat.snell_quic_proxy.unwrap_or(false),
                 })
             }
+            NodeProtocol::Http => {
+                let tls = flat.take_tls();
+                let mut config = HttpConfig {
+                    username: flat.username.take(),
+                    password: flat.password.take(),
+                    tls,
+                    headers: std::mem::take(&mut flat.http_headers),
+                    http_version: flat.http_version.take(),
+                    resolve_hostname: flat.http_resolve_hostname,
+                };
+                config.normalize().map_err(|(field, message)| {
+                    semantic_error(source, setting.clone().field(field), message)
+                })?;
+                OutboundConfig::Http(config)
+            }
+            NodeProtocol::Naive => {
+                let mut tls = flat.take_tls();
+                tls.enabled = true;
+                let mut config = NaiveConfig {
+                    username: flat.username.take(),
+                    password: flat.password.take(),
+                    tls,
+                    headers: std::mem::take(&mut flat.naive_headers),
+                    insecure_concurrency: flat.naive_insecure_concurrency,
+                    padding: flat.naive_padding,
+                };
+                config.normalize().map_err(|(field, message)| {
+                    semantic_error(source, setting.clone().field(field), message)
+                })?;
+                OutboundConfig::Naive(config)
+            }
+            NodeProtocol::ShadowTls => {
+                let mut tls = flat.take_tls();
+                tls.enabled = true;
+                OutboundConfig::ShadowTls(ShadowTlsConfig {
+                    version: flat.shadowtls_version,
+                    password: flat.password.take(),
+                    tls,
+                    strict_mode: flat.shadowtls_strict_mode.unwrap_or(false),
+                })
+            }
+            NodeProtocol::WireGuard => OutboundConfig::WireGuard(WireGuardConfig {
+                private_key: flat.wg_private_key.take(),
+                public_key: flat.wg_public_key.take(),
+                preshared_key: flat.wg_preshared_key.take(),
+                local_address: std::mem::take(&mut flat.wg_local_address),
+                mtu: flat.wg_mtu,
+                reserved: flat.wg_reserved,
+                persistent_keepalive: flat.wg_persistent_keepalive,
+                network: flat.network.take(),
+            }),
             NodeProtocol::Direct => OutboundConfig::Direct,
             NodeProtocol::Block => OutboundConfig::Block,
             NodeProtocol::Chain => {
@@ -951,6 +1091,13 @@ impl FlatNode {
                 source,
                 setting.clone().field("tls_alpn"),
                 "TLS ALPN requires a TLS-capable protocol",
+            ));
+        }
+        if !flat.tls_key_exchange_groups.is_empty() {
+            return Err(semantic_error(
+                source,
+                setting.clone().field("tls_key_exchange_groups"),
+                "TLS key_exchange_groups requires a TLS-capable protocol",
             ));
         }
         let mut node = Node {
@@ -1015,10 +1162,14 @@ struct WireOptions<'a> {
     transport: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     xhttp: Option<&'a super::XhttpOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sudoku_mask: Option<&'a super::SudokuMaskOptions>,
     tls: bool,
     sni: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls_alpn: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls_key_exchange_groups: Option<&'a [String]>,
     skip_cert_verify: bool,
     ech_enabled: bool,
     ech_config: Option<&'a str>,
@@ -1097,6 +1248,38 @@ struct WireOptions<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     snell_obfs_uri: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    snell_quic_proxy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_headers: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_version: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_resolve_hostname: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    naive_headers: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    naive_insecure_concurrency: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    naive_padding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shadowtls_version: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shadowtls_strict_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wg_private_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wg_public_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wg_preshared_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wg_local_address: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wg_mtu: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wg_reserved: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wg_persistent_keepalive: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     hops: Option<&'a [String]>,
     mark: Option<u32>,
     tags: &'a [String],
@@ -1111,6 +1294,8 @@ impl<'a> WireOptions<'a> {
         self.tls = tls.enabled;
         self.sni = tls.sni.as_deref();
         self.tls_alpn = (!tls.alpn.is_empty()).then_some(tls.alpn.as_slice());
+        self.tls_key_exchange_groups =
+            (!tls.key_exchange_groups.is_empty()).then_some(tls.key_exchange_groups.as_slice());
         self.skip_cert_verify = tls.skip_cert_verify;
         self.ech_enabled = tls.ech_enabled;
         self.ech_config = tls.ech_config.as_deref();
@@ -1134,6 +1319,7 @@ impl<'a> WireOptions<'a> {
         self.ws_early_data_header = transport.ws_early_data_header.as_deref();
         self.grpc_service = transport.grpc_service.as_deref();
         self.xhttp = transport.xhttp.as_ref();
+        self.sudoku_mask = transport.sudoku_mask.as_ref();
     }
 
     fn from_node(node: &'a Node) -> Self {
@@ -1276,6 +1462,40 @@ impl<'a> WireOptions<'a> {
                 wire.snell_obfs = config.obfs.as_deref();
                 wire.snell_obfs_host = config.obfs_host.as_deref();
                 wire.snell_obfs_uri = config.obfs_uri.as_deref();
+                wire.snell_quic_proxy = config.quic_proxy.then_some(true);
+                wire.network = config.network.as_deref();
+            }
+            OutboundConfig::Http(config) => {
+                wire.username = config.username.as_deref();
+                wire.password = config.password.as_deref();
+                wire.http_headers = (!config.headers.is_empty()).then_some(&config.headers);
+                wire.http_version = config.http_version.as_deref();
+                wire.http_resolve_hostname = config.resolve_hostname.then_some(true);
+                wire.set_tls(&config.tls);
+            }
+            OutboundConfig::Naive(config) => {
+                wire.username = config.username.as_deref();
+                wire.password = config.password.as_deref();
+                wire.naive_headers = (!config.headers.is_empty()).then_some(&config.headers);
+                wire.naive_insecure_concurrency = config.insecure_concurrency;
+                wire.naive_padding = config.padding;
+                wire.set_tls(&config.tls);
+            }
+            OutboundConfig::ShadowTls(config) => {
+                wire.password = config.password.as_deref();
+                wire.shadowtls_version = config.version;
+                wire.shadowtls_strict_mode = config.strict_mode.then_some(true);
+                wire.set_tls(&config.tls);
+            }
+            OutboundConfig::WireGuard(config) => {
+                wire.wg_private_key = config.private_key.as_deref();
+                wire.wg_public_key = config.public_key.as_deref();
+                wire.wg_preshared_key = config.preshared_key.as_deref();
+                wire.wg_local_address =
+                    (!config.local_address.is_empty()).then_some(&config.local_address);
+                wire.wg_mtu = config.mtu;
+                wire.wg_reserved = config.reserved;
+                wire.wg_persistent_keepalive = config.persistent_keepalive;
                 wire.network = config.network.as_deref();
             }
             OutboundConfig::Chain(config) => wire.hops = Some(&config.hops),

@@ -389,7 +389,9 @@ impl ShadowsocksHandler {
 
     fn uses_transport_wrap(node: &Node) -> bool {
         let config = node.shadowsocks().unwrap();
-        config.tls.enabled || !matches!(config.transport.transport.as_str(), "" | "tcp")
+        config.tls.enabled
+            || config.transport.sudoku_mask.is_some()
+            || !matches!(config.transport.transport.as_str(), "" | "tcp")
     }
 
     fn validate_dial_config(config: &ShadowsocksConfig) -> anyhow::Result<()> {
@@ -400,7 +402,7 @@ impl ShadowsocksHandler {
         } else {
             CipherConf::for_method(method)?;
         }
-        supported_simple_obfs(config)?;
+        supported_plugin(config)?;
         Ok(())
     }
 
@@ -465,7 +467,7 @@ impl ShadowsocksHandler {
                 super::transport::prepare_transport(node, runtime, tcp, connect_timeout).await?;
             preparation.commit()?;
             return handler
-                .start_node_relay(node, carrier, target, target_domain)
+                .start_node_relay(node, carrier, target, target_domain, connect_timeout)
                 .await;
         }
         let server = match tcp {
@@ -480,7 +482,7 @@ impl ShadowsocksHandler {
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
         handler
-            .start_node_relay(node, server, target, target_domain)
+            .start_node_relay(node, server, target, target_domain, connect_timeout)
             .await
     }
 
@@ -611,18 +613,19 @@ impl ShadowsocksHandler {
         server: S,
         target: SocketAddr,
         target_domain: Option<&str>,
+        connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
         let config = node.shadowsocks().unwrap();
         let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
         let password = config.password.as_deref().unwrap_or("");
-        let obfs = supported_simple_obfs(config)?;
+        let plugin = supported_plugin(config)?;
         let header = addr::encode_address(target, target_domain)?;
-        match obfs {
-            None => {
+        match plugin {
+            ShadowsocksPlugin::None => {
                 self.start_relay(method, password, server, header, target, target_domain)
                     .await
             }
-            Some(obfs) => {
+            ShadowsocksPlugin::SimpleObfs(obfs) => {
                 let host = obfs.host.unwrap_or_else(|| node.host().to_string());
                 let wrapped: Box<dyn AsyncReadWrite> = match obfs.mode {
                     SimpleObfsMode::Http => Box::new(HttpObfs::new(server, host, node.port)?),
@@ -631,20 +634,35 @@ impl ShadowsocksHandler {
                 self.start_relay(method, password, wrapped, header, target, target_domain)
                     .await
             }
+            ShadowsocksPlugin::ShadowTls(shadow_tls) => {
+                let host = shadow_tls
+                    .host
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| node.host());
+                let wrapped = super::shadow_tls::wrap_shadow_tls_plugin(
+                    &node.name,
+                    Box::new(server),
+                    host,
+                    &shadow_tls.password,
+                    connect_timeout,
+                )
+                .await?;
+                self.start_relay(method, password, wrapped, header, target, target_domain)
+                    .await
+            }
+            ShadowsocksPlugin::Unsupported => unreachable!("validated by supported_plugin"),
         }
     }
 }
 
-fn supported_simple_obfs(
-    config: &ShadowsocksConfig,
-) -> anyhow::Result<Option<honk_config::node::SimpleObfsConfig>> {
+fn supported_plugin(config: &ShadowsocksConfig) -> anyhow::Result<ShadowsocksPlugin> {
     match config.resolve_plugin() {
-        Ok(ShadowsocksPlugin::None) => Ok(None),
-        Ok(ShadowsocksPlugin::SimpleObfs(obfs)) => Ok(Some(obfs)),
         Ok(ShadowsocksPlugin::Unsupported) => anyhow::bail!(
             "Shadowsocks plugin '{}' is unsupported",
             config.plugin.as_deref().unwrap_or("")
         ),
+        Ok(plugin) => Ok(plugin),
         Err(reason) => anyhow::bail!("{reason}"),
     }
 }
@@ -726,8 +744,14 @@ impl TcpOutbound for ShadowsocksHandler {
         } else {
             carrier
         };
-        self.start_node_relay(node, carrier, target, target_domain)
-            .await
+        self.start_node_relay(
+            node,
+            carrier,
+            target,
+            target_domain,
+            options.connect_timeout,
+        )
+        .await
     }
 }
 

@@ -31,8 +31,8 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `encryption` | string? | `null` | SS cipher, VMess cipher (`auto`, `aes-128-gcm`, `chacha20-poly1305`, `none`, `zero`), or VLESS Encryption client string; Shadowsocks falls back to `aes-128-gcm` at dial time when omitted. See [Encryption](#encryption). |
 | `packet_encoding` | string / `VlessUdpEncoding` | VLESS `auto` / VMess omitted | VLESS fallback encoding (`auto`, `native`, `xudp`, `uot-v2`) or VMess UDP encoding (`native` = `CMD_UDP`, `xudp` = `CMD_MUX`); canonical URI `packetEncoding=none` maps to `native`. |
 | `multiplex` | `VlessMultiplex` | VLESS `{"protocol":"off"}` | VLESS carrier selection: `off`, `h2` or `xray`; shapes are under [VLESS UDP and multiplexing](#vless-udp-and-multiplexing). |
-| `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 plugin name and options. Only `simple-obfs` (`obfs` / `obfs-local` / `simple-obfs` with `http` or `tls` mode) executes on Shadowsocks TCP; unsupported plugins are rejected at dial time and skipped by subscriptions. |
-| `transport` | string | `"tcp"` | Stream transport: empty or `tcp`, `ws`, `httpupgrade`, `grpc`, or canonical `xhttp`, which input `splithttp` normalizes to; see [Stream transports](#stream-transports). |
+| `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 plugin name and options. `simple-obfs` (`obfs` / `obfs-local` / `simple-obfs` with `http` or `tls` mode) and `shadow-tls` v3 execute on Shadowsocks TCP; unsupported plugins are rejected at dial time and skipped by subscriptions. |
+| `transport` | string | `"tcp"` | Stream transport: empty or `tcp`, `ws`, `httpupgrade`, `grpc`, `quic`, or canonical `xhttp`, which input `splithttp` normalizes to; see [Stream transports](#stream-transports). |
 | `tls` | bool | `false` | Stream TLS flag; Trojan and AnyTLS links enable it, and canonical VLESS links keep the historical enabled default. |
 | `sni` | string? | `null` | TLS server name; non-empty `sni` and `peer` claims must agree, then an unconsumed `host` supplies the fallback. |
 | `tls_alpn` | string[] | `[]` | Raw-TCP TLS ALPN names for AnyTLS and TCP Shadowsocks/Trojan/VMess/VLESS. See [`tls_alpn`](#tls_alpn). |
@@ -61,6 +61,11 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 compatibility alias for `quic_disable_mtu_discovery`. Conflicting booleans reject the node. Hysteria2 writes both keys when `true`. When `false`, JSON and YAML write only the old key as `null`, and TOML omits both keys. |
 | `quic_disable_mtu_discovery` | bool | `false` (omitted on output) | Disables QUIC path MTU discovery for Hysteria2, TUIC, and Juicity. |
 | `quic_mtu` | u16? | `null` | QUIC UDP payload size from `mtu`. See [`quic_mtu`](#quic_mtu). |
+| `tls_key_exchange_groups` | string[] | `[]` | Ordered TLS / QUIC key exchange group names (`X25519MLKEM768`, `SecP256r1MLKEM768`, `X25519`, `SecP256r1`/`P-256`, `SecP384r1`/`P-384`); hybrid-only lists reject VLESS Vision. |
+| `sudoku_mask` | object? | omitted | Outermost Sudoku TCP byte-masking wrapper (`password`, `ascii`, `custom_table`, `custom_tables`, `padding_min`, `padding_max`). |
+| `snell_quic_proxy` | bool | `false` (omitted on output) | Enables Snell v5/v6 QUIC proxy transport (`version` 5 or 6 only). |
+| `wg_private_key` / `wg_public_key` / `wg_preshared_key` | string? | `null` | Base64 32-byte local private key, peer public key, and optional preshared key for standalone `wireguard` outbounds. |
+| `wg_local_address` / `wg_mtu` / `wg_reserved` / `wg_persistent_keepalive` | string[] / u16? / `[u8; 3]?` / u16? | `[]` / `null` | WireGuard tunnel interface IP/CIDR list, interface MTU (`>= 576`), optional 3-byte client-ID header field, and keepalive seconds. |
 | `tls_pin_sha256` | string? | `null` | Leaf-certificate SHA-256 pin from `pinSHA256` or `pin_sha256`. See [`tls_pin_sha256`](#tls_pin_sha256). |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC credentials; flat aliases must agree with `username` / `password`. |
 | `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` and comma-separated `alpn`; see [TUIC and Juicity](#tuic-and-juicity). |
@@ -336,6 +341,10 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `tuic` | — | Yes | Yes | TUIC v5 over QUIC |
 | `juicity` | — | Yes | Yes | Juicity over QUIC |
 | `anytls` | — | Yes | Yes* | Multiplexed TLS sessions and UoT v2 |
+| `http` | `https` | Yes | No | HTTP/1.1 and HTTP/2 CONNECT |
+| `naive` | `naive+https` | Yes | No | Pooled H2 CONNECT with Chrome TLS and Variant 1 padding |
+| `shadowtls` | `shadow-tls` | Yes | No | ShadowTLS v3 TLSv1.3 carrier wrapper and chain hop |
+| `wireguard` | `wg` | Yes | Yes* | Userspace Noise + netstack WireGuard peer (`tailscale` feature) |
 | `direct` | — | Yes | Yes | Reserved built-in bypass outbound; no share-link scheme |
 | `block` | — | No | No | Reserved built-in reject outbound; no share-link scheme |
 | `chain` | — | Yes | Requires an eligible prefix and exit | Dials through two to four nodes in order. See [Proxy chains](#proxy-chains). |
@@ -957,6 +966,8 @@ Outside XHTTP, unknown query keys are ignored, so a misspelled key produces no e
 | `tuic://` | TUIC userinfo and QUIC tuning above |
 | `juicity://` | Juicity userinfo and shared QUIC/TLS queries |
 | `socks5://` | SOCKS5 userinfo; `socks4://` and `socks4a://` are accepted aliases that still speak SOCKS5, so a SOCKS4-only server does not work |
+| `http://` / `https://` | HTTP/HTTPS CONNECT proxy (`https://` implies TLS) with optional userinfo and TLS queries |
+| `naive://` / `naive+https://` | NaiveProxy HTTPS/H2 CONNECT proxy with userinfo and `insecure_concurrency` queries |
 
 In plain `method:password` userinfo the method may itself be Base64, such as `ss://YWVzLTEyOC1nY20=:password@host:port`. Userinfo that yields no method and password becomes the whole password, and the method falls back to `aes-128-gcm`.
 

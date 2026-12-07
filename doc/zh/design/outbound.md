@@ -36,6 +36,8 @@
 | QUIC | `quic/{path_health,flow_control,metrics,endpoint,client,stream,boring}.rs` |
 | AnyTLS | `proxy/anytls/{padding,writer,overflow}.rs` |
 | Snell | `proxy/snell/{mod,aead,cipher,handler,obfs,pool,protocol,udp,v3,v4,v6,v6_shape}.rs` |
+| HTTP / Naive / ShadowTLS / Sudoku | `proxy/http.rs`, `proxy/naive/`, `proxy/shadow_tls/`, `proxy/sudoku_mask/` |
+| Tailscale / WireGuard | `proxy/tailscale.rs`, `proxy/wireguard.rs`（基于 `honk-tailscale`） |
 | Score 与健康 | `group/score/{evidence,ranking,feedback}.rs`；`alive/{health,urltest}.rs` |
 | Session pool | `session/{maintenance,speculative}.rs` |
 | Stream transport | `proxy/transport/{grpc,h2_io}.rs`；`proxy/transport/xhttp/{browser,preparation,request,response,runtime,session,stream,upload}.rs` |

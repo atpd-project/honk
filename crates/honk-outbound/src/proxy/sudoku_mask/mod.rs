@@ -59,6 +59,16 @@ pub(crate) fn wrap_client_stream(
     Ok(Box::new(SudokuStream::new(inner, prepared, Role::Client)))
 }
 
+pub(crate) fn wrap_if_configured(
+    node: &honk_config::node::Node,
+    inner: Box<dyn AsyncReadWrite>,
+) -> io::Result<Box<dyn AsyncReadWrite>> {
+    match node.sudoku_mask() {
+        Some(options) => wrap_client_stream(options, inner),
+        None => Ok(inner),
+    }
+}
+
 fn build_layouts(options: &SudokuMaskOptions) -> io::Result<Vec<Layout>> {
     match options.ascii.trim().to_ascii_lowercase().as_str() {
         "ascii" | "prefer_ascii" => return Ok(vec![Layout::ascii()]),
@@ -253,5 +263,169 @@ mod tests {
         ps.stream.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"masked-reply");
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn socks5_http_and_snell_tcp_dial_wrap_connection_with_sudoku_mask() {
+        use crate::proxy::TcpOutbound;
+        use crate::proxy::snell::protocol::{COMMAND_CONNECT, HEADER_VERSION, RESPONSE_TUNNEL};
+        use crate::proxy::snell::v4::V4Conn;
+        use honk_config::node::{HttpConfig, Node, OutboundConfig, SnellConfig, Socks5Config};
+
+        let mask_cfg = SudokuMaskOptions {
+            password: "tcp-mask-secret".into(),
+            ascii: "ascii".into(),
+            padding_min: 3,
+            padding_max: 6,
+            ..Default::default()
+        };
+        let prepared = prepare(&mask_cfg).unwrap();
+        let target: std::net::SocketAddr = "127.0.0.1:80".parse().unwrap();
+
+        // 1. SOCKS5 + sudoku_mask
+        let s5_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let s5_addr = s5_listener.local_addr().unwrap();
+        let s5_prep = Arc::clone(&prepared);
+        let s5_server = tokio::spawn(async move {
+            let (tcp, _) = s5_listener.accept().await.unwrap();
+            let mut masked = SudokuStream::new(Box::new(tcp), s5_prep, Role::Server);
+            let mut greeting = [0u8; 3];
+            masked.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(&greeting, &[0x05, 0x01, 0x00]);
+            masked.write_all(&[0x05, 0x00]).await.unwrap();
+            masked.flush().await.unwrap();
+            let mut req = [0u8; 10];
+            masked.read_exact(&mut req).await.unwrap();
+            assert_eq!(&req[..4], &[0x05, 0x01, 0x00, 0x01]);
+            masked
+                .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            masked.flush().await.unwrap();
+            let mut msg = [0u8; 4];
+            masked.read_exact(&mut msg).await.unwrap();
+            assert_eq!(&msg, b"ping");
+            masked.write_all(b"s5ok").await.unwrap();
+            masked.flush().await.unwrap();
+        });
+        let s5_node = Node {
+            name: "s5-sudoku".into(),
+            address: s5_addr.to_string(),
+            host: "127.0.0.1".into(),
+            port: s5_addr.port(),
+            outbound: OutboundConfig::Socks5(Socks5Config {
+                sudoku_mask: Some(mask_cfg.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut s5_ps = crate::proxy::socks5::Socks5Handler::new()
+            .dial(&s5_node, target, None, std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        s5_ps.stream.write_all(b"ping").await.unwrap();
+        s5_ps.stream.flush().await.unwrap();
+        let mut s5_reply = [0u8; 4];
+        s5_ps.stream.read_exact(&mut s5_reply).await.unwrap();
+        assert_eq!(&s5_reply, b"s5ok");
+        s5_server.await.unwrap();
+
+        // 2. HTTP CONNECT + sudoku_mask
+        let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let http_prep = Arc::clone(&prepared);
+        let http_server = tokio::spawn(async move {
+            let (tcp, _) = http_listener.accept().await.unwrap();
+            let mut masked = SudokuStream::new(Box::new(tcp), http_prep, Role::Server);
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                masked.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            assert!(
+                std::str::from_utf8(&head)
+                    .unwrap()
+                    .starts_with("CONNECT 127.0.0.1:80 HTTP/1.1\r\n")
+            );
+            masked
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            masked.flush().await.unwrap();
+            let mut msg = [0u8; 4];
+            masked.read_exact(&mut msg).await.unwrap();
+            assert_eq!(&msg, b"ping");
+            masked.write_all(b"htok").await.unwrap();
+            masked.flush().await.unwrap();
+        });
+        let http_node = Node {
+            name: "http-sudoku".into(),
+            address: http_addr.to_string(),
+            host: "127.0.0.1".into(),
+            port: http_addr.port(),
+            outbound: OutboundConfig::Http(HttpConfig {
+                sudoku_mask: Some(mask_cfg.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut http_ps = crate::proxy::http::HttpProxyHandler::new()
+            .dial(&http_node, target, None, std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        http_ps.stream.write_all(b"ping").await.unwrap();
+        http_ps.stream.flush().await.unwrap();
+        let mut http_reply = [0u8; 4];
+        http_ps.stream.read_exact(&mut http_reply).await.unwrap();
+        assert_eq!(&http_reply, b"htok");
+        http_server.await.unwrap();
+
+        // 3. Snell v4 + sudoku_mask
+        let snell_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let snell_addr = snell_listener.local_addr().unwrap();
+        let snell_prep = prepared;
+        let snell_server = tokio::spawn(async move {
+            let (tcp, _) = snell_listener.accept().await.unwrap();
+            let masked = SudokuStream::new(Box::new(tcp), snell_prep, Role::Server);
+            let mut conn = V4Conn::new(masked, Arc::from(b"snell-secret".as_slice()));
+            let mut prefix = [0u8; 4];
+            conn.read_exact(&mut prefix).await.unwrap();
+            assert_eq!(prefix[0], HEADER_VERSION);
+            assert_eq!(prefix[1], COMMAND_CONNECT);
+            assert_eq!(prefix[2], 0);
+            let mut host_port = vec![0u8; usize::from(prefix[3]) + 2];
+            conn.read_exact(&mut host_port).await.unwrap();
+            conn.write_all(&[RESPONSE_TUNNEL]).await.unwrap();
+            conn.flush().await.unwrap();
+            let mut msg = [0u8; 4];
+            conn.read_exact(&mut msg).await.unwrap();
+            assert_eq!(&msg, b"snll");
+            conn.write_all(b"snok").await.unwrap();
+            conn.flush().await.unwrap();
+        });
+        let snell_node = Node {
+            name: "snell-sudoku".into(),
+            address: snell_addr.to_string(),
+            host: "127.0.0.1".into(),
+            port: snell_addr.port(),
+            outbound: OutboundConfig::Snell(SnellConfig {
+                psk: Some("snell-secret".into()),
+                version: Some(4),
+                sudoku_mask: Some(mask_cfg),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut snell_ps = crate::proxy::snell::SnellHandler::new()
+            .dial(&snell_node, target, None, std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        snell_ps.stream.write_all(b"snll").await.unwrap();
+        snell_ps.stream.flush().await.unwrap();
+        let mut snell_reply = [0u8; 4];
+        snell_ps.stream.read_exact(&mut snell_reply).await.unwrap();
+        assert_eq!(&snell_reply, b"snok");
+        snell_server.await.unwrap();
     }
 }

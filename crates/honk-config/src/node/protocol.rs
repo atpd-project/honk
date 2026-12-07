@@ -877,6 +877,7 @@ pub struct Socks5Config {
     pub username: Option<String>,
     pub password: Option<String>,
     pub udp_over_tcp: bool,
+    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -968,6 +969,7 @@ pub struct HttpConfig {
     pub headers: BTreeMap<String, String>,
     pub http_version: Option<String>,
     pub resolve_hostname: bool,
+    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 impl HttpConfig {
@@ -1140,6 +1142,7 @@ pub struct SnellConfig {
     pub obfs_host: Option<String>,
     pub obfs_uri: Option<String>,
     pub quic_proxy: bool,
+    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 /// Rejects empty hostnames, values exceeding the RFC 1034 253-byte FQDN ceiling,

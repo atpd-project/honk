@@ -278,8 +278,10 @@ impl Socks5Handler {
         username: Option<&str>,
         password: Option<&str>,
     ) -> anyhow::Result<SocketAddr> {
+        let peer_ip = stream.peer_addr().ok().map(|addr| addr.ip());
         Self::udp_associate_with_timeout(
             stream,
+            peer_ip,
             username,
             password,
             std::time::Duration::from_secs(5),
@@ -290,8 +292,9 @@ impl Socks5Handler {
     /// Perform SOCKS5 UDP ASSOCIATE handshake (RFC 1928 Section 6).
     /// Returns the relay address where UDP datagrams should be sent.
     /// The TCP control connection must be kept alive for the UDP relay to work.
-    async fn udp_associate_with_timeout(
-        stream: &mut tokio::net::TcpStream,
+    async fn udp_associate_with_timeout<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
+        stream: &mut S,
+        peer_ip: Option<std::net::IpAddr>,
         username: Option<&str>,
         password: Option<&str>,
         connect_timeout: std::time::Duration,
@@ -393,7 +396,13 @@ impl Socks5Handler {
         })??;
 
         let relay_addr = if relay_addr.ip().is_unspecified() {
-            SocketAddr::new(stream.peer_addr()?.ip(), relay_addr.port())
+            let ip = peer_ip.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "SOCKS5 UDP: missing control peer address",
+                )
+            })?;
+            SocketAddr::new(ip, relay_addr.port())
         } else {
             relay_addr
         };
@@ -405,13 +414,16 @@ impl Socks5Handler {
     async fn udp_association(
         node: &Node,
         connect_timeout: std::time::Duration,
-    ) -> anyhow::Result<(UdpSocket, SocketAddr, TcpStream)> {
+    ) -> anyhow::Result<(UdpSocket, SocketAddr, Box<dyn AsyncReadWrite>)> {
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("SOCKS5 UDP: connecting control channel to {}", addr);
-        let mut control = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        let control = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        let control_peer_ip = control.peer_addr().ok().map(|addr| addr.ip());
+        let mut control = super::sudoku_mask::wrap_if_configured(node, Box::new(control))?;
         let config = node.socks5().unwrap();
         let relay_addr = Self::udp_associate_with_timeout(
-            &mut control,
+            &mut *control,
+            control_peer_ip,
             config.username.as_deref(),
             config.password.as_deref(),
             connect_timeout,
@@ -439,7 +451,8 @@ impl Socks5Handler {
     ) -> anyhow::Result<Arc<super::uot::StreamUotTransport>> {
         let config = node.socks5().unwrap();
         let addr = format!("{}:{}", node.host(), node.port);
-        let mut stream = crate::util::connect_proxy(&addr, connect_timeout).await?;
+        let stream = crate::util::connect_proxy(&addr, connect_timeout).await?;
+        let mut stream = super::sudoku_mask::wrap_if_configured(node, Box::new(stream))?;
         let uot_addr = SocketAddr::from(([0; 4], 0));
         Self::handshake_with_timeout(
             &mut stream,
@@ -452,7 +465,7 @@ impl Socks5Handler {
         .await?;
         let request = super::uot::request(false, target, target_domain)?;
         Ok(Arc::new(super::uot::StreamUotTransport::new(
-            Box::new(stream),
+            stream,
             target,
             target_domain.map(Box::from),
             request,
@@ -493,7 +506,7 @@ enum WireSource<'a> {
 #[derive(Debug)]
 struct Socks5UdpTransport {
     socket: UdpSocket,
-    control: tokio::sync::Mutex<TcpStream>,
+    control: tokio::sync::Mutex<Box<dyn AsyncReadWrite>>,
     /// Reused connected-UDP receive scratch; never reallocated per packet.
     recv_buf: tokio::sync::Mutex<Vec<u8>>,
     /// Default destination of `send_packet`, and the only name a domain
@@ -749,13 +762,14 @@ impl TcpOutbound for Socks5Handler {
         node: &Node,
         target: SocketAddr,
         target_domain: Option<&str>,
-        mut stream: TcpStream,
+        stream: TcpStream,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<ProxyStream> {
         let config = node.socks5().unwrap();
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
+        let mut stream = super::sudoku_mask::wrap_if_configured(node, Box::new(stream))?;
         Self::handshake_with_timeout(
             &mut stream,
             target,
@@ -766,7 +780,7 @@ impl TcpOutbound for Socks5Handler {
         )
         .await?;
         Ok(ProxyStream {
-            stream: Box::new(stream),
+            stream,
             target_addr: target,
             target_domain: target_domain.map(|s| s.to_string()),
         })
@@ -775,12 +789,13 @@ impl TcpOutbound for Socks5Handler {
     async fn dial_over(
         &self,
         runtime: Arc<crate::runtime::NodeRuntime>,
-        mut carrier: Box<dyn AsyncReadWrite>,
+        carrier: Box<dyn AsyncReadWrite>,
         target: SocketAddr,
         target_domain: Option<&str>,
         options: TunnelDialOptions,
     ) -> anyhow::Result<ProxyStream> {
         let config = runtime.node.socks5().unwrap();
+        let mut carrier = super::sudoku_mask::wrap_if_configured(&runtime.node, carrier)?;
         Self::handshake_with_timeout(
             &mut carrier,
             target,

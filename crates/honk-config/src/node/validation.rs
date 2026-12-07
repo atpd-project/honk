@@ -443,6 +443,19 @@ impl Node {
                 ));
             }
         }
+        if self.transport().is_none()
+            && let Some(sudoku) = self.sudoku_mask()
+        {
+            sudoku
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+            if self.snell().is_some_and(|snell| snell.quic_proxy) {
+                return Err(ValidationFailure::new(
+                    Some("sudoku_mask"),
+                    "sudoku_mask requires TCP transport, cannot combine with Snell quic_proxy",
+                ));
+            }
+        }
         if let Some(config) = self.vless() {
             config.validate_fields()?;
         }

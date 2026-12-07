@@ -167,6 +167,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for HttpObfs<S> {
                     this.first_response = false;
                     let body_start = idx + 4;
                     let body = &this.response_scratch[body_start..];
+                    if body.is_empty() {
+                        this.response_scratch.clear();
+                        this.response_scratch.shrink_to_fit();
+                        if buf.remaining() == 0 {
+                            return Poll::Ready(Ok(()));
+                        }
+                        break;
+                    }
                     let take = body.len().min(buf.remaining());
                     buf.put_slice(&body[..take]);
                     if take < body.len() {
@@ -793,5 +801,58 @@ mod tests {
         assert_eq!(app[0], 0x17);
         let len = u16::from_be_bytes([app[3], app[4]]) as usize;
         assert_eq!(&app[5..5 + len], b"second-msg");
+    }
+
+    #[tokio::test]
+    async fn http_obfs_does_not_report_eof_on_header_only_response() {
+        let (client, mut server) = tokio::io::duplex(4096);
+        let mut obfs = HttpObfs::new(client, "example.com".to_string(), 80).unwrap();
+
+        obfs.write_all(b"hello").await.unwrap();
+        obfs.flush().await.unwrap();
+
+        let mut req = [0u8; 512];
+        let n = server.read(&mut req).await.unwrap();
+        assert!(req[..n].ends_with(b"hello"));
+
+        // Send only the 101 Switching Protocols header in the first segment.
+        server
+            .write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            .await
+            .unwrap();
+
+        let reader = tokio::spawn(async move {
+            let mut out = [0u8; 16];
+            let n = obfs.read(&mut out).await.unwrap();
+            (n, out)
+        });
+        tokio::task::yield_now().await;
+        server.write_all(b"delayed-body").await.unwrap();
+        let (n, out) = reader.await.unwrap();
+        assert_eq!(&out[..n], b"delayed-body");
+    }
+
+    #[tokio::test]
+    async fn http_obfs_preserves_inline_body_on_zero_capacity_read() {
+        let (client, mut server) = tokio::io::duplex(4096);
+        let mut obfs = HttpObfs::new(client, "example.com".to_string(), 80).unwrap();
+
+        obfs.write_all(b"hello").await.unwrap();
+        obfs.flush().await.unwrap();
+
+        let mut req = [0u8; 512];
+        let _ = server.read(&mut req).await.unwrap();
+
+        server
+            .write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\ninline-body")
+            .await
+            .unwrap();
+
+        let mut zero = [];
+        assert_eq!(obfs.read(&mut zero).await.unwrap(), 0);
+
+        let mut out = [0u8; 16];
+        let n = obfs.read(&mut out).await.unwrap();
+        assert_eq!(&out[..n], b"inline-body");
     }
 }

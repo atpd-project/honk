@@ -18,16 +18,18 @@ impl PaddingScheme {
     pub(super) fn parse(raw: &[u8]) -> Option<Self> {
         let mut values = HashMap::<&[u8], &[u8]>::new();
         for line in raw.split(|byte| *byte == b'\n') {
+            let line = line.trim_ascii();
             let Some(separator) = line.iter().position(|byte| *byte == b'=') else {
                 continue;
             };
-            values.insert(&line[..separator], &line[separator + 1..]);
+            values.insert(
+                line[..separator].trim_ascii(),
+                line[separator + 1..].trim_ascii(),
+            );
         }
 
-        let stop = std::str::from_utf8(values.get(b"stop".as_slice()).copied()?)
-            .ok()?
-            .parse::<u32>()
-            .ok()?;
+        let stop =
+            parse_stop_count(std::str::from_utf8(values.get(b"stop".as_slice()).copied()?).ok()?)?;
         let mut packets = HashMap::new();
         for (key, value) in values {
             if key == b"stop"
@@ -43,6 +45,7 @@ impl PaddingScheme {
             let instructions: Vec<_> = value
                 .split(|byte| *byte == b',')
                 .filter_map(|part| {
+                    let part = part.trim_ascii();
                     if part == b"c" {
                         return Some(PaddingInstruction::Check);
                     }
@@ -53,8 +56,14 @@ impl PaddingScheme {
                         return None;
                     };
                     let (mut start, mut end) = (
-                        std::str::from_utf8(start).ok()?.parse::<i64>().ok()?,
-                        std::str::from_utf8(end).ok()?.parse::<i64>().ok()?,
+                        std::str::from_utf8(start.trim_ascii())
+                            .ok()?
+                            .parse::<i64>()
+                            .ok()?,
+                        std::str::from_utf8(end.trim_ascii())
+                            .ok()?
+                            .parse::<i64>()
+                            .ok()?,
                     );
                     if start <= 0 || end <= 0 {
                         return None;
@@ -202,4 +211,33 @@ where
         writer.write_all(payload).await?;
     }
     Ok(())
+}
+
+fn parse_stop_count(raw: &str) -> Option<u32> {
+    match raw.parse::<i64>().ok()? {
+        -1 => Some(u32::MAX),
+        n => u32::try_from(n).ok(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_accepts_crlf_whitespace_and_negative_stop() {
+        let raw = b"stop=-1\r\n 0 = 10-20 \r\n 1 = 30-30 , c \r\n";
+        let scheme = PaddingScheme::parse(raw).expect("scheme should parse");
+        assert_eq!(scheme.stop, u32::MAX);
+        assert!(matches!(
+            scheme.packets.get(&0).map(|v| v.as_slice()),
+            Some([PaddingInstruction::Range(10, 20)])
+        ));
+        assert!(matches!(
+            scheme.packets.get(&1).map(|v| v.as_slice()),
+            Some([PaddingInstruction::Range(30, 30), PaddingInstruction::Check])
+        ));
+        assert!(PaddingScheme::parse(b"stop=-2\n0=10-20").is_none());
+        assert!(PaddingScheme::parse(b"stop=4294967296\n0=10-20").is_none());
+    }
 }

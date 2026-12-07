@@ -1121,4 +1121,17 @@ fn test_tuic_and_anytls_parity_fields_roundtrip_and_validate() {
 
     anytls_node.anytls_mut().unwrap().padding_scheme = Some("0=30-30".into());
     assert!(anytls_node.validate().is_err());
+
+    anytls_node.anytls_mut().unwrap().padding_scheme =
+        Some("stop = -1\r\n 0 = 10-20 \r\n 1 = 30-30 , c \r\n".into());
+    anytls_node.validate().unwrap();
+
+    for invalid in [
+        "stop=-2\n0=30-30",
+        "stop=4294967296\n0=30-30",
+        "stop=1\n 0 = c , 30-30",
+    ] {
+        anytls_node.anytls_mut().unwrap().padding_scheme = Some(invalid.into());
+        assert!(anytls_node.validate().is_err(), "{invalid}");
+    }
 }

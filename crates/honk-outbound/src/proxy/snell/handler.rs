@@ -251,6 +251,7 @@ impl SnellHandler {
         node: &Node,
         stream: Box<dyn AsyncReadWrite>,
     ) -> anyhow::Result<(Snell<Box<dyn AsyncReadWrite>>, SnellVersion)> {
+        let stream = crate::proxy::sudoku_mask::wrap_if_configured(node, stream)?;
         let config = node
             .snell()
             .ok_or_else(|| anyhow::anyhow!("missing snell config"))?;

@@ -163,10 +163,17 @@ pub(crate) async fn maybe_tls_wrap(
         );
         return connect_quic_stream(node, connect_timeout).await;
     }
-    if let Some(sudoku) = node
-        .transport()
-        .and_then(|transport| transport.sudoku_mask.as_ref())
-    {
+    maybe_tls_wrap_with_alpn(node, tcp, connect_timeout)
+        .await
+        .map(|(stream, _)| stream)
+}
+
+pub(crate) async fn maybe_tls_wrap_with_alpn(
+    node: &Node,
+    tcp: Option<TcpStream>,
+    connect_timeout: std::time::Duration,
+) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<Vec<u8>>)> {
+    if let Some(sudoku) = node.sudoku_mask() {
         let tls = node.tls().unwrap();
         validate_stream_options(node)?;
         let mut observed = connect_observed_tcp(node, tcp, connect_timeout).await?;
@@ -175,11 +182,15 @@ pub(crate) async fn maybe_tls_wrap(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
         let masked = super::sudoku_mask::wrap_client_stream(sudoku, Box::new(observed))?;
-        return wrap_carrier_security(node, masked, tls, true, connect_timeout, true).await;
+        return wrap_carrier_security_with_alpn(node, masked, tls, true, connect_timeout, true)
+            .await;
     }
     match maybe_tls_wrap_concrete(node, tcp, connect_timeout).await? {
-        MaybeTls::Tls(stream) => Ok(Box::new(crate::tls::TlsBatchStream::new(stream))),
-        MaybeTls::Plain(stream) => Ok(stream),
+        MaybeTls::Tls(stream) => {
+            let alpn = stream.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
+            Ok((Box::new(crate::tls::TlsBatchStream::new(stream)), alpn))
+        }
+        MaybeTls::Plain(stream) => Ok((stream, None)),
     }
 }
 
@@ -197,11 +208,11 @@ fn validate_stream_options(node: &Node) -> anyhow::Result<()> {
     if node
         .tls()
         .is_some_and(|tls| !tls.alpn.is_empty() || !tls.key_exchange_groups.is_empty())
+        || node.sudoku_mask().is_some()
         || node.transport().is_some_and(|transport| {
             !transport.ws_headers.is_empty()
                 || transport.ws_max_early_data > 0
                 || transport.ws_early_data_header.is_some()
-                || transport.sudoku_mask.is_some()
         })
     {
         node.validate_protocol()?;
@@ -323,6 +334,26 @@ async fn wrap_carrier_security(
     connect_timeout: std::time::Duration,
     allow_ech_discovery: bool,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    wrap_carrier_security_with_alpn(
+        node,
+        carrier,
+        tls,
+        reality_key_shares,
+        connect_timeout,
+        allow_ech_discovery,
+    )
+    .await
+    .map(|(stream, _)| stream)
+}
+
+async fn wrap_carrier_security_with_alpn(
+    node: &Node,
+    carrier: Box<dyn AsyncReadWrite>,
+    tls: &honk_config::node::TlsOptions,
+    reality_key_shares: bool,
+    connect_timeout: std::time::Duration,
+    allow_ech_discovery: bool,
+) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<Vec<u8>>)> {
     if let Some(reality) = crate::reality::parse_reality_config(node)? {
         let alpn = if node.is_xhttp() {
             match tls.alpn.first().map(String::as_str) {
@@ -344,7 +375,7 @@ async fn wrap_carrier_security(
             .map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::TimedOut, "REALITY setup timeout")
             })??;
-        return Ok(Box::new(crate::tls::BatchRead::new(tls_stream)));
+        return Ok((Box::new(crate::tls::BatchRead::new(tls_stream)), None));
     }
     if tls.enabled {
         let connector = crate::tls::build_connector(node)?;
@@ -353,10 +384,14 @@ async fn wrap_carrier_security(
             return Err(crate::proxy::TunnelUnsupported("tls ech discovery").into());
         }
         let tls_stream = connector.connect(&server_name, carrier).await?;
-        validate_xhttp_alpn(node, tls_stream.ssl().selected_alpn_protocol())?;
-        return Ok(Box::new(crate::tls::BatchRead::new(tls_stream)));
+        let alpn = tls_stream
+            .ssl()
+            .selected_alpn_protocol()
+            .map(<[u8]>::to_vec);
+        validate_xhttp_alpn(node, alpn.as_deref())?;
+        return Ok((Box::new(crate::tls::BatchRead::new(tls_stream)), alpn));
     }
-    Ok(carrier)
+    Ok((carrier, None))
 }
 
 pub(crate) async fn maybe_tls_wrap_concrete(

@@ -62,7 +62,7 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `quic_disable_mtu_discovery` | bool | `false` (omitted on output) | Disables QUIC path MTU discovery for Hysteria2, TUIC, and Juicity. |
 | `quic_mtu` | u16? | `null` | QUIC UDP payload size from `mtu`. See [`quic_mtu`](#quic_mtu). |
 | `tls_key_exchange_groups` | string[] | `[]` | Ordered TLS / QUIC key exchange group names (`X25519MLKEM768`, `SecP256r1MLKEM768`, `X25519`, `SecP256r1`/`P-256`, `SecP384r1`/`P-384`); hybrid-only lists reject VLESS Vision. |
-| `sudoku_mask` | object? | omitted | Outermost Sudoku TCP byte-masking wrapper (`password`, `ascii`, `custom_table`, `custom_tables`, `padding_min`, `padding_max`). |
+| `sudoku_mask` | object? | omitted | Outermost Sudoku TCP byte-masking wrapper (`password`, `ascii`, `custom_table`, `custom_tables`, `padding_min`, `padding_max`) for Shadowsocks, Trojan, VMess, VLESS, SOCKS5, HTTP, and Snell TCP streams. |
 | `snell_quic_proxy` | bool | `false` (omitted on output) | Enables Snell v5/v6 QUIC proxy transport (`version` 5 or 6 only). |
 | `wg_private_key` / `wg_public_key` / `wg_preshared_key` | string? | `null` | Base64 32-byte local private key, peer public key, and optional preshared key for standalone `wireguard` outbounds. |
 | `wg_local_address` / `wg_mtu` / `wg_reserved` / `wg_persistent_keepalive` | string[] / u16? / `[u8; 3]?` / u16? | `[]` / `null` | WireGuard tunnel interface IP/CIDR list, interface MTU (`>= 576`), optional 3-byte client-ID header field, and keepalive seconds. |

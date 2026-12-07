@@ -33,6 +33,7 @@ pub(super) fn read_kernel_bytes() -> anyhow::Result<Vec<u8>> {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
 pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
     #[cfg(target_os = "android")]
     return load_running_kernel();
@@ -46,18 +47,52 @@ pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
     }
 }
 
+/// Parses the kernel BTF only when it declares `function`, so an attach that
+/// cannot find its target skips a parse of tens of MiB in small allocations.
+#[cfg(feature = "native-api")]
+pub(super) fn load_kernel_declaring(function: &str) -> anyhow::Result<Option<aya::Btf>> {
+    #[cfg(target_os = "android")]
+    let data = read_running_kernel()?;
+    #[cfg(not(target_os = "android"))]
+    let data = read_kernel_bytes()?;
+    if !declares_function(&data, function) {
+        return Ok(None);
+    }
+    aya::Btf::parse(&data, Default::default())
+        .context("parsing selected kernel BTF")
+        .map(Some)
+}
+
+#[cfg(any(test, feature = "native-api"))]
+fn declares_function(data: &[u8], function: &str) -> bool {
+    const BTF_KIND_FUNC: u32 = 12;
+    Btf::parse(data)
+        .and_then(|btf| btf.find_type(BTF_KIND_FUNC, function))
+        .is_some()
+}
+
 /// Android phase-0 accepts only the BTF exported by the running kernel.  An
 /// operator-supplied blob cannot prove that its CO-RE layout matches this boot.
 /// The verifier itself also needs it: 6.1 types a global subprogram's
 /// `__sk_buff` argument as the context only through the kernel's own BTF.
 #[cfg(target_os = "android")]
-pub(super) fn load_running_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
+pub(super) fn read_running_kernel() -> anyhow::Result<Vec<u8>> {
     let data = std::fs::read(VMLINUX_BTF_PATH)
         .with_context(|| {
             format!(
                 "reading running-kernel BTF from {VMLINUX_BTF_PATH}; Android needs a kernel built with working BTF (CONFIG_DEBUG_INFO_BTF and a non-empty .BTF section)"
             )
         })?;
+    anyhow::ensure!(
+        Btf::parse(&data).is_some(),
+        "running-kernel BTF exported by sysfs is malformed"
+    );
+    Ok(data)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn load_running_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
+    let data = read_running_kernel()?;
     let btf = aya::Btf::parse(&data, Default::default())
         .context("parsing running-kernel BTF exported by sysfs")?;
     Ok((data, btf))
@@ -406,6 +441,31 @@ fn type_extra_len(kind: u32, vlen: u32) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::Btf;
+
+    #[test]
+    fn function_declaration_lookup_matches_only_func_kinds() {
+        // A struct named `holder` and a FUNC named `present` over type 1.
+        let strings = b"\0holder\0present\0";
+        let types: Vec<u8> = [1, 4 << 24, 0, 8, 12 << 24, 1]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let mut data = Vec::from([0x9f, 0xeb, 1, 0]);
+        for value in [
+            24,
+            0,
+            types.len() as u32,
+            types.len() as u32,
+            strings.len() as u32,
+        ] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        data.extend_from_slice(&types);
+        data.extend_from_slice(strings);
+        assert!(super::declares_function(&data, "present"));
+        assert!(!super::declares_function(&data, "holder"));
+        assert!(!super::declares_function(&data, "__skb_recv_udp"));
+    }
 
     #[test]
     fn array_members_require_exact_bounded_nonoverflowing_width() {

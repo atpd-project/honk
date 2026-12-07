@@ -40,9 +40,7 @@ mod tests {
     #[test]
     #[ignore = "requires disposable VM, root and a real eBPF object"]
     fn userspace_registration_preserves_socket_lifetime_and_first_owner() {
-        let (_, btf) = crate::ebpf::real::btf::load_kernel().unwrap();
-        let bpf =
-            super::super::preflight::diagnostic_object(crate::DEFAULT_BPF_OBJECT, &btf).unwrap();
+        let bpf = super::super::preflight::diagnostic_object(crate::DEFAULT_BPF_OBJECT).unwrap();
         let registrar =
             OwnedSocketRegistrar::from_map(bpf.map("SOCKET_IDENTITY").unwrap()).unwrap();
         // The registrar owns its duplicate, independently of the loader.
@@ -132,9 +130,8 @@ mod tests {
                     .raw_os_error(),
                 Some(libc::ENETUNREACH)
             );
-            let (_, btf) = crate::ebpf::real::btf::load_kernel().unwrap();
-            let bpf = super::super::preflight::diagnostic_object(crate::DEFAULT_BPF_OBJECT, &btf)
-                .unwrap();
+            let bpf =
+                super::super::preflight::diagnostic_object(crate::DEFAULT_BPF_OBJECT).unwrap();
             check_round_trip(bpf.map("SOCKET_IDENTITY").unwrap(), 256)
                 .expect("ownership probe must not require an external route");
         })

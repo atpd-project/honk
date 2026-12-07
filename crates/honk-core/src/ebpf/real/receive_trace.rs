@@ -80,6 +80,10 @@ pub(super) fn detect_from_btf(btf: &OffsetBtf<'_>) -> Option<ReceiveTraceOffsets
     detect_from_cursors(btf, sock, sock_common, sk_buff)
 }
 
+/// The kernel helper both recvmsg paths take their candidate from; ThinLTO
+/// kernels may rename it and drop it from BTF.
+pub(super) const CANDIDATE_TARGET: &str = "__skb_recv_udp";
+
 pub struct ReceiveTrace {
     map: HashMap<MapData, u64, ReceiveTraceBatch>,
     ipv4: Option<(FEntryLink, FExitLink)>,
@@ -159,7 +163,7 @@ impl ReceiveTrace {
         map: Option<&Map>,
     ) -> anyhow::Result<Arc<Self>> {
         // Both recvmsg paths consume the candidate from this shared helper.
-        let candidate = attach_exit(bpf, btf, "honk_udp_receive_candidate", "__skb_recv_udp")?;
+        let candidate = attach_exit(bpf, btf, "honk_udp_receive_candidate", CANDIDATE_TARGET)?;
         let ipv4 = attach_family(
             bpf,
             btf,

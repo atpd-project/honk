@@ -45,7 +45,7 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `reality_spider_x` | string? | `null` | 儲存的 `spx`；REALITY 連結預設設為 `/`。 |
 | `flow` | string? | `null` | VLESS `xtls-rprx-vision` 或 `xtls-rprx-vision-udp443`；Shadowrocket `xtls=2` 選擇基礎 flow。 |
 | `network` | string? | `null` | 受支援協定的封包 capability；與 VMess JSON `net` 等流傳輸欄位獨立。 |
-| `udp_over_tcp` | bool | `false`（輸出時省略） | 為 Shadowsocks、SOCKS5 和 VMess 在 `network` 允許 UDP 時啟用非連線模式 UoT v2。 |
+| `udp_over_tcp` | bool | `false`（輸出時省略） | 為 Shadowsocks、SOCKS5、VMess（在 `network` 允許 UDP 時）與 NaiveProxy 啟用非連線模式 UoT v2。 |
 | `reality_mldsa65_verify` | string? | `null` | 可選的 REALITY ML-DSA-65 擴充驗簽公鑰（`pqv` 查詢或 sing-box `mldsa65_verify`）。 |
 | `reality_cipher_suites` | string[] | `[]` | 可選的 REALITY 交握後允許的 TLS 1.3 密碼套件列表。 |
 | `multiplex` | object? | `null` | Shadowsocks、Trojan 和 VMess 的串流多工設定（`enabled`、`protocol`：`h2mux`/`smux`/`yamux`、`max_connections`、`min_streams`、`max_streams`、`padding`）。 |
@@ -336,7 +336,7 @@ Auto、native、XUDP、Mux.Cool 與關閉 UDP 的節點 ID 不變。直接選擇
 | `juicity` | — | 是 | 是 | QUIC 上的 Juicity |
 | `anytls` | — | 是 | 是* | 多路複用 TLS session 與 UoT v2 |
 | `http` | `https` | 是 | 否 | HTTP/1.1 與 HTTP/2 CONNECT |
-| `naive` | `naive+https` | 是 | 否 | 複用 H2 CONNECT、Chrome TLS 與 Variant 1 填充 |
+| `naive` | `naive+https` | 是 | 可設定 | 複用 H2 CONNECT、Chrome TLS、Variant 1 填充與可選 UoT v2 |
 | `shadowtls` | `shadow-tls` | 是 | 否 | ShadowTLS v3 TLSv1.3 載體封裝與鏈式前序跳 |
 | `wireguard` | `wg` | 是 | 是* | 使用者態 Noise + netstack WireGuard 節點（需 `tailscale` feature） |
 | `direct` | — | 是 | 是 | 保留的內建直連出站；沒有分享連結協定方案 |

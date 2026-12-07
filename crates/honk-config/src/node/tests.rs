@@ -1240,6 +1240,52 @@ fn test_sudoku_mask_validation_normalization_wire_roundtrip_and_derive_id() {
 }
 
 #[test]
+fn test_naive_udp_over_tcp_wire_roundtrip_share_link_and_derive_id() {
+    let mut node = Node {
+        name: "naive-uot".into(),
+        address: "example.com:443".into(),
+        host: "example.com".into(),
+        port: 443,
+        outbound: OutboundConfig::Naive(crate::node::NaiveConfig {
+            username: Some("u".into()),
+            password: Some("p".into()),
+            udp_over_tcp: true,
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                sni: Some("example.com".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    node.normalize_stream_transport().unwrap();
+    node.validate().unwrap();
+    let uot_id = node.derive_id();
+    let wire = serde_json::to_string(&node).unwrap();
+    assert!(wire.contains("\"udp_over_tcp\":true"));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.derive_id(), uot_id);
+    assert!(roundtrip.naive().unwrap().udp_over_tcp);
+
+    let mut tcp_only = node.clone();
+    tcp_only.naive_mut().unwrap().udp_over_tcp = false;
+    assert_ne!(tcp_only.derive_id(), uot_id);
+    assert!(
+        !serde_json::to_string(&tcp_only)
+            .unwrap()
+            .contains("udp_over_tcp")
+    );
+
+    let parsed = Node::from_share_link_with_detailed_diagnostics(
+        "naive+https://u:p@example.com:443?udp_over_tcp=1#naive-link",
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(parsed.naive().unwrap().udp_over_tcp);
+}
+
+#[test]
 fn test_snell_quic_proxy_pq_groups_and_quic_transport_validation() {
     let mut snell = Node {
         name: "snell-qp".into(),

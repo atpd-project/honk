@@ -223,10 +223,10 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     },
     ProtocolDescriptor {
         protocol: NodeProtocol::Naive,
-        supports_udp: never,
+        supports_udp: |node| node.naive().unwrap().udp_over_tcp,
         pool_ready_streams: never,
         pool_bare_tcp: never,
-        supports_warm: |_, req| req == WarmRequirement::Session,
+        supports_warm: pooled_supports_warm,
         generation_runtime: GenerationRuntime::Naive,
         share_link_schemes: &["naive", "naive+https"],
     },

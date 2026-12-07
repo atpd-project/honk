@@ -310,6 +310,8 @@ impl ProxyRegistry {
         registry.register(
             ProtocolEntry::new(NodeProtocol::Naive, naive.clone())
                 .with_tunneled_tcp(naive.clone())
+                .with_packet(naive.clone())
+                .with_shared(naive.clone())
                 .with_warmable(naive.clone())
                 .with_probeable(naive),
         );

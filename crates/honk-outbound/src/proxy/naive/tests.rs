@@ -341,3 +341,134 @@ async fn naive_padding_empty_write_and_runtime_reaps_unretained_idle() {
     assert_eq!(rt.live_session_count(), 0);
     let _ = server_h2.await;
 }
+
+#[tokio::test]
+async fn naive_uot_v2_round_trips_and_fails_closed_when_disabled() {
+    use crate::proxy::uot::{AddrDecoder, AddrFraming};
+
+    let disabled_node = naive_node(
+        1,
+        NaiveConfig {
+            tls: TlsOptions {
+                enabled: true,
+                sni: Some("localhost".into()),
+                skip_cert_verify: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 53);
+    assert!(
+        NaiveProxyHandler::new()
+            .dial_udp_transport(&disabled_node, target, None, Duration::from_secs(2))
+            .await
+            .is_err()
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let acceptor = tls_acceptor(vec![b"h2".to_vec()]);
+    let alt_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), 5353);
+
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(tcp).await.unwrap();
+        let mut h2 = h2::server::handshake(tls).await.unwrap();
+        let (req, mut respond) = h2.accept().await.unwrap().unwrap();
+        assert_eq!(req.method(), http::Method::CONNECT);
+        assert_eq!(
+            req.uri().authority().unwrap().as_str(),
+            format!("{}:0", crate::proxy::uot::MAGIC_ADDRESS)
+        );
+        let recv = req.into_body();
+        let send = respond
+            .send_response(
+                http::Response::builder()
+                    .status(200)
+                    .header("padding-type-reply", "1")
+                    .body(())
+                    .unwrap(),
+                false,
+            )
+            .unwrap();
+        let h2_stream = H2ConnectStream::new(send, recv, None, None);
+        let mut padded = NaivePaddingStream::new(h2_stream, PaddingType::Variant1);
+        let stream_task = tokio::spawn(async move {
+            let mut is_connect = [0u8; 1];
+            padded.read_exact(&mut is_connect).await.unwrap();
+            assert_eq!(is_connect[0], 0);
+            let mut atyp = [0u8; 1];
+            padded.read_exact(&mut atyp).await.unwrap();
+            assert_eq!(atyp[0], 0x01); // SOCKS5 IPv4
+            let mut dst = [0u8; 6];
+            padded.read_exact(&mut dst).await.unwrap();
+
+            let mut decoder = AddrDecoder::new(AddrFraming::UOT_V1);
+            let mut chunk = [0u8; 512];
+            let mut packet_out = [0u8; 256];
+            let (len, peer) = loop {
+                let n = padded.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                decoder.push(&chunk[..n]).unwrap();
+                if let Some(frame) = decoder
+                    .next_packet(&mut packet_out, alt_target, None)
+                    .unwrap()
+                {
+                    break frame.packet.unwrap();
+                }
+            };
+            assert_eq!(peer, alt_target);
+            assert_eq!(&packet_out[..len], b"dns-query");
+
+            let reply = AddrFraming::UOT_V1
+                .encode(&[], alt_target, None, b"dns-reply", 1500)
+                .unwrap();
+            padded.write_all(&reply).await.unwrap();
+            padded.flush().await.unwrap();
+            padded.shutdown().await.unwrap();
+        });
+        while let Some(res) = h2.accept().await {
+            let _ = res;
+        }
+        stream_task.await.unwrap();
+    });
+
+    let uot_node = naive_node(
+        addr.port(),
+        NaiveConfig {
+            username: Some("alice".into()),
+            password: Some("secret".into()),
+            udp_over_tcp: true,
+            tls: TlsOptions {
+                enabled: true,
+                sni: Some("localhost".into()),
+                skip_cert_verify: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let owner = crate::runtime::NodeRuntime::try_ephemeral_guarded(&uot_node).unwrap();
+    let runtime = owner.runtime();
+    let prepared = NaiveProxyHandler::new()
+        .prepare_shared_source(runtime.clone(), target, None, Duration::from_secs(5), false)
+        .await
+        .unwrap();
+    let transport = prepared.commit().await.unwrap();
+    transport
+        .send_to(alt_target, None, b"dns-query", true, None)
+        .await
+        .unwrap();
+    let mut reply_buf = [0u8; 128];
+    let (n, reply_peer) = transport.recv_packet(&mut reply_buf).await.unwrap();
+    assert_eq!(reply_peer, alt_target);
+    assert_eq!(&reply_buf[..n], b"dns-reply");
+    drop(transport);
+    if let crate::runtime::ProtocolRuntime::Naive(pool) = &runtime.runtime {
+        pool.retire();
+    }
+    drop(runtime);
+    drop(owner);
+    server.await.unwrap();
+}

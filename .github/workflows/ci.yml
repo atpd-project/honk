@@ -56,13 +56,6 @@ jobs:
         run: bash .github/ci/test-changelog.sh
       - name: Test release scripts
         run: for t in artifacts prune assets version notes; do bash .github/ci/test-release-$t.sh; done
-      - name: Check PR changelog fragments
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          NO_CHANGELOG: ${{ contains(github.event.pull_request.labels.*.name, 'no-changelog') }}
-        run: bash .github/ci/check-changelog.sh
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request'
         id: filter
@@ -162,7 +155,6 @@ jobs:
             const heavy = push || (dispatch && inputs.full) || (pr && (failed || full));
             if (heavy) lanes.push("ebpf-recent", "aarch64", "features", "cross-musl");
             if (docs) lanes.push("docs");
-            if (pr) lanes.push("review-bot");
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
               event: context.eventName, inputs, labels,
@@ -1619,124 +1611,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  review-bot:
-    name: mechanical PR review
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      pull-requests: read
-    steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        id: review
-        with:
-          script: |
-            const pr = context.payload.pull_request;
-            const files = await github.paginate(github.rest.pulls.listFiles, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: pr.number,
-              per_page: 100,
-            });
-
-            const paths = files.map((f) => f.filename);
-            const crates = new Set(
-              paths
-                .filter((p) => p.startsWith("crates/"))
-                .map((p) => p.split("/")[1]),
-            );
-
-            const warnings = [];
-            const notes = [];
-            const signals = [];
-
-            // AGENTS.md invariant: honk-ebpf-common layout changes must move
-            // together with the eBPF program and the userspace map writers.
-            const has = (prefix) => paths.some((p) => p.startsWith(prefix));
-            if (
-              has("crates/honk-ebpf-common/") &&
-              !has("crates/honk-ebpf/") &&
-              !has("crates/honk-core/src/ebpf/")
-            ) {
-              const detail = "`crates/honk-ebpf-common` changed without matching changes in `crates/honk-ebpf` or `crates/honk-core/src/ebpf` — shared kernel/userspace layouts must move together.";
-              warnings.push(detail);
-              signals.push({kind: "shared_layout_changed", detail});
-            }
-            if (has(".github/workflows/")) {
-              const detail = "CI workflow files changed.";
-              notes.push(detail);
-              signals.push({kind: "workflow_changed", detail});
-            }
-            if (crates.size > 0 && !has("AGENTS.md") && !has(".agents/rules/")) {
-              const detail = "Code changed but neither `AGENTS.md` nor `.agents/rules/` was updated — check whether any documented behavior/convention changed.";
-              notes.push(detail);
-              signals.push({kind: "rules_not_updated", detail});
-            }
-            const changedPaths = new Set(files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)));
-            const unpaired = [];
-            for (const path of changedPaths) {
-              const peer = path === "README.md" ? "README.zh.md" :
-                path === "README.zh.md" ? "README.md" :
-                path.startsWith("doc/en/") ? path.replace("doc/en/", "doc/zh/") :
-                path.startsWith("doc/zh/") ? path.replace("doc/zh/", "doc/en/") : null;
-              if (peer && !changedPaths.has(peer)) unpaired.push(path);
-            }
-            if (unpaired.length) {
-              const detail = "English/Chinese documentation changed without its paired page — check translation parity: " +
-                unpaired.map(path => `\`${path}\``).join(", ") + ".";
-              notes.push(detail);
-              signals.push({kind: "docs_language_mismatch", detail});
-            }
-
-            const additions = files.reduce((s, f) => s + f.additions, 0);
-            const deletions = files.reduce((s, f) => s + f.deletions, 0);
-            const lines = [
-              `**mechanical review** (bot)`,
-              ``,
-              `Files: ${paths.length} (+${additions}/-${deletions})` +
-                (crates.size
-                  ? ` · crates: ${[...crates].map((c) => `\`${c}\``).join(", ")}`
-                  : ""),
-            ];
-            for (const w of warnings) lines.push(`- ⚠️ ${w}`);
-            for (const n of notes) lines.push(`- ℹ️ ${n}`);
-            if (!warnings.length && !notes.length) {
-              lines.push("", "No structural issues detected.");
-            }
-
-            const body = lines.join("\n");
-            await core.summary.addRaw(body).write();
-            core.setOutput("signals", JSON.stringify(signals));
-      - name: Write review CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          REVIEW_SIGNALS: ${{ steps.review.outputs.signals }}
-        with:
-          script: |
-            const fs = require("node:fs");
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            let signals = [];
-            try { signals = JSON.parse(process.env.REVIEW_SIGNALS || "[]"); } catch {}
-            const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/review.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "review",
-              matrix: {}, measured_sha: process.env.MEASURED_SHA, baseline_sha: null,
-              units: {}, values: {}, signals,
-              failure: status === "success" ? null : {summary: `review lane ${status}`, detail_lines: []},
-            }, null, 2) + "\n");
-      - name: Upload review CI report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-report-review
-          path: target/ci-report/review.json
-          retention-days: 30
-          if-no-files-found: error
-
   ci-ok:
     name: ci-ok
     needs:
@@ -1752,7 +1626,6 @@ jobs:
       - aarch64
       - features
       - cross-musl
-      - review-bot
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

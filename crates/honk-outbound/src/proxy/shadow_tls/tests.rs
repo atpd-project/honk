@@ -64,9 +64,41 @@ async fn accept_shadow_tls_server(
 }
 
 async fn accept_shadow_tls_server_with_config(
+    stream: tokio::net::TcpStream,
+    server_password: &str,
+    server_config: Arc<tokio_rustls::rustls::ServerConfig>,
+) -> io::Result<ShadowTlsStream> {
+    accept_shadow_tls_server_with_mode(stream, server_password, server_config, true).await
+}
+
+fn encode_server_handshake_app_data(
+    hmac_sr: &mut ShadowTlsHmac,
+    xor_mask: Option<&[u8; 32]>,
+    payload: &[u8],
+    auth_ok: bool,
+    out: &mut Vec<u8>,
+) {
+    let mut wire_payload = payload.to_vec();
+    if let Some(mask) = xor_mask {
+        apply_handshake_xor_mask(mask, &mut wire_payload);
+    }
+    hmac_sr.update(&wire_payload);
+    let mut tag = hmac_sr.digest();
+    if !auth_ok {
+        tag[0] ^= 0xff;
+    }
+    let tagged_len = (wire_payload.len() + 4) as u16;
+    out.extend_from_slice(&[TLS_CONTENT_APPLICATION_DATA, 0x03, 0x03]);
+    out.extend_from_slice(&tagged_len.to_be_bytes());
+    out.extend_from_slice(&tag);
+    out.extend_from_slice(&wire_payload);
+}
+
+async fn accept_shadow_tls_server_with_mode(
     mut stream: tokio::net::TcpStream,
     server_password: &str,
     server_config: Arc<tokio_rustls::rustls::ServerConfig>,
+    xor_handshake: bool,
 ) -> io::Result<ShadowTlsStream> {
     let mut header = [0u8; 5];
     stream.read_exact(&mut header).await?;
@@ -113,6 +145,7 @@ async fn accept_shadow_tls_server_with_config(
     let mut hmac_sr = initial_hmac.clone();
     let mut hmac_cd = None;
     let mut hmac_sd = None;
+    let mut server_app_data_xor: Option<[u8; 32]> = None;
     let mut out = Vec::new();
     while pos + 5 <= resp.len() {
         let rec_len = u16::from_be_bytes([resp[pos + 3], resp[pos + 4]]) as usize;
@@ -127,19 +160,21 @@ async fn accept_shadow_tls_server_with_config(
             sd.update(b"S");
             hmac_cd = Some(cd);
             hmac_sd = Some(sd);
+            if xor_handshake {
+                let mut xor_hasher = Sha256::new();
+                xor_hasher.update(server_password.as_bytes());
+                xor_hasher.update(&rec[11..43]);
+                server_app_data_xor = Some(xor_hasher.finalize().into());
+            }
             out.extend_from_slice(rec);
         } else if rec[0] == TLS_CONTENT_APPLICATION_DATA {
-            let payload = &rec[5..];
-            hmac_sr.update(payload);
-            let mut tag = hmac_sr.digest();
-            if !auth_ok {
-                tag[0] ^= 0xff;
-            }
-            let tagged_len = (payload.len() + 4) as u16;
-            out.extend_from_slice(&[TLS_CONTENT_APPLICATION_DATA, 0x03, 0x03]);
-            out.extend_from_slice(&tagged_len.to_be_bytes());
-            out.extend_from_slice(&tag);
-            out.extend_from_slice(payload);
+            encode_server_handshake_app_data(
+                &mut hmac_sr,
+                server_app_data_xor.as_ref(),
+                &rec[5..],
+                auth_ok,
+                &mut out,
+            );
         } else {
             out.extend_from_slice(rec);
         }
@@ -190,14 +225,13 @@ async fn accept_shadow_tls_server_with_config(
             let rec_end = ticket_pos + 5 + rec_len;
             let rec = &ticket_raw[ticket_pos..rec_end];
             if rec[0] == TLS_CONTENT_APPLICATION_DATA {
-                let payload = &rec[5..];
-                hmac_sr.update(payload);
-                let tag = hmac_sr.digest();
-                let tagged_len = (payload.len() + 4) as u16;
-                ticket_out.extend_from_slice(&[TLS_CONTENT_APPLICATION_DATA, 0x03, 0x03]);
-                ticket_out.extend_from_slice(&tagged_len.to_be_bytes());
-                ticket_out.extend_from_slice(&tag);
-                ticket_out.extend_from_slice(payload);
+                encode_server_handshake_app_data(
+                    &mut hmac_sr,
+                    server_app_data_xor.as_ref(),
+                    &rec[5..],
+                    true,
+                    &mut ticket_out,
+                );
             } else {
                 ticket_out.extend_from_slice(rec);
             }
@@ -581,4 +615,32 @@ async fn shadow_tls_rejects_untrusted_cert_and_wrong_pin_even_with_valid_passwor
     proxied.stream.read_exact(&mut pong).await.unwrap();
     assert_eq!(&pong, b"good");
     good_pin_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn shadow_tls_rejects_unxored_server_handshake_app_data() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        if let Ok((tcp, _)) = listener.accept().await {
+            let _ = accept_shadow_tls_server_with_mode(
+                tcp,
+                "good-secret",
+                tls13_server_config(),
+                false,
+            )
+            .await;
+        }
+    });
+
+    let node = shadow_tls_node(addr.port(), "good-secret", "localhost", true);
+    let target = SocketAddr::from(([127, 0, 0, 1], 443));
+    assert!(
+        ShadowTlsHandler::new()
+            .dial(&node, target, None, Duration::from_secs(5))
+            .await
+            .is_err(),
+        "ShadowTLS client must fail TLS decryption when server 0x17 handshake records are not XORed"
+    );
+    let _ = server.await;
 }

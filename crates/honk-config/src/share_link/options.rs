@@ -243,6 +243,7 @@ pub(super) fn apply_tls(
                 explicit_tls.or(security_tls).unwrap_or(false)
             }
             NodeProtocol::VMess => security.is_some_and(|value| value != "none"),
+            NodeProtocol::SS => security_tls.or(explicit_tls).unwrap_or(false),
             _ => tls.enabled,
         };
         tls.sni = optional_text(

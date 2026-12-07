@@ -194,7 +194,6 @@ pub(super) async fn send_body(
             let empty_end = bytes.is_empty() && end;
             if !empty_end {
                 pending.fetch_add(1, Ordering::AcqRel);
-                session.progress.flushed.store(false, Ordering::Release);
             }
             send.send_data(
                 QueuedData {
@@ -213,10 +212,7 @@ pub(super) async fn send_body(
                 let changed = session.progress.changed.notified();
                 tokio::pin!(changed);
                 changed.as_mut().enable();
-                if pending.load(Ordering::Acquire) == 0
-                    && session.progress.flushed.load(Ordering::Acquire)
-                    && !session.is_failed_terminal()
-                {
+                if pending.load(Ordering::Acquire) == 0 && !session.is_failed_terminal() {
                     return Ok(());
                 }
                 if session.is_closed() {

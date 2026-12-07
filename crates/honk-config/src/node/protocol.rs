@@ -145,6 +145,14 @@ impl TlsOptions {
     }
 
     pub(super) fn check_xhttp_alpn(&self) -> Result<(), &'static str> {
+        let has_duplicates = self
+            .alpn
+            .iter()
+            .enumerate()
+            .any(|(idx, proto)| self.alpn[idx + 1..].contains(proto));
+        if has_duplicates {
+            return Err("XHTTP ALPN must not contain duplicate entries");
+        }
         if !self.alpn.is_empty()
             && self
                 .alpn

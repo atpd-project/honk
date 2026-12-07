@@ -368,7 +368,7 @@ fn raw_unsupported_options_ranges_and_headers_fail_closed() {
         "type=xhttp&path=/a&path=/b",
         "type=xhttp&host=a&host=b",
         "type=xhttp&mode=auto&mode=stream-one",
-        "type=xhttp&alpn=h3",
+        "type=xhttp&security=none&alpn=h3",
         "type=xhttp&security=reality&pbk=test-key&alpn=h3",
         "type=xhttp&security=tls&alpn=h3,h2",
         "type=xhttp&extra=null",

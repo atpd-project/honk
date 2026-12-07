@@ -18,7 +18,8 @@ use super::http::{
 };
 use super::transport::{MaybeTls, maybe_tls_wrap_concrete};
 use super::{
-    AsyncReadWrite, ProbeableOutbound, ProxyStream, TcpOutbound, TunnelDialOptions,
+    AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketTransport, PreparedUdpTransport,
+    ProbeableOutbound, ProxyStream, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
     TunnelUnsupported, WarmRequirement, WarmableOutbound,
 };
 
@@ -270,6 +271,121 @@ async fn open_naive_stream(
     }
 }
 
+async fn dial_cold_stream(
+    node: &Node,
+    tcp: Option<TcpStream>,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    config: &NaiveConfig,
+    connect_timeout: Duration,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    let tls_stream = connect_tls_stream(node, tcp, connect_timeout).await?;
+    let session = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
+        .await
+        .map_err(|_| {
+            io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
+        })??;
+    tokio::time::timeout(
+        connect_timeout,
+        open_naive_stream(&session, target, target_domain, config),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy CONNECT timeout"))?
+}
+
+async fn dial_pooled_stream(
+    pool: &NaiveRuntime,
+    node: &Node,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    config: &NaiveConfig,
+    connect_timeout: Duration,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    if let Some(session) = pool.next_usable() {
+        match tokio::time::timeout(
+            connect_timeout,
+            open_naive_stream(&session, target, target_domain, config),
+        )
+        .await
+        {
+            Ok(Ok(wrapped)) => return Ok(wrapped),
+            Ok(Err(_)) | Err(_) => pool.remove(&session),
+        }
+    }
+
+    let tls_stream = connect_tls_stream(node, None, connect_timeout).await?;
+    let session = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
+        .await
+        .map_err(|_| {
+            io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
+        })??;
+    pool.insert(Arc::clone(&session));
+    match tokio::time::timeout(
+        connect_timeout,
+        open_naive_stream(&session, target, target_domain, config),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy CONNECT timeout"))?
+    {
+        Ok(wrapped) => Ok(wrapped),
+        Err(error) => {
+            pool.remove(&session);
+            Err(error)
+        }
+    }
+}
+
+async fn open_uot_transport(
+    node: &Node,
+    runtime: Option<&crate::runtime::NodeRuntime>,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<Arc<super::uot::StreamUotTransport>> {
+    let config = node
+        .naive()
+        .ok_or_else(|| anyhow::anyhow!("expected Naive outbound config"))?;
+    anyhow::ensure!(
+        config.udp_over_tcp,
+        "NaiveProxy UDP requires udp_over_tcp: true"
+    );
+    node.validate_protocol()?;
+    let uot_addr = SocketAddr::from(([0; 4], 0));
+    let stream = match runtime.map(|rt| &rt.runtime) {
+        Some(crate::runtime::ProtocolRuntime::Naive(pool)) => {
+            dial_pooled_stream(
+                pool,
+                node,
+                uot_addr,
+                Some(super::uot::MAGIC_ADDRESS),
+                config,
+                connect_timeout,
+            )
+            .await?
+        }
+        _ => {
+            dial_cold_stream(
+                node,
+                None,
+                uot_addr,
+                Some(super::uot::MAGIC_ADDRESS),
+                config,
+                connect_timeout,
+            )
+            .await?
+        }
+    };
+    let request = super::uot::request(false, target, target_domain)?;
+    Ok(Arc::new(super::uot::StreamUotTransport::new(
+        stream,
+        target,
+        target_domain.map(Box::from),
+        request,
+        None,
+        None,
+    )))
+}
+
 /// NaiveProxy outbound handler (HTTP/2 CONNECT + Chrome TLS + padding).
 #[derive(Default)]
 pub struct NaiveProxyHandler;
@@ -312,18 +428,15 @@ impl TcpOutbound for NaiveProxyHandler {
             .naive()
             .ok_or_else(|| anyhow::anyhow!("expected Naive outbound config"))?;
         node.validate_protocol()?;
-        let tls_stream = connect_tls_stream(node, Some(tcp), connect_timeout).await?;
-        let session = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
-            })??;
-        let wrapped = tokio::time::timeout(
+        let wrapped = dial_cold_stream(
+            node,
+            Some(tcp),
+            target,
+            target_domain,
+            config,
             connect_timeout,
-            open_naive_stream(&session, target, target_domain, config),
         )
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy CONNECT timeout"))??;
+        .await?;
         Ok(ProxyStream {
             stream: wrapped,
             target_addr: target,
@@ -349,48 +462,13 @@ impl TcpOutbound for NaiveProxyHandler {
                 .await;
         };
 
-        if let Some(session) = pool.next_usable() {
-            match tokio::time::timeout(
-                connect_timeout,
-                open_naive_stream(&session, target, target_domain, config),
-            )
-            .await
-            {
-                Ok(Ok(wrapped)) => {
-                    return Ok(ProxyStream {
-                        stream: wrapped,
-                        target_addr: target,
-                        target_domain: target_domain.map(str::to_owned),
-                    });
-                }
-                Ok(Err(_)) | Err(_) => pool.remove(&session),
-            }
-        }
-
-        let tls_stream = connect_tls_stream(node, None, connect_timeout).await?;
-        let session = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
-            })??;
-        pool.insert(Arc::clone(&session));
-        match tokio::time::timeout(
-            connect_timeout,
-            open_naive_stream(&session, target, target_domain, config),
-        )
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy CONNECT timeout"))?
-        {
-            Ok(wrapped) => Ok(ProxyStream {
-                stream: wrapped,
-                target_addr: target,
-                target_domain: target_domain.map(str::to_owned),
-            }),
-            Err(error) => {
-                pool.remove(&session);
-                Err(error)
-            }
-        }
+        let wrapped =
+            dial_pooled_stream(pool, node, target, target_domain, config, connect_timeout).await?;
+        Ok(ProxyStream {
+            stream: wrapped,
+            target_addr: target,
+            target_domain: target_domain.map(str::to_owned),
+        })
     }
 
     async fn dial_over(
@@ -470,6 +548,73 @@ impl WarmableOutbound for NaiveProxyHandler {
             })??;
         pool.insert(session);
         Ok(())
+    }
+}
+
+#[async_trait]
+impl SharedSourceOutbound for NaiveProxyHandler {
+    async fn prepare_shared_source(
+        &self,
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
+        speculative: bool,
+    ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
+        let _ = speculative;
+        let transport = open_uot_transport(
+            runtime.node.as_ref(),
+            Some(&runtime),
+            target,
+            target_domain,
+            connect_timeout,
+        )
+        .await?;
+        crate::runtime::flow_observation::milestone(
+            crate::runtime::flow_observation::Milestone::TransportReady,
+        );
+        Ok(PreparedUdpTransport::ready(
+            transport as Arc<dyn MultiTargetTransport>,
+        ))
+    }
+}
+
+#[async_trait]
+impl PacketOutbound for NaiveProxyHandler {
+    async fn dial_udp_transport(
+        &self,
+        node: &Node,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        let transport =
+            open_uot_transport(node, None, target, target_domain, connect_timeout).await?;
+        crate::runtime::flow_observation::milestone(
+            crate::runtime::flow_observation::Milestone::TransportReady,
+        );
+        Ok(transport)
+    }
+
+    async fn dial_udp_transport_runtime(
+        &self,
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        let transport = open_uot_transport(
+            runtime.node.as_ref(),
+            Some(&runtime),
+            target,
+            target_domain,
+            connect_timeout,
+        )
+        .await?;
+        crate::runtime::flow_observation::milestone(
+            crate::runtime::flow_observation::Milestone::TransportReady,
+        );
+        Ok(transport)
     }
 }
 

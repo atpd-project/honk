@@ -778,6 +778,18 @@ fn sing_box_imports_naive_outbound() {
     );
     assert!(naive.tls.enabled);
     assert_eq!(naive.tls.sni.as_deref(), Some("sni.example"));
+    assert!(!naive.udp_over_tcp);
+
+    let uot_nodes = parse_json_subscription(
+        json(
+            r#"{"outbounds":[
+              {"type":"naive","tag":"naive-uot","server":"naive.example","server_port":443,"udp_over_tcp":true,"tls":{"enabled":true}}
+            ]}"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert!(uot_nodes[0].naive().unwrap().udp_over_tcp);
 }
 
 #[test]

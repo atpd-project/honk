@@ -259,7 +259,11 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         &["udp-over-tcp", "udp_over_tcp"],
         matches!(
             protocol,
-            NodeProtocol::VMess | NodeProtocol::VLess | NodeProtocol::SS | NodeProtocol::Socks5
+            NodeProtocol::VMess
+                | NodeProtocol::VLess
+                | NodeProtocol::SS
+                | NodeProtocol::Socks5
+                | NodeProtocol::Naive
         ),
         "UDP-over-TCP is unsupported for this protocol",
     )?;
@@ -433,6 +437,7 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
                             .map_err(|_| "NaiveProxy insecure-concurrency must be 1..=255")
                     })
                     .transpose()?;
+            config.udp_over_tcp = options::parse_uot(mapping, NodeProtocol::Naive)?;
             parse_yaml_headers(
                 mapping,
                 &["extra-headers", "extra_headers", "headers"],

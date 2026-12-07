@@ -186,9 +186,7 @@ fn normalize_naive(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
     if take_bool(&mut source, "quic")? == Some(true) {
         return Err("sing-box NaiveProxy QUIC mode is unsupported");
     }
-    if source.remove("udp_over_tcp").is_some_and(|v| active(&v)) {
-        return Err("sing-box NaiveProxy udp_over_tcp is unsupported");
-    }
+    normalize_uot(&mut source, &mut proxy, NodeProtocol::Naive)?;
     source.remove("quic_congestion_control");
     source.remove("quic_session_receive_window");
     source.remove("stream_receive_window");

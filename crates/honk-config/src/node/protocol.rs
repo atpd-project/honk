@@ -1015,6 +1015,7 @@ pub struct NaiveConfig {
     pub headers: BTreeMap<String, String>,
     pub insecure_concurrency: Option<u8>,
     pub padding: Option<bool>,
+    pub udp_over_tcp: bool,
 }
 
 impl NaiveConfig {
@@ -1547,6 +1548,11 @@ impl OutboundConfig {
             }
         }
         if let Self::Socks5(config) = self
+            && config.udp_over_tcp
+        {
+            fingerprint.push_str("|uot:1");
+        }
+        if let Self::Naive(config) = self
             && config.udp_over_tcp
         {
             fingerprint.push_str("|uot:1");

@@ -423,7 +423,7 @@ fn spawn_kernel_btf_task(obj: Option<&'static [u8]>, cache_dir: Option<PathBuf>)
     early_maps::spawn();
     std::thread::spawn(move || {
         #[cfg(target_os = "android")]
-        let (kernel_data, kernel_btf) = btf::load_running_kernel()?;
+        let kernel_data = btf::read_running_kernel()?;
 
         #[cfg(not(target_os = "android"))]
         {
@@ -524,9 +524,20 @@ fn spawn_kernel_btf_task(obj: Option<&'static [u8]>, cache_dir: Option<PathBuf>)
 
         #[cfg(target_os = "android")]
         {
+            // aya reads target BTF only for CO-RE relocations; parsing a phone's
+            // vmlinux otherwise costs tens of MiB in small allocations for nothing.
+            let kernel_btf = if obj.is_none_or(layout::object_has_core_relos) {
+                use anyhow::Context as _;
+                Some(
+                    aya::Btf::parse(&kernel_data, Default::default())
+                        .context("parsing running-kernel BTF exported by sysfs")?,
+                )
+            } else {
+                None
+            };
             drop(kernel_data);
             Ok(KernelBtfPreload {
-                kernel_btf: Some(kernel_btf),
+                kernel_btf,
                 process_name_offsets: offsets.process_name,
                 #[cfg(feature = "native-api")]
                 receive_trace_offsets: offsets.receive_trace,

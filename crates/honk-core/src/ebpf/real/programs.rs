@@ -139,13 +139,21 @@ impl ProgramLoader {
                 );
                 None
             } else {
-                let result = super::btf::load_kernel().and_then(|(_, btf)| {
-                    super::receive_trace::ReceiveTrace::attach(
-                        &mut object,
-                        &btf,
-                        loader._maps.get("RECEIVE_TRACE"),
-                    )
-                });
+                let result =
+                    super::btf::load_kernel_declaring(super::receive_trace::CANDIDATE_TARGET)
+                        .and_then(|btf| {
+                            let btf = btf.ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "kernel BTF declares no {}",
+                                    super::receive_trace::CANDIDATE_TARGET
+                                )
+                            })?;
+                            super::receive_trace::ReceiveTrace::attach(
+                                &mut object,
+                                &btf,
+                                loader._maps.get("RECEIVE_TRACE"),
+                            )
+                        });
                 match result {
                     Ok(trace) => Some(trace),
                     Err(error) => {

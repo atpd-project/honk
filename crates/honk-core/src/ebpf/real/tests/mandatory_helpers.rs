@@ -77,11 +77,10 @@ fn mandatory_programs_call_no_probe_read_helper() -> anyhow::Result<()> {
             Err(_) => {}
         }
     }
-    let (_, kernel_btf) = btf::load_kernel()?;
     let cgroup = std::fs::File::open(detect_cgroup_path()?)?;
     let links_before = held_bpf_link_count();
     let attached_before = cgroup_attached_prog_count(cgroup.as_raw_fd());
-    let mut bpf = diagnostic_object(crate::DEFAULT_BPF_OBJECT, &kernel_btf)?;
+    let mut bpf = diagnostic_object(crate::DEFAULT_BPF_OBJECT)?;
     for name in MANDATORY_PROGRAMS {
         let program = bpf
             .program_mut(name)

@@ -47,17 +47,27 @@ pub(super) fn load_mandatory(program: &mut aya::programs::Program) -> anyhow::Re
     Ok(())
 }
 
-pub(super) fn diagnostic_object(object: &[u8], btf: &aya::Btf) -> anyhow::Result<aya::Ebpf> {
+/// Parses the kernel BTF only for CO-RE relocations, the one use aya has for
+/// it; a parse of a phone's vmlinux allocates tens of MiB in small objects.
+pub(super) fn diagnostic_object(object: &[u8]) -> anyhow::Result<aya::Ebpf> {
     super::layout::validate_object(object)?;
     crate::raise_memlock_rlimit();
+    let kernel_btf = if super::layout::object_has_core_relos(object) {
+        Some(super::btf::load_kernel()?.1)
+    } else {
+        None
+    };
     let param = honk_ebpf_common::DaeParam {
         has_bpf_get_current_task: 0,
         tcp_daens_netns_id: 0,
         control_plane_pid: std::process::id(),
         ..Default::default()
     };
-    Ok(aya::EbpfLoader::new()
-        .btf(btf)
+    let mut loader = aya::EbpfLoader::new();
+    if let Some(btf) = &kernel_btf {
+        loader.btf(btf);
+    }
+    Ok(loader
         .verifier_log_level(aya::VerifierLogLevel::VERBOSE | aya::VerifierLogLevel::STATS)
         .override_global("PARAM", &param, true)
         .override_global("ANDROID_SOCKET_OWNERSHIP", &1u8, true)
@@ -206,7 +216,7 @@ pub(crate) fn diagnose(object: anyhow::Result<Vec<u8>>, bypass_mark: u32) -> any
         "Program checks use synthetic comm parameters: IPv6=1, tcp_daens_netns_id=0, cookie=1, redirect_peer=0"
     );
     let loaded = object.and_then(|object| {
-        super::btf::load_running_kernel().and_then(|(_, btf)| diagnostic_object(&object, &btf))
+        super::btf::read_running_kernel().and_then(|_| diagnostic_object(&object))
     });
     match loaded {
         Ok(mut bpf) => {
@@ -273,8 +283,8 @@ pub(crate) fn diagnose(object: anyhow::Result<Vec<u8>>, bypass_mark: u32) -> any
 pub(crate) fn run(object: &[u8], bypass_mark: u32) -> anyhow::Result<()> {
     super::kernel::require_supported().context("Android kernel admission")?;
     super::layout::validate_object(object).context("validate embedded eBPF object")?;
-    let (_, kernel_btf) = super::btf::load_kernel().context("load exact running-kernel BTF")?;
-    let bpf = diagnostic_object(object, &kernel_btf)
+    super::btf::read_running_kernel().context("read exact running-kernel BTF")?;
+    let bpf = diagnostic_object(object)
         .context("relocate Android eBPF object against running-kernel BTF")?;
     require_cgroup_coexistence()?;
     super::bindings::require_tc_attach().context("Android TC attach prerequisite")?;

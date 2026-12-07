@@ -461,7 +461,10 @@ impl FlatNode {
             self.udp_over_tcp
                 && !matches!(
                     self.protocol,
-                    NodeProtocol::VMess | NodeProtocol::SS | NodeProtocol::Socks5
+                    NodeProtocol::VMess
+                        | NodeProtocol::SS
+                        | NodeProtocol::Socks5
+                        | NodeProtocol::Naive
                 ),
             udp_over_tcp
         );
@@ -1053,6 +1056,7 @@ impl FlatNode {
                     headers: std::mem::take(&mut flat.naive_headers),
                     insecure_concurrency: flat.naive_insecure_concurrency,
                     padding: flat.naive_padding,
+                    udp_over_tcp: flat.udp_over_tcp,
                 };
                 config.normalize().map_err(|(field, message)| {
                     semantic_error(source, setting.clone().field(field), message)
@@ -1479,6 +1483,7 @@ impl<'a> WireOptions<'a> {
                 wire.naive_headers = (!config.headers.is_empty()).then_some(&config.headers);
                 wire.naive_insecure_concurrency = config.insecure_concurrency;
                 wire.naive_padding = config.padding;
+                wire.udp_over_tcp = config.udp_over_tcp.then_some(true);
                 wire.set_tls(&config.tls);
             }
             OutboundConfig::ShadowTls(config) => {

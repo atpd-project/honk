@@ -671,6 +671,24 @@ pub(super) fn apply_protocol(
                     }
                 });
             }
+            if let Some(raw_uot) = query
+                .get("udp-over-tcp")
+                .or_else(|| query.get("udp_over_tcp"))
+                .or_else(|| query.get("uot"))
+            {
+                config.udp_over_tcp = match raw_uot.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => true,
+                    "0" | "false" | "no" => false,
+                    _ => {
+                        return Err(query_error(
+                            source,
+                            &["udp_over_tcp"],
+                            "invalid-config-value",
+                            "NaiveProxy udp_over_tcp parameter must be boolean",
+                        ));
+                    }
+                };
+            }
             if let Some(raw_conc) = query
                 .get("insecure-concurrency")
                 .or_else(|| query.get("insecure_concurrency"))

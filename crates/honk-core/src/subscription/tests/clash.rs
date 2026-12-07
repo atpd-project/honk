@@ -1586,6 +1586,17 @@ fn clash_imports_naive_proxy_with_padding_concurrency_and_extra_headers() {
         naive.headers.get("x-extra").map(String::as_str),
         Some("naive")
     );
+    assert!(!naive.udp_over_tcp);
+
+    let yaml_uot = r#"proxies:
+  - name: naive-uot
+    type: naive
+    server: naive.example
+    port: 443
+    udp-over-tcp: true
+"#;
+    let uot_nodes = parse_clash_subscription(yaml_uot, None).unwrap();
+    assert!(uot_nodes[0].naive().unwrap().udp_over_tcp);
 }
 
 #[test]

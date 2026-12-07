@@ -47,7 +47,7 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `reality_cipher_suites` | string[] | `[]` | Optional allowed TLS 1.3 cipher suites enforced after REALITY handshake. |
 | `flow` | string? | `null` | VLESS `xtls-rprx-vision` or `xtls-rprx-vision-udp443`; Shadowrocket `xtls=2` selects the base flow. |
 | `network` | string? | `null` | Packet capability for supported protocols; independent of VMess JSON `net` and other stream-transport fields. |
-| `udp_over_tcp` | bool | `false` (omitted on output) | Enables non-connect UoT v2 for Shadowsocks, SOCKS5, and VMess when `network` permits UDP. |
+| `udp_over_tcp` | bool | `false` (omitted on output) | Enables non-connect UoT v2 for Shadowsocks, SOCKS5, VMess (when `network` permits UDP), and NaiveProxy. |
 | `multiplex` | object? | `null` | Stream multiplex options (`enabled`, `protocol`: `h2mux`/`smux`/`yamux`, `max_connections`, `min_streams`, `max_streams`, `padding`) for Shadowsocks, Trojan, and VMess. |
 | `ss_opts` | object? | `null` | Trojan Shadowsocks AEAD inner-layer options (`enabled`, `method`: `aes-128-gcm`/`aes-256-gcm`/`chacha20-ietf-poly1305`, `password`). |
 | `ws_path` / `ws_host` | string? | `null` | At upgrade time an empty path becomes `/` and a relative path gains a leading `/`. Existing escapes and the query are preserved. The request URI and Host header bracket bare IPv6 literals. An explicit Host keeps its port. |
@@ -342,7 +342,7 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `juicity` | — | Yes | Yes | Juicity over QUIC |
 | `anytls` | — | Yes | Yes* | Multiplexed TLS sessions and UoT v2 |
 | `http` | `https` | Yes | No | HTTP/1.1 and HTTP/2 CONNECT |
-| `naive` | `naive+https` | Yes | No | Pooled H2 CONNECT with Chrome TLS and Variant 1 padding |
+| `naive` | `naive+https` | Yes | Configurable | Pooled H2 CONNECT with Chrome TLS, Variant 1 padding, and opt-in UoT v2 |
 | `shadowtls` | `shadow-tls` | Yes | No | ShadowTLS v3 TLSv1.3 carrier wrapper and chain hop |
 | `wireguard` | `wg` | Yes | Yes* | Userspace Noise + netstack WireGuard peer (`tailscale` feature) |
 | `direct` | — | Yes | Yes | Reserved built-in bypass outbound; no share-link scheme |

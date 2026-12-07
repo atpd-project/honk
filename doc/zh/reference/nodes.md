@@ -47,7 +47,7 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `reality_cipher_suites` | string[] | `[]` | 可选的 REALITY 握手后允许的 TLS 1.3 密码套件列表。 |
 | `flow` | string? | `null` | VLESS `xtls-rprx-vision` 或 `xtls-rprx-vision-udp443`；Shadowrocket `xtls=2` 选择基础 flow。 |
 | `network` | string? | `null` | 受支持协议的数据包 capability；与 VMess JSON `net` 等流传输字段独立。 |
-| `udp_over_tcp` | bool | `false`（输出时省略） | 为 Shadowsocks、SOCKS5 和 VMess 在 `network` 允许 UDP 时启用非连接模式 UoT v2。 |
+| `udp_over_tcp` | bool | `false`（输出时省略） | 为 Shadowsocks、SOCKS5、VMess（在 `network` 允许 UDP 时）和 NaiveProxy 启用非连接模式 UoT v2。 |
 | `multiplex` | object? | `null` | Shadowsocks、Trojan 和 VMess 的流多路复用配置（`enabled`、`protocol`：`h2mux`/`smux`/`yamux`、`max_connections`、`min_streams`、`max_streams`、`padding`）。 |
 | `ss_opts` | object? | `null` | Trojan 的 Shadowsocks AEAD 内层选项（`enabled`、`method`：`aes-128-gcm`/`aes-256-gcm`/`chacha20-ietf-poly1305`、`password`）。 |
 | `ws_path` / `ws_host` | string? | `null` | WebSocket 握手时，空路径使用 `/`，相对路径补前导 `/`，保留已有转义和查询串。请求 URI 和 Host 头会给裸 IPv6 地址加上方括号，显式 Host 保留端口。 |
@@ -347,7 +347,7 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `juicity` | — | 是 | 是 | QUIC 上的 Juicity |
 | `anytls` | — | 是 | 是* | 多路复用 TLS session 与 UoT v2 |
 | `http` | `https` | 是 | 否 | HTTP/1.1 与 HTTP/2 CONNECT |
-| `naive` | `naive+https` | 是 | 否 | 复用 H2 CONNECT、Chrome TLS 与 Variant 1 填充 |
+| `naive` | `naive+https` | 是 | 可配置 | 复用 H2 CONNECT、Chrome TLS、Variant 1 填充与可选 UoT v2 |
 | `shadowtls` | `shadow-tls` | 是 | 否 | ShadowTLS v3 TLSv1.3 载体封装与链式前序跳 |
 | `wireguard` | `wg` | 是 | 是* | 用户态 Noise + netstack WireGuard 节点（需 `tailscale` feature） |
 | `direct` | — | 是 | 是 | 保留的内置直连出站；没有分享链接协议方案 |

@@ -403,8 +403,7 @@ fn capture_file(path: &std::path::Path) -> std::io::Result<GeoSource> {
     use std::os::unix::fs::MetadataExt as _;
     let mut file = std::fs::File::open(path)?;
     let before = file.metadata().ok();
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = read_shared(&mut file, before.as_ref().map_or(0, |meta| meta.len()))?;
     let modified_at = before
         .zip(file.metadata().ok())
         .and_then(|(before, after)| {
@@ -417,8 +416,24 @@ fn capture_file(path: &std::path::Path) -> std::io::Result<GeoSource> {
             .then(|| after.modified().ok())
             .flatten()
         });
-    Ok(GeoSource::captured(bytes.into())
-        .with_metadata(Some(std::path::absolute(path)?), modified_at))
+    Ok(GeoSource::captured(bytes).with_metadata(Some(std::path::absolute(path)?), modified_at))
+}
+
+/// Reads straight into the shared buffer: collecting into a `Vec` first and
+/// converting copies the whole asset, briefly doubling a 23 MB geoip.dat.
+fn read_shared(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<Arc<[u8]>> {
+    use std::io::Seek as _;
+    if let Ok(len) = usize::try_from(expected_len) {
+        let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, len).collect();
+        let buffer = Arc::get_mut(&mut bytes).expect("freshly collected Arc is unique");
+        if file.read_exact(buffer).is_ok() && file.read(&mut [0])? == 0 {
+            return Ok(bytes);
+        }
+        file.rewind()?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes.into())
 }
 
 fn probe_source_digest(required: bool, find: fn() -> Option<std::path::PathBuf>) -> GeoSource {
@@ -917,32 +932,40 @@ fn parse_geoip_entry(
     data: &[u8],
     codes: &std::collections::HashSet<String>,
 ) -> anyhow::Result<Option<(String, Vec<ipnet::IpNet>)>> {
+    // The code is read before any CIDR is collected: geoip.dat holds millions
+    // of CIDRs across every country, and a configuration references a few.
     let mut decoder = ProtoDecoder::new(data);
-    let mut country_code: Option<String> = None;
-    let mut raw_cidrs: Vec<&[u8]> = Vec::new();
-
+    let mut country_code: Option<&[u8]> = None;
+    let mut cidr_count = 0;
     while !decoder.is_empty() {
         let (tag, wire) = decoder.read_tag()?;
         match tag {
-            1 => {
-                country_code =
-                    Some(String::from_utf8_lossy(decoder.read_len_delimited()?).to_string());
+            1 => country_code = Some(decoder.read_len_delimited()?),
+            2 => {
+                decoder.read_len_delimited()?;
+                cidr_count += 1;
             }
-            2 => raw_cidrs.push(decoder.read_len_delimited()?),
             _ => decoder.skip_field(wire)?,
         }
     }
 
-    let Some(code) = country_code.map(|s| s.to_lowercase()) else {
+    let Some(code) = country_code.map(|s| String::from_utf8_lossy(s).to_lowercase()) else {
         return Ok(None);
     };
     if !codes.contains(&code) {
         return Ok(None);
     }
-    let mut cidrs = Vec::with_capacity(raw_cidrs.len());
-    for raw in raw_cidrs {
-        if let Some(net) = parse_cidr(raw)? {
-            cidrs.push(net);
+    let mut decoder = ProtoDecoder::new(data);
+    let mut cidrs = Vec::with_capacity(cidr_count);
+    while !decoder.is_empty() {
+        let (tag, wire) = decoder.read_tag()?;
+        match tag {
+            2 => {
+                if let Some(net) = parse_cidr(decoder.read_len_delimited()?)? {
+                    cidrs.push(net);
+                }
+            }
+            _ => decoder.skip_field(wire)?,
         }
     }
     Ok(Some((code, cidrs)))
@@ -1395,6 +1418,46 @@ fn validate_downloaded_asset(kind: &str, bytes: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod scan_tests {
     use super::*;
+
+    #[test]
+    fn shared_read_returns_the_file_whatever_length_was_expected() {
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, b"geo-bytes").unwrap();
+        for expected in [0, 4, 9, 64] {
+            std::io::Seek::rewind(&mut file).unwrap();
+            assert_eq!(&*read_shared(&mut file, expected).unwrap(), b"geo-bytes");
+        }
+    }
+
+    #[test]
+    fn geoip_entries_decode_only_referenced_codes_wherever_the_code_sits() {
+        fn cidr(octets: [u8; 4], prefix: u8) -> Vec<u8> {
+            let mut out = vec![0x0a, 4];
+            out.extend_from_slice(&octets);
+            out.extend_from_slice(&[0x10, prefix]);
+            out
+        }
+        let mut code_last = Vec::new();
+        for net in [cidr([10, 0, 0, 0], 8), cidr([192, 168, 0, 0], 16)] {
+            code_last.push(0x12);
+            code_last.push(net.len() as u8);
+            code_last.extend_from_slice(&net);
+        }
+        code_last.extend_from_slice(&[0x0a, 2, b'C', b'N']);
+        let codes = std::collections::HashSet::from(["cn".to_string()]);
+
+        let (code, nets) = parse_geoip_entry(&code_last, &codes).unwrap().unwrap();
+        assert_eq!(code, "cn");
+        assert_eq!(
+            nets,
+            [
+                "10.0.0.0/8".parse().unwrap(),
+                "192.168.0.0/16".parse().unwrap()
+            ]
+        );
+        let other = std::collections::HashSet::from(["us".to_string()]);
+        assert!(parse_geoip_entry(&code_last, &other).unwrap().is_none());
+    }
 
     #[cfg(feature = "native-api")]
     #[test]

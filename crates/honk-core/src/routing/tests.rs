@@ -317,7 +317,7 @@ fn test_priority_ordering() {
 /// through it, `test_geosite_cn_route` passed or failed by whichever ran
 /// first in the process.
 #[allow(clippy::let_unit_value)]
-fn use_repo_geo_assets() {
+pub(super) fn use_repo_geo_assets() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     let _ = unsafe {
         std::env::set_var(

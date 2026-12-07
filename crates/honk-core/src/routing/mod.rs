@@ -890,6 +890,8 @@ fn parse_port_ranges(ports: &[String]) -> anyhow::Result<Vec<PortRange>> {
 }
 
 #[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

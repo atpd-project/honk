@@ -1,14 +1,12 @@
-use std::alloc::System;
 use std::process::Command;
 
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use stats_alloc::Region;
 
 use super::{DnsRequestMeta, IngressProfile, QueryContext};
 
 mod allocation;
 
-#[global_allocator]
-pub(super) static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+pub(super) use crate::test_support::GLOBAL;
 
 const QDCOUNT_ALLOCATION_CHILD: &str = "HONK_QDCOUNT_ALLOCATION_CHILD";
 

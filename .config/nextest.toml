@@ -4,3 +4,8 @@ fail-fast = false
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# The heap report is the evidence the budget assertions summarize.
+[[profile.ci.overrides]]
+filter = 'test(=routing::memory_tests::android_profile_matchers_stay_within_heap_budget)'
+success-output = "immediate"

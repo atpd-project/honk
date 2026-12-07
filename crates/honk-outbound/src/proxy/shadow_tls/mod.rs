@@ -20,6 +20,7 @@ use foreign_types::ForeignTypeRef as _;
 use honk_config::node::{Node, TlsOptions};
 use parking_lot::Mutex;
 use rand::Rng as _;
+use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tracing::debug;
@@ -285,6 +286,18 @@ fn parse_validated_server_hello(frame: &[u8]) -> io::Result<ParsedServerHello> {
     Ok(ParsedServerHello { server_random })
 }
 
+fn derive_handshake_xor_mask(initial_xor: &Sha256, server_random: &[u8]) -> [u8; 32] {
+    let mut hasher = initial_xor.clone();
+    hasher.update(server_random);
+    hasher.finalize().into()
+}
+
+fn apply_handshake_xor_mask(mask: &[u8; 32], payload: &mut [u8]) {
+    for (i, byte) in payload.iter_mut().enumerate() {
+        *byte ^= mask[i % mask.len()];
+    }
+}
+
 struct ShadowTlsBridgeState {
     carrier: Option<Box<dyn AsyncReadWrite>>,
     raw_read: Vec<u8>,
@@ -296,22 +309,31 @@ struct ShadowTlsBridgeState {
 
 /// Bridges BoringSSL's TLS 1.3 client handshake over `carrier`, verifying
 /// `ServerHello` and authenticating each `0x17` handshake record with
-/// `hmac_server_random` while stripping the 4-byte tag so BoringSSL completes
-/// certificate, SAN, pin, and `Finished` verification before `carrier` is
-/// reclaimed for `ShadowTlsStream`.
+/// `hmac_server_random`, stripping the 4-byte tag, and un-XORing the payload
+/// with `SHA256(password || server_random)` so BoringSSL completes certificate,
+/// SAN, pin, and `Finished` verification before `carrier` is reclaimed for
+/// `ShadowTlsStream`.
 struct ShadowTlsHandshakeBridge {
     shared: Arc<Mutex<ShadowTlsBridgeState>>,
     to_boring: VecDeque<u8>,
     initial_hmac: ShadowTlsHmac,
+    initial_xor: Sha256,
+    server_app_data_xor: Option<[u8; 32]>,
     server_hello_seen: bool,
 }
 
 impl ShadowTlsHandshakeBridge {
-    fn new(shared: Arc<Mutex<ShadowTlsBridgeState>>, initial_hmac: ShadowTlsHmac) -> Self {
+    fn new(
+        shared: Arc<Mutex<ShadowTlsBridgeState>>,
+        initial_hmac: ShadowTlsHmac,
+        initial_xor: Sha256,
+    ) -> Self {
         Self {
             shared,
             to_boring: VecDeque::with_capacity(4096),
             initial_hmac,
+            initial_xor,
+            server_app_data_xor: None,
             server_hello_seen: false,
         }
     }
@@ -363,6 +385,10 @@ impl ShadowTlsHandshakeBridge {
             hmac_cd.update(b"C");
             let mut hmac_sd = hmac_sr.clone();
             hmac_sd.update(b"S");
+            self.server_app_data_xor = Some(derive_handshake_xor_mask(
+                &self.initial_xor,
+                &parsed.server_random,
+            ));
             let mut state = self.shared.lock();
             state.hmac_sr = Some(hmac_sr);
             state.hmac_cd = Some(hmac_cd);
@@ -395,6 +421,10 @@ impl ShadowTlsHandshakeBridge {
                 }
                 state.handshake_authed = true;
             }
+            let xor_mask = self
+                .server_app_data_xor
+                .as_ref()
+                .ok_or_else(|| io::Error::other("missing ShadowTLS server handshake XOR mask"))?;
             let stripped_len = (data_after_hmac.len() as u16).to_be_bytes();
             self.to_boring.extend([
                 TLS_CONTENT_APPLICATION_DATA,
@@ -403,7 +433,9 @@ impl ShadowTlsHandshakeBridge {
                 stripped_len[0],
                 stripped_len[1],
             ]);
-            self.to_boring.extend(data_after_hmac);
+            let mut decrypted = data_after_hmac.to_vec();
+            apply_handshake_xor_mask(xor_mask, &mut decrypted);
+            self.to_boring.extend(decrypted);
             return Ok(true);
         }
 
@@ -513,6 +545,8 @@ async fn connect_shadow_tls_stream(
         "ShadowTLS v3 requires a non-empty password"
     );
     let initial_hmac = ShadowTlsHmac::new(password.as_bytes());
+    let mut initial_xor = Sha256::new();
+    initial_xor.update(password.as_bytes());
     let (mut cfg, _) = connector.connect_configuration(server_name).await?;
     cfg.set_min_proto_version(Some(boring::ssl::SslVersion::TLS1_3))?;
     cfg.set_max_proto_version(Some(boring::ssl::SslVersion::TLS1_3))?;
@@ -543,7 +577,7 @@ async fn connect_shadow_tls_stream(
         hmac_sd: None,
         handshake_authed: false,
     }));
-    let bridge = ShadowTlsHandshakeBridge::new(Arc::clone(&shared), initial_hmac);
+    let bridge = ShadowTlsHandshakeBridge::new(Arc::clone(&shared), initial_hmac, initial_xor);
     let tls_stream = match tokio_boring::connect(cfg, server_name, bridge).await {
         Ok(stream) => stream,
         Err(e) => {

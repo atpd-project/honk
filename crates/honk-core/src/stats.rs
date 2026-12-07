@@ -51,6 +51,66 @@ pub(crate) struct NativeOutboundCounters {
     pub(crate) errors: u64,
 }
 
+const BYTE_COUNTER_SHARDS: usize = 8;
+
+#[repr(align(64))]
+#[derive(Debug, Default)]
+struct CachePaddedAtomicU64(AtomicU64);
+
+/// Cache-line-sharded byte counter avoiding cross-core `fetch_add` contention
+/// across concurrent connections sharing an outbound.
+#[derive(Debug)]
+pub struct ShardedCounter {
+    shards: [CachePaddedAtomicU64; BYTE_COUNTER_SHARDS],
+}
+
+impl Default for ShardedCounter {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| CachePaddedAtomicU64(AtomicU64::new(0))),
+        }
+    }
+}
+
+fn current_shard_index() -> usize {
+    static NEXT_SHARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        static SHARD_INDEX: usize =
+            NEXT_SHARD.fetch_add(1, Ordering::Relaxed) & (BYTE_COUNTER_SHARDS - 1);
+    }
+    SHARD_INDEX.try_with(|&idx| idx).unwrap_or(0)
+}
+
+impl ShardedCounter {
+    #[inline]
+    pub fn add(&self, bytes: u64) {
+        self.shards[current_shard_index()]
+            .0
+            .fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub fn load_total(&self) -> u64 {
+        self.shards.iter().fold(0u64, |acc, s| {
+            acc.saturating_add(s.0.load(Ordering::Relaxed))
+        })
+    }
+
+    #[cfg(feature = "native-api")]
+    pub fn checked_sum(&self) -> Option<u64> {
+        self.shards
+            .iter()
+            .try_fold(0u64, |acc, s| acc.checked_add(s.0.load(Ordering::Relaxed)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_for_test(&self, bytes: u64) {
+        self.shards[0].0.store(bytes, Ordering::Relaxed);
+        for shard in &self.shards[1..] {
+            shard.0.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Per-outbound statistics tracked in user-space.
 #[derive(Debug, Clone, Default)]
 pub struct OutboundTracker {
@@ -59,9 +119,9 @@ pub struct OutboundTracker {
     /// Active connections currently open
     pub active_connections: Arc<AtomicU64>,
     /// Total bytes transferred (client → proxy)
-    pub tx_bytes: Arc<AtomicU64>,
+    pub tx_bytes: Arc<ShardedCounter>,
     /// Total bytes transferred (proxy → client)
-    pub rx_bytes: Arc<AtomicU64>,
+    pub rx_bytes: Arc<ShardedCounter>,
     /// Failed connection attempts
     pub errors: Arc<AtomicU64>,
 }
@@ -82,10 +142,10 @@ impl OutboundTracker {
 
     pub fn add_bytes(&self, tx: u64, rx: u64) {
         if tx != 0 {
-            self.tx_bytes.fetch_add(tx, Ordering::Relaxed);
+            self.tx_bytes.add(tx);
         }
         if rx != 0 {
-            self.rx_bytes.fetch_add(rx, Ordering::Relaxed);
+            self.rx_bytes.add(rx);
         }
     }
 
@@ -95,8 +155,8 @@ impl OutboundTracker {
 
     pub fn snapshot(&self) -> OutboundStats {
         OutboundStats {
-            tx_bytes: self.tx_bytes.load(Ordering::Relaxed),
-            rx_bytes: self.rx_bytes.load(Ordering::Relaxed),
+            tx_bytes: self.tx_bytes.load_total(),
+            rx_bytes: self.rx_bytes.load_total(),
             tx_packets: 0, // Not tracked at user-space level
             rx_packets: 0,
             active_conns: self
@@ -949,7 +1009,7 @@ impl StatsManager {
         &self,
         outbound: &str,
         kind: OutboundKind,
-    ) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
+    ) -> (Arc<ShardedCounter>, Arc<ShardedCounter>) {
         let trackers = &self.trackers[kind as usize];
         if let Some(tracker) = trackers.get(outbound) {
             return (Arc::clone(&tracker.tx_bytes), Arc::clone(&tracker.rx_bytes));
@@ -965,8 +1025,8 @@ impl StatsManager {
             .flat_map(|trackers| trackers.iter())
             .try_fold((0u64, 0u64), |(tx, rx), tracker| {
                 Some((
-                    tx.checked_add(tracker.tx_bytes.load(Ordering::Relaxed))?,
-                    rx.checked_add(tracker.rx_bytes.load(Ordering::Relaxed))?,
+                    tx.checked_add(tracker.tx_bytes.checked_sum()?)?,
+                    rx.checked_add(tracker.rx_bytes.checked_sum()?)?,
                 ))
             })
     }
@@ -1018,8 +1078,8 @@ impl StatsManager {
                     kind,
                     active_connections: entry.active_connections.load(Ordering::Relaxed),
                     total_connections: entry.total_connections.load(Ordering::Relaxed),
-                    upload_bytes: entry.tx_bytes.load(Ordering::Relaxed),
-                    download_bytes: entry.rx_bytes.load(Ordering::Relaxed),
+                    upload_bytes: entry.tx_bytes.load_total(),
+                    download_bytes: entry.rx_bytes.load_total(),
                     errors: entry.errors.load(Ordering::Relaxed),
                 });
             }
@@ -1069,16 +1129,28 @@ mod tests {
         assert_eq!(tracker.active_connections.load(Ordering::Relaxed), 1);
 
         tracker.add_bytes(100, 200);
-        assert_eq!(tracker.tx_bytes.load(Ordering::Relaxed), 100);
-        assert_eq!(tracker.rx_bytes.load(Ordering::Relaxed), 200);
+        assert_eq!(tracker.tx_bytes.load_total(), 100);
+        assert_eq!(tracker.rx_bytes.load_total(), 200);
         tracker.add_bytes(0, 50);
         tracker.add_bytes(25, 0);
-        assert_eq!(tracker.tx_bytes.load(Ordering::Relaxed), 125);
-        assert_eq!(tracker.rx_bytes.load(Ordering::Relaxed), 250);
+        assert_eq!(tracker.tx_bytes.load_total(), 125);
+        assert_eq!(tracker.rx_bytes.load_total(), 250);
 
         let snap = tracker.snapshot();
         assert_eq!(snap.total_conns, 2);
         assert_eq!(snap.active_conns, 1);
+
+        let shared = Arc::new(ShardedCounter::default());
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let counter = Arc::clone(&shared);
+                std::thread::spawn(move || counter.add(11))
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        assert_eq!(shared.load_total(), 44);
     }
 
     #[test]

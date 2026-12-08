@@ -19,6 +19,7 @@ pub enum NodeProtocol {
     Naive,
     ShadowTls,
     WireGuard,
+    Masque,
     /// Built-in bypass outbound; reserved, not a configurable protocol.
     Direct,
     /// Built-in reject outbound; reserved, not a configurable protocol.
@@ -46,6 +47,7 @@ impl NodeProtocol {
             NodeProtocol::Naive => "naive",
             NodeProtocol::ShadowTls => "shadowtls",
             NodeProtocol::WireGuard => "wireguard",
+            NodeProtocol::Masque => "masque",
             NodeProtocol::Direct => "direct",
             NodeProtocol::Block => "block",
             NodeProtocol::Chain => "chain",
@@ -73,6 +75,7 @@ impl std::str::FromStr for NodeProtocol {
             "naive" | "naive+https" => Ok(NodeProtocol::Naive),
             "shadowtls" | "shadow-tls" => Ok(NodeProtocol::ShadowTls),
             "wireguard" | "wg" => Ok(NodeProtocol::WireGuard),
+            "masque" => Ok(NodeProtocol::Masque),
             "direct" => Ok(NodeProtocol::Direct),
             "block" => Ok(NodeProtocol::Block),
             "chain" => Ok(NodeProtocol::Chain),

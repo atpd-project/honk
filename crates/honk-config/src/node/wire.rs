@@ -13,10 +13,11 @@ use crate::options::vocab::{coalesce_equal, optional_flow, packet_network};
 use crate::types::NodeProtocol;
 
 use super::{
-    AnyTlsConfig, HttpConfig, Hysteria2Config, JuicityConfig, MultiplexOptions, NaiveConfig, Node,
-    OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config,
-    StreamTransportOptions, TlsOptions, TrojanConfig, TrojanShadowsocksConfig, TuicConfig,
-    VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
+    AnyTlsConfig, HttpConfig, Hysteria2Config, JuicityConfig, MasqueConfig, MultiplexOptions,
+    NaiveConfig, Node, OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig,
+    SnellConfig, Socks5Config, StreamTransportOptions, TlsOptions, TrojanConfig,
+    TrojanShadowsocksConfig, TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding,
+    VmessConfig, WireGuardConfig,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -112,7 +113,7 @@ struct FlatNode {
     #[serde(default)]
     sudoku_mask: Option<super::SudokuMaskOptions>,
     #[serde(default)]
-    tls: bool,
+    tls: Option<bool>,
     #[serde(default)]
     sni: Option<String>,
     #[serde(default)]
@@ -264,6 +265,20 @@ struct FlatNode {
     #[serde(default)]
     wg_persistent_keepalive: Option<u16>,
     #[serde(default)]
+    masque_local_address: Vec<String>,
+    #[serde(default)]
+    masque_path: Option<String>,
+    #[serde(default)]
+    masque_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    masque_version: Option<u8>,
+    #[serde(default)]
+    masque_disable_version_fallback: bool,
+    #[serde(default)]
+    masque_mtu: Option<u16>,
+    #[serde(default)]
+    masque_congestion: Option<String>,
+    #[serde(default)]
     hops: Vec<String>,
     #[serde(default)]
     mark: Option<u32>,
@@ -355,6 +370,7 @@ impl FlatNode {
                 | NodeProtocol::Http
                 | NodeProtocol::Naive
                 | NodeProtocol::ShadowTls
+                | NodeProtocol::Masque
         );
         let reality = matches!(
             self.protocol,
@@ -423,6 +439,7 @@ impl FlatNode {
                             | NodeProtocol::Tuic
                             | NodeProtocol::Juicity
                             | NodeProtocol::AnyTLS
+                            | NodeProtocol::Masque
                     )),
             username
         );
@@ -503,7 +520,7 @@ impl FlatNode {
             plugin_opts
         );
         strip!(self.transport != "tcp" && !stream, transport);
-        strip!(self.tls && !tls, tls);
+        strip!(self.tls.unwrap_or(false) && !tls, tls);
         strip!(self.sni.is_some() && !tls, sni);
         strip!(self.skip_cert_verify && !tls, skip_cert_verify);
         strip!(self.ech_enabled && !tls, ech_enabled);
@@ -544,6 +561,7 @@ impl FlatNode {
                         | NodeProtocol::AnyTLS
                         | NodeProtocol::Snell
                         | NodeProtocol::WireGuard
+                        | NodeProtocol::Masque
                 ),
             network
         );
@@ -707,6 +725,24 @@ impl FlatNode {
             wg_persistent_keepalive
         );
 
+        let masque = self.protocol == NodeProtocol::Masque;
+        strip!(
+            !self.masque_local_address.is_empty() && !masque,
+            masque_local_address
+        );
+        strip!(self.masque_path.is_some() && !masque, masque_path);
+        strip!(!self.masque_headers.is_empty() && !masque, masque_headers);
+        strip!(self.masque_version.is_some() && !masque, masque_version);
+        strip!(
+            self.masque_disable_version_fallback && !masque,
+            masque_disable_version_fallback
+        );
+        strip!(self.masque_mtu.is_some() && !masque, masque_mtu);
+        strip!(
+            self.masque_congestion.is_some() && !masque,
+            masque_congestion
+        );
+
         if !dropped.is_empty() {
             diagnostics.push(DetailedDiagnostic::warning(
                 "incompatible-node-fields",
@@ -724,7 +760,7 @@ impl FlatNode {
 
     fn take_tls(&mut self) -> TlsOptions {
         TlsOptions {
-            enabled: self.tls,
+            enabled: self.tls.unwrap_or(false),
             sni: self.sni.take(),
             skip_cert_verify: self.skip_cert_verify,
             ech_enabled: self.ech_enabled,
@@ -1094,6 +1130,30 @@ impl FlatNode {
                 persistent_keepalive: flat.wg_persistent_keepalive,
                 network: flat.network.take(),
             }),
+            NodeProtocol::Masque => {
+                let explicit_tls = flat.tls;
+                let mut tls = flat.take_tls();
+                if explicit_tls.is_none() {
+                    tls.enabled = true;
+                }
+                let mut config = MasqueConfig {
+                    username: flat.username.take(),
+                    password: flat.password.take(),
+                    local_address: std::mem::take(&mut flat.masque_local_address),
+                    path: flat.masque_path.take(),
+                    headers: std::mem::take(&mut flat.masque_headers),
+                    version: flat.masque_version,
+                    disable_version_fallback: flat.masque_disable_version_fallback,
+                    mtu: flat.masque_mtu,
+                    congestion: flat.masque_congestion.take(),
+                    network: flat.network.take(),
+                    tls,
+                };
+                config.normalize().map_err(|(field, message)| {
+                    semantic_error(source, setting.clone().field(field), message)
+                })?;
+                OutboundConfig::Masque(config)
+            }
             NodeProtocol::Direct => OutboundConfig::Direct,
             NodeProtocol::Block => OutboundConfig::Block,
             NodeProtocol::Chain => {
@@ -1294,6 +1354,20 @@ struct WireOptions<'a> {
     wg_reserved: Option<[u8; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     wg_persistent_keepalive: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_local_address: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_headers: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_version: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_disable_version_fallback: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_mtu: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_congestion: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hops: Option<&'a [String]>,
     mark: Option<u32>,
@@ -1516,6 +1590,21 @@ impl<'a> WireOptions<'a> {
                 wire.wg_reserved = config.reserved;
                 wire.wg_persistent_keepalive = config.persistent_keepalive;
                 wire.network = config.network.as_deref();
+            }
+            OutboundConfig::Masque(config) => {
+                wire.username = config.username.as_deref();
+                wire.password = config.password.as_deref();
+                wire.masque_local_address =
+                    (!config.local_address.is_empty()).then_some(&config.local_address);
+                wire.masque_path = config.path.as_deref();
+                wire.masque_headers = (!config.headers.is_empty()).then_some(&config.headers);
+                wire.masque_version = config.version;
+                wire.masque_disable_version_fallback =
+                    config.disable_version_fallback.then_some(true);
+                wire.masque_mtu = config.mtu;
+                wire.masque_congestion = config.congestion.as_deref();
+                wire.network = config.network.as_deref();
+                wire.set_tls(&config.tls);
             }
             OutboundConfig::Chain(config) => wire.hops = Some(&config.hops),
             OutboundConfig::Direct | OutboundConfig::Block | OutboundConfig::Tailscale => {}

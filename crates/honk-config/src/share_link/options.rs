@@ -249,7 +249,7 @@ pub(super) fn apply_tls(
                 explicit_tls.or(security_tls).unwrap_or(false)
             }
             NodeProtocol::VMess => security.is_some_and(|value| value != "none"),
-            NodeProtocol::SS | NodeProtocol::Http => {
+            NodeProtocol::SS | NodeProtocol::Http | NodeProtocol::Masque => {
                 security_tls.or(explicit_tls).unwrap_or(tls.enabled)
             }
             _ => tls.enabled,
@@ -703,6 +703,84 @@ pub(super) fn apply_protocol(
                 })?;
                 config.insecure_concurrency = Some(parsed);
             }
+        }
+        OutboundConfig::Masque(config) => {
+            if let Some(raw_path) = query.get("path").or_else(|| query.get("masque_path")) {
+                config.path = Some(raw_path.clone());
+            }
+            if let Some(raw_version) = query.get("version").or_else(|| query.get("masque_version"))
+            {
+                let version = raw_version.trim().parse::<u8>().map_err(|_| {
+                    query_error(
+                        source,
+                        &["masque_version"],
+                        "invalid-config-value",
+                        "MASQUE version must be 1, 2, or 3",
+                    )
+                })?;
+                config.version = Some(version);
+            }
+            if let Some(raw_fb) = query
+                .get("disable_version_fallback")
+                .or_else(|| query.get("disable-version-fallback"))
+            {
+                config.disable_version_fallback = match raw_fb.trim().to_ascii_lowercase().as_str()
+                {
+                    "1" | "true" | "yes" => true,
+                    "0" | "false" | "no" => false,
+                    _ => {
+                        return Err(query_error(
+                            source,
+                            &["masque_disable_version_fallback"],
+                            "invalid-config-value",
+                            "MASQUE disable_version_fallback must be boolean",
+                        ));
+                    }
+                };
+            }
+            if let Some(raw_mtu) = query.get("mtu").or_else(|| query.get("masque_mtu")) {
+                let mtu = raw_mtu.trim().parse::<u16>().map_err(|_| {
+                    query_error(
+                        source,
+                        &["masque_mtu"],
+                        "invalid-config-value",
+                        "MASQUE mtu must be an integer between 1280 and 9000",
+                    )
+                })?;
+                config.mtu = Some(mtu);
+            }
+            if let Some(raw_cc) = query
+                .get("congestion")
+                .or_else(|| query.get("congestion_control"))
+                .or_else(|| query.get("masque_congestion"))
+            {
+                config.congestion = Some(raw_cc.clone());
+            }
+            for addr in query
+                .values("local_address")
+                .chain(query.values("masque_local_address"))
+                .chain(query.values("ip"))
+                .chain(query.values("ipv6"))
+                .flat_map(|v| v.split(','))
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                config.local_address.push(addr.to_owned());
+            }
+            if let Some(raw_alpn) = query.get("alpn") {
+                config.tls.alpn = raw_alpn
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            if let Some(raw_network) = query.get("network").filter(|v| !v.trim().is_empty()) {
+                config.network = Some(raw_network.trim().to_owned());
+            }
+            config.normalize().map_err(|(field, message)| {
+                query_error(source, &[field], "invalid-config-value", message)
+            })?;
         }
         _ => {}
     }

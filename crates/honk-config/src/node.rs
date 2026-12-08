@@ -176,6 +176,7 @@ impl Node {
             | OutboundConfig::AnyTls(_)
             | OutboundConfig::Snell(_)
             | OutboundConfig::WireGuard(_)
+            | OutboundConfig::Masque(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
             | OutboundConfig::Chain(_)
@@ -265,6 +266,9 @@ impl Node {
         }
         if let Some(naive) = self.naive_mut() {
             naive.normalize()?;
+        }
+        if let Some(masque) = self.masque_mut() {
+            masque.normalize()?;
         }
         if self.is_xhttp() {
             let tls = self.tls_mut().expect("stream transports have TLS options");
@@ -519,6 +523,20 @@ impl Node {
     pub fn wireguard_mut(&mut self) -> Option<&mut WireGuardConfig> {
         match &mut self.outbound {
             OutboundConfig::WireGuard(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn masque(&self) -> Option<&MasqueConfig> {
+        match &self.outbound {
+            OutboundConfig::Masque(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn masque_mut(&mut self) -> Option<&mut MasqueConfig> {
+        match &mut self.outbound {
+            OutboundConfig::Masque(config) => Some(config),
             _ => None,
         }
     }

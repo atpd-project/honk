@@ -1081,6 +1081,139 @@ pub struct WireGuardConfig {
     pub network: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MasqueConfig {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub local_address: Vec<String>,
+    pub path: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub version: Option<u8>,
+    pub disable_version_fallback: bool,
+    pub mtu: Option<u16>,
+    pub congestion: Option<String>,
+    pub network: Option<String>,
+    pub tls: TlsOptions,
+}
+
+impl MasqueConfig {
+    pub fn effective_version(&self) -> u8 {
+        self.version.unwrap_or(3)
+    }
+
+    pub fn effective_mtu(&self) -> u16 {
+        self.mtu.unwrap_or(1280)
+    }
+
+    pub fn effective_path(&self) -> String {
+        match self
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        {
+            Some(path) => {
+                let with_slash = if path.starts_with('/') {
+                    path.to_owned()
+                } else {
+                    format!("/{path}")
+                };
+                with_slash
+                    .replace("{target}", "*")
+                    .replace("{ipproto}", "*")
+            }
+            None => "/.well-known/masque/ip/*/*/".to_owned(),
+        }
+    }
+
+    pub fn normalize(&mut self) -> Result<(), (&'static str, &'static str)> {
+        headers::normalize(&mut self.headers).map_err(|msg| ("masque_headers", msg))?;
+        self.path = self
+            .path
+            .take()
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        self.congestion = match self
+            .congestion
+            .take()
+            .map(|c| c.trim().to_ascii_lowercase())
+            .filter(|c| !c.is_empty())
+            .as_deref()
+        {
+            Some("cubic") => Some("cubic".to_owned()),
+            Some("bbr") => Some("bbr".to_owned()),
+            Some("new_reno" | "newreno" | "new-reno") => Some("new_reno".to_owned()),
+            Some(other) => {
+                self.congestion = Some(other.to_owned());
+                return Err((
+                    "masque_congestion",
+                    "MASQUE congestion control must be cubic, bbr, or new_reno",
+                ));
+            }
+            None => None,
+        };
+        Ok(())
+    }
+
+    pub(super) fn check(&self) -> Result<(), (&'static str, &'static str)> {
+        headers::validate(
+            &self.headers,
+            &[
+                "connection",
+                "upgrade",
+                "proxy-connection",
+                "content-length",
+                "transfer-encoding",
+                "proxy-authorization",
+                "authorization",
+                "capsule-protocol",
+                "host",
+            ],
+        )
+        .map_err(|msg| ("masque_headers", msg))?;
+        if let Some(version) = self.version
+            && !matches!(version, 1..=3)
+        {
+            return Err(("masque_version", "MASQUE version must be 1, 2, or 3"));
+        }
+        if self.effective_version() == 3 && !self.tls.enabled {
+            return Err(("tls", "MASQUE HTTP/3 requires enabled TLS"));
+        }
+        if let Some(mtu) = self.mtu
+            && !(1280..=9000).contains(&mtu)
+        {
+            return Err(("masque_mtu", "MASQUE mtu must be between 1280 and 9000"));
+        }
+        if self
+            .local_address
+            .iter()
+            .any(|addr| parse_wireguard_local_ip(addr).is_none())
+        {
+            return Err((
+                "masque_local_address",
+                "MASQUE local_address entries must be valid IP or CIDR addresses",
+            ));
+        }
+        if let Some(cc) = self.congestion.as_deref()
+            && !matches!(cc, "cubic" | "bbr" | "new_reno")
+        {
+            return Err((
+                "masque_congestion",
+                "MASQUE congestion control must be cubic, bbr, or new_reno",
+            ));
+        }
+        if let Some(path) = self.path.as_deref()
+            && path.bytes().any(|b| b <= b' ' || b == 0x7f)
+        {
+            return Err((
+                "masque_path",
+                "MASQUE path must not contain whitespace or control characters",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Decode a base64-encoded 32-byte WireGuard key (standard or URL-safe, with or without padding).
 pub fn decode_wireguard_key(encoded: &str) -> Option<[u8; 32]> {
     let encoded = encoded.trim();
@@ -1172,6 +1305,7 @@ pub enum OutboundConfig {
     Naive(NaiveConfig),
     ShadowTls(ShadowTlsConfig),
     WireGuard(WireGuardConfig),
+    Masque(MasqueConfig),
     Direct,
     Block,
     Chain(ChainConfig),
@@ -1201,6 +1335,7 @@ impl OutboundConfig {
             NodeProtocol::Naive => Self::Naive(NaiveConfig::default()),
             NodeProtocol::ShadowTls => Self::ShadowTls(ShadowTlsConfig::default()),
             NodeProtocol::WireGuard => Self::WireGuard(WireGuardConfig::default()),
+            NodeProtocol::Masque => Self::Masque(MasqueConfig::default()),
             NodeProtocol::Direct => Self::Direct,
             NodeProtocol::Block => Self::Block,
             NodeProtocol::Chain => Self::Chain(ChainConfig::new(Vec::new())),
@@ -1224,6 +1359,7 @@ impl OutboundConfig {
             Self::Naive(_) => NodeProtocol::Naive,
             Self::ShadowTls(_) => NodeProtocol::ShadowTls,
             Self::WireGuard(_) => NodeProtocol::WireGuard,
+            Self::Masque(_) => NodeProtocol::Masque,
             Self::Direct => NodeProtocol::Direct,
             Self::Block => NodeProtocol::Block,
             Self::Chain(_) => NodeProtocol::Chain,
@@ -1244,6 +1380,7 @@ impl OutboundConfig {
             Self::Http(config) => Some(&config.tls),
             Self::Naive(config) => Some(&config.tls),
             Self::ShadowTls(config) => Some(&config.tls),
+            Self::Masque(config) => Some(&config.tls),
             Self::Socks5(_)
             | Self::Snell(_)
             | Self::WireGuard(_)
@@ -1267,6 +1404,7 @@ impl OutboundConfig {
             Self::Http(config) => Some(&mut config.tls),
             Self::Naive(config) => Some(&mut config.tls),
             Self::ShadowTls(config) => Some(&mut config.tls),
+            Self::Masque(config) => Some(&mut config.tls),
             Self::Socks5(_)
             | Self::Snell(_)
             | Self::WireGuard(_)
@@ -1342,6 +1480,7 @@ impl OutboundConfig {
             Self::AnyTls(config) => config.network.as_deref(),
             Self::Snell(config) => config.network.as_deref(),
             Self::WireGuard(config) => config.network.as_deref(),
+            Self::Masque(config) => config.network.as_deref(),
             _ => None,
         }
     }
@@ -1422,6 +1561,10 @@ impl OutboundConfig {
                 config.private_key.as_deref().unwrap_or(""),
                 config.public_key.as_deref().unwrap_or(""),
                 config.preshared_key.as_deref().unwrap_or(""),
+            ]),
+            Self::Masque(config) => identity_join(&[
+                config.username.as_deref().unwrap_or(""),
+                config.password.as_deref().unwrap_or(""),
             ]),
             Self::Snell(config) => {
                 let version_str = config.version.map_or(String::new(), |v| v.to_string());
@@ -1691,6 +1834,40 @@ impl OutboundConfig {
             if let Some(network) = config.network.as_deref() {
                 fingerprint.push_str("|wg-net:");
                 fingerprint.push_str(network);
+            }
+        }
+        if let Self::Masque(config) = self {
+            fingerprint.push_str("|masque-v:");
+            fingerprint.push_str(&config.effective_version().to_string());
+            if config.disable_version_fallback {
+                fingerprint.push_str("|masque-nofb:1");
+            }
+            fingerprint.push_str("|masque-path:");
+            fingerprint.push_str(&identity_field(&config.effective_path()));
+            if config.tls.enabled {
+                fingerprint.push_str("|masque-tls:1");
+            }
+            if !config.local_address.is_empty() {
+                fingerprint.push_str("|masque-addr:");
+                fingerprint.push_str(&config.local_address.join(","));
+            }
+            if let Some(mtu) = config.mtu {
+                fingerprint.push_str("|masque-mtu:");
+                fingerprint.push_str(&mtu.to_string());
+            }
+            if let Some(cc) = config.congestion.as_deref() {
+                fingerprint.push_str("|masque-cc:");
+                fingerprint.push_str(cc);
+            }
+            if let Some(network) = config.network.as_deref() {
+                fingerprint.push_str("|masque-net:");
+                fingerprint.push_str(network);
+            }
+            if !config.headers.is_empty() {
+                fingerprint.push_str("|masque-headers:");
+                fingerprint.push_str(
+                    &serde_json::to_string(&config.headers).expect("MASQUE headers serialize"),
+                );
             }
         }
         fingerprint

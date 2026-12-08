@@ -208,13 +208,24 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
             },
             ..Default::default()
         }),
+        "masque" => {
+            let path = url.path();
+            OutboundConfig::Masque(crate::node::MasqueConfig {
+                path: (!path.is_empty()).then(|| path.to_owned()),
+                tls: crate::node::TlsOptions {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
         _ => {
             return Err(DetailedConfigError::new(
                 ErrorCategory::UnknownProtocol,
                 "unknown-protocol",
                 source.clone(),
                 SettingPath::new("config").field("protocol"),
-                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, juicity, http, https, naive or naive+https",
+                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, juicity, http, https, naive, naive+https or masque",
             ));
         }
     };
@@ -256,6 +267,10 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 config.password = password()?;
             }
             OutboundConfig::Naive(config) => {
+                config.username = username()?;
+                config.password = password()?;
+            }
+            OutboundConfig::Masque(config) => {
                 config.username = username()?;
                 config.password = password()?;
             }

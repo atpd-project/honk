@@ -1535,3 +1535,108 @@ fn canonical_key_exchange_groups_and_flat_naive_tls_default() {
     assert!(naive_node.tls().unwrap().enabled);
     assert!(Node::from_share_link("https://user:pw@example.com:443?tls=0").is_err());
 }
+
+#[test]
+fn masque_validation_identity_wire_and_share_link() {
+    let mut node: Node = serde_json::from_str(
+        r#"{
+            "name": "masque-h3",
+            "address": "example.com:443",
+            "host": "example.com",
+            "port": 443,
+            "protocol": "masque",
+            "username": "alice",
+            "password": "secret",
+            "masque_local_address": ["10.0.0.2/32", "fd00::2/128"],
+            "masque_path": "/.well-known/masque/ip/{target}/{ipproto}/",
+            "masque_mtu": 1400,
+            "masque_congestion": "BBR"
+        }"#,
+    )
+    .unwrap();
+    node.validate().unwrap();
+    assert!(!node.supports_tunneled_dial());
+    let cfg = node.masque().unwrap();
+    assert!(cfg.tls.enabled);
+    assert_eq!(cfg.effective_version(), 3);
+    assert_eq!(cfg.effective_mtu(), 1400);
+    assert_eq!(cfg.effective_path(), "/.well-known/masque/ip/*/*/");
+    assert_eq!(cfg.congestion.as_deref(), Some("bbr"));
+
+    let id = node.derive_id();
+    let wire = serde_json::to_string(&node).unwrap();
+    assert!(wire.contains("\"masque_mtu\":1400"));
+    assert!(wire.contains("\"tls\":true"));
+    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(roundtrip.derive_id(), id);
+
+    // Plain h2c behind reverse proxy succeeds when version=2 and tls=false; H3 requires TLS.
+    let plain_h2c: Node = serde_json::from_str(
+        r#"{
+            "name": "masque-h2c",
+            "address": "127.0.0.1:8080",
+            "host": "127.0.0.1",
+            "port": 8080,
+            "protocol": "masque",
+            "masque_version": 2,
+            "tls": false
+        }"#,
+    )
+    .unwrap();
+    plain_h2c.validate().unwrap();
+    assert!(!plain_h2c.masque().unwrap().tls.enabled);
+
+    assert!(
+        serde_json::from_str::<Node>(
+            r#"{
+                "name": "masque-bad",
+                "address": "127.0.0.1:443",
+                "host": "127.0.0.1",
+                "port": 443,
+                "protocol": "masque",
+                "tls": false
+            }"#,
+        )
+        .is_err()
+    );
+    let mut bad_h3 = plain_h2c.clone();
+    bad_h3.masque_mut().unwrap().version = None;
+    assert!(bad_h3.validate().is_err());
+
+    // Reject prohibited hop-by-hop header and out-of-range MTU.
+    node.masque_mut().unwrap().mtu = Some(1200);
+    assert!(node.validate().is_err());
+    node.masque_mut().unwrap().mtu = Some(1400);
+    node.masque_mut()
+        .unwrap()
+        .headers
+        .insert("upgrade".into(), "connect-ip".into());
+    assert!(node.validate().is_err());
+
+    // Share link parsing (`masque://` with userinfo, path, version, pin_sha256, fallback flag).
+    let link = Node::from_share_link(
+        "masque://alice:secret@proxy.example:8443/custom/ip?version=2&disable_version_fallback=true&mtu=1500&ip=10.1.0.2/32&pin_sha256=sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=#my-masque",
+    )
+    .unwrap();
+    assert_eq!(link.name, "my-masque");
+    assert_eq!(link.protocol(), NodeProtocol::Masque);
+    let m = link.masque().unwrap();
+    assert!(m.tls.enabled);
+    assert_eq!(m.username.as_deref(), Some("alice"));
+    assert_eq!(m.password.as_deref(), Some("secret"));
+    assert_eq!(m.version, Some(2));
+    assert!(m.disable_version_fallback);
+    assert_eq!(m.mtu, Some(1500));
+    assert_eq!(m.path.as_deref(), Some("/custom/ip"));
+    assert_eq!(m.local_address, vec!["10.1.0.2/32"]);
+    assert_eq!(
+        m.tls.pin_sha256.as_deref(),
+        Some("sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    );
+
+    // Plain h2c share link.
+    let plain_link =
+        Node::from_share_link("masque://127.0.0.1:8080/?version=1&tls=0#plain").unwrap();
+    assert!(!plain_link.masque().unwrap().tls.enabled);
+    assert_eq!(plain_link.masque().unwrap().path.as_deref(), Some("/"));
+}

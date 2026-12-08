@@ -558,6 +558,11 @@ impl Node {
                 ));
             }
         }
+        if let OutboundConfig::Masque(config) = &self.outbound {
+            config
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+        }
         if let OutboundConfig::Shadowsocks(config) = &self.outbound
             && matches!(
                 config.resolve_plugin(),
@@ -625,6 +630,7 @@ impl Node {
                     | NodeProtocol::Http
                     | NodeProtocol::Naive
                     | NodeProtocol::ShadowTls
+                    | NodeProtocol::Masque
             )
         {
             return Err(ValidationFailure::new(
@@ -671,6 +677,7 @@ impl Node {
             || self.http().is_some()
             || self.naive().is_some()
             || self.shadow_tls().is_some()
+            || self.masque().is_some()
             || self.transport().is_some_and(|transport| {
                 matches!(transport.transport.as_str(), "" | "tcp" | "quic")
             });
@@ -678,6 +685,17 @@ impl Node {
             return Err(ValidationFailure::new(
                 Some("tls_alpn"),
                 "TLS ALPN requires enabled non-REALITY raw TCP TLS",
+            ));
+        }
+        if self.masque().is_some()
+            && !tls
+                .alpn
+                .iter()
+                .all(|protocol| matches!(protocol.as_str(), "h3" | "h2" | "http/1.1"))
+        {
+            return Err(ValidationFailure::new(
+                Some("tls_alpn"),
+                "MASQUE tls_alpn entries must be h3, h2, or http/1.1",
             ));
         }
         Ok(())

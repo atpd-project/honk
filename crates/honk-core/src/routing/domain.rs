@@ -259,26 +259,20 @@ impl DomainMatcher {
         let mut exact = Vec::with_capacity(domains.len());
         let mut pattern_strings = Vec::with_capacity(regexes.len() + domains.len());
         let mut pattern_keys = Vec::with_capacity(regexes.len() + domains.len());
+        // The set build names an invalid pattern, so nothing is compiled twice.
         for pattern in regexes {
-            // Validate individually so invalid regexes keep their exact error diagnostic.
-            let compiled = Regex::new(pattern)
-                .map_err(|error| anyhow::anyhow!("Invalid regex '{}': {}", pattern, error))?;
-            pattern_keys.push((0, compiled.as_str().to_owned()));
+            pattern_keys.push((0, pattern.clone()));
             pattern_strings.push(pattern.clone());
         }
         for wildcard in domains {
+            let re_str = glob_to_regex(wildcard);
             if wildcard.contains(['*', '?']) {
-                let re_str = glob_to_regex(wildcard);
-                let compiled = Regex::new(&re_str).map_err(|error| {
-                    anyhow::anyhow!("Invalid pattern '{}': {}", wildcard, error)
-                })?;
-                pattern_keys.push((0, compiled.as_str().to_owned()));
-                pattern_strings.push(re_str);
+                pattern_strings.push(re_str.clone());
             } else {
                 // Keep exact fingerprint key compatibility while avoiding a Regex DFA per literal.
-                pattern_keys.push((0, glob_to_regex(wildcard)));
                 exact.push(wildcard.to_owned());
             }
+            pattern_keys.push((0, re_str));
         }
         let patterns = CompiledRegexSet::build(pattern_strings.iter().map(String::as_str))?;
         let mut key = pattern_keys

@@ -11,8 +11,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use boring::ssl::{SslConnector, SslMethod};
-use boring::x509::X509;
 use bytes::Bytes;
 use crypto_box::SalsaBox;
 use crypto_box::aead::Aead as _;
@@ -328,21 +326,8 @@ async fn connect_and_handshake(
     };
 
     let mut stream: Box<dyn AsyncReadWrite> = {
-        let mut builder = SslConnector::builder(SslMethod::tls())
+        let builder = crate::tls::connector(extra_roots)
             .map_err(|e| DerpError::Protocol(format!("SSL builder: {e}")))?;
-        let store = builder.cert_store_mut();
-        for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-            if let Ok(parsed) = X509::from_der(cert) {
-                let _ = store.add_cert(parsed);
-            }
-        }
-        for cert in extra_roots {
-            let parsed = X509::from_der(cert)
-                .map_err(|e| DerpError::Protocol(format!("invalid test CA cert: {e}")))?;
-            store
-                .add_cert(parsed)
-                .map_err(|e| DerpError::Protocol(format!("add test CA cert: {e}")))?;
-        }
         let cfg = builder
             .build()
             .configure()

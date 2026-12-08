@@ -1197,15 +1197,13 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let mock_mode = cli.mock_ebpf || cfg!(not(feature = "ebpf"));
     // Everything else in `run` drops before it.
     let _instance_lock = instance_lock(mock_mode)?;
-    #[cfg(all(feature = "ebpf", not(target_os = "android")))]
+    #[cfg(feature = "ebpf")]
     let btf_preload = (!mock_mode).then(|| {
         ebpf::real::spawn_kernel_btf_load_with_object_and_cache(
             cli.bpf_object.is_none().then_some(DEFAULT_BPF_OBJECT),
             Some(&cli.data_dir),
         )
     });
-    #[cfg(all(feature = "ebpf", target_os = "android"))]
-    let btf_preload: Option<ebpf::real::KernelBtfTask> = None;
     #[cfg(feature = "native-api")]
     let mut database = None;
     let startup = (|| -> anyhow::Result<_> {

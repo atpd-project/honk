@@ -11,8 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
-use boring::ssl::{SslConnector, SslMethod};
-use boring::x509::X509;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use http::Request;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -723,13 +721,7 @@ async fn tls_wrap(
     stream: Box<dyn AsyncReadWrite>,
     sni: &str,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    let mut builder = SslConnector::builder(SslMethod::tls())?;
-    let store = builder.cert_store_mut();
-    for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-        let parsed = X509::from_der(cert)?;
-        store.add_cert(parsed)?;
-    }
-    let cfg = builder.build().configure()?;
+    let cfg = crate::tls::connector(&[])?.build().configure()?;
     let tls = tokio_boring::connect(cfg, sni, stream)
         .await
         .map_err(|e| anyhow!("TS2021 TLS handshake failed: {e}"))?;

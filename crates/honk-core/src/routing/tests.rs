@@ -99,6 +99,24 @@ fn test_empty_router() {
 }
 
 #[test]
+fn invalid_inline_regex_names_the_pattern() {
+    let rules = vec![RoutingRule {
+        name: "bad-regex".into(),
+        condition: RoutingCondition {
+            domain_regex: vec![r"^ok\.example$".into(), "(unclosed".into()],
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+
+    let error = format!("{:#}", Router::new(&rules, "direct").unwrap_err());
+    assert!(error.contains("Invalid regex '(unclosed'"), "{error}");
+}
+
+#[test]
 fn test_domain_suffix_route() {
     let rules = vec![RoutingRule {
         name: "google-proxy".into(),

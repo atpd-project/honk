@@ -9,5 +9,6 @@ pub mod engine;
 pub mod filter;
 pub mod keys;
 pub mod netstack;
+mod tls;
 pub mod transport;
 pub mod wg;

@@ -438,20 +438,26 @@ static QUIC_METHOD: boring_sys::SSL_QUIC_METHOD = boring_sys::SSL_QUIC_METHOD {
     send_alert: Some(on_send_alert),
 };
 
-/// Process-wide client ticket cache: key → SSL_SESSION, bounded and
-/// insertion-ordered (oldest evicted past [`SESSION_TICKETS_CAP`]).
+#[derive(Clone)]
+struct CachedTicket {
+    session: usize,
+    peer_transport_params: Vec<u8>,
+}
+
+/// Process-wide client ticket cache: key → cached ticket + transport params,
+/// bounded and insertion-ordered (oldest evicted past [`SESSION_TICKETS_CAP`]).
 /// TLS 1.3 resumption in BoringSSL is explicit (`SSL_set_session` before the
 /// handshake) — the internal SSL_CTX cache only serves TLS 1.2-style id
 /// lookups, so tickets are stashed here keyed by server identity.
 #[derive(Default)]
 struct TicketCache {
-    slots: std::collections::HashMap<String, usize>,
+    slots: std::collections::HashMap<String, CachedTicket>,
     order: std::collections::VecDeque<String>,
 }
 
 impl TicketCache {
-    fn get(&self, key: &str) -> Option<&usize> {
-        self.slots.get(key)
+    fn get(&self, key: &str) -> Option<CachedTicket> {
+        self.slots.get(key).cloned()
     }
 
     /// Test-facing existence check.
@@ -460,10 +466,10 @@ impl TicketCache {
         self.slots.contains_key(key)
     }
 
-    fn insert(&mut self, key: String, session: usize) {
-        if let Some(old) = self.slots.insert(key.clone(), session) {
+    fn insert(&mut self, key: String, ticket: CachedTicket) {
+        if let Some(old) = self.slots.insert(key.clone(), ticket) {
             self.order.retain(|k| k != &key);
-            unsafe { boring_sys::SSL_SESSION_free(old as *mut boring_sys::SSL_SESSION) };
+            unsafe { boring_sys::SSL_SESSION_free(old.session as *mut boring_sys::SSL_SESSION) };
         }
         self.order.push_back(key);
         while self.slots.len() > SESSION_TICKETS_CAP {
@@ -471,18 +477,20 @@ impl TicketCache {
                 break;
             };
             if let Some(old) = self.slots.remove(&oldest) {
-                unsafe { boring_sys::SSL_SESSION_free(old as *mut boring_sys::SSL_SESSION) };
+                unsafe {
+                    boring_sys::SSL_SESSION_free(old.session as *mut boring_sys::SSL_SESSION)
+                };
             }
         }
     }
 
     fn remove_if_current(&mut self, key: &str, session: usize) -> bool {
-        if self.slots.get(key) != Some(&session) {
+        if self.slots.get(key).map(|entry| entry.session) != Some(session) {
             return false;
         }
         if let Some(old) = self.slots.remove(key) {
             self.order.retain(|k| k != key);
-            unsafe { boring_sys::SSL_SESSION_free(old as *mut boring_sys::SSL_SESSION) };
+            unsafe { boring_sys::SSL_SESSION_free(old.session as *mut boring_sys::SSL_SESSION) };
         }
         true
     }
@@ -497,7 +505,8 @@ static SESSION_TICKETS: LazyLock<parking_lot::Mutex<TicketCache>> =
 const SESSION_TICKETS_CAP: usize = 64;
 
 /// `new_session_cb`: retain each ticket the server issues (one ref held by
-/// the map; replaced tickets are freed).
+/// the map; replaced tickets are freed) along with the peer's QUIC
+/// transport parameters so resumed 0-RTT checks always see them.
 unsafe extern "C" fn on_new_session_cb(
     ssl: *mut boring_sys::SSL,
     session: *mut boring_sys::SSL_SESSION,
@@ -506,10 +515,22 @@ unsafe extern "C" fn on_new_session_cb(
     if !state.allow_resumption {
         return 0;
     }
+    let mut data: *const u8 = ptr::null();
+    let mut len: usize = 0;
+    unsafe { boring_sys::SSL_get_peer_quic_transport_params(ssl, &mut data, &mut len) };
+    let peer_transport_params = if !data.is_null() && len > 0 {
+        unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
+    } else {
+        Vec::new()
+    };
     unsafe { boring_sys::SSL_SESSION_up_ref(session) };
-    SESSION_TICKETS
-        .lock()
-        .insert(state.ticket_key.clone(), session as usize);
+    SESSION_TICKETS.lock().insert(
+        state.ticket_key.clone(),
+        CachedTicket {
+            session: session as usize,
+            peer_transport_params,
+        },
+    );
     0
 }
 
@@ -644,10 +665,6 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
         }
 
         let mut ssl = Ssl::new(&self.ctx).expect("SSL_new failed");
-        // Offer 0-RTT early data on resumed connections; whether any early
-        // payload is actually sent is quinn's decision (into_0rtt), and
-        // servers that ignore the offer are unaffected.
-        unsafe { boring_sys::SSL_set_early_data_enabled(ssl.as_ptr(), 1) };
         ssl.set_hostname(server_name)
             .map_err(|_| ConnectError::InvalidServerName(server_name.into()))?;
         // SNI alone does not configure certificate hostname verification.
@@ -666,16 +683,32 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
         // a session minted under a pre-reload SSL_CTX) must not poison every
         // subsequent dial until process restart.
         let mut offered_session = None;
+        let mut resumed_transport_params = None;
         let lookup_key = self.session_ticket_key(server_name);
         if !self.has_pin
-            && let Some(&session) = SESSION_TICKETS.lock().get(&lookup_key)
+            && let Some(ticket) = SESSION_TICKETS.lock().get(&lookup_key)
         {
-            unsafe {
-                boring_sys::SSL_set_session(ssl.as_ptr(), session as *mut boring_sys::SSL_SESSION)
+            let valid_early_params = !ticket.peer_transport_params.is_empty() && {
+                let mut bytes = ticket.peer_transport_params.as_slice();
+                TransportParameters::read(Side::Client, &mut bytes).is_ok()
             };
+            unsafe {
+                boring_sys::SSL_set_session(
+                    ssl.as_ptr(),
+                    ticket.session as *mut boring_sys::SSL_SESSION,
+                );
+                // Offer 0-RTT early data only when valid cached transport
+                // parameters exist to pair with any LEVEL_EARLY secrets.
+                if valid_early_params {
+                    boring_sys::SSL_set_early_data_enabled(ssl.as_ptr(), 1);
+                }
+            }
             // Remember the exact entry offered so a failure evicts it only
             // if it is still the current one.
-            offered_session = Some(session);
+            offered_session = Some(ticket.session);
+            if valid_early_params {
+                resumed_transport_params = Some(ticket.peer_transport_params);
+            }
             tracing::debug!(server_name, "QUIC TLS: offering cached session ticket");
         }
         if !self.alpn_wire.is_empty() {
@@ -737,6 +770,7 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
             driven: false,
             cur_1rtt: None,
             offered_session,
+            resumed_transport_params,
         }))
     }
 }
@@ -768,6 +802,8 @@ struct BoringQuicSession {
     cur_1rtt: Option<(TrafficSecrets, TrafficSecrets)>,
     /// Offered session, evicted on failure only if still current.
     offered_session: Option<usize>,
+    /// Server transport parameters remembered alongside `offered_session` for 0-RTT.
+    resumed_transport_params: Option<Vec<u8>>,
 }
 
 impl BoringQuicSession {
@@ -899,6 +935,7 @@ impl Session for BoringQuicSession {
     }
 
     fn early_crypto(&self) -> Option<(Box<dyn HeaderKey>, Box<dyn PacketKey>)> {
+        self.resumed_transport_params.as_ref()?;
         let write = self.state.write_secrets[LEVEL_EARLY].as_ref()?;
         let header = Box::new(BoringHeaderKey::new(write).ok()?) as Box<dyn HeaderKey>;
         let packet = Box::new(BoringPacketKey::new(write).ok()?) as Box<dyn PacketKey>;
@@ -968,13 +1005,19 @@ impl Session for BoringQuicSession {
         unsafe {
             boring_sys::SSL_get_peer_quic_transport_params(self.ssl.as_ptr(), &mut data, &mut len);
         }
-        if data.is_null() || len == 0 {
-            return Ok(None);
+        if !data.is_null() && len > 0 {
+            let mut bytes: &[u8] = unsafe { std::slice::from_raw_parts(data, len) };
+            return TransportParameters::read(Side::Client, &mut bytes)
+                .map(Some)
+                .map_err(Into::into);
         }
-        let mut bytes: &[u8] = unsafe { std::slice::from_raw_parts(data, len) };
-        TransportParameters::read(Side::Client, &mut bytes)
-            .map(Some)
-            .map_err(Into::into)
+        if let Some(resumed) = self.resumed_transport_params.as_deref() {
+            let mut bytes = resumed;
+            return TransportParameters::read(Side::Client, &mut bytes)
+                .map(Some)
+                .map_err(Into::into);
+        }
+        Ok(None)
     }
 
     fn write_handshake(&mut self, buf: &mut Vec<u8>) -> Option<Keys> {

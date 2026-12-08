@@ -727,3 +727,97 @@ fn cross_impl_initial_keys_match_rustls() {
         assert_eq!(buf, original, "{name} HP roundtrip");
     }
 }
+
+#[tokio::test]
+async fn session_resumption_with_max_early_data_supplies_transport_parameters() {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let mut tls_config = tokio_rustls::rustls::ServerConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::ring::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.der().clone()],
+        tokio_rustls::rustls::pki_types::PrivateKeyDer::Pkcs8(signing_key.serialize_der().into()),
+    )
+    .unwrap();
+    tls_config.alpn_protocols = vec![b"h3".to_vec()];
+    tls_config.max_early_data_size = u32::MAX;
+    let quic_crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config).unwrap();
+    let endpoint = quinn::Endpoint::server(
+        quinn::ServerConfig::with_crypto(Arc::new(quic_crypto)),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .unwrap();
+    let addr = endpoint.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            tokio::spawn(async move {
+                let Ok(conn) = incoming.await else { return };
+                while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    if let Ok(buf) = recv.read_to_end(usize::MAX).await {
+                        let _ = send.write_all(&buf).await;
+                        let _ = send.finish();
+                    }
+                }
+            });
+        }
+    });
+
+    let node = Node {
+        address: format!("127.0.0.1:{}", addr.port()),
+        host: "127.0.0.1".to_string(),
+        port: addr.port(),
+        ..skip_verify_node()
+    };
+    let ticket_key = format!(
+        "127.0.0.1|{}|127.0.0.1|h3|skip_cert_verify=true",
+        addr.port()
+    );
+    let cfg = crate::quic::client_config(&node, &[b"h3"], Default::default())
+        .await
+        .unwrap();
+
+    let mut client = crate::quic::client_endpoint(false).unwrap();
+    client.set_default_client_config(cfg.clone());
+    let first = client
+        .connect(addr, "early-data.test")
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut send, mut recv) = first.open_bi().await.unwrap();
+    send.write_all(b"first").await.unwrap();
+    send.finish().unwrap();
+    assert_eq!(recv.read_to_end(16).await.unwrap(), b"first");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if SESSION_TICKETS.lock().contains_key(&ticket_key) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("0-RTT-capable session ticket was not cached");
+    first.close(0u32.into(), b"done");
+
+    let mut second_client = crate::quic::client_endpoint(false).unwrap();
+    second_client.set_default_client_config(cfg);
+    let second = second_client
+        .connect(addr, "early-data.test")
+        .unwrap()
+        .await
+        .unwrap();
+    let data = second
+        .handshake_data()
+        .and_then(|d| d.downcast::<BoringHandshakeData>().ok())
+        .expect("handshake data");
+    assert!(data.session_reused);
+    let (mut send, mut recv) = second.open_bi().await.unwrap();
+    send.write_all(b"second").await.unwrap();
+    send.finish().unwrap();
+    assert_eq!(recv.read_to_end(16).await.unwrap(), b"second");
+    second.close(0u32.into(), b"done");
+}

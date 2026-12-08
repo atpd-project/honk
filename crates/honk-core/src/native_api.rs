@@ -236,11 +236,13 @@ impl NativeState {
                 mode: "password",
                 setup_required: auth.store.setup_required(),
                 anonymous_loopback: false,
+                anonymous: false,
             },
             None => types::AuthDiscovery {
                 mode: "token",
                 setup_required: false,
                 anonymous_loopback: self.security.anonymous_loopback(),
+                anonymous: self.security.anonymous(),
             },
         }
     }
@@ -1419,5 +1421,103 @@ mod tests {
 
         control_client.shutdown().await.unwrap();
         control_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn allow_anonymous_admits_non_loopback_without_credentials_and_blocks_cross_site() {
+        use tower::ServiceExt as _;
+
+        let mut cfg = Config::default();
+        cfg.global.nfqueue_enable = false;
+        cfg.global.store_subscribe = false;
+        cfg.experimental.native_api.enabled = true;
+        cfg.experimental.native_api.listen = "0.0.0.0:9527".into();
+        cfg.experimental.native_api.allow_anonymous = true;
+        cfg.ensure_builtin_nodes();
+
+        let resolver = crate::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let forwarder = resolver.forwarder();
+        let mut control = ControlPlane::new(
+            cfg,
+            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            crate::routing::Router::new(&[], "direct").unwrap(),
+            Arc::new(crate::proxy::ProxyRegistry::default_resolver().unwrap()),
+            resolver,
+            forwarder,
+        )
+        .unwrap();
+        let state = Arc::new(
+            NativeState::new(
+                &mut control,
+                "0.0.0.0:9527".parse().unwrap(),
+                SystemTime::now(),
+                Instant::now(),
+            )
+            .await
+            .unwrap(),
+        );
+        let app = router(Arc::clone(&state))
+            .layer(axum::Extension(Peer("192.168.1.50".parse().unwrap())));
+
+        let discovery_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api")
+                    .header("host", "192.168.1.1:9527")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(discovery_resp.status(), StatusCode::OK);
+        let discovery: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(discovery_resp.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(discovery["auth"]["anonymous"], true);
+        assert_eq!(discovery["auth"]["anonymous_loopback"], false);
+
+        let version_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/version")
+                    .header("host", "192.168.1.1:9527")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(version_resp.status(), StatusCode::OK);
+
+        let cross_site = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/version")
+                    .header("host", "192.168.1.1:9527")
+                    .header("sec-fetch-site", "cross-site")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+        let stray_bearer = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/version")
+                    .header("host", "192.168.1.1:9527")
+                    .header("authorization", "Bearer unexpected")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stray_bearer.status(), StatusCode::UNAUTHORIZED);
     }
 }

@@ -73,6 +73,7 @@ experimental {
 | `secret` | `""` | 獨立於 Clash 認證資訊的靜態 Bearer token。見 [`native_api.secret`](#native_apisecret)。 |
 | `password_auth` | `false` | 用管理員密碼登入代替 token。見 [`native_api.password_auth`](#native_apipassword_auth)。 |
 | `allow_anonymous_loopback` | `false` | loopback listener 上不帶認證資訊的請求。見 [`native_api.allow_anonymous_loopback`](#native_apiallow_anonymous_loopback)。 |
+| `allow_anonymous` | `false` | 允許在任意監聽 IP 上不帶認證資訊存取（僅限受信任區域網路/隔離邊界使用）。見 [`native_api.allow_anonymous`](#native_apiallow_anonymous)。 |
 | `allow_origins` | `省略` | 額外放行給瀏覽器頁面的 HTTP(S) Origin。見 [`native_api.allow_origins`](#native_apiallow_origins)。 |
 | `allowed_hosts` | `省略` | 額外放行的 HTTP Host 位址。見 [`native_api.allowed_hosts`](#native_apiallowed_hosts)。 |
 | `ui` | `""` | 本機面板目錄或內嵌靜態資源。見 [`native_api.ui`](#native_apiui)。 |
@@ -119,6 +120,10 @@ experimental {
     }
 }
 ```
+
+### `native_api.allow_anonymous`
+
+設為 `true` 且 `secret` 為空、`password_auth` 為 `false` 時，允許在任意監聽 IP 上不帶認證資訊存取面板（`config_write` 仍需要認證資訊，且仍會攔截 `Sec-Fetch-Site: cross-site` 跨站請求）。請僅在受信任的區域網路或邊界後啟用，預設 `false`。
 
 ### `native_api.allow_origins`
 

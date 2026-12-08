@@ -64,6 +64,7 @@ impl RequestRate {
 pub(super) struct Security {
     expected: Option<[u8; 32]>,
     anonymous_loopback: bool,
+    anonymous: bool,
     hosts: HashSet<(String, u16)>,
     origins: HashSet<(String, String, u16)>,
     /// The listen port when bound to an unspecified address: an IP-literal
@@ -98,12 +99,18 @@ impl Security {
                 .iter()
                 .map(|origin| parse_native_origin(origin).expect("validated native origin")),
         );
+        let anonymous_loopback = config.secret.is_empty()
+            && !config.password_auth
+            && config.allow_anonymous_loopback
+            && listen.ip().is_loopback();
+        let anonymous = config.secret.is_empty()
+            && !config.password_auth
+            && (config.allow_anonymous || anonymous_loopback);
         Self {
             expected: (!config.secret.is_empty())
                 .then(|| Sha256::digest(config.secret.as_bytes()).into()),
-            anonymous_loopback: config.secret.is_empty()
-                && config.allow_anonymous_loopback
-                && listen.ip().is_loopback(),
+            anonymous_loopback,
+            anonymous,
             hosts,
             origins,
             wildcard_port: listen.ip().is_unspecified().then_some(listen.port()),
@@ -112,6 +119,10 @@ impl Security {
 
     pub(super) fn anonymous_loopback(&self) -> bool {
         self.anonymous_loopback
+    }
+
+    pub(super) fn anonymous(&self) -> bool {
+        self.anonymous
     }
 
     /// The bearer token this request carries, if it is well formed.
@@ -173,7 +184,7 @@ impl Security {
                 return Err(forbidden(request_id));
             }
         }
-        if self.anonymous_loopback {
+        if self.anonymous {
             let site =
                 single_header(headers, "sec-fetch-site").map_err(|()| forbidden(request_id))?;
             if let Some(site) = site {
@@ -212,7 +223,7 @@ impl Security {
                     return Err(unauthorized(request_id));
                 }
             }
-            (None, None) if self.anonymous_loopback => {}
+            (None, None) if self.anonymous => {}
             _ => return Err(unauthorized(request_id)),
         }
         self.reject_query_credentials(request, request_id)?;

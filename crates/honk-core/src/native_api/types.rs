@@ -393,6 +393,7 @@ pub(crate) struct AuthDiscovery {
     pub(crate) mode: &'static str,
     pub(crate) setup_required: bool,
     pub(crate) anonymous_loopback: bool,
+    pub(crate) anonymous: bool,
 }
 
 pub(super) fn discovery(auth: AuthDiscovery, admitted: bool) -> Value {
@@ -452,6 +453,7 @@ pub(super) fn discovery(auth: AuthDiscovery, admitted: bool) -> Value {
             "mode": auth.mode,
             "setup_required": auth.setup_required,
             "anonymous_loopback": auth.anonymous_loopback,
+            "anonymous": auth.anonymous,
         },
     })
 }

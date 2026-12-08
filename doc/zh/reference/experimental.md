@@ -73,6 +73,7 @@ experimental {
 | `secret` | `""` | 独立于 Clash 凭据的静态 Bearer token。见 [`native_api.secret`](#native_apisecret)。 |
 | `password_auth` | `false` | 用管理员密码登录代替 token。见 [`native_api.password_auth`](#native_apipassword_auth)。 |
 | `allow_anonymous_loopback` | `false` | loopback listener 上的无凭据请求。见 [`native_api.allow_anonymous_loopback`](#native_apiallow_anonymous_loopback)。 |
+| `allow_anonymous` | `false` | 允许在任意监听 IP 上无凭据访问（仅限受信任局域网/隔离边界使用）。见 [`native_api.allow_anonymous`](#native_apiallow_anonymous)。 |
 | `allow_origins` | `省略` | 额外放行给浏览器页面的 HTTP(S) Origin。见 [`native_api.allow_origins`](#native_apiallow_origins)。 |
 | `allowed_hosts` | `省略` | 额外放行的 HTTP Host 地址。见 [`native_api.allowed_hosts`](#native_apiallowed_hosts)。 |
 | `ui` | `""` | 本地面板目录或内嵌静态资源。见 [`native_api.ui`](#native_apiui)。 |
@@ -119,6 +120,10 @@ experimental {
     }
 }
 ```
+
+### `native_api.allow_anonymous`
+
+设为 `true` 且 `secret` 为空、`password_auth` 为 `false` 时，允许在任意监听 IP 上无凭据访问面板（`config_write` 仍需要凭据，且仍会拦截 `Sec-Fetch-Site: cross-site` 跨站请求）。请仅在受信任的局域网或边界后开启，默认 `false`。
 
 ### `native_api.allow_origins`
 

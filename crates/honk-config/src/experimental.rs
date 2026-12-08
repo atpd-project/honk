@@ -149,6 +149,7 @@ pub struct NativeApiConfig {
     /// Administrator login with a username and password instead of a bearer secret; restart-required.
     pub password_auth: bool,
     pub allow_anonymous_loopback: bool,
+    pub allow_anonymous: bool,
     pub allow_origins: Vec<String>,
     pub allowed_hosts: Vec<String>,
     pub ui: String,
@@ -174,6 +175,7 @@ impl Default for NativeApiConfig {
             secret: String::new(),
             password_auth: false,
             allow_anonymous_loopback: false,
+            allow_anonymous: false,
             allow_origins: Vec::new(),
             allowed_hosts: Vec::new(),
             ui: String::new(),
@@ -229,10 +231,10 @@ impl NativeApiConfig {
                 "password login requires an empty secret; a configured secret selects token mode",
             ));
         }
-        if self.password_auth && self.allow_anonymous_loopback {
+        if self.password_auth && (self.allow_anonymous_loopback || self.allow_anonymous) {
             return Err(invalid(
                 "password_auth",
-                "password login cannot be combined with anonymous loopback",
+                "password login cannot be combined with anonymous access",
             ));
         }
         for (field, value) in [
@@ -264,11 +266,13 @@ impl NativeApiConfig {
                         "native API requires a numeric IP and nonzero port",
                     )
                 })?;
-            if !self.credentialed() && !(self.allow_anonymous_loopback && listen.ip().is_loopback())
+            if !self.credentialed()
+                && !(self.allow_anonymous
+                    || (self.allow_anonymous_loopback && listen.ip().is_loopback()))
             {
                 return Err(invalid(
                     "secret",
-                    "native API requires a secret, password login, or explicitly anonymous loopback",
+                    "native API requires a secret, password login, or explicitly anonymous access",
                 ));
             }
         }

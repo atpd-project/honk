@@ -26,6 +26,7 @@ const NATIVE_API_KEYS: &[&str] = &[
     "secret",
     "password_auth",
     "allow_anonymous_loopback",
+    "allow_anonymous",
     "allow_origins",
     "allowed_hosts",
     "ui",
@@ -336,6 +337,11 @@ pub(super) fn parse_experimental_section(
                             "allow_anonymous_loopback",
                             "experimental.native_api.allow_anonymous_loopback",
                             &mut config.native_api.allow_anonymous_loopback,
+                        ),
+                        (
+                            "allow_anonymous",
+                            "experimental.native_api.allow_anonymous",
+                            &mut config.native_api.allow_anonymous,
                         ),
                         (
                             "password_auth",

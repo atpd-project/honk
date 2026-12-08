@@ -61,6 +61,7 @@ pub enum GenerationRuntime {
     Snell,
     Naive,
     WireGuard,
+    Masque,
 }
 
 impl GenerationRuntime {
@@ -90,6 +91,9 @@ impl GenerationRuntime {
             Self::WireGuard => ProtocolRuntime::WireGuard(
                 crate::proxy::wireguard::WireGuardRuntime::from_node(node),
             ),
+            Self::Masque => {
+                ProtocolRuntime::Masque(crate::proxy::masque::MasqueRuntime::from_node(node))
+            }
         }
     }
 }
@@ -116,6 +120,8 @@ pub enum ProtocolRuntime {
     Naive(crate::proxy::naive::NaiveRuntime),
     /// Node-local WireGuard tunnel and userspace netstack.
     WireGuard(crate::proxy::wireguard::WireGuardRuntime),
+    /// Node-local RFC 9484 MASQUE (`CONNECT-IP`) tunnel and userspace netstack.
+    Masque(crate::proxy::masque::MasqueRuntime),
 }
 
 #[derive(Debug, Clone)]

@@ -11,6 +11,8 @@ use super::direct::DirectHandler;
 use super::http::HttpProxyHandler;
 use super::hysteria2::Hysteria2Handler;
 use super::juicity::JuicityHandler;
+#[cfg(feature = "tailscale")]
+use super::masque::MasqueHandler;
 use super::naive::NaiveProxyHandler;
 use super::shadow_tls::ShadowTlsHandler;
 use super::shadowsocks::ShadowsocksHandler;
@@ -195,7 +197,7 @@ impl ProxyRegistry {
             ($( $name:ident, $handler:ident, [$($slot:ident),*]; )*) => {
                 match protocol {
                     $(NodeProtocol::$name)|* => cfg!(feature = "rprx"),
-                    NodeProtocol::WireGuard => cfg!(feature = "tailscale"),
+                    NodeProtocol::WireGuard | NodeProtocol::Masque => cfg!(feature = "tailscale"),
                     _ => true,
                 }
             };
@@ -329,6 +331,13 @@ impl ProxyRegistry {
                     .with_packet(wg.clone())
                     .with_warmable(wg.clone())
                     .with_probeable(wg),
+            );
+            let masque = Arc::new(MasqueHandler::new());
+            registry.register(
+                ProtocolEntry::new(NodeProtocol::Masque, masque.clone())
+                    .with_packet(masque.clone())
+                    .with_warmable(masque.clone())
+                    .with_probeable(masque),
             );
         }
         let tailscale = Arc::new(super::tailscale::TailscaleHandler::new());

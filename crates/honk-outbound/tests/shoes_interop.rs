@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose};
+#[cfg(feature = "tailscale")]
+use honk_config::node::MasqueConfig;
 use honk_config::node::{
     AnyTlsConfig, HttpConfig, Hysteria2Config, NaiveConfig, Node, OutboundConfig, QuicOptions,
     ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config, SudokuMaskOptions, TlsOptions,
@@ -385,6 +387,9 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
     let vmess_port = free_tcp_port();
     let ss2022_port = free_tcp_port();
     let trojan_port = free_tcp_port();
+    let masque_h3_port = free_udp_port();
+    let masque_tls_port = free_tcp_port();
+    let masque_plain_port = free_tcp_port();
 
     let shoes_config = json!([
         {
@@ -547,6 +552,46 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
                     }
                 }
             }
+        },
+        {
+            "address": format!("127.0.0.1:{masque_h3_port}"),
+            "transport": "quic",
+            "quic_settings": { "cert": cert, "key": key, "alpn_protocols": ["h3"], "num_endpoints": 1 },
+            "protocol": {
+                "type": "masque",
+                "users": [{ "username": "alice", "password": PASSWORD }],
+                "ip_enabled": true,
+                "tunnel_addresses": ["10.99.1.1/24"]
+            }
+        },
+        {
+            "address": format!("127.0.0.1:{masque_tls_port}"),
+            "protocol": {
+                "type": "tls",
+                "tls_targets": {
+                    "localhost": {
+                        "cert": cert,
+                        "key": key,
+                        "alpn_protocols": ["h2", "http/1.1"],
+                        "protocol": {
+                            "type": "masque",
+                            "users": [{ "username": "alice", "password": PASSWORD }],
+                            "ip_enabled": true,
+                            "tunnel_addresses": ["10.99.2.1/24"]
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "address": format!("127.0.0.1:{masque_plain_port}"),
+            "protocol": {
+                "type": "masque",
+                "allow_insecure_http": true,
+                "users": [{ "username": "alice", "password": PASSWORD }],
+                "ip_enabled": true,
+                "tunnel_addresses": ["10.99.3.1/24"]
+            }
         }
     ]);
 
@@ -564,10 +609,13 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
                 vmess_port,
                 ss2022_port,
                 trojan_port,
+                masque_tls_port,
+                masque_plain_port,
             ],
             &[
                 format!("Starting Hysteria2 QUIC server at 127.0.0.1:{hy2_port}"),
                 format!("Starting TuicV5 QUIC server at 127.0.0.1:{tuic_port}"),
+                format!("Starting MASQUE QUIC server at 127.0.0.1:{masque_h3_port}"),
             ],
         )
         .await?;
@@ -783,6 +831,91 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
                 OutboundConfig::Trojan(TrojanConfig {
                     password: Some(PASSWORD.into()),
                     tls: tls_opts(),
+                    ..Default::default()
+                }),
+            )?,
+            test_udp: true,
+            reuse_tcp: false,
+        },
+        #[cfg(feature = "tailscale")]
+        Case {
+            node: make_node(
+                "masque-h3",
+                masque_h3_port,
+                OutboundConfig::Masque(MasqueConfig {
+                    username: Some("alice".into()),
+                    password: Some(PASSWORD.into()),
+                    version: Some(3),
+                    disable_version_fallback: true,
+                    tls: tls_opts(),
+                    ..Default::default()
+                }),
+            )?,
+            test_udp: true,
+            reuse_tcp: false,
+        },
+        #[cfg(feature = "tailscale")]
+        Case {
+            node: make_node(
+                "masque-h2",
+                masque_tls_port,
+                OutboundConfig::Masque(MasqueConfig {
+                    username: Some("alice".into()),
+                    password: Some(PASSWORD.into()),
+                    version: Some(2),
+                    disable_version_fallback: true,
+                    tls: tls_opts(),
+                    ..Default::default()
+                }),
+            )?,
+            test_udp: true,
+            reuse_tcp: false,
+        },
+        #[cfg(feature = "tailscale")]
+        Case {
+            node: make_node(
+                "masque-h1",
+                masque_tls_port,
+                OutboundConfig::Masque(MasqueConfig {
+                    username: Some("alice".into()),
+                    password: Some(PASSWORD.into()),
+                    version: Some(1),
+                    disable_version_fallback: true,
+                    tls: tls_opts(),
+                    ..Default::default()
+                }),
+            )?,
+            test_udp: true,
+            reuse_tcp: false,
+        },
+        #[cfg(feature = "tailscale")]
+        Case {
+            node: make_node(
+                "masque-plain-h2c",
+                masque_plain_port,
+                OutboundConfig::Masque(MasqueConfig {
+                    username: Some("alice".into()),
+                    password: Some(PASSWORD.into()),
+                    version: Some(2),
+                    disable_version_fallback: true,
+                    tls: TlsOptions::default(),
+                    ..Default::default()
+                }),
+            )?,
+            test_udp: true,
+            reuse_tcp: false,
+        },
+        #[cfg(feature = "tailscale")]
+        Case {
+            node: make_node(
+                "masque-plain-h1",
+                masque_plain_port,
+                OutboundConfig::Masque(MasqueConfig {
+                    username: Some("alice".into()),
+                    password: Some(PASSWORD.into()),
+                    version: Some(1),
+                    disable_version_fallback: true,
+                    tls: TlsOptions::default(),
                     ..Default::default()
                 }),
             )?,

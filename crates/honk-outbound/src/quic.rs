@@ -488,6 +488,7 @@ pub async fn client_config(
         .is_some_and(|transport| transport.transport == "quic");
     if !tls.alpn.is_empty()
         && !is_generic_quic
+        && node.masque().is_none()
         && !(node.is_xhttp() && tls.alpn.len() == 1 && tls.alpn[0] == "h3")
     {
         return Err(honk_config::ConfigError::Validation(

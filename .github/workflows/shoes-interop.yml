@@ -77,5 +77,5 @@ jobs:
         env:
           SHOES_BIN: ${{ github.workspace }}/shoes-peer/target/debug/shoes
         run: >-
-          cargo test -p honk-outbound --features rprx --test shoes_interop
+          cargo test -p honk-outbound --features rprx,tailscale --test shoes_interop
           -- --ignored --nocapture --test-threads=1

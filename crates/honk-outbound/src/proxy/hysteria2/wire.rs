@@ -36,7 +36,7 @@ pub(super) const TCP_PADDING_MIN: usize = 64;
 pub(super) const TCP_PADDING_MAX: usize = 512;
 
 /// Generous cap for one HEADERS frame payload (the auth response is ~3 KB).
-pub(super) const MAX_FIELD_SECTION: u64 = 64 * 1024;
+pub(in crate::proxy) const MAX_FIELD_SECTION: u64 = 64 * 1024;
 
 // QUIC varints (RFC 9000 §16) — used by all hysteria2 stream/datagram framing.
 
@@ -52,7 +52,7 @@ pub(super) fn varint_len(value: u64) -> usize {
     }
 }
 
-pub(super) fn write_varint(out: &mut Vec<u8>, value: u64) {
+pub(in crate::proxy) fn write_varint(out: &mut Vec<u8>, value: u64) {
     if value <= 63 {
         out.push(value as u8);
     } else if value <= 16383 {
@@ -64,7 +64,7 @@ pub(super) fn write_varint(out: &mut Vec<u8>, value: u64) {
     }
 }
 
-pub(super) async fn read_varint_stream(recv: &mut quinn::RecvStream) -> io::Result<u64> {
+pub(in crate::proxy) async fn read_varint_stream(recv: &mut quinn::RecvStream) -> io::Result<u64> {
     let mut first = [0u8; 1];
     read_exact(recv, &mut first).await?;
     let len = 1usize << (first[0] >> 6);
@@ -77,7 +77,10 @@ pub(super) async fn read_varint_stream(recv: &mut quinn::RecvStream) -> io::Resu
     Ok(value)
 }
 
-pub(super) async fn skip_bytes(recv: &mut quinn::RecvStream, mut n: u64) -> io::Result<()> {
+pub(in crate::proxy) async fn skip_bytes(
+    recv: &mut quinn::RecvStream,
+    mut n: u64,
+) -> io::Result<()> {
     let mut buf = [0u8; 512];
     while n > 0 {
         let chunk = n.min(buf.len() as u64) as usize;

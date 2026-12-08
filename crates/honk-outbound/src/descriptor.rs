@@ -248,6 +248,15 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         generation_runtime: GenerationRuntime::WireGuard,
         share_link_schemes: &[],
     },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Masque,
+        supports_udp: network_allows_udp,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: pooled_supports_warm,
+        generation_runtime: GenerationRuntime::Masque,
+        share_link_schemes: &["masque"],
+    },
     // Each direct flow owns a socket carrying its own rule or global mark; a
     // pooled socket would hand one flow another flow's mark.
     ProtocolDescriptor {
@@ -394,6 +403,7 @@ mod tests {
             NodeProtocol::Naive,
             NodeProtocol::ShadowTls,
             NodeProtocol::WireGuard,
+            NodeProtocol::Masque,
             NodeProtocol::Direct,
             NodeProtocol::Block,
             NodeProtocol::Chain,

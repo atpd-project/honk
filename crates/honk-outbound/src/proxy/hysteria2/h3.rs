@@ -528,7 +528,9 @@ pub(super) fn read_qpack_str(cursor: &mut &[u8]) -> io::Result<String> {
 /// Only the forms reachable with a zero-capacity dynamic table are accepted:
 /// indexed static field lines, literal field lines with a static name
 /// reference, and literal field lines with a literal name.
-pub(super) fn qpack_decode_field_section(buf: &[u8]) -> io::Result<Vec<(String, String)>> {
+pub(in crate::proxy) fn qpack_decode_field_section(
+    buf: &[u8],
+) -> io::Result<Vec<(String, String)>> {
     let mut cursor = buf;
     // Header block prefix: Required Insert Count (8-bit prefix), then Delta
     // Base (sign + 7-bit prefix). Both are zero with an empty dynamic table.
@@ -586,7 +588,7 @@ pub(super) fn write_qpack_str(out: &mut Vec<u8>, value: &str) {
 /// Encode the auth request field section. Uses indexed static fields and
 /// static name references where possible (quic-go parity), plain strings
 /// elsewhere — the peer's decoder handles both.
-pub(super) fn qpack_encode_request_fields(fields: &[(&str, &str)]) -> Vec<u8> {
+pub(in crate::proxy) fn qpack_encode_request_fields(fields: &[(&str, &str)]) -> Vec<u8> {
     let mut out = vec![0x00, 0x00]; // prefix: insert count 0, base 0
     for &(name, value) in fields {
         match (name, value) {
@@ -614,18 +616,18 @@ pub(super) fn qpack_encode_request_fields(fields: &[(&str, &str)]) -> Vec<u8> {
 // Minimal HTTP/3 framing (RFC 9114) — just what the auth exchange needs.
 
 /// Unidirectional stream types (RFC 9114 §6.2, RFC 9204 §4.2).
-pub(super) const H3_STREAM_CONTROL: u64 = 0x00;
-pub(super) const H3_STREAM_QPACK_ENCODER: u64 = 0x02;
-pub(super) const H3_STREAM_QPACK_DECODER: u64 = 0x03;
+pub(in crate::proxy) const H3_STREAM_CONTROL: u64 = 0x00;
+pub(in crate::proxy) const H3_STREAM_QPACK_ENCODER: u64 = 0x02;
+pub(in crate::proxy) const H3_STREAM_QPACK_DECODER: u64 = 0x03;
 
 /// Frame types (RFC 9114 §7.2).
-pub(super) const H3_FRAME_HEADERS: u64 = 0x01;
-pub(super) const H3_FRAME_SETTINGS: u64 = 0x04;
+pub(in crate::proxy) const H3_FRAME_HEADERS: u64 = 0x01;
+pub(in crate::proxy) const H3_FRAME_SETTINGS: u64 = 0x04;
 
 /// Settings identifiers.
-pub(super) const H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
-pub(super) const H3_SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x07;
-pub(super) const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
+pub(in crate::proxy) const H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
+pub(in crate::proxy) const H3_SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x07;
+pub(in crate::proxy) const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 
 /// Client connection preface: control stream type + SETTINGS frame. Mirrors
 /// the settings quic-go's http3 client sends (`http3/client.go:119-125`):
@@ -656,7 +658,7 @@ pub(super) fn client_preface() -> Vec<u8> {
     out
 }
 
-pub(super) fn h3_headers_frame(field_section: &[u8]) -> Vec<u8> {
+pub(in crate::proxy) fn h3_headers_frame(field_section: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + field_section.len());
     write_varint(&mut out, H3_FRAME_HEADERS);
     write_varint(&mut out, field_section.len() as u64);
@@ -667,7 +669,7 @@ pub(super) fn h3_headers_frame(field_section: &[u8]) -> Vec<u8> {
 /// Read frames from a response stream until the first HEADERS frame and
 /// decode its field section (unknown frame types are skipped per RFC 9114
 /// §7.2.8).
-pub(super) async fn read_h3_response_headers(
+pub(in crate::proxy) async fn read_h3_response_headers(
     recv: &mut quinn::RecvStream,
 ) -> io::Result<Vec<(String, String)>> {
     loop {

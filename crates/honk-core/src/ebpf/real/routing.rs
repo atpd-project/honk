@@ -871,6 +871,8 @@ impl RealEbpfBackend {
             trace_dictionaries: Default::default(),
             udp_staging_quiesce_incomplete: false,
             aux_deletes: Default::default(),
+            delivery_link_kind: None,
+            redirect_peer_enabled: false,
             vpn_gate_enabled: false,
             vpn_bypass_interface: None,
         })

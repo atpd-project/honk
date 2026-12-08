@@ -416,6 +416,7 @@ pub struct DatapathObservation {
 #[serde(rename_all = "snake_case")]
 pub enum DatapathOccupancyMode {
     PercpuGauge,
+    ExactCount,
     InfoOnly,
     Unavailable,
 }
@@ -426,6 +427,8 @@ pub enum DatapathMapPressure {
     Normal,
     Warning,
     Degraded,
+    Configured,
+    NotApplicable,
     Unavailable,
 }
 
@@ -434,11 +437,265 @@ pub struct DatapathMapEntry {
     pub name: String,
     pub id: Option<u32>,
     pub map_type: String,
+    pub category: &'static str,
+    pub purpose: &'static str,
+    pub lifecycle: &'static str,
+    pub eviction_mode: &'static str,
+    pub observable: bool,
+    pub admission_critical: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub critical_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_flags: Option<u32>,
     pub entries: Option<u64>,
     pub max_entries: u32,
     pub occupancy_mode: DatapathOccupancyMode,
     pub pressure: DatapathMapPressure,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_fallback: Option<&'static str>,
     pub error: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MapSemanticMeta {
+    pub category: &'static str,
+    pub purpose: &'static str,
+    pub lifecycle: &'static str,
+    pub eviction_mode: &'static str,
+    pub observable: bool,
+    pub admission_critical: bool,
+    pub warning_percent: Option<u8>,
+    pub critical_percent: Option<u8>,
+}
+
+pub(crate) fn map_metadata(name: &str) -> MapSemanticMeta {
+    match name {
+        "CONN_STATE_MAP" => MapSemanticMeta {
+            category: "conntrack",
+            purpose: "Main TCP/UDP conntrack state and cached routing decision",
+            lifecycle: "fenced_janitor",
+            eviction_mode: "fenced_janitor",
+            observable: true,
+            admission_critical: true,
+            warning_percent: Some(70),
+            critical_percent: Some(85),
+        },
+        "REDIRECT_TRACK" => MapSemanticMeta {
+            category: "routing",
+            purpose: "Client reply NAT/redirection state for redirected UDP flows",
+            lifecycle: "fenced_janitor",
+            eviction_mode: "fenced_janitor",
+            observable: true,
+            admission_critical: false,
+            warning_percent: Some(70),
+            critical_percent: Some(85),
+        },
+        "ROUTING_HANDOFF_MAP" => MapSemanticMeta {
+            category: "routing",
+            purpose: "Userspace routing handoff state for queued TCP/UDP flows",
+            lifecycle: "fenced_janitor",
+            eviction_mode: "fenced_janitor",
+            observable: true,
+            admission_critical: false,
+            warning_percent: Some(70),
+            critical_percent: Some(85),
+        },
+        "CLIENT_REPLY_TRACK" => MapSemanticMeta {
+            category: "routing",
+            purpose: "LAN reply framing cache keyed by client tuple",
+            lifecycle: "kernel_lru",
+            eviction_mode: "kernel_lru",
+            observable: true,
+            admission_critical: false,
+            warning_percent: None,
+            critical_percent: None,
+        },
+        "CONN_STATE_OCCUPANCY" | "AUX_OCCUPANCY" => MapSemanticMeta {
+            category: "telemetry",
+            purpose: "Per-CPU insertion/deletion occupancy gauges",
+            lifecycle: "static",
+            eviction_mode: "none",
+            observable: false,
+            admission_critical: false,
+            warning_percent: None,
+            critical_percent: None,
+        },
+        "BPF_STATS_MAP" | "OUTBOUND_TX_RX_STATS" | "EVENT_RINGBUF" => MapSemanticMeta {
+            category: "telemetry",
+            purpose: "Kernel counters, per-outbound byte/packet stats, and flow event ringbuf",
+            lifecycle: "static",
+            eviction_mode: "none",
+            observable: false,
+            admission_critical: false,
+            warning_percent: None,
+            critical_percent: None,
+        },
+        "LISTEN_SOCKET_MAP" | "TCP_LIVE_PINS" | "TCP_PUBLISHING" | "TCP_SOCKET_BINDING"
+        | "SOCKET_IDENTITY" => MapSemanticMeta {
+            category: "socket",
+            purpose: "TPROXY listener sockets, active TCP pins, and socket identity metadata",
+            lifecycle: "runtime_owned",
+            eviction_mode: if name == "TCP_PUBLISHING" {
+                "kernel_lru"
+            } else {
+                "runtime_owned"
+            },
+            observable: name != "SOCKET_IDENTITY",
+            admission_critical: false,
+            warning_percent: None,
+            critical_percent: None,
+        },
+        "ROUTING_POLICY_ROOT" | "OUTBOUND_CONNECTIVITY_MAP" => MapSemanticMeta {
+            category: "policy",
+            purpose: "Atomic generation-swapped routing policy root and outbound liveness",
+            lifecycle: "generation_swap",
+            eviction_mode: "generation_swap",
+            observable: false,
+            admission_critical: true,
+            warning_percent: None,
+            critical_percent: None,
+        },
+        "VPN_SERVER_IP" | "VPN_SERVER_PORT" => MapSemanticMeta {
+            category: "policy",
+            purpose: "Configured external VPN server endpoints eligible for ready-gated direct bypass",
+            lifecycle: "runtime_owned",
+            eviction_mode: "runtime_owned",
+            observable: true,
+            admission_critical: false,
+            warning_percent: None,
+            critical_percent: None,
+        },
+        "RECEIVE_TRACE"
+        | "RECEIVE_TRACE_ACTIVE_COOKIE"
+        | "ROUTE_TRACE_MAP"
+        | "ROUTE_TRACE_SEQUENCE" => MapSemanticMeta {
+            category: "trace",
+            purpose: "UDP receive evidence trace batching and per-flow route witness cache",
+            lifecycle: "socket_owned",
+            eviction_mode: if name == "RECEIVE_TRACE" {
+                "socket_owned"
+            } else {
+                "kernel_lru"
+            },
+            observable: name != "RECEIVE_TRACE",
+            admission_critical: false,
+            warning_percent: None,
+            critical_percent: None,
+        },
+        "FRAG_VERDICT" | "NEW_FLOW_RATE" | "ADMISSION_PRESSURE" | "RETIRE_ACTIVE"
+        | "RETIRE_FENCE" | "RETIRE_GRACE_ROOT" | "DATAPATH_STATE_MAP" | "DATAPATH_FLAGS_MAP" => {
+            MapSemanticMeta {
+                category: "guard",
+                purpose: "Fragment verdicts, per-CPU new-flow rate guard, admission pressure, and fenced retirement",
+                lifecycle: "runtime_guard",
+                eviction_mode: if matches!(name, "FRAG_VERDICT" | "NEW_FLOW_RATE") {
+                    "kernel_lru"
+                } else {
+                    "none"
+                },
+                observable: matches!(name, "FRAG_VERDICT" | "NEW_FLOW_RATE" | "RETIRE_FENCE"),
+                admission_critical: false,
+                warning_percent: None,
+                critical_percent: None,
+            }
+        }
+        _ if name.starts_with("ROUTING_") || name.starts_with("RULE_") => MapSemanticMeta {
+            category: "policy",
+            purpose: "Compiled routing policy fact/match table",
+            lifecycle: "generation_swap",
+            eviction_mode: "generation_swap",
+            observable: name != "ROUTING_GENERATION_SEQUENCE",
+            admission_critical: false,
+            warning_percent: None,
+            critical_percent: None,
+        },
+        _ => MapSemanticMeta {
+            category: "internal",
+            purpose: "Internal eBPF runtime coordination or scratch state",
+            lifecycle: "static",
+            eviction_mode: "none",
+            observable: false,
+            admission_critical: false,
+            warning_percent: None,
+            critical_percent: None,
+        },
+    }
+}
+
+impl DatapathMapEntry {
+    pub(crate) fn with_error(mut self, error: &'static str) -> Self {
+        self.error = Some(error);
+        self
+    }
+}
+
+pub(crate) fn new_map_entry(
+    name: String,
+    id: Option<u32>,
+    map_type: String,
+    entries: Option<u64>,
+    max_entries: u32,
+    occupancy_mode: DatapathOccupancyMode,
+    pressure: DatapathMapPressure,
+) -> DatapathMapEntry {
+    let meta = map_metadata(&name);
+    DatapathMapEntry {
+        name,
+        id,
+        map_type,
+        category: meta.category,
+        purpose: meta.purpose,
+        lifecycle: meta.lifecycle,
+        eviction_mode: meta.eviction_mode,
+        observable: meta.observable,
+        admission_critical: meta.admission_critical,
+        warning_percent: meta.warning_percent,
+        critical_percent: meta.critical_percent,
+        key_size: None,
+        value_size: None,
+        map_flags: None,
+        entries,
+        max_entries,
+        occupancy_mode,
+        pressure,
+        observation_fallback: None,
+        error: None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReceiveTraceDiagnostics {
+    pub enabled: bool,
+    pub backend: &'static str,
+    pub candidate_attached: bool,
+    pub ipv4_attached: bool,
+    pub ipv6_attached: bool,
+    pub registered_sockets: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Default for ReceiveTraceDiagnostics {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            backend: "uninitialized",
+            candidate_attached: false,
+            ipv4_attached: false,
+            ipv6_attached: false,
+            registered_sockets: 0,
+            fallback_reason: None,
+            error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -475,6 +732,12 @@ pub struct DatapathDiagnosticsObservation {
     pub counters: BpfStatsCountersSnapshot,
     pub maps: Vec<DatapathMapEntry>,
     pub programs: Option<Vec<DatapathProgramDetail>>,
+    pub pname_support: PnameSupport,
+    pub tc_attach_mode: Option<&'static str>,
+    pub delivery_link: Option<&'static str>,
+    pub redirect_peer: Option<bool>,
+    pub batch_lookup: crate::ebpf::probe::BatchProbeState,
+    pub receive_trace: ReceiveTraceDiagnostics,
 }
 
 /// Live `CONN_STATE_MAP` entries from the per-CPU insert and delete gauges and
@@ -525,72 +788,69 @@ pub(crate) fn collect_gauge_maps(
     aux_res: anyhow::Result<(u64, u64)>,
 ) -> Vec<DatapathMapEntry> {
     let conn = match conn_res {
-        Ok(entries) => DatapathMapEntry {
-            name: "CONN_STATE_MAP".to_owned(),
-            id: None,
-            map_type: "hash".to_owned(),
-            entries: Some(entries),
-            max_entries: conn_cap,
-            occupancy_mode: DatapathOccupancyMode::PercpuGauge,
-            pressure: gauge_map_pressure("CONN_STATE_MAP", entries, conn_cap),
-            error: None,
-        },
-        Err(error) => DatapathMapEntry {
-            name: "CONN_STATE_MAP".to_owned(),
-            id: None,
-            map_type: "hash".to_owned(),
-            entries: None,
-            max_entries: conn_cap,
-            occupancy_mode: DatapathOccupancyMode::Unavailable,
-            pressure: DatapathMapPressure::Unavailable,
-            error: Some(error),
-        },
+        Ok(entries) => new_map_entry(
+            "CONN_STATE_MAP".to_owned(),
+            None,
+            "hash".to_owned(),
+            Some(entries),
+            conn_cap,
+            DatapathOccupancyMode::PercpuGauge,
+            gauge_map_pressure("CONN_STATE_MAP", entries, conn_cap),
+        ),
+        Err(error) => new_map_entry(
+            "CONN_STATE_MAP".to_owned(),
+            None,
+            "hash".to_owned(),
+            None,
+            conn_cap,
+            DatapathOccupancyMode::Unavailable,
+            DatapathMapPressure::Unavailable,
+        )
+        .with_error(error),
     };
     let aux_cap = crate::control::janitor::AUX_MAP_CAPACITY as u32;
     let (redirect, handoff) = match aux_res {
         Ok((redirect_entries, handoff_entries)) => (
-            DatapathMapEntry {
-                name: "REDIRECT_TRACK".to_owned(),
-                id: None,
-                map_type: "hash".to_owned(),
-                entries: Some(redirect_entries),
-                max_entries: aux_cap,
-                occupancy_mode: DatapathOccupancyMode::PercpuGauge,
-                pressure: gauge_map_pressure("REDIRECT_TRACK", redirect_entries, aux_cap),
-                error: None,
-            },
-            DatapathMapEntry {
-                name: "ROUTING_HANDOFF_MAP".to_owned(),
-                id: None,
-                map_type: "hash".to_owned(),
-                entries: Some(handoff_entries),
-                max_entries: aux_cap,
-                occupancy_mode: DatapathOccupancyMode::PercpuGauge,
-                pressure: gauge_map_pressure("ROUTING_HANDOFF_MAP", handoff_entries, aux_cap),
-                error: None,
-            },
+            new_map_entry(
+                "REDIRECT_TRACK".to_owned(),
+                None,
+                "hash".to_owned(),
+                Some(redirect_entries),
+                aux_cap,
+                DatapathOccupancyMode::PercpuGauge,
+                gauge_map_pressure("REDIRECT_TRACK", redirect_entries, aux_cap),
+            ),
+            new_map_entry(
+                "ROUTING_HANDOFF_MAP".to_owned(),
+                None,
+                "hash".to_owned(),
+                Some(handoff_entries),
+                aux_cap,
+                DatapathOccupancyMode::PercpuGauge,
+                gauge_map_pressure("ROUTING_HANDOFF_MAP", handoff_entries, aux_cap),
+            ),
         ),
         Err(_) => (
-            DatapathMapEntry {
-                name: "REDIRECT_TRACK".to_owned(),
-                id: None,
-                map_type: "hash".to_owned(),
-                entries: None,
-                max_entries: aux_cap,
-                occupancy_mode: DatapathOccupancyMode::Unavailable,
-                pressure: DatapathMapPressure::Unavailable,
-                error: Some("aux_occupancy_read_failed"),
-            },
-            DatapathMapEntry {
-                name: "ROUTING_HANDOFF_MAP".to_owned(),
-                id: None,
-                map_type: "hash".to_owned(),
-                entries: None,
-                max_entries: aux_cap,
-                occupancy_mode: DatapathOccupancyMode::Unavailable,
-                pressure: DatapathMapPressure::Unavailable,
-                error: Some("aux_occupancy_read_failed"),
-            },
+            new_map_entry(
+                "REDIRECT_TRACK".to_owned(),
+                None,
+                "hash".to_owned(),
+                None,
+                aux_cap,
+                DatapathOccupancyMode::Unavailable,
+                DatapathMapPressure::Unavailable,
+            )
+            .with_error("aux_occupancy_read_failed"),
+            new_map_entry(
+                "ROUTING_HANDOFF_MAP".to_owned(),
+                None,
+                "hash".to_owned(),
+                None,
+                aux_cap,
+                DatapathOccupancyMode::Unavailable,
+                DatapathMapPressure::Unavailable,
+            )
+            .with_error("aux_occupancy_read_failed"),
         ),
     };
     vec![conn, redirect, handoff]
@@ -764,6 +1024,12 @@ pub trait EbpfBackend: Send + Sync {
             },
             maps: Vec::new(),
             programs: deep.then(Vec::new),
+            pname_support: self.pname_support(),
+            tc_attach_mode: None,
+            delivery_link: None,
+            redirect_peer: None,
+            batch_lookup: crate::ebpf::probe::BatchProbeState::Unprobed,
+            receive_trace: ReceiveTraceDiagnostics::default(),
         }
     }
 

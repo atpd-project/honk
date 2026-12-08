@@ -52,6 +52,12 @@ impl EbpfBackend for MockEbpfBackend {
             counters,
             maps,
             programs: deep.then(Vec::new),
+            pname_support: self.pname_support(),
+            tc_attach_mode: None,
+            delivery_link: None,
+            redirect_peer: None,
+            batch_lookup: ebpf::probe::BatchProbeState::Unprobed,
+            receive_trace: ebpf::ReceiveTraceDiagnostics::default(),
         }
     }
 

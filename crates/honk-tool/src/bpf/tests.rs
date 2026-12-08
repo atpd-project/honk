@@ -163,6 +163,12 @@ fn ordinary_stats_print_all_canonical_keys_and_zero_missing_counters() {
             "tcp_publisher_claim_failure: 16\n",
             "new_flow_rate_limited: 17\n",
             "udp_reverse_learning_suspended: 18\n",
+            "tcp_flows_admitted: 19\n",
+            "udp_flows_admitted: 20\n",
+            "sk_lookup_assigns: 21\n",
+            "sk_lookup_failures: 22\n",
+            "fragment_verdict_hits: 23\n",
+            "fragment_verdict_records: 24\n",
         )
     );
 }

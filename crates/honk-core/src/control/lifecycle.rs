@@ -488,6 +488,7 @@ impl ControlPlane {
             epoch.janitor = Some(
                 BpfJanitor::new(self.ebpf.clone(), self.tcp_flow_pins.clone())
                     .with_udp_pool(self.udp_pool.clone())
+                    .with_telemetry(Arc::clone(&self.janitor_telemetry))
                     .spawn_supervised(
                         CriticalTaskExit {
                             name: "bpf_janitor",

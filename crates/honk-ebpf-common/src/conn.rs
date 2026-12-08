@@ -124,10 +124,16 @@ pub enum BpfStatsKey {
     TcpPublisherClaimFailure = 6,
     NewFlowRateLimited = 7,
     UdpReverseLearningSuspended = 8,
+    TcpFlowsAdmitted = 9,
+    UdpFlowsAdmitted = 10,
+    SkLookupAssigns = 11,
+    SkLookupFailures = 12,
+    FragmentVerdictHits = 13,
+    FragmentVerdictRecords = 14,
 }
 
 impl BpfStatsKey {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 15] = [
         Self::UdpConnOverflow,
         Self::TcpConnOverflow,
         Self::RedirectTrackInsertFailure,
@@ -137,6 +143,12 @@ impl BpfStatsKey {
         Self::TcpPublisherClaimFailure,
         Self::NewFlowRateLimited,
         Self::UdpReverseLearningSuspended,
+        Self::TcpFlowsAdmitted,
+        Self::UdpFlowsAdmitted,
+        Self::SkLookupAssigns,
+        Self::SkLookupFailures,
+        Self::FragmentVerdictHits,
+        Self::FragmentVerdictRecords,
     ];
     pub const COUNT: u32 = Self::ALL.len() as u32;
 
@@ -151,6 +163,12 @@ impl BpfStatsKey {
             Self::TcpPublisherClaimFailure => "tcp_publisher_claim_failure",
             Self::NewFlowRateLimited => "new_flow_rate_limited",
             Self::UdpReverseLearningSuspended => "udp_reverse_learning_suspended",
+            Self::TcpFlowsAdmitted => "tcp_flows_admitted",
+            Self::UdpFlowsAdmitted => "udp_flows_admitted",
+            Self::SkLookupAssigns => "sk_lookup_assigns",
+            Self::SkLookupFailures => "sk_lookup_failures",
+            Self::FragmentVerdictHits => "fragment_verdict_hits",
+            Self::FragmentVerdictRecords => "fragment_verdict_records",
         }
     }
 }

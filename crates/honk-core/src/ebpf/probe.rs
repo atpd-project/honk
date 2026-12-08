@@ -11,7 +11,7 @@
 //! enumeration requires plain batch support rather than an unsafe fallback.
 
 use std::ffi::c_long;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Errno values that mean "this bpf() command (for this map type) is not
 /// available on the running kernel":
@@ -29,10 +29,21 @@ pub fn is_capability_errno(errno: c_long) -> bool {
         || errno == libc::ENOSYS as c_long
 }
 
-/// Unknown and supported have the same fallback behavior. Keep only whether
-/// the latest decisive observation reported an unsupported command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchProbeState {
+    Unprobed,
+    Supported,
+    Unsupported,
+}
+
+const BATCH_UNPROBED: u8 = 0;
+const BATCH_SUPPORTED: u8 = 1;
+const BATCH_UNSUPPORTED: u8 = 2;
+
+/// Unknown and supported have the same fallback behavior. Keep whether the
+/// latest decisive observation reported support, lack of support, or no probe yet.
 #[derive(Debug)]
-pub struct BatchCapability(AtomicBool);
+pub struct BatchCapability(AtomicU8);
 
 impl Default for BatchCapability {
     fn default() -> Self {
@@ -42,12 +53,20 @@ impl Default for BatchCapability {
 
 impl BatchCapability {
     pub const fn new() -> Self {
-        Self(AtomicBool::new(false))
+        Self(AtomicU8::new(BATCH_UNPROBED))
+    }
+
+    pub fn state(&self) -> BatchProbeState {
+        match self.0.load(Ordering::Relaxed) {
+            BATCH_SUPPORTED => BatchProbeState::Supported,
+            BATCH_UNSUPPORTED => BatchProbeState::Unsupported,
+            _ => BatchProbeState::Unprobed,
+        }
     }
 
     /// Check whether subsequent attempts should use the per-element fallback.
     pub fn is_unsupported(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.load(Ordering::Relaxed) == BATCH_UNSUPPORTED
     }
 
     /// Consume successful/missing results and real errors normally. Preserve
@@ -55,11 +74,11 @@ impl BatchCapability {
     pub fn observe(&self, result: Result<(), c_long>) -> bool {
         match result {
             result if result.is_ok() || result == Err(libc::ENOENT as c_long) => {
-                self.0.store(false, Ordering::Relaxed);
+                self.0.store(BATCH_SUPPORTED, Ordering::Relaxed);
                 true
             }
             Err(error) if is_capability_errno(error) => {
-                self.0.store(true, Ordering::Relaxed);
+                self.0.store(BATCH_UNSUPPORTED, Ordering::Relaxed);
                 false
             }
             _ => true,

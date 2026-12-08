@@ -35,6 +35,39 @@ pub(super) unsafe fn bpf_syscall(cmd: c_long, attr: &mut bpf_attr) -> Result<c_l
     }
 }
 
+pub(super) fn count_small_map_entries(
+    data: &AyaMapData,
+    key_size: u32,
+    max_entries: u32,
+) -> Option<u64> {
+    if key_size == 0 || key_size > 256 || max_entries == 0 || max_entries > 4096 {
+        return None;
+    }
+    let fd = data.fd().as_fd().as_raw_fd() as u32;
+    let len = key_size as usize;
+    let mut prev = vec![0u8; len];
+    let mut next = vec![0u8; len];
+    let mut has_prev = false;
+    let mut count: u64 = 0;
+    let max_steps = (max_entries as usize).saturating_add(64);
+    for _ in 0..max_steps {
+        let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
+        attr.__bindgen_anon_2.map_fd = fd;
+        attr.__bindgen_anon_2.key = if has_prev { prev.as_ptr() as u64 } else { 0 };
+        attr.__bindgen_anon_2.__bindgen_anon_1.next_key = next.as_mut_ptr() as u64;
+        match unsafe { bpf_syscall(BPF_MAP_GET_NEXT_KEY as c_long, &mut attr) } {
+            Ok(_) => {
+                count += 1;
+                std::mem::swap(&mut prev, &mut next);
+                has_prev = true;
+            }
+            Err(errno) if errno == libc::ENOENT as c_long => return Some(count),
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 pub(super) fn next_flow_key(
     fd: RawFd,
     previous: Option<&[u8; 40]>,

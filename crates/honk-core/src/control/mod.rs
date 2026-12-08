@@ -182,6 +182,7 @@ pub struct ControlPlane {
     connection_pool: Arc<ConnectionPool>,
     connection_tracker: Arc<ConnectionTracker>,
     tcp_flow_pins: Arc<TcpFlowPins>,
+    janitor_telemetry: Arc<janitor::JanitorTelemetry>,
     retirement: Arc<retirement_worker::RetirementPort>,
     /// Persistent cache (selector choices, delay samples); opened by `run()`
     /// via `init_cache_db` unless `experimental.cache_file.enabled` is false.
@@ -296,6 +297,11 @@ impl ControlPlane {
     #[cfg(feature = "native-api")]
     pub(crate) fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.datapath_healthy)
+    }
+
+    #[cfg(feature = "native-api")]
+    pub(crate) fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
+        Arc::clone(&self.janitor_telemetry)
     }
 
     /// Install the startup mode snapshot before the flags writer starts.

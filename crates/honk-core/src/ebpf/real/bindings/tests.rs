@@ -43,6 +43,7 @@ fn diff_keeps_unchanged_keys_and_only_checks_when_verifying() {
     );
     let chain = Chain {
         links: vec![10, 20, 0],
+        ..Default::default()
     };
     assert!(chain.contains_link(10));
     assert!(!chain.contains_link(30));

@@ -136,16 +136,25 @@ impl BpfJanitor {
         } else {
             utilization
         };
-        let interval = Duration::from_secs(if utilization >= CONN_STATE_PRESSURE_WATERMARK {
-            JANITOR_TICK_INTERVAL_SECS
+        let (cadence_secs, cadence_code) = if utilization >= CONN_STATE_PRESSURE_WATERMARK {
+            (JANITOR_TICK_INTERVAL_SECS, 2u8)
         } else if utilization >= CONN_STATE_ELEVATED_WATERMARK {
-            CONN_STATE_ELEVATED_INTERVAL_SECS
+            (CONN_STATE_ELEVATED_INTERVAL_SECS, 1u8)
         } else {
-            CONN_STATE_STEADY_INTERVAL_SECS
-        });
+            (CONN_STATE_STEADY_INTERVAL_SECS, 0u8)
+        };
+        if let Some(telemetry) = &self.telemetry {
+            telemetry.record_tick(
+                state.pressure.active || backlog,
+                state.admission_pressure,
+                cadence_code,
+            );
+        }
+        let interval = Duration::from_secs(cadence_secs);
         if state.last_cleanup + interval <= now
             && let Some(now_ns) = now_ns
         {
+            let sweep_started = std::time::Instant::now();
             let tuning = scan_tuning(utilization);
             let (deleted, total) = self
                 .cleanup_conn_state_at(now_ns, &mut state.gauge, occ_counters, tuning)
@@ -167,6 +176,22 @@ impl BpfJanitor {
                     AuxMap::RoutingHandoff => self.cleanup_routing_handoff_at(now_ns, tuning).await,
                 }
                 .with_context(|| format!("{} retirement", map.label()))?;
+            }
+            if let Some(telemetry) = &self.telemetry {
+                let redirect = state.aux_scan_results[AuxMap::RedirectTrack as usize];
+                let handoff = state.aux_scan_results[AuxMap::RoutingHandoff as usize];
+                telemetry.record_sweep(JanitorSweepSample {
+                    duration_ms: sweep_started
+                        .elapsed()
+                        .as_millis()
+                        .min(u128::from(u64::MAX)) as u64,
+                    conn_scanned: total as u64,
+                    conn_deleted: deleted,
+                    redirect_scanned: redirect.scanned as u64,
+                    redirect_deleted: redirect.deleted,
+                    handoff_scanned: handoff.scanned as u64,
+                    handoff_deleted: handoff.deleted,
+                });
             }
             state.last_cleanup = now;
         }

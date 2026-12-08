@@ -35,10 +35,14 @@ fn key(pkt: &ParsedPacket) -> FragmentKey {
 // which already sits near the 512-byte BPF stack limit.
 #[inline(never)]
 pub fn condemned(pkt: &ParsedPacket) -> bool {
-    FRAG_VERDICT.get_ptr(&key(pkt)).is_some_and(|recorded| {
+    let hit = FRAG_VERDICT.get_ptr(&key(pkt)).is_some_and(|recorded| {
         let age = unsafe { bpf_ktime_get_ns() }.wrapping_sub(unsafe { (*recorded).ktime_ns });
         age <= FRAGMENT_VERDICT_TTL_NS
-    })
+    });
+    if hit {
+        crate::maps::increment_bpf_stat(honk_ebpf_common::conn::BpfStatsKey::FragmentVerdictHits);
+    }
+    hit
 }
 
 /// Entry-wrapper hook: remember a first fragment's SHOT or REDIRECT, or forget
@@ -67,6 +71,10 @@ pub fn record(verdict: i32) -> i32 {
         padding: 0,
         ktime_ns: unsafe { bpf_ktime_get_ns() },
     };
-    let _ = FRAG_VERDICT.insert(&key(pkt), &value, 0);
+    if FRAG_VERDICT.insert(&key(pkt), &value, 0).is_ok() {
+        crate::maps::increment_bpf_stat(
+            honk_ebpf_common::conn::BpfStatsKey::FragmentVerdictRecords,
+        );
+    }
     verdict
 }

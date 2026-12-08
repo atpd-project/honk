@@ -20,6 +20,7 @@ pub struct Dae0Setup {
     ifindex: u32,
     peer_ifindex: u32,
     peer_mac: [u8; 6],
+    link_kind: Option<netlink::LinkPairKind>,
 }
 
 #[cfg(feature = "ebpf")]
@@ -36,7 +37,20 @@ impl Dae0Setup {
         self.peer_mac
     }
 
+    pub(crate) fn link_kind(&self) -> Option<netlink::LinkPairKind> {
+        self.link_kind
+    }
+
     fn new(ifindex: u32, peer_ifindex: u32, peer_mac: [u8; 6]) -> anyhow::Result<Self> {
+        Self::with_kind(ifindex, peer_ifindex, peer_mac, None)
+    }
+
+    fn with_kind(
+        ifindex: u32,
+        peer_ifindex: u32,
+        peer_mac: [u8; 6],
+        link_kind: Option<netlink::LinkPairKind>,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(ifindex != 0, "dae0 has no valid ifindex");
         anyhow::ensure!(peer_ifindex != 0, "dae0peer has no valid ifindex");
         anyhow::ensure!(peer_mac != [0; 6], "dae0peer has an all-zero MAC address");
@@ -44,6 +58,7 @@ impl Dae0Setup {
             ifindex,
             peer_ifindex,
             peer_mac,
+            link_kind,
         })
     }
 
@@ -63,7 +78,10 @@ impl Dae0Setup {
     }
 
     /// `dae0` from the host namespace, `dae0peer` from daens.
-    fn read_split(nl: &mut netlink::NlSock) -> anyhow::Result<Self> {
+    fn read_split(
+        nl: &mut netlink::NlSock,
+        link_kind: Option<netlink::LinkPairKind>,
+    ) -> anyhow::Result<Self> {
         use anyhow::Context as _;
         let (ifindex, _) = nl.get_link("dae0").context("read dae0")?;
         let (peer_ifindex, peer_mac) = with_daens_netns("read dae0peer", || {
@@ -71,7 +89,7 @@ impl Dae0Setup {
                 .get_link("dae0peer")
                 .context("read dae0peer in daens")
         })?;
-        Self::new(ifindex, peer_ifindex, peer_mac)
+        Self::with_kind(ifindex, peer_ifindex, peer_mac, link_kind)
     }
 }
 
@@ -128,7 +146,7 @@ pub(crate) fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
         .map_err(|e| anyhow::anyhow!("failed to add dae0 link pair: {e}"))?;
     info!(kind = ?link_kind, "Created dae0/dae0peer link pair");
 
-    let setup = Dae0Setup::read_split(&mut nl)?;
+    let setup = Dae0Setup::read_split(&mut nl, Some(link_kind))?;
     let dae0_idx = setup.ifindex();
 
     // Datapath-critical: a "successful" startup without it is worse than a
@@ -789,8 +807,9 @@ pub(crate) fn create_test_dae0_pair() -> anyhow::Result<(Dae0Guard, Dae0Setup)> 
     if let Ok((stale, _)) = nl.get_link("dae0") {
         nl.del_link(stale)?;
     }
-    nl.add_link_pair("dae0", "dae0peer")?;
-    let setup = Dae0Setup::read(&mut nl)?;
+    let link_kind = nl.add_link_pair("dae0", "dae0peer")?;
+    let mut setup = Dae0Setup::read(&mut nl)?;
+    setup.link_kind = Some(link_kind);
     Ok((
         Dae0Guard {
             ifindex: setup.ifindex(),

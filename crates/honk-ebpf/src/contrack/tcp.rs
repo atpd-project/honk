@@ -397,6 +397,7 @@ fn publish_fresh_tcp(
         .is_ok()
     {
         occupancy_add(OCCUPANCY_INSERTS);
+        increment_bpf_stat(BpfStatsKey::TcpFlowsAdmitted);
     } else {
         let stats_key = BpfStatsKey::TcpConnOverflow as u32;
         if let Some(counter) = crate::maps::BPF_STATS_MAP.get_ptr_mut(stats_key) {

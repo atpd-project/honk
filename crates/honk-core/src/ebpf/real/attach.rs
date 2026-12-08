@@ -73,6 +73,7 @@ impl RealEbpfBackend {
         let tc_attach_mode = bindings::detect_tc_attach_mode()?;
 
         let dae0_setup = dae0.resolve()?;
+        let delivery_link_kind = dae0_setup.link_kind();
         let tcp_daens_netns_id = crate::daens::daens_netns_id()?;
         let tcp_daens_netns_cookie = crate::daens::daens_netns_cookie()?;
 
@@ -686,6 +687,8 @@ impl RealEbpfBackend {
                 trace_dictionaries: Default::default(),
                 udp_staging_quiesce_incomplete: false,
                 aux_deletes: Default::default(),
+                delivery_link_kind,
+                redirect_peer_enabled: use_redirect_peer != 0,
                 vpn_gate_enabled: false,
                 vpn_bypass_interface: None,
             },

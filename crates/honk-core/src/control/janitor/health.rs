@@ -92,7 +92,15 @@ impl BpfJanitor {
             let message = match key {
                 BpfStatsKey::UdpConnOverflow
                 | BpfStatsKey::TcpConnOverflow
-                | BpfStatsKey::UdpReverseLearningSuspended => continue,
+                | BpfStatsKey::UdpReverseLearningSuspended
+                | BpfStatsKey::TcpFlowsAdmitted
+                | BpfStatsKey::UdpFlowsAdmitted
+                | BpfStatsKey::SkLookupAssigns
+                | BpfStatsKey::FragmentVerdictHits
+                | BpfStatsKey::FragmentVerdictRecords => continue,
+                BpfStatsKey::SkLookupFailures => {
+                    "BPF janitor: sk_lookup socket assignment failures increased"
+                }
                 BpfStatsKey::RedirectTrackInsertFailure
                 | BpfStatsKey::RoutingHandoffInsertFailure => {
                     "BPF janitor: auxiliary map insert failures increased"

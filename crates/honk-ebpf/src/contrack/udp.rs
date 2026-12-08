@@ -54,6 +54,7 @@ pub fn claim_udp_preparing(key: &TuplesKey, mac: &[u8; 6]) -> Option<u64> {
         .is_ok()
     {
         occupancy_add(OCCUPANCY_INSERTS);
+        crate::maps::increment_bpf_stat(BpfStatsKey::UdpFlowsAdmitted);
         return Some(incarnation);
     }
 

@@ -2,10 +2,10 @@ use super::*;
 use crate::ebpf::interface::{Binding, Direction, OwnedLink};
 use crate::ebpf::{
     DatapathAttachment, DatapathCheck, DatapathDiagnosticsObservation, DatapathFlagsSnapshot,
-    DatapathKind, DatapathMapEntry, DatapathMapPressure, DatapathObservation,
-    DatapathObservationError, DatapathOccupancyMode, DatapathProgram, DatapathProgramDetail,
-    MAX_DATAPATH_ATTACHMENTS, MAX_DATAPATH_PROGRAMS, USERSPACE_CONN_STATE_DELETES,
-    VpnServerBypassObservation, collect_bpf_stats_snapshot, collect_gauge_maps, conn_state_entries,
+    DatapathKind, DatapathMapPressure, DatapathObservation, DatapathObservationError,
+    DatapathOccupancyMode, DatapathProgram, DatapathProgramDetail, MAX_DATAPATH_ATTACHMENTS,
+    MAX_DATAPATH_PROGRAMS, USERSPACE_CONN_STATE_DELETES, VpnServerBypassObservation,
+    collect_bpf_stats_snapshot, collect_gauge_maps, conn_state_entries, new_map_entry,
 };
 use aya::maps::IterableMap;
 use aya::programs::{ProgramError, links::FdLink};
@@ -102,9 +102,8 @@ impl RealEbpfBackend {
             });
         }
         // A retained link FD alone does not prove its hook is still installed.
-        // TCX queries below check the host interfaces and dae0. aya exposes no
-        // query for the cgroup and sk_lookup hooks, and dae0peer sits in daens,
-        // so those required hooks stay unchecked and `hooks` stays unknown.
+        // TCX queries below check host interfaces, dae0, and daens (`dae0peer`
+        // and `tproxy_sk_lookup`); cgroup hooks stay unchecked if attached.
         let owned = self.bindings.owned();
         if owned.is_empty()
             && self.cgroup_sock_links.is_empty()
@@ -115,19 +114,36 @@ impl RealEbpfBackend {
         {
             result.hooks = DatapathCheck::Absent;
         }
-        let tracked = owned.len() + usize::from(self.dae0_ingress_link.is_some());
-        let dae0 = self
-            .dae0_ingress_link
-            .as_ref()
-            .filter(|_| owned.len() < MAX_DATAPATH_ATTACHMENTS)
-            .map(|link| observe_dae0(link, &result.loaded_programs));
+        let tracked = owned.len()
+            + usize::from(self.dae0_ingress_link.is_some())
+            + usize::from(self.dae0peer_ingress_link.is_some())
+            + usize::from(self.sk_lookup_link.is_some());
+        let mut extra = Vec::new();
+        if let Some(link) = self.dae0_ingress_link.as_ref()
+            && result.attachments.len() + owned.len() + extra.len() < MAX_DATAPATH_ATTACHMENTS
+        {
+            extra.push(observe_internal_tc("dae0", link, &result.loaded_programs));
+        }
+        if let Some(link) = self.dae0peer_ingress_link.as_ref()
+            && result.attachments.len() + owned.len() + extra.len() < MAX_DATAPATH_ATTACHMENTS
+        {
+            extra.push(crate::daens::with_daens_netns(
+                "observe dae0peer_ingress",
+                || observe_internal_tc("dae0peer", link, &result.loaded_programs),
+            ));
+        }
+        if let Some(link) = self.sk_lookup_link.as_ref()
+            && result.attachments.len() + owned.len() + extra.len() < MAX_DATAPATH_ATTACHMENTS
+        {
+            extra.push(observe_sk_lookup(link, &result.loaded_programs));
+        }
         let bound = owned
             .iter()
             .take(MAX_DATAPATH_ATTACHMENTS)
             .map(|(binding, link_id, link)| {
                 observe_binding(binding, *link_id, link, &result.loaded_programs)
             })
-            .chain(dae0)
+            .chain(extra)
             .collect::<Vec<_>>();
         for observed in bound {
             match observed {
@@ -157,22 +173,6 @@ impl RealEbpfBackend {
             result.attachments.push(DatapathAttachment::cgroup(
                 "cgroup_sock_addr",
                 self.cgroup_path.clone(),
-                DatapathCheck::Unknown,
-            ));
-        }
-        if self.dae0peer_ingress_link.is_some()
-            && result.attachments.len() < MAX_DATAPATH_ATTACHMENTS
-        {
-            result.attachments.push(DatapathAttachment::other(
-                "dae0peer_ingress",
-                "dae0peer ingress in isolated daens",
-                DatapathCheck::Unknown,
-            ));
-        }
-        if self.sk_lookup_link.is_some() && result.attachments.len() < MAX_DATAPATH_ATTACHMENTS {
-            result.attachments.push(DatapathAttachment::other(
-                "tproxy_sk_lookup",
-                "sk_lookup in isolated daens",
                 DatapathCheck::Unknown,
             ));
         }
@@ -256,8 +256,9 @@ fn observe_binding(
     }
 }
 
-/// The dae0 ingress link: TCX FdLink/OwnedFd or netlink clsact filter.
+/// One internal TC ingress link: TCX FdLink/OwnedFd or netlink clsact filter.
 fn verify_tcx_link_info(
+    iface: &str,
     ifindex: u32,
     program_id: u32,
     link_id: u32,
@@ -272,7 +273,7 @@ fn verify_tcx_link_info(
         .contains_link(link_id);
     Ok(DatapathAttachment::interface(
         program.name.clone(),
-        "dae0",
+        iface,
         false,
         if verified {
             DatapathCheck::Verified
@@ -282,21 +283,22 @@ fn verify_tcx_link_info(
     ))
 }
 
-fn observe_dae0(
+fn observe_internal_tc(
+    iface: &str,
     link: &InternalTcLink,
     programs: &[DatapathProgram],
 ) -> anyhow::Result<DatapathAttachment> {
-    let ifindex = nix::net::if_::if_nametoindex("dae0")?;
+    let ifindex = nix::net::if_::if_nametoindex(iface)?;
     match link {
         InternalTcLink::Tcx(link) => {
             let fd: &FdLink = link.try_into()?;
             let info = fd.info()?;
-            verify_tcx_link_info(ifindex, info.program_id(), info.id(), programs)
+            verify_tcx_link_info(iface, ifindex, info.program_id(), info.id(), programs)
         }
         InternalTcLink::TcxFd(fd) => {
             let info = bindings::link_info(fd.as_raw_fd())
                 .map_err(|error| anyhow::anyhow!("read TCX link info: {error}"))?;
-            verify_tcx_link_info(ifindex, info.program_id, info.id, programs)
+            verify_tcx_link_info(iface, ifindex, info.program_id, info.id, programs)
         }
         InternalTcLink::Clsact {
             ifindex: held_ifindex,
@@ -307,7 +309,7 @@ fn observe_dae0(
         } => {
             anyhow::ensure!(
                 ifindex == held_ifindex.get(),
-                "dae0 ifindex changed during observation"
+                "{iface} ifindex changed during observation"
             );
             let program = programs
                 .iter()
@@ -318,7 +320,7 @@ fn observe_dae0(
                     .map_err(|error| anyhow::anyhow!("query clsact filters: {error}"))?;
             Ok(DatapathAttachment::interface(
                 program.name.clone(),
-                "dae0",
+                iface,
                 false,
                 if verified {
                     DatapathCheck::Verified
@@ -328,6 +330,34 @@ fn observe_dae0(
             ))
         }
     }
+}
+
+fn observe_sk_lookup(
+    link: &FdLink,
+    programs: &[DatapathProgram],
+) -> anyhow::Result<DatapathAttachment> {
+    let info = link.info()?;
+    anyhow::ensure!(
+        programs
+            .iter()
+            .any(|program| program.id == info.program_id()),
+        "hook program is not owned"
+    );
+    let chain = crate::daens::with_daens_netns("observe tproxy_sk_lookup", || {
+        let netns = crate::daens::daens_fd()?;
+        bindings::query_sk_lookup(netns.as_raw_fd())
+            .map_err(|error| anyhow::anyhow!("query sk_lookup chain: {error}"))
+    })?;
+    let verified = chain.contains_link(info.id()) || chain.programs.contains(&info.program_id());
+    Ok(DatapathAttachment::other(
+        "tproxy_sk_lookup",
+        "sk_lookup in isolated daens",
+        if verified {
+            DatapathCheck::Verified
+        } else {
+            DatapathCheck::Absent
+        },
+    ))
 }
 
 impl RealEbpfBackend {
@@ -374,6 +404,9 @@ impl RealEbpfBackend {
                         && let Ok(info) = super::syscall::map_data(map).info()
                     {
                         gauge.id = Some(info.id());
+                        gauge.key_size = Some(info.key_size());
+                        gauge.value_size = Some(info.value_size());
+                        gauge.map_flags = Some(info.map_flags());
                         if let Ok(kind) = info.map_type() {
                             gauge.map_type = format_map_type(kind);
                         }
@@ -382,30 +415,86 @@ impl RealEbpfBackend {
                 let mut extra = loaded_maps
                     .iter()
                     .filter(|(name, _)| !maps.iter().any(|entry| entry.name == **name))
-                    .map(|(name, map)| match super::syscall::map_data(map).info() {
-                        Ok(info) => DatapathMapEntry {
-                            name: name.clone(),
-                            id: Some(info.id()),
-                            map_type: info
-                                .map_type()
-                                .map(format_map_type)
-                                .unwrap_or_else(|_| "unknown".to_owned()),
-                            entries: None,
-                            max_entries: info.max_entries(),
-                            occupancy_mode: DatapathOccupancyMode::InfoOnly,
-                            pressure: DatapathMapPressure::Normal,
-                            error: None,
-                        },
-                        Err(_) => DatapathMapEntry {
-                            name: name.clone(),
-                            id: None,
-                            map_type: "unknown".to_owned(),
-                            entries: None,
-                            max_entries: 0,
-                            occupancy_mode: DatapathOccupancyMode::Unavailable,
-                            pressure: DatapathMapPressure::Unavailable,
-                            error: Some("map_info_read_failed"),
-                        },
+                    .map(|(name, map)| {
+                        let data = super::syscall::map_data(map);
+                        match data.info() {
+                            Ok(info) => {
+                                let kind = info.map_type();
+                                let meta = crate::ebpf::map_metadata(name);
+                                let enumerable_type = matches!(
+                                    kind,
+                                    Ok(aya::maps::MapType::Hash
+                                        | aya::maps::MapType::PerCpuHash
+                                        | aya::maps::MapType::LruHash
+                                        | aya::maps::MapType::LruPerCpuHash
+                                        | aya::maps::MapType::SockMap
+                                        | aya::maps::MapType::LpmTrie,)
+                                );
+                                let observable = meta.observable && enumerable_type;
+                                let max_entries = info.max_entries();
+                                let key_size = info.key_size();
+                                let (exact_entries, fallback) = if !observable {
+                                    (None, None)
+                                } else if max_entries == 0
+                                    || max_entries > 4096
+                                    || key_size == 0
+                                    || key_size > 256
+                                {
+                                    (None, Some("exceeds_scan_cap"))
+                                } else {
+                                    match super::syscall::count_small_map_entries(
+                                        data,
+                                        key_size,
+                                        max_entries,
+                                    ) {
+                                        Some(count) => (Some(count), None),
+                                        None => (None, Some("get_next_key_failed")),
+                                    }
+                                };
+                                let occupancy_mode = if exact_entries.is_some() {
+                                    DatapathOccupancyMode::ExactCount
+                                } else {
+                                    DatapathOccupancyMode::InfoOnly
+                                };
+                                let pressure = if meta.category == "policy" {
+                                    DatapathMapPressure::Configured
+                                } else if !observable {
+                                    DatapathMapPressure::NotApplicable
+                                } else if let Some(entries) = exact_entries {
+                                    crate::ebpf::gauge_map_pressure(name, entries, max_entries)
+                                } else if meta.eviction_mode == "kernel_lru" {
+                                    DatapathMapPressure::Normal
+                                } else {
+                                    DatapathMapPressure::Unavailable
+                                };
+                                let mut entry = new_map_entry(
+                                    name.clone(),
+                                    Some(info.id()),
+                                    kind.map(format_map_type)
+                                        .unwrap_or_else(|_| "unknown".to_owned()),
+                                    exact_entries,
+                                    max_entries,
+                                    occupancy_mode,
+                                    pressure,
+                                );
+                                entry.observable = observable;
+                                entry.key_size = Some(key_size);
+                                entry.value_size = Some(info.value_size());
+                                entry.map_flags = Some(info.map_flags());
+                                entry.observation_fallback = fallback;
+                                entry
+                            }
+                            Err(_) => new_map_entry(
+                                name.clone(),
+                                None,
+                                "unknown".to_owned(),
+                                None,
+                                0,
+                                DatapathOccupancyMode::Unavailable,
+                                DatapathMapPressure::Unavailable,
+                            )
+                            .with_error("map_info_read_failed"),
+                        }
                     })
                     .collect::<Vec<_>>();
                 extra.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -419,6 +508,24 @@ impl RealEbpfBackend {
             None
         };
 
+        #[cfg(feature = "native-api")]
+        let receive_trace = self
+            .programs
+            .as_ref()
+            .map(|loader| loader.trace_diagnostics())
+            .unwrap_or_default();
+        #[cfg(not(feature = "native-api"))]
+        let receive_trace = crate::ebpf::ReceiveTraceDiagnostics::default();
+
+        let tc_attach_mode = Some(match self.bindings.mode() {
+            crate::ebpf::interface::TcAttachMode::Tcx => "tcx",
+            crate::ebpf::interface::TcAttachMode::Clsact => "clsact",
+        });
+        let delivery_link = self.delivery_link_kind.map(|kind| match kind {
+            crate::netlink::LinkPairKind::Netkit => "netkit",
+            crate::netlink::LinkPairKind::Veth => "veth",
+        });
+
         DatapathDiagnosticsObservation {
             observation,
             admission_pressure,
@@ -427,6 +534,12 @@ impl RealEbpfBackend {
             counters,
             maps,
             programs,
+            pname_support: self.pname_support(),
+            tc_attach_mode,
+            delivery_link,
+            redirect_peer: Some(self.redirect_peer_enabled),
+            batch_lookup: self.cap_lookup_batch.state(),
+            receive_trace,
         }
     }
 }

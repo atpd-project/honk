@@ -4,11 +4,13 @@ use super::{
     NativeState, full_detail, invalid_query, parse_query, timestamp,
     types::{ApiError, DatapathSummary, RequestId},
 };
+use crate::control::janitor::JanitorTelemetrySnapshot;
 use crate::degradations::{Component, Degradation as RuntimeDegradation};
 use crate::ebpf::{
-    DatapathAttachmentKind, DatapathCheck, DatapathDiagnosticsObservation, DatapathFlagsSnapshot,
-    DatapathKind, DatapathMapEntry, DatapathObservation, DatapathObservationError,
-    DatapathProgramDetail,
+    DatapathAttachment, DatapathAttachmentKind, DatapathCheck, DatapathDiagnosticsObservation,
+    DatapathFlagsSnapshot, DatapathKind, DatapathMapEntry, DatapathMapPressure,
+    DatapathObservation, DatapathObservationError, DatapathProgramDetail, PnameSupport,
+    ReceiveTraceDiagnostics, probe::BatchProbeState,
 };
 use axum::{
     Json,
@@ -229,6 +231,53 @@ pub(super) fn summary(
     }
 }
 
+fn map_attachments(attachments: Vec<DatapathAttachment>) -> Vec<Attachment> {
+    attachments
+        .into_iter()
+        .map(|attachment| {
+            let state = match attachment.state {
+                DatapathCheck::Verified => "attached",
+                DatapathCheck::Absent => "detached",
+                DatapathCheck::Error => "error",
+                DatapathCheck::Unknown => "unknown",
+            };
+            match attachment.kind {
+                DatapathAttachmentKind::Interface => Attachment {
+                    name: attachment.program,
+                    kind: "interface",
+                    interface: Some(attachment.interface),
+                    direction: Some(if attachment.egress {
+                        "egress"
+                    } else {
+                        "ingress"
+                    }),
+                    cgroup: None,
+                    hook: None,
+                    state,
+                },
+                DatapathAttachmentKind::Cgroup => Attachment {
+                    name: attachment.program,
+                    kind: "cgroup",
+                    interface: None,
+                    direction: None,
+                    cgroup: Some(attachment.interface),
+                    hook: None,
+                    state,
+                },
+                DatapathAttachmentKind::Other => Attachment {
+                    name: attachment.program,
+                    kind: "other",
+                    interface: None,
+                    direction: None,
+                    cgroup: None,
+                    hook: Some(attachment.interface),
+                    state,
+                },
+            }
+        })
+        .collect()
+}
+
 fn detail(observation: DatapathObservation, instance: &str, healthy: bool, full: bool) -> Datapath {
     let summary = summary(&observation, instance, healthy);
     let vpn_server_bypass =
@@ -248,53 +297,7 @@ fn detail(observation: DatapathObservation, instance: &str, healthy: bool, full:
         vpn_server_bypass,
         ebpf: summary.ebpf.map(|summary| EbpfDetail {
             summary,
-            attachments: full.then(|| {
-                observation
-                    .attachments
-                    .into_iter()
-                    .map(|attachment| {
-                        let state = match attachment.state {
-                            DatapathCheck::Verified => "attached",
-                            DatapathCheck::Absent => "detached",
-                            DatapathCheck::Error => "error",
-                            DatapathCheck::Unknown => "unknown",
-                        };
-                        match attachment.kind {
-                            DatapathAttachmentKind::Interface => Attachment {
-                                name: attachment.program,
-                                kind: "interface",
-                                interface: Some(attachment.interface),
-                                direction: Some(if attachment.egress {
-                                    "egress"
-                                } else {
-                                    "ingress"
-                                }),
-                                cgroup: None,
-                                hook: None,
-                                state,
-                            },
-                            DatapathAttachmentKind::Cgroup => Attachment {
-                                name: attachment.program,
-                                kind: "cgroup",
-                                interface: None,
-                                direction: None,
-                                cgroup: Some(attachment.interface),
-                                hook: None,
-                                state,
-                            },
-                            DatapathAttachmentKind::Other => Attachment {
-                                name: attachment.program,
-                                kind: "other",
-                                interface: None,
-                                direction: None,
-                                cgroup: None,
-                                hook: Some(attachment.interface),
-                                state,
-                            },
-                        }
-                    })
-                    .collect()
-            }),
+            attachments: full.then(|| map_attachments(observation.attachments)),
             maps: full.then(|| {
                 let maps_error = observation.errors.contains(&DatapathObservationError::Maps);
                 let occupancy = observation.conn_state_occupancy.filter(|_| !maps_error);
@@ -361,7 +364,69 @@ struct XHonkCounters {
 }
 
 #[derive(Serialize)]
+struct XHonkTcStatus {
+    health: &'static str,
+    attach_mode: Option<&'static str>,
+    attached_count: usize,
+    expected_count: usize,
+    attachments: Vec<Attachment>,
+}
+
+#[derive(Serialize)]
+struct XHonkPolicyStatus {
+    routing_state: &'static str,
+    generation_id: Option<String>,
+    listeners_published: Option<bool>,
+    pname_support: &'static str,
+}
+
+#[derive(Serialize)]
+struct XHonkJanitorStatus {
+    sweeps_total: u64,
+    last_sweep_at: Option<String>,
+    last_duration_ms: u64,
+    conn_state_scanned: u64,
+    conn_state_deleted: u64,
+    redirect_scanned: u64,
+    redirect_deleted: u64,
+    handoff_scanned: u64,
+    handoff_deleted: u64,
+    pressure_active: bool,
+    admission_pressure: bool,
+    pressure_transitions: u64,
+    cadence_mode: &'static str,
+}
+
+#[derive(Serialize)]
+struct XHonkBackendSelection {
+    subsystem: &'static str,
+    configured: &'static str,
+    probed: &'static str,
+    verified: bool,
+    selected: &'static str,
+    stage: &'static str,
+    active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+const X_HONK_DATAPATH_SCHEMA_VERSION: u32 = 2;
+
+#[derive(Serialize)]
+struct XHonkMapHealthSummary {
+    total: usize,
+    observable: usize,
+    configured: usize,
+    not_applicable: usize,
+    unavailable: usize,
+    high: usize,
+}
+
+#[derive(Serialize)]
 struct XHonkDatapathDiagnostics {
+    schema_version: u32,
     observed_at: String,
     instance_id: String,
     detail: &'static str,
@@ -372,6 +437,12 @@ struct XHonkDatapathDiagnostics {
     admission_pressure: Option<bool>,
     retire_active: Option<bool>,
     flags: DatapathFlagsSnapshot,
+    tc: XHonkTcStatus,
+    policy: XHonkPolicyStatus,
+    udp_trace: ReceiveTraceDiagnostics,
+    janitor: XHonkJanitorStatus,
+    map_health: XHonkMapHealthSummary,
+    backend_selections: Vec<XHonkBackendSelection>,
     degradations: Vec<XHonkDatapathDegradation>,
     counters: XHonkCounters,
     maps: Vec<DatapathMapEntry>,
@@ -396,15 +467,282 @@ fn datapath_degradation(entry: RuntimeDegradation) -> Option<XHonkDatapathDegrad
     })
 }
 
+fn pname_support_label(support: PnameSupport) -> &'static str {
+    match support {
+        PnameSupport::Full => "full",
+        PnameSupport::ThreadName => "thread_name",
+        PnameSupport::Unavailable => "unavailable",
+    }
+}
+
+fn summarize_map_health(maps: &[DatapathMapEntry]) -> XHonkMapHealthSummary {
+    let mut summary = XHonkMapHealthSummary {
+        total: maps.len(),
+        observable: 0,
+        configured: 0,
+        not_applicable: 0,
+        unavailable: 0,
+        high: 0,
+    };
+    for map in maps {
+        if map.error.is_some() || map.pressure == DatapathMapPressure::Unavailable {
+            summary.unavailable += 1;
+        } else if map.pressure == DatapathMapPressure::NotApplicable || !map.observable {
+            summary.not_applicable += 1;
+        } else if map.pressure == DatapathMapPressure::Configured || map.category == "policy" {
+            summary.configured += 1;
+        } else {
+            summary.observable += 1;
+            if matches!(
+                map.pressure,
+                DatapathMapPressure::Warning | DatapathMapPressure::Degraded
+            ) {
+                summary.high += 1;
+            }
+        }
+    }
+    summary
+}
+
 fn build_x_honk_diagnostics(
-    diag: DatapathDiagnosticsObservation,
+    mut diag: DatapathDiagnosticsObservation,
     degradations: Vec<RuntimeDegradation>,
+    janitor_snapshot: JanitorTelemetrySnapshot,
+    record_flows: bool,
     instance_id: &str,
     healthy: bool,
     deep: bool,
 ) -> XHonkDatapathDiagnostics {
     let summary = summary(&diag.observation, instance_id, healthy);
-    let routing_generation_id = summary.ebpf.and_then(|ebpf| ebpf.routing.generation_id);
+    let ebpf_summary = summary.ebpf.as_ref();
+    let routing_generation_id = ebpf_summary.and_then(|ebpf| ebpf.routing.generation_id.clone());
+    let routing_state = ebpf_summary.map_or("unknown", |ebpf| ebpf.routing.state);
+    let hooks_health = ebpf_summary.map_or("unknown", |ebpf| ebpf.hooks);
+    let is_real = diag.observation.kind == DatapathKind::Real;
+    let attached_count = diag
+        .observation
+        .attachments
+        .iter()
+        .filter(|att| att.state == DatapathCheck::Verified)
+        .count();
+    let expected_count = diag.observation.attachments.len();
+    let sk_lookup_attached = diag
+        .observation
+        .attachments
+        .iter()
+        .any(|att| att.program == "tproxy_sk_lookup" && att.state == DatapathCheck::Verified);
+    let dae0_attached = diag
+        .observation
+        .attachments
+        .iter()
+        .any(|att| att.interface == "dae0" && att.state == DatapathCheck::Verified);
+    let dae0peer_attached = diag
+        .observation
+        .attachments
+        .iter()
+        .any(|att| att.interface == "dae0peer" && att.state == DatapathCheck::Verified);
+    let delivery_attached = dae0_attached && dae0peer_attached;
+    let pname_label = pname_support_label(diag.pname_support);
+
+    if !record_flows && diag.receive_trace.backend == "uninitialized" {
+        diag.receive_trace.backend = "disabled";
+    } else {
+        diag.receive_trace.enabled = record_flows || diag.receive_trace.candidate_attached;
+    }
+
+    let tc_attached = hooks_health == "attached" || hooks_health == "partially_attached";
+    let trace_attached = diag.receive_trace.candidate_attached
+        && (diag.receive_trace.ipv4_attached || diag.receive_trace.ipv6_attached);
+    let batch_supported = diag.batch_lookup == BatchProbeState::Supported;
+
+    let backend_selections = vec![
+        XHonkBackendSelection {
+            subsystem: "tc_hook",
+            configured: "tcx_auto",
+            probed: if diag.tc_attach_mode.is_some() {
+                "pass"
+            } else {
+                "unknown"
+            },
+            verified: tc_attached,
+            selected: diag.tc_attach_mode.unwrap_or("unavailable"),
+            stage: if hooks_health == "attached" {
+                "attached"
+            } else if hooks_health == "partially_attached" {
+                "partially_attached"
+            } else if diag.tc_attach_mode.is_some() {
+                "loaded"
+            } else {
+                "absent"
+            },
+            active: tc_attached,
+            fallback_reason: (diag.tc_attach_mode == Some("clsact"))
+                .then(|| "TCX unsupported; using clsact netlink filters".to_owned()),
+            error: None,
+        },
+        XHonkBackendSelection {
+            subsystem: "delivery_link",
+            configured: "netkit_auto",
+            probed: if diag.delivery_link.is_some() {
+                "pass"
+            } else {
+                "unknown"
+            },
+            verified: delivery_attached && diag.delivery_link.is_some(),
+            selected: diag.delivery_link.unwrap_or("unavailable"),
+            stage: if delivery_attached {
+                "attached"
+            } else if diag.delivery_link.is_some() {
+                "created"
+            } else {
+                "absent"
+            },
+            active: delivery_attached && diag.delivery_link.is_some(),
+            fallback_reason: (diag.delivery_link == Some("veth"))
+                .then(|| "Kernel netkit unsupported; using veth pair".to_owned()),
+            error: None,
+        },
+        XHonkBackendSelection {
+            subsystem: "redirect_peer",
+            configured: "bpf_redirect_peer",
+            probed: if diag.redirect_peer.is_some() {
+                "pass"
+            } else {
+                "unknown"
+            },
+            verified: diag.redirect_peer.is_some() && hooks_health == "attached",
+            selected: match diag.redirect_peer {
+                Some(true) => "bpf_redirect_peer",
+                Some(false) => "bpf_redirect",
+                None => "unavailable",
+            },
+            stage: if diag.redirect_peer.is_some() {
+                "configured"
+            } else {
+                "absent"
+            },
+            active: diag.redirect_peer == Some(true) && tc_attached,
+            fallback_reason: (diag.redirect_peer == Some(false)).then(|| {
+                "Kernel lacks CVE-2024-37959 bpf_redirect_peer support; using bpf_redirect"
+                    .to_owned()
+            }),
+            error: None,
+        },
+        XHonkBackendSelection {
+            subsystem: "udp_receive_trace",
+            configured: if record_flows {
+                "fentry_fexit"
+            } else {
+                "disabled"
+            },
+            probed: if !record_flows {
+                "unknown"
+            } else if diag.receive_trace.error.is_some() {
+                "fail"
+            } else if diag.receive_trace.backend != "uninitialized" {
+                "pass"
+            } else {
+                "unknown"
+            },
+            verified: trace_attached,
+            selected: diag.receive_trace.backend,
+            stage: if !record_flows {
+                "disabled"
+            } else if trace_attached {
+                "attached"
+            } else if diag.receive_trace.error.is_some() {
+                "error"
+            } else {
+                "probed"
+            },
+            active: trace_attached,
+            fallback_reason: diag.receive_trace.fallback_reason.clone(),
+            error: diag.receive_trace.error.clone(),
+        },
+        XHonkBackendSelection {
+            subsystem: "process_identity",
+            configured: "cgroup_argv",
+            probed: if !is_real {
+                "unknown"
+            } else if diag.pname_support == PnameSupport::Unavailable {
+                "fail"
+            } else {
+                "pass"
+            },
+            verified: is_real && diag.pname_support != PnameSupport::Unavailable,
+            selected: pname_label,
+            stage: if !is_real {
+                "absent"
+            } else if diag.pname_support != PnameSupport::Unavailable {
+                "attached"
+            } else {
+                "unavailable"
+            },
+            active: diag.pname_support != PnameSupport::Unavailable,
+            fallback_reason: match diag.pname_support {
+                PnameSupport::ThreadName => {
+                    Some("Kernel argv capture unavailable; matching thread name (comm)".to_owned())
+                }
+                PnameSupport::Unavailable => {
+                    Some("Cgroup hooks absent; pname() match unavailable".to_owned())
+                }
+                PnameSupport::Full => None,
+            },
+            error: None,
+        },
+        XHonkBackendSelection {
+            subsystem: "tproxy_dispatch",
+            configured: "sk_lookup_daens",
+            probed: if !is_real {
+                "unknown"
+            } else if sk_lookup_attached {
+                "pass"
+            } else {
+                "fail"
+            },
+            verified: sk_lookup_attached,
+            selected: if sk_lookup_attached {
+                "sk_lookup"
+            } else {
+                "absent"
+            },
+            stage: if sk_lookup_attached {
+                "attached"
+            } else {
+                "absent"
+            },
+            active: sk_lookup_attached,
+            fallback_reason: None,
+            error: None,
+        },
+        XHonkBackendSelection {
+            subsystem: "map_batch_lookup",
+            configured: "bpf_map_lookup_batch",
+            probed: match diag.batch_lookup {
+                BatchProbeState::Supported => "pass",
+                BatchProbeState::Unsupported => "fail",
+                BatchProbeState::Unprobed => "unknown",
+            },
+            verified: batch_supported,
+            selected: match diag.batch_lookup {
+                BatchProbeState::Supported => "batch",
+                BatchProbeState::Unsupported => "get_next_key",
+                BatchProbeState::Unprobed => "unprobed",
+            },
+            stage: if diag.batch_lookup == BatchProbeState::Unprobed {
+                "unprobed"
+            } else {
+                "runtime_verified"
+            },
+            active: batch_supported,
+            fallback_reason: (diag.batch_lookup == BatchProbeState::Unsupported).then(|| {
+                "Kernel or map lacks BPF_MAP_LOOKUP_BATCH; using get_next_key fallback".to_owned()
+            }),
+            error: None,
+        },
+    ];
+    let map_health = summarize_map_health(&diag.maps);
+
     let counters = XHonkCounters {
         available: diag.counters.available,
         observed_at: timestamp(diag.counters.observed_at),
@@ -416,7 +754,39 @@ fn build_x_honk_diagnostics(
         }),
         error: diag.counters.error,
     };
+
+    let attachments = std::mem::take(&mut diag.observation.attachments);
+    let tc = XHonkTcStatus {
+        health: hooks_health,
+        attach_mode: diag.tc_attach_mode,
+        attached_count,
+        expected_count,
+        attachments: map_attachments(attachments),
+    };
+    let policy = XHonkPolicyStatus {
+        routing_state,
+        generation_id: routing_generation_id.clone(),
+        listeners_published: diag.observation.listeners_published,
+        pname_support: pname_label,
+    };
+    let janitor = XHonkJanitorStatus {
+        sweeps_total: janitor_snapshot.sweeps_total,
+        last_sweep_at: janitor_snapshot.last_sweep_at.map(timestamp),
+        last_duration_ms: janitor_snapshot.last_duration_ms,
+        conn_state_scanned: janitor_snapshot.conn_state_scanned,
+        conn_state_deleted: janitor_snapshot.conn_state_deleted,
+        redirect_scanned: janitor_snapshot.redirect_scanned,
+        redirect_deleted: janitor_snapshot.redirect_deleted,
+        handoff_scanned: janitor_snapshot.handoff_scanned,
+        handoff_deleted: janitor_snapshot.handoff_deleted,
+        pressure_active: janitor_snapshot.pressure_active,
+        admission_pressure: janitor_snapshot.admission_pressure,
+        pressure_transitions: janitor_snapshot.pressure_transitions,
+        cadence_mode: janitor_snapshot.cadence_mode,
+    };
+
     XHonkDatapathDiagnostics {
+        schema_version: X_HONK_DATAPATH_SCHEMA_VERSION,
         observed_at: timestamp(SystemTime::now()),
         instance_id: instance_id.to_owned(),
         detail: if deep { "deep" } else { "summary" },
@@ -427,6 +797,12 @@ fn build_x_honk_diagnostics(
         admission_pressure: diag.admission_pressure,
         retire_active: diag.retire_active,
         flags: diag.flags,
+        tc,
+        policy,
+        udp_trace: diag.receive_trace,
+        janitor,
+        map_health,
+        backend_selections,
         degradations: degradations
             .into_iter()
             .filter_map(datapath_degradation)
@@ -454,18 +830,22 @@ pub(super) async fn get_x_honk_diagnostics(
         "deep" => true,
         _ => return Err(invalid_query(id)),
     };
-    let (diag, degradations, healthy) = {
-        let _config = state.config.read().await;
+    let (diag, degradations, janitor_snapshot, record_flows, healthy) = {
+        let config = state.config.read().await;
         let backend = state.backend.read().await;
         (
             backend.observe_datapath_diagnostics(deep),
             state.observation.degradations.snapshot(),
+            state.janitor_telemetry.snapshot(),
+            config.experimental.native_api.record_flows,
             state.healthy.load(Ordering::Acquire),
         )
     };
     Ok(Json(build_x_honk_diagnostics(
         diag,
         degradations,
+        janitor_snapshot,
+        record_flows,
         &state.instance_id,
         healthy,
         deep,
@@ -773,17 +1153,37 @@ mod tests {
         let body = serde_json::to_value(build_x_honk_diagnostics(
             diag,
             Vec::new(),
+            JanitorTelemetrySnapshot {
+                sweeps_total: 3,
+                last_duration_ms: 4,
+                cadence_mode: "steady_60s",
+                ..Default::default()
+            },
+            true,
             "inst-1",
             true,
             false,
         ))
         .unwrap();
+        assert_eq!(body["schema_version"], X_HONK_DATAPATH_SCHEMA_VERSION);
         assert_eq!(body["detail"], "summary");
         assert_eq!(body["kind"], "mock");
         assert_eq!(body["admission_pressure"], true);
         assert_eq!(body["flags"]["vpn_gate"], true);
         assert_eq!(body["counters"]["available"], true);
         assert_eq!(body["counters"]["values"]["udp_conn_overflow"], "7");
+        assert_eq!(body["janitor"]["sweeps_total"], 3);
+        assert_eq!(body["janitor"]["cadence_mode"], "steady_60s");
+        assert_eq!(body["map_health"]["total"], 3);
+        assert_eq!(body["map_health"]["observable"], 3);
+        assert_eq!(body["maps"][0]["category"], "conntrack");
+        assert_eq!(body["maps"][0]["eviction_mode"], "fenced_janitor");
+        assert_eq!(body["maps"][0]["observable"], true);
+        assert_eq!(body["maps"][0]["admission_critical"], true);
+        assert!(body["backend_selections"].is_array());
+        assert_eq!(body["backend_selections"].as_array().unwrap().len(), 7);
+        assert_eq!(body["backend_selections"][0]["probed"], "unknown");
+        assert_eq!(body["backend_selections"][0]["verified"], false);
         assert!(body["programs"].is_null());
         assert_eq!(body["maps"].as_array().unwrap().len(), 3);
 
@@ -792,6 +1192,8 @@ mod tests {
         let faulted_body = serde_json::to_value(build_x_honk_diagnostics(
             faulted,
             Vec::new(),
+            JanitorTelemetrySnapshot::default(),
+            true,
             "inst-1",
             true,
             true,

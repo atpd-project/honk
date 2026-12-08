@@ -1538,9 +1538,10 @@ fn confirm(
     }
 }
 
-/// Link IDs on one chain, in order; 0 marks a legacy (non-link) attachment.
+/// Program and link IDs on one hook chain, in order; 0 in `links` marks a legacy (non-link) attachment.
 #[derive(Debug, Default)]
 pub(super) struct Chain {
+    pub programs: Vec<u32>,
     pub links: Vec<u32>,
 }
 
@@ -1632,17 +1633,27 @@ pub(super) fn link_info(link: RawFd) -> io::Result<LinkInfo> {
     })
 }
 
-/// `BPF_PROG_QUERY` by interface index. Both ID buffers are required: without
-/// `prog_ids` the kernel returns before filling `link_ids`. `ENOSPC` carries
-/// the real count, so one retry with that size is exact.
-pub(super) fn query_chain(ifindex: u32, direction: Direction) -> io::Result<Chain> {
+#[derive(Clone, Copy)]
+enum QueryTarget {
+    Ifindex(u32),
+    Fd(RawFd),
+}
+
+fn query_bpf_chain(target: QueryTarget, attach_type: u32) -> io::Result<Chain> {
     let mut capacity = CHAIN_CAPACITY;
     for attempt in 0..2 {
         let mut programs = vec![0u32; capacity];
         let mut links = vec![0u32; capacity];
         let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
-        attr.query.__bindgen_anon_1.target_ifindex = ifindex;
-        attr.query.attach_type = tcx_attach_type(direction);
+        match target {
+            QueryTarget::Ifindex(ifindex) => {
+                attr.query.__bindgen_anon_1.target_ifindex = ifindex;
+            }
+            QueryTarget::Fd(fd) => {
+                attr.query.__bindgen_anon_1.target_fd = fd as u32;
+            }
+        }
+        attr.query.attach_type = attach_type;
         attr.query.__bindgen_anon_2.prog_cnt = capacity as u32;
         attr.query.prog_ids = programs.as_mut_ptr() as u64;
         attr.query.link_ids = links.as_mut_ptr() as u64;
@@ -1650,8 +1661,9 @@ pub(super) fn query_chain(ifindex: u32, direction: Direction) -> io::Result<Chai
         let count = unsafe { attr.query.__bindgen_anon_2.prog_cnt } as usize;
         match result {
             Ok(_) => {
+                programs.truncate(count);
                 links.truncate(count);
-                return Ok(Chain { links });
+                return Ok(Chain { programs, links });
             }
             Err(code) if code == libc::ENOSPC as c_long && attempt == 0 && count > capacity => {
                 capacity = count;
@@ -1660,6 +1672,21 @@ pub(super) fn query_chain(ifindex: u32, direction: Direction) -> io::Result<Chai
         }
     }
     unreachable!("the second attempt returns")
+}
+
+/// `BPF_PROG_QUERY` by interface index. Both ID buffers are required: without
+/// `prog_ids` the kernel returns before filling `link_ids`. `ENOSPC` carries
+/// the real count, so one retry with that size is exact.
+pub(super) fn query_chain(ifindex: u32, direction: Direction) -> io::Result<Chain> {
+    query_bpf_chain(QueryTarget::Ifindex(ifindex), tcx_attach_type(direction))
+}
+
+/// `BPF_PROG_QUERY` for `BPF_SK_LOOKUP` attached to a network namespace FD.
+pub(super) fn query_sk_lookup(netns_fd: RawFd) -> io::Result<Chain> {
+    query_bpf_chain(
+        QueryTarget::Fd(netns_fd),
+        bpf_attach_type::BPF_SK_LOOKUP as u32,
+    )
 }
 
 fn tcx_unsupported(error: &io::Error) -> bool {

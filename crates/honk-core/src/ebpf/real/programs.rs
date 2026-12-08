@@ -44,6 +44,7 @@ pub(super) struct ProgramLoader {
 #[derive(Default)]
 struct TraceState {
     result: Option<Option<Arc<super::receive_trace::ReceiveTrace>>>,
+    diagnostics: crate::ebpf::ReceiveTraceDiagnostics,
     closed: bool,
 }
 
@@ -131,13 +132,21 @@ impl ProgramLoader {
                     return result.clone();
                 }
             }
-            let result = if !loader.trace_available {
+            let (result, diagnostics) = if !loader.trace_available {
                 tracing::warn!(
                     ipv4_unavailable = true,
                     ipv6_unavailable = true,
                     "kernel UDP trace unavailable: checked BTF offsets missing"
                 );
-                None
+                (
+                    None,
+                    crate::ebpf::ReceiveTraceDiagnostics {
+                        enabled: true,
+                        backend: "unavailable",
+                        error: Some("checked BTF offsets missing".to_owned()),
+                        ..Default::default()
+                    },
+                )
             } else {
                 let result =
                     super::btf::load_kernel_declaring(super::receive_trace::CANDIDATE_TARGET)
@@ -155,15 +164,27 @@ impl ProgramLoader {
                             )
                         });
                 match result {
-                    Ok(trace) => Some(trace),
+                    Ok(trace) => {
+                        let diag = trace.diagnostics();
+                        (Some(trace), diag)
+                    }
                     Err(error) => {
+                        let msg = format!("{error:#}");
                         tracing::warn!(
-                            error = %format_args!("{error:#}"),
+                            error = %msg,
                             ipv4_unavailable = true,
                             ipv6_unavailable = true,
                             "kernel UDP trace attach unavailable"
                         );
-                        None
+                        (
+                            None,
+                            crate::ebpf::ReceiveTraceDiagnostics {
+                                enabled: true,
+                                backend: "unavailable",
+                                error: Some(msg),
+                                ..Default::default()
+                            },
+                        )
                     }
                 }
             };
@@ -171,9 +192,19 @@ impl ProgramLoader {
             if state.closed {
                 return None;
             }
+            state.diagnostics = diagnostics;
             state.result = Some(result.clone());
             result
         })
+    }
+
+    #[cfg(feature = "native-api")]
+    pub(super) fn trace_diagnostics(&self) -> crate::ebpf::ReceiveTraceDiagnostics {
+        let state = self.trace.lock();
+        if let Some(Some(trace)) = &state.result {
+            return trace.diagnostics();
+        }
+        state.diagnostics.clone()
     }
 
     #[cfg(feature = "native-api")]

@@ -95,8 +95,14 @@ fn do_tproxy_sk_lookup(ctx: &SkLookupContext) -> u32 {
     };
 
     match LISTEN_SOCKET_MAP.redirect_sk_lookup(ctx, key, 0) {
-        Ok(_) => SK_PASS,
-        Err(_) => SK_DROP,
+        Ok(_) => {
+            crate::maps::increment_bpf_stat(honk_ebpf_common::conn::BpfStatsKey::SkLookupAssigns);
+            SK_PASS
+        }
+        Err(_) => {
+            crate::maps::increment_bpf_stat(honk_ebpf_common::conn::BpfStatsKey::SkLookupFailures);
+            SK_DROP
+        }
     }
 }
 

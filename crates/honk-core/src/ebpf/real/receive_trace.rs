@@ -3,18 +3,23 @@
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, RawFd};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Context as _;
 use aya::maps::{HashMap, IterableMap, Map, MapData};
-use aya::programs::{FEntry, FExit, fentry::FEntryLink, fexit::FExitLink};
+use aya::programs::{
+    FEntry, FExit, KProbe, ProgramError, fentry::FEntryLink, fexit::FExitLink, kprobe::KProbeLink,
+};
 use aya::{Btf, Ebpf, EbpfLoader};
 use honk_ebpf_common::receive_trace::{
     RECEIVE_TRACE_BATCH_SIZE, RECEIVE_TRACE_VALID, ReceiveTraceBatch, ReceiveTracePacket,
 };
 
 use super::btf::Btf as OffsetBtf;
+use crate::ebpf::ReceiveTraceDiagnostics;
 
 const SO_COOKIE_OPT: libc::c_int = 57;
+const ENOTSUPP: i32 = 524;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReceiveTraceOffsets {
@@ -84,11 +89,30 @@ pub(super) fn detect_from_btf(btf: &OffsetBtf<'_>) -> Option<ReceiveTraceOffsets
 /// kernels may rename it and drop it from BTF.
 pub(super) const CANDIDATE_TARGET: &str = "__skb_recv_udp";
 
+enum ReceiveFamilyLinks {
+    Ftrace(
+        #[expect(dead_code)] FEntryLink,
+        #[expect(dead_code)] FExitLink,
+    ),
+    Kprobe(
+        #[expect(dead_code)] KProbeLink,
+        #[expect(dead_code)] KProbeLink,
+    ),
+}
+
+enum ReceiveCandidateLink {
+    Fexit(#[expect(dead_code)] FExitLink),
+    Kretprobe(#[expect(dead_code)] KProbeLink),
+}
+
 pub struct ReceiveTrace {
     map: HashMap<MapData, u64, ReceiveTraceBatch>,
-    ipv4: Option<(FEntryLink, FExitLink)>,
-    ipv6: Option<(FEntryLink, FExitLink)>,
-    _candidate: FExitLink,
+    backend: &'static str,
+    fallback_reason: Option<String>,
+    ipv4: Option<ReceiveFamilyLinks>,
+    ipv6: Option<ReceiveFamilyLinks>,
+    _candidate: ReceiveCandidateLink,
+    registered_sockets: Arc<AtomicUsize>,
 }
 
 // Each registration owns its handle so concurrent listeners never serialize map updates.
@@ -97,41 +121,174 @@ fn handle(map: &MapData) -> io::Result<HashMap<MapData, u64, ReceiveTraceBatch>>
     HashMap::try_from(Map::HashMap(map)).map_err(io::Error::other)
 }
 
-fn attach_exit(bpf: &mut Ebpf, btf: &Btf, name: &str, target: &str) -> anyhow::Result<FExitLink> {
-    let program: &mut FExit = bpf
-        .program_mut(name)
-        .ok_or_else(|| anyhow::anyhow!("missing receive program {name}"))?
-        .try_into()?;
-    program
-        .load(target, btf)
-        .with_context(|| format!("load {name} on {target}"))?;
-    let link = program
-        .attach()
-        .with_context(|| format!("attach {name} on {target}"))?;
-    Ok(program.take_link(link)?)
+enum FtraceOutcome<T> {
+    Attached(T),
+    UnsupportedAttach(anyhow::Error),
+    Failed(anyhow::Error),
 }
 
-fn attach_family(
+fn trampoline_errno_unsupported(code: Option<i32>) -> bool {
+    matches!(code, Some(ENOTSUPP | libc::EOPNOTSUPP | libc::ENOSYS))
+}
+
+fn trampoline_unsupported(error: &ProgramError) -> bool {
+    matches!(
+        error,
+        ProgramError::SyscallError(syscall) if trampoline_errno_unsupported(syscall.io_error.raw_os_error())
+    )
+}
+
+fn attach_exit_ftrace(
+    bpf: &mut Ebpf,
+    btf: &Btf,
+    name: &str,
+    target: &str,
+) -> FtraceOutcome<FExitLink> {
+    let program: &mut FExit = match bpf
+        .program_mut(name)
+        .ok_or_else(|| anyhow::anyhow!("missing receive program {name}"))
+        .and_then(|p| Ok(p.try_into()?))
+    {
+        Ok(program) => program,
+        Err(error) => return FtraceOutcome::Failed(error),
+    };
+    if let Err(error) = program.load(target, btf) {
+        return FtraceOutcome::Failed(
+            anyhow::Error::new(error).context(format!("load {name} on {target}")),
+        );
+    }
+    let link = match program.attach() {
+        Ok(link) => link,
+        Err(error) => {
+            let unsupported = trampoline_unsupported(&error);
+            let wrapped = anyhow::Error::new(error).context(format!("attach {name} on {target}"));
+            return if unsupported {
+                FtraceOutcome::UnsupportedAttach(wrapped)
+            } else {
+                FtraceOutcome::Failed(wrapped)
+            };
+        }
+    };
+    match program.take_link(link) {
+        Ok(taken) => FtraceOutcome::Attached(taken),
+        Err(error) => FtraceOutcome::Failed(error.into()),
+    }
+}
+
+fn attach_family_ftrace(
     bpf: &mut Ebpf,
     btf: &Btf,
     enter: &str,
     exit: &str,
     target: &str,
-) -> anyhow::Result<(FEntryLink, FExitLink)> {
-    let program: &mut FEntry = bpf
+) -> FtraceOutcome<ReceiveFamilyLinks> {
+    let program: &mut FEntry = match bpf
         .program_mut(enter)
-        .ok_or_else(|| anyhow::anyhow!("missing receive program {enter}"))?
-        .try_into()?;
-    program
-        .load(target, btf)
-        .with_context(|| format!("load {enter} on {target}"))?;
-    let link = program
-        .attach()
-        .with_context(|| format!("attach {enter} on {target}"))?;
-    let entry = program.take_link(link)?;
+        .ok_or_else(|| anyhow::anyhow!("missing receive program {enter}"))
+        .and_then(|p| Ok(p.try_into()?))
+    {
+        Ok(program) => program,
+        Err(error) => return FtraceOutcome::Failed(error),
+    };
+    if let Err(error) = program.load(target, btf) {
+        return FtraceOutcome::Failed(
+            anyhow::Error::new(error).context(format!("load {enter} on {target}")),
+        );
+    }
+    let link = match program.attach() {
+        Ok(link) => link,
+        Err(error) => {
+            let unsupported = trampoline_unsupported(&error);
+            let wrapped = anyhow::Error::new(error).context(format!("attach {enter} on {target}"));
+            return if unsupported {
+                FtraceOutcome::UnsupportedAttach(wrapped)
+            } else {
+                FtraceOutcome::Failed(wrapped)
+            };
+        }
+    };
+    let entry = match program.take_link(link) {
+        Ok(taken) => taken,
+        Err(error) => return FtraceOutcome::Failed(error.into()),
+    };
     // A failed exit must detach the entry too; an incomplete pair cannot produce evidence.
-    let exit = attach_exit(bpf, btf, exit, target)?;
-    Ok((entry, exit))
+    match attach_exit_ftrace(bpf, btf, exit, target) {
+        FtraceOutcome::Attached(exit) => {
+            FtraceOutcome::Attached(ReceiveFamilyLinks::Ftrace(entry, exit))
+        }
+        FtraceOutcome::UnsupportedAttach(error) => FtraceOutcome::UnsupportedAttach(error),
+        FtraceOutcome::Failed(error) => FtraceOutcome::Failed(error),
+    }
+}
+
+fn attach_kprobe(bpf: &mut Ebpf, name: &str, target: &str) -> anyhow::Result<KProbeLink> {
+    let program: &mut KProbe = bpf
+        .program_mut(name)
+        .ok_or_else(|| anyhow::anyhow!("missing receive program {name}"))?
+        .try_into()?;
+    match program.load() {
+        Ok(()) | Err(ProgramError::AlreadyLoaded) => {}
+        Err(error) => return Err(anyhow::Error::new(error).context(format!("load {name}"))),
+    }
+    let link = program
+        .attach(target, 0)
+        .with_context(|| format!("attach {name} on {target}"))?;
+    Ok(program.take_link(link)?)
+}
+
+fn attach_family_kprobe(
+    bpf: &mut Ebpf,
+    enter: &str,
+    exit: &str,
+    target: &str,
+) -> anyhow::Result<ReceiveFamilyLinks> {
+    let entry = attach_kprobe(bpf, enter, target)?;
+    let exit = attach_kprobe(bpf, exit, target)?;
+    Ok(ReceiveFamilyLinks::Kprobe(entry, exit))
+}
+
+fn attach_kprobes(
+    bpf: &mut Ebpf,
+    map: Option<&Map>,
+    fallback_reason: String,
+) -> anyhow::Result<Arc<ReceiveTrace>> {
+    let candidate = attach_kprobe(bpf, "honk_udp_kretprobe_candidate", CANDIDATE_TARGET)?;
+    let ipv4 = attach_family_kprobe(
+        bpf,
+        "honk_udp_kprobe_enter",
+        "honk_udp_kretprobe_exit",
+        "udp_recvmsg",
+    );
+    let ipv6 = attach_family_kprobe(
+        bpf,
+        "honk_udp6_kprobe_enter",
+        "honk_udp6_kretprobe_exit",
+        "udpv6_recvmsg",
+    );
+    if let (Err(ipv4), Err(ipv6)) = (&ipv4, &ipv6) {
+        anyhow::bail!("UDP receive kprobe hooks unavailable: IPv4: {ipv4:#}; IPv6: {ipv6:#}");
+    }
+    for (family, result) in [("ipv4", &ipv4), ("ipv6", &ipv6)] {
+        if let Err(error) = result {
+            tracing::warn!(
+                family,
+                error = %format_args!("{error:#}"),
+                "kernel UDP kprobe trace attach unavailable"
+            );
+        }
+    }
+    let Some(Map::HashMap(map)) = map else {
+        anyhow::bail!("missing RECEIVE_TRACE hash map");
+    };
+    Ok(Arc::new(ReceiveTrace {
+        map: handle(map)?,
+        backend: "kprobe_kretprobe",
+        fallback_reason: Some(fallback_reason),
+        ipv4: ipv4.ok(),
+        ipv6: ipv6.ok(),
+        _candidate: ReceiveCandidateLink::Kretprobe(candidate),
+        registered_sockets: Arc::new(AtomicUsize::new(0)),
+    }))
 }
 
 impl ReceiveTrace {
@@ -163,21 +320,62 @@ impl ReceiveTrace {
         map: Option<&Map>,
     ) -> anyhow::Result<Arc<Self>> {
         // Both recvmsg paths consume the candidate from this shared helper.
-        let candidate = attach_exit(bpf, btf, "honk_udp_receive_candidate", CANDIDATE_TARGET)?;
-        let ipv4 = attach_family(
+        let candidate = match attach_exit_ftrace(
+            bpf,
+            btf,
+            "honk_udp_receive_candidate",
+            CANDIDATE_TARGET,
+        ) {
+            FtraceOutcome::Attached(link) => link,
+            FtraceOutcome::UnsupportedAttach(error) => {
+                let reason = format!("{error:#}");
+                tracing::info!(
+                    error = %reason,
+                    "UDP receive fentry/fexit trace unsupported; falling back to kprobe/kretprobe"
+                );
+                return attach_kprobes(bpf, map, reason);
+            }
+            FtraceOutcome::Failed(error) => return Err(error),
+        };
+        let ipv4 = match attach_family_ftrace(
             bpf,
             btf,
             "honk_udp_receive_enter",
             "honk_udp_receive_exit",
             "udp_recvmsg",
-        );
-        let ipv6 = attach_family(
+        ) {
+            FtraceOutcome::Attached(links) => Ok(links),
+            FtraceOutcome::UnsupportedAttach(error) => {
+                drop(candidate);
+                let reason = format!("{error:#}");
+                tracing::info!(
+                    error = %reason,
+                    "UDP receive fentry/fexit trace unsupported; falling back to kprobe/kretprobe"
+                );
+                return attach_kprobes(bpf, map, reason);
+            }
+            FtraceOutcome::Failed(error) => Err(error),
+        };
+        let ipv6 = match attach_family_ftrace(
             bpf,
             btf,
             "honk_udp6_receive_enter",
             "honk_udp6_receive_exit",
             "udpv6_recvmsg",
-        );
+        ) {
+            FtraceOutcome::Attached(links) => Ok(links),
+            FtraceOutcome::UnsupportedAttach(error) => {
+                drop(ipv4);
+                drop(candidate);
+                let reason = format!("{error:#}");
+                tracing::info!(
+                    error = %reason,
+                    "UDP receive fentry/fexit trace unsupported; falling back to kprobe/kretprobe"
+                );
+                return attach_kprobes(bpf, map, reason);
+            }
+            FtraceOutcome::Failed(error) => Err(error),
+        };
         if let (Err(ipv4), Err(ipv6)) = (&ipv4, &ipv6) {
             anyhow::bail!("UDP receive hooks unavailable: IPv4: {ipv4:#}; IPv6: {ipv6:#}");
         }
@@ -195,10 +393,26 @@ impl ReceiveTrace {
         };
         Ok(Arc::new(Self {
             map: handle(map)?,
+            backend: "fentry_fexit",
+            fallback_reason: None,
             ipv4: ipv4.ok(),
             ipv6: ipv6.ok(),
-            _candidate: candidate,
+            _candidate: ReceiveCandidateLink::Fexit(candidate),
+            registered_sockets: Arc::new(AtomicUsize::new(0)),
         }))
+    }
+
+    pub(crate) fn diagnostics(&self) -> ReceiveTraceDiagnostics {
+        ReceiveTraceDiagnostics {
+            enabled: true,
+            backend: self.backend,
+            candidate_attached: true,
+            ipv4_attached: self.ipv4.is_some(),
+            ipv6_attached: self.ipv6.is_some(),
+            registered_sockets: self.registered_sockets.load(Ordering::Relaxed),
+            fallback_reason: self.fallback_reason.clone(),
+            error: None,
+        }
     }
 
     pub(crate) fn register(self: &Arc<Self>, fd: RawFd) -> io::Result<ReceiveRegistration> {
@@ -233,6 +447,7 @@ impl ReceiveTrace {
         let mut map = handle(self.map.map())?;
         map.insert(&cookie, &ReceiveTraceBatch::default(), 1)
             .map_err(io::Error::other)?;
+        self.registered_sockets.fetch_add(1, Ordering::Relaxed);
         Ok(ReceiveRegistration {
             _trace: self.clone(),
             map,
@@ -308,6 +523,9 @@ impl ReceiveRegistration {
 impl Drop for ReceiveRegistration {
     fn drop(&mut self) {
         let _ = self.map.remove(&self.cookie);
+        self._trace
+            .registered_sockets
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -592,5 +810,14 @@ mod tests {
             .expect("the owner's receive is traced");
         assert_eq!(packets[0].valid, RECEIVE_TRACE_VALID);
         Ok(())
+    }
+
+    #[test]
+    fn trampoline_errno_fallback_matches_only_unsupported_errors() {
+        assert!(trampoline_errno_unsupported(Some(ENOTSUPP)));
+        assert!(trampoline_errno_unsupported(Some(libc::EOPNOTSUPP)));
+        assert!(trampoline_errno_unsupported(Some(libc::ENOSYS)));
+        assert!(!trampoline_errno_unsupported(Some(libc::EINVAL)));
+        assert!(!trampoline_errno_unsupported(None));
     }
 }

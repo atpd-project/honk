@@ -75,7 +75,7 @@ pub struct RealEbpfBackend {
     pname_mode: process_name::PnameCaptureMode,
     dae0_ingress_link: Option<InternalTcLink>,
     dae0peer_ingress_link: Option<InternalTcLink>,
-    sk_lookup_link: Option<aya::programs::sk_lookup::SkLookupLink>,
+    sk_lookup_link: Option<aya::programs::links::FdLink>,
     listeners_published: bool,
     /// Background task that flushes aya-log ring-buffer records.
     log_flush_handle: Option<tokio::task::JoinHandle<()>>,
@@ -104,6 +104,8 @@ pub struct RealEbpfBackend {
     trace_dictionaries: crate::observe::flows::kernel::KernelTraceDictionaries,
     udp_staging_quiesce_incomplete: bool,
     aux_deletes: AuxDeleteTally,
+    delivery_link_kind: Option<crate::netlink::LinkPairKind>,
+    redirect_peer_enabled: bool,
     vpn_gate_enabled: bool,
     vpn_bypass_interface: Option<String>,
 }
@@ -1477,10 +1479,10 @@ impl EbpfBackend for RealEbpfBackend {
             let id = p
                 .attach(netns)
                 .map_err(|e| anyhow::anyhow!("attach tproxy_sk_lookup: {}", e))?;
-            self.sk_lookup_link = Some(
+            self.sk_lookup_link = Some(aya::programs::links::FdLink::from(
                 p.take_link(id)
                     .map_err(|e| anyhow::anyhow!("take tproxy_sk_lookup link: {}", e))?,
-            );
+            ));
             info!("tproxy_sk_lookup attached to daens namespace");
             Ok(())
         })

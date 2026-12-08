@@ -33,12 +33,28 @@ on:
         required: false
         type: string
         default: "testing-ebpf"
+      require_aws:
+        description: Skip and re-dispatch if runner is not AWS
+        required: false
+        type: boolean
+        default: true
+      attempt:
+        description: Internal retry attempt counter for require_aws
+        required: false
+        type: string
+        default: "1"
+      max_attempts:
+        description: Max attempts when require_aws is true
+        required: false
+        type: string
+        default: "12"
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
-  group: stress-compare-${{ github.ref }}
+  group: stress-compare-${{ github.ref }}-${{ inputs.require_aws && inputs.attempt || 'default' }}
   cancel-in-progress: true
 
 jobs:
@@ -49,25 +65,68 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check AWS runner
+        id: cloud-gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          attempt="${{ inputs.attempt }}"
+          max_attempts="${{ inputs.max_attempts }}"
+          [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || { echo "invalid attempt: $attempt"; exit 1; }
+          [[ "$max_attempts" =~ ^[1-9][0-9]*$ ]] || { echo "invalid max_attempts: $max_attempts"; exit 1; }
+          vendor=$(cat /sys/devices/virtual/dmi/id/sys_vendor 2>/dev/null || true)
+          krel=$(uname -r)
+          echo "uname=$krel vendor=$vendor attempt=$attempt/$max_attempts"
+          if [[ "${{ inputs.require_aws }}" == "true" && "$krel" != *-aws* && "$vendor" != *Amazon* ]]; then
+            next=$(( attempt + 1 ))
+            if (( next <= max_attempts )); then
+              echo "::notice::Non-AWS runner ($krel); re-dispatching attempt $next/$max_attempts."
+              gh workflow run stress-compare.yml \
+                --repo "${{ github.repository }}" \
+                --ref "${{ github.ref_name }}" \
+                -f duration="${{ inputs.duration }}" \
+                -f concurrency="${{ inputs.concurrency }}" \
+                -f max_conns="${{ inputs.max_conns }}" \
+                -f include_gvisor="${{ inputs.include_gvisor }}" \
+                -f singbox_repo="${{ inputs.singbox_repo }}" \
+                -f singbox_ref="${{ inputs.singbox_ref }}" \
+                -f require_aws="true" \
+                -f attempt="$next" \
+                -f max_attempts="$max_attempts"
+            else
+              echo "::error::Exhausted $max_attempts attempts without landing on AWS."
+              exit 1
+            fi
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.cloud-gate.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read Rust toolchains
+        if: steps.cloud-gate.outputs.skip != 'true'
         id: toolchain
         run: |
           set -euo pipefail
           echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
           echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - if: steps.cloud-gate.outputs.skip != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - if: steps.cloud-gate.outputs.skip != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.ebpf }}
           components: rust-src, llvm-tools
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: steps.cloud-gate.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: stress-compare-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
           cache-on-failure: true
@@ -76,6 +135,7 @@ jobs:
             crates/honk-ebpf -> target
 
       - name: Read tool cache keys
+        if: steps.cloud-gate.outputs.skip != 'true'
         id: tool-pins
         run: |
           set -euo pipefail
@@ -87,17 +147,20 @@ jobs:
           fi
           echo "singbox_rev=${sb_rev}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.cloud-gate.outputs.skip != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-cache
           key: stress-tools-${{ steps.tool-pins.outputs.key }}
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.cloud-gate.outputs.skip != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sing-box
           key: singbox-${{ steps.tool-pins.outputs.singbox_rev }}-gvisor-${{ inputs.include_gvisor }}-${{ hashFiles('.github/workflows/stress-compare.yml') }}
 
       - name: Install build & benchmark tools
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           source .github/ci/pins.env
@@ -125,6 +188,7 @@ jobs:
           bpf-linker --version
 
       - name: Build sing-box from source (with_ebpf)
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           if test -x "$RUNNER_TEMP/sing-box"; then
@@ -157,6 +221,7 @@ jobs:
           echo "SING_BOX_BIN=$RUNNER_TEMP/sing-box" >> "$GITHUB_ENV"
 
       - name: Build eBPF object and release honk-core
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
@@ -164,6 +229,7 @@ jobs:
             --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
 
       - name: Prepare kernel networking & bpffs
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           sudo modprobe -a tun veth sch_ingress cls_bpf nf_tables nfnetlink_queue nft_queue || true
@@ -173,6 +239,7 @@ jobs:
           stat -f -c '%T' /sys/fs/bpf
 
       - name: Run stress comparison suite
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           gvisor_flag=""
@@ -190,11 +257,11 @@ jobs:
           cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean bpf pins
-        if: always()
+        if: always() && steps.cloud-gate.outputs.skip != 'true'
         run: sudo rm -rf /sys/fs/bpf/stress_* /sys/fs/bpf/sing-box* || true
 
       - name: Upload stress comparison report
-        if: always()
+        if: always() && steps.cloud-gate.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stress-compare-report-${{ github.run_id }}

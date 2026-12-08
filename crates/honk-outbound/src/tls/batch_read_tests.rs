@@ -119,7 +119,8 @@ async fn tls_batch_stream_coalesces_bulk_writes_and_reads_short_records() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
 
-    let payload: Vec<u8> = (0..131_064usize).map(|i| (i % 251) as u8).collect();
+    // AnyTLS hands over batches this large.
+    let payload: Vec<u8> = (0..256 * 1024usize).map(|i| (i % 251) as u8).collect();
     let expected = payload.clone();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -152,6 +153,12 @@ async fn tls_batch_stream_coalesces_bulk_writes_and_reads_short_records() {
 
     batch.write_all(&payload).await.unwrap();
     batch.flush().await.unwrap();
+    let observed = batch.get_ref().get_ref();
+    assert!(
+        observed.stage_capacity() <= crate::transport_quality::tcp::STAGE_RESERVE,
+        "a bulk write grew the stage to {} bytes",
+        observed.stage_capacity()
+    );
 
     let mut reply = [0u8; 32];
     let n = batch.read(&mut reply).await.unwrap();

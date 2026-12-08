@@ -230,6 +230,10 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
         if buf.len() <= TLS_RECORD_MAX {
             return std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
         }
+        // One TLS write stages every record it produces; capping the input
+        // keeps the stage inside its reserve instead of growing it for the
+        // life of the connection (AnyTLS batches reach 256 KiB).
+        let buf = &buf[..buf.len().min(TLS_WRITE_STAGE_LIMIT)];
         if this.inner.get_mut().stage_len() > 0 {
             std::task::ready!(this.inner.get_mut().poll_flush_stage(cx))?;
         }

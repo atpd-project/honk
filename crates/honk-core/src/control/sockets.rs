@@ -727,15 +727,13 @@ pub(super) struct UdpRecvMeta {
 }
 
 struct UdpRecvStorage {
-    data: Vec<u8>,
     source: libc::sockaddr_storage,
     control: CmsgStorage,
 }
 
 impl UdpRecvStorage {
-    fn new(packet_capacity: usize) -> Self {
+    fn new() -> Self {
         Self {
-            data: vec![0; packet_capacity],
             // SAFETY: all-zero is a valid empty sockaddr storage value.
             source: unsafe { std::mem::zeroed() },
             control: CmsgStorage::new(),
@@ -751,6 +749,12 @@ struct UdpRecvPacket {
 }
 
 pub(super) struct UdpRecvBatch {
+    /// One zeroed allocation large enough to come straight from fresh pages,
+    /// so only the pages datagrams land on become resident. Eight separate
+    /// 64 KiB buffers are each zero-filled by the allocator, pinning 512 KiB
+    /// per listener on Android.
+    data: Box<[u8]>,
+    packet_capacity: usize,
     slots: [UdpRecvStorage; UDP_RECV_BATCH_SIZE],
     results: [Option<io::Result<UdpRecvPacket>>; UDP_RECV_BATCH_SIZE],
     received: usize,
@@ -780,7 +784,7 @@ impl UdpRecvBatch {
                 "recvmmsg control buffer cannot hold IPv6 ORIGDST, PKTINFO, mark and priority",
             ));
         }
-        let slots = std::array::from_fn(|_| UdpRecvStorage::new(packet_capacity));
+        let slots = std::array::from_fn(|_| UdpRecvStorage::new());
         if slots.iter().any(|slot| {
             !(slot.control.bytes.as_ptr() as usize)
                 .is_multiple_of(std::mem::align_of::<libc::cmsghdr>())
@@ -791,6 +795,8 @@ impl UdpRecvBatch {
             ));
         }
         Ok(Self {
+            data: vec![0; UDP_RECV_BATCH_SIZE * packet_capacity].into_boxed_slice(),
+            packet_capacity,
             slots,
             results: std::array::from_fn(|_| None),
             received: 0,
@@ -848,7 +854,7 @@ impl UdpRecvBatch {
             .expect("received UDP slot must have a result")
         {
             Ok(packet) => Ok((
-                &self.slots[index].data[..packet.length],
+                &self.data[index * self.packet_capacity..][..packet.length],
                 packet.source,
                 packet.meta,
             )),
@@ -863,9 +869,10 @@ impl UdpRecvBatch {
         let mut messages: [libc::mmsghdr; UDP_RECV_BATCH_SIZE] = unsafe { std::mem::zeroed() };
         for index in 0..limit {
             let slot = &mut self.slots[index];
+            let data = &mut self.data[index * self.packet_capacity..][..self.packet_capacity];
             iovecs[index] = libc::iovec {
-                iov_base: slot.data.as_mut_ptr().cast(),
-                iov_len: slot.data.len(),
+                iov_base: data.as_mut_ptr().cast(),
+                iov_len: data.len(),
             };
             let message = &mut messages[index].msg_hdr;
             message.msg_name = (&mut slot.source as *mut libc::sockaddr_storage).cast();
@@ -944,7 +951,8 @@ impl UdpRecvBatch {
             let slot = &self.slots[index];
             self.results[index] = Some((|| {
                 let length = message.msg_len as usize;
-                if message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0 || length > slot.data.len() {
+                if message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0 || length > self.packet_capacity
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "recvmmsg UDP payload truncated or oversized",

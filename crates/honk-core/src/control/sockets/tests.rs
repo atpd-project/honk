@@ -839,3 +839,23 @@ fn accepted_client_sockets_detect_a_vanished_peer() {
         "a dead peer must be detected within 2 hours, got {silence:?}"
     );
 }
+
+/// Allocators zero-fill each mid-sized buffer, so per-slot buffers stay
+/// resident; one large zeroed allocation starts as untouched fresh pages.
+#[test]
+fn udp_recv_batch_buffers_are_one_allocation() {
+    const NAME: &str = "control::sockets::tests::udp_recv_batch_buffers_are_one_allocation";
+    if crate::test_support::run_exact_in_child("HONK_UDP_RECV_BATCH_CHILD", NAME) {
+        return;
+    }
+    let region = stats_alloc::Region::new(crate::test_support::GLOBAL);
+    let batch = UdpRecvBatch::new().unwrap();
+    let stats = region.change();
+    drop(batch);
+    assert_eq!(stats.allocations, 1, "{stats:?}");
+    assert_eq!(
+        stats.bytes_allocated,
+        UDP_RECV_BATCH_SIZE * UDP_RECV_PACKET_CAPACITY,
+        "{stats:?}"
+    );
+}

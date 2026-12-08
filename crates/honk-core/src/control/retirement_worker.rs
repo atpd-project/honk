@@ -252,9 +252,11 @@ pub(in crate::control) fn spawn_retirement_worker(
             hints,
             fatal: fatal_tx.clone(),
         };
-        let mut slots = Vec::with_capacity(RETIRE_BATCH_CAPACITY);
-        let mut requests = Vec::with_capacity(RETIRE_BATCH_CAPACITY);
-        let mut outcomes = vec![RetireOutcome::NotRun; RETIRE_BATCH_CAPACITY];
+        // Batches grow on demand: full-capacity buffers kept about 400 KiB
+        // resident for a worker that mostly retires a few flows at a time.
+        let mut slots = Vec::new();
+        let mut requests = Vec::new();
+        let mut outcomes = Vec::new();
         while let Some(first) = ingress.next().await {
             slots.push(first.into());
             ingress.fill(&mut slots);
@@ -294,6 +296,9 @@ pub(in crate::control) fn spawn_retirement_worker(
                 }
             }
             requests.extend(slots.iter().filter_map(|slot| slot.request));
+            if outcomes.len() < requests.len() {
+                outcomes.resize(requests.len(), RetireOutcome::NotRun);
+            }
             let batch_ok = requests.is_empty()
                 || match backend.retire_batch(&requests, &mut outcomes[..requests.len()]) {
                     Ok(_) => true,

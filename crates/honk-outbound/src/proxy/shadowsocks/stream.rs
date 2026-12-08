@@ -197,7 +197,12 @@ impl<T: SsTransport> SsStream<T> {
 
     fn ensure_recv_buf(&mut self, min_len: usize) {
         let target = RECV_BUF_CAP.max(min_len);
-        if self.recv_buf.len() < target {
+        if self.recv_buf.is_empty() {
+            // A fresh zeroed allocation this large is mapped on demand, so an
+            // idle connection keeps only the pages its reads reached; `resize`
+            // wrote zeros through all 272 KiB.
+            self.recv_buf = vec![0; target];
+        } else if self.recv_buf.len() < target {
             self.recv_buf.resize(target, 0);
         }
     }

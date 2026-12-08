@@ -72,6 +72,7 @@ fn supports_tls(protocol: NodeProtocol) -> bool {
             | NodeProtocol::Http
             | NodeProtocol::Naive
             | NodeProtocol::ShadowTls
+            | NodeProtocol::Masque
     )
 }
 
@@ -150,6 +151,8 @@ fn protocol_from_name(proxy_type: &str) -> Result<NodeProtocol, &'static str> {
     } else if proxy_type.eq_ignore_ascii_case("wireguard") || proxy_type.eq_ignore_ascii_case("wg")
     {
         Ok(NodeProtocol::WireGuard)
+    } else if proxy_type.eq_ignore_ascii_case("masque") {
+        Ok(NodeProtocol::Masque)
     } else {
         Err("unsupported proxy type")
     }
@@ -213,7 +216,11 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
     reject_active_unless(
         mapping,
         &["network"],
-        supports_stream(protocol) || protocol == NodeProtocol::AnyTLS,
+        supports_stream(protocol)
+            || matches!(
+                protocol,
+                NodeProtocol::AnyTLS | NodeProtocol::WireGuard | NodeProtocol::Masque
+            ),
         "network settings are unsupported for this protocol",
     )?;
     reject_active_unless(
@@ -278,6 +285,7 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
             | NodeProtocol::AnyTLS
             | NodeProtocol::Snell
             | NodeProtocol::WireGuard
+            | NodeProtocol::Masque
     );
     if udp == Some(false) && !udp_restrictable {
         return Err("UDP restriction is unsupported for this protocol");
@@ -318,7 +326,7 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         supports_quic(protocol),
         "QUIC MTU discovery options are unsupported for this protocol",
     )?;
-    let quic_mtu_only = protocol == NodeProtocol::WireGuard
+    let quic_mtu_only = matches!(protocol, NodeProtocol::WireGuard | NodeProtocol::Masque)
         && has_active(mapping, &["mtu"])
         && !has_active(mapping, &["quic-mtu", "quic_mtu"]);
     if !supports_quic(protocol)
@@ -349,8 +357,9 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
             | NodeProtocol::Naive
             | NodeProtocol::ShadowTls
     );
-    let https_default_tls = proxy_type.eq_ignore_ascii_case("https");
-    if https_default_tls && tls_explicit == Some(false) {
+    let https_default_tls =
+        proxy_type.eq_ignore_ascii_case("https") || protocol == NodeProtocol::Masque;
+    if proxy_type.eq_ignore_ascii_case("https") && tls_explicit == Some(false) {
         return Err("https proxy conflicts with tls=false");
     }
     let tls_enabled = tls_explicit.unwrap_or(mandatory_tls || https_default_tls);
@@ -537,6 +546,64 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             )?
             .map(|v| u16::try_from(v).map_err(|_| "WireGuard persistent-keepalive is invalid"))
             .transpose()?;
+        }
+        OutboundConfig::Masque(config) => {
+            config.username = username;
+            config.password = password;
+            if let Some(raw_addrs) = yaml_value(mapping, "local-address")
+                .or_else(|| yaml_value(mapping, "local_address"))
+            {
+                match raw_addrs {
+                    serde_yaml::Value::String(s) => {
+                        for item in s.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            config.local_address.push(item.to_owned());
+                        }
+                    }
+                    serde_yaml::Value::Sequence(seq) => {
+                        for item in seq {
+                            let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                            else {
+                                return Err("MASQUE local-address must contain strings");
+                            };
+                            config.local_address.push(s.to_owned());
+                        }
+                    }
+                    serde_yaml::Value::Null => {}
+                    _ => return Err("MASQUE local-address must be a string or list"),
+                }
+            }
+            config.path = yaml_text_alias(mapping, &["path", "masque-path", "masque_path"])?;
+            parse_yaml_headers(
+                mapping,
+                &["headers", "masque-headers", "masque_headers"],
+                &mut config.headers,
+            )?;
+            if let Some(version) =
+                yaml_u64_alias(mapping, &["version", "masque-version", "masque_version"])?
+            {
+                config.version =
+                    Some(u8::try_from(version).map_err(|_| "MASQUE version must be 1, 2, or 3")?);
+            }
+            config.disable_version_fallback = yaml_bool_alias(
+                mapping,
+                &["disable-version-fallback", "disable_version_fallback"],
+            )?
+            .unwrap_or(false);
+            if let Some(mtu) = yaml_u64_alias(mapping, &["mtu", "masque-mtu", "masque_mtu"])? {
+                let mtu = u16::try_from(mtu).map_err(|_| "MASQUE mtu is invalid")?;
+                config.mtu = Some(mtu);
+            }
+            config.congestion = yaml_text_alias(
+                mapping,
+                &[
+                    "congestion-control",
+                    "congestion_control",
+                    "masque-congestion",
+                    "masque_congestion",
+                ],
+            )?;
+            config.network = yaml_text_alias(mapping, &["network"])?;
+            config.normalize().map_err(|(_, msg)| msg)?;
         }
         OutboundConfig::Trojan(config) => {
             config.password = password;
@@ -951,6 +1018,7 @@ fn apply_stream(mapping: &Mapping, node: &mut Node, udp: Option<bool>) -> Result
                 OutboundConfig::Vless(config) => config.network = Some(network),
                 OutboundConfig::Snell(config) => config.network = Some(network),
                 OutboundConfig::WireGuard(config) => config.network = Some(network),
+                OutboundConfig::Masque(config) => config.network = Some(network),
                 _ => {}
             }
         }

@@ -32,6 +32,7 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         "naive" => NodeProtocol::Naive,
         "shadowtls" => NodeProtocol::ShadowTls,
         "wireguard" => NodeProtocol::WireGuard,
+        "masque" | "masque-client" => NodeProtocol::Masque,
         "selector" | "urltest" | "direct" | "block" | "dns" => {
             return Ok(NormalizedEntry::Profile(
                 "sing-box non-proxy profile outbound",
@@ -88,6 +89,7 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         NodeProtocol::Naive => normalize_naive(source, proxy),
         NodeProtocol::ShadowTls => normalize_shadowtls(source, proxy),
         NodeProtocol::WireGuard => normalize_wireguard(source, proxy),
+        NodeProtocol::Masque => normalize_masque(source, proxy),
         NodeProtocol::Direct
         | NodeProtocol::Block
         | NodeProtocol::Chain
@@ -297,6 +299,78 @@ fn normalize_wireguard(mut source: Mapping, mut proxy: Mapping) -> Result<Mappin
         }
     }
     normalize_packet_network(&mut source, &mut proxy)?;
+    Ok(proxy)
+}
+
+fn normalize_masque(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
+    move_credential_strings(
+        &mut source,
+        &mut proxy,
+        &[("username", "username"), ("password", "password")],
+    )?;
+    let has_tls_field = source.contains_key("tls");
+    if let Some(uri) = take_optional_string(&mut source, "uri")?
+        && !uri.trim().is_empty()
+    {
+        let parsed = url::Url::parse(uri.trim()).map_err(|_| "sing-box MASQUE uri is invalid")?;
+        if !proxy.contains_key("server")
+            && let Some(host) = parsed.host_str().filter(|h| !h.is_empty())
+        {
+            put(&mut proxy, "server", Value::String(host.to_owned()));
+        }
+        if !proxy.contains_key("port")
+            && let Some(port) = parsed.port_or_known_default()
+        {
+            put(&mut proxy, "port", Value::Number(port.into()));
+        }
+        let uri_path = match parsed.query() {
+            Some(q) => format!("{}?{q}", parsed.path()),
+            None => parsed.path().to_owned(),
+        };
+        if !uri_path.is_empty() && !source.contains_key("path") {
+            put(&mut proxy, "path", Value::String(uri_path));
+        }
+        if !has_tls_field && parsed.scheme() == "http" {
+            put(&mut proxy, "tls", Value::Bool(false));
+        }
+    }
+    if let Some(path) = take_optional_string(&mut source, "path")?
+        && !path.trim().is_empty()
+    {
+        put(&mut proxy, "path", Value::String(path));
+    }
+    if let Some(addrs) = source
+        .remove("local_address")
+        .or_else(|| source.remove("address"))
+        && !matches!(addrs, Value::Null)
+    {
+        put(&mut proxy, "local-address", addrs);
+    }
+    if let Some(mtu) = source.remove("mtu")
+        && !matches!(mtu, Value::Null)
+    {
+        put(&mut proxy, "mtu", mtu);
+    }
+    if let Some(version) = source
+        .remove("version")
+        .or_else(|| source.remove("http_version"))
+        && !matches!(version, Value::Null)
+    {
+        put(&mut proxy, "version", version);
+    }
+    if take_bool(&mut source, "disable_version_fallback")? == Some(true) {
+        put(&mut proxy, "disable-version-fallback", Value::Bool(true));
+    }
+    if let Some(headers) = source.remove("headers").filter(active) {
+        put(&mut proxy, "headers", headers);
+    }
+    move_strings(
+        &mut source,
+        &mut proxy,
+        &[("congestion_control", "congestion-control")],
+    )?;
+    normalize_packet_network(&mut source, &mut proxy)?;
+    normalize_tls(&mut source, &mut proxy)?;
     Ok(proxy)
 }
 

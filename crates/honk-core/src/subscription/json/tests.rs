@@ -886,3 +886,60 @@ fn sing_box_imports_wireguard_top_level_and_peers() {
         .is_err()
     );
 }
+
+#[test]
+fn parses_sing_box_masque_client_endpoints() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{
+              "endpoints": [
+                {
+                  "type": "masque-client",
+                  "tag": "masque-ep",
+                  "server": "198.51.100.10",
+                  "server_port": 8443,
+                  "username": "alice",
+                  "password": "secret",
+                  "uri": "https://proxy.example:8443/.well-known/masque/ip/*/*/",
+                  "local_address": ["10.0.0.2/32", "fd00::2/128"],
+                  "mtu": 1400,
+                  "version": 2,
+                  "disable_version_fallback": true,
+                  "congestion_control": "bbr",
+                  "tls": { "enabled": true, "server_name": "proxy.example", "insecure": true }
+                },
+                {
+                  "type": "masque-client",
+                  "tag": "masque-http",
+                  "uri": "http://127.0.0.1:8080/custom/masque",
+                  "version": 1,
+                  "local_address": ["10.0.1.2/32"]
+                }
+              ]
+            }"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].protocol(), NodeProtocol::Masque);
+    let m0 = nodes[0].masque().unwrap();
+    assert_eq!(nodes[0].host(), "198.51.100.10");
+    assert_eq!(nodes[0].port, 8443);
+    assert_eq!(m0.username.as_deref(), Some("alice"));
+    assert_eq!(m0.password.as_deref(), Some("secret"));
+    assert_eq!(m0.version, Some(2));
+    assert!(m0.disable_version_fallback);
+    assert_eq!(m0.mtu, Some(1400));
+    assert_eq!(m0.congestion.as_deref(), Some("bbr"));
+    assert!(m0.tls.enabled);
+    assert_eq!(m0.tls.sni.as_deref(), Some("proxy.example"));
+
+    assert_eq!(nodes[1].protocol(), NodeProtocol::Masque);
+    assert_eq!(nodes[1].host(), "127.0.0.1");
+    assert_eq!(nodes[1].port, 8080);
+    let m1 = nodes[1].masque().unwrap();
+    assert!(!m1.tls.enabled);
+    assert_eq!(m1.version, Some(1));
+    assert_eq!(m1.path.as_deref(), Some("/custom/masque"));
+}

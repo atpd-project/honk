@@ -81,6 +81,8 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `snell_reuse` | bool? | `null` | 针对 TCP 的 CommandConnectV2 连接复用，仅限 v4+；每个节点保留空闲连接（最多 10 个，空闲 15 秒，v6 为 60 秒）；UDP 始终使用新建连接。 |
 | `snell_obfs` | string? | `null` | simple-obfs 模式 `http` 或 `tls`，包装 TCP 连接（TCP、UDP 与复用连接）；仅限 v3–v5。Surge 官方 `snell-server` 不接受 honk 及其他开源客户端（mihomo、opensnell）的 `tls` 模式，请改用 `http`。 |
 | `snell_obfs_host` / `snell_obfs_uri` | string? | `null` / 省略 | obfs 的 HTTP `Host` 头或 TLS SNI，以及 `obfs = http` 时的请求路径（`/` 开头）；`snell_obfs_host` 须同时设置 `snell_obfs`；默认使用服务器地址。 |
+| `masque_local_address` / `masque_path` / `masque_headers` | string[] / string? / object | `[]` / `null` / `{}` | 可选的 `masque` 隧道本地 IP/CIDR 请求列表、CONNECT-IP URI 模板路径（默认 `/.well-known/masque/ip/*/*/`）与自定义 HTTP 请求头。 |
+| `masque_version` / `masque_disable_version_fallback` / `masque_mtu` / `masque_congestion` | u8? / bool / u16? / string? | `null`（`3`）/ `false` / `null`（`1280`）/ `null` | MASQUE 首选 HTTP 版本（`1`、`2`、`3`）、是否禁用 H3 -> H2 -> H1 回退、隧道 MTU（`1280..=9000`）与 H3 QUIC 拥塞控制（`cubic`、`bbr`、`new_reno`）。 |
 | `mark` | u32? | `null` | 结构化模型中的出站 `SO_MARK`；不是 dae 分享链接查询参数。 |
 | `tags` | string[] | `[]` | 分类元数据；不是 dae 分享链接查询参数。 |
 | `subscription_id` / `group_id` | UUID? | `null` | 导入与运行时归属元数据。 |
@@ -350,6 +352,7 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `naive` | `naive+https` | 是 | 可配置 | 复用 H2 CONNECT、Chrome TLS、Variant 1 填充与可选 UoT v2 |
 | `shadowtls` | `shadow-tls` | 是 | 否 | ShadowTLS v3 TLSv1.3 载体封装与链式前序跳 |
 | `wireguard` | `wg` | 是 | 是* | 用户态 Noise + netstack WireGuard 节点（需 `tailscale` feature） |
+| `masque` | `masque://` | 是 | 是* | 标准 RFC 9484 `CONNECT-IP` 客户端（H3 QUIC Datagram/Capsule 回退 -> H2 -> H1，用户态 netstack，需 `tailscale` feature）；支持导入 sing-box `masque-client` endpoint |
 | `direct` | — | 是 | 是 | 保留的内置直连出站；没有分享链接协议方案 |
 | `block` | — | 否 | 否 | 保留的内置拒绝出站；没有分享链接协议方案 |
 | `chain` | — | 是 | 需要合格的前序跳和出口 | 按顺序经过两个至四个节点拨号。见[链式节点](#链式节点)。 |

@@ -50,18 +50,13 @@ pub(super) fn emit_json_subscription(
         ),
         Value::Mapping(mut root) => {
             let outbounds = root.remove("outbounds");
+            let endpoints = root.remove("endpoints");
             let servers = root.remove("servers");
-            match (outbounds, servers) {
-                (Some(_), Some(_)) => anyhow::bail!("ambiguous JSON subscription wrapper"),
-                (Some(Value::Sequence(outbounds)), None) => parse_entries(
-                    outbounds,
-                    subscription_id,
-                    sing_box::normalize,
-                    "outbounds",
-                    &mut emit,
-                ),
-                (Some(_), None) => anyhow::bail!("sing-box 'outbounds' must be an array"),
-                (None, Some(Value::Sequence(servers))) => {
+            match (outbounds, endpoints, servers) {
+                (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => {
+                    anyhow::bail!("ambiguous JSON subscription wrapper")
+                }
+                (None, None, Some(Value::Sequence(servers))) => {
                     if let Some(version) = root.remove("version")
                         && !matches!(version.as_u64(), Some(1 | 2))
                     {
@@ -75,8 +70,35 @@ pub(super) fn emit_json_subscription(
                         &mut emit,
                     )
                 }
-                (None, Some(_)) => anyhow::bail!("SIP008 'servers' must be an array"),
-                (None, None) => anyhow::bail!("unsupported JSON subscription wrapper"),
+                (None, None, Some(_)) => anyhow::bail!("SIP008 'servers' must be an array"),
+                (None, None, None) => anyhow::bail!("unsupported JSON subscription wrapper"),
+                (outbounds, endpoints, None) => {
+                    if let Some(outbounds) = outbounds {
+                        let Value::Sequence(outbounds) = outbounds else {
+                            anyhow::bail!("sing-box 'outbounds' must be an array");
+                        };
+                        parse_entries(
+                            outbounds,
+                            subscription_id,
+                            sing_box::normalize,
+                            "outbounds",
+                            &mut emit,
+                        )?;
+                    }
+                    if let Some(endpoints) = endpoints {
+                        let Value::Sequence(endpoints) = endpoints else {
+                            anyhow::bail!("sing-box 'endpoints' must be an array");
+                        };
+                        parse_entries(
+                            endpoints,
+                            subscription_id,
+                            sing_box::normalize,
+                            "endpoints",
+                            &mut emit,
+                        )?;
+                    }
+                    Ok(())
+                }
             }
         }
         _ => anyhow::bail!("JSON subscription root must be an object or array"),

@@ -66,6 +66,8 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `snell_quic_proxy` | bool | `false` (omitted on output) | Enables Snell v5/v6 QUIC proxy transport (`version` 5 or 6 only). |
 | `wg_private_key` / `wg_public_key` / `wg_preshared_key` | string? | `null` | Base64 32-byte local private key, peer public key, and optional preshared key for standalone `wireguard` outbounds. |
 | `wg_local_address` / `wg_mtu` / `wg_reserved` / `wg_persistent_keepalive` | string[] / u16? / `[u8; 3]?` / u16? | `[]` / `null` | WireGuard tunnel interface IP/CIDR list, interface MTU (`>= 576`), optional 3-byte client-ID header field, and keepalive seconds. |
+| `masque_local_address` / `masque_path` / `masque_headers` | string[] / string? / object | `[]` / `null` / `{}` | Optional `masque` tunnel IP/CIDR request list, CONNECT-IP URI template path (default `/.well-known/masque/ip/*/*/`), and custom HTTP request headers. |
+| `masque_version` / `masque_disable_version_fallback` / `masque_mtu` / `masque_congestion` | u8? / bool / u16? / string? | `null` (`3`) / `false` / `null` (`1280`) / `null` | MASQUE preferred HTTP version (`1`, `2`, `3`), H3 -> H2 -> H1 fallback toggle, tunnel MTU (`1280..=9000`), and H3 QUIC congestion controller (`cubic`, `bbr`, `new_reno`). |
 | `tls_pin_sha256` | string? | `null` | Leaf-certificate SHA-256 pin from `pinSHA256` or `pin_sha256`. See [`tls_pin_sha256`](#tls_pin_sha256). |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC credentials; flat aliases must agree with `username` / `password`. |
 | `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` and comma-separated `alpn`; see [TUIC and Juicity](#tuic-and-juicity). |
@@ -345,6 +347,7 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `naive` | `naive+https` | Yes | Configurable | Pooled H2 CONNECT with Chrome TLS, Variant 1 padding, and opt-in UoT v2 |
 | `shadowtls` | `shadow-tls` | Yes | No | ShadowTLS v3 TLSv1.3 carrier wrapper and chain hop |
 | `wireguard` | `wg` | Yes | Yes* | Userspace Noise + netstack WireGuard peer (`tailscale` feature) |
+| `masque` | `masque://` | Yes | Yes* | Standard RFC 9484 `CONNECT-IP` over H3 (QUIC Datagram + Capsule fallback) -> H2 -> H1 with userspace netstack (`tailscale` feature); imports sing-box `masque-client` endpoints |
 | `direct` | — | Yes | Yes | Reserved built-in bypass outbound; no share-link scheme |
 | `block` | — | No | No | Reserved built-in reject outbound; no share-link scheme |
 | `chain` | — | Yes | Requires an eligible prefix and exit | Dials through two to four nodes in order. See [Proxy chains](#proxy-chains). |

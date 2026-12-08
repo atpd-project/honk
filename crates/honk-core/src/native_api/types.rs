@@ -500,7 +500,7 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
                 "config_import": config.import_capability(),
                 "config_revisions": config.revisions_capability(),
                 "datapath_diagnostics": super::datapath::x_honk_capability(),
-                "runtime_mode": {"available":false},
+                "runtime_mode": {"available": state.datapath_flags.is_some()},
             },
             "config_validate": {"available":config.running(),"modes":["syntax","full"],"max_bytes":crate::configuration::MAX_SOURCE_BYTES,"max_sources":crate::configuration::MAX_SOURCES},
             "runtime": {"available": true},

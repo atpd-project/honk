@@ -19,7 +19,7 @@ pub struct ModeState {
     /// Effective mode list, fixed for the process (`mode_list` is restart-required).
     modes: Arc<[String]>,
     pub(crate) selection: Selection,
-    #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+    #[cfg(feature = "native-api")]
     pub(crate) source: ModeSource,
 }
 
@@ -90,7 +90,6 @@ impl ModeTarget {
         }
     }
 
-    #[cfg(any(feature = "clash-api", test))]
     fn present(
         &self,
         config: &honk_config::Config,
@@ -103,14 +102,14 @@ impl ModeTarget {
     }
 }
 
-#[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+#[cfg(feature = "native-api")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModeSource {
     Config,
     Runtime,
 }
 
-#[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+#[cfg(feature = "native-api")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModeOverride {
     Unchanged,
@@ -142,7 +141,7 @@ impl ModeState {
             mode_id: 0,
             modes,
             selection: Selection::Name(global_selection.into()),
-            #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+            #[cfg(feature = "native-api")]
             source: ModeSource::Config,
         };
         if let Some((name, id)) = state.resolve(mode) {
@@ -191,7 +190,7 @@ impl ModeState {
 
     /// Call with the accepted config and catalog under the config read barrier.
     /// The returned node identity must remain typed through candidate selection.
-    #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+    #[cfg(feature = "native-api")]
     pub(crate) fn native_override(
         &self,
         outbound: &str,
@@ -297,7 +296,7 @@ impl ModeState {
 }
 
 /// Apply a request under the command owner's reload lock and config read barrier.
-#[cfg(all(feature = "native-api", feature = "clash-api"))]
+#[cfg(feature = "native-api")]
 pub(crate) async fn apply_mode_request(
     config: &honk_config::Config,
     groups: &std::collections::HashMap<String, String>,
@@ -313,6 +312,7 @@ pub(crate) async fn apply_mode_request(
             }
             flags.set_clash_mode(&mode, config, groups).await
         }
+        #[cfg(feature = "clash-api")]
         ModeRequest::ClashSelection(selection) => {
             if flags.snapshot().is_native()
                 && ModeTarget::from_name(&selection, config, groups).is_none()
@@ -416,7 +416,7 @@ impl DatapathFlagsHandle {
     }
 
     /// Clash participates in the same transient identity owner when native is enabled.
-    #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+    #[cfg(feature = "native-api")]
     pub(crate) async fn set_clash_mode(
         &self,
         mode: &str,

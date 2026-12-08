@@ -14,10 +14,11 @@ pub struct ControlClient {
     sender: mpsc::Sender<super::ControlCommand>,
 }
 
-#[cfg(all(feature = "native-api", feature = "clash-api"))]
+#[cfg(feature = "native-api")]
 #[derive(Debug)]
 pub(crate) enum ModeRequest {
     ClashMode(String),
+    #[cfg(feature = "clash-api")]
     ClashSelection(String),
 }
 
@@ -93,7 +94,7 @@ impl ControlClient {
         response.await.map_err(|_| ControlError::Unavailable)?
     }
 
-    #[cfg(all(feature = "native-api", feature = "clash-api"))]
+    #[cfg(feature = "native-api")]
     pub(crate) async fn mode(
         &self,
         request: ModeRequest,

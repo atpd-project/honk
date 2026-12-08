@@ -642,6 +642,83 @@ fn connections(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respons
     .into_response())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeModePutBody {
+    mode: String,
+}
+
+fn runtime_mode_response(snapshot: &crate::mode::ModeState) -> serde_json::Value {
+    serde_json::json!({
+        "observed_at": timestamp(SystemTime::now()),
+        "mode": snapshot.mode,
+        "mode_list": snapshot.modes(),
+    })
+}
+
+fn runtime_mode(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
+    parse_query(uri, &[], id)?;
+    let Some(flags) = state.datapath_flags.as_ref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::TemporarilyUnavailable,
+            "Runtime mode is unavailable",
+            id,
+        ));
+    };
+    let snapshot = flags.snapshot();
+    Ok(Json(runtime_mode_response(&snapshot)).into_response())
+}
+
+async fn set_runtime_mode(
+    state: &NativeState,
+    request: Request,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    parse_query(request.uri(), &[], id)?;
+    state.require_running()?;
+    config::json_type(&request)?;
+    let bytes = body::buffered(request.into_body()).await;
+    let body: RuntimeModePutBody = body::decode(&bytes, || {
+        error(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            "Request body must be JSON object {\"mode\": string}",
+            id,
+        )
+    })?;
+    if body.mode.is_empty() || body.mode.len() > 256 || body.mode.chars().any(char::is_control) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            "Runtime mode must be a non-empty string",
+            id,
+        ));
+    }
+    let updated = crate::control::client::ControlClient::new(state.control_tx.clone())
+        .mode(crate::control::client::ModeRequest::ClashMode(body.mode))
+        .await
+        .map_err(|err| match err {
+            crate::control::client::ControlError::Unsupported => error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::UnsupportedValue,
+                "Unsupported runtime mode",
+                id,
+            ),
+            _ => error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::TemporarilyUnavailable,
+                "Runtime mode transition is unavailable",
+                id,
+            ),
+        })?;
+    state
+        .observation
+        .events
+        .publish("runtime.updated", serde_json::json!({}), None);
+    Ok(Json(runtime_mode_response(&updated)).into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::server::sample_traffic;
@@ -1182,5 +1259,163 @@ mod tests {
         assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
 
         manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn x_honk_runtime_mode_reads_and_updates_clash_mode() {
+        use tower::ServiceExt as _;
+
+        let mut cfg = Config::default();
+        cfg.global.nfqueue_enable = false;
+        cfg.global.store_subscribe = false;
+        cfg.experimental.native_api.enabled = true;
+        cfg.experimental.native_api.allow_anonymous_loopback = true;
+        cfg.ensure_builtin_nodes();
+
+        let resolver = crate::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let forwarder = resolver.forwarder();
+        let mut control = ControlPlane::new(
+            cfg,
+            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            crate::routing::Router::new(&[], "direct").unwrap(),
+            Arc::new(crate::proxy::ProxyRegistry::default_resolver().unwrap()),
+            resolver,
+            forwarder,
+        )
+        .unwrap();
+        let modes: Arc<[String]> = crate::routing::builtin_clash_modes().into();
+        let mode_state = Arc::new(parking_lot::RwLock::new(crate::mode::ModeState::native(
+            modes,
+        )));
+        control.set_mode_state(mode_state);
+        control.start_datapath_flags_coordinator().unwrap();
+        control
+            .datapath_flags_handle()
+            .unwrap()
+            .initialize(false, false, false)
+            .await
+            .unwrap();
+        let state = Arc::new(
+            NativeState::new(
+                &mut control,
+                "127.0.0.1:9527".parse().unwrap(),
+                SystemTime::now(),
+                Instant::now(),
+            )
+            .await
+            .unwrap(),
+        );
+        let app =
+            router(Arc::clone(&state)).layer(axum::Extension(Peer("127.0.0.1".parse().unwrap())));
+
+        let initial_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::GET)
+                    .uri("/api/v1/x-honk/runtime/mode")
+                    .header("host", "127.0.0.1:9527")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(initial_resp.status(), StatusCode::OK);
+        let initial: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(initial_resp.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(initial["mode"], "Rule");
+        assert_eq!(
+            initial["mode_list"],
+            serde_json::json!(["Rule", "Global", "Direct"])
+        );
+
+        // Before EnginePhase::Running, PUT returns 503 temporarily_unavailable.
+        let unready_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::PUT)
+                    .uri("/api/v1/x-honk/runtime/mode")
+                    .header("host", "127.0.0.1:9527")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"mode":"Direct"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unready_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        control.publish_phase(EnginePhase::Running);
+        let control_client = crate::control::ControlClient::new(control.command_sender());
+        let control_task = tokio::spawn(async move { control.serve_control_commands().await });
+
+        let switched_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::PUT)
+                    .uri("/api/v1/x-honk/runtime/mode")
+                    .header("host", "127.0.0.1:9527")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"mode":"direct"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(switched_resp.status(), StatusCode::OK);
+        let switched: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(switched_resp.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(switched["mode"], "Direct");
+        assert_eq!(
+            switched["mode_list"],
+            serde_json::json!(["Rule", "Global", "Direct"])
+        );
+
+        let global_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::PUT)
+                    .uri("/api/v1/x-honk/runtime/mode")
+                    .header("host", "127.0.0.1:9527")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"mode":"Global"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(global_resp.status(), StatusCode::OK);
+        let global: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(global_resp.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(global["mode"], "Global");
+
+        let invalid_resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::PUT)
+                    .uri("/api/v1/x-honk/runtime/mode")
+                    .header("host", "127.0.0.1:9527")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"mode":"NonExistentMode"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        control_client.shutdown().await.unwrap();
+        control_task.await.unwrap().unwrap();
     }
 }

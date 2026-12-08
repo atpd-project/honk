@@ -363,16 +363,6 @@ async fn disabled_actions_unknown_resources_and_methods_are_distinct_json_errors
         ),
         (
             Method::GET,
-            "/api/v1/x-honk/runtime/mode?unknown=x",
-            "capability_not_supported",
-        ),
-        (
-            Method::PUT,
-            "/api/v1/x-honk/runtime/mode",
-            "capability_not_supported",
-        ),
-        (
-            Method::GET,
             "/api/v1/no-such-resource",
             "resource_not_found",
         ),
@@ -424,7 +414,6 @@ async fn disabled_actions_unknown_resources_and_methods_are_distinct_json_errors
     for (path, status) in [
         ("/api", StatusCode::OK),
         ("/api/v1/config", StatusCode::NOT_FOUND),
-        ("/api/v1/x-honk/runtime/mode", StatusCode::NOT_FOUND),
         ("/api/v1/missing", StatusCode::NOT_FOUND),
     ] {
         let get = app.get(path).send().await.unwrap();

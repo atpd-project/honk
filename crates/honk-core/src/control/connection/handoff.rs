@@ -570,7 +570,7 @@ impl ControlPlaneHandle {
         constraint: OutboundConstraint,
     ) -> anyhow::Result<u8> {
         match constraint {
-            #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+            #[cfg(feature = "native-api")]
             OutboundConstraint::Node(_) => return Ok(OutboundIndex::ControlPlaneRouting as u8),
             #[cfg(feature = "native-api")]
             OutboundConstraint::Unavailable => anyhow::bail!("UDP selection owner is unavailable"),
@@ -767,7 +767,7 @@ impl ControlPlaneHandle {
         if must || result.name == "block" {
             return result;
         }
-        #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+        #[cfg(feature = "native-api")]
         if state.is_native() {
             let config = self.config.read().await;
             // Native targets are validated against the config read under this lock.

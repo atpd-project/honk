@@ -357,7 +357,7 @@ impl ControlPlane {
         subscription_authorizations: &mut crate::subscription::SubscriptionAuthorizations,
     ) -> bool {
         match command {
-            #[cfg(all(feature = "native-api", feature = "clash-api"))]
+            #[cfg(feature = "native-api")]
             ControlCommand::SetRuntimeMode { request, reply } => {
                 let _reload = self.reload_lock.lock().await;
                 let config = self.config.read().await;

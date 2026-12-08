@@ -213,7 +213,19 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
         )
         .route(
             "/api/v1/x-honk/runtime/mode",
-            resource(get(unsupported).put(unsupported), &["GET", "PUT"]),
+            resource(
+                get(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        respond(super::runtime_mode(&state, &uri, &id), id)
+                    },
+                )
+                .put(
+                    |State(state): App, Extension(id): Id, request: Request| async move {
+                        respond(super::set_runtime_mode(&state, request, &id).await, id)
+                    },
+                ),
+                &["GET", "PUT"],
+            ),
         )
         .route(
             "/api/v1/x-honk/tailscale",

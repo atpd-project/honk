@@ -33,10 +33,10 @@ use tracing::debug;
 
 /// Upper bound requested for one active splice direction. A live pipe owns
 /// two FDs and at most this many kernel-buffer bytes; a full-duplex relay is
-/// therefore bounded to four FDs and 512 KiB of requested pipe pages. Linux
+/// therefore bounded to four FDs and 1 MiB of requested pipe pages. Linux
 /// may refuse the resize, in which case `capacity` records the smaller
 /// kernel-selected value.
-const PIPE_SIZE: usize = 256 * 1024;
+const PIPE_SIZE: usize = 512 * 1024;
 
 /// Conservative capacity used only when `F_GETPIPE_SZ` itself fails.
 const DEFAULT_PIPE_SIZE: usize = 64 * 1024;

@@ -1,6 +1,6 @@
 # honk vs sing-box Stress Benchmark Archive
 
-Archived **21** GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`, `stress-report.json`, `timeseries.csv`, `charts/overview.png`).
+Archived **22** GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`, `stress-report.json`, `timeseries.csv`, `charts/overview.png`).
 
 | Run ID | Upstream | Kernel | Binary | Direct 1s/8s (Gbps) | Direct KA (RPS) | VLESS+TLS 1s/8s | SS AEAD 1s/8s | Snell v6 1s/8s | Direct HWM (MiB) | Report |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -25,3 +25,4 @@ Archived **21** GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`
 | `48279116714` | `shoes` | `7.0.0-1018-aws` | 30.53 MiB | 51.87 / 126.40 | 218030 | 15.71 / 24.61 | 14.50 / 27.12 | 12.94 / 23.26 | 44.6 | [summary](runs/48279116714/summary.md) |
 | `48297468125` | `shoes` | `7.0.0-1018-aws` | 30.53 MiB | 53.00 / 126.12 | 220718 | 10.91 / 22.94 | 14.22 / 27.83 | 13.66 / 22.84 | 44.7 | [summary](runs/48297468125/summary.md) |
 | `48310070245` | `shoes` | `7.0.0-1018-aws` | 27.44 MiB | 51.77 / 123.66 | 213626 | 11.15 / 20.30 | 15.14 / 22.74 | 8.34 / 15.81 | 42.4 | [summary](runs/48310070245/summary.md) |
+| `48318012617` | `shoes` | `7.0.0-1018-aws` | 30.28 MiB | 50.05 / 122.00 | 218595 | 10.46 / 21.10 | 15.44 / 25.83 | 13.20 / 22.09 | 44.0 | [summary](runs/48318012617/summary.md) |

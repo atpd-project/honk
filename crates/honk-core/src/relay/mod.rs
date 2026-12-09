@@ -336,7 +336,7 @@ const DRAIN_DEADLINE: std::time::Duration = splice::DRAIN_DEADLINE;
 // 4 × max AEAD/TLS chunk (0x3FFF = 16,383) = 65,532 (~64 KiB):
 // batches 4 full records per syscall while keeping single-stream encrypt-before-write
 // bubbles 4× smaller so kernel TCP pipelining overlaps with userspace crypto.
-const RELAY_BUF_SIZE: usize = 4 * 0x3fff;
+const RELAY_BUF_SIZE: usize = 8 * 0x3fff;
 // Idle and chatty flows keep this small buffer; one saturated read marks a
 // bulk flow, which uses the full frame size until an idle check window passes.
 const RELAY_BUF_MIN: usize = 8 * 1024;
@@ -459,6 +459,7 @@ where
         let mut promote_bulk = false;
 
         std::future::poll_fn(|cx| {
+            let mut made_progress = false;
             loop {
                 while pos < len {
                     // SAFETY: `poll_read` initialized `buffer[..len]` via `ReadBuf::uninit`.
@@ -484,6 +485,20 @@ where
                 pos = 0;
                 len = 0;
 
+                if made_progress
+                    && let Some(park) = park
+                    && park.waiting[Park::side(!upload)].load(Ordering::Relaxed)
+                    && (park.gate)()
+                {
+                    if need_flush && flush_writer {
+                        ready!(Pin::new(&mut *wr).poll_flush(cx)).map_err(write_error)?;
+                        need_flush = false;
+                    }
+                    if park.take(upload) {
+                        return Poll::Ready(Ok(true));
+                    }
+                }
+
                 if promote_bulk {
                     buffer = Box::new_uninit_slice(RELAY_BUF_SIZE);
                     promote_bulk = false;
@@ -500,6 +515,7 @@ where
                             eof.notify_one();
                             return Poll::Ready(Ok(false));
                         }
+                        made_progress = true;
                         len = read;
                         read_total += read as u64;
                         progress.read.store(read_total, Ordering::Relaxed);

@@ -146,7 +146,7 @@ pub(crate) struct TlsBatchStream {
 }
 
 const TLS_RECORD_MAX: usize = 16 * 1024;
-const TLS_WRITE_STAGE_LIMIT: usize = 64 * 1024;
+const TLS_WRITE_STAGE_LIMIT: usize = 128 * 1024;
 
 impl TlsBatchStream {
     pub(crate) fn new(inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>) -> Self {

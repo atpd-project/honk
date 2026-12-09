@@ -415,19 +415,18 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.as_mut().get_mut();
-        // Flush pending ciphertext first; if only part of the buffer drained
-        // before WouldBlock, compact the tail and pipeline up to SEND_BUF_CAP.
+        // Flush pending ciphertext first; if the carrier blocks before draining
+        // completely, compact any sent prefix and continue pipelining up to SEND_BUF_CAP.
         let flush_pending = match this.poll_flush_ciphertext(cx) {
             Poll::Ready(Ok(())) => false,
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
             Poll::Pending => {
-                if this.send_off == 0 {
-                    return Poll::Pending;
+                if this.send_off > 0 {
+                    let remaining = this.send_buf.len() - this.send_off;
+                    this.send_buf.copy_within(this.send_off.., 0);
+                    this.send_buf.truncate(remaining);
+                    this.send_off = 0;
                 }
-                let remaining = this.send_buf.len() - this.send_off;
-                this.send_buf.copy_within(this.send_off.., 0);
-                this.send_buf.truncate(remaining);
-                this.send_off = 0;
                 true
             }
         };

@@ -491,3 +491,139 @@ async fn idle_ss_stream_defers_batch_allocations_and_seals_aligned_batch() {
     assert_eq!(rest, 0);
     assert_eq!(&wire[..plain_len], expected.as_slice());
 }
+
+#[tokio::test]
+async fn poll_write_pipelines_when_flush_pends_at_zero_offset() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct BlockingFirstWrite {
+        sent: Vec<u8>,
+        pending: bool,
+    }
+
+    impl AsyncRead for BlockingFirstWrite {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for BlockingFirstWrite {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.pending {
+                return Poll::Pending;
+            }
+            self.sent.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl SsTransport for BlockingFirstWrite {
+        type Read = tokio::io::ReadHalf<tokio::io::DuplexStream>;
+        type Write = Self;
+
+        fn into_parts(
+            self,
+        ) -> (
+            Self::Read,
+            Self::Write,
+            crate::transport_quality::tcp::TcpPressure,
+        ) {
+            let (duplex, _) = tokio::io::duplex(64);
+            let (rd, _) = tokio::io::split(duplex);
+            (
+                rd,
+                self,
+                crate::transport_quality::tcp::TcpPressure::default(),
+            )
+        }
+
+        fn socket(_: &Self::Write) -> Option<&TcpStream> {
+            None
+        }
+    }
+
+    let conf = CipherConf::for_method(METHOD).unwrap();
+    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let (send_cipher, dummy_recv) = ciphers(&master, &[7; 16], &[9; 16]);
+    let (verify_cipher, _) = ciphers(&master, &[7; 16], &[9; 16]);
+
+    let mut stream = SsStream::<BlockingFirstWrite> {
+        write_half: BlockingFirstWrite {
+            sent: Vec::new(),
+            pending: true,
+        },
+        pressure: crate::transport_quality::tcp::TcpPressure::default(),
+        peer_authenticated: true,
+        read_half: None,
+        send_cipher,
+        send_nonce: vec![0u8; 12],
+        send_buf: Vec::with_capacity(SEND_BUF_CAP),
+        send_off: 0,
+        recv_cipher: Some(dummy_recv),
+        recv_nonce: vec![0u8; 12],
+        recv_prologue: None,
+        recv_pending_len: None,
+        recv_buf: Vec::new(),
+        plain_start: 0,
+        plain_end: 0,
+        carry: 0,
+    };
+
+    let waker = std::task::Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let first = vec![0x11u8; 64 * 1024];
+    let second = vec![0x22u8; 64 * 1024];
+
+    // First batch seals even when write_half pends at offset 0.
+    assert!(matches!(
+        Pin::new(&mut stream).poll_write(&mut cx, &first),
+        Poll::Ready(Ok(n)) if n == first.len()
+    ));
+    assert_eq!(stream.send_off, 0);
+    // Second batch must still pipeline into SEND_BUF_CAP instead of stalling.
+    assert!(matches!(
+        Pin::new(&mut stream).poll_write(&mut cx, &second),
+        Poll::Ready(Ok(n)) if n == second.len()
+    ));
+
+    stream.write_half.pending = false;
+    assert!(matches!(
+        Pin::new(&mut stream).poll_flush(&mut cx),
+        Poll::Ready(Ok(()))
+    ));
+
+    let mut wire = stream.write_half.sent;
+    let total = wire.len();
+    let mut verify_nonce = vec![0u8; 12];
+    let mut pending_len = None;
+    let (plain_len, rest) = decrypt_chunks_in_place(
+        &verify_cipher,
+        &mut verify_nonce,
+        &mut pending_len,
+        &mut wire,
+        total,
+        conf.tag_len,
+    )
+    .unwrap();
+    assert_eq!(rest, 0);
+    assert_eq!(plain_len, first.len() + second.len());
+    assert_eq!(&wire[..first.len()], first.as_slice());
+    assert_eq!(&wire[first.len()..plain_len], second.as_slice());
+}

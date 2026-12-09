@@ -9,8 +9,8 @@ use crate::degradations::{Component, Degradation as RuntimeDegradation};
 use crate::ebpf::{
     DatapathAttachment, DatapathAttachmentKind, DatapathCheck, DatapathDiagnosticsObservation,
     DatapathFlagsSnapshot, DatapathKind, DatapathMapEntry, DatapathMapPressure,
-    DatapathObservation, DatapathObservationError, DatapathProgramDetail, PnameSupport,
-    ReceiveTraceDiagnostics, probe::BatchProbeState,
+    DatapathObservation, DatapathObservationError, DatapathProgramDetail,
+    KernelPlatformDiagnostics, PnameSupport, ReceiveTraceDiagnostics, probe::BatchProbeState,
 };
 use axum::{
     Json,
@@ -412,7 +412,7 @@ struct XHonkBackendSelection {
     error: Option<String>,
 }
 
-const X_HONK_DATAPATH_SCHEMA_VERSION: u32 = 2;
+const X_HONK_DATAPATH_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Serialize)]
 struct XHonkMapHealthSummary {
@@ -439,6 +439,7 @@ struct XHonkDatapathDiagnostics {
     flags: DatapathFlagsSnapshot,
     tc: XHonkTcStatus,
     policy: XHonkPolicyStatus,
+    platform: KernelPlatformDiagnostics,
     udp_trace: ReceiveTraceDiagnostics,
     janitor: XHonkJanitorStatus,
     map_health: XHonkMapHealthSummary,
@@ -554,6 +555,24 @@ fn build_x_honk_diagnostics(
     let trace_attached = diag.receive_trace.candidate_attached
         && (diag.receive_trace.ipv4_attached || diag.receive_trace.ipv6_attached);
     let batch_supported = diag.batch_lookup == BatchProbeState::Supported;
+    let flow_batch_supported = diag.flow_batch_lookup == BatchProbeState::Supported;
+    let is_android = diag.platform.os == "android";
+    let ownership = &diag.platform.socket_ownership;
+    let sock_ops_hook = diag
+        .platform
+        .cgroup_hooks
+        .iter()
+        .find(|hook| hook.hook == "sock_ops");
+    let sock_ops_attached = sock_ops_hook.is_some_and(|hook| hook.honk_attached);
+    let identity_hooks: Vec<_> = diag
+        .platform
+        .cgroup_hooks
+        .iter()
+        .filter(|hook| hook.hook != "sock_ops")
+        .collect();
+    let android_identity_queried = !identity_hooks.is_empty();
+    let android_identity_error = identity_hooks.iter().find_map(|hook| hook.error.clone());
+    let android_netd_managed = identity_hooks.iter().any(|hook| hook.owner == "netd");
 
     let backend_selections = vec![
         XHonkBackendSelection {
@@ -661,34 +680,156 @@ fn build_x_honk_diagnostics(
         },
         XHonkBackendSelection {
             subsystem: "process_identity",
-            configured: "cgroup_argv",
+            configured: if is_android {
+                "netd_coexist"
+            } else {
+                "cgroup_argv"
+            },
             probed: if !is_real {
                 "unknown"
+            } else if is_android {
+                if android_identity_error.is_some() {
+                    "fail"
+                } else if android_identity_queried {
+                    "pass"
+                } else {
+                    "unknown"
+                }
             } else if diag.pname_support == PnameSupport::Unavailable {
                 "fail"
             } else {
                 "pass"
             },
-            verified: is_real && diag.pname_support != PnameSupport::Unavailable,
-            selected: pname_label,
+            verified: is_real
+                && if is_android {
+                    android_identity_queried && android_identity_error.is_none()
+                } else {
+                    diag.pname_support != PnameSupport::Unavailable
+                },
+            selected: if is_android && is_real {
+                if android_identity_error.is_some() || !android_identity_queried {
+                    "unavailable"
+                } else if android_netd_managed {
+                    "netd_managed"
+                } else {
+                    "skipped_by_policy"
+                }
+            } else {
+                pname_label
+            },
             stage: if !is_real {
                 "absent"
+            } else if is_android {
+                if android_identity_error.is_some() {
+                    "error"
+                } else if android_identity_queried {
+                    "skipped_by_policy"
+                } else {
+                    "unprobed"
+                }
             } else if diag.pname_support != PnameSupport::Unavailable {
                 "attached"
             } else {
                 "unavailable"
             },
             active: diag.pname_support != PnameSupport::Unavailable,
-            fallback_reason: match diag.pname_support {
-                PnameSupport::ThreadName => {
-                    Some("Kernel argv capture unavailable; matching thread name (comm)".to_owned())
+            fallback_reason: if is_android {
+                if android_identity_error.is_some() || !android_identity_queried {
+                    Some("Root cgroup identity hook query unavailable on Android".to_owned())
+                } else if android_netd_managed {
+                    Some(
+                        "Android netd owns root cgroup identity hooks (BPF_F_ALLOW_NONE); pname() disabled by policy"
+                            .to_owned(),
+                    )
+                } else {
+                    Some(
+                        "Android disables cgroup identity hooks by policy; pname() unavailable"
+                            .to_owned(),
+                    )
                 }
-                PnameSupport::Unavailable => {
-                    Some("Cgroup hooks absent; pname() match unavailable".to_owned())
+            } else {
+                match diag.pname_support {
+                    PnameSupport::ThreadName => Some(
+                        "Kernel argv capture unavailable; matching thread name (comm)".to_owned(),
+                    ),
+                    PnameSupport::Unavailable => {
+                        Some("Cgroup hooks absent; pname() match unavailable".to_owned())
+                    }
+                    PnameSupport::Full => None,
                 }
-                PnameSupport::Full => None,
             },
+            error: if is_android {
+                android_identity_error
+            } else {
+                None
+            },
+        },
+        XHonkBackendSelection {
+            subsystem: "socket_ownership",
+            configured: if is_android { "sk_storage" } else { "so_mark" },
+            probed: if !is_real {
+                "unknown"
+            } else if ownership.active {
+                "pass"
+            } else {
+                "fail"
+            },
+            verified: is_real && ownership.active,
+            selected: if is_real {
+                ownership.mode
+            } else {
+                "unavailable"
+            },
+            stage: if !is_real {
+                "absent"
+            } else if ownership.active {
+                "attached"
+            } else {
+                "unavailable"
+            },
+            active: ownership.active,
+            fallback_reason: (is_android && ownership.active).then(|| {
+                "Android netd rewrites SO_MARK/fwmark; ownership isolated via SOCKET_IDENTITY sk_storage"
+                    .to_owned()
+            }),
             error: None,
+        },
+        XHonkBackendSelection {
+            subsystem: "tcp_passive_proof",
+            configured: "cgroup_sock_ops",
+            probed: if !is_real {
+                "unknown"
+            } else if let Some(hook) = sock_ops_hook {
+                if hook.error.is_some() || !hook.honk_attached {
+                    "fail"
+                } else {
+                    "pass"
+                }
+            } else {
+                "unknown"
+            },
+            verified: is_real && sock_ops_attached,
+            selected: if !is_real {
+                "unavailable"
+            } else {
+                sock_ops_hook.map_or("unavailable", |hook| hook.status)
+            },
+            stage: if !is_real {
+                "absent"
+            } else if sock_ops_attached {
+                "attached"
+            } else if sock_ops_hook.is_some_and(|hook| hook.error.is_some()) {
+                "error"
+            } else {
+                "absent"
+            },
+            active: is_real && sock_ops_attached,
+            fallback_reason: sock_ops_hook
+                .is_some_and(|hook| hook.status == "coexisting")
+                .then(|| {
+                    "Coexisting with external root cgroup sock_ops via BPF_F_ALLOW_MULTI".to_owned()
+                }),
+            error: sock_ops_hook.and_then(|hook| hook.error.clone()),
         },
         XHonkBackendSelection {
             subsystem: "tproxy_dispatch",
@@ -713,6 +854,32 @@ fn build_x_honk_diagnostics(
             },
             active: sk_lookup_attached,
             fallback_reason: None,
+            error: None,
+        },
+        XHonkBackendSelection {
+            subsystem: "flow_map_batch_lookup",
+            configured: "bpf_map_lookup_batch_lock",
+            probed: match diag.flow_batch_lookup {
+                BatchProbeState::Supported => "pass",
+                BatchProbeState::Unsupported => "fail",
+                BatchProbeState::Unprobed => "unknown",
+            },
+            verified: flow_batch_supported,
+            selected: match diag.flow_batch_lookup {
+                BatchProbeState::Supported => "batch",
+                BatchProbeState::Unsupported => "get_next_key",
+                BatchProbeState::Unprobed => "unprobed",
+            },
+            stage: if diag.flow_batch_lookup == BatchProbeState::Unprobed {
+                "unprobed"
+            } else {
+                "runtime_verified"
+            },
+            active: flow_batch_supported,
+            fallback_reason: (diag.flow_batch_lookup == BatchProbeState::Unsupported).then(|| {
+                "Kernel lacks BPF_F_LOCK batch lookup on flow maps; using get_next_key fallback"
+                    .to_owned()
+            }),
             error: None,
         },
         XHonkBackendSelection {
@@ -799,6 +966,7 @@ fn build_x_honk_diagnostics(
         flags: diag.flags,
         tc,
         policy,
+        platform: diag.platform,
         udp_trace: diag.receive_trace,
         janitor,
         map_health,
@@ -1181,9 +1349,11 @@ mod tests {
         assert_eq!(body["maps"][0]["observable"], true);
         assert_eq!(body["maps"][0]["admission_critical"], true);
         assert!(body["backend_selections"].is_array());
-        assert_eq!(body["backend_selections"].as_array().unwrap().len(), 7);
+        assert_eq!(body["backend_selections"].as_array().unwrap().len(), 10);
         assert_eq!(body["backend_selections"][0]["probed"], "unknown");
         assert_eq!(body["backend_selections"][0]["verified"], false);
+        assert!(body["platform"]["os"].is_string());
+        assert!(body["platform"]["kernel_floor"].is_string());
         assert!(body["programs"].is_null());
         assert_eq!(body["maps"].as_array().unwrap().len(), 3);
 

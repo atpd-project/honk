@@ -2,7 +2,7 @@ const fn platform_floor(is_android: bool) -> (u32, u32, u32) {
     if is_android { (6, 1, 0) } else { (6, 12, 0) }
 }
 
-const MINIMUM_KERNEL: (u32, u32, u32) = platform_floor(cfg!(target_os = "android"));
+pub(super) const MINIMUM_KERNEL: (u32, u32, u32) = platform_floor(cfg!(target_os = "android"));
 
 #[cfg(target_os = "android")]
 const _: () = assert!(
@@ -30,6 +30,10 @@ pub(super) fn require_supported() -> anyhow::Result<()> {
             .as_deref(),
     );
     require_version(version, floor)
+}
+
+pub(super) fn platform_floor_met(version: (u32, u32, u32)) -> bool {
+    version >= MINIMUM_KERNEL
 }
 
 fn require_version(version: (u32, u32, u32), floor: (u32, u32, u32)) -> anyhow::Result<()> {

@@ -689,6 +689,8 @@ impl RealEbpfBackend {
                 aux_deletes: Default::default(),
                 delivery_link_kind,
                 redirect_peer_enabled: use_redirect_peer != 0,
+                daens_netns_id: Some(tcp_daens_netns_id),
+                daens_netns_cookie: Some(tcp_daens_netns_cookie),
                 vpn_gate_enabled: false,
                 vpn_bypass_interface: None,
             },

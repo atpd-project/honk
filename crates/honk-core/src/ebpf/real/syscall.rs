@@ -35,13 +35,20 @@ pub(super) unsafe fn bpf_syscall(cmd: c_long, attr: &mut bpf_attr) -> Result<c_l
     }
 }
 
-pub(super) fn count_small_map_entries(
+pub(super) enum BoundedMapCount {
+    Exact(u64),
+    ExceedsCap,
+    Failed,
+}
+
+pub(super) fn count_bounded_map_entries(
     data: &AyaMapData,
     key_size: u32,
     max_entries: u32,
-) -> Option<u64> {
-    if key_size == 0 || key_size > 256 || max_entries == 0 || max_entries > 4096 {
-        return None;
+    scan_cap: usize,
+) -> BoundedMapCount {
+    if key_size == 0 || key_size > 256 || max_entries == 0 || scan_cap == 0 {
+        return BoundedMapCount::Failed;
     }
     let fd = data.fd().as_fd().as_raw_fd() as u32;
     let len = key_size as usize;
@@ -49,8 +56,8 @@ pub(super) fn count_small_map_entries(
     let mut next = vec![0u8; len];
     let mut has_prev = false;
     let mut count: u64 = 0;
-    let max_steps = (max_entries as usize).saturating_add(64);
-    for _ in 0..max_steps {
+    let limit = (max_entries as usize).min(scan_cap);
+    for _ in 0..limit.saturating_add(1) {
         let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
         attr.__bindgen_anon_2.map_fd = fd;
         attr.__bindgen_anon_2.key = if has_prev { prev.as_ptr() as u64 } else { 0 };
@@ -58,14 +65,17 @@ pub(super) fn count_small_map_entries(
         match unsafe { bpf_syscall(BPF_MAP_GET_NEXT_KEY as c_long, &mut attr) } {
             Ok(_) => {
                 count += 1;
+                if count as usize > scan_cap {
+                    return BoundedMapCount::ExceedsCap;
+                }
                 std::mem::swap(&mut prev, &mut next);
                 has_prev = true;
             }
-            Err(errno) if errno == libc::ENOENT as c_long => return Some(count),
-            Err(_) => return None,
+            Err(errno) if errno == libc::ENOENT as c_long => return BoundedMapCount::Exact(count),
+            Err(_) => return BoundedMapCount::Failed,
         }
     }
-    None
+    BoundedMapCount::ExceedsCap
 }
 
 pub(super) fn next_flow_key(
@@ -478,6 +488,85 @@ pub(crate) fn scan_lookup_batch<K: Pod, V: Pod>(
 
 fn clamp_batch_count(count: &mut u32) {
     *count = (*count).min(BPF_BATCH_CHUNK as u32);
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct CgroupHookState {
+    pub(super) name: &'static str,
+    pub(super) flags: u32,
+    pub(super) program_ids: Vec<u32>,
+}
+
+pub(super) fn cgroup_hooks() -> [(&'static str, u32); 6] {
+    use aya_obj::generated::bpf_attach_type;
+    [
+        (
+            "inet_sock_create",
+            bpf_attach_type::BPF_CGROUP_INET_SOCK_CREATE as u32,
+        ),
+        (
+            "inet4_connect",
+            bpf_attach_type::BPF_CGROUP_INET4_CONNECT as u32,
+        ),
+        (
+            "inet6_connect",
+            bpf_attach_type::BPF_CGROUP_INET6_CONNECT as u32,
+        ),
+        (
+            "udp4_sendmsg",
+            bpf_attach_type::BPF_CGROUP_UDP4_SENDMSG as u32,
+        ),
+        (
+            "udp6_sendmsg",
+            bpf_attach_type::BPF_CGROUP_UDP6_SENDMSG as u32,
+        ),
+        ("sock_ops", bpf_attach_type::BPF_CGROUP_SOCK_OPS as u32),
+    ]
+}
+
+pub(super) fn open_root_cgroup() -> anyhow::Result<(String, std::os::fd::OwnedFd)> {
+    use anyhow::Context as _;
+    let path = super::detect_cgroup_path().context("discover cgroup v2 mount")?;
+    let cgroup = std::fs::File::open(&path).with_context(|| format!("open root cgroup {path}"))?;
+    Ok((path, cgroup.into()))
+}
+
+pub(super) fn query_cgroup_hook(
+    cgroup: &std::os::fd::OwnedFd,
+    name: &'static str,
+    attach_type: u32,
+) -> anyhow::Result<CgroupHookState> {
+    use anyhow::Context as _;
+    const INITIAL_CAPACITY: usize = 64;
+    let mut capacity = INITIAL_CAPACITY;
+    for attempt in 0..2 {
+        let mut program_ids = vec![0u32; capacity];
+        let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
+        attr.query.__bindgen_anon_1.target_fd = cgroup.as_raw_fd() as u32;
+        attr.query.attach_type = attach_type;
+        attr.query.__bindgen_anon_2.prog_cnt = capacity as u32;
+        attr.query.prog_ids = program_ids.as_mut_ptr() as u64;
+        let result = unsafe { bpf_syscall(BPF_PROG_QUERY as c_long, &mut attr) };
+        let count = unsafe { attr.query.__bindgen_anon_2.prog_cnt } as usize;
+        match result {
+            Ok(_) => {
+                program_ids.truncate(count);
+                return Ok(CgroupHookState {
+                    name,
+                    flags: unsafe { attr.query.attach_flags },
+                    program_ids,
+                });
+            }
+            Err(code) if code == libc::ENOSPC as c_long && attempt == 0 && count > capacity => {
+                capacity = count;
+            }
+            Err(code) => {
+                return Err(std::io::Error::from_raw_os_error(code as i32))
+                    .with_context(|| format!("query root cgroup hook {name}"));
+            }
+        }
+    }
+    unreachable!("the second cgroup query attempt returns")
 }
 
 #[cfg(test)]

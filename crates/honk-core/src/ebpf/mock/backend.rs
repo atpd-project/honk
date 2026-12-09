@@ -57,7 +57,9 @@ impl EbpfBackend for MockEbpfBackend {
             delivery_link: None,
             redirect_peer: None,
             batch_lookup: ebpf::probe::BatchProbeState::Unprobed,
+            flow_batch_lookup: ebpf::probe::BatchProbeState::Unprobed,
             receive_trace: ebpf::ReceiveTraceDiagnostics::default(),
+            platform: ebpf::KernelPlatformDiagnostics::probe_host_base(),
         }
     }
 

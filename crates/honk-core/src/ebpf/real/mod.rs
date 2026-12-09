@@ -106,6 +106,8 @@ pub struct RealEbpfBackend {
     aux_deletes: AuxDeleteTally,
     delivery_link_kind: Option<crate::netlink::LinkPairKind>,
     redirect_peer_enabled: bool,
+    daens_netns_id: Option<i32>,
+    daens_netns_cookie: Option<u64>,
     vpn_gate_enabled: bool,
     vpn_bypass_interface: Option<String>,
 }

@@ -526,16 +526,18 @@ pub(crate) fn map_metadata(name: &str) -> MapSemanticMeta {
             warning_percent: None,
             critical_percent: None,
         },
-        "BPF_STATS_MAP" | "OUTBOUND_TX_RX_STATS" | "EVENT_RINGBUF" => MapSemanticMeta {
-            category: "telemetry",
-            purpose: "Kernel counters, per-outbound byte/packet stats, and flow event ringbuf",
-            lifecycle: "static",
-            eviction_mode: "none",
-            observable: false,
-            admission_critical: false,
-            warning_percent: None,
-            critical_percent: None,
-        },
+        "BPF_STATS_MAP" | "OUTBOUND_STATS" | "OUTBOUND_TX_RX_STATS" | "EVENT_RINGBUF" => {
+            MapSemanticMeta {
+                category: "telemetry",
+                purpose: "Kernel counters, per-outbound byte/packet stats, and flow event ringbuf",
+                lifecycle: "static",
+                eviction_mode: "none",
+                observable: false,
+                admission_critical: false,
+                warning_percent: None,
+                critical_percent: None,
+            }
+        }
         "LISTEN_SOCKET_MAP" | "TCP_LIVE_PINS" | "TCP_PUBLISHING" | "TCP_SOCKET_BINDING"
         | "SOCKET_IDENTITY" => MapSemanticMeta {
             category: "socket",
@@ -723,6 +725,111 @@ pub struct DatapathFlagsSnapshot {
     pub raw_flags: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct SocketOwnershipDiagnostics {
+    pub mode: &'static str,
+    pub active: bool,
+    pub so_mark_conflict_mitigated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CgroupHookObservation {
+    pub hook: &'static str,
+    pub owner: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flags: Option<u32>,
+    pub multi_attach: bool,
+    pub program_ids: Vec<u32>,
+    pub honk_attached: bool,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct KernelPlatformDiagnostics {
+    pub os: &'static str,
+    pub arch: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kernel_version: Option<String>,
+    pub kernel_floor: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kernel_floor_met: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_size_bytes: Option<u64>,
+    pub btf_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub btf_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bpf_jit_enable: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bpf_stats_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cgroup_v2_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daens_netns_id: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daens_netns_cookie: Option<u64>,
+    pub socket_ownership: SocketOwnershipDiagnostics,
+    pub cgroup_hooks: Vec<CgroupHookObservation>,
+}
+
+impl KernelPlatformDiagnostics {
+    pub fn probe_host_base() -> Self {
+        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let btf_meta = std::fs::metadata("/sys/kernel/btf/vmlinux").ok();
+        let bpf_jit_enable = std::fs::read_to_string("/proc/sys/net/core/bpf_jit_enable")
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok());
+        let bpf_stats_enabled = std::fs::read_to_string("/proc/sys/kernel/bpf_stats_enabled")
+            .ok()
+            .and_then(|text| match text.trim() {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            });
+        Self {
+            os: if cfg!(target_os = "android") {
+                "android"
+            } else {
+                std::env::consts::OS
+            },
+            arch: std::env::consts::ARCH,
+            release,
+            kernel_version: None,
+            kernel_floor: if cfg!(target_os = "android") {
+                "6.1.0"
+            } else {
+                "6.12.0"
+            },
+            kernel_floor_met: None,
+            page_size_bytes: u64::try_from(page_size).ok().filter(|size| *size > 0),
+            btf_available: btf_meta.is_some(),
+            btf_size_bytes: btf_meta.map(|meta| meta.len()),
+            bpf_jit_enable,
+            bpf_stats_enabled,
+            cgroup_v2_path: None,
+            daens_netns_id: None,
+            daens_netns_cookie: None,
+            socket_ownership: SocketOwnershipDiagnostics {
+                mode: "unknown",
+                active: false,
+                so_mark_conflict_mitigated: false,
+                detail: None,
+            },
+            cgroup_hooks: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DatapathDiagnosticsObservation {
     pub observation: DatapathObservation,
@@ -737,7 +844,9 @@ pub struct DatapathDiagnosticsObservation {
     pub delivery_link: Option<&'static str>,
     pub redirect_peer: Option<bool>,
     pub batch_lookup: crate::ebpf::probe::BatchProbeState,
+    pub flow_batch_lookup: crate::ebpf::probe::BatchProbeState,
     pub receive_trace: ReceiveTraceDiagnostics,
+    pub platform: KernelPlatformDiagnostics,
 }
 
 /// Live `CONN_STATE_MAP` entries from the per-CPU insert and delete gauges and
@@ -1029,7 +1138,9 @@ pub trait EbpfBackend: Send + Sync {
             delivery_link: None,
             redirect_peer: None,
             batch_lookup: crate::ebpf::probe::BatchProbeState::Unprobed,
+            flow_batch_lookup: crate::ebpf::probe::BatchProbeState::Unprobed,
             receive_trace: ReceiveTraceDiagnostics::default(),
+            platform: KernelPlatformDiagnostics::probe_host_base(),
         }
     }
 

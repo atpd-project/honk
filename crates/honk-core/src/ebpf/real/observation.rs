@@ -1,10 +1,11 @@
 use super::*;
 use crate::ebpf::interface::{Binding, Direction, OwnedLink};
 use crate::ebpf::{
-    DatapathAttachment, DatapathCheck, DatapathDiagnosticsObservation, DatapathFlagsSnapshot,
-    DatapathKind, DatapathMapPressure, DatapathObservation, DatapathObservationError,
-    DatapathOccupancyMode, DatapathProgram, DatapathProgramDetail, MAX_DATAPATH_ATTACHMENTS,
-    MAX_DATAPATH_PROGRAMS, USERSPACE_CONN_STATE_DELETES, VpnServerBypassObservation,
+    CgroupHookObservation, DatapathAttachment, DatapathCheck, DatapathDiagnosticsObservation,
+    DatapathFlagsSnapshot, DatapathKind, DatapathMapPressure, DatapathObservation,
+    DatapathObservationError, DatapathOccupancyMode, DatapathProgram, DatapathProgramDetail,
+    KernelPlatformDiagnostics, MAX_DATAPATH_ATTACHMENTS, MAX_DATAPATH_PROGRAMS,
+    SocketOwnershipDiagnostics, USERSPACE_CONN_STATE_DELETES, VpnServerBypassObservation,
     collect_bpf_stats_snapshot, collect_gauge_maps, conn_state_entries, new_map_entry,
 };
 use aya::maps::IterableMap;
@@ -435,20 +436,24 @@ impl RealEbpfBackend {
                                 let key_size = info.key_size();
                                 let (exact_entries, fallback) = if !observable {
                                     (None, None)
-                                } else if max_entries == 0
-                                    || max_entries > 4096
-                                    || key_size == 0
-                                    || key_size > 256
-                                {
-                                    (None, Some("exceeds_scan_cap"))
+                                } else if max_entries == 0 || key_size == 0 || key_size > 256 {
+                                    (None, Some("unsupported_key_layout"))
                                 } else {
-                                    match super::syscall::count_small_map_entries(
+                                    match super::syscall::count_bounded_map_entries(
                                         data,
                                         key_size,
                                         max_entries,
+                                        4096,
                                     ) {
-                                        Some(count) => (Some(count), None),
-                                        None => (None, Some("get_next_key_failed")),
+                                        super::syscall::BoundedMapCount::Exact(count) => {
+                                            (Some(count), None)
+                                        }
+                                        super::syscall::BoundedMapCount::ExceedsCap => {
+                                            (None, Some("exceeds_scan_cap"))
+                                        }
+                                        super::syscall::BoundedMapCount::Failed => {
+                                            (None, Some("get_next_key_failed"))
+                                        }
                                     }
                                 };
                                 let occupancy_mode = if exact_entries.is_some() {
@@ -458,6 +463,11 @@ impl RealEbpfBackend {
                                 };
                                 let pressure = if meta.category == "policy" {
                                     DatapathMapPressure::Configured
+                                } else if *name == "LISTEN_SOCKET_MAP" {
+                                    match exact_entries {
+                                        Some(count) if count > 0 => DatapathMapPressure::Configured,
+                                        _ => DatapathMapPressure::Unavailable,
+                                    }
                                 } else if !observable {
                                     DatapathMapPressure::NotApplicable
                                 } else if let Some(entries) = exact_entries {
@@ -525,6 +535,8 @@ impl RealEbpfBackend {
             crate::netlink::LinkPairKind::Netkit => "netkit",
             crate::netlink::LinkPairKind::Veth => "veth",
         });
+        self.probe_batch_capabilities();
+        let platform = self.observe_platform_diagnostics(&observation.loaded_programs);
 
         DatapathDiagnosticsObservation {
             observation,
@@ -539,8 +551,189 @@ impl RealEbpfBackend {
             delivery_link,
             redirect_peer: Some(self.redirect_peer_enabled),
             batch_lookup: self.cap_lookup_batch.state(),
+            flow_batch_lookup: self.cap_flow_lookup_batch.state(),
             receive_trace,
+            platform,
         }
+    }
+
+    fn probe_batch_capabilities(&self) {
+        let Ok(bpf) = self.maps() else {
+            return;
+        };
+        if self.cap_lookup_batch.state() == crate::ebpf::probe::BatchProbeState::Unprobed {
+            let _ = super::syscall::bpf_lookup_batch_scan_cb::<
+                TuplesKey,
+                honk_ebpf_common::conn::RetirementFence,
+            >(bpf, &self.cap_lookup_batch, RETIRE_FENCE_MAP, &mut |_| {
+                false
+            });
+        }
+        if self.cap_flow_lookup_batch.state() == crate::ebpf::probe::BatchProbeState::Unprobed {
+            let mut cursor = None;
+            let _ = super::syscall::bpf_lookup_batch_scan_cb_flags::<
+                TuplesKey,
+                FlowMapValue<ConnState>,
+            >(
+                bpf,
+                &self.cap_flow_lookup_batch,
+                "CONN_STATE_MAP",
+                aya_obj::generated::BPF_F_LOCK as u64,
+                &mut cursor,
+                &mut |_| false,
+            );
+        }
+    }
+
+    fn observe_platform_diagnostics(
+        &self,
+        loaded_programs: &[DatapathProgram],
+    ) -> KernelPlatformDiagnostics {
+        let mut platform = KernelPlatformDiagnostics::probe_host_base();
+        if let Some(version) = super::kernel_version() {
+            platform.kernel_version = Some(format!("{}.{}.{}", version.0, version.1, version.2));
+            platform.kernel_floor_met = Some(super::kernel::platform_floor_met(version));
+        }
+        platform.daens_netns_id = self.daens_netns_id;
+        platform.daens_netns_cookie = self.daens_netns_cookie;
+
+        #[cfg(target_os = "android")]
+        {
+            let has_identity_map = self
+                .maps()
+                .ok()
+                .and_then(|maps| maps.get("SOCKET_IDENTITY"))
+                .is_some();
+            let active = self.socket_registration.is_some() && has_identity_map;
+            platform.socket_ownership = SocketOwnershipDiagnostics {
+                mode: "sk_storage",
+                active,
+                so_mark_conflict_mitigated: active,
+                detail: Some("ANDROID_SOCKET_OWNERSHIP + SOCKET_IDENTITY (sk_storage)"),
+            };
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            platform.socket_ownership = SocketOwnershipDiagnostics {
+                mode: "so_mark",
+                active: self.programs.is_some() && !loaded_programs.is_empty(),
+                so_mark_conflict_mitigated: false,
+                detail: Some("SO_MARK + cgroup identity"),
+            };
+        }
+
+        let owned_program_id = |name: &str| -> (bool, Option<u32>) {
+            match name {
+                "sock_ops" => (
+                    self.tcp_proof_link.is_some(),
+                    loaded_programs
+                        .iter()
+                        .find(|program| program.name == "honk_tcp_passive")
+                        .map(|program| program.id),
+                ),
+                "inet_sock_create" => (
+                    !self.cgroup_sock_links.is_empty(),
+                    loaded_programs
+                        .iter()
+                        .find(|program| program.name.starts_with("tproxy_wan_cg_sock_create_"))
+                        .map(|program| program.id),
+                ),
+                "inet4_connect" => (
+                    !self.cgroup_sock_addr_links.is_empty(),
+                    loaded_programs
+                        .iter()
+                        .find(|program| program.name.starts_with("tproxy_wan_cg_connect4_"))
+                        .map(|program| program.id),
+                ),
+                "inet6_connect" => (
+                    !self.cgroup_sock_addr_links.is_empty(),
+                    loaded_programs
+                        .iter()
+                        .find(|program| program.name.starts_with("tproxy_wan_cg_connect6_"))
+                        .map(|program| program.id),
+                ),
+                "udp4_sendmsg" => (
+                    !self.cgroup_sock_addr_links.is_empty(),
+                    loaded_programs
+                        .iter()
+                        .find(|program| program.name.starts_with("tproxy_wan_cg_sendmsg4_"))
+                        .map(|program| program.id),
+                ),
+                "udp6_sendmsg" => (
+                    !self.cgroup_sock_addr_links.is_empty(),
+                    loaded_programs
+                        .iter()
+                        .find(|program| program.name.starts_with("tproxy_wan_cg_sendmsg6_"))
+                        .map(|program| program.id),
+                ),
+                _ => (false, None),
+            }
+        };
+
+        match super::syscall::open_root_cgroup() {
+            Ok((path, cgroup_fd)) => {
+                platform.cgroup_v2_path = Some(path);
+                let mut hooks = Vec::with_capacity(6);
+                for (name, attach_type) in super::syscall::cgroup_hooks() {
+                    let (link_held, honk_prog_id) = owned_program_id(name);
+                    match super::syscall::query_cgroup_hook(&cgroup_fd, name, attach_type) {
+                        Ok(state) => {
+                            let honk_attached = link_held
+                                && honk_prog_id.is_some_and(|id| state.program_ids.contains(&id));
+                            let multi_attach =
+                                (state.flags & aya_obj::generated::BPF_F_ALLOW_MULTI) != 0;
+                            let (owner, status) = if honk_attached && state.program_ids.len() > 1 {
+                                ("coexisting", "coexisting")
+                            } else if honk_attached {
+                                ("honk", "attached")
+                            } else if !state.program_ids.is_empty()
+                                && cfg!(target_os = "android")
+                                && name != "sock_ops"
+                            {
+                                ("netd", "netd_managed")
+                            } else if !state.program_ids.is_empty() && !multi_attach {
+                                ("foreign", "conflict")
+                            } else if !state.program_ids.is_empty() {
+                                ("foreign", "absent")
+                            } else if cfg!(target_os = "android") && name != "sock_ops" {
+                                ("none", "skipped_by_policy")
+                            } else {
+                                ("none", "absent")
+                            };
+                            hooks.push(CgroupHookObservation {
+                                hook: name,
+                                owner,
+                                flags: Some(state.flags),
+                                multi_attach,
+                                program_ids: state.program_ids,
+                                honk_attached,
+                                status,
+                                error: None,
+                            });
+                        }
+                        Err(error) => {
+                            hooks.push(CgroupHookObservation {
+                                hook: name,
+                                owner: "unknown",
+                                flags: None,
+                                multi_attach: false,
+                                program_ids: Vec::new(),
+                                honk_attached: false,
+                                status: "error",
+                                error: Some(format!("{error:#}")),
+                            });
+                        }
+                    }
+                }
+                platform.cgroup_hooks = hooks;
+            }
+            Err(_) => {
+                platform.cgroup_v2_path = (!self.cgroup_path.is_empty())
+                    .then(|| self.cgroup_path.clone())
+                    .or_else(|| super::detect_cgroup_path().ok());
+            }
+        }
+        platform
     }
 }
 
@@ -553,6 +746,7 @@ fn format_map_type(kind: aya::maps::MapType) -> String {
         aya::maps::MapType::PerCpuHash => "percpu_hash".to_owned(),
         aya::maps::MapType::PerCpuArray => "percpu_array".to_owned(),
         aya::maps::MapType::LruHash => "lru_hash".to_owned(),
+        aya::maps::MapType::LruPerCpuHash => "lru_percpu_hash".to_owned(),
         aya::maps::MapType::LpmTrie => "lpm_trie".to_owned(),
         aya::maps::MapType::ArrayOfMaps => "array_of_maps".to_owned(),
         aya::maps::MapType::SockMap => "sock_map".to_owned(),

@@ -37,13 +37,13 @@ impl DrainTracker {
 
     pub fn start_rejecting(&self) {
         self.reject_new.store(true, Ordering::SeqCst);
-        info!("DrainTracker: rejecting new connections");
+        info!(message = "DrainTracker: rejecting new connections");
     }
 
     /// Stop rejecting new connections (e.g., after config reload).
     pub fn stop_rejecting(&self) {
         self.reject_new.store(false, Ordering::SeqCst);
-        info!("DrainTracker: accepting new connections again");
+        info!(message = "DrainTracker: accepting new connections again");
     }
 
     pub fn should_reject(&self) -> bool {
@@ -72,7 +72,7 @@ impl DrainTracker {
         loop {
             let count = self.active_count();
             if count == 0 {
-                info!("DrainTracker: all connections drained");
+                info!(message = "DrainTracker: all connections drained");
                 return Ok(0);
             }
             if tokio::time::Instant::now() >= deadline {

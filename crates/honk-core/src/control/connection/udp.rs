@@ -958,15 +958,13 @@ impl ControlPlaneHandle {
         }
         debug!(
             network = "udp",
-            outbound = %outbound_name,
-            dialer = %node.name,
-            sniffed = quic_domain.as_deref().unwrap_or(""),
+            outbound = outbound_name.as_str(),
+            dialer = node.name.as_str(),
+            domain = quic_domain.as_deref().unwrap_or(""),
+            dst_port = u64::from(original_dst.port()),
             ip = %original_dst,
             src = %client_addr,
-            "UDP connection: {} -> {} via {} (endpoint driver ready)",
-            client_addr,
-            original_dst,
-            node.name,
+            message = "UDP connection routed",
         );
         Ok(())
     }

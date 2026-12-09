@@ -951,6 +951,10 @@ async fn set_runtime_mode(
                 id,
             ),
         })?;
+    tracing::info!(
+        mode = updated.mode.as_str(),
+        message = "Runtime mode updated"
+    );
     state
         .observation
         .events

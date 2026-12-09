@@ -592,3 +592,117 @@ fn listener_ready_is_admitted_only_at_its_pinned_target() {
         WITHHELD
     );
 }
+
+#[tokio::test]
+async fn audited_runtime_and_routed_connection_events_project_safely() {
+    if run_isolated(
+        "native_api::logs::tests::audited_runtime_and_routed_connection_events_project_safely",
+    ) {
+        return;
+    }
+    let store = store();
+    let dispatch = capture(&store);
+    let mut stream = response(&store, "?level=debug", None)
+        .into_body()
+        .into_data_stream();
+    let baseline = next(&mut stream).await;
+    drop(stream);
+
+    tracing::dispatcher::with_default(&dispatch, || {
+        tracing::debug!(
+            target: "honk_core::control::connection::tcp",
+            network = "tcp",
+            outbound = "proxy",
+            dialer = "tokyo-01",
+            domain = "example.com",
+            dst_port = 443u64,
+            ip = %Unformattable,
+            message = "TCP connection routed",
+        );
+        tracing::info!(
+            target: "honk_core::control::reload::transaction",
+            routes = 42u64,
+            message = "Configuration applied",
+        );
+        tracing::info!(
+            target: "honk_core::native_api",
+            mode = "rule",
+            message = "Runtime mode updated",
+        );
+        tracing::info!(
+            target: "honk_core::subscription::supervisor",
+            nodes = 12u64,
+            restored = false,
+            message = "Subscription runtime publication acknowledged",
+        );
+        tracing::debug!(
+            target: "honk_core::control::connection::udp",
+            network = "udp",
+            outbound = "bad\nvalue",
+            dialer = "direct",
+            domain = "",
+            dst_port = 53u64,
+            message = "UDP connection routed",
+        );
+        tracing::debug!(
+            target: "foreign",
+            network = "tcp",
+            outbound = "proxy",
+            message = "TCP connection routed",
+        );
+    });
+
+    let mut resumed = response(&store, "?level=debug", Some(cursor(&baseline)))
+        .into_body()
+        .into_data_stream();
+    assert!(
+        next(&mut resumed)
+            .await
+            .starts_with("event: stream.ready\n")
+    );
+
+    let tcp = data(&next(&mut resumed).await);
+    assert_eq!(tcp["message"], "TCP connection routed");
+    assert_eq!(
+        tcp["fields"],
+        json!({
+            "network": "tcp",
+            "outbound": "proxy",
+            "dialer": "tokyo-01",
+            "domain": "example.com",
+            "dst_port": 443,
+            "native_withheld_fields": true,
+        })
+    );
+
+    let reload = data(&next(&mut resumed).await);
+    assert_eq!(reload["message"], "Configuration applied");
+    assert_eq!(reload["fields"], json!({"routes": 42}));
+
+    let mode = data(&next(&mut resumed).await);
+    assert_eq!(mode["message"], "Runtime mode updated");
+    assert_eq!(mode["fields"], json!({"mode": "rule"}));
+
+    let sub = data(&next(&mut resumed).await);
+    assert_eq!(
+        sub["message"],
+        "Subscription runtime publication acknowledged"
+    );
+    assert_eq!(sub["fields"], json!({"nodes": 12, "restored": false}));
+
+    let udp_bad = data(&next(&mut resumed).await);
+    assert_eq!(udp_bad["message"], "UDP connection routed");
+    assert_eq!(
+        udp_bad["fields"],
+        json!({
+            "network": "udp",
+            "dialer": "direct",
+            "dst_port": 53,
+            "native_withheld_fields": true,
+        })
+    );
+
+    let wrong_target = data(&next(&mut resumed).await);
+    assert_eq!(wrong_target["message"], WITHHELD);
+    assert!(wrong_target["fields"].is_null(), "{wrong_target}");
+}

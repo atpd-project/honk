@@ -415,7 +415,7 @@ async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes) -> Respons
                 "failed to update clash mode",
             );
         }
-        tracing::info!(%mode, "clash mode updated");
+        tracing::info!(mode = mode.as_str(), message = "clash mode updated");
     }
     StatusCode::NO_CONTENT.into_response()
 }

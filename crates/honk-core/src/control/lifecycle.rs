@@ -913,7 +913,7 @@ impl ControlPlane {
                     EpochEvent::Reaped => {}
                     EpochEvent::Accepted(Ok((stream, address, family, permit))) => {
                         if std::mem::replace(&mut accept_failing, false) {
-                            info!("TPROXY TCP accept recovered");
+                            info!(message = "TPROXY TCP accept recovered");
                         }
                         if self.drain_tracker.should_reject() {
                             continue;

@@ -416,7 +416,7 @@ async fn run_udp_supervisor(
                         }
                     };
                     if std::mem::replace(&mut receive_failing, false) {
-                        info!("standalone UDP DNS receive recovered");
+                        info!(message = "standalone UDP DNS receive recovered");
                     }
                     if !tokio::task::coop::has_budget_remaining() {
                         tokio::task::yield_now().await;
@@ -677,7 +677,7 @@ async fn run_tcp_supervisor(
                     }
                 };
                 if std::mem::replace(&mut accept_failing, false) {
-                    info!("standalone TCP DNS accept recovered");
+                    info!(message = "standalone TCP DNS accept recovered");
                 }
                 if *phase.borrow() != ListenerPhase::Running || drain.should_reject() {
                     continue;

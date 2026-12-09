@@ -453,7 +453,7 @@ impl SupervisorState {
                 info!(
                     nodes = reply.node_count,
                     restored = observed.load.cached,
-                    "Subscription runtime publication acknowledged"
+                    message = "Subscription runtime publication acknowledged",
                 );
                 observed.load.updated_at = Some(SystemTime::now());
                 observed.load.userinfo = flight.userinfo;
@@ -547,9 +547,9 @@ impl SupervisorState {
                     .is_some_and(|provider| provider.failures == 0)
                 {
                     warn!(
-                        subscription = %subscription.name,
+                        subscription = subscription.name.as_str(),
                         %error,
-                        "Subscription refresh failed; keeping active nodes"
+                        message = "Subscription refresh failed; keeping active nodes",
                     );
                 } else {
                     debug!(

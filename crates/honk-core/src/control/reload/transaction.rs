@@ -438,7 +438,7 @@ impl ControlPlane {
                 for update in cleared {
                     update.run_callbacks_without_interrupt();
                 }
-                info!("Configuration unchanged — retaining active runtime generation");
+                info!(message = "Configuration unchanged — retaining active runtime generation");
                 return Ok(ReloadOutcome::Noop { generation });
             }
         }
@@ -993,7 +993,7 @@ impl ControlPlane {
             .await
             .mark_datapath_flags_write_origin(crate::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue);
         if let Err(error) = datapath_flags.reopen_nfqueue().await {
-            error!(%error, "failed to reopen NFQUEUE after reload");
+            error!(%error, message = "failed to reopen NFQUEUE after reload");
             self.close_and_drain_pending_udp_admission().await;
             self.datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -1003,7 +1003,10 @@ impl ControlPlane {
                 generation: generation.get(),
             });
         }
-        info!("Configuration applied — {} routes active", route_count);
+        info!(
+            routes = route_count as u64,
+            message = "Configuration applied"
+        );
         #[cfg(feature = "ebpf")]
         if !reuse_routing_state {
             self.warn_lan_self_protection().await;

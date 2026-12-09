@@ -365,11 +365,24 @@ where
 struct Projection {
     message: Option<&'static str>,
     nodes: Option<u64>,
+    routes: Option<u64>,
+    dst_port: Option<u64>,
     tcp: Option<bool>,
     udp: Option<bool>,
+    restored: Option<bool>,
     status: Option<u64>,
     reason: Option<WriteRefusal>,
+    network: Option<&'static str>,
+    outbound: Option<String>,
+    dialer: Option<String>,
+    domain: Option<String>,
+    mode: Option<String>,
+    subscription: Option<String>,
     withheld: bool,
+}
+
+fn safe_label(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
 impl Visit for Projection {
@@ -385,6 +398,15 @@ impl Visit for Projection {
             "reason" if WriteRefusal::parse(value).is_some() => {
                 self.reason = WriteRefusal::parse(value);
             }
+            "network" if matches!(value, "tcp" | "udp") => {
+                self.network = Some(if value == "tcp" { "tcp" } else { "udp" });
+            }
+            "outbound" if safe_label(value) => self.outbound = Some(value.to_owned()),
+            "dialer" if safe_label(value) => self.dialer = Some(value.to_owned()),
+            "domain" if value.is_empty() => {}
+            "domain" if safe_label(value) => self.domain = Some(value.to_owned()),
+            "mode" if safe_label(value) => self.mode = Some(value.to_owned()),
+            "subscription" if safe_label(value) => self.subscription = Some(value.to_owned()),
             _ => self.withheld = true,
         }
     }
@@ -392,6 +414,8 @@ impl Visit for Projection {
     fn record_u64(&mut self, field: &Field, value: u64) {
         match field.name() {
             "nodes" => self.nodes = Some(value),
+            "routes" => self.routes = Some(value),
+            "dst_port" => self.dst_port = Some(value),
             "status" => self.status = Some(value),
             _ => self.withheld = true,
         }
@@ -401,6 +425,7 @@ impl Visit for Projection {
         match field.name() {
             "tcp" => self.tcp = Some(value),
             "udp" => self.udp = Some(value),
+            "restored" => self.restored = Some(value),
             _ => self.withheld = true,
         }
     }
@@ -422,7 +447,32 @@ fn audited_message(message: &str) -> Option<&'static str> {
         "Subscription runtime publication rejected" => {
             Some("Subscription runtime publication rejected")
         }
+        "Subscription runtime publication acknowledged" => {
+            Some("Subscription runtime publication acknowledged")
+        }
+        "Subscription refresh failed; keeping active nodes" => {
+            Some("Subscription refresh failed; keeping active nodes")
+        }
         "Standalone DNS listener started" => Some("Standalone DNS listener started"),
+        "standalone UDP DNS receive recovered" => Some("standalone UDP DNS receive recovered"),
+        "standalone TCP DNS accept recovered" => Some("standalone TCP DNS accept recovered"),
+        "TPROXY TCP accept recovered" => Some("TPROXY TCP accept recovered"),
+        "DrainTracker: rejecting new connections" => {
+            Some("DrainTracker: rejecting new connections")
+        }
+        "DrainTracker: accepting new connections again" => {
+            Some("DrainTracker: accepting new connections again")
+        }
+        "DrainTracker: all connections drained" => Some("DrainTracker: all connections drained"),
+        "Configuration applied" => Some("Configuration applied"),
+        "Configuration unchanged — retaining active runtime generation" => {
+            Some("Configuration unchanged — retaining active runtime generation")
+        }
+        "failed to reopen NFQUEUE after reload" => Some("failed to reopen NFQUEUE after reload"),
+        "Runtime mode updated" => Some("Runtime mode updated"),
+        "clash mode updated" => Some("clash mode updated"),
+        "TCP connection routed" => Some("TCP connection routed"),
+        "UDP connection routed" => Some("UDP connection routed"),
         "native API listener ready" => Some("native API listener ready"),
         "native HTTP request" => Some("native HTTP request"),
         _ => None,
@@ -450,16 +500,82 @@ impl Projection {
             "honk_core::native_api::security" => {
                 message == "native HTTP request" && self.reason.is_some()
             }
+            "honk_core::control::connection::tcp" => message == "TCP connection routed",
+            "honk_core::control::connection::udp" => message == "UDP connection routed",
+            "honk_core::control::reload::transaction" => matches!(
+                message,
+                "Configuration applied"
+                    | "Configuration unchanged — retaining active runtime generation"
+                    | "failed to reopen NFQUEUE after reload"
+            ),
+            "honk_core::native_api" => message == "Runtime mode updated",
+            "honk_core::clash_api" => message == "clash mode updated",
+            "honk_core::subscription::supervisor" => matches!(
+                message,
+                "Subscription runtime publication acknowledged"
+                    | "Subscription refresh failed; keeping active nodes"
+            ),
+            "honk_core::control::dns_listener" => matches!(
+                message,
+                "standalone UDP DNS receive recovered" | "standalone TCP DNS accept recovered"
+            ),
+            "honk_core::control::lifecycle" => message == "TPROXY TCP accept recovered",
+            "honk_core::control::drain" => matches!(
+                message,
+                "DrainTracker: rejecting new connections"
+                    | "DrainTracker: accepting new connections again"
+                    | "DrainTracker: all connections drained"
+            ),
             _ => false,
         };
         if !allowed {
             return (WITHHELD, None);
         }
         let mut fields = Map::new();
-        if message == "Publishing accepted subscription body"
-            && let Some(nodes) = self.nodes
-        {
+        let is_routed = matches!(message, "TCP connection routed" | "UDP connection routed");
+        let is_mode = matches!(message, "Runtime mode updated" | "clash mode updated");
+        let is_nodes_event = matches!(
+            message,
+            "Publishing accepted subscription body"
+                | "Subscription runtime publication acknowledged"
+        );
+        if is_nodes_event && let Some(nodes) = self.nodes {
             fields.insert("nodes".into(), json!(nodes));
+        }
+        if message == "Subscription runtime publication acknowledged"
+            && let Some(restored) = self.restored
+        {
+            fields.insert("restored".into(), json!(restored));
+        }
+        if message == "Subscription refresh failed; keeping active nodes"
+            && let Some(subscription) = &self.subscription
+        {
+            fields.insert("subscription".into(), json!(subscription));
+        }
+        if message == "Configuration applied"
+            && let Some(routes) = self.routes
+        {
+            fields.insert("routes".into(), json!(routes));
+        }
+        if is_mode && let Some(mode) = &self.mode {
+            fields.insert("mode".into(), json!(mode));
+        }
+        if is_routed {
+            if let Some(network) = self.network {
+                fields.insert("network".into(), json!(network));
+            }
+            if let Some(outbound) = &self.outbound {
+                fields.insert("outbound".into(), json!(outbound));
+            }
+            if let Some(dialer) = &self.dialer {
+                fields.insert("dialer".into(), json!(dialer));
+            }
+            if let Some(domain) = &self.domain {
+                fields.insert("domain".into(), json!(domain));
+            }
+            if let Some(dst_port) = self.dst_port {
+                fields.insert("dst_port".into(), json!(dst_port));
+            }
         }
         if message == "Standalone DNS listener started" {
             if let Some(tcp) = self.tcp {
@@ -479,7 +595,19 @@ impl Projection {
         }
         if self.withheld
             || (self.status.is_some() && message != "native HTTP request")
-            || (self.nodes.is_some() && message != "Publishing accepted subscription body")
+            || (self.nodes.is_some() && !is_nodes_event)
+            || (self.restored.is_some()
+                && message != "Subscription runtime publication acknowledged")
+            || (self.subscription.is_some()
+                && message != "Subscription refresh failed; keeping active nodes")
+            || (self.routes.is_some() && message != "Configuration applied")
+            || (self.mode.is_some() && !is_mode)
+            || ((self.network.is_some()
+                || self.outbound.is_some()
+                || self.dialer.is_some()
+                || self.domain.is_some()
+                || self.dst_port.is_some())
+                && !is_routed)
             || ((self.tcp.is_some() || self.udp.is_some())
                 && message != "Standalone DNS listener started")
         {

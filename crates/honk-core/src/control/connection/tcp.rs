@@ -779,13 +779,14 @@ impl ControlPlaneHandle {
 
                 debug!(
                     network = "tcp",
-                    outbound = %outbound_name,
-                    dialer = %node.name,
-                    sniffed = target_domain.as_deref().unwrap_or(""),
+                    outbound = outbound_name.as_str(),
+                    dialer = node.name.as_str(),
+                    domain = target_domain.as_deref().unwrap_or(""),
+                    dst_port = u64::from(original_dst.port()),
                     ip = %original_dst,
                     dscp = dscp_val,
                     src = %client_addr,
-                    "TCP connection: {} <-> {}", client_addr, original_dst,
+                    message = "TCP connection routed",
                 );
 
                 let mut intentionally_closed = false;

@@ -512,6 +512,17 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
             ),
         )
         .route(
+            "/api/v1/connections/stream",
+            resource(
+                get(
+                    |State(state): App, Extension(id): Id, request: Request| async move {
+                        respond(super::connections_stream(state, &request, &id), id)
+                    },
+                ),
+                &["GET"],
+            ),
+        )
+        .route(
             "/api/v1/connections/{connection_id}",
             resource(
                 delete(

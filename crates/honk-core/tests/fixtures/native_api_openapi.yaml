@@ -4250,6 +4250,60 @@ paths:
                     Retry-After: 1
                     Cache-Control: no-store
                     X-Content-Type-Options: nosniff
+  /api/v1/connections/stream:
+    get:
+      operationId: streamConnections
+      tags:
+        - Connections
+      summary: Stream live connection snapshots over SSE
+      x-permission: observe
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum:
+              - tcp
+              - udp
+              - all
+            default: all
+        - name: src
+          in: query
+          schema:
+            $ref: '#/components/schemas/IpAddress'
+        - $ref: '#/components/parameters/Limit1000'
+        - $ref: '#/components/parameters/Detail'
+        - name: interval_ms
+          in: query
+          schema:
+            type: integer
+            minimum: 200
+            maximum: 60000
+            default: 1000
+      responses:
+        '200':
+          description: Server-sent connection snapshots
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/NoSniff'
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              x-event-data-schemas:
+                stream.ready: '#/components/schemas/StreamReadyEvent'
+                connections.snapshot: '#/components/schemas/ConnectionList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/connections/{connection_id}:
     delete:
       operationId: closeConnection
@@ -10874,6 +10928,10 @@ components:
           enum:
             - cold
             - warm
+        timeout_ms:
+          type: integer
+          minimum: 1
+          maximum: 30000
       allOf:
         - if:
             properties:
@@ -11019,6 +11077,7 @@ components:
         - id
         - flow_id
         - pname
+        - process_path
         - state
         - outbound
         - chain
@@ -11043,6 +11102,10 @@ components:
             - string
             - 'null'
         pname:
+          type:
+            - string
+            - 'null'
+        process_path:
           type:
             - string
             - 'null'

@@ -71,6 +71,15 @@ pub(super) fn validate(request: &ProbeRequest) -> Result<(), ApiError> {
             json!({"field":"transport","allowed":["tcp"]}),
         ));
     }
+    if request
+        .timeout_ms
+        .is_some_and(|ms| ms == 0 || ms > MAX_TIMEOUT_MS)
+    {
+        return Err(unsupported(
+            "Probe timeout_ms must be between 1 and 30000",
+            json!({"field":"timeout_ms","min":1,"max":MAX_TIMEOUT_MS}),
+        ));
+    }
     if let Some(Members::Ids(ids)) = &request.members {
         if ids.is_empty()
             || ids.iter().any(String::is_empty)

@@ -40,8 +40,8 @@ pub use types::{ApiError, ErrorCode};
 use std::collections::{BinaryHeap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::{Extension, Query, Request, State};
 use axum::http::{StatusCode, Uri};
@@ -91,6 +91,56 @@ pub struct NativeState {
     after_generation: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     sample: parking_lot::RwLock<Option<TrafficSummary>>,
     cpu_percent: parking_lot::RwLock<Option<f64>>,
+    connection_rates: parking_lot::RwLock<ConnectionRateSampler>,
+    connection_stream_clients: Arc<AtomicUsize>,
+    stream_shutdown: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct ConnectionRateSampler {
+    previous_at: Option<Instant>,
+    previous_bytes: HashMap<String, (u64, u64)>,
+    rates: HashMap<String, (u64, u64)>,
+}
+
+impl ConnectionRateSampler {
+    fn sample(&mut self, tracker: &ConnectionTracker, now: Instant) {
+        let mut current_bytes = HashMap::new();
+        tracker.visit(|entry| {
+            current_bytes.insert(
+                entry.id.clone(),
+                (
+                    entry.upload.load(Ordering::Relaxed),
+                    entry.download.load(Ordering::Relaxed),
+                ),
+            );
+        });
+        let mut next_rates = HashMap::new();
+        if let Some(elapsed) = self
+            .previous_at
+            .and_then(|previous| now.checked_duration_since(previous))
+            .filter(|elapsed| !elapsed.is_zero())
+        {
+            let elapsed_nanos = elapsed.as_nanos();
+            let rate = |bytes: u64| {
+                u64::try_from(u128::from(bytes) * 1_000_000_000 / elapsed_nanos).unwrap_or(u64::MAX)
+            };
+            for (id, &(up, down)) in &current_bytes {
+                if let Some(&(prev_up, prev_down)) = self.previous_bytes.get(id) {
+                    next_rates.insert(
+                        id.clone(),
+                        (
+                            rate(up.saturating_sub(prev_up)),
+                            rate(down.saturating_sub(prev_down)),
+                        ),
+                    );
+                }
+            }
+        }
+        self.previous_at = Some(now);
+        self.previous_bytes = current_bytes;
+        self.rates = next_rates;
+    }
 }
 
 impl NativeState {
@@ -208,7 +258,18 @@ impl NativeState {
             healthy: control.datapath_health_handle(),
             sample: parking_lot::RwLock::new(None),
             cpu_percent: parking_lot::RwLock::new(None),
+            connection_rates: parking_lot::RwLock::new(ConnectionRateSampler::default()),
+            connection_stream_clients: Arc::new(AtomicUsize::new(0)),
+            stream_shutdown: watch::channel(false).0,
         })
+    }
+
+    pub(super) fn sample_connection_rates(&self, now: Instant) {
+        self.connection_rates.write().sample(&self.tracker, now);
+    }
+
+    pub(super) fn shutdown_streams(&self) {
+        let _ = self.stream_shutdown.send(true);
     }
 
     /// Who owns the operations this listener's callers start: the administrator when a credential protects the
@@ -529,10 +590,12 @@ fn connection(state: &NativeState, entry: &ConnectionEntry, full: bool) -> Conne
         .native_flow_id
         .as_deref()
         .and_then(|id| state.observation.core.flows.connection_evidence(id));
+    let rates = state.connection_rates.read().rates.get(&entry.id).copied();
     Connection {
         id: entry.id.clone(),
         flow_id: entry.native_flow_id.clone(),
         pname: entry.process.clone(),
+        process_path: entry.process_path.clone(),
         state: "active",
         src: full.then(|| entry.source.clone()),
         dst: full.then(|| entry.destination.clone()),
@@ -560,35 +623,55 @@ fn connection(state: &NativeState, entry: &ConnectionEntry, full: bool) -> Conne
         observed_by: "userspace",
         upload_bytes: Some(entry.upload.load(Ordering::Relaxed).to_string()),
         download_bytes: Some(entry.download.load(Ordering::Relaxed).to_string()),
-        upload_bytes_per_second: None,
-        download_bytes_per_second: None,
+        upload_bytes_per_second: rates.map(|(up, _)| up.to_string()),
+        download_bytes_per_second: rates.map(|(_, down)| down.to_string()),
     }
 }
 
-fn connections(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
-    let query = parse_query(uri, &["type", "src", "limit", "detail"], id)?;
-    let full = full_detail(&query, id)?;
-    let kind = query.get("type").map(String::as_str).unwrap_or("all");
-    if !matches!(kind, "all" | "tcp" | "udp") {
-        return Err(invalid_query(id));
+struct ConnectionsFilter {
+    full: bool,
+    kind: String,
+    source: Option<IpAddr>,
+    limit: usize,
+}
+
+impl ConnectionsFilter {
+    fn from_query(query: &HashMap<String, String>, id: &RequestId) -> Result<Self, ApiError> {
+        let full = full_detail(query, id)?;
+        let kind = query.get("type").map(String::as_str).unwrap_or("all");
+        if !matches!(kind, "all" | "tcp" | "udp") {
+            return Err(invalid_query(id));
+        }
+        let source = query
+            .get("src")
+            .map(|value| value.parse::<IpAddr>().map(|ip| ip.to_canonical()))
+            .transpose()
+            .map_err(|_| invalid_query(id))?;
+        let limit = pages::limit(query, id)?;
+        Ok(Self {
+            full,
+            kind: kind.to_owned(),
+            source,
+            limit,
+        })
     }
-    let source = query
-        .get("src")
-        .map(|value| value.parse::<IpAddr>().map(|ip| ip.to_canonical()))
-        .transpose()
-        .map_err(|_| invalid_query(id))?;
-    let limit = pages::limit(&query, id)?;
+}
+
+fn snapshot_connections_json(
+    state: &NativeState,
+    filter: &ConnectionsFilter,
+) -> Result<serde_json::Value, ApiError> {
     let mut total_tcp = 0;
     let mut total_udp = 0;
-    let mut selected: BinaryHeap<Candidate> = BinaryHeap::with_capacity(limit);
+    let mut selected: BinaryHeap<Candidate> = BinaryHeap::with_capacity(filter.limit);
     state.tracker.visit(|entry| {
         let tcp = match entry.network.as_str() {
             "tcp" => true,
             "udp" => false,
             _ => return,
         };
-        if (kind != "all" && kind != entry.network)
-            || source.is_some_and(|ip| {
+        if (filter.kind != "all" && filter.kind != entry.network)
+            || filter.source.is_some_and(|ip| {
                 entry
                     .source
                     .parse::<SocketAddr>()
@@ -604,7 +687,7 @@ fn connections(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respons
         } else {
             total_udp += 1;
         }
-        if selected.len() == limit {
+        if selected.len() == filter.limit {
             let worst = selected.peek().expect("nonzero limit");
             if entry.start_time < worst.observed
                 || (entry.start_time == worst.observed && entry.id >= worst.value.id)
@@ -616,7 +699,7 @@ fn connections(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respons
         selected.push(Candidate {
             observed: entry.start_time,
             tcp,
-            value: connection(state, entry, full),
+            value: connection(state, entry, filter.full),
         });
     });
     let truncated = total_tcp + total_udp > selected.len() as u64;
@@ -639,11 +722,163 @@ fn connections(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respons
         total_tcp,
         total_udp,
     };
-    Ok(Json(config::administrative_projection(
-        state,
-        serde_json::json!(response),
-    )?)
-    .into_response())
+    config::administrative_projection(state, serde_json::json!(response))
+}
+
+fn connections(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
+    let query = parse_query(uri, &["type", "src", "limit", "detail"], id)?;
+    let filter = ConnectionsFilter::from_query(&query, id)?;
+    Ok(Json(snapshot_connections_json(state, &filter)?).into_response())
+}
+
+const MAX_CONNECTION_STREAMS: usize = 16;
+const MIN_CONNECTION_STREAM_INTERVAL_MS: u64 = 200;
+const MAX_CONNECTION_STREAM_INTERVAL_MS: u64 = 60_000;
+const DEFAULT_CONNECTION_STREAM_INTERVAL_MS: u64 = 1_000;
+
+struct ConnectionStreamGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnectionStreamGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_connection_stream(
+    clients: &Arc<AtomicUsize>,
+    id: &RequestId,
+) -> Result<ConnectionStreamGuard, ApiError> {
+    let mut current = clients.load(Ordering::Acquire);
+    loop {
+        if current >= MAX_CONNECTION_STREAMS {
+            return Err(error(
+                StatusCode::TOO_MANY_REQUESTS,
+                ErrorCode::RateLimited,
+                "Too many connection stream subscribers",
+                id,
+            ));
+        }
+        match clients.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Ok(ConnectionStreamGuard(Arc::clone(clients))),
+            Err(observed) => current = observed,
+        }
+    }
+}
+
+fn sse_frame(event: &str, payload: &serde_json::Value) -> bytes::Bytes {
+    let json = serde_json::to_string(payload).expect("SSE payload is serializable");
+    bytes::Bytes::from(format!("event: {event}\ndata: {json}\n\n"))
+}
+
+struct ConnectionStreamState {
+    _guard: ConnectionStreamGuard,
+    state: Arc<NativeState>,
+    filter: ConnectionsFilter,
+    stop: watch::Receiver<bool>,
+    tick: tokio::time::Interval,
+    heartbeat: tokio::time::Interval,
+    pending: std::collections::VecDeque<bytes::Bytes>,
+}
+
+fn connections_stream(
+    state: Arc<NativeState>,
+    request: &Request,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    if !events::http::accepts_events(request.headers()) {
+        return Err(invalid_query(id));
+    }
+    let query = parse_query(
+        request.uri(),
+        &["type", "src", "limit", "detail", "interval_ms"],
+        id,
+    )?;
+    let filter = ConnectionsFilter::from_query(&query, id)?;
+    let interval_ms = match query.get("interval_ms") {
+        Some(raw) => {
+            let value = raw.parse::<u64>().map_err(|_| invalid_query(id))?;
+            if !(MIN_CONNECTION_STREAM_INTERVAL_MS..=MAX_CONNECTION_STREAM_INTERVAL_MS)
+                .contains(&value)
+            {
+                return Err(invalid_query(id));
+            }
+            value
+        }
+        None => DEFAULT_CONNECTION_STREAM_INTERVAL_MS,
+    };
+    let guard = try_acquire_connection_stream(&state.connection_stream_clients, id)?;
+    let ready = sse_frame(
+        "stream.ready",
+        &serde_json::json!({
+            "instance_id": state.instance_id,
+            "observed_at": timestamp(SystemTime::now()),
+        }),
+    );
+    let initial = snapshot_connections_json(&state, &filter)?;
+    let initial_frame = sse_frame("connections.snapshot", &initial);
+    let stop = state.stream_shutdown.subscribe();
+    let interval = Duration::from_millis(interval_ms);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(15),
+        Duration::from_secs(15),
+    );
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut pending = std::collections::VecDeque::with_capacity(2);
+    pending.push_back(ready);
+    pending.push_back(initial_frame);
+    let stream = futures::stream::unfold(
+        ConnectionStreamState {
+            _guard: guard,
+            state,
+            filter,
+            stop,
+            tick,
+            heartbeat,
+            pending,
+        },
+        |mut s| async move {
+            if *s.stop.borrow() {
+                return None;
+            }
+            if let Some(frame) = s.pending.pop_front() {
+                return Some((Ok::<_, std::convert::Infallible>(frame), s));
+            }
+            tokio::select! {
+                biased;
+                _ = s.stop.changed() => None,
+                _ = s.tick.tick() => {
+                    let snapshot = snapshot_connections_json(&s.state, &s.filter).ok()?;
+                    Some((Ok(sse_frame("connections.snapshot", &snapshot)), s))
+                }
+                _ = s.heartbeat.tick() => {
+                    Some((Ok(bytes::Bytes::from_static(b": keepalive\n\n")), s))
+                }
+            }
+        },
+    );
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "text/event-stream"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (
+                axum::http::header::HeaderName::from_static("x-content-type-options"),
+                "nosniff",
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-accel-buffering"),
+                "no",
+            ),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -1519,5 +1754,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stray_bearer.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn connection_rate_sampler_computes_rates_and_prunes_closed() {
+        let tracker = ConnectionTracker::new();
+        tracker.enable_native();
+        let up = Arc::new(std::sync::atomic::AtomicU64::new(100));
+        let down = Arc::new(std::sync::atomic::AtomicU64::new(200));
+        tracker.register(ConnectionEntry {
+            id: "c1".into(),
+            source: "127.0.0.1:1000".into(),
+            destination: "1.1.1.1:443".into(),
+            proxy: "direct".into(),
+            routed_outbound: Some("direct".into()),
+            native_flow_id: None,
+            rule: "Match".into(),
+            rule_payload: String::new(),
+            chains: Vec::new(),
+            upload: Arc::clone(&up),
+            download: Arc::clone(&down),
+            start_time: Instant::now(),
+            domain: None,
+            network: "tcp".into(),
+            process: None,
+            process_path: Some("/usr/bin/curl".into()),
+        });
+
+        let mut sampler = super::ConnectionRateSampler::default();
+        let t0 = Instant::now();
+        sampler.sample(&tracker, t0);
+        assert!(!sampler.rates.contains_key("c1"));
+
+        up.fetch_add(1_000, Ordering::Relaxed);
+        down.fetch_add(4_000, Ordering::Relaxed);
+        let t1 = t0 + Duration::from_secs(2);
+        sampler.sample(&tracker, t1);
+        assert_eq!(sampler.rates.get("c1").copied(), Some((500, 2_000)));
+
+        tracker.remove("c1");
+        sampler.sample(&tracker, t1 + Duration::from_secs(1));
+        assert!(sampler.rates.is_empty());
+        assert!(sampler.previous_bytes.is_empty());
     }
 }

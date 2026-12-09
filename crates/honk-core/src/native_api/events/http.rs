@@ -78,7 +78,7 @@ pub(in crate::native_api) fn request_cursor(
     Ok(cursor)
 }
 
-fn accepts_events(headers: &HeaderMap) -> bool {
+pub(in crate::native_api) fn accepts_events(headers: &HeaderMap) -> bool {
     if !headers.contains_key(header::ACCEPT) {
         return true;
     }

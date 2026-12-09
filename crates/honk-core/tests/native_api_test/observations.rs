@@ -55,6 +55,7 @@ async fn connections_filter_before_combined_limit_and_preserve_full_width_live_b
     ] {
         assert_eq!(row.get(key), Some(&Value::Null), "{key}");
     }
+    assert_eq!(row["process_path"], "/private/process/path");
     assert_eq!(row["outbound"], "routed-group");
     assert_eq!(row["chain"], json!([]));
     assert_eq!(row["chain_source"], "unknown");
@@ -931,5 +932,47 @@ async fn x_honk_datapath_diagnostics_discovery_and_detail_modes() {
         .unwrap();
     error_response(bad, StatusCode::BAD_REQUEST, "invalid_request").await;
 
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn connections_stream_emits_ready_and_snapshots_with_process_path() {
+    let app = TestApp::new(|_| {}).await;
+    let tracker = app.control.connection_tracker();
+    let mut item = entry("stream-conn", "tcp", "192.0.2.10:5000", Instant::now());
+    item.process = Some("curl".into());
+    item.process_path = Some("/usr/bin/curl".into());
+    tracker.register(item);
+    tracker.update_bytes("stream-conn", 123, 456);
+
+    let mut resp = app
+        .get("/api/v1/connections/stream?detail=full&interval_ms=200")
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut pending = String::new();
+    let (kind, _, _) = next_event(&mut resp, &mut pending).await;
+    assert_eq!(kind, "stream.ready");
+    let (kind, _, snapshot) = next_event(&mut resp, &mut pending).await;
+    assert_eq!(kind, "connections.snapshot");
+    let tcp = snapshot["tcp"].as_array().unwrap();
+    assert_eq!(tcp.len(), 1);
+    assert_eq!(tcp[0]["id"], "stream-conn");
+    assert_eq!(tcp[0]["pname"], "curl");
+    assert_eq!(tcp[0]["process_path"], "/usr/bin/curl");
+    assert_eq!(tcp[0]["upload_bytes"], "123");
+    assert_eq!(tcp[0]["download_bytes"], "456");
+
+    let bad_interval = app
+        .get("/api/v1/connections/stream?interval_ms=50")
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    error_response(bad_interval, StatusCode::BAD_REQUEST, "invalid_request").await;
+
+    drop(resp);
     app.shutdown().await;
 }

@@ -36,6 +36,7 @@ pub(super) async fn sample_traffic(state: Arc<NativeState>, mut stop: watch::Rec
                 reconcile_kernel_trace(&state, &mut trace_failing).await;
                 state.observation.core.flows.maintain();
                 let now = Instant::now();
+                state.sample_connection_rates(now);
                 let totals = state.stats.traffic_totals();
                 let rates = previous.and_then(|(instant, old)| {
                     let elapsed = now.duration_since(instant);
@@ -491,6 +492,7 @@ async fn supervise(
     observation.settings.shutdown(&observation);
     observation.logs.shutdown();
     observation.events.shutdown();
+    state.shutdown_streams();
     let _ = sampler_stop.send(true);
     if sampler_running {
         let _ = sampler.await;

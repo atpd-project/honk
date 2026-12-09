@@ -277,3 +277,29 @@ async fn probe_request_has_no_purpose_because_the_kind_fixes_it() {
     stop.send(true).unwrap();
     worker.await.unwrap();
 }
+
+#[test]
+fn probe_request_validates_timeout_ms_bounds() {
+    let mut input = request(
+        json!({"type":"node","node_id":"node"}),
+        "http",
+        json!(["tcp"]),
+        "ipv4",
+    );
+    input["timeout_ms"] = json!(5_000);
+    let parsed: ProbeRequest = serde_json::from_value(input.clone()).unwrap();
+    assert!(planning::validate(&parsed).is_ok());
+
+    for invalid_timeout in [json!(0), json!(30_001)] {
+        input["timeout_ms"] = invalid_timeout;
+        let parsed: ProbeRequest = serde_json::from_value(input.clone()).unwrap();
+        let err = planning::validate(&parsed).unwrap_err();
+        assert_eq!(
+            err.into_response().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    input["timeout_ms"] = Value::Null;
+    assert!(serde_json::from_value::<ProbeRequest>(input).is_err());
+}

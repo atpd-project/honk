@@ -53,6 +53,7 @@ const MAX_RESULTS: usize = 256;
 const MAX_ACTIVE: usize = 4;
 const MAX_QUEUED: usize = 16;
 const DEADLINE: Duration = Duration::from_secs(30);
+pub(super) const MAX_TIMEOUT_MS: u64 = 30_000;
 
 /// Operation error for an admitted job that ended before measurement.
 type Unmeasured = (&'static str, &'static str);
@@ -154,11 +155,18 @@ struct ProbeRequest {
     warmth: Warmth,
     #[serde(default, deserialize_with = "present_members")]
     members: Option<Members>,
+    #[serde(default, deserialize_with = "present_timeout_ms")]
+    timeout_ms: Option<u64>,
 }
 fn present_members<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Members>, D::Error> {
     Members::deserialize(deserializer).map(Some)
+}
+fn present_timeout_ms<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -522,7 +530,7 @@ pub(super) async fn create(
     request: Request,
     id: &RequestId,
 ) -> Result<Response, ApiError> {
-    let deadline = Instant::now() + DEADLINE;
+    let admission_deadline = Instant::now() + DEADLINE;
     parse_query(request.uri(), &[], id)?;
     let key = config::request_header(&request, "idempotency-key")?.map(str::to_owned);
     config::json_type(&request)?;
@@ -531,6 +539,10 @@ pub(super) async fn create(
     let bytes = super::body::buffered(request.into_body()).await;
     let request: ProbeRequest = super::body::decode(&bytes, invalid)?;
     planning::validate(&request)?;
+    let timeout = request
+        .timeout_ms
+        .map(Duration::from_millis)
+        .unwrap_or(DEADLINE);
     let reservation = service.operations.reserve(
         state.principal(),
         "POST",
@@ -553,7 +565,7 @@ pub(super) async fn create(
             Ok(plan)
         };
         let result = if let Some(cancel) = &guard.cancel {
-            wire::bounded(deadline, cancel.clone(), preparation)
+            wire::bounded(admission_deadline, cancel.clone(), preparation)
                 .await
                 .unwrap_or_else(|_| Err(unavailable()))
         } else {
@@ -563,7 +575,7 @@ pub(super) async fn create(
             Ok(plan) => service.enqueue(Job {
                 reservation,
                 plan,
-                deadline,
+                deadline: Instant::now() + timeout,
             })?,
             Err(error) => {
                 service.operations.reject(&operation_id, error.clone());

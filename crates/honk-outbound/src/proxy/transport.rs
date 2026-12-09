@@ -185,12 +185,12 @@ pub(crate) async fn maybe_tls_wrap_with_alpn(
         return wrap_carrier_security_with_alpn(node, masked, tls, true, connect_timeout, true)
             .await;
     }
-    match maybe_tls_wrap_concrete(node, tcp, connect_timeout).await? {
-        MaybeTls::Tls(stream) => {
-            let alpn = stream.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
+    match maybe_tls_wrap_fast(node, tcp, connect_timeout).await? {
+        (MaybeFastTls::Fast(stream), alpn) => Ok((Box::new(stream), alpn)),
+        (MaybeFastTls::Tls(stream), alpn) => {
             Ok((Box::new(crate::tls::TlsBatchStream::new(stream)), alpn))
         }
-        MaybeTls::Plain(stream) => Ok((stream, None)),
+        (MaybeFastTls::Plain(stream), _) => Ok((stream, None)),
     }
 }
 
@@ -200,6 +200,41 @@ pub(crate) async fn maybe_tls_wrap_with_alpn(
 pub(crate) enum MaybeTls {
     Tls(crate::tls::TlsStream<ObservedTcp>),
     Plain(Box<ObservedTcp>),
+}
+
+/// Non-Vision concrete TCP/TLS stream that uses [`crate::tls::FastTlsStream`]
+/// for standard TLS connections while keeping REALITY on BoringSSL.
+pub(crate) enum MaybeFastTls {
+    Fast(crate::tls::FastTlsStream),
+    Tls(crate::tls::TlsStream<ObservedTcp>),
+    Plain(Box<ObservedTcp>),
+}
+
+pub(crate) async fn maybe_tls_wrap_fast(
+    node: &Node,
+    tcp: Option<TcpStream>,
+    connect_timeout: std::time::Duration,
+) -> anyhow::Result<(MaybeFastTls, Option<Vec<u8>>)> {
+    let tls = node.tls().unwrap();
+    if !tls.enabled || crate::reality::parse_reality_config(node)?.is_some() || node.is_xhttp() {
+        return match maybe_tls_wrap_concrete(node, tcp, connect_timeout).await? {
+            MaybeTls::Tls(stream) => {
+                let alpn = stream.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
+                Ok((MaybeFastTls::Tls(stream), alpn))
+            }
+            MaybeTls::Plain(stream) => Ok((MaybeFastTls::Plain(stream), None)),
+        };
+    }
+    validate_stream_options(node)?;
+    let tcp = connect_observed_tcp(node, tcp, connect_timeout).await?;
+    let connector = crate::tls::build_connector(node)?;
+    let server_name = node.tls_server_name();
+    let (mut fast, alpn) = connector.connect_fast(&server_name, tcp).await?;
+    fast.get_mut().activate();
+    crate::runtime::flow_observation::milestone(
+        crate::runtime::flow_observation::Milestone::TransportReady,
+    );
+    Ok((MaybeFastTls::Fast(fast), alpn))
 }
 
 /// Run the protocol validator when the node sets a TLS ALPN or WebSocket

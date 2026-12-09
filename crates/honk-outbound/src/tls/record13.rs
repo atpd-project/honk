@@ -1,0 +1,1104 @@
+//! Post-handshake TLS 1.3 record layer backed directly by BoringSSL `EVP_AEAD`.
+//!
+//! BoringSSL performs the full TLS handshake (preserving Chrome uTLS, ECH,
+//! ALPN, certificate verification, and pin checks). Once a TLS 1.3 handshake
+//! completes on an exact record boundary, ownership of the underlying
+//! `ObservedTcp` is reclaimed via `SslStream::into_inner()` and subsequent
+//! application records are encrypted/decrypted directly in Rust with
+//! `boring::aead::AeadCtx` — eliminating per-poll `Waker::clone`, BoringSSL
+//! BIO callback round-trips, and `ObservedTcp::stage` copies.
+//!
+//! TLS 1.2 or unsupported cipher suites fall back transparently to BoringSSL.
+
+use std::io;
+use std::pin::Pin;
+use std::sync::{LazyLock, Mutex};
+use std::task::{Context, Poll, Waker};
+
+use boring::aead::{AeadCtx, Algorithm};
+use boring::ex_data::Index;
+use boring::ssl::{
+    ConnectConfiguration, HandshakeError, MidHandshakeSslStream, Ssl, SslRef, SslVersion,
+};
+use hkdf::Hkdf;
+use sha2::{Sha256, Sha384};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::transport_quality::tcp::ObservedTcp;
+
+const TLS_RECORD_HDR_LEN: usize = 5;
+const TLS_RECORD_MAX_PLAIN: usize = 16 * 1024;
+const TLS_AEAD_TAG_LEN: usize = 16;
+const TLS_RECORD_OVERHEAD: usize = TLS_RECORD_HDR_LEN + 1 + TLS_AEAD_TAG_LEN;
+const TLS_MAX_CIPHERTEXT_LEN: usize = TLS_RECORD_MAX_PLAIN + 256;
+
+const CONTENT_CHANGE_CIPHER_SPEC: u8 = 0x14;
+const CONTENT_ALERT: u8 = 0x15;
+const CONTENT_HANDSHAKE: u8 = 0x16;
+const CONTENT_APPLICATION_DATA: u8 = 0x17;
+
+const HANDSHAKE_NEW_SESSION_TICKET: u8 = 4;
+const HANDSHAKE_KEY_UPDATE: u8 = 24;
+
+const SEND_BATCH_PLAIN: usize = 128 * 1024;
+const SEND_BUF_CAP: usize =
+    256 * 1024 + (256 * 1024 / TLS_RECORD_MAX_PLAIN + 2) * TLS_RECORD_OVERHEAD;
+const RECV_BUF_INIT: usize = 8 * 1024;
+const RECV_BUF_BULK: usize = 128 * 1024 + 4096;
+
+/// Rekey TX proactively well before the RFC 8446 AEAD record limit.
+const TX_REKEY_RECORD_LIMIT: u64 = 1u64 << 23;
+
+#[derive(Clone, Default)]
+pub(super) struct Tls13Secrets {
+    client_traffic_secret_0: Option<Vec<u8>>,
+    server_traffic_secret_0: Option<Vec<u8>>,
+}
+
+static TLS13_SECRETS_INDEX: LazyLock<Index<Ssl, Mutex<Tls13Secrets>>> =
+    LazyLock::new(|| Ssl::new_ex_index().expect("BoringSSL SSL ex_data index"));
+
+/// Installed on shared `SslConnectorBuilder`s. No-op unless the connection
+/// explicitly attached `TLS13_SECRETS_INDEX` via `connect_fast`.
+pub(super) fn capture_tls13_keylog(ssl: &SslRef, line: &str) {
+    let Some(slot) = ssl.ex_data(*TLS13_SECRETS_INDEX) else {
+        return;
+    };
+    let mut parts = line.split_ascii_whitespace();
+    let Some(label) = parts.next() else {
+        return;
+    };
+    let is_client = match label {
+        "CLIENT_TRAFFIC_SECRET_0" => true,
+        "SERVER_TRAFFIC_SECRET_0" => false,
+        _ => return,
+    };
+    let Some(_client_random) = parts.next() else {
+        return;
+    };
+    let Some(secret_hex) = parts.next() else {
+        return;
+    };
+    let Some(secret) = decode_hex(secret_hex) else {
+        return;
+    };
+    if let Ok(mut guard) = slot.lock() {
+        if is_client {
+            guard.client_traffic_secret_0 = Some(secret);
+        } else {
+            guard.server_traffic_secret_0 = Some(secret);
+        }
+    }
+}
+
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    let bytes = hex.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+#[inline]
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tls13Cipher {
+    Aes128GcmSha256,
+    Aes256GcmSha384,
+    ChaCha20Poly1305Sha256,
+}
+
+impl Tls13Cipher {
+    fn from_standard_name(name: &str) -> Option<Self> {
+        match name {
+            "TLS_AES_128_GCM_SHA256" => Some(Self::Aes128GcmSha256),
+            "TLS_AES_256_GCM_SHA384" => Some(Self::Aes256GcmSha384),
+            "TLS_CHACHA20_POLY1305_SHA256" => Some(Self::ChaCha20Poly1305Sha256),
+            _ => None,
+        }
+    }
+
+    fn key_len(self) -> usize {
+        match self {
+            Self::Aes128GcmSha256 => 16,
+            Self::Aes256GcmSha384 | Self::ChaCha20Poly1305Sha256 => 32,
+        }
+    }
+
+    fn secret_len(self) -> usize {
+        match self {
+            Self::Aes128GcmSha256 | Self::ChaCha20Poly1305Sha256 => 32,
+            Self::Aes256GcmSha384 => 48,
+        }
+    }
+
+    fn algorithm(self) -> Algorithm {
+        match self {
+            Self::Aes128GcmSha256 => Algorithm::aes_128_gcm(),
+            Self::Aes256GcmSha384 => Algorithm::aes_256_gcm(),
+            Self::ChaCha20Poly1305Sha256 => Algorithm::chacha20_poly1305(),
+        }
+    }
+
+    fn hkdf_expand_label(self, secret: &[u8], label: &[u8], out: &mut [u8]) -> io::Result<()> {
+        let full_len = 6 + label.len();
+        debug_assert!(full_len <= 255);
+        let mut info = [0u8; 64];
+        let len_bytes = (out.len() as u16).to_be_bytes();
+        info[0] = len_bytes[0];
+        info[1] = len_bytes[1];
+        info[2] = full_len as u8;
+        info[3..9].copy_from_slice(b"tls13 ");
+        info[9..9 + label.len()].copy_from_slice(label);
+        let ctx_idx = 9 + label.len();
+        info[ctx_idx] = 0; // empty context
+        let info_slice = &info[..=ctx_idx];
+
+        let ok = match self {
+            Self::Aes128GcmSha256 | Self::ChaCha20Poly1305Sha256 => {
+                Hkdf::<Sha256>::from_prk(secret)
+                    .ok()
+                    .and_then(|hk| hk.expand(info_slice, out).ok())
+                    .is_some()
+            }
+            Self::Aes256GcmSha384 => Hkdf::<Sha384>::from_prk(secret)
+                .ok()
+                .and_then(|hk| hk.expand(info_slice, out).ok())
+                .is_some(),
+        };
+        if !ok {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "TLS 1.3 HKDF-Expand-Label failed",
+            ));
+        }
+        Ok(())
+    }
+
+    fn derive_traffic_keys(self, secret: &[u8]) -> io::Result<(AeadCtx, [u8; 12])> {
+        let mut key = [0u8; 32];
+        let key_len = self.key_len();
+        self.hkdf_expand_label(secret, b"key", &mut key[..key_len])?;
+        let mut iv = [0u8; 12];
+        self.hkdf_expand_label(secret, b"iv", &mut iv)?;
+        let ctx = AeadCtx::new_default_tag(&self.algorithm(), &key[..key_len])
+            .map_err(|e| io::Error::other(format!("BoringSSL AEAD init failed: {e}")))?;
+        Ok((ctx, iv))
+    }
+
+    fn next_traffic_secret(self, secret: &[u8]) -> io::Result<Vec<u8>> {
+        let mut next = vec![0u8; self.secret_len()];
+        self.hkdf_expand_label(secret, b"traffic upd", &mut next)?;
+        Ok(next)
+    }
+}
+
+/// Safe async-to-sync BIO bridge used during the BoringSSL handshake (and for
+/// TLS 1.2 fallback). While `cap_records` is true, reads are bounded to exact
+/// 5-byte TLS record headers and record bodies so BoringSSL's internal
+/// `read_buffer` never over-reads past `ServerFinished`.
+pub(super) struct ExactRecordBridge<S> {
+    stream: S,
+    waker: Option<Waker>,
+    cap_records: bool,
+    hdr: [u8; TLS_RECORD_HDR_LEN],
+    hdr_pos: usize,
+    rec_rem: usize,
+}
+
+impl<S> ExactRecordBridge<S> {
+    fn new(stream: S) -> Self {
+        Self {
+            stream,
+            waker: None,
+            cap_records: true,
+            hdr: [0u8; TLS_RECORD_HDR_LEN],
+            hdr_pos: 0,
+            rec_rem: 0,
+        }
+    }
+
+    fn at_record_boundary(&self) -> bool {
+        self.hdr_pos == 0 && self.rec_rem == 0
+    }
+
+    fn disable_record_cap(&mut self) {
+        self.cap_records = false;
+    }
+
+    fn into_inner(self) -> S {
+        self.stream
+    }
+}
+
+impl<S: AsyncRead + Unpin> io::Read for ExactRecordBridge<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let waker = self
+            .waker
+            .as_ref()
+            .expect("BUG: missing waker in ExactRecordBridge");
+        let mut cx = Context::from_waker(waker);
+
+        let max_len = if !self.cap_records {
+            buf.len()
+        } else if self.rec_rem > 0 {
+            buf.len().min(self.rec_rem)
+        } else {
+            buf.len().min(TLS_RECORD_HDR_LEN - self.hdr_pos)
+        };
+        let mut rb = ReadBuf::new(&mut buf[..max_len]);
+        match Pin::new(&mut self.stream).poll_read(&mut cx, &mut rb) {
+            Poll::Ready(Ok(())) => {
+                let n = rb.filled().len();
+                if self.cap_records && n > 0 {
+                    if self.rec_rem > 0 {
+                        self.rec_rem -= n;
+                    } else {
+                        self.hdr[self.hdr_pos..self.hdr_pos + n].copy_from_slice(&buf[..n]);
+                        self.hdr_pos += n;
+                        if self.hdr_pos == TLS_RECORD_HDR_LEN {
+                            self.rec_rem = u16::from_be_bytes([self.hdr[3], self.hdr[4]]) as usize;
+                            self.hdr_pos = 0;
+                        }
+                    }
+                }
+                Ok(n)
+            }
+            Poll::Ready(Err(e)) => Err(e),
+            Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let waker = self
+            .waker
+            .as_ref()
+            .expect("BUG: missing waker in ExactRecordBridge");
+        let mut cx = Context::from_waker(waker);
+        match Pin::new(&mut self.stream).poll_write(&mut cx, buf) {
+            Poll::Ready(r) => r,
+            Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let waker = self
+            .waker
+            .as_ref()
+            .expect("BUG: missing waker in ExactRecordBridge");
+        let mut cx = Context::from_waker(waker);
+        match Pin::new(&mut self.stream).poll_flush(&mut cx) {
+            Poll::Ready(r) => r,
+            Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        }
+    }
+}
+
+struct ExactHandshakeFuture<S>(Option<MidHandshakeSslStream<ExactRecordBridge<S>>>);
+
+impl<S: AsyncRead + AsyncWrite + Unpin> std::future::Future for ExactHandshakeFuture<S> {
+    type Output =
+        Result<boring::ssl::SslStream<ExactRecordBridge<S>>, HandshakeError<ExactRecordBridge<S>>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut mid = self.0.take().expect("future polled after completion");
+        mid.get_mut().waker = Some(cx.waker().clone());
+        mid.ssl_mut().set_task_waker(Some(cx.waker().clone()));
+        match mid.handshake() {
+            Ok(mut stream) => {
+                stream.get_mut().waker = None;
+                stream.ssl_mut().set_task_waker(None);
+                Poll::Ready(Ok(stream))
+            }
+            Err(HandshakeError::WouldBlock(mut mid)) => {
+                mid.get_mut().waker = None;
+                mid.ssl_mut().set_task_waker(None);
+                self.0 = Some(mid);
+                Poll::Pending
+            }
+            Err(HandshakeError::Failure(mut mid)) => {
+                mid.get_mut().waker = None;
+                mid.ssl_mut().set_task_waker(None);
+                Poll::Ready(Err(HandshakeError::Failure(mid)))
+            }
+            Err(err @ HandshakeError::SetupFailure(_)) => Poll::Ready(Err(err)),
+        }
+    }
+}
+
+/// Fallback stream when a connection negotiates TLS 1.2 or an unsupported suite.
+pub(crate) struct FallbackBoringStream(boring::ssl::SslStream<ExactRecordBridge<ObservedTcp>>);
+
+impl std::fmt::Debug for FallbackBoringStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FallbackBoringStream")
+            .finish_non_exhaustive()
+    }
+}
+
+impl FallbackBoringStream {
+    pub(crate) fn get_ref(&self) -> &ObservedTcp {
+        &self.0.get_ref().stream
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut ObservedTcp {
+        &mut self.0.get_mut().stream
+    }
+}
+
+#[inline]
+fn cvt_io<T>(r: io::Result<T>) -> Poll<io::Result<T>> {
+    match r {
+        Ok(v) => Poll::Ready(Ok(v)),
+        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
+        Err(e) => Poll::Ready(Err(e)),
+    }
+}
+
+impl AsyncRead for FallbackBoringStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        use std::io::Read as _;
+        self.0.get_mut().waker = Some(cx.waker().clone());
+        let dst = buf.initialize_unfilled();
+        let res = self.0.read(dst);
+        self.0.get_mut().waker = None;
+        match cvt_io(res) {
+            Poll::Ready(Ok(n)) => {
+                buf.advance(n);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl AsyncWrite for FallbackBoringStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        use std::io::Write as _;
+        self.0.get_mut().waker = Some(cx.waker().clone());
+        let res = self.0.write(buf);
+        self.0.get_mut().waker = None;
+        cvt_io(res)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        use std::io::Write as _;
+        self.0.get_mut().waker = Some(cx.waker().clone());
+        let res = self.0.flush();
+        self.0.get_mut().waker = None;
+        cvt_io(res)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        use boring::ssl::{ErrorCode, ShutdownResult};
+        self.0.get_mut().waker = Some(cx.waker().clone());
+        let res = self.0.shutdown();
+        self.0.get_mut().waker = None;
+        match res {
+            Ok(ShutdownResult::Sent | ShutdownResult::Received) => {}
+            Err(ref e) if e.code() == ErrorCode::ZERO_RETURN => {}
+            Err(ref e) if e.code() == ErrorCode::WANT_READ || e.code() == ErrorCode::WANT_WRITE => {
+                return Poll::Pending;
+            }
+            Err(e) => {
+                return Poll::Ready(Err(e.into_io_error().unwrap_or_else(io::Error::other)));
+            }
+        }
+        Pin::new(&mut self.0.get_mut().stream).poll_shutdown(cx)
+    }
+}
+
+/// Pure-Rust TLS 1.3 record stream over an arbitrary `AsyncRead + AsyncWrite`,
+/// using BoringSSL `EVP_AEAD` directly with zero BIO callbacks or `Waker::clone`.
+pub(crate) struct Tls13RecordStream<S> {
+    inner: S,
+    cipher: Tls13Cipher,
+    tx_secret: Vec<u8>,
+    tx_aead: AeadCtx,
+    tx_iv: [u8; 12],
+    tx_seq: u64,
+    rx_secret: Vec<u8>,
+    rx_aead: AeadCtx,
+    rx_iv: [u8; 12],
+    rx_seq: u64,
+    send_buf: Vec<u8>,
+    send_off: usize,
+    recv_buf: Vec<u8>,
+    rx_off: usize,
+    rx_len: usize,
+    plain_off: usize,
+    plain_end: usize,
+    eof: bool,
+    close_notify_queued: bool,
+}
+
+impl<S> std::fmt::Debug for Tls13RecordStream<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tls13RecordStream")
+            .field("cipher", &self.cipher)
+            .field("tx_seq", &self.tx_seq)
+            .field("rx_seq", &self.rx_seq)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S> Tls13RecordStream<S> {
+    fn new(
+        inner: S,
+        cipher: Tls13Cipher,
+        tx_secret: Vec<u8>,
+        rx_secret: Vec<u8>,
+    ) -> io::Result<Self> {
+        let (tx_aead, tx_iv) = cipher.derive_traffic_keys(&tx_secret)?;
+        let (rx_aead, rx_iv) = cipher.derive_traffic_keys(&rx_secret)?;
+        Ok(Self {
+            inner,
+            cipher,
+            tx_secret,
+            tx_aead,
+            tx_iv,
+            tx_seq: 0,
+            rx_secret,
+            rx_aead,
+            rx_iv,
+            rx_seq: 0,
+            send_buf: Vec::new(),
+            send_off: 0,
+            recv_buf: Vec::new(),
+            rx_off: 0,
+            rx_len: 0,
+            plain_off: 0,
+            plain_end: 0,
+            eof: false,
+            close_notify_queued: false,
+        })
+    }
+
+    pub(crate) fn get_ref(&self) -> &S {
+        &self.inner
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut S {
+        &mut self.inner
+    }
+
+    #[inline]
+    fn make_nonce(iv: &[u8; 12], seq: u64) -> [u8; 12] {
+        let mut nonce = *iv;
+        let seq_bytes = seq.to_be_bytes();
+        for i in 0..8 {
+            nonce[4 + i] ^= seq_bytes[i];
+        }
+        nonce
+    }
+
+    fn rekey_tx(&mut self) -> io::Result<()> {
+        let next = self.cipher.next_traffic_secret(&self.tx_secret)?;
+        let (aead, iv) = self.cipher.derive_traffic_keys(&next)?;
+        self.tx_secret = next;
+        self.tx_aead = aead;
+        self.tx_iv = iv;
+        self.tx_seq = 0;
+        Ok(())
+    }
+
+    fn rekey_rx(&mut self) -> io::Result<()> {
+        let next = self.cipher.next_traffic_secret(&self.rx_secret)?;
+        let (aead, iv) = self.cipher.derive_traffic_keys(&next)?;
+        self.rx_secret = next;
+        self.rx_aead = aead;
+        self.rx_iv = iv;
+        self.rx_seq = 0;
+        Ok(())
+    }
+
+    /// Seal one TLS 1.3 record (`<= TLS_RECORD_MAX_PLAIN`) directly into `send_buf`.
+    fn seal_record_into(&mut self, content_type: u8, payload: &[u8]) -> io::Result<()> {
+        debug_assert!(payload.len() <= TLS_RECORD_MAX_PLAIN);
+        let cipher_len = payload.len() + 1 + TLS_AEAD_TAG_LEN;
+        let hdr = [
+            CONTENT_APPLICATION_DATA,
+            0x03,
+            0x03,
+            (cipher_len >> 8) as u8,
+            cipher_len as u8,
+        ];
+        let nonce = Self::make_nonce(&self.tx_iv, self.tx_seq);
+        self.tx_seq += 1;
+
+        let needed = TLS_RECORD_HDR_LEN + cipher_len;
+        if self.send_buf.capacity() - self.send_buf.len() < needed {
+            let target = (self.send_buf.len() + needed).max(if payload.len() > 4096 {
+                SEND_BUF_CAP
+            } else {
+                4096
+            });
+            self.send_buf.reserve(target - self.send_buf.len());
+        }
+        let start = self.send_buf.len();
+        self.send_buf.extend_from_slice(&hdr);
+        let payload_start = self.send_buf.len();
+        self.send_buf.extend_from_slice(payload);
+        let tag_start = self.send_buf.len();
+        self.send_buf.resize(tag_start + 1 + TLS_AEAD_TAG_LEN, 0);
+
+        let (before_tag, tag_out) = self.send_buf[payload_start..].split_at_mut(payload.len());
+        let content_byte = [content_type];
+        if self
+            .tx_aead
+            .seal_scatter(&nonce, before_tag, tag_out, Some(&content_byte), &hdr)
+            .is_err()
+        {
+            self.send_buf.truncate(start);
+            return Err(io::Error::other("TLS 1.3 record seal failed"));
+        }
+        Ok(())
+    }
+
+    fn queue_key_update_and_rekey_tx(&mut self) -> io::Result<()> {
+        // RFC 8446 §4.6.3: KeyUpdate { update_not_requested(0) }
+        self.seal_record_into(CONTENT_HANDSHAKE, &[HANDSHAKE_KEY_UPDATE, 0, 0, 1, 0])?;
+        self.rekey_tx()
+    }
+
+    #[inline]
+    fn compact_send_buf(&mut self) {
+        if self.send_off > 0 {
+            let rem = self.send_buf.len() - self.send_off;
+            if rem == 0 {
+                self.send_buf.clear();
+            } else {
+                self.send_buf.copy_within(self.send_off.., 0);
+                self.send_buf.truncate(rem);
+            }
+            self.send_off = 0;
+        }
+    }
+
+    fn poll_flush_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>
+    where
+        S: AsyncWrite + Unpin,
+    {
+        while self.send_off < self.send_buf.len() {
+            match Pin::new(&mut self.inner).poll_write(cx, &self.send_buf[self.send_off..]) {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "TLS 1.3 underlying write returned 0",
+                    )));
+                }
+                Poll::Ready(Ok(n)) => self.send_off += n,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        self.send_buf.clear();
+        self.send_off = 0;
+        Poll::Ready(Ok(()))
+    }
+
+    fn ensure_recv_space(&mut self, min_free: usize) {
+        if self.rx_off == self.rx_len {
+            self.rx_off = 0;
+            self.rx_len = 0;
+        }
+        if self.recv_buf.len() - self.rx_len < min_free && self.rx_off > 0 {
+            let rem = self.rx_len - self.rx_off;
+            self.recv_buf.copy_within(self.rx_off..self.rx_len, 0);
+            self.rx_off = 0;
+            self.rx_len = rem;
+        }
+        let needed_total = self.rx_len + min_free;
+        if self.recv_buf.len() < needed_total {
+            let new_len = if self.recv_buf.is_empty() && needed_total <= RECV_BUF_INIT {
+                RECV_BUF_INIT
+            } else {
+                needed_total.max(RECV_BUF_BULK)
+            };
+            self.recv_buf.resize(new_len, 0);
+        }
+    }
+
+    fn handle_post_handshake(&mut self, mut payload: &[u8]) -> io::Result<()> {
+        while !payload.is_empty() {
+            if payload.len() < 4 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated TLS 1.3 post-handshake message",
+                ));
+            }
+            let msg_type = payload[0];
+            let msg_len = ((payload[1] as usize) << 16)
+                | ((payload[2] as usize) << 8)
+                | (payload[3] as usize);
+            if payload.len() < 4 + msg_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "incomplete TLS 1.3 post-handshake message",
+                ));
+            }
+            let body = &payload[4..4 + msg_len];
+            payload = &payload[4 + msg_len..];
+            match msg_type {
+                HANDSHAKE_NEW_SESSION_TICKET => {
+                    // Client does not need session tickets on this connection.
+                }
+                HANDSHAKE_KEY_UPDATE => {
+                    if body.len() != 1 || body[0] > 1 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "malformed TLS 1.3 KeyUpdate",
+                        ));
+                    }
+                    self.rekey_rx()?;
+                    if body[0] == 1 {
+                        self.queue_key_update_and_rekey_tx()?;
+                    }
+                }
+                other => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("unexpected TLS 1.3 post-handshake message type {other}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Decrypt as many complete records already in `recv_buf` as fit into `out`.
+    /// Returns `Ok(true)` if any application data was delivered or EOF reached.
+    fn drain_records_into(&mut self, out: &mut ReadBuf<'_>) -> io::Result<bool> {
+        let start_filled = out.filled().len();
+        loop {
+            let avail = self.rx_len - self.rx_off;
+            if avail < TLS_RECORD_HDR_LEN {
+                break;
+            }
+            let hdr = [
+                self.recv_buf[self.rx_off],
+                self.recv_buf[self.rx_off + 1],
+                self.recv_buf[self.rx_off + 2],
+                self.recv_buf[self.rx_off + 3],
+                self.recv_buf[self.rx_off + 4],
+            ];
+            let rec_len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+            if rec_len > TLS_MAX_CIPHERTEXT_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("TLS 1.3 record length {rec_len} exceeds RFC limit"),
+                ));
+            }
+            let total = TLS_RECORD_HDR_LEN + rec_len;
+            if avail < total {
+                break;
+            }
+            let body_start = self.rx_off + TLS_RECORD_HDR_LEN;
+            let body_end = self.rx_off + total;
+            self.rx_off = body_end;
+
+            match hdr[0] {
+                CONTENT_CHANGE_CIPHER_SPEC => {
+                    // RFC 8446 §5 middlebox compatibility dummy CCS.
+                    continue;
+                }
+                CONTENT_ALERT => {
+                    // Unencrypted fatal/close alert from peer.
+                    if rec_len >= 2 && self.recv_buf[body_start + 1] == 0 {
+                        self.eof = true;
+                        return Ok(true);
+                    }
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "received unencrypted TLS alert",
+                    ));
+                }
+                CONTENT_APPLICATION_DATA => {}
+                other => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("unexpected TLS 1.3 outer record type {other}"),
+                    ));
+                }
+            }
+
+            if rec_len < 1 + TLS_AEAD_TAG_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "TLS 1.3 record too short for tag",
+                ));
+            }
+            let nonce = Self::make_nonce(&self.rx_iv, self.rx_seq);
+            self.rx_seq += 1;
+
+            let ct_end = body_end - TLS_AEAD_TAG_LEN;
+            let mut tag = [0u8; TLS_AEAD_TAG_LEN];
+            tag.copy_from_slice(&self.recv_buf[ct_end..body_end]);
+            self.rx_aead
+                .open_in_place(&nonce, &mut self.recv_buf[body_start..ct_end], &tag, &hdr)
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "TLS 1.3 record decrypt failed")
+                })?;
+
+            // RFC 8446 §5.4: strip zero padding, last non-zero byte is inner content type.
+            let mut inner_end = ct_end;
+            while inner_end > body_start && self.recv_buf[inner_end - 1] == 0 {
+                inner_end -= 1;
+            }
+            if inner_end == body_start {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "TLS 1.3 record missing inner content type",
+                ));
+            }
+            let inner_type = self.recv_buf[inner_end - 1];
+            let plain_end = inner_end - 1;
+
+            match inner_type {
+                CONTENT_APPLICATION_DATA => {
+                    let plain_len = plain_end - body_start;
+                    if plain_len == 0 {
+                        continue;
+                    }
+                    let take = plain_len.min(out.remaining());
+                    out.put_slice(&self.recv_buf[body_start..body_start + take]);
+                    if take < plain_len {
+                        self.plain_off = body_start + take;
+                        self.plain_end = plain_end;
+                        return Ok(true);
+                    }
+                    if out.remaining() == 0 {
+                        return Ok(true);
+                    }
+                }
+                CONTENT_HANDSHAKE => {
+                    let msg = self.recv_buf[body_start..plain_end].to_vec();
+                    self.handle_post_handshake(&msg)?;
+                }
+                CONTENT_ALERT => {
+                    if plain_end - body_start >= 2 && self.recv_buf[body_start + 1] == 0 {
+                        self.eof = true;
+                        return Ok(true);
+                    }
+                    let desc = if plain_end - body_start >= 2 {
+                        self.recv_buf[body_start + 1]
+                    } else {
+                        0
+                    };
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        format!("TLS 1.3 peer alert {desc}"),
+                    ));
+                }
+                other => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("unexpected TLS 1.3 inner content type {other}"),
+                    ));
+                }
+            }
+        }
+        Ok(out.filled().len() > start_filled)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
+    #[inline]
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if this.plain_off < this.plain_end {
+            let take = (this.plain_end - this.plain_off).min(buf.remaining());
+            buf.put_slice(&this.recv_buf[this.plain_off..this.plain_off + take]);
+            this.plain_off += take;
+            if this.plain_off == this.plain_end {
+                this.plain_off = 0;
+                this.plain_end = 0;
+            }
+            return Poll::Ready(Ok(()));
+        }
+        if this.eof {
+            return Poll::Ready(Ok(()));
+        }
+
+        loop {
+            let delivered = this.drain_records_into(buf)?;
+            if this.send_off < this.send_buf.len() {
+                let _ = this.poll_flush_send(cx);
+            }
+            if delivered {
+                return Poll::Ready(Ok(()));
+            }
+            if this.eof {
+                return Poll::Ready(Ok(()));
+            }
+            // Determine minimum space needed for the next record so large records
+            // never stall on a small initial buffer.
+            let avail = this.rx_len - this.rx_off;
+            let min_free = if avail >= TLS_RECORD_HDR_LEN {
+                let rec_len = u16::from_be_bytes([
+                    this.recv_buf[this.rx_off + 3],
+                    this.recv_buf[this.rx_off + 4],
+                ]) as usize;
+                (TLS_RECORD_HDR_LEN + rec_len)
+                    .saturating_sub(avail)
+                    .max(4096)
+            } else {
+                4096
+            };
+            this.ensure_recv_space(min_free);
+            let mut rb = ReadBuf::new(&mut this.recv_buf[this.rx_len..]);
+            match Pin::new(&mut this.inner).poll_read(cx, &mut rb) {
+                Poll::Ready(Ok(())) => {
+                    let n = rb.filled().len();
+                    if n == 0 {
+                        this.eof = true;
+                        return Poll::Ready(Ok(()));
+                    }
+                    this.rx_len += n;
+                }
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Tls13RecordStream<S> {
+    #[inline]
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.as_mut().get_mut();
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+
+        let mut flush_pending = false;
+        if this.send_off < this.send_buf.len() {
+            match this.poll_flush_send(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => {
+                    this.compact_send_buf();
+                    flush_pending = true;
+                }
+            }
+        }
+
+        let remaining_cap = SEND_BUF_CAP.saturating_sub(this.send_buf.len());
+        if remaining_cap < TLS_RECORD_MAX_PLAIN + TLS_RECORD_OVERHEAD && flush_pending {
+            return Poll::Pending;
+        }
+
+        let max_plain = SEND_BATCH_PLAIN.min(buf.len());
+        let mut written = 0usize;
+        while written < max_plain {
+            let chunk_len = (max_plain - written).min(TLS_RECORD_MAX_PLAIN);
+            if this.send_buf.len() + chunk_len + TLS_RECORD_OVERHEAD > SEND_BUF_CAP && written > 0 {
+                break;
+            }
+            if this.tx_seq >= TX_REKEY_RECORD_LIMIT {
+                this.queue_key_update_and_rekey_tx()?;
+            }
+            this.seal_record_into(CONTENT_APPLICATION_DATA, &buf[written..written + chunk_len])?;
+            written += chunk_len;
+        }
+
+        if !flush_pending && let Poll::Ready(Err(e)) = this.poll_flush_send(cx) {
+            return Poll::Ready(Err(e));
+        }
+        Poll::Ready(Ok(written))
+    }
+
+    #[inline]
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        if this.send_off < this.send_buf.len() {
+            std::task::ready!(this.poll_flush_send(cx))?;
+        }
+        Pin::new(&mut this.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        if !this.close_notify_queued {
+            this.close_notify_queued = true;
+            // RFC 8446 §6.1: Alert { level: warning(1), description: close_notify(0) }
+            this.seal_record_into(CONTENT_ALERT, &[1, 0])?;
+        }
+        if this.send_off < this.send_buf.len() {
+            std::task::ready!(this.poll_flush_send(cx))?;
+        }
+        Pin::new(&mut this.inner).poll_shutdown(cx)
+    }
+}
+
+/// Fast client TLS stream: pure-Rust TLS 1.3 record layer when negotiated,
+/// transparent BoringSSL fallback otherwise.
+#[derive(Debug)]
+pub(crate) enum FastTlsStream {
+    Record13(Box<Tls13RecordStream<ObservedTcp>>),
+    Boring(Box<FallbackBoringStream>),
+}
+
+impl FastTlsStream {
+    pub(crate) fn get_ref(&self) -> &ObservedTcp {
+        match self {
+            Self::Record13(s) => s.get_ref(),
+            Self::Boring(s) => s.get_ref(),
+        }
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut ObservedTcp {
+        match self {
+            Self::Record13(s) => s.get_mut(),
+            Self::Boring(s) => s.get_mut(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_record13(&self) -> bool {
+        matches!(self, Self::Record13(_))
+    }
+}
+
+impl AsyncRead for FastTlsStream {
+    #[inline]
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.as_mut().get_mut() {
+            Self::Record13(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Boring(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for FastTlsStream {
+    #[inline]
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.as_mut().get_mut() {
+            Self::Record13(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Boring(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    #[inline]
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.as_mut().get_mut() {
+            Self::Record13(s) => Pin::new(s).poll_flush(cx),
+            Self::Boring(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.as_mut().get_mut() {
+            Self::Record13(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Boring(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+/// Complete a BoringSSL client handshake and promote TLS 1.3 connections to
+/// [`Tls13RecordStream`] when the cipher suite and traffic secrets are ready.
+pub(super) async fn connect_fast_config(
+    cfg: ConnectConfiguration,
+    domain: &str,
+    stream: ObservedTcp,
+) -> Result<(FastTlsStream, Option<Vec<u8>>), HandshakeError<ExactRecordBridge<ObservedTcp>>> {
+    let mut mid = cfg
+        .setup_connect(domain, ExactRecordBridge::new(stream))
+        .map_err(HandshakeError::SetupFailure)?;
+    mid.ssl_mut()
+        .set_ex_data(*TLS13_SECRETS_INDEX, Mutex::new(Tls13Secrets::default()));
+    let mut ssl_stream = ExactHandshakeFuture(Some(mid)).await?;
+
+    let alpn = ssl_stream
+        .ssl()
+        .selected_alpn_protocol()
+        .map(<[u8]>::to_vec);
+    let can_promote = ssl_stream.ssl().version2() == Some(SslVersion::TLS1_3)
+        && ssl_stream.ssl().pending() == 0
+        && ssl_stream.get_ref().at_record_boundary();
+
+    if can_promote
+        && let Some(cipher) = ssl_stream
+            .ssl()
+            .current_cipher()
+            .and_then(|c| c.standard_name())
+            .and_then(Tls13Cipher::from_standard_name)
+        && let Some((tx_secret, rx_secret)) = ssl_stream
+            .ssl()
+            .ex_data(*TLS13_SECRETS_INDEX)
+            .and_then(|slot| slot.lock().ok())
+            .and_then(|s| {
+                Some((
+                    s.client_traffic_secret_0.clone()?,
+                    s.server_traffic_secret_0.clone()?,
+                ))
+            })
+        && tx_secret.len() == cipher.secret_len()
+        && rx_secret.len() == cipher.secret_len()
+    {
+        let observed = ssl_stream.into_inner().into_inner();
+        match Tls13RecordStream::new(observed, cipher, tx_secret, rx_secret) {
+            Ok(fast) => return Ok((FastTlsStream::Record13(Box::new(fast)), alpn)),
+            Err(_) => {
+                // `observed` was already moved; key derivation on valid BoringSSL
+                // secrets cannot fail unless OOM. Surface as setup failure.
+                return Err(HandshakeError::SetupFailure(
+                    boring::error::ErrorStack::get(),
+                ));
+            }
+        }
+    }
+
+    ssl_stream.get_mut().disable_record_cap();
+    Ok((
+        FastTlsStream::Boring(Box::new(FallbackBoringStream(ssl_stream))),
+        alpn,
+    ))
+}
+
+#[cfg(test)]
+mod tests;

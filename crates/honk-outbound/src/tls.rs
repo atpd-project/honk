@@ -29,6 +29,9 @@ use honk_config::node::{
     Node, decode_and_validate_ech_config_list, ech_discovery_name, validate_ech_config_list,
 };
 
+pub(crate) mod record13;
+pub(crate) use record13::FastTlsStream;
+
 /// TLS client stream produced by [`TlsConnector::connect`].
 pub type TlsStream<S> = tokio_boring::SslStream<S>;
 
@@ -441,6 +444,53 @@ impl TlsConnector {
             }
         }
     }
+
+    /// Client TLS handshake over `ObservedTcp` that promotes negotiated TLS 1.3
+    /// streams to the zero-BIO [`FastTlsStream::Record13`] record layer.
+    pub(crate) async fn connect_fast(
+        &self,
+        domain: &str,
+        stream: crate::transport_quality::tcp::ObservedTcp,
+    ) -> anyhow::Result<(FastTlsStream, Option<Vec<u8>>)> {
+        let (cfg, has_ech) = self.connect_configuration(domain).await?;
+        match record13::connect_fast_config(cfg, domain, stream).await {
+            Ok((stream, alpn)) => {
+                if has_ech {
+                    tracing::debug!(sni = domain, "TLS fast handshake completed");
+                }
+                Ok((stream, alpn))
+            }
+            Err(e) => {
+                let err_msg = match &e {
+                    boring::ssl::HandshakeError::SetupFailure(err) => err.to_string(),
+                    boring::ssl::HandshakeError::Failure(s) => s.error().to_string(),
+                    boring::ssl::HandshakeError::WouldBlock(_) => {
+                        "handshake interrupted".to_string()
+                    }
+                };
+                if let boring::ssl::HandshakeError::Failure(s) = &e {
+                    if err_msg.contains("ECH_REJECTED") && s.ssl().get_ech_retry_configs().is_some()
+                    {
+                        tracing::debug!(
+                            sni = domain,
+                            "ECH rejected; server offered retry ECH configs (not persisted)"
+                        );
+                    }
+                    if let Some(cause) = s
+                        .error()
+                        .io_error()
+                        .and_then(crate::proxy::retain_typed_io_error)
+                    {
+                        return Err(anyhow::Error::new(cause)
+                            .context(format!("TLS handshake with {domain} failed")));
+                    }
+                }
+                Err(anyhow::anyhow!(
+                    "TLS handshake with {domain} failed: {err_msg}"
+                ))
+            }
+        }
+    }
 }
 
 /// Chrome sends X25519MLKEM768 and X25519 key shares, in that order.
@@ -708,6 +758,7 @@ fn base_builder(
     builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
     builder.set_read_ahead(read_ahead);
     builder.set_cert_store(root_store()?);
+    builder.set_keylog_callback(record13::capture_tls13_keylog);
     builder.set_verify(if skip_cert_verify {
         SslVerifyMode::NONE
     } else {

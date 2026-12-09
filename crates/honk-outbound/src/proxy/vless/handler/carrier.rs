@@ -63,14 +63,18 @@ impl VLessHandler {
             && vless.transport.sudoku_mask.is_none()
         {
             return Ok(
-                match crate::proxy::transport::maybe_tls_wrap_concrete(node, tcp, connect_timeout)
+                match crate::proxy::transport::maybe_tls_wrap_fast(node, tcp, connect_timeout)
                     .await?
+                    .0
                 {
-                    crate::proxy::transport::MaybeTls::Tls(tls) => {
+                    crate::proxy::transport::MaybeFastTls::Fast(fast) => {
+                        start_maybe_owned(fast, &header, permit).await?
+                    }
+                    crate::proxy::transport::MaybeFastTls::Tls(tls) => {
                         start_maybe_owned(crate::tls::TlsBatchStream::new(tls), &header, permit)
                             .await?
                     }
-                    crate::proxy::transport::MaybeTls::Plain(plain) => {
+                    crate::proxy::transport::MaybeFastTls::Plain(plain) => {
                         start_maybe_owned(*plain, &header, permit).await?
                     }
                 },

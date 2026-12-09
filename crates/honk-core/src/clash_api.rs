@@ -1275,9 +1275,12 @@ fn connections_json_tracker(
         })
         .collect();
 
-    let (upload, download) = snapshots
-        .iter()
-        .fold((0, 0), |(up, down), e| (up + e.upload, down + e.download));
+    let (active_upload, active_download) = snapshots.iter().fold((0u64, 0u64), |(up, down), e| {
+        (up + e.upload, down + e.download)
+    });
+    let (closed_upload, closed_download) = tracker.closed_totals();
+    let upload = closed_upload.saturating_add(active_upload);
+    let download = closed_download.saturating_add(active_download);
     serde_json::json!({
         "downloadTotal": download,
         "uploadTotal": upload,

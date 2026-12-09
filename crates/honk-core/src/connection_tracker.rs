@@ -256,6 +256,8 @@ pub struct ConnectionTracker {
     entries: DashMap<String, TrackedConnection>,
     consumers: AtomicU8,
     consumer_transition: parking_lot::Mutex<()>,
+    closed_upload: AtomicU64,
+    closed_download: AtomicU64,
 }
 
 const API_CONSUMER: u8 = 1;
@@ -270,6 +272,8 @@ impl ConnectionTracker {
             entries: DashMap::new(),
             consumers: AtomicU8::new(0),
             consumer_transition: parking_lot::Mutex::new(()),
+            closed_upload: AtomicU64::new(0),
+            closed_download: AtomicU64::new(0),
         }
     }
 
@@ -511,9 +515,28 @@ impl ConnectionTracker {
         }
     }
 
-    /// Remove a connection from the tracker.
+    /// Remove a connection from the tracker, folding its final byte counts
+    /// into cumulative closed totals.
     pub fn remove(&self, id: &str) {
-        self.entries.remove(id);
+        if let Some((_, tracked)) = self.entries.remove(id) {
+            self.closed_upload.fetch_add(
+                tracked.entry.upload.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            self.closed_download.fetch_add(
+                tracked.entry.download.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Return cumulative upload/download bytes of connections removed so far.
+    #[cfg(any(feature = "clash-api", test))]
+    pub fn closed_totals(&self) -> (u64, u64) {
+        (
+            self.closed_upload.load(Ordering::Relaxed),
+            self.closed_download.load(Ordering::Relaxed),
+        )
     }
 
     /// Return a point-in-time snapshot of all active connections.

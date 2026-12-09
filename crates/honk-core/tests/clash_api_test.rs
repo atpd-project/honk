@@ -1473,6 +1473,69 @@ async fn test_connections_snapshot_and_delete() {
     assert!(remaining.iter().any(|row| row["id"] == id));
 }
 
+#[tokio::test]
+async fn test_connections_totals_accumulate_across_closed_connections() {
+    let app = spawn_app("", "").await;
+    let client = http_client();
+
+    let first_id = app.state.connection_tracker.register(ConnectionEntry {
+        id: "closed-conn".into(),
+        source: "10.0.0.2:1111".into(),
+        destination: "1.1.1.1:443".into(),
+        proxy: "proxy".into(),
+        #[cfg(feature = "native-api")]
+        routed_outbound: None,
+        #[cfg(feature = "native-api")]
+        native_flow_id: None,
+        rule: "Match".into(),
+        rule_payload: String::new(),
+        chains: vec!["node-a".into(), "proxy".into()],
+        upload: std::sync::Arc::new(AtomicU64::new(100)),
+        download: std::sync::Arc::new(AtomicU64::new(200)),
+        start_time: Instant::now(),
+        domain: None,
+        network: "tcp".into(),
+        process: None,
+        process_path: None,
+    });
+    app.state.connection_tracker.remove(&first_id);
+
+    app.state.connection_tracker.register(ConnectionEntry {
+        id: "active-conn".into(),
+        source: "10.0.0.2:2222".into(),
+        destination: "8.8.8.8:443".into(),
+        proxy: "proxy".into(),
+        #[cfg(feature = "native-api")]
+        routed_outbound: None,
+        #[cfg(feature = "native-api")]
+        native_flow_id: None,
+        rule: "Match".into(),
+        rule_payload: String::new(),
+        chains: vec!["node-a".into(), "proxy".into()],
+        upload: std::sync::Arc::new(AtomicU64::new(40)),
+        download: std::sync::Arc::new(AtomicU64::new(60)),
+        start_time: Instant::now(),
+        domain: None,
+        network: "tcp".into(),
+        process: None,
+        process_path: None,
+    });
+
+    let body: serde_json::Value = client
+        .get(app.url("/connections"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conns = body["connections"].as_array().unwrap();
+    assert_eq!(conns.len(), 1);
+    assert_eq!(conns[0]["id"], "active-conn");
+    assert_eq!(body["uploadTotal"], 140);
+    assert_eq!(body["downloadTotal"], 260);
+}
+
 /// Plaintext HTTP server answering 204 to everything.
 async fn spawn_mock_http_server() -> SocketAddr {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

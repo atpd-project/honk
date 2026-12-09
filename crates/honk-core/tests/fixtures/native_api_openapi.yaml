@@ -10,7 +10,7 @@ info:
     not the published file.
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 servers:
-  - url: http://localhost:9527
+  - url: http://localhost:9080
 security: []
 tags:
   - name: Discovery

@@ -179,7 +179,7 @@ fn weak_non_loopback_tokens_warn_once_per_activation_without_logging_the_secret(
     tracing::dispatcher::with_default(&dispatch, || {
         let mut config = Config::default();
         config.experimental.native_api.enabled = true;
-        config.experimental.native_api.listen = "0.0.0.0:9527".into();
+        config.experimental.native_api.listen = "0.0.0.0:9080".into();
         config.experimental.native_api.secret = SECRET.into();
         config
             .validate_detailed()
@@ -187,20 +187,20 @@ fn weak_non_loopback_tokens_warn_once_per_activation_without_logging_the_secret(
         let owner = NativeObservation::new(&config);
         let startup = warnings();
         assert_eq!(startup.len(), 1, "startup warns once");
-        assert_eq!(startup[0]["fields"]["listen"], "0.0.0.0:9527");
+        assert_eq!(startup[0]["fields"]["listen"], "0.0.0.0:9080");
         assert_eq!(startup[0]["fields"]["secret_length"], SECRET.len());
 
         owner.settings.activate(&owner, &config);
         assert_eq!(warnings().len(), 1, "reactivation warns once");
 
         for (enabled, listen, secret, password_auth) in [
-            (true, "0.0.0.0:9527", "123456789abcdef0", false),
-            (true, "127.0.0.1:9527", SECRET, false),
-            (true, "[::1]:9527", SECRET, false),
-            (true, "[::ffff:127.0.0.1]:9527", SECRET, false),
-            (true, "0.0.0.0:9527", "", true),
-            (true, "127.0.0.1:9527", "", false),
-            (false, "0.0.0.0:9527", SECRET, false),
+            (true, "0.0.0.0:9080", "123456789abcdef0", false),
+            (true, "127.0.0.1:9080", SECRET, false),
+            (true, "[::1]:9080", SECRET, false),
+            (true, "[::ffff:127.0.0.1]:9080", SECRET, false),
+            (true, "0.0.0.0:9080", "", true),
+            (true, "127.0.0.1:9080", "", false),
+            (false, "0.0.0.0:9080", SECRET, false),
         ] {
             let native = &mut config.experimental.native_api;
             native.enabled = enabled;

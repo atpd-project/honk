@@ -33,7 +33,7 @@ pub struct TailscaleArgs {
 #[derive(Args, Clone)]
 pub struct NativeApiFlags {
     /// Native API base URL.
-    #[arg(long, default_value = "http://127.0.0.1:9527", env = "HONK_NATIVE_API")]
+    #[arg(long, default_value = "http://127.0.0.1:9080", env = "HONK_NATIVE_API")]
     pub api: String,
     /// Native API Bearer token (overrides HONK_NATIVE_API_SECRET).
     #[arg(long, env = "HONK_NATIVE_API_SECRET", hide_env_values = true)]
@@ -344,7 +344,7 @@ async fn http_json_request(
     let host_raw = base
         .host_str()
         .ok_or_else(|| anyhow::anyhow!("Native API URL is missing a host"))?;
-    let port = base.port_or_known_default().unwrap_or(9527);
+    let port = base.port_or_known_default().unwrap_or(9080);
     let connect_host = host_raw.trim_start_matches('[').trim_end_matches(']');
     let host_header = format!("{host_raw}:{port}");
 

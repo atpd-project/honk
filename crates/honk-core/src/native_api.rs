@@ -1010,7 +1010,7 @@ mod tests {
         .unwrap();
         let state = NativeState::new(
             &mut control,
-            "127.0.0.1:9527".parse().unwrap(),
+            "127.0.0.1:9080".parse().unwrap(),
             SystemTime::now(),
             Instant::now(),
         )
@@ -1340,7 +1340,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/x-honk/tailscale")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1416,7 +1416,7 @@ mod tests {
         let state = Arc::new(
             NativeState::new(
                 &mut control,
-                "127.0.0.1:9527".parse().unwrap(),
+                "127.0.0.1:9080".parse().unwrap(),
                 SystemTime::now(),
                 Instant::now(),
             )
@@ -1433,7 +1433,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/tailscale/ts0/exit-node")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"exit_node":"exit-new"}"#))
                     .unwrap(),
@@ -1457,7 +1457,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/tailscale/ts0/exit-node")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"exit_node":null,"extra":1}"#))
                     .unwrap(),
@@ -1473,7 +1473,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::POST)
                     .uri("/api/v1/x-honk/tailscale/ts0/reauth")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1493,7 +1493,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::POST)
                     .uri("/api/v1/x-honk/tailscale/missing/reauth")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1541,7 +1541,7 @@ mod tests {
         let state = Arc::new(
             NativeState::new(
                 &mut control,
-                "127.0.0.1:9527".parse().unwrap(),
+                "127.0.0.1:9080".parse().unwrap(),
                 SystemTime::now(),
                 Instant::now(),
             )
@@ -1557,7 +1557,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::GET)
                     .uri("/api/v1/x-honk/runtime/mode")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1583,7 +1583,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/runtime/mode")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"mode":"Direct"}"#))
                     .unwrap(),
@@ -1602,7 +1602,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/runtime/mode")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"mode":"direct"}"#))
                     .unwrap(),
@@ -1628,7 +1628,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/runtime/mode")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"mode":"Global"}"#))
                     .unwrap(),
@@ -1649,7 +1649,7 @@ mod tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/runtime/mode")
-                    .header("host", "127.0.0.1:9527")
+                    .header("host", "127.0.0.1:9080")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"mode":"NonExistentMode"}"#))
                     .unwrap(),
@@ -1670,7 +1670,7 @@ mod tests {
         cfg.global.nfqueue_enable = false;
         cfg.global.store_subscribe = false;
         cfg.experimental.native_api.enabled = true;
-        cfg.experimental.native_api.listen = "0.0.0.0:9527".into();
+        cfg.experimental.native_api.listen = "0.0.0.0:9080".into();
         cfg.experimental.native_api.allow_anonymous = true;
         cfg.ensure_builtin_nodes();
 
@@ -1688,7 +1688,7 @@ mod tests {
         let state = Arc::new(
             NativeState::new(
                 &mut control,
-                "0.0.0.0:9527".parse().unwrap(),
+                "0.0.0.0:9080".parse().unwrap(),
                 SystemTime::now(),
                 Instant::now(),
             )
@@ -1703,7 +1703,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api")
-                    .header("host", "192.168.1.1:9527")
+                    .header("host", "192.168.1.1:9080")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1724,7 +1724,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/version")
-                    .header("host", "192.168.1.1:9527")
+                    .header("host", "192.168.1.1:9080")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1737,7 +1737,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/version")
-                    .header("host", "192.168.1.1:9527")
+                    .header("host", "192.168.1.1:9080")
                     .header("sec-fetch-site", "cross-site")
                     .body(axum::body::Body::empty())
                     .unwrap(),
@@ -1750,7 +1750,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/version")
-                    .header("host", "192.168.1.1:9527")
+                    .header("host", "192.168.1.1:9080")
                     .header("authorization", "Bearer unexpected")
                     .body(axum::body::Body::empty())
                     .unwrap(),

@@ -426,7 +426,7 @@ async fn events_describe_only_accepted_transitions_in_order() {
     .unwrap();
     let state = NativeState::new(
         &mut control,
-        "127.0.0.1:9527".parse().unwrap(),
+        "127.0.0.1:9080".parse().unwrap(),
         SystemTime::now(),
         std::time::Instant::now(),
     )

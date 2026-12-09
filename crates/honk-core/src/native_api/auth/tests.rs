@@ -492,7 +492,7 @@ async fn blocked_setup_keeps_discovery_live_and_shutdown_joins_dropped_work() {
         axum::http::Request::builder()
             .method("POST")
             .uri("/api/v1/auth/setup")
-            .header("host", "127.0.0.1:9527")
+            .header("host", "127.0.0.1:9080")
             .header("content-type", "application/json")
             .body(Body::from(
                 r#"{"username":"admin","password":"correct horse battery"}"#,
@@ -520,7 +520,7 @@ async fn blocked_setup_keeps_discovery_live_and_shutdown_joins_dropped_work() {
         .oneshot(
             axum::http::Request::builder()
                 .uri("/api")
-                .header("host", "127.0.0.1:9527")
+                .header("host", "127.0.0.1:9080")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -574,7 +574,7 @@ async fn an_unconfirmed_setup_write_is_not_retryable() {
             axum::http::Request::builder()
                 .method("POST")
                 .uri("/api/v1/auth/setup")
-                .header("host", "127.0.0.1:9527")
+                .header("host", "127.0.0.1:9080")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"username":"admin","password":"correct horse battery"}"#,

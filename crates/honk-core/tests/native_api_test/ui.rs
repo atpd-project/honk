@@ -418,7 +418,7 @@ async fn ui_without_available_assets_rejects_startup() {
         assert!(
             NativeState::new(
                 &mut control,
-                "127.0.0.1:9527".parse().unwrap(),
+                "127.0.0.1:9080".parse().unwrap(),
                 SystemTime::now(),
                 Instant::now(),
             )

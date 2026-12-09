@@ -787,7 +787,7 @@ mod native_api {
             assert!(!format!("{error:?}{diagnostics:?}").contains("PRIVATE"));
         }
         let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental {\n native_api {\n allow_origins: 'http://localhost:3000', 'https://panel.example'\n allowed_hosts: 'panel.example', '[::1]:9527'\n }\n}", &mut Vec::new()
+            "experimental {\n native_api {\n allow_origins: 'http://localhost:3000', 'https://panel.example'\n allowed_hosts: 'panel.example', '[::1]:9080'\n }\n}", &mut Vec::new()
         ).unwrap();
         assert_eq!(
             config.experimental.native_api.allow_origins,
@@ -805,10 +805,10 @@ mod native_api {
     fn native_api_security_uses_every_admission_boundary() {
         for native in [
             serde_json::json!({"enabled":true}),
-            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9527","allow_anonymous_loopback":true}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous_loopback":true}),
             serde_json::json!({"enabled":true,"password_auth":true,"allow_anonymous":true}),
-            serde_json::json!({"enabled":true,"listen":":9527","secret":"PRIVATE"}),
-            serde_json::json!({"enabled":true,"listen":"localhost:9527","secret":"PRIVATE"}),
+            serde_json::json!({"enabled":true,"listen":":9080","secret":"PRIVATE"}),
+            serde_json::json!({"enabled":true,"listen":"localhost:9080","secret":"PRIVATE"}),
             serde_json::json!({"enabled":true,"listen":"127.0.0.1:0","secret":"PRIVATE"}),
             serde_json::json!({"enabled":true,"secret":"PRIVATE phrase"}),
             serde_json::json!({"enabled":true,"secret":"PRIVATE,token"}),
@@ -850,9 +850,9 @@ mod native_api {
             serde_json::json!({}),
             serde_json::json!({"ui":"embedded"}),
             serde_json::json!({"enabled":true,"allow_anonymous_loopback":true}),
-            serde_json::json!({"enabled":true,"listen":"[::1]:9527","allow_anonymous_loopback":true}),
-            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9527","allow_anonymous":true}),
-            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9527","secret":"PRIVATE"}),
+            serde_json::json!({"enabled":true,"listen":"[::1]:9080","allow_anonymous_loopback":true}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous":true}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","secret":"PRIVATE"}),
             serde_json::json!({"geosite_download_url":"https://example.test/data?token=PRIVATE","geoip_download_url":"http://[::1]:8080/data"}),
             serde_json::json!({"geoip_download_url":format!("https://example.test/{}", "a".repeat(4075))}),
         ] {

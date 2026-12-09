@@ -252,7 +252,7 @@ async fn native_startup_rejects_an_unavailable_schedule_instead_of_dropping_the_
         .await;
     let result = NativeState::new(
         &mut control,
-        "127.0.0.1:9527".parse().unwrap(),
+        "127.0.0.1:9080".parse().unwrap(),
         SystemTime::now(),
         std::time::Instant::now(),
     )

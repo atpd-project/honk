@@ -171,7 +171,7 @@ impl Default for NativeApiConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            listen: "127.0.0.1:9527".into(),
+            listen: "127.0.0.1:9080".into(),
             secret: String::new(),
             password_auth: false,
             allow_anonymous_loopback: false,

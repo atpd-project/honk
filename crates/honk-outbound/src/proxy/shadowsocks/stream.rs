@@ -19,6 +19,7 @@ use super::{
     AeadCipher, CHUNK_MAX_LEN, CipherConf, RELAY_BATCH, decrypt_chunks_in_place, hkdf_sha1_derive,
     seal_chunks_append, seal_chunks_into,
 };
+use crate::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
 /// Send/recv batch buffers (256 KiB aligned batch + chunk/tag overhead), allocated
 /// lazily so idle connections keep near-zero staging memory while bulk streams
@@ -99,6 +100,9 @@ pub(crate) struct SsStream<T: SsTransport> {
     plain_start: usize,
     plain_end: usize,
     carry: usize,
+    tx_pipeline: Option<TxPipeline>,
+    tx_pipeline_tried: bool,
+    bulk_tx_bytes: u64,
 }
 
 impl<T: SsTransport> SsStream<T> {
@@ -128,6 +132,9 @@ impl<T: SsTransport> SsStream<T> {
             plain_start: 0,
             plain_end: 0,
             carry: 0,
+            tx_pipeline: None,
+            tx_pipeline_tried: false,
+            bulk_tx_bytes: 0,
         }
     }
 
@@ -158,6 +165,9 @@ impl<T: SsTransport> SsStream<T> {
             plain_start: 0,
             plain_end: 0,
             carry: 0,
+            tx_pipeline: None,
+            tx_pipeline_tried: false,
+            bulk_tx_bytes: 0,
         }
     }
 
@@ -188,6 +198,9 @@ impl<T: SsTransport> SsStream<T> {
             plain_start: 0,
             plain_end: 0,
             carry: 0,
+            tx_pipeline: None,
+            tx_pipeline_tried: false,
+            bulk_tx_bytes: 0,
         }
     }
 
@@ -415,6 +428,35 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.as_mut().get_mut();
+        if buf.len() >= PIPELINE_MIN_WRITE {
+            this.bulk_tx_bytes = this.bulk_tx_bytes.saturating_add(buf.len() as u64);
+            if this.tx_pipeline.is_none()
+                && !this.tx_pipeline_tried
+                && this.bulk_tx_bytes >= PIPELINE_BULK_THRESHOLD
+                && this.send_off == this.send_buf.len()
+            {
+                this.tx_pipeline_tried = true;
+                if let Some(tcp) = T::socket(&this.write_half) {
+                    this.tx_pipeline = TxPipeline::try_spawn_from_tcp(tcp);
+                }
+            }
+        }
+        if let Some(pipe) = &this.tx_pipeline {
+            if buf.is_empty() {
+                return Poll::Ready(Ok(0));
+            }
+            let mut dst = std::task::ready!(pipe.poll_acquire(cx, 128 * 1024 + 1024))?;
+            let accepted = buf.len().min(128 * 1024);
+            seal_chunks_append(
+                &this.send_cipher,
+                &mut this.send_nonce,
+                &buf[..accepted],
+                &mut dst,
+            )
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            pipe.push(dst);
+            return Poll::Ready(Ok(accepted));
+        }
         // Flush pending ciphertext first; if the carrier blocks before draining
         // completely, compact any sent prefix and continue pipelining up to SEND_BUF_CAP.
         let flush_pending = match this.poll_flush_ciphertext(cx) {
@@ -461,6 +503,9 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
     #[inline]
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
+        if let Some(pipe) = &this.tx_pipeline {
+            return pipe.poll_flush(cx);
+        }
         match this.poll_flush_ciphertext(cx) {
             Poll::Ready(Ok(())) => Pin::new(&mut this.write_half).poll_flush(cx),
             other => other,
@@ -468,6 +513,10 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        if let Some(pipe) = &this.tx_pipeline {
+            return pipe.poll_shutdown(cx);
+        }
         match self.as_mut().poll_flush(cx) {
             Poll::Ready(Ok(())) => Pin::new(&mut self.write_half).poll_shutdown(cx),
             other => other,

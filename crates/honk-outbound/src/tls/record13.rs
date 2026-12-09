@@ -25,6 +25,19 @@ use sha2::{Sha256, Sha384};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::transport_quality::tcp::ObservedTcp;
+use crate::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
+
+pub(crate) trait PipelineTcp {
+    fn pipeline_tcp(&self) -> Option<&tokio::net::TcpStream> {
+        None
+    }
+}
+
+impl PipelineTcp for ObservedTcp {
+    fn pipeline_tcp(&self) -> Option<&tokio::net::TcpStream> {
+        Some(self.tcp_ref())
+    }
+}
 
 const TLS_RECORD_HDR_LEN: usize = 5;
 const TLS_RECORD_MAX_PLAIN: usize = 16 * 1024;
@@ -455,6 +468,9 @@ pub(crate) struct Tls13RecordStream<S> {
     plain_end: usize,
     eof: bool,
     close_notify_queued: bool,
+    tx_pipeline: Option<TxPipeline>,
+    tx_pipeline_tried: bool,
+    bulk_tx_bytes: u64,
 }
 
 impl<S> std::fmt::Debug for Tls13RecordStream<S> {
@@ -496,6 +512,9 @@ impl<S> Tls13RecordStream<S> {
             plain_end: 0,
             eof: false,
             close_notify_queued: false,
+            tx_pipeline: None,
+            tx_pipeline_tried: false,
+            bulk_tx_bytes: 0,
         })
     }
 
@@ -537,8 +556,15 @@ impl<S> Tls13RecordStream<S> {
         Ok(())
     }
 
-    /// Seal one TLS 1.3 record (`<= TLS_RECORD_MAX_PLAIN`) directly into `send_buf`.
-    fn seal_record_into(&mut self, content_type: u8, payload: &[u8]) -> io::Result<()> {
+    /// Seal one TLS 1.3 record (`<= TLS_RECORD_MAX_PLAIN`) directly into `dst`.
+    fn seal_record_into_buf(
+        tx_aead: &AeadCtx,
+        tx_iv: &[u8; 12],
+        tx_seq: &mut u64,
+        content_type: u8,
+        payload: &[u8],
+        dst: &mut Vec<u8>,
+    ) -> io::Result<()> {
         debug_assert!(payload.len() <= TLS_RECORD_MAX_PLAIN);
         let cipher_len = payload.len() + 1 + TLS_AEAD_TAG_LEN;
         let hdr = [
@@ -548,40 +574,66 @@ impl<S> Tls13RecordStream<S> {
             (cipher_len >> 8) as u8,
             cipher_len as u8,
         ];
-        let nonce = Self::make_nonce(&self.tx_iv, self.tx_seq);
-        self.tx_seq += 1;
+        let nonce = Self::make_nonce(tx_iv, *tx_seq);
+        *tx_seq += 1;
 
         let needed = TLS_RECORD_HDR_LEN + cipher_len;
-        if self.send_buf.capacity() - self.send_buf.len() < needed {
-            let target = (self.send_buf.len() + needed).max(if payload.len() > 4096 {
+        if dst.capacity() - dst.len() < needed {
+            let target = (dst.len() + needed).max(if payload.len() > 4096 {
                 SEND_BUF_CAP
             } else {
                 4096
             });
-            self.send_buf.reserve(target - self.send_buf.len());
+            dst.reserve(target - dst.len());
         }
-        let start = self.send_buf.len();
-        self.send_buf.extend_from_slice(&hdr);
-        let payload_start = self.send_buf.len();
-        self.send_buf.extend_from_slice(payload);
-        let tag_start = self.send_buf.len();
-        self.send_buf.resize(tag_start + 1 + TLS_AEAD_TAG_LEN, 0);
+        let start = dst.len();
+        dst.extend_from_slice(&hdr);
+        let payload_start = dst.len();
+        dst.extend_from_slice(payload);
+        let tag_start = dst.len();
+        dst.resize(tag_start + 1 + TLS_AEAD_TAG_LEN, 0);
 
-        let (before_tag, tag_out) = self.send_buf[payload_start..].split_at_mut(payload.len());
+        let (before_tag, tag_out) = dst[payload_start..].split_at_mut(payload.len());
         let content_byte = [content_type];
-        if self
-            .tx_aead
+        if tx_aead
             .seal_scatter(&nonce, before_tag, tag_out, Some(&content_byte), &hdr)
             .is_err()
         {
-            self.send_buf.truncate(start);
+            dst.truncate(start);
             return Err(io::Error::other("TLS 1.3 record seal failed"));
         }
         Ok(())
     }
 
+    /// Seal one TLS 1.3 record (`<= TLS_RECORD_MAX_PLAIN`) directly into `send_buf`.
+    fn seal_record_into(&mut self, content_type: u8, payload: &[u8]) -> io::Result<()> {
+        Self::seal_record_into_buf(
+            &self.tx_aead,
+            &self.tx_iv,
+            &mut self.tx_seq,
+            content_type,
+            payload,
+            &mut self.send_buf,
+        )
+    }
+
     fn queue_key_update_and_rekey_tx(&mut self) -> io::Result<()> {
         // RFC 8446 §4.6.3: KeyUpdate { update_not_requested(0) }
+        if self.tx_pipeline.is_some() {
+            let mut ctrl = Vec::with_capacity(64);
+            Self::seal_record_into_buf(
+                &self.tx_aead,
+                &self.tx_iv,
+                &mut self.tx_seq,
+                CONTENT_HANDSHAKE,
+                &[HANDSHAKE_KEY_UPDATE, 0, 0, 1, 0],
+                &mut ctrl,
+            )?;
+            if let Some(pipe) = &self.tx_pipeline {
+                pipe.push_control(ctrl)?;
+            }
+            return self.rekey_tx();
+        }
         self.seal_record_into(CONTENT_HANDSHAKE, &[HANDSHAKE_KEY_UPDATE, 0, 0, 1, 0])?;
         self.rekey_tx()
     }
@@ -895,7 +947,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for Tls13RecordStream<S> {
+impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
     #[inline]
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -905,6 +957,56 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Tls13RecordStream<S> {
         let this = self.as_mut().get_mut();
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
+        }
+
+        if buf.len() >= PIPELINE_MIN_WRITE {
+            this.bulk_tx_bytes = this.bulk_tx_bytes.saturating_add(buf.len() as u64);
+            if this.tx_pipeline.is_none()
+                && !this.tx_pipeline_tried
+                && this.bulk_tx_bytes >= PIPELINE_BULK_THRESHOLD
+                && this.send_off == this.send_buf.len()
+            {
+                this.tx_pipeline_tried = true;
+                if let Some(tcp) = this.inner.pipeline_tcp() {
+                    this.tx_pipeline = TxPipeline::try_spawn_from_tcp(tcp);
+                }
+            }
+        }
+
+        if this.tx_pipeline.is_some() {
+            let mut dst = std::task::ready!(
+                this.tx_pipeline
+                    .as_ref()
+                    .unwrap()
+                    .poll_acquire(cx, SEND_BATCH_PLAIN + 512)
+            )?;
+            let max_plain = SEND_BATCH_PLAIN.min(buf.len());
+            let mut written = 0usize;
+            while written < max_plain {
+                let chunk_len = (max_plain - written).min(TLS_RECORD_MAX_PLAIN);
+                if this.tx_seq >= TX_REKEY_RECORD_LIMIT {
+                    Self::seal_record_into_buf(
+                        &this.tx_aead,
+                        &this.tx_iv,
+                        &mut this.tx_seq,
+                        CONTENT_HANDSHAKE,
+                        &[HANDSHAKE_KEY_UPDATE, 0, 0, 1, 0],
+                        &mut dst,
+                    )?;
+                    this.rekey_tx()?;
+                }
+                Self::seal_record_into_buf(
+                    &this.tx_aead,
+                    &this.tx_iv,
+                    &mut this.tx_seq,
+                    CONTENT_APPLICATION_DATA,
+                    &buf[written..written + chunk_len],
+                    &mut dst,
+                )?;
+                written += chunk_len;
+            }
+            this.tx_pipeline.as_ref().unwrap().push(dst);
+            return Poll::Ready(Ok(written));
         }
 
         let mut flush_pending = false;
@@ -947,6 +1049,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Tls13RecordStream<S> {
     #[inline]
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
+        if let Some(pipe) = &this.tx_pipeline {
+            return pipe.poll_flush(cx);
+        }
         if this.send_off < this.send_buf.len() {
             std::task::ready!(this.poll_flush_send(cx))?;
         }
@@ -955,6 +1060,22 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Tls13RecordStream<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
+        if let Some(pipe) = &this.tx_pipeline {
+            if !this.close_notify_queued {
+                this.close_notify_queued = true;
+                let mut alert = Vec::with_capacity(64);
+                Self::seal_record_into_buf(
+                    &this.tx_aead,
+                    &this.tx_iv,
+                    &mut this.tx_seq,
+                    CONTENT_ALERT,
+                    &[1, 0],
+                    &mut alert,
+                )?;
+                pipe.push_control(alert)?;
+            }
+            return pipe.poll_shutdown(cx);
+        }
         if !this.close_notify_queued {
             this.close_notify_queued = true;
             // RFC 8446 §6.1: Alert { level: warning(1), description: close_notify(0) }

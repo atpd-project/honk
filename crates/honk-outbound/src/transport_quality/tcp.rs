@@ -101,6 +101,10 @@ impl ObservedTcp {
         }
     }
 
+    pub(crate) fn tcp_ref(&self) -> &TcpStream {
+        &self.inner
+    }
+
     pub(crate) fn set_staging(&mut self, enabled: bool) {
         if enabled {
             self.compact_stage();

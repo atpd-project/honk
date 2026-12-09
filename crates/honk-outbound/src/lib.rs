@@ -24,6 +24,7 @@ mod shared_error;
 mod test_support;
 pub mod tls;
 pub mod transport_quality;
+pub(crate) mod tx_pipeline;
 pub mod urltest;
 pub mod util;
 

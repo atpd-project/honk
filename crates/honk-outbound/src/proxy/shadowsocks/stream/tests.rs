@@ -391,6 +391,9 @@ async fn poll_write_pipelines_partial_flushes_without_reordering() {
         plain_start: 0,
         plain_end: 0,
         carry: 0,
+        tx_pipeline: None,
+        tx_pipeline_tried: false,
+        bulk_tx_bytes: 0,
     };
 
     let part1 = vec![0xABu8; 32 * 1024];
@@ -584,6 +587,9 @@ async fn poll_write_pipelines_when_flush_pends_at_zero_offset() {
         plain_start: 0,
         plain_end: 0,
         carry: 0,
+        tx_pipeline: None,
+        tx_pipeline_tried: false,
+        bulk_tx_bytes: 0,
     };
 
     let waker = std::task::Waker::noop();

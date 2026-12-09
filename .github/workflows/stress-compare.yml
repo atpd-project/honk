@@ -33,6 +33,24 @@ on:
         required: false
         type: string
         default: "testing-ebpf"
+      upstream_server:
+        description: Upstream proxy server for VLESS+TLS, Shadowsocks AEAD, and Snell v6
+        required: false
+        type: choice
+        options:
+          - sing-box
+          - shoes
+        default: "sing-box"
+      shoes_tag:
+        description: Release tag of atpd-project/shoes when upstream_server=shoes (ignored if shoes_ref is set)
+        required: false
+        type: string
+        default: "v0.4.6"
+      shoes_ref:
+        description: Optional branch/tag/commit of atpd-project/shoes to build from source instead of downloading release .deb
+        required: false
+        type: string
+        default: ""
       require_aws:
         description: Skip and re-dispatch if runner is not AWS
         required: false
@@ -91,6 +109,9 @@ jobs:
                 -f include_gvisor="${{ inputs.include_gvisor }}" \
                 -f singbox_repo="${{ inputs.singbox_repo }}" \
                 -f singbox_ref="${{ inputs.singbox_ref }}" \
+                -f upstream_server="${{ inputs.upstream_server }}" \
+                -f shoes_tag="${{ inputs.shoes_tag }}" \
+                -f shoes_ref="${{ inputs.shoes_ref }}" \
                 -f require_aws="true" \
                 -f attempt="$next" \
                 -f max_attempts="$max_attempts"
@@ -238,6 +259,32 @@ jobs:
           fi
           stat -f -c '%T' /sys/fs/bpf
 
+      - name: Install shoes upstream server (atpd-project/shoes)
+        if: steps.cloud-gate.outputs.skip != 'true' && inputs.upstream_server == 'shoes'
+        run: |
+          set -euo pipefail
+          shoes_ref="${{ inputs.shoes_ref }}"
+          if [[ -n "$shoes_ref" ]]; then
+            src="$RUNNER_TEMP/shoes-src"
+            rm -rf "$src"
+            git clone --depth 1 --branch "$shoes_ref" https://github.com/atpd-project/shoes.git "$src"
+            (cd "$src" && cargo build --release --bin shoes)
+            shoes_bin="$src/target/release/shoes"
+          else
+            tag="${{ inputs.shoes_tag }}"
+            ver="${tag#v}"
+            deb="$RUNNER_TEMP/shoes.deb"
+            dir="$RUNNER_TEMP/shoes-root"
+            rm -rf "$dir" && mkdir -p "$dir"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$deb" \
+              "https://github.com/atpd-project/shoes/releases/download/${tag}/shoes_${ver}_amd64.deb"
+            dpkg-deb -x "$deb" "$dir"
+            shoes_bin="$(find "$dir" -type f -name shoes -executable | head -n 1)"
+          fi
+          test -x "$shoes_bin"
+          "$shoes_bin" --version || true
+          echo "SHOES_BIN=$shoes_bin" >> "$GITHUB_ENV"
+
       - name: Run stress comparison suite
         if: steps.cloud-gate.outputs.skip != 'true'
         run: |
@@ -246,9 +293,14 @@ jobs:
           if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
             gvisor_flag="--include-gvisor"
           fi
+          shoes_flag=()
+          if [[ -n "${SHOES_BIN:-}" ]]; then
+            shoes_flag=(--shoes-bin "$SHOES_BIN")
+          fi
           sudo python3 ci/stress-compare.py \
             --honk-bin "$PWD/target/release/honk-core" \
             --singbox-bin "$SING_BOX_BIN" \
+            "${shoes_flag[@]}" \
             --out-dir "$PWD/target/stress-compare" \
             --duration "${{ inputs.duration }}" \
             --concurrency "${{ inputs.concurrency }}" \

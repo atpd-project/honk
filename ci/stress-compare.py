@@ -369,7 +369,11 @@ def build_synthetic_rules() -> tuple[list[str], list[str]]:
     return exact, suffix
 
 
-def start_upstream_services(workdir: Path, singbox_bin: str) -> list[subprocess.Popen[str]]:
+def start_upstream_services(
+    workdir: Path,
+    singbox_bin: str,
+    shoes_bin: str = "",
+) -> list[subprocess.Popen[str]]:
     procs: list[subprocess.Popen[str]] = []
     os.chmod(workdir, 0o755)
     web_root = workdir / "www"
@@ -433,49 +437,97 @@ http {{
     ))
 
     cert, key = generate_tls_cert(workdir)
-    sb_server_cfg = workdir / "singbox_upstream_server.json"
-    sb_server_cfg.write_text(json.dumps({
-        "log": {"level": "warn"},
-        "inbounds": [
-            {
-                "type": "vless",
-                "tag": "vless-in",
-                "listen": UPSTREAM_IP,
-                "listen_port": VLESS_PORT,
-                "users": [{"uuid": VLESS_UUID}],
-                "tls": {
-                    "enabled": True,
-                    "server_name": "bench.internal",
-                    "certificate_path": str(cert),
-                    "key_path": str(key),
+    if shoes_bin:
+        shoes_cfg = workdir / "shoes_upstream_server.yaml"
+        shoes_cfg.write_text(
+            f'- address: "{UPSTREAM_IP}:{VLESS_PORT}"\n'
+            f'  transport: tcp\n'
+            f'  protocol:\n'
+            f'    type: tls\n'
+            f'    sni_targets:\n'
+            f'      bench.internal:\n'
+            f'        cert: "{cert}"\n'
+            f'        key: "{key}"\n'
+            f'        protocol:\n'
+            f'          type: vless\n'
+            f'          user_id: "{VLESS_UUID}"\n'
+            f'  rules:\n'
+            f'    - mask: 0.0.0.0/0\n'
+            f'      action: allow\n'
+            f'      client_chain: direct\n\n'
+            f'- address: "{UPSTREAM_IP}:{SS_PORT}"\n'
+            f'  protocol:\n'
+            f'    type: shadowsocks\n'
+            f'    cipher: "{SS_METHOD}"\n'
+            f'    password: "{SS_PASSWORD}"\n'
+            f'    udp_enabled: true\n'
+            f'  rules:\n'
+            f'    - mask: 0.0.0.0/0\n'
+            f'      action: allow\n'
+            f'      client_chain: direct\n\n'
+            f'- address: "{UPSTREAM_IP}:{SNELL_PORT}"\n'
+            f'  transport: tcp\n'
+            f'  protocol:\n'
+            f'    type: snell\n'
+            f'    cipher: "aes-128-gcm"\n'
+            f'    password: "{SNELL_PSK}"\n'
+            f'    version: "v6"\n'
+            f'    mode: "default"\n'
+            f'    udp_enabled: true\n'
+            f'  rules:\n'
+            f'    - mask: 0.0.0.0/0\n'
+            f'      action: allow\n'
+            f'      client_chain: direct\n'
+        )
+        shoes_log = open(workdir / "upstream_shoes.log", "w")
+        procs.append(subprocess.Popen(
+            ns_cmd("ns_upstream", [shoes_bin, str(shoes_cfg)]),
+            stdout=shoes_log, stderr=subprocess.STDOUT, text=True,
+        ))
+    else:
+        sb_server_cfg = workdir / "singbox_upstream_server.json"
+        sb_server_cfg.write_text(json.dumps({
+            "log": {"level": "warn"},
+            "inbounds": [
+                {
+                    "type": "vless",
+                    "tag": "vless-in",
+                    "listen": UPSTREAM_IP,
+                    "listen_port": VLESS_PORT,
+                    "users": [{"uuid": VLESS_UUID}],
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "bench.internal",
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
                 },
-            },
-            {
-                "type": "shadowsocks",
-                "tag": "ss-in",
-                "listen": UPSTREAM_IP,
-                "listen_port": SS_PORT,
-                "method": SS_METHOD,
-                "password": SS_PASSWORD,
-            },
-            {
-                "type": "snell",
-                "tag": "snell-in",
-                "listen": UPSTREAM_IP,
-                "listen_port": SNELL_PORT,
-                "version": 6,
-                "psk": SNELL_PSK,
-                "mode": "default",
-            },
-        ],
-        "outbounds": [{"type": "direct", "tag": "direct"}],
-        "route": {"final": "direct"},
-    }, indent=2))
-    sb_log = open(workdir / "upstream_sb.log", "w")
-    procs.append(subprocess.Popen(
-        ns_cmd("ns_upstream", [singbox_bin, "run", "--disable-color", "-c", str(sb_server_cfg)]),
-        stdout=sb_log, stderr=subprocess.STDOUT, text=True,
-    ))
+                {
+                    "type": "shadowsocks",
+                    "tag": "ss-in",
+                    "listen": UPSTREAM_IP,
+                    "listen_port": SS_PORT,
+                    "method": SS_METHOD,
+                    "password": SS_PASSWORD,
+                },
+                {
+                    "type": "snell",
+                    "tag": "snell-in",
+                    "listen": UPSTREAM_IP,
+                    "listen_port": SNELL_PORT,
+                    "version": 6,
+                    "psk": SNELL_PSK,
+                    "mode": "default",
+                },
+            ],
+            "outbounds": [{"type": "direct", "tag": "direct"}],
+            "route": {"final": "direct"},
+        }, indent=2))
+        sb_log = open(workdir / "upstream_sb.log", "w")
+        procs.append(subprocess.Popen(
+            ns_cmd("ns_upstream", [singbox_bin, "run", "--disable-color", "-c", str(sb_server_cfg)]),
+            stdout=sb_log, stderr=subprocess.STDOUT, text=True,
+        ))
 
     # Wait until HTTP, iperf3, VLESS, SS, Snell, and DNS sockets are ready inside ns_upstream.
     deadline = time.monotonic() + 10.0
@@ -488,7 +540,9 @@ http {{
             break
         time.sleep(0.2)
     else:
-        raise RuntimeError("Upstream bench services failed to become ready in ns_upstream")
+        log_path = workdir / ("upstream_shoes.log" if shoes_bin else "upstream_sb.log")
+        tail = log_path.read_text(errors="replace")[-2000:] if log_path.exists() else ""
+        raise RuntimeError(f"Upstream bench services failed to become ready in ns_upstream:\n{tail}")
     return procs
 
 
@@ -1541,6 +1595,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--honk-bin", required=True)
     ap.add_argument("--singbox-bin", required=True)
+    ap.add_argument("--shoes-bin", default="")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--duration", type=int, default=15)
     ap.add_argument("--concurrency", type=int, default=128)
@@ -1556,7 +1611,7 @@ def main() -> int:
     upstream_procs: list[subprocess.Popen[str]] = []
     try:
         setup_namespaces()
-        upstream_procs = start_upstream_services(workdir, args.singbox_bin)
+        upstream_procs = start_upstream_services(workdir, args.singbox_bin, args.shoes_bin)
 
         plan: list[tuple[str, str, str, str, bool]] = [
             ("honk_direct", "honk", "ebpf", "direct", True),

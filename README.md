@@ -31,4 +31,4 @@ Archived **22** GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`
 
 | Run | Device / Kernel | Upstream | Modes (8 rounds) | PSS (honk vs sb) | VLESS+TLS 1s/4s (Gbps) | Snell v6 1s/4s (Gbps) | UDP 40k up loss | Report |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `y700-gen3-20261210` | Lenovo Legion Y700 Gen 3 (`TB324ZC`, `6.12.38-android16`) | `shoes v0.4.7` | 6 (`main` + `udp`) | 22.9–24.3 vs 56.1–56.6 MiB | 12.70 / 21.27 vs 8.53 / 18.80 | 8.71 / 19.44 vs 6.15 / 13.13 | 3.6–3.9% vs 54.3–56.4% | [summary](runs/y700-gen3-20261210/summary.md) |
+| `tb324zc-sm8850-20261210` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 6 (`main` + `udp`) | 22.9–24.3 vs 56.1–56.6 MiB | 12.70 / 21.27 vs 8.53 / 18.80 | 8.71 / 19.44 vs 6.15 / 13.13 | 3.6–3.9% vs 54.3–56.4% | [summary](runs/tb324zc-sm8850-20261210/summary.md) |

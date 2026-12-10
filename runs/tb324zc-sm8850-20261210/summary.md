@@ -1,8 +1,8 @@
-# honk vs sing-box Real-Device Benchmark — Lenovo Legion Y700 Gen 3 (TB324ZC)
+# honk vs sing-box Real-Device Benchmark — TB324ZC (SM8850)
 
-![Y700 Gen 3 8-round benchmark chart](chart.png)
+![TB324ZC (SM8850) 8-round benchmark chart](chart.png)
 
-- **Device**: Lenovo Legion Y700 Gen 3 (`TB324ZC`, Snapdragon 8 Gen 3 ARM64)
+- **Device**: `TB324ZC` (`QTI SM8850` / `canoe`, ARM64)
 - **Kernel**: `6.12.38-android16-5-g74ad46052215-ab14494108-4k`
 - **Clients**: `honk-core 0.1.0-beta.13` (+ `81e3da39` netlink netns fix, eBPF TC) vs `sing-box 1.15.0-alpha.17-4e265d1` (eBPF `socket_assign` only), pinned to 2 CPU cores (`taskset 0c`)
 - **Upstream**: `shoes v0.4.7` (static musl arm64) in isolated `peer` netns (`taskset 40`), target probes (`measure` / `measure2`) in isolated `target` netns (`taskset 20`), pure mount-free `unshare -n`

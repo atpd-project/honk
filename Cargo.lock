@@ -1827,6 +1827,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "honk-nfqueue"
 version = "0.1.0"
 dependencies = [

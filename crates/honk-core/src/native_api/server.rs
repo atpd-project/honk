@@ -463,6 +463,14 @@ async fn supervise(
                     tracing::info!(message = "native HTTP listener recovered");
                 }
                 let peer = Peer(peer.ip().to_canonical());
+                if !state.security.allows_peer(peer.0) {
+                    drop(stream);
+                    tracing::debug!(
+                        peer_ip = %peer.0,
+                        message = "native HTTP rejected public peer IP"
+                    );
+                    continue;
+                }
                 let Some(slot) = peer_slots.acquire(peer.0) else {
                     drop(stream);
                     tracing::debug!(

@@ -72,6 +72,11 @@ pub(super) struct Security {
     /// interface the request arrived on. DNS names still need `allowed_hosts`,
     /// since only a name can be rebound to point at this listener.
     wildcard_port: Option<u16>,
+    /// The listen port when `allow_tailscale` is active with credentials:
+    /// Tailscale IP literals at that port are the listener itself via inbound forwarding.
+    tailscale_port: Option<u16>,
+    /// Reject globally routable public peer IPs at TCP accept.
+    deny_public: bool,
 }
 
 impl Security {
@@ -105,7 +110,10 @@ impl Security {
             && listen.ip().is_loopback();
         let anonymous = config.secret.is_empty()
             && !config.password_auth
-            && (config.allow_anonymous || anonymous_loopback);
+            && (config.allow_anonymous
+                || anonymous_loopback
+                || config.deny_public
+                || config.allow_tailscale);
         Self {
             expected: (!config.secret.is_empty())
                 .then(|| Sha256::digest(config.secret.as_bytes()).into()),
@@ -114,7 +122,13 @@ impl Security {
             hosts,
             origins,
             wildcard_port: listen.ip().is_unspecified().then_some(listen.port()),
+            tailscale_port: config.allow_tailscale.then_some(listen.port()),
+            deny_public: config.deny_public,
         }
+    }
+
+    pub(super) fn allows_peer(&self, ip: std::net::IpAddr) -> bool {
+        !self.deny_public || honk_config::experimental::is_non_public_ip(ip)
     }
 
     pub(super) fn anonymous_loopback(&self) -> bool {
@@ -141,8 +155,12 @@ impl Security {
     }
 
     fn listener_itself(&self, host: &str, port: u16) -> bool {
-        self.wildcard_port == Some(port)
-            && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok())
+        (self.wildcard_port == Some(port)
+            && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok()))
+            || (self.tailscale_port == Some(port)
+                && host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(honk_config::experimental::is_tailscale_ip))
     }
 
     fn host_allowed(&self, authority: &(String, u16)) -> bool {

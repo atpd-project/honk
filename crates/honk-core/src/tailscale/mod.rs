@@ -312,6 +312,7 @@ struct CoreInboundForwarder {
     instance: String,
     advertise_exit_node: bool,
     advertise_routes: Vec<IpNet>,
+    native_api_forward: Option<SocketAddr>,
     outbounds: Option<SharedOutbounds>,
     udp_nat: Arc<Mutex<HashMap<NatKey, NatEntry>>>,
     next_generation: std::sync::atomic::AtomicU64,
@@ -356,10 +357,16 @@ impl CoreInboundForwarder {
             instance,
             advertise_exit_node,
             advertise_routes,
+            native_api_forward: None,
             outbounds,
             udp_nat: Arc::new(Mutex::new(HashMap::new())),
             next_generation: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    fn with_native_api_forward(mut self, target: Option<SocketAddr>) -> Self {
+        self.native_api_forward = target;
+        self
     }
 
     fn is_permitted(&self, dst_ip: IpAddr) -> bool {
@@ -398,6 +405,49 @@ impl CoreInboundForwarder {
 #[async_trait::async_trait]
 impl TailscaleInboundHandler for CoreInboundForwarder {
     async fn handle_tcp(&self, src: SocketAddr, dst: SocketAddr, stream: NetstackTcpStream) {
+        if let Some(target) = self.native_api_forward
+            && dst.port() == target.port()
+            && honk_config::experimental::is_tailscale_ip(dst.ip())
+        {
+            match tokio::time::timeout(
+                INBOUND_TCP_CONNECT_TIMEOUT,
+                tokio::net::TcpStream::connect(target),
+            )
+            .await
+            {
+                Ok(Ok(upstream)) => {
+                    if let Err(err) = crate::relay::relay_tcp(stream, upstream, src, dst).await {
+                        debug!(
+                            tailscale = %self.instance,
+                            %src,
+                            %dst,
+                            error = %err,
+                            "inbound Tailscale native API TCP relay ended"
+                        );
+                    }
+                }
+                Ok(Err(err)) => {
+                    debug!(
+                        tailscale = %self.instance,
+                        %src,
+                        %dst,
+                        %target,
+                        error = %err,
+                        "inbound Tailscale native API connect failed"
+                    );
+                }
+                Err(_) => {
+                    debug!(
+                        tailscale = %self.instance,
+                        %src,
+                        %dst,
+                        %target,
+                        "inbound Tailscale native API connect timed out"
+                    );
+                }
+            }
+            return;
+        }
         if !self.is_permitted(dst.ip()) {
             debug!(tailscale = %self.instance, %src, %dst, "rejected unauthorized inbound Tailscale TCP target");
             return;
@@ -692,15 +742,44 @@ impl TailscaleManager {
                 client_version: Some(env!("HONK_VERSION").to_owned()),
             };
             let transport = transport_factory(ts);
-            let inbound_handler: Option<Arc<dyn TailscaleInboundHandler>> =
-                (ts.advertise_exit_node || !ts.advertise_routes.is_empty()).then(|| {
-                    Arc::new(CoreInboundForwarder::new(
+            let native_api_forward = (config.experimental.native_api.enabled
+                && config.experimental.native_api.allow_tailscale)
+            .then(|| {
+                config
+                    .experimental
+                    .native_api
+                    .listen
+                    .parse::<SocketAddr>()
+                    .ok()
+                    .filter(|addr| addr.port() != 0)
+                    .map(|addr| {
+                        let ip = if addr.ip().is_unspecified() {
+                            if addr.is_ipv6() {
+                                IpAddr::V6(Ipv6Addr::LOCALHOST)
+                            } else {
+                                IpAddr::V4(Ipv4Addr::LOCALHOST)
+                            }
+                        } else {
+                            addr.ip()
+                        };
+                        SocketAddr::new(ip, addr.port())
+                    })
+            })
+            .flatten();
+            let inbound_handler: Option<Arc<dyn TailscaleInboundHandler>> = (ts.advertise_exit_node
+                || !ts.advertise_routes.is_empty()
+                || native_api_forward.is_some())
+            .then(|| {
+                Arc::new(
+                    CoreInboundForwarder::new(
                         ts.name.clone(),
                         ts.advertise_exit_node,
                         ts.advertise_routes.clone(),
                         outbounds.clone(),
-                    )) as Arc<dyn TailscaleInboundHandler>
-                });
+                    )
+                    .with_native_api_forward(native_api_forward),
+                ) as Arc<dyn TailscaleInboundHandler>
+            });
             let identity_cb: Option<IdentityRotationCallback> = (!ts.ephemeral)
                 .then(|| {
                     state.as_ref().map(|db| {

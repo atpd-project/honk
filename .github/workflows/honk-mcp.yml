@@ -1,0 +1,70 @@
+name: honk-mcp
+
+on:
+  push:
+    branches: [android, main, dev]
+    paths:
+      - "crates/honk-mcp/**"
+      - "crates/honk-config/src/experimental.rs"
+      - "crates/honk-config/src/parser/experimental.rs"
+      - "crates/honk-core/src/native_api/**"
+      - "crates/honk-core/src/tailscale/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/honk-mcp.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: honk-mcp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test & Build honk-mcp (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read Rust toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          echo "stable=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: honk-mcp-${{ steps.toolchain.outputs.stable }}-v1
+          cache-on-failure: true
+
+      - name: Test honk-mcp and native_api config
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p honk-mcp
+          cargo test --locked -p honk-config --lib experimental::tests
+
+      - name: Build release honk-mcp binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p honk-mcp
+          strip target/release/honk-mcp
+          ls -lh target/release/honk-mcp
+
+      - name: Upload honk-mcp artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: honk-mcp-linux-x86_64
+          path: target/release/honk-mcp
+          if-no-files-found: error
+          retention-days: 30

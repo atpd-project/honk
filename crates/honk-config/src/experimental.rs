@@ -150,6 +150,12 @@ pub struct NativeApiConfig {
     pub password_auth: bool,
     pub allow_anonymous_loopback: bool,
     pub allow_anonymous: bool,
+    /// Allow inbound WireGuard-authenticated Tailscale peers to reach this listener
+    /// via `<tailscale-ip>:<listen-port>`. Requires `secret` or `password_auth`.
+    pub allow_tailscale: bool,
+    /// Reject TCP connections from globally routable public IP addresses, allowing
+    /// only loopback, RFC 1918 private, CGNAT/Tailscale, link-local, and IPv6 ULA peers.
+    pub deny_public: bool,
     pub allow_origins: Vec<String>,
     pub allowed_hosts: Vec<String>,
     pub ui: String,
@@ -176,6 +182,8 @@ impl Default for NativeApiConfig {
             password_auth: false,
             allow_anonymous_loopback: false,
             allow_anonymous: false,
+            allow_tailscale: false,
+            deny_public: false,
             allow_origins: Vec::new(),
             allowed_hosts: Vec::new(),
             ui: String::new(),
@@ -219,10 +227,10 @@ impl NativeApiConfig {
                 "native API secret must be visible ASCII without commas or whitespace",
             ));
         }
-        if self.config_write && !self.credentialed() {
+        if self.config_write && !(self.credentialed() || self.deny_public || self.allow_tailscale) {
             return Err(invalid(
                 "secret",
-                "configuration administration requires a bearer secret or password login",
+                "configuration administration requires a bearer secret, password login, or non-public/Tailscale-only access",
             ));
         }
         if self.password_auth && !self.secret.is_empty() {
@@ -268,6 +276,8 @@ impl NativeApiConfig {
                 })?;
             if !self.credentialed()
                 && !(self.allow_anonymous
+                    || self.deny_public
+                    || self.allow_tailscale
                     || (self.allow_anonymous_loopback && listen.ip().is_loopback()))
             {
                 return Err(invalid(
@@ -410,4 +420,99 @@ pub struct ExperimentalConfig {
     /// Removed from the active schema; accepted only as a migration input.
     #[serde(rename = "udp_nfqueue", default, skip_serializing)]
     pub(crate) legacy_udp_nfqueue: Option<LegacyUdpNfqueueConfig>,
+}
+
+/// Whether `ip` is a Tailscale-assigned address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).
+pub fn is_tailscale_ip(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 100 && (b & 0xc0) == 64
+        }
+        std::net::IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            segs[0] == 0xfd7a && segs[1] == 0x115c && segs[2] == 0xa1e0
+        }
+    }
+}
+
+/// Whether `ip` belongs to a non-public network (loopback, RFC 1918 private,
+/// CGNAT/Tailscale `100.64.0.0/10`, link-local, or IPv6 ULA `fc00::/7`).
+pub fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || is_tailscale_ip(std::net::IpAddr::V4(v4))
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unicast_link_local()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    #[test]
+    fn tailscale_and_non_public_ip_classification() {
+        assert!(is_tailscale_ip("100.64.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_tailscale_ip("100.127.255.254".parse::<IpAddr>().unwrap()));
+        assert!(is_tailscale_ip(
+            "fd7a:115c:a1e0::1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_tailscale_ip("100.128.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!is_tailscale_ip("192.168.1.1".parse::<IpAddr>().unwrap()));
+
+        for allowed in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.10",
+            "169.254.1.2",
+            "100.100.100.100",
+            "::1",
+            "fe80::1",
+            "fd7a:115c:a1e0::42",
+            "fc00::1",
+            "::ffff:192.168.1.5",
+        ] {
+            assert!(
+                is_non_public_ip(allowed.parse::<IpAddr>().unwrap()),
+                "{allowed} should be non-public"
+            );
+        }
+
+        for public in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "100.128.0.1",
+            "2606:4700:4700::1111",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(
+                !is_non_public_ip(public.parse::<IpAddr>().unwrap()),
+                "{public} should be rejected as public"
+            );
+        }
+    }
+
+    #[test]
+    fn allow_tailscale_and_deny_public_permit_passwordless_access() {
+        let source = crate::diagnostic::DiagnosticSources::new(None).root();
+        let cfg = NativeApiConfig {
+            enabled: true,
+            listen: "0.0.0.0:9080".into(),
+            allow_tailscale: true,
+            deny_public: true,
+            config_write: true,
+            ..NativeApiConfig::default()
+        };
+        assert!(cfg.validate_detailed(&source).is_ok());
+    }
 }

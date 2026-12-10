@@ -26,3 +26,9 @@ Archived **22** GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`
 | `48297468125` | `shoes` | `7.0.0-1018-aws` | 30.53 MiB | 53.00 / 126.12 | 220718 | 10.91 / 22.94 | 14.22 / 27.83 | 13.66 / 22.84 | 44.7 | [summary](runs/48297468125/summary.md) |
 | `48310070245` | `shoes` | `7.0.0-1018-aws` | 27.44 MiB | 51.77 / 123.66 | 213626 | 11.15 / 20.30 | 15.14 / 22.74 | 8.34 / 15.81 | 42.4 | [summary](runs/48310070245/summary.md) |
 | `48318012617` | `shoes` | `7.0.0-1018-aws` | 30.28 MiB | 50.05 / 122.00 | 218595 | 10.46 / 21.10 | 15.44 / 25.83 | 13.20 / 22.09 | 44.0 | [summary](runs/48318012617/summary.md) |
+
+## Android Real-Device Benchmarks
+
+| Run | Device / Kernel | Upstream | Modes (8 rounds) | PSS (honk vs sb) | VLESS+TLS 1s/4s (Gbps) | Snell v6 1s/4s (Gbps) | UDP 40k up loss | Report |
+|---|---|---|---|---:|---:|---:|---:|---|
+| `y700-gen3-20261210` | Lenovo Legion Y700 Gen 3 (`TB324ZC`, `6.12.38-android16`) | `shoes v0.4.7` | 6 (`main` + `udp`) | 22.9–24.3 vs 56.1–56.6 MiB | 12.70 / 21.27 vs 8.53 / 18.80 | 8.71 / 19.44 vs 6.15 / 13.13 | 3.6–3.9% vs 54.3–56.4% | [summary](runs/y700-gen3-20261210/summary.md) |

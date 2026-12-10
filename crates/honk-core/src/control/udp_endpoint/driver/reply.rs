@@ -108,7 +108,13 @@ pub(super) async fn receive_loop(
                 }
             }
         };
-        let delivered = reply_socket.send_to(&buf[..n], client_addr).await;
+        let delivered = match reply_socket.try_send_to(&buf[..n], client_addr) {
+            Ok(sent) => Ok(sent),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                reply_socket.send_to(&buf[..n], client_addr).await
+            }
+            Err(error) => Err(error),
+        };
         if delivered.is_err() {
             endpoint
                 .native

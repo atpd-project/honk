@@ -712,10 +712,12 @@ async fn send_source_followers(
     mut send_timeout: std::pin::Pin<&mut tokio::time::Sleep>,
 ) -> io::Result<()> {
     let mut reply_epoch = endpoint.reply_epoch.load(Ordering::Acquire);
-    let reply_idle_timeout = tokio::time::sleep(REPLY_IDLE_TIMEOUT);
+    let mut last_timer_reset = tokio::time::Instant::now();
+    let reply_idle_timeout = tokio::time::sleep_until(last_timer_reset + REPLY_IDLE_TIMEOUT);
     tokio::pin!(reply_idle_timeout);
     loop {
         tokio::select! {
+            biased;
             packet = queue_rx.recv() => {
                 let Some(packet) = packet else {
                     return Err(io::Error::new(
@@ -741,9 +743,11 @@ async fn send_source_followers(
             }
             changed = endpoint.wait_for_reply_after(reply_epoch) => {
                 reply_epoch = changed;
-                reply_idle_timeout
-                    .as_mut()
-                    .reset(tokio::time::Instant::now() + REPLY_IDLE_TIMEOUT);
+                let now = tokio::time::Instant::now();
+                if now.saturating_duration_since(last_timer_reset) >= Duration::from_secs(1) {
+                    last_timer_reset = now;
+                    reply_idle_timeout.as_mut().reset(now + REPLY_IDLE_TIMEOUT);
+                }
             }
             _ = reply_idle_timeout.as_mut() => {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, ReplyIdleTimeout));
@@ -781,17 +785,37 @@ async fn send_one(
     }
     let mut attempt = endpoint.flow_transport().map(QuicSendAttempt::new);
     let source_admitted = endpoint.is_source().then(|| AtomicBool::new(false));
-    let timeout = endpoint.send_timeout().max(Duration::from_millis(1));
-    send_timeout
-        .as_mut()
-        .reset(tokio::time::Instant::now() + timeout);
-    let sent = tokio::select! {
-        biased;
-        result = endpoint.send_packet_with_admission(&packet.data, first, source_admitted.as_ref(), &mut attempt) => Ok(result),
-        _ = send_timeout.as_mut() => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "UDP PacketTransport send timed out",
-        )),
+    let sent = {
+        let send_fut = endpoint.send_packet_with_admission(
+            &packet.data,
+            first,
+            source_admitted.as_ref(),
+            &mut attempt,
+        );
+        tokio::pin!(send_fut);
+        let first_poll = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(match send_fut.as_mut().poll(cx) {
+                std::task::Poll::Ready(result) => Some(result),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await;
+        if let Some(result) = first_poll {
+            Ok(result)
+        } else {
+            let timeout = endpoint.send_timeout().max(Duration::from_millis(1));
+            send_timeout
+                .as_mut()
+                .reset(tokio::time::Instant::now() + timeout);
+            tokio::select! {
+                biased;
+                result = &mut send_fut => Ok(result),
+                _ = send_timeout.as_mut() => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "UDP PacketTransport send timed out",
+                )),
+            }
+        }
     };
     if matches!(&sent, Ok(Ok(_)))
         && !packet.data.is_empty()

@@ -33,12 +33,10 @@ where
             let payload = raw_query
                 .get(2..)
                 .ok_or_else(|| anyhow::anyhow!("missing DNS ID"))?;
-            let mut header = [0; 4];
+            let mut header = [0u8; 4];
             header[..2].copy_from_slice(&len.to_be_bytes());
             header[2..].copy_from_slice(&id.to_be_bytes());
-            stream.write_all(&header).await?;
-            stream.write_all(payload).await?;
-            stream.flush().await?;
+            write_coalesced_frame(stream, &header, payload).await?;
         } else {
             write_length_prefixed(stream, raw_query).await?;
         }
@@ -66,16 +64,36 @@ where
     .map_err(|_| anyhow::anyhow!("DNS stream exchange timed out after {query_timeout:?}"))?
 }
 
+async fn write_coalesced_frame<S>(
+    stream: &mut S,
+    header: &[u8],
+    payload: &[u8],
+) -> anyhow::Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
+    const STACK_FRAME_CAP: usize = 1504;
+    let total = header.len() + payload.len();
+    if total <= STACK_FRAME_CAP {
+        let mut frame = [0u8; STACK_FRAME_CAP];
+        frame[..header.len()].copy_from_slice(header);
+        frame[header.len()..total].copy_from_slice(payload);
+        stream.write_all(&frame[..total]).await?;
+    } else {
+        stream.write_all(header).await?;
+        stream.write_all(payload).await?;
+    }
+    stream.flush().await?;
+    Ok(())
+}
+
 pub(crate) async fn write_length_prefixed<S>(stream: &mut S, raw_query: &[u8]) -> anyhow::Result<()>
 where
     S: AsyncWrite + Unpin,
 {
     let len = u16::try_from(raw_query.len())
         .map_err(|_| anyhow::anyhow!("DNS message too large for stream framing"))?;
-    stream.write_all(&len.to_be_bytes()).await?;
-    stream.write_all(raw_query).await?;
-    stream.flush().await?;
-    Ok(())
+    write_coalesced_frame(stream, &len.to_be_bytes(), raw_query).await
 }
 
 pub(super) async fn read_length_prefixed<S>(

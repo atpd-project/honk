@@ -31,12 +31,15 @@ pub(super) async fn receive_loop(
         .expect("ordinary UDP receive loop requires a PacketTransport");
     // Heap, not inline: an inline array adds 64 KiB to every endpoint task.
     let mut buf = vec![0u8; 65536];
-    let reply_idle_timeout = tokio::time::sleep(REPLY_IDLE_TIMEOUT);
+    let mut last_timer_reset = tokio::time::Instant::now();
+    let reply_idle_timeout = tokio::time::sleep_until(last_timer_reset + REPLY_IDLE_TIMEOUT);
     tokio::pin!(reply_idle_timeout);
     loop {
-        reply_idle_timeout
-            .as_mut()
-            .reset(tokio::time::Instant::now() + REPLY_IDLE_TIMEOUT);
+        let now = tokio::time::Instant::now();
+        if now.saturating_duration_since(last_timer_reset) >= Duration::from_secs(1) {
+            last_timer_reset = now;
+            reply_idle_timeout.as_mut().reset(now + REPLY_IDLE_TIMEOUT);
+        }
         let received = tokio::select! {
             biased;
             packet = transport.recv_packet(&mut buf) => Some(packet),

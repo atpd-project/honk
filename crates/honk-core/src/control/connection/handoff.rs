@@ -8,6 +8,46 @@ use std::collections::HashSet;
 
 /// Build the eBPF conntrack key for a flow: IPs as 16-byte v4-mapped
 /// addresses, ports in host byte order, `l4proto` as the IANA number.
+fn lookup_proc_net_uid(network: &str, local_port: u16) -> Option<u32> {
+    let paths: &[&str] = match network {
+        "tcp" => &["/proc/net/tcp", "/proc/net/tcp6"],
+        "udp" => &["/proc/net/udp", "/proc/net/udp6"],
+        _ => return None,
+    };
+    let mut fallback_zero = false;
+    for path in paths {
+        let Ok(content) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in content.lines().skip(1) {
+            let mut parts = line.split_whitespace();
+            let Some(local_addr) = parts.nth(1) else {
+                continue;
+            };
+            let Some((_, port_hex)) = local_addr.rsplit_once(':') else {
+                continue;
+            };
+            let Ok(port) = u16::from_str_radix(port_hex, 16) else {
+                continue;
+            };
+            if port != local_port {
+                continue;
+            }
+            let Some(uid_str) = parts.nth(5) else {
+                continue;
+            };
+            let Ok(uid) = uid_str.parse::<u32>() else {
+                continue;
+            };
+            if uid > 0 {
+                return Some(uid);
+            }
+            fallback_zero = true;
+        }
+    }
+    fallback_zero.then_some(0)
+}
+
 pub(crate) fn build_tuples_key(
     dst_ip: std::net::IpAddr,
     dst_port: u16,
@@ -484,20 +524,51 @@ pub(super) struct ModeDecision {
 }
 
 impl ControlPlaneHandle {
-    /// `/proc/<pid>/exe` is display-only enrichment. Never hold first-packet
-    /// delivery behind the blocking pool used to resolve it.
+    /// `/proc/<pid>/exe` and socket UID are display-only enrichment. Never hold
+    /// first-packet delivery behind the blocking pool used to resolve them.
     pub(super) fn spawn_process_path_enrichment(
         &self,
         conn_id: String,
         handoff: Option<&HandoffResult>,
     ) {
-        let Some(handoff) = handoff.filter(|handoff| handoff.pid != 0).cloned() else {
+        let pid = handoff.map(|h| h.pid).unwrap_or(0);
+        let source_network = self.connection_tracker.source_and_network(&conn_id);
+        if pid == 0 && source_network.is_none() {
             return;
-        };
+        }
         let tracker = Arc::clone(&self.connection_tracker);
         tokio::spawn(async move {
-            if let Some(process_path) = handoff.process_path().await {
-                tracker.update_process_path(&conn_id, process_path);
+            let (process_path, uid) = tokio::task::spawn_blocking(move || {
+                let mut resolved_path: Option<String> = None;
+                let mut resolved_uid: Option<u32> = None;
+                if pid != 0 {
+                    resolved_path = std::fs::read_link(format!("/proc/{pid}/exe"))
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned());
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        resolved_uid = std::fs::metadata(format!("/proc/{pid}"))
+                            .ok()
+                            .map(|meta| meta.uid());
+                    }
+                }
+                if resolved_uid.is_none() {
+                    if let Some((source, network)) = source_network {
+                        if let Ok(addr) = source.parse::<std::net::SocketAddr>() {
+                            resolved_uid = lookup_proc_net_uid(&network, addr.port());
+                        }
+                    }
+                }
+                (resolved_path, resolved_uid)
+            })
+            .await
+            .unwrap_or((None, None));
+            if let Some(path) = process_path {
+                tracker.update_process_path(&conn_id, path);
+            }
+            if let Some(uid) = uid {
+                tracker.update_uid(&conn_id, uid);
             }
         });
     }

@@ -114,6 +114,7 @@ pub(crate) struct ConnectionOwner {
 struct TrackedConnection {
     entry: ConnectionEntry,
     owner: Option<Arc<ConnectionOwner>>,
+    uid: Option<u32>,
 }
 
 pub(crate) struct SelectedConnection {
@@ -331,17 +332,24 @@ impl ConnectionTracker {
 
     /// The visitor must not re-enter the tracker or acquire control-plane locks.
     #[cfg(feature = "native-api")]
-    pub(crate) fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry)) {
+    pub(crate) fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry, Option<u32>)) {
         for entry in &self.entries {
-            visitor(&entry.value().entry);
+            let tracked = entry.value();
+            visitor(&tracked.entry, tracked.uid);
         }
     }
 
     /// Register a new connection and return its unique ID (UUID v4).
     pub fn register(&self, entry: ConnectionEntry) -> String {
         let id = entry.id.clone();
-        self.entries
-            .insert(id.clone(), TrackedConnection { entry, owner: None });
+        self.entries.insert(
+            id.clone(),
+            TrackedConnection {
+                entry,
+                owner: None,
+                uid: None,
+            },
+        );
         id
     }
 
@@ -352,6 +360,7 @@ impl ConnectionTracker {
             TrackedConnection {
                 entry,
                 owner: Some(Arc::new(owner)),
+                uid: None,
             },
         );
         id
@@ -513,6 +522,20 @@ impl ConnectionTracker {
         if let Some(mut entry) = self.entries.get_mut(id) {
             entry.entry.process_path = Some(process_path);
         }
+    }
+
+    /// Attach originating socket UID after registration.
+    pub fn update_uid(&self, id: &str, uid: u32) {
+        if let Some(mut entry) = self.entries.get_mut(id) {
+            entry.uid = Some(uid);
+        }
+    }
+
+    /// Return the `(source, network)` pair of an active tracked connection.
+    pub fn source_and_network(&self, id: &str) -> Option<(String, String)> {
+        self.entries
+            .get(id)
+            .map(|entry| (entry.entry.source.clone(), entry.entry.network.clone()))
     }
 
     /// Remove a connection from the tracker, folding its final byte counts

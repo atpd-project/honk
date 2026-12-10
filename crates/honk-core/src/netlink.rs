@@ -687,27 +687,37 @@ pub(crate) const SCOPE_LINK: u8 = RT_SCOPE_LINK;
 pub(crate) const SCOPE_UNIVERSE: u8 = RT_SCOPE_UNIVERSE;
 pub(crate) const SCOPE_HOST: u8 = RT_SCOPE_HOST;
 
-/// Read an interface's ifindex in the mounted sysfs view, not a scoped setns view.
-pub(crate) fn ifindex_of(name: &str) -> io::Result<u32> {
-    let s = std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))?;
-    s.trim()
-        .parse()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+fn find_link(name: &str) -> io::Result<LinkSnapshot> {
+    for _ in 0..3 {
+        match NlSock::new()?.dump_links() {
+            Ok(links) => {
+                return links.into_iter().find(|l| l.name == name).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("interface {name} not found"),
+                    )
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Interrupted,
+        format!("interrupted while looking up interface {name}"),
+    ))
 }
 
-/// Read an interface's MAC from /sys (namespace-relative).
+/// Read an interface's ifindex in the current network namespace via RTM_GETLINK.
+pub(crate) fn ifindex_of(name: &str) -> io::Result<u32> {
+    Ok(find_link(name)?.ifindex.get())
+}
+
+/// Read an interface's MAC in the current network namespace via RTM_GETLINK.
 pub(crate) fn mac_of(name: &str) -> io::Result<[u8; 6]> {
-    let s = std::fs::read_to_string(format!("/sys/class/net/{name}/address"))?;
-    let mut mac = [0u8; 6];
-    let parts: Vec<&str> = s.trim().split(':').collect();
-    if parts.len() != 6 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad MAC"));
-    }
-    for (i, p) in parts.iter().enumerate() {
-        mac[i] =
-            u8::from_str_radix(p, 16).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    }
-    Ok(mac)
+    find_link(name)?
+        .mac
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad MAC"))
 }
 
 /// One link from an RTM_GETLINK dump. Only the fields interface planning

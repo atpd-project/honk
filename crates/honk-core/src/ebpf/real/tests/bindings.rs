@@ -365,7 +365,7 @@ fn private_netns_binding_is_owned_and_detached_by_true_ifindex() {
     private_netns(|| {
         let mut lab = Lab::new();
         let ifindex = lab.veth("hb268", "hb268p");
-        let sysfs = crate::netlink::ifindex_of("hb268");
+        let sysfs = std::fs::read_to_string("/sys/class/net/hb268/ifindex");
         assert!(
             sysfs.is_err(),
             "mounted sysfs must not show the private-netns veth, got {sysfs:?}"

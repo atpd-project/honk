@@ -16,6 +16,7 @@ mod handlers;
 mod hashed_asset;
 pub(crate) mod logs;
 mod management;
+mod mcp;
 pub(crate) mod observation;
 pub(crate) mod offline;
 pub(crate) mod operations;
@@ -340,7 +341,7 @@ impl Peer {
 }
 
 pub fn router(state: Arc<NativeState>) -> Router {
-    let router = handlers::routes();
+    let router = handlers::routes().route("/mcp", mcp::route());
     let router = if state.settings.ui.is_empty() {
         router.fallback(not_found)
     } else {

@@ -158,9 +158,11 @@ impl Security {
         (self.wildcard_port == Some(port)
             && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok()))
             || (self.tailscale_port == Some(port)
-                && host
+                && (host
                     .parse::<std::net::IpAddr>()
-                    .is_ok_and(honk_config::experimental::is_tailscale_ip))
+                    .is_ok_and(honk_config::experimental::is_tailscale_ip)
+                    || host.ends_with(".ts.net")
+                    || (!host.is_empty() && !host.contains('.'))))
     }
 
     fn host_allowed(&self, authority: &(String, u16)) -> bool {
@@ -241,7 +243,7 @@ impl Security {
                     return Err(unauthorized(request_id));
                 }
             }
-            (None, None) if self.anonymous => {}
+            (None, _) if self.anonymous => {}
             _ => return Err(unauthorized(request_id)),
         }
         self.reject_query_credentials(request, request_id)?;
@@ -303,7 +305,7 @@ pub(super) async fn boundary(
     let method = request.method().clone();
     let path = request.uri().path();
     let public = public_route(&method, path);
-    let is_api = path == "/api" || path.starts_with("/api/");
+    let is_api = path == "/api" || path.starts_with("/api/") || path == "/mcp";
     let is_ui = state.ui.is_some() && (matches!(path, "/" | "/ui") || path.starts_with("/ui/"));
     let route = request.extensions().get::<MatchedPath>().cloned();
     let template = route.as_ref().map_or("unmatched", MatchedPath::as_str);

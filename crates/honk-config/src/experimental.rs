@@ -447,9 +447,7 @@ pub fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
                 || is_tailscale_ip(std::net::IpAddr::V4(v4))
         }
         std::net::IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unicast_link_local()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
+            v6.is_loopback() || v6.is_unicast_link_local() || (v6.segments()[0] & 0xfe00) == 0xfc00
         }
     }
 }
@@ -462,7 +460,9 @@ mod tests {
     #[test]
     fn tailscale_and_non_public_ip_classification() {
         assert!(is_tailscale_ip("100.64.0.1".parse::<IpAddr>().unwrap()));
-        assert!(is_tailscale_ip("100.127.255.254".parse::<IpAddr>().unwrap()));
+        assert!(is_tailscale_ip(
+            "100.127.255.254".parse::<IpAddr>().unwrap()
+        ));
         assert!(is_tailscale_ip(
             "fd7a:115c:a1e0::1".parse::<IpAddr>().unwrap()
         ));

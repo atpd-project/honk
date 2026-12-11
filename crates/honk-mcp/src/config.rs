@@ -24,7 +24,10 @@ impl fmt::Debug for DeviceProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DeviceProfile")
             .field("url", &self.url)
-            .field("has_secret", &self.secret.as_deref().is_some_and(|s| !s.is_empty()))
+            .field(
+                "has_secret",
+                &self.secret.as_deref().is_some_and(|s| !s.is_empty()),
+            )
             .field("timeout_secs", &self.timeout_secs)
             .finish()
     }
@@ -88,7 +91,10 @@ impl McpConfig {
             FileConfig::default()
         };
 
-        if let Some(url) = cli_url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty()) {
+        if let Some(url) = cli_url
+            .map(|u| u.trim().to_owned())
+            .filter(|u| !u.is_empty())
+        {
             let name = cli_device
                 .clone()
                 .filter(|d| !d.trim().is_empty())
@@ -135,7 +141,9 @@ impl McpConfig {
                 );
             }
             let available = self.devices.keys().cloned().collect::<Vec<_>>().join(", ");
-            bail!("multiple devices configured ({available}); pass `device` or set `default_device`");
+            bail!(
+                "multiple devices configured ({available}); pass `device` or set `default_device`"
+            );
         };
 
         let Some(profile) = self.devices.get(name) else {
@@ -155,7 +163,12 @@ fn default_config_path() -> Option<PathBuf> {
     std::env::var("HOME")
         .ok()
         .filter(|h| !h.trim().is_empty())
-        .map(|h| PathBuf::from(h).join(".config").join("honk-mcp").join("config.toml"))
+        .map(|h| {
+            PathBuf::from(h)
+                .join(".config")
+                .join("honk-mcp")
+                .join("config.toml")
+        })
 }
 
 #[cfg(test)]

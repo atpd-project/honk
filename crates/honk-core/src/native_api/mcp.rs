@@ -41,10 +41,12 @@ fn encode_segment(segment: &str) -> String {
 pub(super) fn route() -> MethodRouter<Arc<NativeState>> {
     post(handle_post)
         .delete(|| async { StatusCode::OK })
-        .options(|Extension(id): Extension<RequestId>, request: Request| async move {
-            super::security::preflight(&request, &["POST", "DELETE"], &id.0)
-                .unwrap_or_else(IntoResponse::into_response)
-        })
+        .options(
+            |Extension(id): Extension<RequestId>, request: Request| async move {
+                super::security::preflight(&request, &["POST", "DELETE"], &id.0)
+                    .unwrap_or_else(IntoResponse::into_response)
+            },
+        )
         .fallback(|| async {
             let mut resp = StatusCode::METHOD_NOT_ALLOWED.into_response();
             resp.headers_mut().insert(
@@ -112,7 +114,8 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
-    if id.is_none() || method == "notifications/initialized" || method.starts_with("notifications/") {
+    if id.is_none() || method == "notifications/initialized" || method.starts_with("notifications/")
+    {
         return None;
     }
     let id = id.unwrap_or(Value::Null);
@@ -450,7 +453,11 @@ async fn call_internal(
     let text = String::from_utf8_lossy(&bytes);
     if !status.is_success() {
         let snippet: String = redact_sensitive_lines(&text).chars().take(600).collect();
-        return Err(format!("honk API returned HTTP {}: {}", status.as_u16(), snippet));
+        return Err(format!(
+            "honk API returned HTTP {}: {}",
+            status.as_u16(),
+            snippet
+        ));
     }
     if text.trim().is_empty() {
         return Ok(json!({ "ok": true, "status": status.as_u16() }));
@@ -528,25 +535,46 @@ async fn dispatch_tool(
         "trace_route" => {
             let network = args.get("network").and_then(Value::as_str).unwrap_or("tcp");
             let dst_port = args.get("dst_port").and_then(Value::as_u64).unwrap_or(443);
-            let resolve = args.get("resolve").and_then(Value::as_str).unwrap_or("none");
+            let resolve = args
+                .get("resolve")
+                .and_then(Value::as_str)
+                .unwrap_or("none");
             let mut input = Map::new();
             input.insert("network".into(), json!(network));
             input.insert("dst_port".into(), json!(dst_port));
-            if let Some(domain) = args.get("domain").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(domain) = args
+                .get("domain")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 input.insert("domain".into(), json!(domain));
             }
-            if let Some(dst_ip) = args.get("dst_ip").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(dst_ip) = args
+                .get("dst_ip")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 input.insert("dst_ip".into(), json!(dst_ip));
             }
-            if let Some(pname) = args.get("pname").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(pname) = args
+                .get("pname")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 input.insert("pname".into(), json!(pname));
             }
             let payload = json!({
                 "input": Value::Object(input),
                 "resolve": resolve,
             });
-            call_internal(state, req_id, Method::POST, "/api/v1/routing/trace", Some(&payload))
-                .await
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                "/api/v1/routing/trace",
+                Some(&payload),
+            )
+            .await
         }
         "get_logs" => {
             let level = args.get("level").and_then(Value::as_str);
@@ -562,7 +590,8 @@ async fn dispatch_tool(
             }))
         }
         "get_config" => {
-            let mut meta = call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
+            let mut meta =
+                call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
             let include_source = args
                 .get("include_source")
                 .and_then(Value::as_bool)
@@ -651,7 +680,14 @@ async fn dispatch_tool(
                 "ip_version": "any",
                 "warmth": "cold",
             });
-            call_internal(state, req_id, Method::POST, "/api/v1/probes", Some(&payload)).await
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                "/api/v1/probes",
+                Some(&payload),
+            )
+            .await
         }
         "set_tailscale_exit_node" => {
             let ts_name = required_str(args, "name")?;
@@ -664,7 +700,10 @@ async fn dispatch_tool(
                 state,
                 req_id,
                 Method::PUT,
-                &format!("/api/v1/x-honk/tailscale/{}/exit-node", encode_segment(ts_name)),
+                &format!(
+                    "/api/v1/x-honk/tailscale/{}/exit-node",
+                    encode_segment(ts_name)
+                ),
                 Some(&json!({ "exit_node": exit_node })),
             )
             .await
@@ -687,7 +726,14 @@ async fn dispatch_tool(
             call_internal(state, req_id, Method::DELETE, "/api/v1/connections", None).await
         }
         "reload_config" => {
-            call_internal(state, req_id, Method::POST, "/api/v1/operations/reload", None).await
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                "/api/v1/operations/reload",
+                None,
+            )
+            .await
         }
         "update_geodata" => {
             call_internal(state, req_id, Method::POST, "/api/v1/geodata/update", None).await

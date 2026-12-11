@@ -121,7 +121,8 @@ impl LogStore {
             return Vec::new();
         }
         let max_level = level.and_then(level_number).unwrap_or(5);
-        self.hub.snapshot_logs(max_level, limit.clamp(1, MAX_RECORDS))
+        self.hub
+            .snapshot_logs(max_level, limit.clamp(1, MAX_RECORDS))
     }
 
     pub(crate) fn capability(&self) -> Value {

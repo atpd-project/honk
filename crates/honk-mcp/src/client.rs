@@ -107,15 +107,9 @@ pub fn redact_sensitive_lines(input: &str) -> String {
         }
         let trimmed = line.trim();
         let lower = trimmed.to_ascii_lowercase();
-        let is_secret_kv = [
-            "auth_key:",
-            "secret:",
-            "password:",
-            "token:",
-            "tskey-",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle));
+        let is_secret_kv = ["auth_key:", "secret:", "password:", "token:", "tskey-"]
+            .iter()
+            .any(|needle| lower.contains(needle));
 
         if is_secret_kv {
             if let Some((lhs, _)) = line.split_once(':') {

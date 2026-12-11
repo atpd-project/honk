@@ -744,29 +744,30 @@ impl TailscaleManager {
             let transport = transport_factory(ts);
             let native_api_forward = (config.experimental.native_api.enabled
                 && config.experimental.native_api.allow_tailscale)
-            .then(|| {
-                config
-                    .experimental
-                    .native_api
-                    .listen
-                    .parse::<SocketAddr>()
-                    .ok()
-                    .filter(|addr| addr.port() != 0)
-                    .map(|addr| {
-                        let ip = if addr.ip().is_unspecified() {
-                            if addr.is_ipv6() {
-                                IpAddr::V6(Ipv6Addr::LOCALHOST)
+                .then(|| {
+                    config
+                        .experimental
+                        .native_api
+                        .listen
+                        .parse::<SocketAddr>()
+                        .ok()
+                        .filter(|addr| addr.port() != 0)
+                        .map(|addr| {
+                            let ip = if addr.ip().is_unspecified() {
+                                if addr.is_ipv6() {
+                                    IpAddr::V6(Ipv6Addr::LOCALHOST)
+                                } else {
+                                    IpAddr::V4(Ipv4Addr::LOCALHOST)
+                                }
                             } else {
-                                IpAddr::V4(Ipv4Addr::LOCALHOST)
-                            }
-                        } else {
-                            addr.ip()
-                        };
-                        SocketAddr::new(ip, addr.port())
-                    })
-            })
-            .flatten();
-            let inbound_handler: Option<Arc<dyn TailscaleInboundHandler>> = (ts.advertise_exit_node
+                                addr.ip()
+                            };
+                            SocketAddr::new(ip, addr.port())
+                        })
+                })
+                .flatten();
+            let inbound_handler: Option<Arc<dyn TailscaleInboundHandler>> = (ts
+                .advertise_exit_node
                 || !ts.advertise_routes.is_empty()
                 || native_api_forward.is_some())
             .then(|| {

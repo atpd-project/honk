@@ -127,10 +127,22 @@ pub const TOOLS: &[ToolSpec] = &[
             let mut props = Map::new();
             props.insert("domain".into(), json!({ "type": "string" }));
             props.insert("dst_ip".into(), json!({ "type": "string" }));
-            props.insert("dst_port".into(), json!({ "type": "integer", "minimum": 1, "maximum": 65535, "default": 443 }));
-            props.insert("network".into(), json!({ "type": "string", "enum": ["tcp", "udp"], "default": "tcp" }));
-            props.insert("pname".into(), json!({ "type": "string", "description": "Optional process name." }));
-            props.insert("resolve".into(), json!({ "type": "string", "enum": ["none", "live"], "default": "none" }));
+            props.insert(
+                "dst_port".into(),
+                json!({ "type": "integer", "minimum": 1, "maximum": 65535, "default": 443 }),
+            );
+            props.insert(
+                "network".into(),
+                json!({ "type": "string", "enum": ["tcp", "udp"], "default": "tcp" }),
+            );
+            props.insert(
+                "pname".into(),
+                json!({ "type": "string", "description": "Optional process name." }),
+            );
+            props.insert(
+                "resolve".into(),
+                json!({ "type": "string", "enum": ["none", "live"], "default": "none" }),
+            );
             with_device(props, &[])
         },
     },
@@ -226,7 +238,10 @@ pub const TOOLS: &[ToolSpec] = &[
         mutating: true,
         schema: || {
             let mut props = Map::new();
-            props.insert("name".into(), json!({ "type": "string", "description": "Tailscale instance name." }));
+            props.insert(
+                "name".into(),
+                json!({ "type": "string", "description": "Tailscale instance name." }),
+            );
             props.insert(
                 "exit_node".into(),
                 json!({ "type": ["string", "null"], "description": "Exit node IP/hostname, or null to disable." }),
@@ -324,7 +339,9 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 _ => "summary",
             };
             client
-                .get_json(&format!("/api/v1/x-honk/datapath/diagnostics?detail={detail}"))
+                .get_json(&format!(
+                    "/api/v1/x-honk/datapath/diagnostics?detail={detail}"
+                ))
                 .await
         }
         "get_tailscale_status" => client.get_json("/api/v1/x-honk/tailscale").await,
@@ -365,10 +382,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             client.get_json(&path).await
         }
         "trace_route" => {
-            let network = args
-                .get("network")
-                .and_then(Value::as_str)
-                .unwrap_or("tcp");
+            let network = args.get("network").and_then(Value::as_str).unwrap_or("tcp");
             let dst_port = args.get("dst_port").and_then(Value::as_u64).unwrap_or(443);
             let resolve = args
                 .get("resolve")
@@ -377,13 +391,25 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             let mut input = Map::new();
             input.insert("network".into(), json!(network));
             input.insert("dst_port".into(), json!(dst_port));
-            if let Some(domain) = args.get("domain").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(domain) = args
+                .get("domain")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 input.insert("domain".into(), json!(domain));
             }
-            if let Some(dst_ip) = args.get("dst_ip").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(dst_ip) = args
+                .get("dst_ip")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 input.insert("dst_ip".into(), json!(dst_ip));
             }
-            if let Some(pname) = args.get("pname").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(pname) = args
+                .get("pname")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 input.insert("pname".into(), json!(pname));
             }
             let body = json!({
@@ -435,7 +461,9 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 "sources": [{ "content": content }],
                 "mode": "full",
             });
-            client.post_json("/api/v1/config/validate", Some(&body)).await
+            client
+                .post_json("/api/v1/config/validate", Some(&body))
+                .await
         }
         "set_mode" => {
             let mode = required_str(args, "mode")?;
@@ -446,10 +474,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
         "select_group_node" => {
             let group_id = required_str(args, "group_id")?;
             let member_id = required_str(args, "member_id")?;
-            let network = args
-                .get("network")
-                .and_then(Value::as_str)
-                .unwrap_or("all");
+            let network = args.get("network").and_then(Value::as_str).unwrap_or("all");
             client
                 .put_json(
                     &format!("/api/v1/groups/{}/selection", encode_path_segment(group_id)),
@@ -531,19 +556,16 @@ mod tests {
         assert!(all.len() > ro.len());
         assert!(ro.iter().all(|t| t["name"] != "set_mode"));
         assert!(ro.iter().any(|t| t["name"] == "get_status"));
-        assert!(all.iter().all(|t| !t["name"].as_str().unwrap().contains("reauth")));
+        assert!(
+            all.iter()
+                .all(|t| !t["name"].as_str().unwrap().contains("reauth"))
+        );
     }
 
     #[tokio::test]
     async fn read_only_blocks_mutating_dispatch() {
-        let cfg = McpConfig::load(
-            None,
-            Some("http://127.0.0.1:9080".into()),
-            None,
-            None,
-            true,
-        )
-        .unwrap();
+        let cfg =
+            McpConfig::load(None, Some("http://127.0.0.1:9080".into()), None, None, true).unwrap();
         let err = dispatch_tool(&cfg, "set_mode", &json!({ "mode": "Direct" }))
             .await
             .unwrap_err();
@@ -560,7 +582,9 @@ mod tests {
             false,
         )
         .unwrap();
-        let out = dispatch_tool(&cfg, "list_devices", &json!({})).await.unwrap();
+        let out = dispatch_tool(&cfg, "list_devices", &json!({}))
+            .await
+            .unwrap();
         let text = out.to_string();
         assert!(!text.contains("my-secret"));
         assert!(text.contains("y700"));

@@ -88,7 +88,8 @@ async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
     // Notifications carry no `id` and expect no response.
-    if id.is_none() || method == "notifications/initialized" || method.starts_with("notifications/") {
+    if id.is_none() || method == "notifications/initialized" || method.starts_with("notifications/")
+    {
         return None;
     }
     let id = id.unwrap_or(Value::Null);
@@ -116,10 +117,7 @@ async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
         ),
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-            let tool_name = params
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = params
                 .get("arguments")
                 .cloned()

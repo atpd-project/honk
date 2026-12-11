@@ -200,6 +200,26 @@ lto = true
 codegen-units = 1
 strip = true
 
+# Heap profiling profile: keeps symbols, disables strip and LTO.
+[profile.dhat]
+inherits = "release"
+lto = false
+strip = false
+debug = 1
+opt-level = 1
+
+[workspace.lints.clippy]
+# Allocation-hygiene lints (adopt per-crate via `[lints] workspace = true`).
+redundant_clone = "warn"
+clone_on_ref_ptr = "warn"
+needless_collect = "warn"
+format_push_string = "warn"
+string_add = "warn"
+useless_format = "warn"
+large_enum_variant = "warn"
+unnecessary_box_returns = "warn"
+vec_init_then_push = "warn"
+
 [patch.crates-io]
 # honk rprx fork: preset X25519 keyshare + ClientHello fixup hooks (REALITY)
 boring-sys = { git = "https://github.com/Glassyiris/boring-sys", rev = "3beb573b65ecaa69b7eefe3c2fecd074b97facd2" }

@@ -172,7 +172,7 @@ boring-sys = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
 chacha20poly1305 = { opt-level = 3 }
 ghash = { opt-level = 3 }
-honk-outbound = { opt-level = "s" }
+honk-outbound = { opt-level = 2 }
 poly1305 = { opt-level = 3 }
 polyval = { opt-level = 3 }
 quinn-proto = { opt-level = 3 }

@@ -69,15 +69,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  cloud-gate:
-    name: Check AWS runner
+  stress-compare:
+    name: sing-box vs honk stress comparison
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      skip: ${{ steps.gate.outputs.skip }}
+    timeout-minutes: 55
+    container:
+      image: ${{ inputs.bench_image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged -v /sys/fs/bpf:/sys/fs/bpf -v /lib/modules:/lib/modules:ro
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
     steps:
       - name: Check AWS runner
-        id: gate
+        id: cloud-gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -93,20 +102,42 @@ jobs:
             next=$(( attempt + 1 ))
             if (( next <= max_attempts )); then
               echo "::notice::Non-AWS runner ($krel); re-dispatching attempt $next/$max_attempts."
-              gh workflow run stress-compare.yml \
-                --repo "${{ github.repository }}" \
-                --ref "${{ github.ref_name }}" \
-                -f duration="${{ inputs.duration }}" \
-                -f concurrency="${{ inputs.concurrency }}" \
-                -f max_conns="${{ inputs.max_conns }}" \
-                -f include_gvisor="${{ inputs.include_gvisor }}" \
-                -f bench_image="${{ inputs.bench_image }}" \
-                -f shoes_tag="${{ inputs.shoes_tag }}" \
-                -f shoes_ref="${{ inputs.shoes_ref }}" \
-                -f require_aws="true" \
-                -f attempt="$next" \
-                -f max_attempts="$max_attempts" \
-                -f archive_to_bench="${{ inputs.archive_to_bench }}"
+              payload=$(python3 -c '
+          import json, os
+          print(json.dumps({
+              "ref": os.environ["REF_NAME"],
+              "inputs": {
+                  "duration": os.environ["IN_DURATION"],
+                  "concurrency": os.environ["IN_CONCURRENCY"],
+                  "max_conns": os.environ["IN_MAX_CONNS"],
+                  "include_gvisor": os.environ["IN_GVISOR"],
+                  "bench_image": os.environ["IN_IMAGE"],
+                  "shoes_tag": os.environ["IN_SHOES_TAG"],
+                  "shoes_ref": os.environ["IN_SHOES_REF"],
+                  "require_aws": "true",
+                  "attempt": os.environ["NEXT_ATTEMPT"],
+                  "max_attempts": os.environ["MAX_ATTEMPTS"],
+                  "archive_to_bench": os.environ["IN_ARCHIVE"],
+              },
+          }))
+          ' \
+                REF_NAME="${{ github.ref_name }}" \
+                IN_DURATION="${{ inputs.duration }}" \
+                IN_CONCURRENCY="${{ inputs.concurrency }}" \
+                IN_MAX_CONNS="${{ inputs.max_conns }}" \
+                IN_GVISOR="${{ inputs.include_gvisor }}" \
+                IN_IMAGE="${{ inputs.bench_image }}" \
+                IN_SHOES_TAG="${{ inputs.shoes_tag }}" \
+                IN_SHOES_REF="${{ inputs.shoes_ref }}" \
+                NEXT_ATTEMPT="$next" \
+                MAX_ATTEMPTS="$max_attempts" \
+                IN_ARCHIVE="${{ inputs.archive_to_bench }}")
+              curl -fsSL -X POST \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${{ github.repository }}/actions/workflows/stress-compare.yml/dispatches" \
+                -d "$payload"
             else
               echo "::error::Exhausted $max_attempts attempts without landing on AWS."
               exit 1
@@ -116,27 +147,11 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-  stress-compare:
-    name: sing-box vs honk stress comparison
-    needs: cloud-gate
-    if: needs.cloud-gate.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    container:
-      image: ${{ inputs.bench_image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: --privileged -v /sys/fs/bpf:/sys/fs/bpf -v /lib/modules:/lib/modules:ro
-    defaults:
-      run:
-        shell: bash
-    env:
-      CARGO_TERM_COLOR: never
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: steps.cloud-gate.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Print benchmark image manifest & read toolchains
+        if: steps.cloud-gate.outputs.skip != 'true'
         id: toolchain
         run: |
           set -euo pipefail
@@ -145,7 +160,8 @@ jobs:
           echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
           echo "ebpf=$(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: steps.cloud-gate.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: stress-compare-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
           cache-on-failure: true
@@ -154,6 +170,7 @@ jobs:
             crates/honk-ebpf -> target
 
       - name: Resolve sing-box & shoes binaries
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           echo "SING_BOX_BIN=/opt/bench/bin/sing-box" >> "$GITHUB_ENV"
@@ -183,6 +200,7 @@ jobs:
           echo "SHOES_BIN=$shoes_bin" >> "$GITHUB_ENV"
 
       - name: Build eBPF object and release honk-core
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
@@ -190,6 +208,7 @@ jobs:
             --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
 
       - name: Prepare kernel networking & bpffs
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           modprobe -a tun veth sch_ingress cls_bpf nf_tables nfnetlink_queue nft_queue || true
@@ -199,6 +218,7 @@ jobs:
           stat -f -c '%T' /sys/fs/bpf
 
       - name: Run stress comparison suite
+        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           gvisor_flag=""
@@ -217,11 +237,11 @@ jobs:
           cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean bpf pins
-        if: always()
+        if: always() && steps.cloud-gate.outputs.skip != 'true'
         run: rm -rf /sys/fs/bpf/stress_* /sys/fs/bpf/sing-box* || true
 
       - name: Upload stress comparison report
-        if: always()
+        if: always() && steps.cloud-gate.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stress-compare-report-${{ github.run_id }}
@@ -229,7 +249,7 @@ jobs:
           retention-days: 30
 
       - name: Archive stress comparison report to bench branch
-        if: success() && inputs.archive_to_bench
+        if: success() && steps.cloud-gate.outputs.skip != 'true' && inputs.archive_to_bench
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -556,7 +556,9 @@ impl<S> Tls13RecordStream<S> {
         Ok(())
     }
 
-    /// Seal one TLS 1.3 record (`<= TLS_RECORD_MAX_PLAIN`) directly into `dst`.
+    /// Seal one TLS 1.3 record (`<= TLS_RECORD_MAX_PLAIN`) directly into `dst`
+    /// using BoringSSL `EVP_AEAD_CTX_seal_scatter` without copying `payload`
+    /// or zero-filling the tail.
     fn seal_record_into_buf(
         tx_aead: &AeadCtx,
         tx_iv: &[u8; 12],
@@ -565,6 +567,8 @@ impl<S> Tls13RecordStream<S> {
         payload: &[u8],
         dst: &mut Vec<u8>,
     ) -> io::Result<()> {
+        use foreign_types::ForeignTypeRef as _;
+
         debug_assert!(payload.len() <= TLS_RECORD_MAX_PLAIN);
         let cipher_len = payload.len() + 1 + TLS_AEAD_TAG_LEN;
         let hdr = [
@@ -582,26 +586,43 @@ impl<S> Tls13RecordStream<S> {
             let target = (dst.len() + needed).max(if payload.len() > 4096 {
                 SEND_BUF_CAP
             } else {
-                4096
+                needed.max(512)
             });
             dst.reserve(target - dst.len());
         }
         let start = dst.len();
         dst.extend_from_slice(&hdr);
-        let payload_start = dst.len();
-        dst.extend_from_slice(payload);
-        let tag_start = dst.len();
-        dst.resize(tag_start + 1 + TLS_AEAD_TAG_LEN, 0);
-
-        let (before_tag, tag_out) = dst[payload_start..].split_at_mut(payload.len());
+        let cipher_start = dst.len();
+        let out_ptr = dst.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+        let max_out_tag_len = 1 + TLS_AEAD_TAG_LEN;
+        let mut out_tag_len = max_out_tag_len;
         let content_byte = [content_type];
-        if tx_aead
-            .seal_scatter(&nonce, before_tag, tag_out, Some(&content_byte), &hdr)
-            .is_err()
-        {
+        // SAFETY: `dst` has at least `cipher_len == payload.len() + max_out_tag_len`
+        // spare writable bytes; `payload`, `content_byte`, `nonce`, and `hdr` do
+        // not alias `dst`; `set_len` commits only after BoringSSL succeeds.
+        let ok = unsafe {
+            let out_tag_ptr = out_ptr.add(payload.len());
+            boring_sys::EVP_AEAD_CTX_seal_scatter(
+                tx_aead.as_ptr(),
+                out_ptr,
+                out_tag_ptr,
+                &mut out_tag_len,
+                max_out_tag_len,
+                nonce.as_ptr(),
+                nonce.len(),
+                payload.as_ptr(),
+                payload.len(),
+                content_byte.as_ptr(),
+                content_byte.len(),
+                hdr.as_ptr(),
+                hdr.len(),
+            )
+        };
+        if ok != 1 || out_tag_len != max_out_tag_len {
             dst.truncate(start);
             return Err(io::Error::other("TLS 1.3 record seal failed"));
         }
+        unsafe { dst.set_len(cipher_start + payload.len() + out_tag_len) };
         Ok(())
     }
 
@@ -1050,7 +1071,7 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
         if let Some(pipe) = &this.tx_pipeline {
-            return pipe.poll_flush(cx);
+            return Poll::Ready(pipe.check_error());
         }
         if this.send_off < this.send_buf.len() {
             std::task::ready!(this.poll_flush_send(cx))?;

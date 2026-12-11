@@ -102,7 +102,19 @@ jobs:
             next=$(( attempt + 1 ))
             if (( next <= max_attempts )); then
               echo "::notice::Non-AWS runner ($krel); re-dispatching attempt $next/$max_attempts."
-              payload=$(python3 -c '
+              payload=$(
+                REF_NAME="${{ github.ref_name }}" \
+                IN_DURATION="${{ inputs.duration }}" \
+                IN_CONCURRENCY="${{ inputs.concurrency }}" \
+                IN_MAX_CONNS="${{ inputs.max_conns }}" \
+                IN_GVISOR="${{ inputs.include_gvisor }}" \
+                IN_IMAGE="${{ inputs.bench_image }}" \
+                IN_SHOES_TAG="${{ inputs.shoes_tag }}" \
+                IN_SHOES_REF="${{ inputs.shoes_ref }}" \
+                NEXT_ATTEMPT="$next" \
+                MAX_ATTEMPTS="$max_attempts" \
+                IN_ARCHIVE="${{ inputs.archive_to_bench }}" \
+                python3 -c '
           import json, os
           print(json.dumps({
               "ref": os.environ["REF_NAME"],
@@ -120,18 +132,8 @@ jobs:
                   "archive_to_bench": os.environ["IN_ARCHIVE"],
               },
           }))
-          ' \
-                REF_NAME="${{ github.ref_name }}" \
-                IN_DURATION="${{ inputs.duration }}" \
-                IN_CONCURRENCY="${{ inputs.concurrency }}" \
-                IN_MAX_CONNS="${{ inputs.max_conns }}" \
-                IN_GVISOR="${{ inputs.include_gvisor }}" \
-                IN_IMAGE="${{ inputs.bench_image }}" \
-                IN_SHOES_TAG="${{ inputs.shoes_tag }}" \
-                IN_SHOES_REF="${{ inputs.shoes_ref }}" \
-                NEXT_ATTEMPT="$next" \
-                MAX_ATTEMPTS="$max_attempts" \
-                IN_ARCHIVE="${{ inputs.archive_to_bench }}")
+          '
+              )
               curl -fsSL -X POST \
                 -H "Accept: application/vnd.github+json" \
                 -H "Authorization: Bearer ${GH_TOKEN}" \

@@ -38,9 +38,9 @@ on:
         required: false
         type: choice
         options:
-          - sing-box
           - shoes
-        default: "sing-box"
+          - sing-box
+        default: "shoes"
       shoes_tag:
         description: Release tag of atpd-project/shoes when upstream_server=shoes (ignored if shoes_ref is set)
         required: false
@@ -346,10 +346,63 @@ jobs:
             fi
           done
           sudo chown -R "$(id -u):$(id -g)" "$dest"
+          if [[ "${{ inputs.upstream_server }}" == "shoes" && -f "$dest/stress-report.json" && -f "$bench_dir/README.md" ]]; then
+            RUN_ID="${{ github.run_id }}" \
+            TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
+            REPORT_JSON="$dest/stress-report.json" \
+            README_PATH="$bench_dir/README.md" \
+            python3 - <<'PYEOF'
+import json, os
+
+with open(os.environ["REPORT_JSON"]) as f:
+    r = json.load(f)
+meta = r.get("meta", {})
+sc = r.get("scenarios", {})
+
+def g(name, *keys):
+    cur = sc.get(name, {})
+    for k in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(k)
+    return cur
+
+def pair(name):
+    s1 = g(name, "tcp_1_gbps") or g(name, "iperf_1s_gbps")
+    s8 = g(name, "tcp_8_gbps") or g(name, "iperf_8s_gbps")
+    a = f"{s1:.2f}" if isinstance(s1, (int, float)) else "-"
+    b = f"{s8:.2f}" if isinstance(s8, (int, float)) else "-"
+    return f"{a} / {b}"
+
+ka = g("honk_direct", "http_ka_rps") or g("honk_direct", "wrk_ka_rps")
+ka_str = f"{int(round(ka))}" if isinstance(ka, (int, float)) else "-"
+hwm = g("honk_direct", "peak_hwm_mib") or g("honk_direct", "vmhwm_mib")
+hwm_str = f"{hwm:.1f}" if isinstance(hwm, (int, float)) else "-"
+size = meta.get("honk_size_mib")
+size_str = f"{size:.2f} MiB" if isinstance(size, (int, float)) else "-"
+kernel = meta.get("uname", "-")
+rid = os.environ["RUN_ID"]
+dt = os.environ["TEST_DATE"]
+row = (
+    f"| `{rid}` | `{dt}` | `shoes` | `{kernel}` | {size_str} | "
+    f"{pair('honk_direct')} | {ka_str} | {pair('honk_vless_tls')} | "
+    f"{pair('honk_ss_aead')} | {pair('honk_snell_v6')} | {hwm_str} | "
+    f"[summary](runs/{rid}/summary.md) |"
+)
+readme_path = os.environ["README_PATH"]
+with open(readme_path) as f:
+    text = f.read()
+marker = "<!-- BENCH_SHOES_END -->"
+if f"`{rid}`" not in text and marker in text:
+    text = text.replace(marker, row + "\n" + marker, 1)
+    with open(readme_path, "w") as f:
+        f.write(text)
+PYEOF
+          fi
           cd "$bench_dir"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "runs/${{ github.run_id }}"
+          git add "runs/${{ github.run_id }}" README.md
           if git diff --cached --quiet; then
             echo "No changes to archive."
             exit 0

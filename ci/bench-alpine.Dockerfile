@@ -5,11 +5,13 @@ FROM ubuntu:24.04 AS singbox-builder
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ARG SINGBOX_REPO=https://github.com/debiansid/sing-box.git
 ARG SINGBOX_REF=testing-ebpf
+ARG SINGBOX_COMMIT=""
 ARG INCLUDE_GVISOR=false
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git \
     && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 --branch "${SINGBOX_REF}" "${SINGBOX_REPO}" /src/sing-box \
+RUN echo "Building sing-box ${SINGBOX_REF} (${SINGBOX_COMMIT})" \
+    && git clone --depth 1 --branch "${SINGBOX_REF}" "${SINGBOX_REPO}" /src/sing-box \
     && go_ver="$(awk '$1 == "go" { print $2; exit }' /src/sing-box/go.mod)" \
     && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/go.tar.gz \
         "https://go.dev/dl/go${go_ver}.linux-amd64.tar.gz" \

@@ -8,9 +8,9 @@ on:
         required: false
         type: choice
         options:
-          - ubuntu
           - alpine
-        default: "ubuntu"
+          - ubuntu
+        default: "alpine"
       shoes_tag:
         description: Release tag of atpd-project/shoes
         required: false
@@ -56,6 +56,9 @@ jobs:
           source .github/ci/pins.env
           rust_stable="$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)"
           rust_ebpf="$(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml)"
+          singbox_commit="$(git ls-remote "${{ inputs.singbox_repo }}" "${{ inputs.singbox_ref }}" | awk 'NR==1{print $1}')"
+          singbox_commit="${singbox_commit:-${{ inputs.singbox_ref }}}"
+          echo "Resolved sing-box ${{ inputs.singbox_ref }} -> ${singbox_commit}"
           date_tag="$(TZ=Asia/Tokyo date '+%Y%m%d')"
           owner_lc="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/${owner_lc}/honk-bench"
@@ -74,6 +77,7 @@ jobs:
             echo "rust_ebpf=${rust_ebpf}"
             echo "bpf_linker_version=${BPF_LINKER_VERSION}"
             echo "bpf_linker_sha256=${BPF_LINKER_SHA256}"
+            echo "singbox_commit=${singbox_commit}"
             echo "dockerfile=${dockerfile}"
             echo "tags=${tags}"
           } >> "$GITHUB_OUTPUT"
@@ -103,6 +107,7 @@ jobs:
             SHOES_TAG=${{ inputs.shoes_tag }}
             SINGBOX_REPO=${{ inputs.singbox_repo }}
             SINGBOX_REF=${{ inputs.singbox_ref }}
+            SINGBOX_COMMIT=${{ steps.pins.outputs.singbox_commit }}
             INCLUDE_GVISOR=${{ inputs.include_gvisor }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

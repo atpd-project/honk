@@ -555,7 +555,7 @@ async fn dispatch_tool(
                 .and_then(Value::as_u64)
                 .unwrap_or(100)
                 .clamp(1, 500) as usize;
-            let entries = state.logs.snapshot(level, limit);
+            let entries = state.observation.logs.snapshot(level, limit);
             Ok(json!({
                 "count": entries.len(),
                 "logs": entries,

@@ -2,6 +2,7 @@
 //! the process bypass mark before routing or over a stream the caller dialed.
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use boring::ssl::{SslConnector, SslMethod};

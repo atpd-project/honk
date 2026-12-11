@@ -353,6 +353,7 @@ struct IdleShrink {
     armed_read: u64,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum RelayBuffer {
     Inline([std::mem::MaybeUninit<u8>; RELAY_BUF_MIN]),
     Bulk(Box<[std::mem::MaybeUninit<u8>]>),

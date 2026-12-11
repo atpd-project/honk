@@ -340,7 +340,11 @@ jobs:
             "$bench_dir"
           dest="$bench_dir/runs/${{ github.run_id }}"
           mkdir -p "$dest"
-          sudo cp -r "$PWD/target/stress-compare/." "$dest/"
+          for item in summary.md stress-report.json timeseries.csv charts; do
+            if [ -e "$PWD/target/stress-compare/$item" ]; then
+              sudo cp -r "$PWD/target/stress-compare/$item" "$dest/"
+            fi
+          done
           sudo chown -R "$(id -u):$(id -g)" "$dest"
           cd "$bench_dir"
           git config user.name "github-actions[bot]"

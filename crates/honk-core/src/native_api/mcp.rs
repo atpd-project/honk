@@ -76,7 +76,19 @@ async fn handle_post(
         }
     };
 
+    const MAX_BATCH_SIZE: usize = 16;
     if let Some(batch) = payload.as_array() {
+        if batch.len() > MAX_BATCH_SIZE {
+            return (
+                StatusCode::OK,
+                Json(rpc_error(
+                    Value::Null,
+                    -32600,
+                    "batch size exceeds maximum of 16 requests",
+                )),
+            )
+                .into_response();
+        }
         let mut replies = Vec::with_capacity(batch.len());
         for item in batch {
             if let Some(reply) = handle_rpc(&state, &id, item).await {

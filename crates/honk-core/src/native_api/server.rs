@@ -480,6 +480,7 @@ async fn supervise(
                     );
                     continue;
                 };
+                let _ = stream.set_nodelay(true);
                 let service = tower::Layer::layer(&Extension(peer), router.clone());
                 let stop = connection_receiver.clone();
                 children.spawn(async move {

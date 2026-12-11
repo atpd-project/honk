@@ -499,7 +499,7 @@ pub(super) async fn groups(
     uri: &Uri,
     id: &RequestId,
 ) -> Result<Response, ApiError> {
-    parse_query(uri, &[], id)?;
+    let full = super::full_detail(&parse_query(uri, &["detail"], id)?, id)?;
     let config = state.config.read().await;
     let identity = state.observation.core.catalog.snapshot();
     let manager = state.group_manager.read().clone();
@@ -523,7 +523,7 @@ pub(super) async fn groups(
         .into_iter()
         .filter_map(|name| manager.group(name))
         .map(|group| {
-            let mut value = group_value(&manager, group, &identity, &state.alive_set, false);
+            let mut value = group_value(&manager, group, &identity, &state.alive_set, full);
             value["config_revision"] = json!(revision);
             value
         })

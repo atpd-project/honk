@@ -329,15 +329,18 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
 
         if self.plain_start == self.plain_end {
             // No buffered plaintext: pull and decrypt the next batch.
-            // Greedily drain the socket while data is immediately
-            // available — decrypt once per wakeup, not per read call.
+            // Cap each staging read to the caller's remaining buffer (plus one
+            // full chunk's framing) and break once at least one full chunk is
+            // guaranteed so multi-stream downloads yield promptly across workers.
             let this = self.as_mut().get_mut();
+            let tag_len = this.tag_len();
+            let min_full_chunk = CHUNK_MAX_LEN + 2 + 2 * tag_len;
             // Max single SS AEAD chunk is 0x3FFF + 34 = 16,417 B; keeping the
             // staging floor at 20 KiB guarantees a full batch_cap read always
             // produces at least one decrypted chunk without stalling on Pending.
             const RECV_BUF_STAGE_MIN: usize = 20 * 1024;
             let stage_need = if out.remaining() >= 32 * 1024 {
-                RECV_BUF_CAP
+                (out.remaining() + min_full_chunk).min(RECV_BUF_CAP)
             } else {
                 (this.carry + out.remaining() + 512).max(RECV_BUF_STAGE_MIN)
             };
@@ -345,9 +348,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             let mut filled = 0usize;
             let mut eof = false;
             let batch_cap = this.recv_buf.len().min(
-                RECV_BATCH_READ_LIMIT
-                    .max(out.remaining() + 512)
-                    .max(RECV_BUF_STAGE_MIN),
+                (out.remaining() + min_full_chunk).clamp(RECV_BUF_STAGE_MIN, RECV_BATCH_READ_LIMIT),
             );
             loop {
                 let end = this.carry + filled;
@@ -355,7 +356,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                     break; // batch full
                 }
                 let read_half = this.read_half.as_mut().expect("prologue completed");
-                let mut read_buf = ReadBuf::new(&mut this.recv_buf[end..]);
+                let mut read_buf = ReadBuf::new(&mut this.recv_buf[end..batch_cap]);
                 match Pin::new(read_half).poll_read(cx, &mut read_buf) {
                     Poll::Ready(Ok(())) => {
                         let n = read_buf.filled().len();
@@ -364,6 +365,9 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                             break;
                         }
                         filled += n;
+                        if this.carry + filled >= min_full_chunk {
+                            break;
+                        }
                     }
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => {
@@ -387,7 +391,6 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                 return Poll::Ready(Ok(()));
             }
             let total = this.carry + filled;
-            let tag_len = this.tag_len();
             let (out_len, rest) = decrypt_chunks_in_place(
                 this.recv_cipher.as_ref().expect("prologue completed"),
                 &mut this.recv_nonce,

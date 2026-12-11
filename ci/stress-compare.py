@@ -1693,6 +1693,40 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
             f"| `{r['name']}` | {r.get('cold_start_ms', '-')} | {idle} | {hwm} | {tcp8} | {http_s} | {cps} | {udp_s} | {dns_s} | {rec} |"
         )
 
+    # Grouped 3-engine side-by-side summary table (when meow-rs is present)
+    if any(r["name"].startswith("meow_") for r in results):
+        proto_rows = [
+            ("Direct", "honk_direct", "singbox_ebpf_socket_assign_direct", "singbox_tun_go_direct", "meow_tproxy_direct", "meow_tun_system_direct"),
+            ("VLESS+TLS", "honk_vless_tls", "singbox_ebpf_vless_tls", "singbox_tun_go_vless_tls", "meow_tproxy_vless_tls", "meow_tun_system_vless_tls"),
+            ("VLESS+Vision", "honk_vless_vision", "singbox_ebpf_vless_vision", "singbox_tun_go_vless_vision", "meow_tproxy_vless_vision", "meow_tun_system_vless_vision"),
+            ("SS AEAD", "honk_ss_aead", "singbox_ebpf_ss_aead", "singbox_tun_go_ss_aead", "meow_tproxy_ss_aead", "meow_tun_system_ss_aead"),
+            ("Snell v6", "honk_snell_v6", "singbox_ebpf_snell_v6", "singbox_tun_go_snell_v6", "meow_tproxy_snell_v6", "meow_tun_system_snell_v6"),
+            ("Hysteria2", "honk_hy2", "singbox_ebpf_hy2", "singbox_tun_go_hy2", "meow_tproxy_hy2", "meow_tun_system_hy2"),
+        ]
+        def _cell(k: str) -> str:
+            r = by_name.get(k)
+            if not r:
+                return "-"
+            g = r.get("tcp_8stream", {}).get("gbps")
+            ka = r.get("http_keepalive", {}).get("rps")
+            hwm = r.get("overall_peak_hwm_mib")
+            g_s = f"{g:.2f}G" if isinstance(g, (int, float)) else "-"
+            ka_s = f"{ka/1000:.1f}k" if isinstance(ka, (int, float)) else "-"
+            h_s = f"{hwm:.1f}M" if isinstance(hwm, (int, float)) else "-"
+            return f"{g_s} / {ka_s} / {h_s}"
+
+        lines += [
+            "",
+            "## 3-Engine Protocol Summary (`TCP 8s / HTTP RPS / Peak HWM`)",
+            "",
+            "| Protocol | `honk` eBPF | `sing-box` eBPF | `sing-box` TUN Go | `meow-rs` TProxy | `meow-rs` TUN sys |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+        for plabel, k_hk, k_sbe, k_sbt, k_mtp, k_mtun in proto_rows:
+            lines.append(
+                f"| **{plabel}** | {_cell(k_hk)} | {_cell(k_sbe)} | {_cell(k_sbt)} | {_cell(k_mtp)} | {_cell(k_mtun)} |"
+            )
+
     # Pairwise Direct / VLESS / SS delta table
     pairs = [
         ("Direct (honk eBPF vs sing-box eBPF socket_assign)", "honk_direct", "singbox_ebpf_socket_assign_direct"),
@@ -1811,9 +1845,11 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
 
 def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
     try:
+        from datetime import datetime, timezone, timedelta
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+        from matplotlib.patches import Patch
         from matplotlib.ticker import FuncFormatter
     except ImportError:
         return
@@ -1823,32 +1859,101 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
     scenarios = report["scenarios"]
     names = [s["name"] for s in scenarios]
 
-    fig_h = max(11, round(len(scenarios) * 0.45, 1))
-    fig, axes = plt.subplots(2, 2, figsize=(16, fig_h))
-    title = "honk-core vs sing-box vs meow-rs Stress Comparison" if report["meta"].get("meow_size_mib") else "honk-core vs sing-box Stress Comparison"
-    fig.suptitle(title, fontsize=14, fontweight="bold")
+    def bar_color(name: str) -> str:
+        if name.startswith("honk_"):
+            return "#1f77b4"
+        if name.startswith("singbox_ebpf_"):
+            return "#ff7f0e"
+        if name.startswith("singbox_tun_"):
+            return "#ffb366"
+        if name.startswith("meow_tproxy_"):
+            return "#2ca02c"
+        if name.startswith("meow_tun_"):
+            return "#17becf"
+        return "#7f7f7f"
 
-    axes[0, 0].barh(names, [s.get("tcp_8stream", {}).get("gbps", 0) for s in scenarios], color="#2b7bba")
-    axes[0, 0].set_title("TCP 8-Stream Throughput (Gbps)")
-    axes[0, 0].invert_yaxis()
+    colors = [bar_color(n) for n in names]
+    has_meow = any(n.startswith("meow_") for n in names)
 
-    axes[0, 1].barh(names, [s.get("http_keepalive", {}).get("rps", 0) for s in scenarios], color="#2ca02c")
-    axes[0, 1].set_title("HTTP Keep-Alive RPS")
-    axes[0, 1].xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{int(x / 1000)}k" if x >= 1000 else str(int(x))))
-    axes[0, 1].invert_yaxis()
+    fig_h = max(12.0, round(len(scenarios) * 0.44 + 2.2, 1))
+    fig, axes = plt.subplots(2, 2, figsize=(18, fig_h))
+    title = (
+        "honk-core vs sing-box vs meow-rs Stress Comparison"
+        if has_meow
+        else "honk-core vs sing-box Stress Comparison"
+    )
+    ts_utc8 = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M (UTC+8)")
+    meta = report.get("meta", {})
+    subtitle = f"Kernel {meta.get('uname', '-')}  |  {meta.get('duration', '-')}s/stage  |  {ts_utc8}"
+    fig.suptitle(title, fontsize=15, fontweight="bold", y=0.992)
+    fig.text(0.99, 0.974, subtitle, ha="right", va="top", fontsize=9.5, color="#555555")
 
-    axes[1, 0].barh(names, [s.get("http_keepalive", {}).get("p99_ms", 0) for s in scenarios], color="#ff7f0e")
-    axes[1, 0].set_title("HTTP P99 Latency (ms, lower is better)")
-    axes[1, 0].invert_yaxis()
+    legend_items = [
+        Patch(facecolor="#1f77b4", label="honk (eBPF)"),
+        Patch(facecolor="#ff7f0e", label="sing-box (eBPF)"),
+        Patch(facecolor="#ffb366", label="sing-box (TUN Go)"),
+    ]
+    if has_meow:
+        legend_items += [
+            Patch(facecolor="#2ca02c", label="meow-rs (TProxy)"),
+            Patch(facecolor="#17becf", label="meow-rs (TUN sys)"),
+        ]
+    fig.legend(
+        handles=legend_items,
+        loc="upper left",
+        bbox_to_anchor=(0.01, 0.980),
+        ncol=len(legend_items),
+        frameon=False,
+        fontsize=9.5,
+    )
 
-    axes[1, 1].barh(names, [s.get("overall_peak_hwm_mib", 0) for s in scenarios], color="#d62728")
-    axes[1, 1].set_title("Peak Memory VmHWM (MiB, lower is better)")
-    axes[1, 1].invert_yaxis()
+    # Identify protocol group boundaries for subtle horizontal dividers
+    def proto_key(name: str) -> str:
+        for suf in ("_direct", "_vless_tls", "_vless_vision", "_ss_aead", "_snell_v6", "_hy2"):
+            if name.endswith(suf):
+                return suf
+        return name
 
-    fig.tight_layout()
+    dividers = [
+        i - 0.5
+        for i in range(1, len(names))
+        if proto_key(names[i]) != proto_key(names[i - 1])
+    ]
+
+    panels = [
+        (axes[0, 0], "TCP 8-Stream Throughput (Gbps, higher is better)", [s.get("tcp_8stream", {}).get("gbps", 0) for s in scenarios], lambda v: f"{v:.2f}"),
+        (axes[0, 1], "HTTP Keep-Alive RPS (higher is better)", [s.get("http_keepalive", {}).get("rps", 0) for s in scenarios], lambda v: f"{v/1000:.1f}k" if v >= 1000 else f"{v:.0f}"),
+        (axes[1, 0], "HTTP P99 Latency (ms, lower is better)", [s.get("http_keepalive", {}).get("p99_ms", 0) for s in scenarios], lambda v: f"{v:.2f}"),
+        (axes[1, 1], "Peak Memory VmHWM (MiB, lower is better)", [s.get("overall_peak_hwm_mib", 0) for s in scenarios], lambda v: f"{v:.1f}"),
+    ]
+
+    for idx, (ax, ptitle, vals, fmt) in enumerate(panels):
+        bars = ax.barh(names, vals, color=colors, height=0.72)
+        ax.set_title(ptitle, fontsize=11, fontweight="bold")
+        ax.invert_yaxis()
+        ax.grid(axis="x", linestyle="--", alpha=0.35)
+        ax.set_axisbelow(True)
+        for y in dividers:
+            ax.axhline(y, color="#cccccc", linewidth=0.8, linestyle="-")
+        vmax = max(vals) if vals else 1.0
+        ax.set_xlim(0, vmax * 1.16 if vmax > 0 else 1.0)
+        if idx == 1:
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{int(x / 1000)}k" if x >= 1000 else str(int(x))))
+        for bar, v in zip(bars, vals):
+            ax.text(
+                v + (vmax * 0.012 if vmax > 0 else 0.05),
+                bar.get_y() + bar.get_height() / 2,
+                fmt(v),
+                va="center",
+                ha="left",
+                fontsize=7.8,
+                color="#222222",
+            )
+        ax.tick_params(axis="y", labelsize=8.2)
+
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.955))
     fig.savefig(charts_dir / "overview.png", dpi=150)
     plt.close(fig)
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)

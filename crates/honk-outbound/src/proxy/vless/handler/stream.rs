@@ -586,6 +586,11 @@ impl<S: AsyncWrite + DirectIo + Unpin> AsyncWrite for VisionStream<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        match this.write {
+            WriteState::Outer => return Pin::new(&mut this.inner).poll_write(cx, buf),
+            WriteState::Direct => return Pin::new(&mut this.inner).poll_direct_write(cx, buf),
+            WriteState::Padding | WriteState::Draining { .. } => {}
+        }
         ready!(this.poll_drain(cx))?;
         match this.write {
             WriteState::Outer => Pin::new(&mut this.inner).poll_write(cx, buf),
@@ -616,9 +621,31 @@ impl<S: AsyncWrite + DirectIo + Unpin> AsyncWrite for VisionStream<S> {
         }
     }
 
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if this.write == WriteState::Outer {
+            return Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        }
+        let first = bufs
+            .iter()
+            .find(|b| !b.is_empty())
+            .map_or(&[][..], |b| &**b);
+        Pin::new(this).poll_write(cx, first)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.write == WriteState::Outer && self.inner.is_write_vectored()
+    }
+
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        ready!(this.poll_drain(cx))?;
+        if !matches!(this.write, WriteState::Outer | WriteState::Direct) {
+            ready!(this.poll_drain(cx))?;
+        }
         Pin::new(&mut this.inner).poll_flush(cx)
     }
 
@@ -641,9 +668,17 @@ impl<S: AsyncRead + DirectIo + Unpin> AsyncRead for VisionStream<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if matches!(this.state, VisionState::Raw)
+            && this.inbox.is_empty()
+            && !this.tls.needs_downlink()
+        {
+            return Pin::new(&mut this.inner).poll_read(cx, buf);
+        }
         let start = buf.filled().len();
         let poll = Pin::new(&mut *this).poll_unpadded(cx, buf);
-        if let Poll::Ready(Ok(())) = poll {
+        if let Poll::Ready(Ok(())) = poll
+            && this.tls.needs_downlink()
+        {
             this.tls.observe_downlink(&buf.filled()[start..]);
         }
         poll

@@ -532,6 +532,9 @@ impl ControlPlaneHandle {
         conn_id: String,
         handoff: Option<&HandoffResult>,
     ) {
+        if !self.connection_tracker.is_enabled() {
+            return;
+        }
         let pid = handoff.map(|h| h.pid).unwrap_or(0);
         let source_network = self.connection_tracker.source_and_network(&conn_id);
         if pid == 0 && source_network.is_none() {

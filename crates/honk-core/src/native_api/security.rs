@@ -192,7 +192,13 @@ impl Security {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| parse_native_authority(value, 80))
             .filter(|authority| self.host_allowed(authority))
-            .ok_or_else(|| forbidden(request_id))?;
+            .ok_or_else(|| {
+                tracing::warn!(
+                    host = ?headers.get("host").and_then(|v| v.to_str().ok()),
+                    "native_api: rejected disallowed Host header"
+                );
+                forbidden(request_id)
+            })?;
         let origin = single_header(headers, "origin").map_err(|()| forbidden(request_id))?;
         if let Some(origin) = origin {
             let allowed = origin
@@ -201,6 +207,11 @@ impl Security {
                 .and_then(parse_native_origin)
                 .is_some_and(|origin| self.origin_allowed(&origin, &authority));
             if !allowed {
+                tracing::warn!(
+                    origin = ?origin.to_str().ok(),
+                    host = %authority.0,
+                    "native_api: rejected Origin not in allow_origins"
+                );
                 return Err(forbidden(request_id));
             }
         }
@@ -210,6 +221,11 @@ impl Security {
             if let Some(site) = site {
                 let site = site.to_str().map_err(|_| forbidden(request_id))?;
                 if site.eq_ignore_ascii_case("cross-site") {
+                    tracing::warn!(
+                        sec_fetch_site = site,
+                        host = %authority.0,
+                        "native_api: rejected cross-site request without allowed Origin"
+                    );
                     return Err(forbidden(request_id));
                 }
             }
@@ -337,7 +353,16 @@ pub(super) async fn boundary(
                     lease = session;
                     request.extensions_mut().insert(Admitted);
                 }
-                Err(error) if !public || carries_credential(&request) => return Err(error),
+                Err(error) if !public || carries_credential(&request) => {
+                    tracing::warn!(
+                        method = %method,
+                        path,
+                        has_auth = request.headers().contains_key("authorization"),
+                        anonymous = state.security.anonymous(),
+                        "native_api: authentication failed"
+                    );
+                    return Err(error);
+                }
                 Err(_) => {}
             }
             let (parts, body) = request.into_parts();

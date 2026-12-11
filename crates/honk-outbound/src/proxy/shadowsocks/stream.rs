@@ -344,14 +344,11 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             this.ensure_recv_buf(stage_need);
             let mut filled = 0usize;
             let mut eof = false;
-            let batch_cap = this
-                .recv_buf
-                .len()
-                .min(
-                    RECV_BATCH_READ_LIMIT
-                        .max(out.remaining() + 512)
-                        .max(RECV_BUF_STAGE_MIN),
-                );
+            let batch_cap = this.recv_buf.len().min(
+                RECV_BATCH_READ_LIMIT
+                    .max(out.remaining() + 512)
+                    .max(RECV_BUF_STAGE_MIN),
+            );
             loop {
                 let end = this.carry + filled;
                 if end >= batch_cap {
@@ -518,7 +515,7 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
         if let Some(pipe) = &this.tx_pipeline {
-            return Poll::Ready(pipe.check_error());
+            return pipe.poll_flush(cx);
         }
         match this.poll_flush_ciphertext(cx) {
             Poll::Ready(Ok(())) => Pin::new(&mut this.write_half).poll_flush(cx),

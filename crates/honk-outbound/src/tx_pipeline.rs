@@ -291,26 +291,7 @@ impl TxPipeline {
         Ok(())
     }
 
-    /// Non-blocking health check for `AsyncWrite::poll_flush` on pipelined
-    /// streams. Queued buffers are already being drained asynchronously by the
-    /// consumer task, so blocking here on every `EAGAIN` stalls the pipeline.
-    #[inline]
-    pub(crate) fn check_error(&self) -> io::Result<()> {
-        let mut st = self.state.lock();
-        if let Some(err) = st.error.take() {
-            return Err(err);
-        }
-        if st.closed {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "TX pipeline closed",
-            ));
-        }
-        Ok(())
-    }
-
     /// Wait until all queued buffers have been written to the socket.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn poll_flush(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut st = self.state.lock();
         if let Some(err) = st.error.take() {

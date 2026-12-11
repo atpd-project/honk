@@ -265,7 +265,7 @@ impl Security {
                     return Err(unauthorized(request_id));
                 }
             }
-            (None, _) if self.anonymous => {}
+            (None, None) if self.anonymous => {}
             _ => return Err(unauthorized(request_id)),
         }
         self.reject_query_credentials(request, request_id)?;

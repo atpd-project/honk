@@ -1071,7 +1071,7 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
         if let Some(pipe) = &this.tx_pipeline {
-            return Poll::Ready(pipe.check_error());
+            return pipe.poll_flush(cx);
         }
         if this.send_off < this.send_buf.len() {
             std::task::ready!(this.poll_flush_send(cx))?;

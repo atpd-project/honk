@@ -615,7 +615,7 @@ fn connection(
             .unwrap_or_else(|| entry.chains.clone()),
         chain_source: evidence
             .as_ref()
-            .map_or("tracker", |value| value.chain_source),
+            .map_or("unknown", |value| value.chain_source),
         rule_id: evidence.as_ref().and_then(|value| value.rule_id.clone()),
         rule_expression: evidence
             .as_ref()

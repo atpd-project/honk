@@ -127,7 +127,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      options: --privileged --network host -v /sys/fs/bpf:/sys/fs/bpf -v /lib/modules:/lib/modules:ro
+      options: --privileged -v /sys/fs/bpf:/sys/fs/bpf -v /lib/modules:/lib/modules:ro
     env:
       CARGO_TERM_COLOR: never
     steps:

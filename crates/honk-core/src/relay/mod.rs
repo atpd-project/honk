@@ -336,10 +336,14 @@ const DRAIN_DEADLINE: std::time::Duration = splice::DRAIN_DEADLINE;
 // 4 × max AEAD/TLS chunk (0x3FFF = 16,383) = 65,532 (~64 KiB):
 // batches 4 full records per syscall while keeping single-stream encrypt-before-write
 // bubbles 4× smaller so kernel TCP pipelining overlaps with userspace crypto.
-const RELAY_BUF_SIZE: usize = 8 * 0x3fff;
+const RELAY_BUF_SIZE: usize = 4 * 0x3fff;
 // Idle and chatty flows keep this small buffer; one saturated read marks a
 // bulk flow, which uses the full frame size until an idle check window passes.
-const RELAY_BUF_MIN: usize = 8 * 1024;
+const RELAY_BUF_MIN: usize = 4 * 1024;
+// Cap bytes relayed per poll so a single bulk stream yields back to Tokio
+// instead of monopolizing a worker thread (reducing multi-stream TCP retransmits
+// and HTTP P99 tail latency).
+const RELAY_POLL_BUDGET_BYTES: usize = 256 * 1024;
 // Idle check window before shrinking back to RELAY_BUF_MIN (60-120 s without
 // reads, avoiding churn across 30 s keepalives).
 const RELAY_BUF_IDLE_SHRINK: std::time::Duration = std::time::Duration::from_secs(60);
@@ -460,6 +464,7 @@ where
 
         std::future::poll_fn(|cx| {
             let mut made_progress = false;
+            let mut poll_bytes = 0usize;
             loop {
                 while pos < len {
                     // SAFETY: `poll_read` initialized `buffer[..len]` via `ReadBuf::uninit`.
@@ -475,6 +480,7 @@ where
                         Poll::Ready(Ok(written)) => {
                             need_flush = true;
                             pos += written;
+                            poll_bytes += written;
                             write_total += written as u64;
                             progress.written.store(write_total, Ordering::Relaxed);
                         }
@@ -484,6 +490,11 @@ where
                 }
                 pos = 0;
                 len = 0;
+
+                if poll_bytes >= RELAY_POLL_BUDGET_BYTES {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
 
                 if made_progress
                     && let Some(park) = park

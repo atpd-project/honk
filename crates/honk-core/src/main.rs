@@ -7,6 +7,14 @@ use honk_core::Cli;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+/// Keep jemalloc's peak anonymous RSS tight across burst-to-idle transitions:
+/// fewer arenas cut per-thread fragmentation, fast dirty decay returns freed
+/// bulk buffers promptly, and disabling muzzy pages avoids 10s stale retention.
+#[cfg(all(feature = "jemalloc", target_os = "linux"))]
+#[unsafe(export_name = "_rjem_malloc_conf")]
+pub static MALLOC_CONF: &[u8] =
+    b"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcache_max:4096\0";
+
 /// Keep the gateway's RSS high-water mark accountable at base-page
 /// granularity: with transparent huge pages, the allocator's page-granular
 /// returns to the OS stay backed in 2 MiB units.

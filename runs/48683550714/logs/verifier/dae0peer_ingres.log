@@ -1,0 +1,392 @@
+# diagnostic load ret=69 errno=0
+func#0 @0
+func#1 @2
+Live regs before insn:
+      0: .12345.... (85) call pc+1
+      1: 0......... (95) exit
+      2: .1........ (b7) r0 = 2
+      3: 01........ (61) r2 = *(u32 *)(r1 +48)
+      4: 012....... (55) if r2 != 0x8000000 goto pc+97
+      5: 01........ (61) r3 = *(u32 *)(r1 +52)
+      6: 01.3...... (bf) r2 = r3
+      7: 0123...... (57) r2 &= 255
+      8: 0123...... (15) if r2 == 0x11 goto pc+1
+      9: 0123...... (55) if r2 != 0x0 goto pc+92
+     10: 01.3...... (61) r2 = *(u32 *)(r1 +56)
+     11: 0123...... (15) if r2 == 0x0 goto pc+71
+     12: 0123...... (57) r3 &= 255
+     13: 0123...... (55) if r3 != 0x11 goto pc+88
+     14: 012....... (18) r3 = 0xc8000000
+     16: 0123...... (bf) r4 = r2
+     17: 01234..... (5f) r4 &= r3
+     18: 012.4..... (15) if r4 == 0x8000000 goto pc+1
+     19: 0......... (05) goto pc+82
+     20: 012....... (bf) r3 = r2
+     21: 0123...... (77) r3 >>= 1
+     22: 0123...... (57) r3 &= 32512
+     23: 0123...... (bf) r4 = r2
+     24: 01234..... (57) r4 &= 255
+     25: 01234..... (4f) r3 |= r4
+     26: 0123...... (bf) r4 = r2
+     27: 01234..... (77) r4 >>= 9
+     28: 01234..... (57) r4 &= 229376
+     29: 01234..... (4f) r3 |= r4
+     30: 0123...... (bf) r4 = r2
+     31: 01234..... (77) r4 >>= 10
+     32: 01234..... (57) r4 &= 786432
+     33: 01234..... (4f) r3 |= r4
+     34: 0123...... (bf) r4 = r2
+     35: 01234..... (57) r4 &= 256
+     36: 01234..... (55) if r4 != 0x0 goto pc+66
+     37: 0123...... (bf) r4 = r2
+     38: 01234..... (77) r4 >>= 16
+     39: 01234..... (bf) r5 = r4
+     40: 012345.... (57) r5 &= 255
+     41: 012345.... (2d) if r0 > r5 goto pc+60
+     42: 01234..... (55) if r3 != 0x0 goto pc+1
+     43: 0......... (05) goto pc+58
+     44: 012.4..... (57) r4 &= 255
+     45: 012.4..... (15) if r4 == 0xfd goto pc+1
+     46: 012.4..... (25) if r4 > 0xfb goto pc+55
+     47: .12....... (63) *(u32 *)(r1 +8) = r2
+     48: .1........ (61) r2 = *(u32 *)(r1 +60)
+     49: .12....... (63) *(u32 *)(r1 +32) = r2
+     50: .1........ (bf) r6 = r1
+     51: .1....6... (b7) r2 = 0
+     52: .12...6... (85) call bpf_skb_change_type#32
+     53: ......6... (b7) r0 = 0
+     54: 0.....6... (bf) r2 = r6
+     55: 0.2...6... (61) r1 = *(u32 *)(r2 +64)
+     56: 012...6... (18) r3 = 0xfffffffc
+     58: 0123..6... (bf) r4 = r1
+     59: 01234.6... (5f) r4 &= r3
+     60: 012.4.6... (15) if r4 == 0x100 goto pc+1
+     61: 0......... (05) goto pc+40
+     62: .12...6... (61) r3 = *(u32 *)(r2 +16)
+     63: .1.3..6... (57) r3 &= 65535
+     64: .1.3..6... (b7) r2 = -250
+     65: .123..6... (15) if r3 == 0xdd86 goto pc+1
+     66: .1....6... (b7) r2 = -254
+     67: .12...6... (0f) r2 += r1
+     68: ..2...6... (63) *(u32 *)(r10 -4) = r2
+     69: ......6... (bf) r2 = r10
+     70: ..2...6... (07) r2 += -4
+     71: ..2...6... (18) r1 = 0xffff8a165bcdce00
+     73: .12...6... (85) call bpf_map_lookup_elem#1
+     74: 0.....6... (15) if r0 == 0x0 goto pc+26
+     75: 0.....6... (bf) r1 = r6
+     76: 01........ (bf) r2 = r0
+     77: 012....... (b7) r3 = 0
+     78: 0123...... (bf) r6 = r0
+     79: .123..6... (85) call bpf_sk_assign#124
+     80: ......6... (bf) r1 = r6
+     81: .1........ (85) call bpf_sk_release#86
+     82: .......... (05) goto pc+18
+     83: 01.3...... (b7) r2 = 134217728
+     84: 0123...... (57) r3 &= 255
+     85: 0123...... (15) if r3 == 0x11 goto pc-39
+     86: 01........ (61) r2 = *(u32 *)(r1 +64)
+     87: 012....... (b7) r3 = 16777216
+     88: 0123...... (2d) if r3 > r2 goto pc+1
+     89: 0......... (05) goto pc+12
+     90: .12....... (67) r2 <<= 8
+     91: .12....... (61) r3 = *(u32 *)(r1 +60)
+     92: .123...... (bf) r4 = r3
+     93: .1234..... (77) r4 >>= 24
+     94: .1234..... (4f) r2 |= r4
+     95: .123...... (63) *(u32 *)(r1 +32) = r2
+     96: .1.3...... (57) r3 &= 16777215
+     97: .1.3...... (47) r3 |= 134217728
+     98: .1.3...... (63) *(u32 *)(r1 +8) = r3
+     99: .1........ (b7) r2 = 0
+    100: .12....... (85) call bpf_skb_change_type#32
+    101: .......... (b7) r0 = 0
+    102: 0......... (95) exit
+    103: 0123...... (15) if r3 == 0x0 goto pc-2
+    104: .12....... (05) goto pc-58
+0: R1=ctx() R10=fp0
+; flatten(do_tproxy_dae0peer_ingress(&tc_context(ctx))) @ ingress.rs:1633
+0: (85) call pc+1
+caller:
+ R10=fp0
+callee:
+ frame1: R1=ctx() R10=fp0
+2: frame1: R1=ctx() R10=fp0
+; fn do_tproxy_dae0peer_ingress(ctx: &TcContext) -> Verdict { @ ingress.rs:1366
+2: (b7) r0 = 2                        ; frame1: R0=2
+; let cb0 = unsafe { (*raw_skb(ctx)).cb[0] }; @ ingress.rs:1368
+3: (61) r2 = *(u32 *)(r1 +48)         ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; if cb0 != TPROXY_MARK { @ ingress.rs:1369
+4: (55) if r2 != 0x8000000 goto pc+97         ; frame1: R2=0x8000000
+; if listener_l4proto != 0 && listener_l4proto != IPPROTO_UDP { @ ingress.rs:1375
+5: (61) r3 = *(u32 *)(r1 +52)         ; frame1: R1=ctx() R3=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; let listener_l4proto = (unsafe { (*raw_skb(ctx)).cb[1] }) as u8; @ ingress.rs:1374
+6: (bf) r2 = r3                       ; frame1: R2=scalar(id=1,smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=scalar(id=1,smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+7: (57) r2 &= 255                     ; frame1: R2=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; if listener_l4proto != 0 && listener_l4proto != IPPROTO_UDP { @ ingress.rs:1375
+8: (15) if r2 == 0x11 goto pc+1       ; frame1: R2=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+9: (55) if r2 != 0x0 goto pc+92       ; frame1: R2=0
+; let route_mark = unsafe { (*raw_skb(ctx)).cb[2] }; @ ingress.rs:1378
+10: (61) r2 = *(u32 *)(r1 +56)        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; let mark = if route_mark == 0 { @ ingress.rs:1379
+11: (15) if r2 == 0x0 goto pc+71      ; frame1: R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; let listener_l4proto = (unsafe { (*raw_skb(ctx)).cb[1] }) as u8; @ ingress.rs:1374
+12: (57) r3 &= 255                    ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; if listener_l4proto != IPPROTO_UDP || UdpDnsRoute::from_mark(route_mark).is_none() { @ ingress.rs:1383
+13: (55) if r3 != 0x11 goto pc+88     ; frame1: R3=17
+14: (18) r3 = 0xc8000000              ; frame1: R3=0xc8000000
+16: (bf) r4 = r2                      ; frame1: R2=scalar(id=2,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=2,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+17: (5f) r4 &= r3                     ; frame1: R3=0xc8000000 R4=scalar(smin=0,smax=umax=umax32=0xc8000000,smax32=0x48000000,var_off=(0x0; 0xc8000000))
+18: (15) if r4 == 0x8000000 goto pc+1         ; frame1: R4=scalar(smin=0,smax=umax=umax32=0xc8000000,smax32=0x48000000,var_off=(0x0; 0xc8000000))
+19: (05) goto pc+82
+; } @ ingress.rs:1420
+102: (95) exit
+returning from callee:
+ frame1: R0=2 R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=0xc8000000 R4=scalar(smin=0,smax=umax=umax32=0xc8000000,smax32=0x48000000,var_off=(0x0; 0xc8000000)) R10=fp0
+to caller at 1:
+ R0=2 R10=fp0
+
+from 102 to 1: R0=2 R10=fp0
+; } @ ingress.rs:1634
+1: (95) exit
+
+from 18 to 20: frame1: R0=2 R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=0xc8000000 R4=0x8000000 R10=fp0
+20: frame1: R0=2 R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=0xc8000000 R4=0x8000000 R10=fp0
+; mark & 0xff | (mark >> 1) & 0x7f00 | (mark >> 9) & 0x3_8000 | (mark >> 10) & 0xc_0000; @ lib.rs:146
+20: (bf) r3 = r2                      ; frame1: R2=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+21: (77) r3 >>= 1                     ; frame1: R3=scalar(smin=smin32=0,smax=umax=umax32=0x7fffffff,var_off=(0x0; 0x7fffffff))
+22: (57) r3 &= 32512                  ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=32512,var_off=(0x0; 0x7f00))
+23: (bf) r4 = r2                      ; frame1: R2=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+24: (57) r4 &= 255                    ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+25: (4f) r3 |= r4                     ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=32767,var_off=(0x0; 0x7fff)) R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+26: (bf) r4 = r2                      ; frame1: R2=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+27: (77) r4 >>= 9                     ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=0x7fffff,var_off=(0x0; 0x7fffff))
+28: (57) r4 &= 229376                 ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=0x38000,var_off=(0x0; 0x38000))
+29: (4f) r3 |= r4                     ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=0x3ffff,var_off=(0x0; 0x3ffff)) R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=0x38000,var_off=(0x0; 0x38000))
+30: (bf) r4 = r2                      ; frame1: R2=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+31: (77) r4 >>= 10                    ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=0x3fffff,var_off=(0x0; 0x3fffff))
+32: (57) r4 &= 786432                 ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xc0000,var_off=(0x0; 0xc0000))
+33: (4f) r3 |= r4                     ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xfffff,var_off=(0x0; 0xfffff)) R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xc0000,var_off=(0x0; 0xc0000))
+; if mark & DNS_DIRECT_MARK_KIND != 0 { @ lib.rs:147
+34: (bf) r4 = r2                      ; frame1: R2=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=3,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+35: (57) r4 &= 256                    ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=256,var_off=(0x0; 0x100))
+36: (55) if r4 != 0x0 goto pc+66      ; frame1: R4=0
+; let outbound = (mark >> 16) as u8; @ lib.rs:144
+37: (bf) r4 = r2                      ; frame1: R2=scalar(id=4,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=4,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+38: (77) r4 >>= 16                    ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff))
+39: (bf) r5 = r4                      ; frame1: R4=scalar(id=5,smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff)) R5=scalar(id=5,smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff))
+40: (57) r5 &= 255                    ; frame1: R5=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; if generation == 0 @ lib.rs:70
+41: (2d) if r0 > r5 goto pc+60        ; frame1: R0=2 R5=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+42: (55) if r3 != 0x0 goto pc+1       ; frame1: R3=0
+43: (05) goto pc+58
+; } @ ingress.rs:1420
+102: (95) exit
+returning from callee:
+ frame1: R0=2 R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=0 R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff)) R5=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R10=fp0
+to caller at 1:
+ R0=2 R10=fp0
+
+from 102 to 1: R0=2 R10=fp0
+; } @ ingress.rs:1634
+1: (95) exit
+
+from 42 to 44: frame1: R0=2 R1=ctx() R2=scalar(id=4,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=scalar(smin=umin=smin32=umin32=1,smax=umax=smax32=umax32=0xfffff,var_off=(0x0; 0xfffff)) R4=scalar(id=5,smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff)) R5=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R10=fp0
+44: frame1: R0=2 R1=ctx() R2=scalar(id=4,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=scalar(smin=umin=smin32=umin32=1,smax=umax=smax32=umax32=0xfffff,var_off=(0x0; 0xfffff)) R4=scalar(id=5,smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff)) R5=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R10=fp0
+; let outbound = (mark >> 16) as u8; @ lib.rs:144
+44: (57) r4 &= 255                    ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; && outbound < OutboundIndex::MustRules as u8) @ lib.rs:73
+45: (15) if r4 == 0xfd goto pc+1      ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+46: (25) if r4 > 0xfb goto pc+55      ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=251,var_off=(0x0; 0xff))
+; unsafe { (*self.as_raw_ptr()).mark = mark } @ sk_buff.rs:48
+47: (63) *(u32 *)(r1 +8) = r2         ; frame1: R1=ctx() R2=scalar(id=4,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; unsafe { (*raw_skb(ctx)).priority = (*raw_skb(ctx)).cb[3] }; @ ingress.rs:1390
+48: (61) r2 = *(u32 *)(r1 +60)        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+49: (63) *(u32 *)(r1 +32) = r2        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+50: (bf) r6 = r1                      ; frame1: R1=ctx() R6=ctx()
+; fun(skb, type_) @ helpers.rs:310
+51: (b7) r2 = 0                       ; frame1: R2=0
+52: (85) call bpf_skb_change_type#32          ; frame1: R0=scalar()
+53: (b7) r0 = 0                       ; frame1: R0=0
+54: (bf) r2 = r6                      ; frame1: R2=ctx() R6=ctx()
+; let marker = unsafe { (*raw_skb(ctx)).cb[4] }; @ ingress.rs:1405
+55: (61) r1 = *(u32 *)(r2 +64)        ; frame1: R1=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R2=ctx()
+; if index >= UDP_LISTENER_COUNT { @ ingress.rs:1430
+56: (18) r3 = 0xfffffffc              ; frame1: R3=0xfffffffc
+58: (bf) r4 = r1                      ; frame1: R1=scalar(id=6,smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=6,smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+59: (5f) r4 &= r3                     ; frame1: R3=0xfffffffc R4=scalar(smin=0,smax=umax=umax32=0xfffffffc,smax32=0x7ffffffc,var_off=(0x0; 0xfffffffc))
+60: (15) if r4 == 0x100 goto pc+1     ; frame1: R4=scalar(smin=0,smax=umax=umax32=0xfffffffc,smax32=0x7ffffffc,var_off=(0x0; 0xfffffffc))
+61: (05) goto pc+40
+102: safe
+
+from 60 to 62: frame1: R0=0 R1=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R2=ctx() R3=0xfffffffc R4=256 R6=ctx() R10=fp0
+62: frame1: R0=0 R1=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R2=ctx() R3=0xfffffffc R4=256 R6=ctx() R10=fp0
+; let is_v6 = unsafe { (*raw_skb(ctx)).protocol as u16 } == ETH_P_IPV6.to_be(); @ ingress.rs:1433
+62: (61) r3 = *(u32 *)(r2 +16)        ; frame1: R2=ctx() R3=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+63: (57) r3 &= 65535                  ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff))
+; Some(if is_v6 { @ ingress.rs:1434
+64: (b7) r2 = -250                    ; frame1: R2=-250
+65: (15) if r3 == 0xdd86 goto pc+1    ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff))
+66: (b7) r2 = -254                    ; frame1: R2=-254
+67: (0f) r2 += r1                     ; frame1: R1=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R2=scalar(smin=-254,smax=0xffffff01)
+; if let Some(key) = key { @ ingress.rs:1413
+68: (63) *(u32 *)(r10 -4) = r2        ; frame1: R2=scalar(smin=-254,smax=0xffffff01) R10=fp0 fp-8=mmmm????
+69: (bf) r2 = r10                     ; frame1: R2=fp0 R10=fp0
+70: (07) r2 += -4                     ; frame1: R2=fp-4
+; fun(map, key) @ helpers.rs:10
+71: (18) r1 = 0xffff8a165bcdce00      ; frame1: R1=map_ptr(map=LISTEN_SOCKET_M,ks=4,vs=4)
+73: (85) call bpf_map_lookup_elem#1   ; frame1: R0=map_value_or_null(id=8,ref_obj_id=8,map=LISTEN_SOCKET_M,ks=4,vs=4) refs=8
+; if sk.is_null() { @ sk.rs:38
+74: (15) if r0 == 0x0 goto pc+26      ; frame1: R0=sock(ref_obj_id=8) refs=8
+; fun(ctx, sk, flags) @ helpers.rs:1287
+75: (bf) r1 = r6                      ; frame1: R1=ctx() R6=ctx() refs=8
+76: (bf) r2 = r0                      ; frame1: R0=sock(ref_obj_id=8) R2=sock(ref_obj_id=8) refs=8
+77: (b7) r3 = 0                       ; frame1: R3=0 refs=8
+78: (bf) r6 = r0                      ; frame1: R0=sock(ref_obj_id=8) R6=sock(ref_obj_id=8) refs=8
+79: (85) call bpf_sk_assign#124       ; frame1: R0=scalar() refs=8
+; fun(sock) @ helpers.rs:881
+80: (bf) r1 = r6                      ; frame1: R1=sock(ref_obj_id=8) R6=sock(ref_obj_id=8) refs=8
+81: (85) call bpf_sk_release#86       ; frame1: R0=scalar()
+82: (05) goto pc+18
+; fun(skb, type_) @ helpers.rs:310
+101: (b7) r0 = 0
+102: safe
+(0,2) frame 1 insn 73 +live -8 
+(0,2) frame 1 insn 67 +live -8 
+(0,2) frame 1 insn 65 +live -8 
+(0,2) frame 1 insn 62 +live -8 
+(0,2) frame 1 insn 60 +live -8 
+(0,2) frame 1 insn 53 +live -8 
+(0,2) frame 1 insn 47 +live -8 
+(0,2) frame 1 insn 85 +live -8 
+(0,2) frame 1 insn 83 +live -8 
+(0,2) frame 1 insn 103 +live -8 
+(0,2) frame 1 insn 46 +live -8 
+(0,2) frame 1 insn 45 +live -8 
+(0,2) frame 1 insn 44 +live -8 
+(0,2) frame 1 insn 42 +live -8 
+(0,2) frame 1 insn 41 +live -8 
+(0,2) frame 1 insn 36 +live -8 
+(0,2) frame 1 insn 20 +live -8 
+(0,2) frame 1 insn 18 +live -8 
+(0,2) frame 1 insn 13 +live -8 
+(0,2) frame 1 insn 11 +live -8 
+(0,2) frame 1 insn 10 +live -8 
+(0,2) frame 1 insn 9 +live -8 
+(0,2) frame 1 insn 8 +live -8 
+(0,2) frame 1 insn 4 +live -8 
+(0,2) frame 1 insn 2 +live -8 
+(0,2) live stack update done in 2 iterations
+
+from 74 to 101: frame1: R0=0 R6=ctx() R10=fp0 fp-8=mmmm????
+101: frame1: R0=0 R6=ctx() R10=fp0 fp-8=mmmm????
+101: (b7) r0 = 0
+102: safe
+
+from 65 to 67: frame1: R0=0 R1=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R2=-250 R3=0xdd86 R4=256 R6=ctx() R10=fp0
+67: frame1: R0=0 R1=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R2=-250 R3=0xdd86 R4=256 R6=ctx() R10=fp0
+; Some(if is_v6 { @ ingress.rs:1434
+67: (0f) r2 += r1                     ; frame1: R1=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R2=scalar(smin=-250,smax=0xffffff05)
+; if let Some(key) = key { @ ingress.rs:1413
+68: (63) *(u32 *)(r10 -4) = r2        ; frame1: R2=scalar(smin=-250,smax=0xffffff05) R10=fp0 fp-8=mmmm????
+69: (bf) r2 = r10                     ; frame1: R2=fp0 R10=fp0
+70: (07) r2 += -4                     ; frame1: R2=fp-4
+; fun(map, key) @ helpers.rs:10
+71: (18) r1 = 0xffff8a165bcdce00      ; frame1: R1=map_ptr(map=LISTEN_SOCKET_M,ks=4,vs=4)
+73: (85) call bpf_map_lookup_elem#1
+74: safe
+
+from 46 to 102: safe
+
+from 45 to 47: frame1: R0=2 R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=scalar(smin=umin=smin32=umin32=1,smax=umax=smax32=umax32=0xfffff,var_off=(0x0; 0xfffff)) R4=253 R5=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R10=fp0
+47: frame1: R0=2 R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=scalar(smin=umin=smin32=umin32=1,smax=umax=smax32=umax32=0xfffff,var_off=(0x0; 0xfffff)) R4=253 R5=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R10=fp0
+; unsafe { (*self.as_raw_ptr()).mark = mark } @ sk_buff.rs:48
+47: (63) *(u32 *)(r1 +8) = r2         ; frame1: R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; unsafe { (*raw_skb(ctx)).priority = (*raw_skb(ctx)).cb[3] }; @ ingress.rs:1390
+48: (61) r2 = *(u32 *)(r1 +60)        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+49: (63) *(u32 *)(r1 +32) = r2        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+50: (bf) r6 = r1                      ; frame1: R1=ctx() R6=ctx()
+; fun(skb, type_) @ helpers.rs:310
+51: (b7) r2 = 0                       ; frame1: R2=0
+52: (85) call bpf_skb_change_type#32
+53: safe
+
+from 41 to 102: safe
+
+from 36 to 103: frame1: R0=2 R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xfffff,var_off=(0x0; 0xfffff)) R4=256 R10=fp0
+103: frame1: R0=2 R1=ctx() R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xfffff,var_off=(0x0; 0xfffff)) R4=256 R10=fp0
+; if generation == 0 || generation > DNS_ROUTE_GENERATION_MAX { @ lib.rs:89
+103: (15) if r3 == 0x0 goto pc-2      ; frame1: R3=scalar(smin=umin=smin32=umin32=1,smax=umax=smax32=umax32=0xfffff,var_off=(0x0; 0xfffff))
+104: (05) goto pc-58
+47: safe
+
+from 103 to 102: safe
+
+from 13 to 102: safe
+
+from 11 to 83: frame1: R0=2 R1=ctx() R2=0 R3=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R10=fp0
+83: frame1: R0=2 R1=ctx() R2=0 R3=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R10=fp0
+; fun(sock) @ helpers.rs:881
+83: (b7) r2 = 134217728               ; frame1: R2=0x8000000
+; let listener_l4proto = (unsafe { (*raw_skb(ctx)).cb[1] }) as u8; @ ingress.rs:1374
+84: (57) r3 &= 255                    ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; if listener_l4proto == IPPROTO_UDP { @ ingress.rs:1388
+85: (15) if r3 == 0x11 goto pc-39     ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; let high = unsafe { (*raw_skb(ctx)).cb[4] }; @ ingress.rs:1394
+86: (61) r2 = *(u32 *)(r1 +64)        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+87: (b7) r3 = 16777216                ; frame1: R3=0x1000000
+; if high & 0xff000000 != 0 { @ ingress.rs:1395
+88: (2d) if r3 > r2 goto pc+1         ; frame1: R2=scalar(smin=umin=umin32=0x1000000,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R3=0x1000000
+89: (05) goto pc+12
+102: safe
+
+from 88 to 90: frame1: R0=2 R1=ctx() R2=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffffff,var_off=(0x0; 0xffffff)) R3=0x1000000 R10=fp0
+90: frame1: R0=2 R1=ctx() R2=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffffff,var_off=(0x0; 0xffffff)) R3=0x1000000 R10=fp0
+; unsafe { (*raw_skb(ctx)).priority = (low >> 24) | (high << 8) }; @ ingress.rs:1399
+90: (67) r2 <<= 8                     ; frame1: R2=scalar(smin=0,smax=umax=umax32=0xffffff00,smax32=0x7fffff00,var_off=(0x0; 0xffffff00))
+; let low = unsafe { (*raw_skb(ctx)).cb[3] }; @ ingress.rs:1393
+91: (61) r3 = *(u32 *)(r1 +60)        ; frame1: R1=ctx() R3=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; unsafe { (*raw_skb(ctx)).priority = (low >> 24) | (high << 8) }; @ ingress.rs:1399
+92: (bf) r4 = r3                      ; frame1: R3=scalar(id=11,smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=11,smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+93: (77) r4 >>= 24                    ; frame1: R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+94: (4f) r2 |= r4                     ; frame1: R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+95: (63) *(u32 *)(r1 +32) = r2        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; ctx.set_mark(TPROXY_MARK | (low & 0x00ffffff)); @ ingress.rs:1398
+96: (57) r3 &= 16777215               ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffffff,var_off=(0x0; 0xffffff))
+97: (47) r3 |= 134217728              ; frame1: R3=scalar(smin=umin=smin32=umin32=0x8000000,smax=umax=smax32=umax32=0x8ffffff,var_off=(0x8000000; 0xffffff))
+; unsafe { (*self.as_raw_ptr()).mark = mark } @ sk_buff.rs:48
+98: (63) *(u32 *)(r1 +8) = r3         ; frame1: R1=ctx() R3=scalar(smin=umin=smin32=umin32=0x8000000,smax=umax=smax32=umax32=0x8ffffff,var_off=(0x8000000; 0xffffff))
+; fun(skb, type_) @ helpers.rs:310
+99: (b7) r2 = 0                       ; frame1: R2=0
+100: (85) call bpf_skb_change_type#32         ; frame1: R0=scalar()
+101: (b7) r0 = 0
+102: safe
+
+from 85 to 47: safe
+
+from 9 to 102: safe
+
+from 8 to 10: frame1: R0=2 R1=ctx() R2=17 R3=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R10=fp0
+10: frame1: R0=2 R1=ctx() R2=17 R3=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R10=fp0
+; let route_mark = unsafe { (*raw_skb(ctx)).cb[2] }; @ ingress.rs:1378
+10: (61) r2 = *(u32 *)(r1 +56)        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; let mark = if route_mark == 0 { @ ingress.rs:1379
+11: (15) if r2 == 0x0 goto pc+71      ; frame1: R2=scalar(smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; let listener_l4proto = (unsafe { (*raw_skb(ctx)).cb[1] }) as u8; @ ingress.rs:1374
+12: (57) r3 &= 255                    ; frame1: R3=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; if listener_l4proto != IPPROTO_UDP || UdpDnsRoute::from_mark(route_mark).is_none() { @ ingress.rs:1383
+13: (55) if r3 != 0x11 goto pc+88     ; frame1: R3=17
+14: (18) r3 = 0xc8000000              ; frame1: R3=0xc8000000
+16: (bf) r4 = r2                      ; frame1: R2=scalar(id=12,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R4=scalar(id=12,smin=umin=umin32=1,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+17: (5f) r4 &= r3
+18: safe
+
+from 13 to 102: safe
+
+from 11 to 83: safe
+
+from 4 to 102: safe
+verification time 775 usec
+stack depth 0+8 max 16
+insns processed 143
+processed 143 insns (limit 1000000) max_states_per_insn 0 total_states 12 peak_states 12 mark_read 0

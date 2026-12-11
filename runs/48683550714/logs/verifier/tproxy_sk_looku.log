@@ -1,0 +1,418 @@
+# diagnostic load ret=84 errno=0
+func#0 @0
+func#1 @73
+func#2 @83
+Live regs before insn:
+      0: .1.345.... (bf) r6 = r1
+      1: ...3456... (61) r1 = *(u32 *)(r6 +12)
+      2: .1.3456... (57) r1 &= 255
+      3: .1.3456... (61) r2 = *(u32 *)(r6 +8)
+      4: .123456... (15) if r2 == 0x2 goto pc+13
+      5: .123456... (55) if r2 != 0xa goto pc+29
+      6: .1.3456... (b7) r0 = 0
+      7: 01.3456... (18) r2 = 0xffff8a16454b0b48
+      9: 0123456... (71) r2 = *(u8 *)(r2 +0)
+     10: 0123456... (15) if r2 == 0x0 goto pc+61
+     11: .123456... (b7) r0 = 1
+     12: 0123456... (15) if r1 == 0x6 goto pc+14
+     13: 0123456... (15) if r1 == 0x11 goto pc+1
+     14: 0......... (05) goto pc+57
+     15: ..23456... (bf) r1 = r6
+     16: .123456... (85) call pc+56
+     17: 0.....6... (05) goto pc+7
+     18: .123456... (b7) r0 = 0
+     19: 0123456... (15) if r1 == 0x6 goto pc+7
+     20: .123456... (b7) r0 = 1
+     21: 0123456... (15) if r1 == 0x11 goto pc+1
+     22: 0......... (05) goto pc+49
+     23: ..23456... (bf) r1 = r6
+     24: .123456... (85) call pc+58
+     25: 0.....6... (67) r0 <<= 32
+     26: 0.....6... (77) r0 >>= 32
+     27: 0.....6... (63) *(u32 *)(r10 -4) = r0
+     28: ......6... (bf) r2 = r10
+     29: ..2...6... (07) r2 += -4
+     30: ..2...6... (18) r1 = 0xffff8a165bcdce00
+     32: .12...6... (85) call bpf_map_lookup_elem#1
+     33: 0.....6... (55) if r0 != 0x0 goto pc+5
+     34: .......... (05) goto pc+13
+     35: .1........ (b7) r0 = 1
+     36: 01........ (55) if r1 != 0x11 goto pc+35
+     37: .......... (b7) r0 = 0
+     38: 0......... (05) goto pc+33
+     39: 0.....6... (bf) r1 = r6
+     40: 01........ (bf) r2 = r0
+     41: 012....... (b7) r3 = 0
+     42: 0123...... (bf) r6 = r0
+     43: .123..6... (85) call bpf_sk_assign#124
+     44: 0.....6... (bf) r7 = r0
+     45: ......67.. (bf) r1 = r6
+     46: .1.....7.. (85) call bpf_sk_release#86
+     47: .......7.. (15) if r7 == 0x0 goto pc+11
+     48: .......... (b7) r1 = 12
+     49: .1........ (63) *(u32 *)(r10 -12) = r1
+     50: .......... (bf) r2 = r10
+     51: ..2....... (07) r2 += -12
+     52: ..2....... (18) r1 = 0xffff8a1645a66800
+     54: .12....... (85) call bpf_map_lookup_elem#1
+     55: 0......... (bf) r1 = r0
+     56: .1........ (b7) r0 = 0
+     57: 01........ (15) if r1 == 0x0 goto pc+14
+     58: 01........ (05) goto pc+10
+     59: .......... (b7) r1 = 11
+     60: .1........ (63) *(u32 *)(r10 -8) = r1
+     61: .......... (bf) r2 = r10
+     62: ..2....... (07) r2 += -8
+     63: ..2....... (18) r1 = 0xffff8a1645a66800
+     65: .12....... (85) call bpf_map_lookup_elem#1
+     66: 0......... (bf) r1 = r0
+     67: .1........ (b7) r0 = 1
+     68: 01........ (15) if r1 == 0x0 goto pc+3
+     69: 01........ (79) r2 = *(u64 *)(r1 +0)
+     70: 012....... (07) r2 += 1
+     71: 012....... (7b) *(u64 *)(r1 +0) = r2
+     72: 0......... (95) exit
+     73: .1........ (61) r0 = *(u32 *)(r1 +32)
+     74: 01........ (77) r0 >>= 24
+     75: 01........ (61) r2 = *(u32 *)(r1 +56)
+     76: 012....... (0f) r0 += r2
+     77: 01........ (69) r1 = *(u16 *)(r1 +36)
+     78: 01........ (77) r1 >>= 8
+     79: 01........ (0f) r0 += r1
+     80: 0......... (57) r0 &= 3
+     81: 0......... (07) r0 += 6
+     82: 0......... (95) exit
+     83: .1........ (61) r0 = *(u32 *)(r1 +16)
+     84: 01........ (77) r0 >>= 24
+     85: 01........ (61) r2 = *(u32 *)(r1 +40)
+     86: 012....... (0f) r0 += r2
+     87: 01........ (69) r1 = *(u16 *)(r1 +36)
+     88: 01........ (77) r1 >>= 8
+     89: 01........ (0f) r0 += r1
+     90: 0......... (57) r0 &= 3
+     91: 0......... (07) r0 += 2
+     92: 0......... (95) exit
+0: R1=ctx() R10=fp0
+; pub fn tproxy_sk_lookup(ctx: *mut aya_ebpf::bindings::bpf_sk_lookup) -> u32 { @ sk_lookup.rs:67
+0: (bf) r6 = r1                       ; R1=ctx() R6=ctx()
+; let protocol = lookup.protocol as u8; @ sk_lookup.rs:75
+1: (61) r1 = *(u32 *)(r6 +12)         ; R1=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R6=ctx()
+; let family = lookup.family; @ sk_lookup.rs:76
+2: (57) r1 &= 255                     ; R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+3: (61) r2 = *(u32 *)(r6 +8)          ; R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R6=ctx()
+; if family == AF_INET6 && crate::sk::IPV6_SOCKETS_AVAILABLE.load() == 0 { @ sk_lookup.rs:77
+4: (15) if r2 == 0x2 goto pc+13       ; R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+5: (55) if r2 != 0xa goto pc+29       ; R2=10
+6: (b7) r0 = 0                        ; R0=0
+; intrinsics::volatile_load(src) @ mod.rs:2159
+7: (18) r2 = 0xffff8a16454b0b48       ; R2=map_value(map=.rodata,ks=4,vs=92,off=16)
+9: (71) r2 = *(u8 *)(r2 +0)           ; R2=1
+; if family == AF_INET6 && crate::sk::IPV6_SOCKETS_AVAILABLE.load() == 0 { @ sk_lookup.rs:77
+10: (15) if r2 == 0x0 goto pc+61
+mark_precise: frame0: last_idx 10 first_idx 10 subseq_idx -1 
+mark_precise: frame0: parent state regs=r2 stack=:  R0=0 R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=P1 R6=ctx() R10=fp0
+mark_precise: frame0: last_idx 9 first_idx 0 subseq_idx 10 
+mark_precise: frame0: regs=r2 stack= before 9: (71) r2 = *(u8 *)(r2 +0)
+10: R2=1
+11: (b7) r0 = 1                       ; R0=1
+; } else if family == AF_INET6 && protocol as u32 == IPPROTO_TCP as u32 { @ sk_lookup.rs:83
+12: (15) if r1 == 0x6 goto pc+14      ; R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+13: (15) if r1 == 0x11 goto pc+1      ; R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+14: (05) goto pc+57
+; } @ sk_lookup.rs:70
+72: (95) exit
+mark_precise: frame0: last_idx 72 first_idx 10 subseq_idx -1 
+mark_precise: frame0: regs=r0 stack= before 14: (05) goto pc+57
+mark_precise: frame0: regs=r0 stack= before 13: (15) if r1 == 0x11 goto pc+1
+mark_precise: frame0: regs=r0 stack= before 12: (15) if r1 == 0x6 goto pc+14
+mark_precise: frame0: regs=r0 stack= before 11: (b7) r0 = 1
+
+from 13 to 15: R0=1 R1=17 R2=1 R6=ctx() R10=fp0
+15: R0=1 R1=17 R2=1 R6=ctx() R10=fp0
+; udp_listener_key_v6(ctx.lookup) @ sk_lookup.rs:89
+15: (bf) r1 = r6                      ; R1=ctx() R6=ctx()
+16: (85) call pc+56
+caller:
+ R6=ctx() R10=fp0
+callee:
+ frame1: R1=ctx() R2=1 R10=fp0
+73: frame1: R1=ctx() R2=1 R10=fp0
+; u32::from_be(lookup.remote_ip6[3]), @ sk_lookup.rs:131
+73: (61) r0 = *(u32 *)(r1 +32)        ; frame1: R0=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R1=ctx()
+; intrinsics::bswap(self as $ActualT) as Self @ uint_macros.rs:767
+74: (77) r0 >>= 24                    ; frame1: R0=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; u32::from_be(lookup.local_ip6[3]), @ sk_lookup.rs:132
+75: (61) r2 = *(u32 *)(r1 +56)        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; intrinsics::wrapping_add(self, rhs) @ uint_macros.rs:2676
+76: (0f) r0 += r2                     ; frame1: R0=scalar(smin=0,smax=umax=0x1000000fe,var_off=(0x0; 0x1ffffffff)) R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; u16::from_be(lookup.remote_port), @ sk_lookup.rs:133
+77: (69) r1 = *(u16 *)(r1 +36)        ; frame1: R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff))
+; intrinsics::bswap(self as $ActualT) as Self @ uint_macros.rs:767
+78: (77) r1 >>= 8                     ; frame1: R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; intrinsics::wrapping_add(self, rhs) @ uint_macros.rs:2676
+79: (0f) r0 += r1                     ; frame1: R0=scalar(smin=0,smax=umax=0x1000001fd,var_off=(0x0; 0x1ffffffff)) R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; src.wrapping_add(dst.rotate_left(8)) @ sk_lookup.rs:46
+80: (57) r0 &= 3                      ; frame1: R0=scalar(smin=smin32=0,smax=umax=smax32=umax32=3,var_off=(0x0; 0x3))
+; KEY_UDP6_BASE + h @ sk_lookup.rs:136
+81: (07) r0 += 6                      ; frame1: R0=scalar(smin=umin=smin32=umin32=6,smax=umax=smax32=umax32=9,var_off=(0x0; 0xf))
+; } @ sk_lookup.rs:137
+82: (95) exit
+returning from callee:
+ frame1: R0=scalar(smin=umin=smin32=umin32=6,smax=umax=smax32=umax32=9,var_off=(0x0; 0xf)) R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R10=fp0
+to caller at 17:
+ R0=scalar(smin=umin=smin32=umin32=6,smax=umax=smax32=umax32=9,var_off=(0x0; 0xf)) R6=ctx() R10=fp0
+
+from 82 to 17: R0=scalar(smin=umin=smin32=umin32=6,smax=umax=smax32=umax32=9,var_off=(0x0; 0xf)) R6=ctx() R10=fp0
+; udp_listener_key_v6(ctx.lookup) @ sk_lookup.rs:89
+17: (05) goto pc+7
+; udp_listener_key_v4(ctx.lookup) @ sk_lookup.rs:87
+25: (67) r0 <<= 32                    ; R0=scalar(smin=umin=0x600000000,smax=umax=0x900000000,smin32=0,smax32=umax32=0,var_off=(0x0; 0xf00000000))
+26: (77) r0 >>= 32                    ; R0=scalar(smin=umin=smin32=umin32=6,smax=umax=smax32=umax32=9,var_off=(0x0; 0xf))
+27: (63) *(u32 *)(r10 -4) = r0        ; R0=scalar(smin=umin=smin32=umin32=6,smax=umax=smax32=umax32=9,var_off=(0x0; 0xf)) R10=fp0 fp-8=mmmm????
+28: (bf) r2 = r10                     ; R2=fp0 R10=fp0
+29: (07) r2 += -4                     ; R2=fp-4
+; fun(map, key) @ helpers.rs:10
+30: (18) r1 = 0xffff8a165bcdce00      ; R1=map_ptr(map=LISTEN_SOCKET_M,ks=4,vs=4)
+32: (85) call bpf_map_lookup_elem#1   ; R0=map_value_or_null(id=2,ref_obj_id=2,map=LISTEN_SOCKET_M,ks=4,vs=4) refs=2
+; if !ptr.is_null() { @ non_null.rs:279
+33: (55) if r0 != 0x0 goto pc+5       ; R0=0
+; match LISTEN_SOCKET_MAP.redirect_sk_lookup(ctx, key, 0) { @ sk_lookup.rs:97
+34: (05) goto pc+13
+; unsafe { self.lookup(index).map(NonNull::as_ptr) } @ array.rs:44
+48: (b7) r1 = 12                      ; R1=12
+49: (63) *(u32 *)(r10 -12) = r1       ; R1=12 R10=fp0 fp-16=mmmm????
+50: (bf) r2 = r10                     ; R2=fp0 R10=fp0
+51: (07) r2 += -12                    ; R2=fp-12
+; fun(map, key) @ helpers.rs:10
+52: (18) r1 = 0xffff8a1645a66800      ; R1=map_ptr(map=BPF_STATS_MAP,ks=4,vs=8)
+54: (85) call bpf_map_lookup_elem#1   ; R0=map_value_or_null(id=3,map=BPF_STATS_MAP,ks=4,vs=8)
+55: (bf) r1 = r0                      ; R0=map_value_or_null(id=3,map=BPF_STATS_MAP,ks=4,vs=8) R1=map_value_or_null(id=3,map=BPF_STATS_MAP,ks=4,vs=8)
+56: (b7) r0 = 0                       ; R0=0
+; if !ptr.is_null() { @ non_null.rs:279
+57: (15) if r1 == 0x0 goto pc+14      ; R1=map_value(map=BPF_STATS_MAP,ks=4,vs=8)
+58: (05) goto pc+10
+; *counter += 1; @ maps.rs:268
+69: (79) r2 = *(u64 *)(r1 +0)         ; R1=map_value(map=BPF_STATS_MAP,ks=4,vs=8) R2=scalar()
+70: (07) r2 += 1                      ; R2=scalar()
+71: (7b) *(u64 *)(r1 +0) = r2         ; R1=map_value(map=BPF_STATS_MAP,ks=4,vs=8) R2=scalar()
+; } @ sk_lookup.rs:70
+72: (95) exit
+mark_precise: frame0: last_idx 72 first_idx 69 subseq_idx -1 
+mark_precise: frame0: regs=r0 stack= before 71: (7b) *(u64 *)(r1 +0) = r2
+mark_precise: frame0: regs=r0 stack= before 70: (07) r2 += 1
+mark_precise: frame0: regs=r0 stack= before 69: (79) r2 = *(u64 *)(r1 +0)
+mark_precise: frame0: parent state regs=r0 stack=:  R0=P0 R1=map_value(map=BPF_STATS_MAP,ks=4,vs=8) R6=ctx() R10=fp0 fp-8=mmmm???? fp-16=mmmm????
+mark_precise: frame0: last_idx 58 first_idx 48 subseq_idx 69 
+mark_precise: frame0: regs=r0 stack= before 58: (05) goto pc+10
+mark_precise: frame0: regs=r0 stack= before 57: (15) if r1 == 0x0 goto pc+14
+mark_precise: frame0: regs=r0 stack= before 56: (b7) r0 = 0
+(0) frame 0 insn 54 +live -16 
+(0) frame 0 insn 48 +live -16 
+(0) frame 0 insn 47 +live -16 
+(0) frame 0 insn 44 +live -16 
+(0) frame 0 insn 39 +live -16 
+(0) frame 0 insn 33 +live -16 
+(0) frame 0 insn 32 +live -8,-16 
+(0) frame 0 insn 27 +live -8,-16 
+(0) frame 0 insn 25 +live -8,-16 
+(0) frame 0 insn 24 +live -8,-16 
+(0) frame 0 insn 23 +live -8,-16 
+(0) frame 0 insn 21 +live -8,-16 
+(0) frame 0 insn 19 +live -8,-16 
+(0) frame 0 insn 18 +live -8,-16 
+(0) frame 0 insn 17 +live -8,-16 
+(0) frame 0 insn 16 +live -8,-16 
+(0) frame 0 insn 15 +live -8,-16 
+(0) frame 0 insn 13 +live -8,-16 
+(0) frame 0 insn 12 +live -8,-16 
+(0) frame 0 insn 10 +live -8,-16 
+(0) frame 0 insn 5 +live -8,-16 
+(0) frame 0 insn 4 +live -8,-16 
+(0) frame 0 insn 0 +live -8,-16 
+(0) live stack update done in 2 iterations
+
+from 57 to 72: R0=0 R1=0 R6=ctx() R10=fp0 fp-8=mmmm???? fp-16=mmmm????
+72: R0=0 R1=0 R6=ctx() R10=fp0 fp-8=mmmm???? fp-16=mmmm????
+72: (95) exit
+mark_precise: frame0: last_idx 72 first_idx 48 subseq_idx -1 
+mark_precise: frame0: regs=r0 stack= before 57: (15) if r1 == 0x0 goto pc+14
+mark_precise: frame0: regs=r0 stack= before 56: (b7) r0 = 0
+
+from 33 to 39: R0=sock(ref_obj_id=2) R6=ctx() R10=fp0 fp-8=mmmm???? refs=2
+39: R0=sock(ref_obj_id=2) R6=ctx() R10=fp0 fp-8=mmmm???? refs=2
+; fun(ctx, sk, flags) @ helpers.rs:1287
+39: (bf) r1 = r6                      ; R1=ctx() R6=ctx() refs=2
+40: (bf) r2 = r0                      ; R0=sock(ref_obj_id=2) R2=sock(ref_obj_id=2) refs=2
+41: (b7) r3 = 0                       ; R3=0 refs=2
+42: (bf) r6 = r0                      ; R0=sock(ref_obj_id=2) R6=sock(ref_obj_id=2) refs=2
+43: (85) call bpf_sk_assign#124       ; R0=scalar() refs=2
+44: (bf) r7 = r0                      ; R0=scalar(id=4) R7=scalar(id=4) refs=2
+; fun(sock) @ helpers.rs:881
+45: (bf) r1 = r6                      ; R1=sock(ref_obj_id=2) R6=sock(ref_obj_id=2) refs=2
+46: (85) call bpf_sk_release#86       ; R0=scalar()
+; if ret == 0 { Ok(()) } else { Err(ret as i32) } @ sock_map.rs:119
+47: (15) if r7 == 0x0 goto pc+11      ; R7=scalar(id=4,umin=1)
+48: safe
+
+from 47 to 59: R0=scalar() R6=scalar() R7=0 R10=fp0 fp-8=mmmm????
+59: R0=scalar() R6=scalar() R7=0 R10=fp0 fp-8=mmmm????
+; unsafe { self.lookup(index).map(NonNull::as_ptr) } @ array.rs:44
+59: (b7) r1 = 11                      ; R1=11
+60: (63) *(u32 *)(r10 -8) = r1        ; R1=11 R10=fp0 fp-8=mmmm11
+61: (bf) r2 = r10                     ; R2=fp0 R10=fp0
+62: (07) r2 += -8                     ; R2=fp-8
+; fun(map, key) @ helpers.rs:10
+63: (18) r1 = 0xffff8a1645a66800      ; R1=map_ptr(map=BPF_STATS_MAP,ks=4,vs=8)
+65: (85) call bpf_map_lookup_elem#1
+mark_precise: frame0: last_idx 65 first_idx 44 subseq_idx -1 
+mark_precise: frame0: regs= stack=-8 before 63: (18) r1 = 0xffff8a1645a66800
+mark_precise: frame0: regs= stack=-8 before 62: (07) r2 += -8
+mark_precise: frame0: regs= stack=-8 before 61: (bf) r2 = r10
+mark_precise: frame0: regs= stack=-8 before 60: (63) *(u32 *)(r10 -8) = r1
+mark_precise: frame0: regs=r1 stack= before 59: (b7) r1 = 11
+66: R0=map_value(map=BPF_STATS_MAP,ks=4,vs=8)
+66: (bf) r1 = r0                      ; R0=map_value(map=BPF_STATS_MAP,ks=4,vs=8) R1=map_value(map=BPF_STATS_MAP,ks=4,vs=8)
+67: (b7) r0 = 1                       ; R0=1
+; if !ptr.is_null() { @ non_null.rs:279
+68: (15) if r1 == 0x0 goto pc+3       ; R1=map_value(map=BPF_STATS_MAP,ks=4,vs=8)
+; *counter += 1; @ maps.rs:268
+69: (79) r2 = *(u64 *)(r1 +0)         ; R1=map_value(map=BPF_STATS_MAP,ks=4,vs=8) R2=scalar()
+70: (07) r2 += 1                      ; R2=scalar()
+71: (7b) *(u64 *)(r1 +0) = r2         ; R1=map_value(map=BPF_STATS_MAP,ks=4,vs=8) R2=scalar()
+; } @ sk_lookup.rs:70
+72: (95) exit
+mark_precise: frame0: last_idx 72 first_idx 66 subseq_idx -1 
+mark_precise: frame0: regs=r0 stack= before 71: (7b) *(u64 *)(r1 +0) = r2
+mark_precise: frame0: regs=r0 stack= before 70: (07) r2 += 1
+mark_precise: frame0: regs=r0 stack= before 69: (79) r2 = *(u64 *)(r1 +0)
+mark_precise: frame0: regs=r0 stack= before 68: (15) if r1 == 0x0 goto pc+3
+mark_precise: frame0: regs=r0 stack= before 67: (b7) r0 = 1
+(0) frame 0 insn 65 +live -8 
+(0) frame 0 insn 59 +live -8 
+(0) frame 0 insn 47 +live -8 
+(0) frame 0 insn 44 +live -8 
+(0) frame 0 insn 39 +live -8 
+(0) frame 0 insn 33 +live -8 
+(0) live stack update done in 2 iterations
+
+from 12 to 27: R0=1 R1=6 R2=1 R6=ctx() R10=fp0
+27: R0=1 R1=6 R2=1 R6=ctx() R10=fp0
+; udp_listener_key_v4(ctx.lookup) @ sk_lookup.rs:87
+27: (63) *(u32 *)(r10 -4) = r0        ; R0=1 R10=fp0 fp-8=mmmm????
+28: (bf) r2 = r10                     ; R2=fp0 R10=fp0
+29: (07) r2 += -4                     ; R2=fp-4
+; fun(map, key) @ helpers.rs:10
+30: (18) r1 = 0xffff8a165bcdce00      ; R1=map_ptr(map=LISTEN_SOCKET_M,ks=4,vs=4)
+32: (85) call bpf_map_lookup_elem#1   ; R0=map_value_or_null(id=6,ref_obj_id=6,map=LISTEN_SOCKET_M,ks=4,vs=4) refs=6
+; if !ptr.is_null() { @ non_null.rs:279
+33: (55) if r0 != 0x0 goto pc+5       ; R0=0
+; match LISTEN_SOCKET_MAP.redirect_sk_lookup(ctx, key, 0) { @ sk_lookup.rs:97
+34: (05) goto pc+13
+48: safe
+
+from 33 to 39: R0=sock(ref_obj_id=6) R6=ctx() R10=fp0 fp-8=mmmm???? refs=6
+39: R0=sock(ref_obj_id=6) R6=ctx() R10=fp0 fp-8=mmmm???? refs=6
+; fun(ctx, sk, flags) @ helpers.rs:1287
+39: (bf) r1 = r6                      ; R1=ctx() R6=ctx() refs=6
+40: (bf) r2 = r0                      ; R0=sock(ref_obj_id=6) R2=sock(ref_obj_id=6) refs=6
+41: (b7) r3 = 0                       ; R3=0 refs=6
+42: (bf) r6 = r0                      ; R0=sock(ref_obj_id=6) R6=sock(ref_obj_id=6) refs=6
+43: (85) call bpf_sk_assign#124
+44: safe
+
+from 5 to 35: R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R6=ctx() R10=fp0
+35: R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R6=ctx() R10=fp0
+; match LISTEN_SOCKET_MAP.redirect_sk_lookup(ctx, key, 0) { @ sk_lookup.rs:97
+35: (b7) r0 = 1                       ; R0=1
+; } else if protocol as u32 == IPPROTO_UDP as u32 { @ sk_lookup.rs:85
+36: (55) if r1 != 0x11 goto pc+35     ; R1=17
+37: (b7) r0 = 0                       ; R0=0
+38: (05) goto pc+33
+; } @ sk_lookup.rs:70
+72: (95) exit
+mark_precise: frame0: last_idx 72 first_idx 35 subseq_idx -1 
+mark_precise: frame0: regs=r0 stack= before 38: (05) goto pc+33
+mark_precise: frame0: regs=r0 stack= before 37: (b7) r0 = 0
+
+from 36 to 72: R0=1 R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R6=ctx() R10=fp0
+72: R0=1 R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R6=ctx() R10=fp0
+72: (95) exit
+mark_precise: frame0: last_idx 72 first_idx 35 subseq_idx -1 
+mark_precise: frame0: regs=r0 stack= before 36: (55) if r1 != 0x11 goto pc+35
+mark_precise: frame0: regs=r0 stack= before 35: (b7) r0 = 1
+
+from 4 to 18: R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=2 R6=ctx() R10=fp0
+18: R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=2 R6=ctx() R10=fp0
+; udp_listener_key_v6(ctx.lookup) @ sk_lookup.rs:89
+18: (b7) r0 = 0                       ; R0=0
+; let key = if family == AF_INET && protocol as u32 == IPPROTO_TCP as u32 { @ sk_lookup.rs:81
+19: (15) if r1 == 0x6 goto pc+7       ; R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+20: (b7) r0 = 1                       ; R0=1
+21: (15) if r1 == 0x11 goto pc+1      ; R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+22: (05) goto pc+49
+; } @ sk_lookup.rs:70
+72: (95) exit
+mark_precise: frame0: last_idx 72 first_idx 21 subseq_idx -1 
+mark_precise: frame0: regs=r0 stack= before 22: (05) goto pc+49
+mark_precise: frame0: regs=r0 stack= before 21: (15) if r1 == 0x11 goto pc+1
+mark_precise: frame0: parent state regs=r0 stack=:  R0=P1 R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=2 R6=ctx() R10=fp0
+mark_precise: frame0: last_idx 20 first_idx 0 subseq_idx 21 
+mark_precise: frame0: regs=r0 stack= before 20: (b7) r0 = 1
+
+from 21 to 23: R0=1 R1=17 R2=2 R6=ctx() R10=fp0
+23: R0=1 R1=17 R2=2 R6=ctx() R10=fp0
+; udp_listener_key_v4(ctx.lookup) @ sk_lookup.rs:87
+23: (bf) r1 = r6                      ; R1=ctx() R6=ctx()
+24: (85) call pc+58
+caller:
+ R6=ctx() R10=fp0
+callee:
+ frame1: R1=ctx() R2=2 R10=fp0
+83: frame1: R1=ctx() R2=2 R10=fp0
+; u32::from_be(lookup.remote_ip4), @ sk_lookup.rs:118
+83: (61) r0 = *(u32 *)(r1 +16)        ; frame1: R0=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R1=ctx()
+; intrinsics::bswap(self as $ActualT) as Self @ uint_macros.rs:767
+84: (77) r0 >>= 24                    ; frame1: R0=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; u32::from_be(lookup.local_ip4), @ sk_lookup.rs:119
+85: (61) r2 = *(u32 *)(r1 +40)        ; frame1: R1=ctx() R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; intrinsics::wrapping_add(self, rhs) @ uint_macros.rs:2676
+86: (0f) r0 += r2                     ; frame1: R0=scalar(smin=0,smax=umax=0x1000000fe,var_off=(0x0; 0x1ffffffff)) R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))
+; u16::from_be(lookup.remote_port), @ sk_lookup.rs:120
+87: (69) r1 = *(u16 *)(r1 +36)        ; frame1: R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=0xffff,var_off=(0x0; 0xffff))
+; intrinsics::bswap(self as $ActualT) as Self @ uint_macros.rs:767
+88: (77) r1 >>= 8                     ; frame1: R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; intrinsics::wrapping_add(self, rhs) @ uint_macros.rs:2676
+89: (0f) r0 += r1                     ; frame1: R0=scalar(smin=0,smax=umax=0x1000001fd,var_off=(0x0; 0x1ffffffff)) R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff))
+; src.wrapping_add(dst.rotate_left(8)) @ sk_lookup.rs:46
+90: (57) r0 &= 3                      ; frame1: R0=scalar(smin=smin32=0,smax=umax=smax32=umax32=3,var_off=(0x0; 0x3))
+; KEY_UDP4_BASE + h @ sk_lookup.rs:123
+91: (07) r0 += 2                      ; frame1: R0=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=5,var_off=(0x0; 0x7))
+; } @ sk_lookup.rs:124
+92: (95) exit
+returning from callee:
+ frame1: R0=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=5,var_off=(0x0; 0x7)) R1=scalar(smin=smin32=0,smax=umax=smax32=umax32=255,var_off=(0x0; 0xff)) R2=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff)) R10=fp0
+to caller at 25:
+ R0=scalar(smin=umin=smin32=umin32=2,smax=umax=smax32=umax32=5,var_off=(0x0; 0x7)) R6=ctx() R10=fp0
+
+from 92 to 25: safe
+
+from 19 to 27: R0=0 R1=6 R2=2 R6=ctx() R10=fp0
+27: R0=0 R1=6 R2=2 R6=ctx() R10=fp0
+; udp_listener_key_v4(ctx.lookup) @ sk_lookup.rs:87
+27: (63) *(u32 *)(r10 -4) = r0
+mark_precise: frame0: last_idx 27 first_idx 27 subseq_idx -1 
+mark_precise: frame0: parent state regs=r0 stack=:  R0=P0 R1=6 R2=2 R6=ctx() R10=fp0
+mark_precise: frame0: last_idx 19 first_idx 0 subseq_idx 27 
+mark_precise: frame0: regs=r0 stack= before 19: (15) if r1 == 0x6 goto pc+7
+mark_precise: frame0: regs=r0 stack= before 18: (b7) r0 = 0
+28: R0=0 R10=fp0 fp-8=0000????
+28: (bf) r2 = r10                     ; R2=fp0 R10=fp0
+29: (07) r2 += -4                     ; R2=fp-4
+; fun(map, key) @ helpers.rs:10
+30: (18) r1 = 0xffff8a165bcdce00      ; R1=map_ptr(map=LISTEN_SOCKET_M,ks=4,vs=4)
+32: (85) call bpf_map_lookup_elem#1
+33: safe
+verification time 592 usec
+stack depth 16+0+0 max 16
+insns processed 120
+processed 120 insns (limit 1000000) max_states_per_insn 1 total_states 11 peak_states 11 mark_read 0

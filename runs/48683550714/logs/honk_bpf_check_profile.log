@@ -1,0 +1,67 @@
+2026-12-11T01:01:31.959988+00:00  INFO honk_core: honk-core 0.1.0-d833611 starting since_main_ms=11.7
+2026-12-11T01:01:31.960078+00:00  INFO honk_core: Config: /tmp/honk-stress-dtzvetxu/honk_direct.dae
+2026-12-11T01:01:31.960087+00:00  INFO honk_core: Runtime data directory configured directory=/tmp/honk-stress-dtzvetxu/data_honk_direct
+2026-12-11T01:01:31.962437+00:00  INFO honk_core: Raised NOFILE rlimit to 1048576 (hard=1048576)
+2026-12-11T01:01:31.962541+00:00  INFO honk_core: Loading real eBPF backend from built-in object
+2026-12-11T01:01:31.962549+00:00  INFO honk_core: Raised MEMLOCK rlimit to unlimited (was soft=2058031104, hard=2058031104)
+2026-12-11T01:01:31.966896+00:00  INFO honk_core::daens: daens FD source: /proc/thread-self/ns/net -> net:[4026533003]
+2026-12-11T01:01:31.967712+00:00  INFO honk_core: Loaded 2 nodes, 0 groups, 103 routing rules
+2026-12-11T01:01:31.968634+00:00  INFO honk_core::daens: Created daens network namespace (FD-owned)
+2026-12-11T01:01:31.970036+00:00  INFO honk_core: Router ready with 103 compiled routes queue_ms=0.2 compile_ms=0.4
+2026-12-11T01:01:31.970160+00:00  INFO honk_core: Proxy registry ready (17 handlers)
+2026-12-11T01:01:31.975294+00:00  INFO honk_core::daens: Created dae0/dae0peer link pair kind=Netkit
+2026-12-11T01:01:31.975587+00:00  INFO honk_core::daens: net.ipv4.conf.dae0.rp_filter = 0
+2026-12-11T01:01:31.975618+00:00  INFO honk_core::daens: net.ipv4.conf.dae0.accept_local = 1
+2026-12-11T01:01:31.976966+00:00  INFO honk_core: DNS upstream config: name=bench_dns addr=203.0.113.10:53 proto=Udp outbound=None
+2026-12-11T01:01:31.977399+00:00  INFO honk_core::daens: dae0 link created before eBPF load (ifindex=18)
+2026-12-11T01:01:31.977874+00:00  INFO honk_core::ebpf::real::attach: Loading eBPF programs (555472 bytes)
+2026-12-11T01:01:31.977907+00:00  INFO honk_core::ebpf::real::attach: Kernel 7.0.0 supports bpf_redirect_peer, enabling
+2026-12-11T01:01:31.978197+00:00  INFO honk_core: DNS forwarder ready
+2026-12-11T01:01:31.978261+00:00  INFO honk_core::control::bootstrap: Registered 2/2 nodes for health check (0 skipped: not in any group)
+2026-12-11T01:01:31.978356+00:00  INFO honk_core::control::bootstrap: Control-plane descriptor budget nofile=1048576 fixed=256 tcp_flows=16384 tcp_max=32768 tcp_pool=2048 dials=64 dial_ceiling=1024 vless_carriers=8192 udp_endpoints=32768 udp_slow=256 dns_sockets=256 dns_udp_queries=1536
+2026-12-11T01:01:31.989637+00:00  INFO honk_core::daens: Configured daens namespace (mark=0x8000000)
+2026-12-11T01:01:32.041426+00:00  INFO honk_core::ebpf::real::bindings: dae0peer_ingress attached and link held daens_wait_ms=19.1 ms=21.1
+2026-12-11T01:01:32.042297+00:00  INFO honk_core::ebpf::real::bindings: dae0_ingress attached and link held ms=12.9
+2026-12-11T01:01:32.137254+00:00  INFO honk_core::ebpf::real::bindings: eBPF parallel verification finished slowest_prog="lan_ingress_l2" slowest_ms=137.7 wall_ms=138.0 sum_ms=395.2 programs=13
+2026-12-11T01:01:32.137853+00:00  INFO honk_core::ebpf::real::attach: process-name routing uses argv[0] basename
+2026-12-11T01:01:32.138541+00:00  INFO honk_core::ebpf::real::attach: Attached required cgroup programs to /sys/fs/cgroup programs=6
+2026-12-11T01:01:32.139048+00:00  INFO honk_core::ebpf::real::attach: eBPF loaded and attached pre_btf_ms=9.4 btf_wait_ms=0.0 prep_ms=8.2 early_wait_ms=8.1 post_elf_ms=0.1 elf_load_ms=13.1 verify_ms=138.1 pin_ms=0.4 conn_init_ms=0.5
+2026-12-11T01:01:32.139290+00:00  INFO honk_core::ebpf::real: tproxy_sk_lookup attached to daens namespace
+2026-12-11T01:01:32.139488+00:00  INFO honk_core::ebpf::real::interface_startup: Startup interface binding finished bind_ms=0.3
+2026-12-11T01:01:32.139504+00:00  INFO honk_core::ebpf::interface::status: configured interface is bound interface=p_lan0
+2026-12-11T01:01:32.139516+00:00  INFO honk_core::ebpf::interface::status: configured interface is bound interface=p_wan0
+2026-12-11T01:01:32.140093+00:00  INFO honk_core: dae0 programs attached
+2026-12-11T01:01:32.140101+00:00  INFO honk_core: dae0peer configured in daens netns
+2026-12-11T01:01:32.140105+00:00  INFO honk_core: tproxy_sk_lookup attached in daens
+2026-12-11T01:01:32.140113+00:00  INFO honk_core: dae0peer_ingress attached in daens
+2026-12-11T01:01:32.140117+00:00  INFO honk_core: Using eBPF TC redirect datapath (tproxy_mark=0x8000000)
+2026-12-11T01:01:32.140128+00:00  INFO honk_core: Control-plane preparation joined wait_ms=0.0
+2026-12-11T01:01:32.147639+00:00  INFO honk_core: DNS upstream pool attached to SharedGroupManager + traffic Router finish_ms=7.5
+2026-12-11T01:01:32.148500+00:00  INFO honk_core: Starting control plane listeners and accept loop wiring_ms=0.8
+2026-12-11T01:01:32.148545+00:00  INFO honk_core: honk-core is running.
+2026-12-11T01:01:32.149237+00:00  WARN honk_core::control::runtime: LAN self-protection coverage could not be confirmed; review explicit direct(must) rules for management access, excluding port 53 if transparent DNS is intended; configured routing is unchanged lan_interfaces=["p_lan0"] local_addresses=["10.201.2.1/32"]
+2026-12-11T01:01:32.149392+00:00  INFO honk_core::control::lifecycle: Control plane listening for TPROXY TCPv4 on 0.0.0.0:12345
+2026-12-11T01:01:32.149442+00:00  INFO honk_core::control::lifecycle: Control plane listening for TPROXY TCPv6 on [::]:12345
+2026-12-11T01:01:32.149563+00:00  INFO honk_core::control::lifecycle: Control plane listening for TPROXY UDPv4 x4 on 0.0.0.0:12345
+2026-12-11T01:01:32.149682+00:00  INFO honk_core::control::lifecycle: Control plane listening for TPROXY UDPv6 x4 on [::]:12345
+2026-12-11T01:01:32.150174+00:00  INFO honk_outbound::tls: TLS mode: tls (Chrome fingerprint=false)
+2026-12-11T01:01:32.150248+00:00  INFO honk_outbound::alive: HTTP health check enabled (url=http://203.0.113.10/healthz, method=HEAD)
+2026-12-11T01:01:32.150260+00:00  INFO honk_core::control::lifecycle: UDP health check enabled (dns=203.0.113.10:53)
+2026-12-11T01:01:32.150288+00:00  INFO honk_core::control::lifecycle: Starting health check loop (interval=300s, timeout=5s)
+2026-12-11T01:01:32.150327+00:00  INFO honk_core::control::drain: DrainTracker: accepting new connections again
+2026-12-11T01:01:32.150575+00:00  INFO honk_core::clash_api: clash API listening on http://127.0.0.1:19090
+2026-12-11T01:01:32.150630+00:00  WARN honk_core::control::runtime: LAN self-protection coverage could not be confirmed; review explicit direct(must) rules for management access, excluding port 53 if transparent DNS is intended; configured routing is unchanged lan_interfaces=["p_lan0"] local_addresses=["10.201.2.1/32"]
+2026-12-11T01:01:32.150894+00:00  INFO honk_core::control::janitor: BPF janitor: started (tick=2s; conn-state sweep is watermark-driven)
+2026-12-11T01:01:32.175006+00:00  INFO honk_core: Received SIGTERM, shutting down...
+2026-12-11T01:01:32.175914+00:00  INFO honk_core::control::drain: DrainTracker: rejecting new connections
+2026-12-11T01:01:32.176153+00:00  INFO honk_core::ebpf::real: Detaching BPF hooks (interface bindings, cgroup, dae0, sk_lookup)
+2026-12-11T01:01:32.215404+00:00  INFO honk_core::ebpf::real: BPF hooks detached, network restored
+2026-12-11T01:01:32.254481+00:00  INFO honk_core::control::shutdown: shutdown: stopping DNS controller
+2026-12-11T01:01:32.254586+00:00  INFO honk_core::control::shutdown: shutdown: cleaning up eBPF backend
+2026-12-11T01:01:32.254595+00:00  INFO honk_core::ebpf::real: Detaching BPF hooks (interface bindings, cgroup, dae0, sk_lookup)
+2026-12-11T01:01:32.254601+00:00  INFO honk_core::ebpf::real: BPF hooks detached, network restored
+2026-12-11T01:01:32.456773+00:00  INFO honk_core::control::shutdown: Control plane stopped
+2026-12-11T01:01:32.457040+00:00  INFO honk_core: honk-core stopped
+2026-12-11T01:01:32.457114+00:00  INFO honk_core::daens: Cleaning up dae0 side effects
+2026-12-11T01:01:32.475827+00:00  INFO honk_core::ebpf::real: Detaching BPF hooks (interface bindings, cgroup, dae0, sk_lookup)
+2026-12-11T01:01:32.475871+00:00  INFO honk_core::ebpf::real: BPF hooks detached, network restored

@@ -1,0 +1,16 @@
+# diagnostic load ret=26 errno=0
+func#0 @0
+Live regs before insn:
+      0: .......... (18) r1 = 0xffff8a1643b51f38
+      2: .1........ (7a) *(u64 *)(r1 +0) = 42
+      3: .......... (b7) r0 = 0
+      4: 0......... (95) exit
+0: R1=ctx() R10=fp0
+0: (18) r1 = 0xffff8a1643b51f38       ; R1=map_value(map=aya_global,ks=4,vs=32)
+2: (7a) *(u64 *)(r1 +0) = 42          ; R1=map_value(map=aya_global,ks=4,vs=32)
+3: (b7) r0 = 0                        ; R0=0
+4: (95) exit
+verification time 63 usec
+stack depth 0 max 0
+insns processed 4
+processed 4 insns (limit 1000000) max_states_per_insn 0 total_states 0 peak_states 0 mark_read 0

@@ -43,6 +43,8 @@ Archived GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`, `stre
 
 ## Android Real-Device Benchmarks
 
+Reproducible on-device benchmark toolkit (pure `unshare -n`, prebuilt static arm64 probes + Go source): [`tools/android-bench/`](tools/android-bench/README.md).
+
 | Run | Date (UTC+8) | Device / Kernel | Upstream | Modes (8 rounds) | PSS (honk vs sb) | VLESS+TLS 1s/4s (Gbps) | Snell v6 1s/4s (Gbps) | UDP 40k up loss | Report |
 |---|---|---|---|---|---:|---:|---:|---:|---|
 | `tb324zc-sm8850-20261210-opt2` | `2026-12-10 11:36` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 3 `honk_*` (`main`, `e2e57d64`) | 22.5–24.3 MiB | 11.99 / 18.66 (`honk` VLESS) | 8.55 / 11.16 (`honk` Snell) | `udp_sendto` SS -14.5%, `dns_tcp_new` v6 -5~7% | [summary](runs/tb324zc-sm8850-20261210-opt2/summary.md) |

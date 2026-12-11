@@ -159,6 +159,7 @@ rcgen = "0.14"
 opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true
 
 # Optimize BoringSSL and AEAD/hash crypto crates for speed while keeping

@@ -348,7 +348,12 @@ jobs:
           with open(os.environ["REPORT_JSON"]) as f:
               r = json.load(f)
           meta = r.get("meta", {})
-          sc = r.get("scenarios", {})
+          raw_sc = r.get("scenarios", [])
+          sc = (
+              {s["name"]: s for s in raw_sc if isinstance(s, dict) and "name" in s}
+              if isinstance(raw_sc, list)
+              else (raw_sc if isinstance(raw_sc, dict) else {})
+          )
 
           def g(name, *keys):
               cur = sc.get(name, {})
@@ -359,15 +364,15 @@ jobs:
               return cur
 
           def pair(name):
-              s1 = g(name, "tcp_1_gbps") or g(name, "iperf_1s_gbps")
-              s8 = g(name, "tcp_8_gbps") or g(name, "iperf_8s_gbps")
+              s1 = g(name, "tcp_1stream", "gbps")
+              s8 = g(name, "tcp_8stream", "gbps")
               a = f"{s1:.2f}" if isinstance(s1, (int, float)) else "-"
               b = f"{s8:.2f}" if isinstance(s8, (int, float)) else "-"
               return f"{a} / {b}"
 
-          ka = g("honk_direct", "http_ka_rps") or g("honk_direct", "wrk_ka_rps")
+          ka = g("honk_direct", "http_keepalive", "rps")
           ka_str = f"{int(round(ka))}" if isinstance(ka, (int, float)) else "-"
-          hwm = g("honk_direct", "peak_hwm_mib") or g("honk_direct", "vmhwm_mib")
+          hwm = g("honk_direct", "overall_peak_hwm_mib")
           hwm_str = f"{hwm:.1f}" if isinstance(hwm, (int, float)) else "-"
           size = meta.get("honk_size_mib")
           size_str = f"{size:.2f} MiB" if isinstance(size, (int, float)) else "-"

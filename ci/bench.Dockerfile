@@ -1,0 +1,125 @@
+# syntax=docker/dockerfile:1.7
+# Self-maintained benchmark & stress-compare image for atpd-project/honk.
+# Multi-stage build keeps Go toolchain and build sources out of the final image.
+
+ARG UBUNTU_VERSION=24.04
+
+FROM ubuntu:${UBUNTU_VERSION} AS singbox-builder
+ARG SINGBOX_REPO=https://github.com/debiansid/sing-box.git
+ARG SINGBOX_REF=testing-ebpf
+ARG INCLUDE_GVISOR=false
+RUN set -euo pipefail \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -euo pipefail \
+    && git clone --depth 1 --branch "${SINGBOX_REF}" "${SINGBOX_REPO}" /src/sing-box \
+    && go_ver="$(awk '$1 == "go" { print $2; exit }' /src/sing-box/go.mod)" \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/go.tar.gz \
+        "https://go.dev/dl/go${go_ver}.linux-amd64.tar.gz" \
+    && tar -xzf /tmp/go.tar.gz -C /usr/local \
+    && export PATH="/usr/local/go/bin:${PATH}" \
+    && cd /src/sing-box \
+    && rev="$(git rev-parse --short HEAD)" \
+    && tags="$(cat release/DEFAULT_BUILD_TAGS_OTHERS),with_ebpf" \
+    && if [ "${INCLUDE_GVISOR}" = "true" ]; then tags="${tags},with_gvisor"; fi \
+    && ldflags_shared="$(cat release/LDFLAGS)" \
+    && mkdir -p /out \
+    && CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath \
+        -tags "${tags}" \
+        -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${SINGBOX_REF}-${rev}' ${ldflags_shared} -s -w -buildid=" \
+        -o /out/sing-box ./cmd/sing-box \
+    && printf '%s\n' "${SINGBOX_REF}-${rev}" > /out/singbox.rev
+
+FROM ubuntu:${UBUNTU_VERSION} AS tools-fetcher
+ARG BPFTOOL_VERSION=7.5.0
+ARG BPFTOOL_SHA256=6b81db78c797e63f13e644ceb2064e5236afaf904bbaaa367785170819768f0a
+ARG BPF_LINKER_VERSION=0.11.0
+ARG BPF_LINKER_SHA256=10f62ba9ab7e544d538370552660efcb4f1a19153d5752bbf0f6b51f3bada450
+ARG SHOES_TAG=v0.4.9
+RUN set -euo pipefail \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl dpkg zstd \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -euo pipefail \
+    && mkdir -p /out /tmp/shoes-root \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bpftool.tgz \
+        "https://github.com/libbpf/bpftool/releases/download/v${BPFTOOL_VERSION}/bpftool-v${BPFTOOL_VERSION}-amd64.tar.gz" \
+    && echo "${BPFTOOL_SHA256}  /tmp/bpftool.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/bpftool.tgz -C /out bpftool \
+    && chmod 0755 /out/bpftool \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bpf-linker.tar.zst \
+        "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst" \
+    && echo "${BPF_LINKER_SHA256}  /tmp/bpf-linker.tar.zst" | sha256sum -c - \
+    && zstd -dc /tmp/bpf-linker.tar.zst | tar -xf - -C /out \
+    && chmod 0755 /out/bpf-linker \
+    && shoes_ver="${SHOES_TAG#v}" \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/shoes.deb \
+        "https://github.com/atpd-project/shoes/releases/download/${SHOES_TAG}/shoes_${shoes_ver}_amd64.deb" \
+    && dpkg-deb -x /tmp/shoes.deb /tmp/shoes-root \
+    && cp "$(find /tmp/shoes-root -type f -name shoes -executable | head -n 1)" /out/shoes \
+    && chmod 0755 /out/shoes
+
+FROM ubuntu:${UBUNTU_VERSION}
+ARG RUST_STABLE=1.100.0
+ARG RUST_EBPF=nightly-2026-10-20
+ARG SHOES_TAG=v0.4.9
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    CARGO_TERM_COLOR=never \
+    PATH="/usr/local/cargo/bin:/opt/bench/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+RUN set -euo pipefail \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates clang cmake curl gcc git iproute2 iperf3 kmod \
+        libclang-dev llvm nginx-light nftables openssl python3 \
+        python3-matplotlib python3-pillow strace wrk zstd \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -euo pipefail \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 https://sh.rustup.rs \
+        | sh -s -- -y --profile minimal --default-toolchain "${RUST_STABLE}" --component rustfmt,clippy \
+    && rustup toolchain install "${RUST_EBPF}" --profile minimal --component rust-src,llvm-tools \
+    && chmod -R a+rX "${RUSTUP_HOME}" "${CARGO_HOME}"
+
+COPY --from=tools-fetcher /out/bpftool /usr/local/sbin/bpftool
+COPY --from=tools-fetcher /out/bpf-linker /usr/local/cargo/bin/bpf-linker
+COPY --from=tools-fetcher /out/shoes /opt/bench/bin/shoes
+COPY --from=singbox-builder /out/sing-box /opt/bench/bin/sing-box
+COPY --from=singbox-builder /out/singbox.rev /opt/bench/singbox.rev
+
+RUN set -euo pipefail \
+    && python3 - <<'PY'
+import hashlib, json, subprocess
+from pathlib import Path
+
+def sha256(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+def cmd(args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip().splitlines()[0]
+
+manifest = {
+    "rustc_stable": cmd(["rustc", "--version"]),
+    "bpf_linker": cmd(["bpf-linker", "--version"]),
+    "bpftool": cmd(["bpftool", "version"]),
+    "shoes": {"version": cmd(["/opt/bench/bin/shoes", "--version"]), "sha256": sha256("/opt/bench/bin/shoes")},
+    "sing_box": {
+        "rev": Path("/opt/bench/singbox.rev").read_text().strip(),
+        "version": cmd(["/opt/bench/bin/sing-box", "version"]),
+        "sha256": sha256("/opt/bench/bin/sing-box"),
+    },
+}
+Path("/opt/bench/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+print(json.dumps(manifest, indent=2))
+PY
+    && wrk --version || true \
+    && iperf3 --version | head -n 1 \
+    && nft --version \
+    && python3 -c "import matplotlib, PIL"
+
+LABEL org.opencontainers.image.source="https://github.com/atpd-project/honk" \
+      org.opencontainers.image.description="Prebuilt benchmark and stress-compare environment for honk"

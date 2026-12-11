@@ -19,27 +19,22 @@ on:
         type: string
         default: "1000"
       include_gvisor:
-        description: Also compile with_gvisor and benchmark gvisor TUN stack in Direct mode
+        description: Also benchmark gvisor TUN stack in Direct mode (requires gvisor-enabled image)
         required: false
         type: boolean
         default: false
-      singbox_repo:
-        description: sing-box Git repository URL
+      bench_image:
+        description: Prebuilt benchmark container image (built by bench-image.yml)
         required: false
         type: string
-        default: "https://github.com/debiansid/sing-box.git"
-      singbox_ref:
-        description: sing-box branch, tag, or commit
-        required: false
-        type: string
-        default: "testing-ebpf"
+        default: "ghcr.io/atpd-project/honk-bench:latest"
       shoes_tag:
-        description: Release tag of atpd-project/shoes (ignored if shoes_ref is set)
+        description: Release tag of atpd-project/shoes (empty = use prebuilt /opt/bench/bin/shoes in image)
         required: false
         type: string
-        default: "v0.4.8"
+        default: ""
       shoes_ref:
-        description: Optional branch/tag/commit of atpd-project/shoes to build from source instead of downloading release .deb
+        description: Optional branch/tag/commit of atpd-project/shoes to build from source instead of image binary
         required: false
         type: string
         default: ""
@@ -67,21 +62,22 @@ on:
 permissions:
   contents: write
   actions: write
+  packages: read
 
 concurrency:
   group: stress-compare-${{ github.ref }}-${{ inputs.require_aws && inputs.attempt || 'default' }}
   cancel-in-progress: true
 
 jobs:
-  stress-compare:
-    name: sing-box vs honk stress comparison
+  cloud-gate:
+    name: Check AWS runner
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    env:
-      CARGO_TERM_COLOR: never
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
     steps:
       - name: Check AWS runner
-        id: cloud-gate
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -104,8 +100,7 @@ jobs:
                 -f concurrency="${{ inputs.concurrency }}" \
                 -f max_conns="${{ inputs.max_conns }}" \
                 -f include_gvisor="${{ inputs.include_gvisor }}" \
-                -f singbox_repo="${{ inputs.singbox_repo }}" \
-                -f singbox_ref="${{ inputs.singbox_ref }}" \
+                -f bench_image="${{ inputs.bench_image }}" \
                 -f shoes_tag="${{ inputs.shoes_tag }}" \
                 -f shoes_ref="${{ inputs.shoes_ref }}" \
                 -f require_aws="true" \
@@ -121,30 +116,33 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - if: steps.cloud-gate.outputs.skip != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  stress-compare:
+    name: sing-box vs honk stress comparison
+    needs: cloud-gate
+    if: needs.cloud-gate.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    container:
+      image: ${{ inputs.bench_image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged --network host -v /sys/fs/bpf:/sys/fs/bpf -v /lib/modules:/lib/modules:ro
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read Rust toolchains
-        if: steps.cloud-gate.outputs.skip != 'true'
+      - name: Print benchmark image manifest & read toolchains
         id: toolchain
         run: |
           set -euo pipefail
-          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cat /opt/bench/manifest.json || true
+          echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
-      - if: steps.cloud-gate.outputs.skip != 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-
-      - if: steps.cloud-gate.outputs.skip != 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.ebpf }}
-          components: rust-src, llvm-tools
-
-      - if: steps.cloud-gate.outputs.skip != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: stress-compare-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
           cache-on-failure: true
@@ -152,94 +150,36 @@ jobs:
             . -> target
             crates/honk-ebpf -> target
 
-      - name: Read tool cache keys
-        if: steps.cloud-gate.outputs.skip != 'true'
-        id: tool-pins
+      - name: Resolve sing-box & shoes binaries
         run: |
           set -euo pipefail
-          source .github/ci/pins.env
-          echo "key=${BPF_LINKER_SHA256}-6b81db78c797e63f13e644ceb2064e5236afaf904bbaaa367785170819768f0a" >> "$GITHUB_OUTPUT"
-          sb_rev=$(git ls-remote "${{ inputs.singbox_repo }}" "${{ inputs.singbox_ref }}" | awk 'NR==1{print $1}')
-          if [ -z "$sb_rev" ]; then
-            sb_rev="${{ inputs.singbox_ref }}"
+          echo "SING_BOX_BIN=/opt/bench/bin/sing-box" >> "$GITHUB_ENV"
+          /opt/bench/bin/sing-box version
+          shoes_ref="${{ inputs.shoes_ref }}"
+          shoes_tag="${{ inputs.shoes_tag }}"
+          if [[ -n "$shoes_ref" ]]; then
+            src="$RUNNER_TEMP/shoes-src"
+            rm -rf "$src"
+            git clone --depth 1 --branch "$shoes_ref" https://github.com/atpd-project/shoes.git "$src"
+            (cd "$src" && cargo build --release --bin shoes)
+            shoes_bin="$src/target/release/shoes"
+          elif [[ -n "$shoes_tag" ]]; then
+            ver="${shoes_tag#v}"
+            deb="$RUNNER_TEMP/shoes.deb"
+            dir="$RUNNER_TEMP/shoes-root"
+            rm -rf "$dir" && mkdir -p "$dir"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$deb" \
+              "https://github.com/atpd-project/shoes/releases/download/${shoes_tag}/shoes_${ver}_amd64.deb"
+            dpkg-deb -x "$deb" "$dir"
+            shoes_bin="$(find "$dir" -type f -name shoes -executable | head -n 1)"
+          else
+            shoes_bin="/opt/bench/bin/shoes"
           fi
-          echo "singbox_rev=${sb_rev}" >> "$GITHUB_OUTPUT"
-
-      - if: steps.cloud-gate.outputs.skip != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-cache
-          key: stress-tools-${{ steps.tool-pins.outputs.key }}
-
-      - if: steps.cloud-gate.outputs.skip != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sing-box
-          key: singbox-${{ steps.tool-pins.outputs.singbox_rev }}-gvisor-${{ inputs.include_gvisor }}-${{ hashFiles('.github/workflows/stress-compare.yml') }}
-
-      - name: Install build & benchmark tools
-        if: steps.cloud-gate.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
-            clang cmake gcc iproute2 iperf3 libclang-dev llvm nginx-light nftables \
-            openssl python3-matplotlib strace wrk zstd
-          tool_cache="$RUNNER_TEMP/tool-cache"
-          mkdir -p "$tool_cache"
-          # Static bpftool for per-program verifier cost (Ubuntu only ships a kernel-specific wrapper).
-          if ! test -f "$tool_cache/bpftool.tgz"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tool_cache/bpftool.tgz" \
-              https://github.com/libbpf/bpftool/releases/download/v7.5.0/bpftool-v7.5.0-amd64.tar.gz
-          fi
-          echo "6b81db78c797e63f13e644ceb2064e5236afaf904bbaaa367785170819768f0a  $tool_cache/bpftool.tgz" | sha256sum -c -
-          sudo tar -xzf "$tool_cache/bpftool.tgz" -C /usr/local/sbin bpftool
-          sudo chmod 0755 /usr/local/sbin/bpftool
-          if ! test -f "$tool_cache/bpf-linker.tar.zst"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tool_cache/bpf-linker.tar.zst" \
-              "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          fi
-          echo "$BPF_LINKER_SHA256  $tool_cache/bpf-linker.tar.zst" | sha256sum -c -
-          zstd -dc "$tool_cache/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
-          bpf-linker --version
-
-      - name: Build sing-box from source (with_ebpf)
-        if: steps.cloud-gate.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          if test -x "$RUNNER_TEMP/sing-box"; then
-            echo "Using cached sing-box binary"
-            "$RUNNER_TEMP/sing-box" version
-            echo "SING_BOX_BIN=$RUNNER_TEMP/sing-box" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          sb_src="$RUNNER_TEMP/sing-box-src"
-          git clone --depth 1 --branch "${{ inputs.singbox_ref }}" "${{ inputs.singbox_repo }}" "$sb_src"
-          go_ver=$(awk '$1 == "go" { print $2; exit }' "$sb_src/go.mod")
-          echo "Installing Go $go_ver for sing-box (${{ inputs.singbox_ref }})"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/go.tar.gz" \
-            "https://go.dev/dl/go${go_ver}.linux-amd64.tar.gz"
-          rm -rf "$RUNNER_TEMP/go"
-          tar -xzf "$RUNNER_TEMP/go.tar.gz" -C "$RUNNER_TEMP"
-          export PATH="$RUNNER_TEMP/go/bin:$PATH"
-          cd "$sb_src"
-          rev=$(git rev-parse --short HEAD)
-          tags="$(cat release/DEFAULT_BUILD_TAGS_OTHERS),with_ebpf"
-          if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
-            tags="$tags,with_gvisor"
-          fi
-          ldflags_shared=$(cat release/LDFLAGS)
-          CGO_ENABLED=0 GOTOOLCHAIN=local go build -v -trimpath \
-            -tags "$tags" \
-            -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${{ inputs.singbox_ref }}-$rev' $ldflags_shared -s -w -buildid=" \
-            -o "$RUNNER_TEMP/sing-box" ./cmd/sing-box
-          "$RUNNER_TEMP/sing-box" version
-          echo "SING_BOX_BIN=$RUNNER_TEMP/sing-box" >> "$GITHUB_ENV"
+          test -x "$shoes_bin"
+          "$shoes_bin" --version || true
+          echo "SHOES_BIN=$shoes_bin" >> "$GITHUB_ENV"
 
       - name: Build eBPF object and release honk-core
-        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
@@ -247,57 +187,25 @@ jobs:
             --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
 
       - name: Prepare kernel networking & bpffs
-        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          sudo modprobe -a tun veth sch_ingress cls_bpf nf_tables nfnetlink_queue nft_queue || true
+          modprobe -a tun veth sch_ingress cls_bpf nf_tables nfnetlink_queue nft_queue || true
           if ! mountpoint -q /sys/fs/bpf; then
-            sudo mount -t bpf bpf /sys/fs/bpf
+            mount -t bpf bpf /sys/fs/bpf
           fi
           stat -f -c '%T' /sys/fs/bpf
 
-      - name: Install shoes upstream server (atpd-project/shoes)
-        if: steps.cloud-gate.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          shoes_ref="${{ inputs.shoes_ref }}"
-          if [[ -n "$shoes_ref" ]]; then
-            src="$RUNNER_TEMP/shoes-src"
-            rm -rf "$src"
-            git clone --depth 1 --branch "$shoes_ref" https://github.com/atpd-project/shoes.git "$src"
-            (cd "$src" && cargo build --release --bin shoes)
-            shoes_bin="$src/target/release/shoes"
-          else
-            tag="${{ inputs.shoes_tag }}"
-            ver="${tag#v}"
-            deb="$RUNNER_TEMP/shoes.deb"
-            dir="$RUNNER_TEMP/shoes-root"
-            rm -rf "$dir" && mkdir -p "$dir"
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$deb" \
-              "https://github.com/atpd-project/shoes/releases/download/${tag}/shoes_${ver}_amd64.deb"
-            dpkg-deb -x "$deb" "$dir"
-            shoes_bin="$(find "$dir" -type f -name shoes -executable | head -n 1)"
-          fi
-          test -x "$shoes_bin"
-          "$shoes_bin" --version || true
-          echo "SHOES_BIN=$shoes_bin" >> "$GITHUB_ENV"
-
       - name: Run stress comparison suite
-        if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           gvisor_flag=""
           if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
             gvisor_flag="--include-gvisor"
           fi
-          shoes_flag=()
-          if [[ -n "${SHOES_BIN:-}" ]]; then
-            shoes_flag=(--shoes-bin "$SHOES_BIN")
-          fi
-          sudo python3 ci/stress-compare.py \
+          python3 ci/stress-compare.py \
             --honk-bin "$PWD/target/release/honk-core" \
             --singbox-bin "$SING_BOX_BIN" \
-            "${shoes_flag[@]}" \
+            --shoes-bin "$SHOES_BIN" \
             --out-dir "$PWD/target/stress-compare" \
             --duration "${{ inputs.duration }}" \
             --concurrency "${{ inputs.concurrency }}" \
@@ -306,11 +214,11 @@ jobs:
           cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean bpf pins
-        if: always() && steps.cloud-gate.outputs.skip != 'true'
-        run: sudo rm -rf /sys/fs/bpf/stress_* /sys/fs/bpf/sing-box* || true
+        if: always()
+        run: rm -rf /sys/fs/bpf/stress_* /sys/fs/bpf/sing-box* || true
 
       - name: Upload stress comparison report
-        if: always() && steps.cloud-gate.outputs.skip != 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stress-compare-report-${{ github.run_id }}
@@ -318,7 +226,7 @@ jobs:
           retention-days: 30
 
       - name: Archive stress comparison report to bench branch
-        if: success() && steps.cloud-gate.outputs.skip != 'true' && inputs.archive_to_bench
+        if: success() && inputs.archive_to_bench
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -333,10 +241,9 @@ jobs:
           mkdir -p "$dest"
           for item in summary.md stress-report.json timeseries.csv charts; do
             if [ -e "$PWD/target/stress-compare/$item" ]; then
-              sudo cp -r "$PWD/target/stress-compare/$item" "$dest/"
+              cp -r "$PWD/target/stress-compare/$item" "$dest/"
             fi
           done
-          sudo chown -R "$(id -u):$(id -g)" "$dest"
           if [[ -f "$dest/stress-report.json" && -f "$bench_dir/README.md" ]]; then
             RUN_ID="${{ github.run_id }}" \
             TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \

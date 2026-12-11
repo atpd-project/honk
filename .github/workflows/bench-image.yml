@@ -1,0 +1,93 @@
+name: Build benchmark Docker image
+
+on:
+  workflow_dispatch:
+    inputs:
+      shoes_tag:
+        description: Release tag of atpd-project/shoes
+        required: false
+        type: string
+        default: "v0.4.9"
+      singbox_repo:
+        description: sing-box Git repository URL
+        required: false
+        type: string
+        default: "https://github.com/debiansid/sing-box.git"
+      singbox_ref:
+        description: sing-box branch, tag, or commit
+        required: false
+        type: string
+        default: "testing-ebpf"
+      include_gvisor:
+        description: Also enable with_gvisor build tag in sing-box
+        required: false
+        type: boolean
+        default: false
+      extra_tag:
+        description: Optional extra image tag (e.g. 2026-12)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-bench-image:
+    name: Build & push ghcr.io/atpd-project/honk-bench
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve toolchain & tool pins
+        id: pins
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          rust_stable="$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)"
+          rust_ebpf="$(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml)"
+          date_tag="$(TZ=Asia/Tokyo date '+%Y%m%d')"
+          owner_lc="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner_lc}/honk-bench"
+          tags="${image}:latest,${image}:${date_tag}-${{ inputs.shoes_tag }}"
+          if [[ -n "${{ inputs.extra_tag }}" ]]; then
+            tags="${tags},${image}:${{ inputs.extra_tag }}"
+          fi
+          {
+            echo "rust_stable=${rust_stable}"
+            echo "rust_ebpf=${rust_ebpf}"
+            echo "bpf_linker_version=${BPF_LINKER_VERSION}"
+            echo "bpf_linker_sha256=${BPF_LINKER_SHA256}"
+            echo "tags=${tags}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push honk-bench image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ci/bench.Dockerfile
+          push: true
+          tags: ${{ steps.pins.outputs.tags }}
+          build-args: |
+            RUST_STABLE=${{ steps.pins.outputs.rust_stable }}
+            RUST_EBPF=${{ steps.pins.outputs.rust_ebpf }}
+            BPF_LINKER_VERSION=${{ steps.pins.outputs.bpf_linker_version }}
+            BPF_LINKER_SHA256=${{ steps.pins.outputs.bpf_linker_sha256 }}
+            SHOES_TAG=${{ inputs.shoes_tag }}
+            SINGBOX_REPO=${{ inputs.singbox_repo }}
+            SINGBOX_REF=${{ inputs.singbox_ref }}
+            INCLUDE_GVISOR=${{ inputs.include_gvisor }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

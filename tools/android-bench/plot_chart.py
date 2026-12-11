@@ -67,7 +67,7 @@ def short_ver(raw, prefix):
     return f"{prefix} {m.group(1)}" if m else (first or prefix)
 
 
-def render(data_path: Path, out_path: Path, title_date: str | None = None):
+def render(data_path: Path, out_path: Path, title_date: str | None = None, tested_at: str | None = None):
     d = json.loads(data_path.read_text(encoding="utf-8"))
     meta = d.get("metadata", {})
 
@@ -159,6 +159,14 @@ def render(data_path: Path, out_path: Path, title_date: str | None = None):
     draw.line([(lx2, ly), (lx2 + 26 * S, ly)], fill=C_V6, width=int(2.5 * S))
     draw.rectangle([(lx2 + 13 * S - r_dot, ly - r_dot), (lx2 + 13 * S + r_dot, ly + r_dot)], fill=C_V6)
     draw.text((lx2 + 34 * S, ly - 9 * S), "IPv6", fill=C_TEXT, font=font(13))
+
+    if tested_at is None:
+        mtime = datetime.fromtimestamp(data_path.stat().st_mtime)
+        tested_at = mtime.strftime("%Y-%m-%d %H:%M")
+    time_label = f"测试时间：{tested_at}"
+    time_font = font(12)
+    tw_time = draw.textlength(time_label, font=time_font)
+    draw.text((1436 * S - tw_time, 94 * S), time_label, fill=C_MUTED, font=time_font)
 
     def draw_panel(x0, y0, pw, ph, title, xlabel, modes, store, xmax, ticks):
         px0 = x0 + 185 * S
@@ -266,9 +274,10 @@ def main():
     ap.add_argument("measurements", type=Path, help="Path to measurements.json")
     ap.add_argument("output", type=Path, help="Output PNG path")
     ap.add_argument("--date", default=None, help="Override YYYY-MM-DD date in subtitle")
+    ap.add_argument("--tested-at", default=None, help="Override test timestamp shown at top-right")
     ap.add_argument("--update-readme", action="store_true", help="Update latest chart embed in bench README.md and tools/android-bench/README.md")
     args = ap.parse_args()
-    render(args.measurements, args.output, args.date)
+    render(args.measurements, args.output, args.date, args.tested_at)
     if args.update_readme:
         bench_root = Path(__file__).resolve().parents[2]
         out_abs = args.output.resolve()

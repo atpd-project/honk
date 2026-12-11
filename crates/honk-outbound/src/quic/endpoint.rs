@@ -58,8 +58,8 @@ pub(crate) fn clamp_quic_payload_size(mtu: u16) -> u16 {
     mtu.clamp(1200, 65527)
 }
 
-pub(super) fn default_gso_enabled(max_udp_payload_size: u16) -> bool {
-    max_udp_payload_size > 1252
+pub(super) fn default_gso_enabled(_max_udp_payload_size: u16) -> bool {
+    true
 }
 pub(crate) const MAX_QUIC_GSO_SEGMENTS: usize = 16;
 
@@ -82,8 +82,8 @@ pub(crate) fn gso_transmit_segments(enabled: bool, kernel_max: usize) -> usize {
 
 /// [`client_endpoint`] with an explicit advertised `max_udp_payload_size`.
 ///
-/// An explicit MTU above the conservative 1252 default opts into UDP GSO:
-/// the operator has already declared that the path carries larger datagrams.
+/// UDP GSO is enabled by default (capped at `MAX_QUIC_GSO_SEGMENTS`, with
+/// automatic single-packet fallback when unsupported by the kernel).
 /// `HONK_QUIC_GSO=0|1` overrides that policy process-wide.
 pub fn client_endpoint_with_mtu(ipv6: bool, max_udp_payload_size: u16) -> io::Result<Endpoint> {
     client_endpoint_with_mtu_and_owner(ipv6, max_udp_payload_size, (), None)
@@ -190,10 +190,9 @@ pub(crate) fn endpoint_config_with_mtu(mtu: u16) -> io::Result<EndpointConfig> {
     Ok(config)
 }
 
-/// GSO policy. The safe 1252-byte default sends one datagram per syscall,
-/// dodging PPPoE uplinks that drop later segments of a GSO super-packet.
-/// Explicit larger MTUs enable batches capped at 16 segments because those
-/// paths have already opted out of the black-hole-safe default.
+/// GSO policy. UDP GSO is enabled by default (matching quic-go/quinn) with
+/// batches capped at 16 segments and kernel fallback when unsupported.
+/// Set `HONK_QUIC_GSO=0` on PPPoE uplinks that drop trailing GSO segments;
 /// `HONK_QUIC_GSO=0|1` forces either mode.
 ///
 /// This is quinn's own `runtime/tokio.rs` socket with only

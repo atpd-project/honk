@@ -16,9 +16,9 @@ fn skip_verify_node() -> honk_config::node::Node {
     node
 }
 #[test]
-fn explicit_large_mtu_enables_gso_by_default() {
-    assert!(!default_gso_enabled(1252));
-    assert!(default_gso_enabled(1253));
+fn gso_is_enabled_by_default() {
+    assert!(default_gso_enabled(1200));
+    assert!(default_gso_enabled(1252));
     assert!(default_gso_enabled(1452));
 }
 

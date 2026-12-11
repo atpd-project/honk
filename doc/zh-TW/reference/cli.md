@@ -269,7 +269,7 @@ HONK_QUIC_GSO=1 honk-core
 
 `1` 或不區分大小寫的 `true` 強制開啟 UDP GSO；其他任何值都強制關閉，空值也一樣。該值第一次使用後快取。
 
-未覆寫時，GSO 在保守的 1252 位元組 MTU 下保持關閉。明確設定更大的 `mtu` 時，honk 會自動開啟 GSO，並把批次限制在最多 16 個 segment；Linux 上的 Hysteria2 混淆和跳埠 socket 還會額外受 65,507 位元組 UDP 上限限制，不支援時自動回退為單封包傳送。
+未覆寫時，GSO 預設開啟，批次限制在最多 16 個 segment（核心不支援時自動回退為單封包傳送）；若遇到會丟棄 GSO 後續分段的 PPPoE 上行鏈路，可設 `HONK_QUIC_GSO=0` 關閉。Linux 上的 Hysteria2 混淆和跳埠 socket 還會額外受 65,507 位元組 UDP 上限限制。
 
 ### HONK_QUIC_BBR
 

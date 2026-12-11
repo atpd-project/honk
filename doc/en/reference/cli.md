@@ -277,7 +277,7 @@ HONK_QUIC_GSO=1 honk-core
 
 `1` or case-insensitive `true` forces UDP GSO on. Any other value, empty included, forces it off. The value is cached on first use.
 
-Without an override, the conservative 1252-byte MTU keeps GSO off. An explicit larger `mtu` enables batches capped at 16 segments. On Linux Hysteria2 obfuscation and port-hopping sockets, batches are additionally bounded by the 65,507-byte UDP limit and fall back to single-packet sends when unsupported.
+Without an override, GSO is enabled by default with batches capped at 16 segments (falling back to single-packet sends when unsupported by the kernel). Set `HONK_QUIC_GSO=0` on PPPoE uplinks that drop trailing GSO segments. On Linux Hysteria2 obfuscation and port-hopping sockets, batches are additionally bounded by the 65,507-byte UDP limit.
 
 ### HONK_QUIC_BBR
 

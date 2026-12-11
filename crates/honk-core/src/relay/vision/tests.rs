@@ -481,7 +481,10 @@ async fn bulk_vision_flow_hands_its_socket_to_splice() {
 async fn short_vision_flow_stays_on_the_copy_relay() {
     let _lock = TEST_LOCK.lock().await;
     let _state = StateGuard::new();
-    run_case(Script::new(16 * 1024, 8 * 1024), || {}).await;
+    let mut script = Script::new(16 * 1024, 8 * 1024);
+    script.late_upload.truncate(8 * 1024);
+    script.late_download.truncate(8 * 1024);
+    run_case(script, || {}).await;
     assert_eq!(test_hook::probe_calls(), 0);
 }
 

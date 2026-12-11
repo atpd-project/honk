@@ -24,10 +24,6 @@ pub(crate) fn validate_android_datapath_config(
         return Ok(());
     }
     anyhow::ensure!(
-        config.global.lan_interface.is_empty(),
-        "Android supports device-local WAN interception only; lan_interface is unsupported"
-    );
-    anyhow::ensure!(
         config.routing.rules.iter().all(|rule| {
             rule.condition.process_name.is_empty() && rule.condition.not.process_name.is_empty()
         }),
@@ -394,12 +390,11 @@ mod tests {
     #[test]
     fn android_datapath_rejects_unsupported_routing_semantics() {
         let valid = honk_config::parser::parse_dae_config(
-            "global { wan_interface: auto } routing { fallback: direct }",
+            "global { wan_interface: auto\n lan_interface: ap0 } routing { fallback: direct }",
         )
         .unwrap();
         validate_android_datapath_config(&valid, true).unwrap();
         for source in [
-            "global { lan_interface: lo } routing { fallback: direct }",
             "routing { pname(app) -> direct\n fallback: direct }",
             "routing { !pname(app) -> direct\n fallback: direct }",
             "routing { fallback: direct(mark: 0x42) }",

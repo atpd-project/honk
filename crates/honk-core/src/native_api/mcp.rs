@@ -81,7 +81,7 @@ async fn handle_post(
         if batch.len() > MAX_BATCH_SIZE {
             return (
                 StatusCode::OK,
-                Json(rpc_error(
+                Json(json_rpc_error(
                     Value::Null,
                     -32600,
                     "batch size exceeds maximum of 16 requests",

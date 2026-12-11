@@ -353,9 +353,44 @@ struct IdleShrink {
     armed_read: u64,
 }
 
+enum RelayBuffer {
+    Inline([std::mem::MaybeUninit<u8>; RELAY_BUF_MIN]),
+    Bulk(Box<[std::mem::MaybeUninit<u8>]>),
+}
+
+impl RelayBuffer {
+    fn inline() -> Self {
+        Self::Inline([std::mem::MaybeUninit::uninit(); RELAY_BUF_MIN])
+    }
+
+    fn as_slice(&self) -> &[std::mem::MaybeUninit<u8>] {
+        match self {
+            Self::Inline(buf) => buf,
+            Self::Bulk(buf) => buf,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [std::mem::MaybeUninit<u8>] {
+        match self {
+            Self::Inline(buf) => buf,
+            Self::Bulk(buf) => buf,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    fn promote_bulk(&mut self) {
+        if matches!(self, Self::Inline(_)) {
+            *self = Self::Bulk(Box::new_uninit_slice(RELAY_BUF_SIZE));
+        }
+    }
+}
+
 fn poll_idle_shrink(
     idle_shrink: &mut Option<IdleShrink>,
-    buffer: &mut Box<[std::mem::MaybeUninit<u8>]>,
+    buffer: &mut RelayBuffer,
     read_total: u64,
     cx: &mut std::task::Context<'_>,
 ) {
@@ -382,7 +417,7 @@ fn poll_idle_shrink(
             .reset(tokio::time::Instant::now() + RELAY_BUF_IDLE_SHRINK);
     }
     if should_shrink {
-        *buffer = Box::new_uninit_slice(RELAY_BUF_MIN);
+        *buffer = RelayBuffer::inline();
         *idle_shrink = None;
     }
 }
@@ -453,7 +488,7 @@ where
         wr.flush().await.map_err(write_error)?;
     }
     let parked = {
-        let mut buffer = Box::<[u8]>::new_uninit_slice(RELAY_BUF_MIN);
+        let mut buffer = RelayBuffer::inline();
         let mut pos = 0usize;
         let mut len = 0usize;
         let mut idle_shrink: Option<IdleShrink> = None;
@@ -469,7 +504,10 @@ where
                 while pos < len {
                     // SAFETY: `poll_read` initialized `buffer[..len]` via `ReadBuf::uninit`.
                     let pending = unsafe {
-                        std::slice::from_raw_parts(buffer.as_ptr().add(pos).cast::<u8>(), len - pos)
+                        std::slice::from_raw_parts(
+                            buffer.as_slice().as_ptr().add(pos).cast::<u8>(),
+                            len - pos,
+                        )
                     };
                     match Pin::new(&mut *wr).poll_write(cx, pending) {
                         Poll::Ready(Ok(0)) => {
@@ -511,11 +549,11 @@ where
                 }
 
                 if promote_bulk {
-                    buffer = Box::new_uninit_slice(RELAY_BUF_SIZE);
+                    buffer.promote_bulk();
                     promote_bulk = false;
                 }
 
-                let mut chunk = tokio::io::ReadBuf::uninit(&mut buffer);
+                let mut chunk = tokio::io::ReadBuf::uninit(buffer.as_mut_slice());
                 match Pin::new(&mut *rd).poll_read(cx, &mut chunk) {
                     Poll::Ready(Ok(())) => {
                         if let Some(park) = park {

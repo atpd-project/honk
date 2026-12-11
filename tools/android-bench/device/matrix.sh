@@ -145,6 +145,44 @@ cat >"$base/shoes_upstream.yaml" <<YAML
     - mask: "::/0"
       action: allow
       client_chain: direct
+- address: "198.18.254.2:14434"
+  transport: tcp
+  protocol:
+    type: tls
+    sni_targets:
+      bench.internal:
+        cert: "$base/bench.crt"
+        key: "$base/bench.key"
+        protocol:
+          type: vless
+          user_id: "00000000-0000-4000-8000-000000000001"
+          vision: true
+          udp_enabled: true
+  rules:
+    - mask: 0.0.0.0/0
+      action: allow
+      client_chain: direct
+    - mask: "::/0"
+      action: allow
+      client_chain: direct
+
+- address: "198.18.254.2:14435"
+  transport: quic
+  protocol:
+    type: hysteria2
+    password: "honk-bench-hy2-password"
+    udp_enabled: true
+  quic_settings:
+    cert: "$base/bench.crt"
+    key: "$base/bench.key"
+    alpn_protocols: h3
+  rules:
+    - mask: 0.0.0.0/0
+      action: allow
+      client_chain: direct
+    - mask: "::/0"
+      action: allow
+      client_chain: direct
 YAML
 
 nsenter -t "$tgt" -n -- taskset 20 "$base/measure" serve 4 0.0.0.0 >"$base/s4.log" 2>&1 & srv4=$!
@@ -171,6 +209,16 @@ start_honk(){
     honk_vless_tls)
       node_block="node {
     vless_node: 'vless://00000000-0000-4000-8000-000000000001@198.18.254.2:14431?security=tls&sni=bench.internal&allowInsecure=1#vless_node'
+}"
+      ;;
+    honk_vless_vision)
+      node_block="node {
+    vless_vision_node: 'vless://00000000-0000-4000-8000-000000000001@198.18.254.2:14434?security=tls&sni=bench.internal&flow=xtls-rprx-vision&allowInsecure=1#vless_vision_node'
+}"
+      ;;
+    honk_hy2)
+      node_block="node {
+    hy2_node: 'hysteria2://honk-bench-hy2-password@198.18.254.2:14435?sni=bench.internal&insecure=1#hy2_node'
 }"
       ;;
     honk_ss_aead)
@@ -252,6 +300,12 @@ start_singbox(){
   case "$mode" in
     sb_vless_tls)
       proxy_ob='{"type":"vless","tag":"proxy","server":"198.18.254.2","server_port":14431,"uuid":"00000000-0000-4000-8000-000000000001","tls":{"enabled":true,"server_name":"bench.internal","insecure":true}}'
+      ;;
+    sb_vless_vision)
+      proxy_ob='{"type":"vless","tag":"proxy","server":"198.18.254.2","server_port":14434,"uuid":"00000000-0000-4000-8000-000000000001","flow":"xtls-rprx-vision","tls":{"enabled":true,"server_name":"bench.internal","insecure":true}}'
+      ;;
+    sb_hy2)
+      proxy_ob='{"type":"hysteria2","tag":"proxy","server":"198.18.254.2","server_port":14435,"password":"honk-bench-hy2-password","tls":{"enabled":true,"server_name":"bench.internal","insecure":true}}'
       ;;
     sb_ss_aead)
       proxy_ob='{"type":"shadowsocks","tag":"proxy","server":"198.18.254.2","server_port":14432,"method":"aes-128-gcm","password":"honk-bench-ss-password"}'

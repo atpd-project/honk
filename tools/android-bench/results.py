@@ -5,7 +5,7 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
-MODES = ("base", "honk_vless_tls", "honk_ss_aead", "honk_snell_v6", "sb_vless_tls", "sb_ss_aead", "sb_snell_v6")
+MODES = ("base", "honk_vless_tls", "honk_vless_vision", "honk_ss_aead", "honk_snell_v6", "honk_hy2", "sb_vless_tls", "sb_vless_vision", "sb_ss_aead", "sb_snell_v6", "sb_hy2")
 FAMILIES = ("4", "6")
 LAST = ("RUN_COMPLETE", "DAILY_STATE_RESTORED")
 MAIN_WORK = {

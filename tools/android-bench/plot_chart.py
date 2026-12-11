@@ -36,10 +36,14 @@ LABELS = {
     "base": "原生参照",
     "honk_vless_tls": "honk VLESS+TLS",
     "sb_vless_tls": "sing-box VLESS+TLS",
+    "honk_vless_vision": "honk VLESS+Vision",
+    "sb_vless_vision": "sing-box VLESS+Vision",
     "honk_ss_aead": "honk SS AEAD",
     "sb_ss_aead": "sing-box SS AEAD",
     "honk_snell_v6": "honk Snell v6",
     "sb_snell_v6": "sing-box Snell v6",
+    "honk_hy2": "honk Hysteria2",
+    "sb_hy2": "sing-box Hysteria2",
 }
 
 
@@ -117,7 +121,7 @@ def render(data_path: Path, out_path: Path, title_date: str | None = None, teste
             pss_by_mode[p["mode"]].append(pk / 1024.0)
 
     present_modes = {r["mode"] for r in d.get("measurements", [])}
-    order = ["base", "honk_vless_tls", "sb_vless_tls", "honk_ss_aead", "sb_ss_aead", "honk_snell_v6", "sb_snell_v6"]
+    order = ["base", "honk_vless_tls", "sb_vless_tls", "honk_vless_vision", "sb_vless_vision", "honk_ss_aead", "sb_ss_aead", "honk_snell_v6", "sb_snell_v6", "honk_hy2", "sb_hy2"]
     all_modes = [m for m in order if m in present_modes]
     proxy_modes = [m for m in all_modes if m != "base"]
 

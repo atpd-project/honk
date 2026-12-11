@@ -231,7 +231,8 @@ def render(data_path: Path, out_path: Path, title_date: str | None = None):
         parts.append(f"DNS UDP p50 honk {min(h_dns):.0f}–{max(h_dns):.0f} µs vs sing-box {min(s_dns):.0f}–{max(s_dns):.0f} µs")
 
     foot1 = "内存与开销参照：" + "；".join(parts) + "。" if parts else ""
-    foot2 = f"点为 {rounds} 轮中位数，横线为第 25–75 百分位（IQR）。UDP 每包 1,200 B，目标每秒 4 万包；sing-box SS AEAD 因不支持 TCP 半关闭（CloseWrite）未计入主套件。"
+    ss_note = "全 7 模式完整同场对比（含 sing-box SS AEAD TCP 半关闭修复）。" if "sb_ss_aead" in present_modes else "sing-box SS AEAD 因不支持 TCP 半关闭（CloseWrite）未计入主套件。"
+    foot2 = f"点为 {rounds} 轮中位数，横线为第 25–75 百分位（IQR）。UDP 每包 1,200 B，目标每秒 4 万包；{ss_note}"
     if foot1:
         draw.text((84 * S, 1255 * S), foot1, fill=C_SUB, font=font(11.6))
     draw.text((84 * S, 1285 * S), foot2, fill=C_MUTED, font=font(11.4))

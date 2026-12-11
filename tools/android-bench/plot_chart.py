@@ -281,10 +281,8 @@ def main():
     if args.update_readme:
         bench_root = Path(__file__).resolve().parents[2]
         out_abs = args.output.resolve()
-        rel_root = os.path.relpath(out_abs, bench_root).replace("\\", "/")
         rel_tool = os.path.relpath(out_abs, Path(__file__).resolve().parent).replace("\\", "/")
         alt = f"Latest Android real-device benchmark ({out_abs.parent.name})"
-        update_readme_chart(bench_root / "README.md", rel_root, alt)
         update_readme_chart(Path(__file__).resolve().parent / "README.md", rel_tool, alt)
 
 

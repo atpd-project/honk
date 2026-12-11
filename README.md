@@ -44,16 +44,13 @@ Archived GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`, `stre
 
 ## Android Real-Device Benchmarks
 
-Reproducible on-device benchmark toolkit (pure `unshare -n`, prebuilt static arm64 probes + Go source): [`tools/android-bench/`](tools/android-bench/README.md).
+Reproducible on-device benchmark toolkit and charts (pure `unshare -n`, prebuilt static arm64 probes + Go source): [`tools/android-bench/`](tools/android-bench/README.md).
 
-<!-- ANDROID_BENCH_LATEST_CHART_START -->
-![Latest Android real-device benchmark (tb324zc-sm8850-20261211-opt)](runs/tb324zc-sm8850-20261211-opt/chart.png)
-<!-- ANDROID_BENCH_LATEST_CHART_END -->
-
-| Run | Date (UTC+8) | Device / Kernel | Upstream | Modes (8 rounds) | PSS (honk vs sb) | VLESS+TLS 1s/4s (Gbps) | Snell v6 1s/4s (Gbps) | UDP 40k up loss | Report |
-|---|---|---|---|---|---:|---:|---:|---:|---|
-| `tb324zc-sm8850-20261211-opt` | `2026-12-11 14:25` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.9` | **7** (`main` + `udp`, `809394d` vs `8fcca75`) | 22.7–24.4 vs 55.5–56.8 MiB | 12.64 / 21.17 vs 7.78 / 19.17 | 8.73 / 19.27 vs 6.07 / 13.57 | 0.0–0.4% vs 51.5–59.6% | [summary](runs/tb324zc-sm8850-20261211-opt/summary.md) |
-| `tb324zc-sm8850-20261211` | `2026-12-11 12:35` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.8` | 6 (`main` + `udp`, `ec53a861`) | 22.6–24.6 vs 56.0–56.4 MiB | 12.27 / 22.67 vs 7.84 / 17.14 | 8.45 / 18.12 vs 6.06 / 13.31 | 3.0–4.6% vs 59.5–63.0% | [summary](runs/tb324zc-sm8850-20261211/summary.md) |
-| `tb324zc-sm8850-20261210-opt2` | `2026-12-10 11:36` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 3 `honk_*` (`main`, `e2e57d64`) | 22.5–24.3 MiB | 11.99 / 18.66 (`honk` VLESS) | 8.55 / 11.16 (`honk` Snell) | `udp_sendto` SS -14.5%, `dns_tcp_new` v6 -5~7% | [summary](runs/tb324zc-sm8850-20261210-opt2/summary.md) |
-| `tb324zc-sm8850-20261210-opt1` | `2026-12-10 11:07` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 3 `honk_*` (`main`, `117cd9b2`) | 22.5–24.3 MiB | 11.88 / 19.86 (`honk` VLESS) | 9.06 / 10.46 (`honk` Snell) | `dns_tcp_new` -5~6% | [summary](runs/tb324zc-sm8850-20261210-opt1/summary.md) |
-| `tb324zc-sm8850-20261210` | `2026-12-10 10:30` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 6 (`main` + `udp`) | 22.9–24.3 vs 56.1–56.6 MiB | 12.70 / 21.27 vs 8.53 / 18.80 | 8.71 / 19.44 vs 6.15 / 13.13 | 3.6–3.9% vs 54.3–56.4% | [summary](runs/tb324zc-sm8850-20261210/summary.md) |
+| Run | Date (UTC+8) | Device / Kernel | Upstream | Modes (8 rounds) | PSS (honk vs sb) | VLESS+TLS 1s/4s (Gbps) | SS AEAD 1s/4s (Gbps) | Snell v6 1s/4s (Gbps) | UDP 40k up loss | Report |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---|
+| `tb324zc-sm8850-20261211-ss-opt` | `2026-12-11 15:02` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.9` | 2 SS A/B (`main`, `ba203d91` vs `8fcca75`) | 22.7 vs 55.5 MiB | - | 12.14 / 23.34 vs 7.42 / 17.59 (`D4`: 17.25 vs 15.46) | - | - | [summary](runs/tb324zc-sm8850-20261211-ss-opt/summary.md) |
+| `tb324zc-sm8850-20261211-opt` | `2026-12-11 14:25` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.9` | **7** (`main` + `udp`, `809394d` vs `8fcca75`) | 22.7–24.4 vs 55.5–56.8 MiB | 12.64 / 21.17 vs 7.78 / 19.17 | 13.34 / 21.29 vs 8.20 / 18.56 | 8.73 / 19.27 vs 6.07 / 13.57 | 0.0–0.4% vs 51.5–59.6% | [summary](runs/tb324zc-sm8850-20261211-opt/summary.md) |
+| `tb324zc-sm8850-20261211` | `2026-12-11 12:35` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.8` | 6 (`main` + `udp`, `ec53a861`) | 22.6–24.6 vs 56.0–56.4 MiB | 12.27 / 22.67 vs 7.84 / 17.14 | 12.56 / 21.48 (`honk` SS) | 8.45 / 18.12 vs 6.06 / 13.31 | 3.0–4.6% vs 59.5–63.0% | [summary](runs/tb324zc-sm8850-20261211/summary.md) |
+| `tb324zc-sm8850-20261210-opt2` | `2026-12-10 11:36` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 3 `honk_*` (`main`, `e2e57d64`) | 22.5–24.3 MiB | 11.99 / 18.66 (`honk` VLESS) | 12.51 / 20.43 (`honk` SS) | 8.55 / 11.16 (`honk` Snell) | `udp_sendto` SS -14.5% | [summary](runs/tb324zc-sm8850-20261210-opt2/summary.md) |
+| `tb324zc-sm8850-20261210-opt1` | `2026-12-10 11:07` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 3 `honk_*` (`main`, `117cd9b2`) | 22.5–24.3 MiB | 11.88 / 19.86 (`honk` VLESS) | 12.43 / 20.14 (`honk` SS) | 9.06 / 10.46 (`honk` Snell) | `dns_tcp_new` -5~6% | [summary](runs/tb324zc-sm8850-20261210-opt1/summary.md) |
+| `tb324zc-sm8850-20261210` | `2026-12-10 10:30` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 6 (`main` + `udp`) | 22.9–24.3 vs 56.1–56.6 MiB | 12.70 / 21.27 vs 8.53 / 18.80 | 12.81 / 20.87 (`honk` SS) | 8.71 / 19.44 vs 6.15 / 13.13 | 3.6–3.9% vs 54.3–56.4% | [summary](runs/tb324zc-sm8850-20261210/summary.md) |

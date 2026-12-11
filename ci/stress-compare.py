@@ -45,10 +45,13 @@ TARGET_IP = "203.0.113.10"
 VLESS_PORT = 14431
 SS_PORT = 14432
 SNELL_PORT = 14433
+VLESS_VISION_PORT = 14434
+HY2_PORT = 14435
 VLESS_UUID = "00000000-0000-4000-8000-000000000001"
 SS_METHOD = "aes-128-gcm"
 SS_PASSWORD = "honk-bench-ss-password"
 SNELL_PSK = "honk-snell-v6-bench-psk"
+HY2_PASSWORD = "honk-bench-hy2-password"
 
 NUM_EXACT_RULES = 550
 NUM_SUFFIX_RULES = 550
@@ -477,6 +480,37 @@ http {{
             f'  rules:\n'
             f'    - mask: 0.0.0.0/0\n'
             f'      action: allow\n'
+            f'      client_chain: direct\n\n'
+            f'- address: "{UPSTREAM_IP}:{VLESS_VISION_PORT}"\n'
+            f'  transport: tcp\n'
+            f'  protocol:\n'
+            f'    type: tls\n'
+            f'    sni_targets:\n'
+            f'      bench.internal:\n'
+            f'        cert: "{cert}"\n'
+            f'        key: "{key}"\n'
+            f'        protocol:\n'
+            f'          type: vless\n'
+            f'          user_id: "{VLESS_UUID}"\n'
+            f'          vision: true\n'
+            f'          udp_enabled: true\n'
+            f'  rules:\n'
+            f'    - mask: 0.0.0.0/0\n'
+            f'      action: allow\n'
+            f'      client_chain: direct\n\n'
+            f'- address: "{UPSTREAM_IP}:{HY2_PORT}"\n'
+            f'  transport: quic\n'
+            f'  protocol:\n'
+            f'    type: hysteria2\n'
+            f'    password: "{HY2_PASSWORD}"\n'
+            f'    udp_enabled: true\n'
+            f'  quic_settings:\n'
+            f'    cert: "{cert}"\n'
+            f'    key: "{key}"\n'
+            f'    alpn_protocols: h3\n'
+            f'  rules:\n'
+            f'    - mask: 0.0.0.0/0\n'
+            f'      action: allow\n'
             f'      client_chain: direct\n'
         )
         shoes_log = open(workdir / "upstream_shoes.log", "w")
@@ -519,6 +553,32 @@ http {{
                     "psk": SNELL_PSK,
                     "mode": "default",
                 },
+                {
+                    "type": "vless",
+                    "tag": "vless-vision-in",
+                    "listen": UPSTREAM_IP,
+                    "listen_port": VLESS_VISION_PORT,
+                    "users": [{"uuid": VLESS_UUID, "flow": "xtls-rprx-vision"}],
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "bench.internal",
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+                {
+                    "type": "hysteria2",
+                    "tag": "hy2-in",
+                    "listen": UPSTREAM_IP,
+                    "listen_port": HY2_PORT,
+                    "users": [{"password": HY2_PASSWORD}],
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "bench.internal",
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
             ],
             "outbounds": [{"type": "direct", "tag": "direct"}],
             "route": {"final": "direct"},
@@ -534,7 +594,7 @@ http {{
     while time.monotonic() < deadline:
         res = run_cmd(ns_cmd("ns_client", [
             "python3", "-c",
-            f"import socket; [socket.create_connection(('{TARGET_IP}', 80), 0.5).close(), socket.create_connection(('{TARGET_IP}', 5201), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {VLESS_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {SS_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {SNELL_PORT}), 0.5).close()]",
+            f"import socket; [socket.create_connection(('{TARGET_IP}', 80), 0.5).close(), socket.create_connection(('{TARGET_IP}', 5201), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {VLESS_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {SS_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {SNELL_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {VLESS_VISION_PORT}), 0.5).close()]",
         ]), check=False)
         if res.returncode == 0:
             break
@@ -553,6 +613,12 @@ def write_honk_config(path: Path, data_dir: Path, outbound_mode: str, exact: lis
         target_group = "direct"
     elif outbound_mode == "vless-tls":
         node_block = f"node {{\n    vless_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_PORT}?security=tls&sni=bench.internal&allowInsecure=1#vless_node'\n}}\n"
+        target_group = "proxy"
+    elif outbound_mode == "vless-vision":
+        node_block = f"node {{\n    vless_vision_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_VISION_PORT}?security=tls&sni=bench.internal&flow=xtls-rprx-vision&allowInsecure=1#vless_vision_node'\n}}\n"
+        target_group = "proxy"
+    elif outbound_mode == "hy2":
+        node_block = f"node {{\n    hy2_node: 'hysteria2://{HY2_PASSWORD}@{UPSTREAM_IP}:{HY2_PORT}?sni=bench.internal&insecure=1#hy2_node'\n}}\n"
         target_group = "proxy"
     elif outbound_mode == "ss-aead":
         node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT}#ss_node'\n}}\n"
@@ -654,6 +720,31 @@ def write_singbox_config(
                 "server": UPSTREAM_IP,
                 "server_port": VLESS_PORT,
                 "uuid": VLESS_UUID,
+                "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "vless-vision":
+        outbounds = [
+            {
+                "type": "vless",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": VLESS_VISION_PORT,
+                "uuid": VLESS_UUID,
+                "flow": "xtls-rprx-vision",
+                "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "hy2":
+        outbounds = [
+            {
+                "type": "hysteria2",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": HY2_PORT,
+                "password": HY2_PASSWORD,
                 "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
             },
             {"type": "direct", "tag": "direct"},
@@ -1479,10 +1570,14 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         ("Direct (honk eBPF vs sing-box TUN gvisor)", "honk_direct", "singbox_tun_gvisor_direct"),
         ("VLESS+TLS (honk eBPF vs sing-box eBPF)", "honk_vless_tls", "singbox_ebpf_vless_tls"),
         ("VLESS+TLS (honk eBPF vs sing-box TUN Go stack)", "honk_vless_tls", "singbox_tun_go_vless_tls"),
+        ("VLESS+Vision (honk eBPF vs sing-box eBPF)", "honk_vless_vision", "singbox_ebpf_vless_vision"),
+        ("VLESS+Vision (honk eBPF vs sing-box TUN Go stack)", "honk_vless_vision", "singbox_tun_go_vless_vision"),
         ("Shadowsocks AEAD (honk eBPF vs sing-box eBPF)", "honk_ss_aead", "singbox_ebpf_ss_aead"),
         ("Shadowsocks AEAD (honk eBPF vs sing-box TUN Go stack)", "honk_ss_aead", "singbox_tun_go_ss_aead"),
         ("Snell v6 (honk eBPF vs sing-box eBPF)", "honk_snell_v6", "singbox_ebpf_snell_v6"),
         ("Snell v6 (honk eBPF vs sing-box TUN Go stack)", "honk_snell_v6", "singbox_tun_go_snell_v6"),
+        ("Hysteria2 (honk eBPF vs sing-box eBPF)", "honk_hy2", "singbox_ebpf_hy2"),
+        ("Hysteria2 (honk eBPF vs sing-box TUN Go stack)", "honk_hy2", "singbox_tun_go_hy2"),
     ]
     lines += [
         "",
@@ -1517,12 +1612,18 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         "honk_vless_tls": "honk vless",
         "singbox_ebpf_vless_tls": "sb ebpf vless",
         "singbox_tun_go_vless_tls": "sb tun vless",
+        "honk_vless_vision": "honk vision",
+        "singbox_ebpf_vless_vision": "sb ebpf vision",
+        "singbox_tun_go_vless_vision": "sb tun vision",
         "honk_ss_aead": "honk ss",
         "singbox_ebpf_ss_aead": "sb ebpf ss",
         "singbox_tun_go_ss_aead": "sb tun ss",
         "honk_snell_v6": "honk snell6",
         "singbox_ebpf_snell_v6": "sb ebpf snell6",
         "singbox_tun_go_snell_v6": "sb tun snell6",
+        "honk_hy2": "honk hy2",
+        "singbox_ebpf_hy2": "sb ebpf hy2",
+        "singbox_tun_go_hy2": "sb tun hy2",
     }
     labels_q = ", ".join(f'"{short_labels.get(r["name"], r["name"])}"' for r in results)
     tcp_vals = ", ".join(str(r.get("tcp_8stream", {}).get("gbps", 0)) for r in results)
@@ -1566,7 +1667,7 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
     scenarios = report["scenarios"]
     names = [s["name"] for s in scenarios]
 
-    fig, axes = plt.subplots(2, 2, figsize=(14, 9))
+    fig, axes = plt.subplots(2, 2, figsize=(15, 11))
     fig.suptitle("honk-core vs sing-box Stress Comparison", fontsize=14, fontweight="bold")
 
     axes[0, 0].barh(names, [s.get("tcp_8stream", {}).get("gbps", 0) for s in scenarios], color="#2b7bba")
@@ -1625,12 +1726,18 @@ def main() -> int:
             ("honk_vless_tls", "honk", "ebpf", "vless-tls", False),
             ("singbox_ebpf_vless_tls", "sing-box", "ebpf_socket_assign", "vless-tls", False),
             ("singbox_tun_go_vless_tls", "sing-box", "default_go", "vless-tls", False),
+            ("honk_vless_vision", "honk", "ebpf", "vless-vision", False),
+            ("singbox_ebpf_vless_vision", "sing-box", "ebpf_socket_assign", "vless-vision", False),
+            ("singbox_tun_go_vless_vision", "sing-box", "default_go", "vless-vision", False),
             ("honk_ss_aead", "honk", "ebpf", "ss-aead", False),
             ("singbox_ebpf_ss_aead", "sing-box", "ebpf_socket_assign", "ss-aead", False),
             ("singbox_tun_go_ss_aead", "sing-box", "default_go", "ss-aead", False),
             ("honk_snell_v6", "honk", "ebpf", "snell-v6", False),
             ("singbox_ebpf_snell_v6", "sing-box", "ebpf_socket_assign", "snell-v6", False),
             ("singbox_tun_go_snell_v6", "sing-box", "default_go", "snell-v6", False),
+            ("honk_hy2", "honk", "ebpf", "hy2", False),
+            ("singbox_ebpf_hy2", "sing-box", "ebpf_socket_assign", "hy2", False),
+            ("singbox_tun_go_hy2", "sing-box", "default_go", "hy2", False),
         ])
 
         scenarios: list[dict[str, Any]] = []

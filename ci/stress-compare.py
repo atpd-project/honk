@@ -850,7 +850,7 @@ def write_singbox_config(
 
 def print_verifier_cost(name: str) -> None:
     """Prints per-program verifier work, the main cold-start cost."""
-    res = run_cmd(["sudo", "bpftool", "prog", "show"], check=False)
+    res = run_cmd(([] if os.geteuid() == 0 else ["sudo"]) + ["bpftool", "prog", "show"], check=False)
     if res.returncode != 0:
         print(f"verifier-cost {name}: bpftool unavailable: {res.stderr.strip()[-200:]}", flush=True)
         return

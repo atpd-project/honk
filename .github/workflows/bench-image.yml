@@ -3,6 +3,14 @@ name: Build benchmark Docker image
 on:
   workflow_dispatch:
     inputs:
+      distro:
+        description: Base distro image to build (ubuntu or alpine)
+        required: false
+        type: choice
+        options:
+          - ubuntu
+          - alpine
+        default: "ubuntu"
       shoes_tag:
         description: Release tag of atpd-project/shoes
         required: false
@@ -51,7 +59,13 @@ jobs:
           date_tag="$(TZ=Asia/Tokyo date '+%Y%m%d')"
           owner_lc="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/${owner_lc}/honk-bench"
-          tags="${image}:latest,${image}:${date_tag}-${{ inputs.shoes_tag }}"
+                    if [[ "${{ inputs.distro }}" == "alpine" ]]; then
+            dockerfile="ci/bench-alpine.Dockerfile"
+            tags="${image}:alpine,${image}:alpine-${date_tag}-${{ inputs.shoes_tag }}"
+          else
+            dockerfile="ci/bench.Dockerfile"
+            tags="${image}:latest,${image}:${date_tag}-${{ inputs.shoes_tag }}"
+          fi
           if [[ -n "${{ inputs.extra_tag }}" ]]; then
             tags="${tags},${image}:${{ inputs.extra_tag }}"
           fi
@@ -60,6 +74,7 @@ jobs:
             echo "rust_ebpf=${rust_ebpf}"
             echo "bpf_linker_version=${BPF_LINKER_VERSION}"
             echo "bpf_linker_sha256=${BPF_LINKER_SHA256}"
+            echo "dockerfile=${dockerfile}"
             echo "tags=${tags}"
           } >> "$GITHUB_OUTPUT"
 
@@ -77,7 +92,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ci/bench.Dockerfile
+          file: ${{ steps.pins.outputs.dockerfile }}
           push: true
           tags: ${{ steps.pins.outputs.tags }}
           build-args: |

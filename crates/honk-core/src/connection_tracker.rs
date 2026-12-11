@@ -306,17 +306,6 @@ impl ConnectionTracker {
         self.consumers.load(Ordering::Acquire) != 0
     }
 
-    pub(crate) fn has_observer(&self) -> bool {
-        #[cfg(feature = "native-api")]
-        {
-            self.consumers.load(Ordering::Acquire) & (API_CONSUMER | NATIVE_CONSUMER) != 0
-        }
-        #[cfg(not(feature = "native-api"))]
-        {
-            self.consumers.load(Ordering::Acquire) & API_CONSUMER != 0
-        }
-    }
-
     pub(crate) fn needs_rule_details(&self) -> bool {
         self.consumers.load(Ordering::Acquire) & (API_CONSUMER | INTERRUPT_CONSUMER) != 0
     }

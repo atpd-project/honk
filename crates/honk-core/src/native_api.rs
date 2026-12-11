@@ -611,16 +611,14 @@ fn connection(
         chain: evidence
             .as_ref()
             .map(|value| value.chain.clone())
-            .filter(|chain| !chain.is_empty())
-            .unwrap_or_else(|| entry.chains.clone()),
+            .unwrap_or_default(),
         chain_source: evidence
             .as_ref()
             .map_or("unknown", |value| value.chain_source),
         rule_id: evidence.as_ref().and_then(|value| value.rule_id.clone()),
         rule_expression: evidence
             .as_ref()
-            .and_then(|value| value.rule_expression.clone())
-            .or_else(|| (!entry.rule.is_empty()).then(|| entry.rule.clone())),
+            .and_then(|value| value.rule_expression.clone()),
         rule_source: evidence
             .as_ref()
             .map_or(crate::observe::vocab::RuleSource::Unknown, |value| {

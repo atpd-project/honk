@@ -532,11 +532,14 @@ impl ControlPlaneHandle {
         conn_id: String,
         handoff: Option<&HandoffResult>,
     ) {
-        if !self.connection_tracker.has_observer() {
-            return;
-        }
         let pid = handoff.map(|h| h.pid).unwrap_or(0);
-        let source_network = self.connection_tracker.source_and_network(&conn_id);
+        #[cfg(feature = "native-api")]
+        let want_uid_fallback = self.connection_tracker.native_enabled();
+        #[cfg(not(feature = "native-api"))]
+        let want_uid_fallback = false;
+        let source_network = want_uid_fallback
+            .then(|| self.connection_tracker.source_and_network(&conn_id))
+            .flatten();
         if pid == 0 && source_network.is_none() {
             return;
         }

@@ -964,6 +964,7 @@ def write_meow_config(
             "device": "meow_tun0",
             "mtu": 1500,
             "auto-route": True,
+            "outbound-interface": "p_wan0",
             "dns-hijack": ["any:53"],
         }
     else:
@@ -1231,6 +1232,8 @@ def cleanup_proxy_ns() -> None:
         ["ip", "link", "del", "dae0"],
         ["ip", "rule", "del", "fwmark", "1", "table", "100"],
         ["ip", "route", "flush", "table", "100"],
+        ["ip", "rule", "del", "pref", "9199"],
+        ["ip", "route", "flush", "table", "1835364215"],
         ["tc", "qdisc", "del", "dev", "p_lan0", "clsact"],
         ["tc", "qdisc", "del", "dev", "p_wan0", "clsact"],
     ):
@@ -2067,6 +2070,14 @@ def main() -> int:
                         f"nft add rule inet meow_gw dns_nat iifname p_lan0 ip daddr {TARGET_IP} udp dport 53 redirect to :1053; "
                         f"nft add rule inet meow_gw prerouting iifname p_lan0 ip daddr {TARGET_IP} udp dport 53 return; "
                         f"nft add rule inet meow_gw prerouting iifname p_lan0 ip daddr {TARGET_IP} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:7893 meta mark set 1 accept"
+                    )]))
+                elif stack == "tun_system":
+                    # meow-rs Linux TUN auto-route uses iif lo rules for table 1835364215;
+                    # steer forwarded LAN traffic from p_lan0 into meow_tun0's routing table.
+                    run_cmd(ns_cmd("ns_proxy", ["sh", "-c", (
+                        "set -e; "
+                        "ip rule del pref 9199 2>/dev/null || true; "
+                        f"ip rule add pref 9199 iif p_lan0 to {TARGET_IP}/32 lookup 1835364215"
                     )]))
                 cmd = [args.meow_bin, "-f", str(cfg_path), "-d", str(meow_home)]
 

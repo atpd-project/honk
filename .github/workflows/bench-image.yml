@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: "v0.4.9"
+      meow_tag:
+        description: Release tag of meow-rs/meow-rs
+        required: false
+        type: string
+        default: "v0.31.0"
       singbox_repo:
         description: sing-box Git repository URL
         required: false
@@ -105,6 +110,7 @@ jobs:
             BPF_LINKER_VERSION=${{ steps.pins.outputs.bpf_linker_version }}
             BPF_LINKER_SHA256=${{ steps.pins.outputs.bpf_linker_sha256 }}
             SHOES_TAG=${{ inputs.shoes_tag }}
+            MEOW_TAG=${{ inputs.meow_tag }}
             SINGBOX_REPO=${{ inputs.singbox_repo }}
             SINGBOX_REF=${{ inputs.singbox_ref }}
             SINGBOX_COMMIT=${{ steps.pins.outputs.singbox_commit }}

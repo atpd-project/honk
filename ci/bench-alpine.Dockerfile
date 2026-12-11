@@ -36,6 +36,7 @@ ARG BPFTOOL_SHA256=6b81db78c797e63f13e644ceb2064e5236afaf904bbaaa367785170819768
 ARG BPF_LINKER_VERSION=0.11.0
 ARG BPF_LINKER_SHA256=10f62ba9ab7e544d538370552660efcb4f1a19153d5752bbf0f6b51f3bada450
 ARG SHOES_TAG=v0.4.9
+ARG MEOW_TAG=v0.31.0
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl dpkg zstd \
     && rm -rf /var/lib/apt/lists/*
@@ -55,7 +56,13 @@ RUN mkdir -p /out /tmp/shoes-root \
         "https://github.com/atpd-project/shoes/releases/download/${SHOES_TAG}/shoes_${shoes_ver}_amd64.deb" \
     && dpkg-deb -x /tmp/shoes.deb /tmp/shoes-root \
     && cp "$(find /tmp/shoes-root -type f -name shoes -executable | head -n 1)" /out/shoes \
-    && chmod 0755 /out/shoes
+    && chmod 0755 /out/shoes \
+    && mkdir -p /tmp/meow-root \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/meow.tar.gz \
+        "https://github.com/meow-rs/meow-rs/releases/download/${MEOW_TAG}/meow-${MEOW_TAG}-x86_64-unknown-linux-musl.tar.gz" \
+    && tar -xzf /tmp/meow.tar.gz -C /tmp/meow-root \
+    && cp "$(find /tmp/meow-root -type f -name meow -executable | head -n 1)" /out/meow \
+    && chmod 0755 /out/meow
 
 FROM docker.io/library/alpine:3.24
 ARG RUST_STABLE=1.100.0
@@ -131,6 +138,7 @@ RUN printf '%s\n' \
 COPY --from=tools-fetcher /out/bpftool /usr/local/sbin/bpftool
 COPY --from=tools-fetcher /out/bpf-linker /usr/local/cargo/bin/bpf-linker
 COPY --from=tools-fetcher /out/shoes /opt/bench/bin/shoes
+COPY --from=tools-fetcher /out/meow /opt/bench/bin/meow
 COPY --from=singbox-builder /out/sing-box /opt/bench/bin/sing-box
 COPY --from=singbox-builder /out/singbox.rev /opt/bench/singbox.rev
 
@@ -150,6 +158,7 @@ manifest = {
     "bpf_linker": cmd(["bpf-linker", "--version"]),
     "bpftool": cmd(["bpftool", "version"]),
     "shoes": {"version": cmd(["/opt/bench/bin/shoes", "--version"]), "sha256": sha256("/opt/bench/bin/shoes")},
+    "meow": {"version": cmd(["/opt/bench/bin/meow", "-v"]), "sha256": sha256("/opt/bench/bin/meow")},
     "sing_box": {
         "rev": Path("/opt/bench/singbox.rev").read_text().strip(),
         "version": cmd(["/opt/bench/bin/sing-box", "version"]),

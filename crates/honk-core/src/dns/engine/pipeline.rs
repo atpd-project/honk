@@ -199,6 +199,9 @@ pub(crate) async fn resolve_with_owner(
             HostsResolution::Answered(outcome) => outcome,
             // Boxed so queries without an alias do not reserve the recursion's state.
             HostsResolution::Alias(chain) => {
+                if options.local_only {
+                    return Err(DnsForwardError::LocalMiss);
+                }
                 Box::pin(forwarder.resolve_hosts_alias(
                     engine,
                     &parsed,
@@ -268,6 +271,9 @@ pub(crate) async fn resolve_with_owner(
     };
     if reuse_eligible && let Some(outcome) = cache::lookup(&context, true).await? {
         return Ok(outcome);
+    }
+    if options.local_only {
+        return Err(DnsForwardError::LocalMiss);
     }
 
     // Miss work is boxed so cache-hit futures do not reserve its state.

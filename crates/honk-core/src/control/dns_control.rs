@@ -274,6 +274,41 @@ impl DnsController {
         })
     }
 
+    /// Answer a query from local state (hosts, reject rules, fresh cache)
+    /// without allocating or boxing an upstream task. Returns `None` on local miss.
+    pub(crate) async fn try_answer_local(
+        &self,
+        admission: &AdmittedDnsQuery,
+        data: &[u8],
+        metadata: DnsRequestMeta,
+        ingress: IngressProfile,
+    ) -> Option<DnsClientAnswer> {
+        #[cfg(feature = "native-api")]
+        let mut observed_route = self
+            .dns_service
+            .observation_enabled()
+            .then(crate::dns::outcome::RouteSource::default);
+        #[cfg(feature = "native-api")]
+        let evidence = observed_route.as_mut();
+        #[cfg(not(feature = "native-api"))]
+        let evidence = None;
+        let outcome = match self
+            .dns_service
+            .try_resolve_client_outcome_local_with_runtime(
+                &admission.runtime,
+                data,
+                metadata,
+                ingress,
+                evidence,
+            )
+            .await
+        {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) | Err(_) => return None,
+        };
+        self.project_answer(&admission.runtime, outcome).await.ok()
+    }
+
     /// Resolve and project one generation-pinned DNS query.
     pub(crate) async fn answer_query(
         &self,

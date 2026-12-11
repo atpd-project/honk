@@ -166,6 +166,45 @@ impl DnsService {
             .map_err(Into::into)
     }
 
+    pub(crate) async fn try_resolve_client_outcome_local_with_runtime(
+        &self,
+        runtime: &RuntimeLease,
+        raw_query: &[u8],
+        metadata: DnsRequestMeta,
+        ingress: IngressProfile,
+        evidence: Option<&mut crate::dns::outcome::RouteSource>,
+    ) -> anyhow::Result<Option<DnsOutcome>> {
+        let options = crate::dns::forwarder::ResolveOptions {
+            local_only: true,
+            ..Default::default()
+        };
+        let mut operation = self.operation();
+        match operation
+            .run(
+                runtime.run(std::pin::pin!(runtime.runtime().forwarder().resolve_inner(
+                    raw_query,
+                    metadata,
+                    ingress,
+                    &options,
+                    crate::dns::forwarder::ResolveMode::Strict,
+                    evidence,
+                ))),
+            )
+            .await??
+        {
+            Ok(outcome) => Ok(Some(outcome)),
+            Err(error)
+                if matches!(
+                    error.unshared(),
+                    crate::dns::forwarder::DnsForwardError::LocalMiss
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub async fn flush_cache(&self) -> anyhow::Result<bool> {
         Ok(self
             .invalidate_cache(crate::dns::cache::CacheInvalidation::All)

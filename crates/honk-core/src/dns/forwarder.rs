@@ -52,6 +52,8 @@ pub enum DnsForwardError {
     RejectedPlanEscaped,
     #[error("DNS singleflight admission is saturated")]
     Overloaded,
+    #[error("local-only DNS fast path missed")]
+    LocalMiss,
     #[error("{0}")]
     Shared(#[source] Arc<DnsForwardError>),
 }
@@ -111,6 +113,8 @@ pub(crate) struct ResolveOptions {
     /// which may requery through a proxy whose own dial would need this very
     /// lookup, and family preference, which its caller applies itself.
     pub(crate) node_host: bool,
+    /// Return [`DnsForwardError::LocalMiss`] before issuing any upstream network I/O.
+    pub(crate) local_only: bool,
 }
 
 impl ResolveOptions {
@@ -123,6 +127,7 @@ impl ResolveOptions {
             },
             forced_upstream: self.forced_upstream.clone(),
             node_host: self.node_host,
+            local_only: self.local_only,
         }
     }
 }

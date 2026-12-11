@@ -491,6 +491,58 @@ async fn run_udp_supervisor(
                     // child allocation. Register the drain guard before spawn so a
                     // simultaneous shutdown cannot observe an untracked query.
                     let ingress = validated.ingress();
+                    if observer.is_none() {
+                        let metadata = DnsRequestMeta::new(Some(client_addr.ip()), None);
+                        if let Some(response) = controller
+                            .try_answer_local(&admission, query, metadata, ingress)
+                            .await
+                        {
+                            if let Some(audit) = audit {
+                                audit.finish(response.wire(), response.outcome());
+                            }
+                            match admission
+                                .run_reply(send_bound_udp_response(
+                                    socket.as_ref(),
+                                    response.wire(),
+                                    response_source,
+                                    client_addr,
+                                ))
+                                .await
+                            {
+                                Ok(Err(error)) => {
+                                    crate::observe::flows::dns::delivery(
+                                        "delivery_failed",
+                                        Some("client_send_failed"),
+                                    );
+                                    debug!(error_kind = ?error.kind(), %client_addr, "standalone UDP DNS response send failed");
+                                }
+                                Err(_) => {
+                                    crate::observe::flows::dns::delivery(
+                                        "cancelled",
+                                        Some("runtime_retired"),
+                                    );
+                                    debug!(%client_addr, "standalone UDP DNS response cancelled with runtime retirement");
+                                }
+                                Ok(Ok(_)) => {
+                                    crate::observe::flows::dns::delivery("delivered", None);
+                                }
+                            }
+                            #[cfg(feature = "native-api")]
+                            controller.dns_service().observer.observe_client(
+                                query,
+                                ingress,
+                                Some(client_addr),
+                                response.outcome(),
+                                response.wire(),
+                                started.elapsed(),
+                            );
+                            observation.finish(
+                                crate::observe::vocab::ConnectionState::Closed,
+                                "dns_query_completed",
+                            );
+                            continue;
+                        }
+                    }
                     let query = query.to_vec();
                     let guard = ConnectionGuard::new(Arc::clone(&drain));
                     let child_socket = Arc::clone(&socket);

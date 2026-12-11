@@ -65,7 +65,7 @@ permissions:
   packages: read
 
 concurrency:
-  group: stress-compare-${{ github.ref }}-${{ inputs.require_aws && inputs.attempt || 'default' }}
+  group: stress-compare-${{ github.ref }}-${{ inputs.bench_image }}-${{ inputs.require_aws && inputs.attempt || 'default' }}
   cancel-in-progress: true
 
 jobs:
@@ -165,7 +165,7 @@ jobs:
       - if: steps.cloud-gate.outputs.skip != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: stress-compare-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
+          key: stress-compare-${{ inputs.bench_image }}-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
           cache-on-failure: true
           workspaces: |
             . -> target

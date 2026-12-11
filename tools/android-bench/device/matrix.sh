@@ -153,10 +153,10 @@ cat >"$base/shoes_upstream.yaml" <<YAML
       bench.internal:
         cert: "$base/bench.crt"
         key: "$base/bench.key"
+        vision: true
         protocol:
           type: vless
           user_id: "00000000-0000-4000-8000-000000000001"
-          vision: true
           udp_enabled: true
   rules:
     - mask: 0.0.0.0/0

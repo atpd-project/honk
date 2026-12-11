@@ -1,7 +1,7 @@
 # Android arm64：`honk` vs `sing-box`（纯 eBPF）+ `shoes` 真机同机复测包
 
 <!-- ANDROID_BENCH_LATEST_CHART_START -->
-![Latest Android real-device benchmark (tb324zc-sm8850-20261211-opt)](../../runs/tb324zc-sm8850-20261211-opt/chart.png)
+![Latest Android real-device benchmark (tb324zc-sm8850-20261211-ba203d91)](../../runs/tb324zc-sm8850-20261211-ba203d91/chart.png)
 <!-- ANDROID_BENCH_LATEST_CHART_END -->
 
 本工具包用于在同一台已 Root 的 Android arm64 设备（如 Y700 / TB324ZC、PKX110 等）上，通过纯 `unshare -n` 隔离网络命名空间 + `veth` + 固定绑核（零 `unshare -m`、零 `mount`/`umount`），对 **`honk-core` (eBPF)** 与 **`sing-box` (eBPF `socket_assign`)** 连接同一 **`shoes` 服务端** 进行公平同机压测。

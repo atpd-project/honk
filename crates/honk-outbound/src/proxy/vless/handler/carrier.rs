@@ -7,6 +7,11 @@ use super::stream::start;
 use super::{CMD_TCP, VLessHandler};
 use crate::proxy::{AsyncReadWrite, ProxyStream, TunnelDialOptions, TunnelUnsupported};
 
+struct VlessHeader {
+    bytes: Vec<u8>,
+    defer: bool,
+}
+
 impl VLessHandler {
     /// Build the connected stream for a dial. Encrypted Vision keeps the
     /// concrete `EncryptedStream` through response and Vision wrapping so
@@ -16,12 +21,13 @@ impl VLessHandler {
         &self,
         node: &Node,
         uuid: [u8; 16],
-        header: Vec<u8>,
+        header: VlessHeader,
         tcp: Option<TcpStream>,
         connect_timeout: std::time::Duration,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
-        defer_header: bool,
     ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+        let defer_header = header.defer;
+        let header = header.bytes;
         let vless = node.vless().unwrap();
         let vision = vless.is_vision().then_some(uuid);
         let encryption = self.encryption_config(node)?;
@@ -116,7 +122,17 @@ impl VLessHandler {
             target_domain,
             vless.wire_flow(),
         )?;
-        let operation = self.dial_carrier(node, uuid, header, tcp, connect_timeout, None, true);
+        let operation = self.dial_carrier(
+            node,
+            uuid,
+            VlessHeader {
+                bytes: header,
+                defer: true,
+            },
+            tcp,
+            connect_timeout,
+            None,
+        );
         let stream =
             crate::runtime::flow_observation::request_write(std::pin::pin!(operation)).await?;
         Ok(ProxyStream {
@@ -195,11 +211,13 @@ impl VLessHandler {
                 .scope_tasks(runtime.transport_quality().scope(self.dial_carrier(
                     &runtime.node,
                     uuid,
-                    header,
+                    VlessHeader {
+                        bytes: header,
+                        defer: defer_header,
+                    },
                     None,
                     timeout,
                     Some(permit),
-                    defer_header,
                 )))
                 .await?;
             return Ok((

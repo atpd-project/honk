@@ -577,6 +577,10 @@ async fn dispatch_tool(
             .await
         }
         "get_logs" => {
+            state
+                .observation
+                .settings
+                .renew(&state.observation, super::settings::Demand::LOGS);
             let level = args.get("level").and_then(Value::as_str);
             let limit = args
                 .get("limit")

@@ -200,7 +200,7 @@ impl Security {
                 tracing::warn!(
                     status = 403u64,
                     domain = raw_host,
-                    "native_api: rejected disallowed Host header"
+                    message = "native_api: rejected disallowed Host header"
                 );
                 forbidden(request_id)
             })?;
@@ -216,7 +216,7 @@ impl Security {
                 tracing::warn!(
                     status = 403u64,
                     domain = raw_origin,
-                    "native_api: rejected Origin not in allow_origins"
+                    message = "native_api: rejected Origin not in allow_origins"
                 );
                 return Err(forbidden(request_id));
             }
@@ -230,7 +230,7 @@ impl Security {
                     tracing::warn!(
                         status = 403u64,
                         domain = authority.0.as_str(),
-                        "native_api: rejected cross-site request without allowed Origin"
+                        message = "native_api: rejected cross-site request without allowed Origin"
                     );
                     return Err(forbidden(request_id));
                 }
@@ -363,7 +363,7 @@ pub(super) async fn boundary(
                     tracing::warn!(
                         status = 401u64,
                         domain = request.uri().path(),
-                        "native_api: authentication failed"
+                        message = "native_api: authentication failed"
                     );
                     return Err(error);
                 }

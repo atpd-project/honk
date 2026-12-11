@@ -66,9 +66,14 @@ on:
         required: false
         type: string
         default: "12"
+      archive_to_bench:
+        description: Archive stress comparison report to the bench branch on success
+        required: false
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 concurrency:
@@ -114,7 +119,8 @@ jobs:
                 -f shoes_ref="${{ inputs.shoes_ref }}" \
                 -f require_aws="true" \
                 -f attempt="$next" \
-                -f max_attempts="$max_attempts"
+                -f max_attempts="$max_attempts" \
+                -f archive_to_bench="${{ inputs.archive_to_bench }}"
             else
               echo "::error::Exhausted $max_attempts attempts without landing on AWS."
               exit 1
@@ -319,3 +325,37 @@ jobs:
           name: stress-compare-report-${{ github.run_id }}
           path: target/stress-compare
           retention-days: 30
+
+      - name: Archive stress comparison report to bench branch
+        if: success() && steps.cloud-gate.outputs.skip != 'true' && inputs.archive_to_bench
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short HEAD)"
+          bench_dir="$RUNNER_TEMP/bench-repo"
+          rm -rf "$bench_dir"
+          git clone --depth 1 --branch bench --single-branch \
+            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" \
+            "$bench_dir"
+          dest="$bench_dir/runs/${{ github.run_id }}"
+          mkdir -p "$dest"
+          sudo cp -r "$PWD/target/stress-compare/." "$dest/"
+          sudo chown -R "$(id -u):$(id -g)" "$dest"
+          cd "$bench_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "runs/${{ github.run_id }}"
+          if git diff --cached --quiet; then
+            echo "No changes to archive."
+            exit 0
+          fi
+          TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive stress-compare run ${{ github.run_id }} (${short_sha})"
+          for attempt in 1 2 3; do
+            if git push origin bench; then
+              exit 0
+            fi
+            git pull --rebase origin bench
+          done
+          echo "::error::Failed to push archived benchmark results to bench branch"
+          exit 1

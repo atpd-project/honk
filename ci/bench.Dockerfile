@@ -72,7 +72,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates clang cmake curl gcc git iproute2 iperf3 kmod \
+        build-essential ca-certificates clang cmake curl git iproute2 iperf3 kmod pkg-config procps \
         libclang-dev llvm nginx-light nftables openssl python3 \
         python3-matplotlib python3-pillow strace wrk zstd \
     && rm -rf /var/lib/apt/lists/*

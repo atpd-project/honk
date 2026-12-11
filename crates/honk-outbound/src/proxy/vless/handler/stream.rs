@@ -161,6 +161,9 @@ impl DirectIo for Box<dyn AsyncReadWrite> {}
 pub(super) struct ResponseHeaderStrip<S> {
     inner: S,
     state: StripState,
+    pending_header: Option<Vec<u8>>,
+    pending_header_offset: usize,
+    pending_header_unflushed: bool,
 }
 
 #[derive(Debug)]
@@ -170,7 +173,7 @@ enum StripState {
     Body,
 }
 
-impl<S: AsyncRead + Unpin> ResponseHeaderStrip<S> {
+impl<S> ResponseHeaderStrip<S> {
     pub(super) fn new(inner: S) -> Self {
         Self {
             inner,
@@ -178,18 +181,64 @@ impl<S: AsyncRead + Unpin> ResponseHeaderStrip<S> {
                 filled: 0,
                 buf: [0; 2],
             },
+            pending_header: None,
+            pending_header_offset: 0,
+            pending_header_unflushed: false,
+        }
+    }
+
+    pub(super) fn with_request_header(inner: S, header: Vec<u8>) -> Self {
+        let pending_header = (!header.is_empty()).then_some(header);
+        Self {
+            inner,
+            state: StripState::Header {
+                filled: 0,
+                buf: [0; 2],
+            },
+            pending_header,
+            pending_header_offset: 0,
+            pending_header_unflushed: false,
         }
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for ResponseHeaderStrip<S> {
+impl<S: AsyncWrite + Unpin> ResponseHeaderStrip<S> {
+    fn poll_flush_pending_header(
+        &mut self,
+        cx: &mut Context<'_>,
+        flush_inner: bool,
+    ) -> Poll<io::Result<()>> {
+        if let Some(header) = self.pending_header.as_deref() {
+            while self.pending_header_offset < header.len() {
+                let slice = &header[self.pending_header_offset..];
+                let n = ready!(Pin::new(&mut self.inner).poll_write(cx, slice))?;
+                if n == 0 {
+                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                }
+                self.pending_header_offset += n;
+            }
+            self.pending_header = None;
+            self.pending_header_offset = 0;
+            self.pending_header_unflushed = flush_inner;
+        }
+        if self.pending_header_unflushed {
+            ready!(Pin::new(&mut self.inner).poll_flush(cx))?;
+            self.pending_header_unflushed = false;
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for ResponseHeaderStrip<S> {
     #[inline]
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let Self { inner, state, .. } = &mut *self;
+        let this = &mut *self;
+        ready!(this.poll_flush_pending_header(cx, true))?;
+        let Self { inner, state, .. } = this;
         loop {
             match state {
                 StripState::Header { filled, buf: hdr } => {
@@ -254,17 +303,51 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ResponseHeaderStrip<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        let this = &mut *self;
+        if this.pending_header_unflushed {
+            ready!(Pin::new(&mut this.inner).poll_flush(cx))?;
+            this.pending_header_unflushed = false;
+        }
+        if !buf.is_empty() {
+            while let Some(header) = this.pending_header.as_deref() {
+                let rem = &header[this.pending_header_offset..];
+                let rem_len = rem.len();
+                let take = buf.len().min(16 * 1024 - rem_len.min(16 * 1024));
+                let mut combined = Vec::with_capacity(rem_len + take);
+                combined.extend_from_slice(rem);
+                combined.extend_from_slice(&buf[..take]);
+                let n = ready!(Pin::new(&mut this.inner).poll_write(cx, &combined))?;
+                if n == 0 {
+                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                }
+                if n < rem_len {
+                    this.pending_header_offset += n;
+                    continue;
+                }
+                this.pending_header = None;
+                this.pending_header_offset = 0;
+                let payload_written = n - rem_len;
+                if payload_written > 0 {
+                    return Poll::Ready(Ok(payload_written));
+                }
+                break;
+            }
+        }
+        Pin::new(&mut this.inner).poll_write(cx, buf)
     }
 
     #[inline]
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        let this = &mut *self;
+        ready!(this.poll_flush_pending_header(cx, false))?;
+        Pin::new(&mut this.inner).poll_flush(cx)
     }
 
     #[inline]
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
+        let this = &mut *self;
+        ready!(this.poll_flush_pending_header(cx, false))?;
+        Pin::new(&mut this.inner).poll_shutdown(cx)
     }
 
     #[inline]
@@ -273,12 +356,21 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ResponseHeaderStrip<S> {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
+        if self.pending_header.is_some() || self.pending_header_unflushed {
+            let first: &[u8] = bufs
+                .iter()
+                .find(|slice| !slice.is_empty())
+                .map_or(&[], std::ops::Deref::deref);
+            return self.poll_write(cx, first);
+        }
         Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
     }
 
     #[inline]
     fn is_write_vectored(&self) -> bool {
-        self.inner.is_write_vectored()
+        self.pending_header.is_none()
+            && !self.pending_header_unflushed
+            && self.inner.is_write_vectored()
     }
 }
 
@@ -363,9 +455,10 @@ pub(super) const VISION_COMMAND_DIRECT: u8 = Terminal::Direct as u8;
 const FRAME_OVERHEAD: usize = 21;
 const FRAME_LIMIT: usize = 8192;
 
-/// Sends the VLESS request before the carrier is handed out, so its failures
-/// and deadline stay inside the dial, then wraps `inner` for the response.
-/// A Vision flow adds its first frame to the same write.
+/// Wraps `inner` for VLESS request/response framing. Plain streams defer the
+/// request header until the first write so header and first payload share one
+/// outer record (and flush it on read/flush/shutdown for server-first peers).
+/// A Vision flow sends the request and its first padded frame eagerly.
 pub(super) async fn start<S>(
     mut inner: S,
     header: &[u8],
@@ -375,9 +468,10 @@ where
     S: AsyncReadWrite + DirectIo + 'static,
 {
     let Some(uuid) = vision else {
-        inner.write_all(header).await?;
-        inner.flush().await?;
-        return Ok(Box::new(ResponseHeaderStrip::new(inner)));
+        return Ok(Box::new(ResponseHeaderStrip::with_request_header(
+            inner,
+            header.to_vec(),
+        )));
     };
     inner.write_all(&vision_request(header, uuid)).await?;
     inner.flush().await?;

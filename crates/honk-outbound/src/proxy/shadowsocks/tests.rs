@@ -54,9 +54,22 @@ fn legacy_transport(socket: tokio::net::UdpSocket, target: SocketAddr) -> SsUdpT
     SsUdpTransport {
         server_addr: socket.peer_addr().unwrap(),
         socket,
-        crypto: tokio::sync::Mutex::new(SsUdpCrypto::Legacy(
-            LegacyUdpCrypto::new("aes-128-gcm", "test-password").unwrap(),
-        )),
+        crypto: SsUdpCrypto::Legacy(LegacyUdpCrypto::new("aes-128-gcm", "test-password").unwrap()),
+        recv_buf: tokio::sync::Mutex::new(None),
+        socks: addr::encode_address(target, None).unwrap(),
+        target,
+        target_domain: None,
+    }
+}
+
+fn v2022_transport(socket: tokio::net::UdpSocket, target: SocketAddr) -> SsUdpTransport {
+    let method = Ss2022Method::new("2022-blake3-aes-128-gcm", "AAECAwQFBgcICQoLDA0ODw==").unwrap();
+    SsUdpTransport {
+        server_addr: socket.peer_addr().unwrap(),
+        socket,
+        crypto: SsUdpCrypto::V2022(tokio::sync::Mutex::new(Box::new(
+            Ss2022UdpSession::new(method).unwrap(),
+        ))),
         recv_buf: tokio::sync::Mutex::new(None),
         socks: addr::encode_address(target, None).unwrap(),
         target,
@@ -90,8 +103,11 @@ async fn udp_send_waits_for_cipher_instead_of_reporting_a_drop_as_success() {
     let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     client.connect(server.local_addr().unwrap()).await.unwrap();
     let target: SocketAddr = "8.8.8.8:53".parse().unwrap();
-    let transport = Arc::new(legacy_transport(client, target));
-    let guard = transport.crypto.lock().await;
+    let transport = Arc::new(v2022_transport(client, target));
+    let SsUdpCrypto::V2022(mutex) = &transport.crypto else {
+        unreachable!();
+    };
+    let guard = mutex.lock().await;
     let sender = {
         let transport = Arc::clone(&transport);
         tokio::spawn(async move { transport.send_packet(b"retained").await })
@@ -122,8 +138,11 @@ async fn checked_udp_send_rechecks_while_waiting_for_cipher() {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     socket.connect(socket.local_addr().unwrap()).await.unwrap();
     let target = "127.0.0.1:53".parse().unwrap();
-    let transport = legacy_transport(socket, target);
-    let _cipher = transport.crypto.lock().await;
+    let transport = v2022_transport(socket, target);
+    let SsUdpCrypto::V2022(mutex) = &transport.crypto else {
+        unreachable!();
+    };
+    let _cipher = mutex.lock().await;
     let admitted = AtomicBool::new(false);
     let allowed = AtomicBool::new(true);
     let current = || allowed.load(Ordering::Acquire);

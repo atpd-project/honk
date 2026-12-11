@@ -213,6 +213,7 @@ impl HandoffResult {
     /// Resolve the process executable path from /proc. The process may have
     /// exited between the cgroup hook and now — any failure just omits the
     /// field. Off the runtime workers: even a /proc readlink is blocking I/O.
+    #[cfg(test)]
     pub(super) async fn process_path(&self) -> Option<String> {
         if self.pid == 0 {
             return None;
@@ -553,12 +554,11 @@ impl ControlPlaneHandle {
                             .map(|meta| meta.uid());
                     }
                 }
-                if resolved_uid.is_none() {
-                    if let Some((source, network)) = source_network {
-                        if let Ok(addr) = source.parse::<std::net::SocketAddr>() {
-                            resolved_uid = lookup_proc_net_uid(&network, addr.port());
-                        }
-                    }
+                if resolved_uid.is_none()
+                    && let Some((source, network)) = source_network
+                    && let Ok(addr) = source.parse::<std::net::SocketAddr>()
+                {
+                    resolved_uid = lookup_proc_net_uid(&network, addr.port());
                 }
                 (resolved_path, resolved_uid)
             })

@@ -1,5 +1,9 @@
 # Android arm64：`honk` vs `sing-box`（纯 eBPF）+ `shoes` 真机同机复测包
 
+<!-- ANDROID_BENCH_LATEST_CHART_START -->
+![Latest Android real-device benchmark (tb324zc-sm8850-20261211)](../../runs/tb324zc-sm8850-20261211/chart.png)
+<!-- ANDROID_BENCH_LATEST_CHART_END -->
+
 本工具包用于在同一台已 Root 的 Android arm64 设备（如 Y700 / TB324ZC、PKX110 等）上，通过纯 `unshare -n` 隔离网络命名空间 + `veth` + 固定绑核（零 `unshare -m`、零 `mount`/`umount`），对 **`honk-core` (eBPF)** 与 **`sing-box` (eBPF `socket_assign`)** 连接同一 **`shoes` 服务端** 进行公平同机压测。
 
 > 已彻底移除旧版 `tun` / `tproxy` / `redirect` / `cgroup-guard`（不再触碰 `netd` cgroup 挂载或 `iptables` 规则）。
@@ -45,6 +49,9 @@ python3 bench.py full --suite all --modes base,honk_vless_tls,honk_ss_aead,honk_
 
 # 6. 完整 8 轮 honk vs sing-box 同场正式压测（sing-box 1.15.0-alpha.17 走 shoes SS AEAD tcp_bulk 会 EOF，可按需排除 sb_ss_aead）
 python3 bench.py full --suite all --modes base,honk_vless_tls,honk_ss_aead,honk_snell_v6,sb_vless_tls,sb_snell_v6 --honk inputs/honk-core --singbox inputs/sing-box --shoes inputs/shoes --out runs/full-vs
+
+# 7. 生成 6 宫格中位数 + IQR 对比图，并自动把最新一张图更新到 bench README 与本 README
+python3 plot_chart.py ../../runs/<run-id>/measurements.json ../../runs/<run-id>/chart.png --update-readme
 ```
 
 > 从 WSL 调用 Windows ADB 时加 `--adb /mnt/c/Users/EricZhang/Downloads/platform-tools/adb.exe`；多设备连接时加 `--serial <device_serial>`。

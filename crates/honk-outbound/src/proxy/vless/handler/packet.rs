@@ -141,7 +141,7 @@ impl VLessHandler {
         )?;
         let request = crate::proxy::uot::request(false, target, domain)?;
         let (stream, preparation) = self
-            .prepare_retained_carrier(runtime, uuid, header, timeout)
+            .prepare_retained_carrier(runtime, uuid, header, timeout, false)
             .await?;
         Ok((
             Arc::new(StreamUotTransport::new(
@@ -178,7 +178,7 @@ impl VLessHandler {
             header_domain,
             vless.wire_flow(),
         )?;
-        let operation = self.prepare_retained_carrier(&runtime, uuid, header, timeout);
+        let operation = self.prepare_retained_carrier(&runtime, uuid, header, timeout, false);
         let (stream, preparation) = if path == VlessUdpPath::Native {
             crate::runtime::flow_observation::request_write(std::pin::pin!(operation)).await?
         } else {

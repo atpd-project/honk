@@ -455,23 +455,30 @@ pub(super) const VISION_COMMAND_DIRECT: u8 = Terminal::Direct as u8;
 const FRAME_OVERHEAD: usize = 21;
 const FRAME_LIMIT: usize = 8192;
 
-/// Wraps `inner` for VLESS request/response framing. Plain streams defer the
-/// request header until the first write so header and first payload share one
-/// outer record (and flush it on read/flush/shutdown for server-first peers).
-/// A Vision flow sends the request and its first padded frame eagerly.
+/// Wraps `inner` for VLESS request/response framing. When `defer_header` is
+/// true, plain streams defer the request header until the first write so header
+/// and first payload share one outer record (and flush it on
+/// read/flush/shutdown for server-first peers). UDP/UoT/mux streams and Vision
+/// flows send the request eagerly.
 pub(super) async fn start<S>(
     mut inner: S,
     header: &[u8],
     vision: Option<[u8; 16]>,
+    defer_header: bool,
 ) -> io::Result<Box<dyn AsyncReadWrite>>
 where
     S: AsyncReadWrite + DirectIo + 'static,
 {
     let Some(uuid) = vision else {
-        return Ok(Box::new(ResponseHeaderStrip::with_request_header(
-            inner,
-            header.to_vec(),
-        )));
+        if defer_header {
+            return Ok(Box::new(ResponseHeaderStrip::with_request_header(
+                inner,
+                header.to_vec(),
+            )));
+        }
+        inner.write_all(header).await?;
+        inner.flush().await?;
+        return Ok(Box::new(ResponseHeaderStrip::new(inner)));
     };
     inner.write_all(&vision_request(header, uuid)).await?;
     inner.flush().await?;

@@ -356,7 +356,7 @@ pub(super) async fn boundary(
                 Err(error) if !public || carries_credential(&request) => {
                     tracing::warn!(
                         method = %method,
-                        path,
+                        path = request.uri().path(),
                         has_auth = request.headers().contains_key("authorization"),
                         anonymous = state.security.anonymous(),
                         "native_api: authentication failed"

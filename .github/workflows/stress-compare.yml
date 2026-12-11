@@ -37,7 +37,7 @@ on:
         description: Release tag of atpd-project/shoes (ignored if shoes_ref is set)
         required: false
         type: string
-        default: "v0.4.6"
+        default: "v0.4.8"
       shoes_ref:
         description: Optional branch/tag/commit of atpd-project/shoes to build from source instead of downloading release .deb
         required: false

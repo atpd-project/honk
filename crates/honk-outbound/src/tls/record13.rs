@@ -837,7 +837,9 @@ impl<S> Tls13RecordStream<S> {
             if out.remaining() >= ct_len {
                 use foreign_types::ForeignTypeRef as _;
 
-                let dst_ptr = out.unfilled_mut().as_mut_ptr().cast::<u8>();
+                // SAFETY: we only write initialized decrypted bytes into the
+                // unfilled prefix via BoringSSL and never de-initialize bytes.
+                let dst_ptr = unsafe { out.unfilled_mut() }.as_mut_ptr().cast::<u8>();
                 // SAFETY: `dst_ptr` points to at least `ct_len` writable bytes
                 // inside `out` and does not alias `self.recv_buf`, `nonce`, or `hdr`.
                 let ok = unsafe {

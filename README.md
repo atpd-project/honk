@@ -4,6 +4,7 @@ Archived GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`, `stre
 
 | Run ID | Date (UTC+8) | Upstream | Kernel | Binary | Direct 1s/8s (Gbps) | Direct KA (RPS) | VLESS+TLS 1s/8s | SS AEAD 1s/8s | Snell v6 1s/8s | Direct HWM (MiB) | Report |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `48698415872` | `2026-12-11 10:51` | `shoes` | `7.0.0-1018-aws` | 30.38 MiB | 50.07 / 120.76 | 211829 | 10.11 / 18.72 | 12.16 / 19.66 | 12.41 / 17.57 | 47.9 | [summary](runs/48698415872/summary.md) |
 | `48694594962` | `2026-12-11 10:22` | `shoes` | `7.0.0-1018-aws` | 30.38 MiB | 50.96 / 121.24 | 214185 | 9.83 / 17.75 | 12.00 / 20.07 | 11.64 / 17.24 | 42.2 | [summary](runs/48694594962/summary.md) |
 | `48687797015` | `2026-12-11 09:09` | `shoes` | `7.0.0-1018-aws` | 30.37 MiB | 49.95 / 122.08 | 216225 | 9.79 / 18.10 | 12.20 / 21.44 | 12.51 / 18.05 | 43.9 | [summary](runs/48687797015/summary.md) |
 | `48318012617` | `2026-12-09 22:19` | `shoes` | `7.0.0-1018-aws` | 30.28 MiB | 50.05 / 122.00 | 218595 | 10.46 / 21.10 | 15.44 / 25.83 | 13.20 / 22.09 | 44.0 | [summary](runs/48318012617/summary.md) |

@@ -2,9 +2,9 @@
 //! the process bypass mark before routing or over a stream the caller dialed.
 
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 
+use boring::ssl::{SslConnector, SslMethod};
 use http::header::{
     ACCEPT_ENCODING, AUTHORIZATION, CONNECTION, CONTENT_ENCODING, HOST, LOCATION,
     PROXY_AUTHORIZATION,
@@ -12,7 +12,6 @@ use http::header::{
 use hyper::body::{Body as _, Incoming};
 use hyper_util::rt::TokioIo;
 use tokio::time::{Instant, timeout_at};
-use tokio_rustls::{TlsConnector, rustls};
 
 use crate::proxy::AsyncReadWrite;
 
@@ -101,38 +100,32 @@ impl ResponseBody {
 /// reqwest has no socket-mark hook; keep Hyper's framing on our marked dialer.
 pub(crate) struct Client {
     /// `None` only for [`Client::plain`], which never dials `https`.
-    tls: Option<TlsConnector>,
+    tls: Option<SslConnector>,
 }
 
 impl Client {
     /// Fallible where `reqwest::Client::new` panics: a TLS setup failure must
     /// fail the download, not the task running it.
     pub(crate) fn new() -> anyhow::Result<Self> {
-        let provider = rustls::crypto::CryptoProvider::get_default()
-            .cloned()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
-        let builder = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?;
+        let mut builder = SslConnector::builder(SslMethod::tls())?;
+        builder.set_alpn_protos(b"\x08http/1.1")?;
         #[cfg(target_os = "android")]
-        let builder = {
-            // Standalone Android binaries have no JVM/Context for rustls-platform-verifier's
-            // JNI verifier; load the bundled WebPKI root CAs directly instead.
-            let mut roots = rustls::RootCertStore::empty();
-            let (valid, _) = roots.add_parsable_certificates(
-                webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned(),
-            );
+        {
+            // Standalone Android binaries have no system CA bundle at OpenSSL's
+            // default paths; load the bundled WebPKI root CAs directly instead.
+            let mut store = boring::x509::store::X509StoreBuilder::new()?;
+            let mut valid = 0usize;
+            for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+                if let Ok(cert) = boring::x509::X509::from_der(der.as_ref()) {
+                    store.add_cert(cert)?;
+                    valid += 1;
+                }
+            }
             anyhow::ensure!(valid > 0, "no WebPKI root certificates loaded");
-            builder.with_root_certificates(roots)
-        };
-        #[cfg(not(target_os = "android"))]
-        let builder = {
-            use rustls_platform_verifier::BuilderVerifierExt;
-            builder.with_platform_verifier()?
-        };
-        let mut config = builder.with_no_client_auth();
-        config.alpn_protocols.push(b"http/1.1".to_vec());
+            builder.set_cert_store(store.build());
+        }
         Ok(Self {
-            tls: Some(TlsConnector::from(Arc::new(config))),
+            tls: Some(builder.build()),
         })
     }
 
@@ -142,9 +135,9 @@ impl Client {
     }
 
     #[cfg(all(test, feature = "clash-api"))]
-    pub(crate) fn with_tls(config: rustls::ClientConfig) -> Self {
+    pub(crate) fn with_tls(connector: SslConnector) -> Self {
         Self {
-            tls: Some(TlsConnector::from(Arc::new(config))),
+            tls: Some(connector),
         }
     }
 
@@ -169,15 +162,19 @@ impl Client {
             Some("https") => {
                 let host = uri
                     .host()
-                    .ok_or_else(|| anyhow::anyhow!("HTTPS URL has no host"))?;
-                let name = rustls::pki_types::ServerName::try_from(
-                    host.trim_matches(['[', ']']).to_owned(),
-                )?;
+                    .ok_or_else(|| anyhow::anyhow!("HTTPS URL has no host"))?
+                    .trim_matches(['[', ']']);
                 let tls = self
                     .tls
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("HTTPS needs a TLS client"))?;
-                Ok(Box::new(tls.connect(name, stream).await?))
+                let mut config = tls.configure()?;
+                config.set_use_server_name_indication(host.parse::<std::net::IpAddr>().is_err());
+                config.set_verify_hostname(true);
+                let connected = tokio_boring::connect(config, host, stream)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("TLS handshake failed: {error}"))?;
+                Ok(Box::new(connected))
             }
             Some("http") => Ok(stream),
             _ => anyhow::bail!("unsupported HTTP URL scheme"),

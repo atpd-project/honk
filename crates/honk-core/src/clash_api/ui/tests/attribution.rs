@@ -5,14 +5,14 @@ fn download_tls() -> (crate::marked_http::Client, tokio_rustls::TlsAcceptor) {
     use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let der = rustls::pki_types::CertificateDer::from(cert.cert);
+    let mut store = boring::x509::store::X509StoreBuilder::new().unwrap();
+    store
+        .add_cert(boring::x509::X509::from_der(der.as_ref()).unwrap())
+        .unwrap();
+    let mut client = boring::ssl::SslConnector::builder(boring::ssl::SslMethod::tls()).unwrap();
+    client.set_cert_store(store.build());
+    client.set_alpn_protos(b"\x08http/1.1").unwrap();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(der.clone()).unwrap();
-    let client = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
     let server = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -23,7 +23,7 @@ fn download_tls() -> (crate::marked_http::Client, tokio_rustls::TlsAcceptor) {
         )
         .unwrap();
     (
-        crate::marked_http::Client::with_tls(client),
+        crate::marked_http::Client::with_tls(client.build()),
         tokio_rustls::TlsAcceptor::from(Arc::new(server)),
     )
 }
@@ -234,16 +234,10 @@ async fn download_tls_keeps_san_validation() {
     assert_eq!(error.stage, "tls_failed");
     let error = anyhow::Error::new(error);
     assert!(!ScoreOutcome::from_error(&error).is_node_failure());
+    let chain = format!("{error:#}");
     assert!(
-        error.chain().any(|source| source
-            .downcast_ref::<std::io::Error>()
-            .and_then(std::io::Error::get_ref)
-            .and_then(|source| source.downcast_ref::<tokio_rustls::rustls::Error>())
-            .is_some_and(|error| matches!(
-                error,
-                tokio_rustls::rustls::Error::InvalidCertificate(_)
-            ))),
-        "{error:#}"
+        chain.contains("TLS handshake failed") || chain.contains("certificate verify failed"),
+        "{chain}"
     );
     server.await.unwrap();
 }

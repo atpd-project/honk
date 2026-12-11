@@ -432,6 +432,20 @@ impl EventHub {
             .collect()
     }
 
+    pub(super) fn snapshot_logs(&self, max_level: u8, limit: usize) -> Vec<serde_json::Value> {
+        let state = self.state.lock();
+        let mut out: Vec<serde_json::Value> = state
+            .records
+            .iter()
+            .rev()
+            .filter(|r| r.logs.is_some_and(|(lvl, _)| lvl <= max_level))
+            .take(limit)
+            .filter_map(|r| serde_json::from_slice(&r.payload).ok())
+            .collect();
+        out.reverse();
+        out
+    }
+
     pub(super) fn capture_epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
     }

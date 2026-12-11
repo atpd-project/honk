@@ -193,8 +193,13 @@ impl Security {
             .and_then(|value| parse_native_authority(value, 80))
             .filter(|authority| self.host_allowed(authority))
             .ok_or_else(|| {
+                let raw_host = headers
+                    .get("host")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
                 tracing::warn!(
-                    host = ?headers.get("host").and_then(|v| v.to_str().ok()),
+                    status = 403u64,
+                    domain = raw_host,
                     "native_api: rejected disallowed Host header"
                 );
                 forbidden(request_id)
@@ -207,9 +212,10 @@ impl Security {
                 .and_then(parse_native_origin)
                 .is_some_and(|origin| self.origin_allowed(&origin, &authority));
             if !allowed {
+                let raw_origin = origin.to_str().unwrap_or("");
                 tracing::warn!(
-                    origin = ?origin.to_str().ok(),
-                    host = %authority.0,
+                    status = 403u64,
+                    domain = raw_origin,
                     "native_api: rejected Origin not in allow_origins"
                 );
                 return Err(forbidden(request_id));
@@ -222,8 +228,8 @@ impl Security {
                 let site = site.to_str().map_err(|_| forbidden(request_id))?;
                 if site.eq_ignore_ascii_case("cross-site") {
                     tracing::warn!(
-                        sec_fetch_site = site,
-                        host = %authority.0,
+                        status = 403u64,
+                        domain = authority.0.as_str(),
                         "native_api: rejected cross-site request without allowed Origin"
                     );
                     return Err(forbidden(request_id));
@@ -355,10 +361,8 @@ pub(super) async fn boundary(
                 }
                 Err(error) if !public || carries_credential(&request) => {
                     tracing::warn!(
-                        method = %method,
-                        path = request.uri().path(),
-                        has_auth = request.headers().contains_key("authorization"),
-                        anonymous = state.security.anonymous(),
+                        status = 401u64,
+                        domain = request.uri().path(),
                         "native_api: authentication failed"
                     );
                     return Err(error);

@@ -116,6 +116,14 @@ impl LogStore {
         tracing::callsite::rebuild_interest_cache();
     }
 
+    pub(super) fn snapshot(&self, level: Option<&str>, limit: usize) -> Vec<Value> {
+        if !self.allowed || self.stopped.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let max_level = level.and_then(level_number).unwrap_or(5);
+        self.hub.snapshot_logs(max_level, limit.clamp(1, MAX_RECORDS))
+    }
+
     pub(crate) fn capability(&self) -> Value {
         json!({
             "available": self.allowed && !self.stopped.load(Ordering::Acquire),
@@ -475,6 +483,16 @@ fn audited_message(message: &str) -> Option<&'static str> {
         "UDP connection routed" => Some("UDP connection routed"),
         "native API listener ready" => Some("native API listener ready"),
         "native HTTP request" => Some("native HTTP request"),
+        "native_api: rejected disallowed Host header" => {
+            Some("native_api: rejected disallowed Host header")
+        }
+        "native_api: rejected Origin not in allow_origins" => {
+            Some("native_api: rejected Origin not in allow_origins")
+        }
+        "native_api: rejected cross-site request without allowed Origin" => {
+            Some("native_api: rejected cross-site request without allowed Origin")
+        }
+        "native_api: authentication failed" => Some("native_api: authentication failed"),
         _ => None,
     }
 }
@@ -498,7 +516,14 @@ impl Projection {
             "honk_core" => message == "native API listener ready",
             // Only the refused-write line: other request lines stay withheld.
             "honk_core::native_api::security" => {
-                message == "native HTTP request" && self.reason.is_some()
+                (message == "native HTTP request" && self.reason.is_some())
+                    || matches!(
+                        message,
+                        "native_api: rejected disallowed Host header"
+                            | "native_api: rejected Origin not in allow_origins"
+                            | "native_api: rejected cross-site request without allowed Origin"
+                            | "native_api: authentication failed"
+                    )
             }
             "honk_core::control::connection::tcp" => message == "TCP connection routed",
             "honk_core::control::connection::udp" => message == "UDP connection routed",

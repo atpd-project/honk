@@ -282,11 +282,14 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "get_logs",
-        description: "Fetch recent honk core logs.",
+        description: "Fetch recent honk core logs (newest last) from the in-memory ring buffer.",
         schema: || {
             json!({
                 "type": "object",
-                "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "level": { "type": "string", "enum": ["error", "warn", "info", "debug", "trace"] }
+                }
             })
         },
     },
@@ -546,11 +549,17 @@ async fn dispatch_tool(
                 .await
         }
         "get_logs" => {
-            let mut path = "/api/v1/logs".to_owned();
-            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                path.push_str(&format!("?limit={}", limit.clamp(1, 500)));
-            }
-            call_internal(state, req_id, Method::GET, &path, None).await
+            let level = args.get("level").and_then(Value::as_str);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            let entries = state.logs.snapshot(level, limit);
+            Ok(json!({
+                "count": entries.len(),
+                "logs": entries,
+            }))
         }
         "get_config" => {
             let mut meta = call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;

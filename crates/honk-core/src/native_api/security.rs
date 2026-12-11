@@ -204,7 +204,7 @@ impl Security {
                 return Err(forbidden(request_id));
             }
         }
-        if self.anonymous {
+        if self.anonymous && origin.is_none() {
             let site =
                 single_header(headers, "sec-fetch-site").map_err(|()| forbidden(request_id))?;
             if let Some(site) = site {
@@ -391,6 +391,12 @@ pub(super) async fn boundary(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static("Location, Retry-After, ETag"),
         );
+        if method == Method::OPTIONS {
+            response.headers_mut().insert(
+                header::HeaderName::from_static("access-control-allow-private-network"),
+                HeaderValue::from_static("true"),
+            );
+        }
     }
     if method == Method::HEAD {
         if !response.headers().contains_key(header::CONTENT_LENGTH)

@@ -75,6 +75,7 @@ jobs:
           python3 ci/nfqueue-bench.py \
             --honk-bin "$PWD/target/release/honk-core" \
             --ebpf-obj "$PWD/crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf" \
+            --shoes-bin /opt/bench/bin/shoes \
             --out-dir "$PWD/target/nfqueue-bench" \
             --duration "${{ inputs.duration }}"
           cat "$PWD/target/nfqueue-bench/summary.md" >> "$GITHUB_STEP_SUMMARY"

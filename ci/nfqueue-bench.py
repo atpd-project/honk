@@ -1,38 +1,43 @@
 #!/usr/bin/env python3
-"""Linux NFQUEUE 320 A/B benchmark (nfqueue_enable: true vs false).
+"""Linux NFQUEUE 320 A/B benchmark across Direct, SS AEAD UDP, and Hysteria2 UDP.
 
-Sets up an isolated 3-netns LAN -> honk -> WAN gateway topology and measures
-ambiguous LAN-forwarded UDP performance under `domain(...) -> proxy` + `fallback: direct`:
-  1. First-packet delivery rate & RTT P50/P95/P99 across 1,000 new UDP flows
-  2. High-concurrency ambiguous UDP new-flow rate (UDP CPS, 8 workers)
-  3. Steady-state 64B UDP echo PPS & P99 after verdict
-  4. Steady-state 1200B QUIC-like UDP throughput (iperf3 -u) + CPU% + Peak HWM
-  5. Real NFQUEUE 320 proof (nftables table counters + honk /stats)
+Sets up an isolated 3-netns LAN -> honk -> WAN gateway topology with `/opt/bench/bin/shoes`
+as upstream proxy server and measures ambiguous LAN-forwarded UDP performance under
+`nfqueue_enable: true` vs `nfqueue_enable: false`:
+  - direct:   `domain(suffix: example.invalid) -> proxy; fallback: direct`
+  - ss_aead:  `domain(suffix: example.invalid) -> direct; dip(203.0.113.10/32) -> proxy`
+  - hy2:      `domain(suffix: example.invalid) -> direct; dip(203.0.113.10/32) -> proxy`
+
+For each scenario, measures:
+  1. First-packet delivery rate & RTT P50/P95/P99 across 200 new ambiguous UDP flows
+  2. High-concurrency ambiguous UDP CPS (8 workers)
+  3. Steady-state 64B UDP Echo PPS & P50/P99
+  4. Steady-state 1200B QUIC-like UDP bidirectional throughput (Mbps) & loss%
+  5. honk-core CPU% and Peak HWM / RSS
 """
 
 import argparse
-import concurrent.futures
+import base64
 import json
 import os
-import re
 import shutil
 import signal
-import socket
-import statistics
 import subprocess
-import sys
 import tempfile
-import threading
 import time
-import urllib.request
 from pathlib import Path
 
 NS_LAN = "nfq_lan"
 NS_PROXY = "nfq_proxy"
 NS_WAN = "nfq_wan"
+UPSTREAM_IP = "10.221.0.2"
 TARGET_IP = "203.0.113.10"
 ECHO_PORT = 19001
-IPERF_PORT = 19002
+SS_PORT = 18388
+HY2_PORT = 18443
+SS_METHOD = "aes-128-gcm"
+SS_PASSWORD = "honk-nfqueue-bench-ss-pass"
+HY2_PASSWORD = "honk-nfqueue-bench-hy2-pass"
 
 
 def run(cmd, check=True, capture=False, timeout=None):
@@ -85,17 +90,115 @@ def setup_topology():
     ns_exec(NS_PROXY, ["sysctl", "-q", "-w", "net.ipv4.conf.p_lan0.rp_filter=0"])
     ns_exec(NS_PROXY, ["sysctl", "-q", "-w", "net.ipv4.conf.p_wan0.rp_filter=0"])
 
-    ns_exec(NS_WAN, ["ip", "addr", "add", "10.221.0.2/24", "dev", "nfq_wan0"])
+    ns_exec(NS_WAN, ["ip", "addr", "add", f"{UPSTREAM_IP}/24", "dev", "nfq_wan0"])
     ns_exec(NS_WAN, ["ip", "addr", "add", f"{TARGET_IP}/32", "dev", "lo"])
     ns_exec(NS_WAN, ["ip", "link", "set", "nfq_wan0", "up"])
     ns_exec(NS_WAN, ["ip", "route", "add", "10.220.0.0/24", "via", "10.221.0.1"])
 
-    # Disable offloads on veth if needed for clean checksum/nfqueue behavior; keep GSO/GRO enabled
     ns_exec(NS_LAN, ["ping", "-c", "1", "-W", "2", TARGET_IP], capture=True)
 
 
-def write_honk_config(cfg_path: Path, data_dir: Path, nfqueue_enable: bool):
+def generate_tls_cert(workdir: Path):
+    cert = workdir / "bench.crt"
+    key = workdir / "bench.key"
+    run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "7",
+            "-nodes",
+            "-subj",
+            "/CN=bench.internal",
+            "-addext",
+            "subjectAltName=DNS:bench.internal,IP:10.221.0.2",
+        ],
+        capture=True,
+    )
+    return cert, key
+
+
+def start_shoes_upstream(shoes_bin: Path, workdir: Path):
+    cert, key = generate_tls_cert(workdir)
+    cfg = workdir / "shoes_nfq.yaml"
+    cfg.write_text(
+        f'- address: "{UPSTREAM_IP}:{SS_PORT}"\n'
+        f'  protocol:\n'
+        f'    type: shadowsocks\n'
+        f'    cipher: "{SS_METHOD}"\n'
+        f'    password: "{SS_PASSWORD}"\n'
+        f'    udp_enabled: true\n'
+        f'  rules:\n'
+        f'    - mask: 0.0.0.0/0\n'
+        f'      action: allow\n'
+        f'      client_chain: direct\n\n'
+        f'- address: "{UPSTREAM_IP}:{HY2_PORT}"\n'
+        f'  transport: quic\n'
+        f'  protocol:\n'
+        f'    type: hysteria2\n'
+        f'    password: "{HY2_PASSWORD}"\n'
+        f'    udp_enabled: true\n'
+        f'  quic_settings:\n'
+        f'    cert: "{cert}"\n'
+        f'    key: "{key}"\n'
+        f'    alpn_protocols: h3\n'
+        f'  rules:\n'
+        f'    - mask: 0.0.0.0/0\n'
+        f'      action: allow\n'
+        f'      client_chain: direct\n'
+    )
+    log = (workdir / "shoes.log").open("w")
+    proc = subprocess.Popen(
+        ["ip", "netns", "exec", NS_WAN, str(shoes_bin), str(cfg)],
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+    time.sleep(0.8)
+    if proc.poll() is not None:
+        log.close()
+        raise RuntimeError(f"shoes exited early:\n{(workdir / 'shoes.log').read_text()}")
+    return proc, log
+
+
+def write_honk_config(cfg_path: Path, data_dir: Path, proto: str, nfqueue_enable: bool):
     val = "true" if nfqueue_enable else "false"
+    ss_cred = base64.b64encode(f"{SS_METHOD}:{SS_PASSWORD}".encode()).decode()
+
+    if proto == "direct":
+        node_block = "node {\n    dummy: 'socks5://127.0.0.1:1'\n}\n"
+        routing_block = f"""routing {{
+    dip({UPSTREAM_IP}/32) -> direct(must)
+    domain(suffix: example.invalid) -> proxy
+    fallback: direct
+}}"""
+    elif proto == "ss_aead":
+        node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT}#ss_node'\n}}\n"
+        routing_block = f"""routing {{
+    dip({UPSTREAM_IP}/32) -> direct(must)
+    domain(suffix: example.invalid) -> direct
+    dip({TARGET_IP}/32) -> proxy
+    fallback: direct
+}}"""
+    elif proto == "hy2":
+        node_block = f"node {{\n    hy2_node: 'hysteria2://{HY2_PASSWORD}@{UPSTREAM_IP}:{HY2_PORT}?sni=bench.internal&insecure=1#hy2_node'\n}}\n"
+        routing_block = f"""routing {{
+    dip({UPSTREAM_IP}/32) -> direct(must)
+    domain(suffix: example.invalid) -> direct
+    dip({TARGET_IP}/32) -> proxy
+    fallback: direct
+}}"""
+    else:
+        raise ValueError(f"unknown proto: {proto}")
+
     cfg_path.write_text(
         f"""global {{
     lan_interface: p_lan0
@@ -110,26 +213,21 @@ def write_honk_config(cfg_path: Path, data_dir: Path, nfqueue_enable: bool):
     preconnect_node_count: 0
 }}
 
-experimental {{
-    clash_api {{
-        external_controller: '127.0.0.1:9090'
-    }}
-}}
-
-node {{
-    dummy: 'socks5://127.0.0.1:1'
-}}
-
+{node_block}
 group {{
     proxy {{
-        filter: name(dummy)
         policy: fixed(0)
     }}
 }}
 
-routing {{
-    domain(suffix: example.invalid) -> proxy
-    fallback: direct
+{routing_block}
+
+experimental {{
+    clash_api {{
+        external_controller: '127.0.0.1:9090'
+        secret: ''
+        default_mode: 'Rule'
+    }}
 }}
 """
     )
@@ -139,7 +237,7 @@ def wait_honk_ready(honk_proc=None, log_path: Path = None, timeout_s=15.0):
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if honk_proc is not None and honk_proc.poll() is not None:
-            tail = log_path.read_text(errors="replace")[-2000:] if log_path and log_path.exists() else ""
+            tail = log_path.read_text()[-1500:] if log_path and log_path.exists() else ""
             raise RuntimeError(f"honk exited early (rc={honk_proc.returncode}):\n{tail}")
         res = ns_exec(
             NS_PROXY,
@@ -150,8 +248,8 @@ def wait_honk_ready(honk_proc=None, log_path: Path = None, timeout_s=15.0):
         if res.returncode == 0:
             return
         time.sleep(0.1)
-    tail = log_path.read_text(errors="replace")[-2000:] if log_path and log_path.exists() else ""
-    raise RuntimeError(f"honk clash_api did not become ready within timeout:\n{tail}")
+    tail = log_path.read_text()[-1500:] if log_path and log_path.exists() else ""
+    raise RuntimeError(f"honk clash_api did not become ready:\n{tail}")
 
 
 def read_proc_stats(pid: int):
@@ -174,29 +272,14 @@ def read_proc_stats(pid: int):
     return hwm_mib, rss_mib, cpu_ticks
 
 
-def fetch_honk_stats():
-    res = ns_exec(
-        NS_PROXY,
-        ["curl", "-fsS", "http://127.0.0.1:9090/stats"],
-        check=False,
-        capture=True,
-    )
-    if res.returncode == 0 and res.stdout:
-        try:
-            return json.loads(res.stdout)
-        except json.JSONDecodeError:
-            pass
-    return {}
-
-
-def fetch_nft_nfqueue_summary():
+def fetch_nft_nfqueue_present():
     res = ns_exec(
         NS_PROXY,
         ["nft", "list", "table", "inet", "honk_nfqueue"],
         check=False,
         capture=True,
     )
-    return res.stdout.strip() if res.returncode == 0 else "(not installed)"
+    return res.returncode == 0 and "honk_nfqueue" in (res.stdout or "")
 
 
 UDP_ECHO_SCRIPT = r"""
@@ -213,14 +296,14 @@ while True:
 """
 
 UDP_FIRST_PKT_SCRIPT = r"""
-import json, socket, statistics, sys, time
+import json, socket, sys, time
 target_ip, port, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 payload = b"nfq-first-pkt-" + b"x" * 50
 ok = 0
 rtts = []
 for i in range(count):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(0.05)
+    s.settimeout(0.08)
     t0 = time.perf_counter()
     try:
         s.sendto(payload, (target_ip, port))
@@ -235,10 +318,7 @@ for i in range(count):
         s.close()
 rtts.sort()
 def pct(p):
-    if not rtts:
-        return 0.0
-    idx = min(len(rtts) - 1, int(len(rtts) * p))
-    return round(rtts[idx], 3)
+    return round(rtts[min(len(rtts) - 1, int(len(rtts) * p))], 3) if rtts else 0.0
 print(json.dumps({
     "sent": count,
     "delivered": ok,
@@ -261,7 +341,7 @@ def worker():
     rtts = []
     while time.monotonic() < deadline:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.05)
+        s.settimeout(0.08)
         t0 = time.perf_counter()
         try:
             s.sendto(payload, (target_ip, port))
@@ -300,99 +380,78 @@ print(json.dumps({
 
 UDP_STEADY_SCRIPT = r"""
 import concurrent.futures, json, socket, sys, time
-target_ip, port, workers, duration = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
-payload = b"nfq-steady-" + b"b" * 53
+target_ip, port, pkt_size, workers, duration = (
+    sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5])
+)
+payload = (b"nfq-steady-" + b"b" * pkt_size)[:pkt_size]
 deadline = time.monotonic() + duration
 
 def worker():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(0.05)
-    # Warm up first packet so verdict completes before steady-state loop.
+    s.settimeout(0.08)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+    # Warm up first packet so verdict completes before steady-state measurement.
     try:
         s.sendto(payload, (target_ip, port))
-        s.recvfrom(2048)
+        s.recvfrom(4096)
     except OSError:
         pass
     ok = 0
+    drops = 0
     rtts = []
     while time.monotonic() < deadline:
         t0 = time.perf_counter()
         try:
             s.sendto(payload, (target_ip, port))
-            data, _ = s.recvfrom(2048)
+            data, _ = s.recvfrom(4096)
             dt_ms = (time.perf_counter() - t0) * 1000.0
             if len(data) == len(payload):
                 ok += 1
                 if len(rtts) < 5000:
                     rtts.append(dt_ms)
+            else:
+                drops += 1
         except OSError:
-            pass
+            drops += 1
     s.close()
-    return ok, rtts
+    return ok, drops, rtts
 
 t_start = time.perf_counter()
 with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
     results = list(ex.map(lambda _: worker(), range(workers)))
 elapsed = time.perf_counter() - t_start
 total_ok = sum(r[0] for r in results)
-rtts = sorted(x for r in results for x in r[1])
+total_drops = sum(r[1] for r in results)
+rtts = sorted(x for r in results for x in r[2])
 def pct(p):
     return round(rtts[min(len(rtts) - 1, int(len(rtts) * p))], 3) if rtts else 0.0
+pps = total_ok / elapsed
+# Bidirectional echo moves pkt_size * 2 bytes per round-trip
+mbps = (total_ok * pkt_size * 2 * 8) / elapsed / 1e6
+loss_pct = (total_drops * 100.0 / (total_ok + total_drops)) if (total_ok + total_drops) else 100.0
 print(json.dumps({
-    "pps": round(total_ok / elapsed, 1),
+    "pps": round(pps, 1),
+    "mbps": round(mbps, 1),
+    "loss_pct": round(loss_pct, 2),
     "p50_ms": pct(0.50),
     "p99_ms": pct(0.99),
 }))
 """
 
 
-def run_iperf_udp(duration: int):
-    res = ns_exec(
-        NS_LAN,
-        [
-            "iperf3",
-            "-c",
-            TARGET_IP,
-            "-p",
-            str(IPERF_PORT),
-            "-u",
-            "-b",
-            "0",
-            "-l",
-            "1200",
-            "-t",
-            str(duration),
-            "-J",
-        ],
-        check=False,
-        capture=True,
-        timeout=duration + 25,
-    )
-    if res.returncode != 0:
-        return {"mbps": 0.0, "loss_pct": 100.0, "error": (res.stdout or "")[-300:]}
-    try:
-        data = json.loads(res.stdout)
-        end = data.get("end", {})
-        sum_recv = end.get("sum_received") or end.get("sum") or {}
-        mbps = round(float(sum_recv.get("bits_per_second", 0.0)) / 1e6, 1)
-        loss_pct = round(float(sum_recv.get("lost_percent", 0.0)), 2)
-        return {"mbps": mbps, "loss_pct": loss_pct}
-    except Exception as e:
-        return {"mbps": 0.0, "loss_pct": 100.0, "error": str(e)}
-
-
-def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: int, out_dir: Path):
-    mode_name = "nfqueue_on" if nfqueue_enable else "nfqueue_off"
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f"honk_{mode_name}_"))
+def bench_scenario(
+    honk_bin: Path, ebpf_obj: Path, proto: str, nfqueue_enable: bool, duration: int, out_dir: Path
+):
+    tag = f"{proto}_{'nfq_on' if nfqueue_enable else 'nfq_off'}"
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"honk_{tag}_"))
     cfg_path = tmp_dir / "config.dae"
     data_dir = tmp_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    write_honk_config(cfg_path, data_dir, nfqueue_enable)
+    write_honk_config(cfg_path, data_dir, proto, nfqueue_enable)
 
-    pin_dir = Path(f"/sys/fs/bpf/nfq_bench_{mode_name}")
-    shutil.rmtree(pin_dir, ignore_errors=True)
-    pin_dir.mkdir(parents=True, exist_ok=True)
-    log_path = out_dir / f"{mode_name}.log"
+    pin_dir = Path(f"/sys/fs/bpf/nfq_bench_{tag}")
+    log_path = out_dir / f"{tag}.log"
     log_file = log_path.open("w")
     env = os.environ.copy()
     env["HONK_EBPF_OBJECT"] = str(ebpf_obj)
@@ -417,16 +476,14 @@ def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: i
         _, _, cpu0 = read_proc_stats(honk_proc.pid)
         t0 = time.monotonic()
 
-        # 1. First-packet delivery & RTT across 1,000 new ambiguous LAN UDP flows
         r_first = ns_exec(
             NS_LAN,
             ["python3", "-c", UDP_FIRST_PKT_SCRIPT, TARGET_IP, str(ECHO_PORT), "200"],
             capture=True,
-            timeout=120,
+            timeout=90,
         )
         first_pkt = json.loads(r_first.stdout)
 
-        # 2. High-concurrency ambiguous UDP CPS (8 workers)
         r_cps = ns_exec(
             NS_LAN,
             ["python3", "-c", UDP_CPS_SCRIPT, TARGET_IP, str(ECHO_PORT), "8", str(duration)],
@@ -435,45 +492,45 @@ def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: i
         )
         udp_cps = json.loads(r_cps.stdout)
 
-        # 3. Steady-state 64B UDP echo (8 workers)
-        r_steady = ns_exec(
+        r_64 = ns_exec(
             NS_LAN,
-            ["python3", "-c", UDP_STEADY_SCRIPT, TARGET_IP, str(ECHO_PORT), "8", str(duration)],
+            ["python3", "-c", UDP_STEADY_SCRIPT, TARGET_IP, str(ECHO_PORT), "64", "8", str(duration)],
             capture=True,
             timeout=duration + 30,
         )
-        udp_steady = json.loads(r_steady.stdout)
+        udp_64 = json.loads(r_64.stdout)
 
-        # 4. Steady-state 1200B QUIC-like UDP throughput
-        _, _, cpu_iperf0 = read_proc_stats(honk_proc.pid)
-        t_iperf0 = time.monotonic()
-        udp_1200 = run_iperf_udp(duration)
-        hwm_mib, rss_mib, cpu_iperf1 = read_proc_stats(honk_proc.pid)
-        iperf_cpu_pct = round(
-            ((cpu_iperf1 - cpu_iperf0) / clk_tck) / max(0.1, time.monotonic() - t_iperf0) * 100.0,
-            1,
+        _, _, cpu_b0 = read_proc_stats(honk_proc.pid)
+        t_b0 = time.monotonic()
+        r_1200 = ns_exec(
+            NS_LAN,
+            ["python3", "-c", UDP_STEADY_SCRIPT, TARGET_IP, str(ECHO_PORT), "1200", "8", str(duration)],
+            capture=True,
+            timeout=duration + 30,
         )
-        total_cpu_pct = round(
-            ((cpu_iperf1 - cpu0) / clk_tck) / max(0.1, time.monotonic() - t0) * 100.0,
-            1,
-        )
+        udp_1200 = json.loads(r_1200.stdout)
+        hwm_mib, rss_mib, cpu_b1 = read_proc_stats(honk_proc.pid)
 
-        stats = fetch_honk_stats()
-        nft_table = fetch_nft_nfqueue_summary()
+        bulk_cpu_pct = round(
+            ((cpu_b1 - cpu_b0) / clk_tck) / max(0.1, time.monotonic() - t_b0) * 100.0, 1
+        )
+        overall_cpu_pct = round(
+            ((cpu_b1 - cpu0) / clk_tck) / max(0.1, time.monotonic() - t0) * 100.0, 1
+        )
 
         return {
-            "mode": mode_name,
+            "tag": tag,
+            "proto": proto,
             "nfqueue_enable": nfqueue_enable,
             "first_packet": first_pkt,
             "udp_cps": udp_cps,
-            "udp_steady_64b": udp_steady,
+            "udp_64b": udp_64,
             "udp_1200b": udp_1200,
-            "iperf_honk_cpu_pct": iperf_cpu_pct,
-            "overall_honk_cpu_pct": total_cpu_pct,
+            "bulk_cpu_pct": bulk_cpu_pct,
+            "overall_cpu_pct": overall_cpu_pct,
             "peak_hwm_mib": round(hwm_mib, 1),
             "rss_mib": round(rss_mib, 1),
-            "nfqueue_stats": stats.get("nfqueue") or stats.get("udp_nfqueue") or {},
-            "nft_table_present": "honk_nfqueue" in nft_table,
+            "nft_table_present": fetch_nft_nfqueue_present(),
         }
     finally:
         honk_proc.send_signal(signal.SIGTERM)
@@ -484,31 +541,35 @@ def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: i
             honk_proc.wait()
         log_file.close()
         shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(pin_dir, ignore_errors=True)
 
 
-def render_summary(on: dict, off: dict, kernel: str) -> str:
+def render_summary(results: list, kernel: str) -> str:
     lines = [
-        "# Linux NFQUEUE 320 A/B Benchmark (`nfqueue_enable: true` vs `false`)",
+        "# Linux NFQUEUE 320 Multi-Protocol A/B Benchmark (`Direct` · `SS AEAD` · `Hysteria2`)",
         "",
-        f"- **Kernel**: `{kernel}` | **Topology**: `nfq_lan -> honk (p_lan0/p_wan0) -> nfq_wan`",
-        "- **Rule**: `domain(suffix: example.invalid) -> proxy; fallback: direct` (forces every new LAN UDP flow through ambiguous-UDP staging)",
+        f"- **Kernel**: `{kernel}` | **Topology**: `nfq_lan -> honk (p_lan0/p_wan0) -> nfq_wan (shoes)`",
+        "- **Ambiguous LAN UDP routing**: every scenario includes a `domain(...)` rule before fallback/target so every new LAN UDP flow enters ambiguous-UDP staging.",
         "",
-        "| Metric | `nfqueue_enable: true` (NFQUEUE 320) | `nfqueue_enable: false` (Userspace TPROXY) | Delta |",
-        "|---|---:|---:|---:|",
-        f"| **First-packet delivery (200 flows)** | {on['first_packet']['delivery_pct']:.2f}% ({on['first_packet']['delivered']}/200) | {off['first_packet']['delivery_pct']:.2f}% ({off['first_packet']['delivered']}/200) | {on['first_packet']['delivery_pct'] - off['first_packet']['delivery_pct']:+.2f}pp |",
-        f"| **First-packet RTT P50 / P95 / P99** | {on['first_packet']['p50_ms']} / {on['first_packet']['p95_ms']} / {on['first_packet']['p99_ms']} ms | {off['first_packet']['p50_ms']} / {off['first_packet']['p95_ms']} / {off['first_packet']['p99_ms']} ms | - |",
-        f"| **Ambiguous UDP CPS (8 workers)** | **{on['udp_cps']['flows_per_sec']:.1f} flows/s** (P99 {on['udp_cps']['p99_ms']} ms, drops {on['udp_cps']['flows_drop']}) | {off['udp_cps']['flows_per_sec']:.1f} flows/s (P99 {off['udp_cps']['p99_ms']} ms, drops {off['udp_cps']['flows_drop']}) | {(on['udp_cps']['flows_per_sec'] / max(1.0, off['udp_cps']['flows_per_sec']) - 1) * 100:+.1f}% |",
-        f"| **Steady-state 64B UDP Echo** | **{on['udp_steady_64b']['pps']:.1f} PPS** (P99 {on['udp_steady_64b']['p99_ms']} ms) | {off['udp_steady_64b']['pps']:.1f} PPS (P99 {off['udp_steady_64b']['p99_ms']} ms) | {(on['udp_steady_64b']['pps'] / max(1.0, off['udp_steady_64b']['pps']) - 1) * 100:+.1f}% |",
-        f"| **Steady-state 1200B UDP Throughput** | **{on['udp_1200b']['mbps']:.1f} Mbps** (loss {on['udp_1200b']['loss_pct']}%) | {off['udp_1200b']['mbps']:.1f} Mbps (loss {off['udp_1200b']['loss_pct']}%) | {(on['udp_1200b']['mbps'] / max(1.0, off['udp_1200b']['mbps']) - 1) * 100:+.1f}% |",
-        f"| **honk CPU% during 1200B UDP** | **{on['iperf_honk_cpu_pct']:.1f}%** | {off['iperf_honk_cpu_pct']:.1f}% | {on['iperf_honk_cpu_pct'] - off['iperf_honk_cpu_pct']:+.1f}pp |",
-        f"| **Peak HWM / RSS (MiB)** | **{on['peak_hwm_mib']} / {on['rss_mib']} MiB** | {off['peak_hwm_mib']} / {off['rss_mib']} MiB | {on['peak_hwm_mib'] - off['peak_hwm_mib']:+.1f} MiB |",
-        f"| **`inet honk_nfqueue` nftables active** | `{on['nft_table_present']}` | `{off['nft_table_present']}` | - |",
-        "",
-        "### NFQUEUE Verdict Stats (`/stats`)",
-        "```json",
-        json.dumps(on["nfqueue_stats"], indent=2),
-        "```",
+        "| Scenario | NFQUEUE | First-Pkt Delivery (200) | First-Pkt P50 / P99 | Ambiguous UDP CPS (8w) | 64B Steady Echo (PPS / P99) | 1200B Echo Throughput (Mbps / loss) | Bulk CPU% | Peak HWM / RSS |",
+        "|---|:---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    for r in results:
+        fp = r["first_packet"]
+        cps = r["udp_cps"]
+        u64 = r["udp_64b"]
+        u1200 = r["udp_1200b"]
+        nfq_flag = "ON (`320`)" if r["nfqueue_enable"] else "OFF"
+        lines.append(
+            f"| **{r['proto']}** | {nfq_flag} "
+            f"| {fp['delivery_pct']:.1f}% ({fp['delivered']}/{fp['sent']}) "
+            f"| {fp['p50_ms']} / {fp['p99_ms']} ms "
+            f"| {cps['flows_per_sec']:.1f} /s (P99 {cps['p99_ms']} ms) "
+            f"| {u64['pps']:.0f} PPS / {u64['p99_ms']} ms "
+            f"| **{u1200['mbps']:.1f} Mbps** ({u1200['loss_pct']}%) "
+            f"| {r['bulk_cpu_pct']:.1f}% "
+            f"| {r['peak_hwm_mib']} / {r['rss_mib']} MiB |"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -516,6 +577,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--honk-bin", required=True)
     parser.add_argument("--ebpf-obj", required=True)
+    parser.add_argument("--shoes-bin", default="/opt/bench/bin/shoes")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--duration", type=int, default=8)
     args = parser.parse_args()
@@ -529,29 +591,37 @@ def main():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    iperf_proc = subprocess.Popen(
-        ["ip", "netns", "exec", NS_WAN, "iperf3", "-s", "-p", str(IPERF_PORT)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    time.sleep(0.5)
+    shoes_proc, shoes_log = start_shoes_upstream(Path(args.shoes_bin), out_dir)
+    time.sleep(0.4)
 
+    results = []
     try:
-        res_on = bench_mode(Path(args.honk_bin), Path(args.ebpf_obj), True, args.duration, out_dir)
-        res_off = bench_mode(Path(args.honk_bin), Path(args.ebpf_obj), False, args.duration, out_dir)
+        for proto in ("direct", "ss_aead", "hy2"):
+            for nfq in (True, False):
+                results.append(
+                    bench_scenario(
+                        Path(args.honk_bin),
+                        Path(args.ebpf_obj),
+                        proto,
+                        nfq,
+                        args.duration,
+                        out_dir,
+                    )
+                )
         kernel = os.uname().release
-        report = {"kernel": kernel, "nfqueue_on": res_on, "nfqueue_off": res_off}
+        report = {"kernel": kernel, "results": results}
         (out_dir / "nfqueue-report.json").write_text(json.dumps(report, indent=2))
-        summary = render_summary(res_on, res_off, kernel)
+        summary = render_summary(results, kernel)
         (out_dir / "summary.md").write_text(summary)
         print(summary)
     finally:
-        for p in (echo_proc, iperf_proc):
+        for p in (echo_proc, shoes_proc):
             p.terminate()
             try:
                 p.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 p.kill()
+        shoes_log.close()
         cleanup_netns()
 
 

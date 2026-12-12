@@ -149,7 +149,7 @@ const DEFAULT_NAT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_ENDPOINTS: usize = 32_768;
 /// Reply sockets budgeted per endpoint: its eager primary plus a share of the
 /// process-wide foreign pool.
-pub(in crate::control) const MAX_REPLY_SOCKETS_PER_ENDPOINT: usize = 3;
+pub(in crate::control) const MAX_REPLY_SOCKETS_PER_ENDPOINT: usize = 4;
 enum EndpointTransport {
     Flow(Arc<dyn honk_outbound::proxy::PacketTransport>),
     Source(SourceEndpoint),

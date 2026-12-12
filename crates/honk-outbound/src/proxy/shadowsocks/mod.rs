@@ -1091,14 +1091,14 @@ impl SsUdpTransport {
                     iovs[i].iov_base = unsafe { base.add(off) as *mut libc::c_void };
                     iovs[i].iov_len = len;
                     msgs[i].msg_hdr.msg_iov = &mut iovs[i];
-                    msgs[i].msg_hdr.msg_iovlen = 1;
+                    msgs[i].msg_hdr.msg_iovlen = 1 as _;
                 }
                 let n = unsafe {
                     libc::sendmmsg(
                         self.socket.as_raw_fd(),
                         msgs.as_mut_ptr(),
                         remaining as _,
-                        libc::MSG_DONTWAIT,
+                        libc::MSG_DONTWAIT as _,
                     )
                 };
                 if n < 0 {

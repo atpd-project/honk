@@ -12,10 +12,10 @@ use lru::LruCache;
 
 pub(super) struct ForeignReplySockets {
     factory: Arc<dyn UdpReplySocketFactory>,
-    /// Shared with primaries. The fixed 3× endpoint budget prevents teardown
+    /// Shared with primaries. The fixed 4× endpoint budget prevents teardown
     /// overlap from doubling FDs while keeping default-NOFILE UDP capacity high.
     slots: Arc<Semaphore>,
-    /// Foreign sockets never exceed two per endpoint of capacity.
+    /// Foreign sockets never exceed three per endpoint of capacity.
     limit: usize,
     cache: Mutex<LruCache<SocketAddr, (Arc<ReplySocket>, tokio::time::Instant)>>,
 }

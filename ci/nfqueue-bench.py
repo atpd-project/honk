@@ -440,8 +440,246 @@ print(json.dumps({
 """
 
 
+
+UDP_SINK_C = r"""
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t g_stop = 0;
+static void on_sig(int s) { (void)s; g_stop = 1; }
+
+static double now_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+int main(int argc, char **argv) {
+    int port = atoi(argv[1]);
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    int rcvbuf = 16 * 1024 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    struct timeval tv = {0, 100000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(port);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        perror("bind");
+        return 1;
+    }
+
+    signal(SIGTERM, on_sig);
+    signal(SIGINT, on_sig);
+
+    enum { BATCH = 64 };
+    static unsigned char bufs[BATCH][2048];
+    struct iovec iovs[BATCH];
+    struct mmsghdr msgs[BATCH];
+    for (int i = 0; i < BATCH; i++) {
+        memset(&msgs[i], 0, sizeof(msgs[i]));
+        iovs[i].iov_base = bufs[i];
+        iovs[i].iov_len = sizeof(bufs[i]);
+        msgs[i].msg_hdr.msg_iov = &iovs[i];
+        msgs[i].msg_hdr.msg_iovlen = 1;
+    }
+
+    uint64_t pkts = 0, bytes = 0;
+    double first_ts = 0.0, last_ts = 0.0;
+    while (!g_stop) {
+        int n = recvmmsg(fd, msgs, BATCH, 0, NULL);
+        if (n > 0) {
+            double t = now_sec();
+            if (first_ts == 0.0) first_ts = t;
+            last_ts = t;
+            for (int i = 0; i < n; i++) {
+                pkts++;
+                bytes += msgs[i].msg_len;
+            }
+        }
+    }
+    double elapsed = (last_ts > first_ts) ? (last_ts - first_ts) : 1.0;
+    double mbps = (bytes * 8.0) / elapsed / 1e6;
+    printf("{\"rx_pkts\": %llu, \"rx_bytes\": %llu, \"elapsed_s\": %.3f, \"rx_mbps\": %.1f}\n",
+           (unsigned long long)pkts, (unsigned long long)bytes, elapsed, mbps);
+    fflush(stdout);
+    close(fd);
+    return 0;
+}
+"""
+
+UDP_BLAST_C = r"""
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+struct worker_arg {
+    const char *ip;
+    int port;
+    int pkt_size;
+    double duration;
+    uint64_t tx_pkts;
+    uint64_t tx_bytes;
+};
+
+static double now_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+static void *worker_fn(void *p) {
+    struct worker_arg *arg = (struct worker_arg *)p;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int sndbuf = 8 * 1024 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(arg->port);
+    inet_pton(AF_INET, arg->ip, &dst.sin_addr);
+    connect(fd, (struct sockaddr *)&dst, sizeof(dst));
+
+    unsigned char payload[1500];
+    memset(payload, 'U', sizeof(payload));
+    // Warm up first packet so NFQUEUE verdict completes before streaming.
+    send(fd, payload, arg->pkt_size, 0);
+    usleep(30000);
+
+    enum { BATCH = 64 };
+    struct iovec iovs[BATCH];
+    struct mmsghdr msgs[BATCH];
+    for (int i = 0; i < BATCH; i++) {
+        memset(&msgs[i], 0, sizeof(msgs[i]));
+        iovs[i].iov_base = payload;
+        iovs[i].iov_len = arg->pkt_size;
+        msgs[i].msg_hdr.msg_iov = &iovs[i];
+        msgs[i].msg_hdr.msg_iovlen = 1;
+    }
+
+    double end = now_sec() + arg->duration;
+    uint64_t pkts = 0;
+    while (now_sec() < end) {
+        int n = sendmmsg(fd, msgs, BATCH, 0);
+        if (n > 0) pkts += n;
+    }
+    close(fd);
+    arg->tx_pkts = pkts;
+    arg->tx_bytes = pkts * (uint64_t)arg->pkt_size;
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    const char *ip = argv[1];
+    int port = atoi(argv[2]);
+    int pkt_size = atoi(argv[3]);
+    int workers = atoi(argv[4]);
+    double duration = atof(argv[5]);
+
+    pthread_t th[32];
+    struct worker_arg args[32];
+    if (workers > 32) workers = 32;
+    double t0 = now_sec();
+    for (int i = 0; i < workers; i++) {
+        args[i].ip = ip;
+        args[i].port = port;
+        args[i].pkt_size = pkt_size;
+        args[i].duration = duration;
+        args[i].tx_pkts = 0;
+        args[i].tx_bytes = 0;
+        pthread_create(&th[i], NULL, worker_fn, &args[i]);
+    }
+    uint64_t total_pkts = 0, total_bytes = 0;
+    for (int i = 0; i < workers; i++) {
+        pthread_join(th[i], NULL);
+        total_pkts += args[i].tx_pkts;
+        total_bytes += args[i].tx_bytes;
+    }
+    double elapsed = now_sec() - t0;
+    double mbps = (total_bytes * 8.0) / elapsed / 1e6;
+    printf("{\"tx_pkts\": %llu, \"tx_bytes\": %llu, \"tx_mbps\": %.1f}\n",
+           (unsigned long long)total_pkts, (unsigned long long)total_bytes, mbps);
+    return 0;
+}
+"""
+
+
+def compile_udp_tools(workdir: Path):
+    sink_c = workdir / "udp_sink.c"
+    blast_c = workdir / "udp_blast.c"
+    sink_bin = workdir / "udp_sink"
+    blast_bin = workdir / "udp_blast"
+    sink_c.write_text(UDP_SINK_C)
+    blast_c.write_text(UDP_BLAST_C)
+    run(["cc", "-O2", "-o", str(sink_bin), str(sink_c)])
+    run(["cc", "-O2", "-pthread", "-o", str(blast_bin), str(blast_c)])
+    return sink_bin, blast_bin
+
+
+def run_oneway_udp_bw(sink_bin: Path, blast_bin: Path, duration: int, port: int = 19003):
+    sink_proc = subprocess.Popen(
+        ["ip", "netns", "exec", NS_WAN, str(sink_bin), str(port)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    time.sleep(0.2)
+    try:
+        r_blast = ns_exec(
+            NS_LAN,
+            [str(blast_bin), TARGET_IP, str(port), "1200", "4", str(duration)],
+            capture=True,
+            timeout=duration + 20,
+        )
+        time.sleep(0.25)
+    finally:
+        sink_proc.send_signal(signal.SIGTERM)
+        sink_out, _ = sink_proc.communicate(timeout=5)
+    tx = json.loads(r_blast.stdout.strip().splitlines()[-1])
+    rx = json.loads(sink_out.strip().splitlines()[-1]) if sink_out.strip() else {"rx_pkts": 0, "rx_mbps": 0.0}
+    tx_pkts = max(1, tx.get("tx_pkts", 0))
+    rx_pkts = rx.get("rx_pkts", 0)
+    loss_pct = max(0.0, round((1.0 - rx_pkts / tx_pkts) * 100.0, 2))
+    return {
+        "rx_mbps": rx.get("rx_mbps", 0.0),
+        "tx_mbps": tx.get("tx_mbps", 0.0),
+        "rx_pkts": rx_pkts,
+        "tx_pkts": tx.get("tx_pkts", 0),
+        "loss_pct": loss_pct,
+    }
+
+
 def bench_scenario(
-    honk_bin: Path, ebpf_obj: Path, proto: str, nfqueue_enable: bool, duration: int, out_dir: Path
+    honk_bin: Path,
+    ebpf_obj: Path,
+    sink_bin: Path,
+    blast_bin: Path,
+    proto: str,
+    nfqueue_enable: bool,
+    duration: int,
+    out_dir: Path,
 ):
     tag = f"{proto}_{'nfq_on' if nfqueue_enable else 'nfq_off'}"
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"honk_{tag}_"))
@@ -484,14 +722,6 @@ def bench_scenario(
         )
         first_pkt = json.loads(r_first.stdout)
 
-        r_cps = ns_exec(
-            NS_LAN,
-            ["python3", "-c", UDP_CPS_SCRIPT, TARGET_IP, str(ECHO_PORT), "8", str(duration)],
-            capture=True,
-            timeout=duration + 30,
-        )
-        udp_cps = json.loads(r_cps.stdout)
-
         r_64 = ns_exec(
             NS_LAN,
             ["python3", "-c", UDP_STEADY_SCRIPT, TARGET_IP, str(ECHO_PORT), "64", "8", str(duration)],
@@ -502,14 +732,16 @@ def bench_scenario(
 
         _, _, cpu_b0 = read_proc_stats(honk_proc.pid)
         t_b0 = time.monotonic()
-        r_1200 = ns_exec(
+        udp_1200 = run_oneway_udp_bw(sink_bin, blast_bin, duration)
+        hwm_mib, rss_mib, cpu_b1 = read_proc_stats(honk_proc.pid)
+
+        r_cps = ns_exec(
             NS_LAN,
-            ["python3", "-c", UDP_STEADY_SCRIPT, TARGET_IP, str(ECHO_PORT), "1200", "8", str(duration)],
+            ["python3", "-c", UDP_CPS_SCRIPT, TARGET_IP, str(ECHO_PORT), "8", str(duration)],
             capture=True,
             timeout=duration + 30,
         )
-        udp_1200 = json.loads(r_1200.stdout)
-        hwm_mib, rss_mib, cpu_b1 = read_proc_stats(honk_proc.pid)
+        udp_cps = json.loads(r_cps.stdout)
 
         bulk_cpu_pct = round(
             ((cpu_b1 - cpu_b0) / clk_tck) / max(0.1, time.monotonic() - t_b0) * 100.0, 1
@@ -551,7 +783,7 @@ def render_summary(results: list, kernel: str) -> str:
         f"- **Kernel**: `{kernel}` | **Topology**: `nfq_lan -> honk (p_lan0/p_wan0) -> nfq_wan (shoes)`",
         "- **Ambiguous LAN UDP routing**: every scenario includes a `domain(...)` rule before fallback/target so every new LAN UDP flow enters ambiguous-UDP staging.",
         "",
-        "| Scenario | NFQUEUE | First-Pkt Delivery (200) | First-Pkt P50 / P99 | Ambiguous UDP CPS (8w) | 64B Steady Echo (PPS / P99) | 1200B Echo Throughput (Mbps / loss) | Bulk CPU% | Peak HWM / RSS |",
+        "| Scenario | NFQUEUE | First-Pkt Delivery (200) | First-Pkt P50 / P99 | Ambiguous UDP CPS (8w) | 64B Steady Echo (PPS / P99) | 1200B UDP Bandwidth (rx / loss) | Bulk CPU% | Peak HWM / RSS |",
         "|---|:---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
@@ -566,7 +798,7 @@ def render_summary(results: list, kernel: str) -> str:
             f"| {fp['p50_ms']} / {fp['p99_ms']} ms "
             f"| {cps['flows_per_sec']:.1f} /s (P99 {cps['p99_ms']} ms) "
             f"| {u64['pps']:.0f} PPS / {u64['p99_ms']} ms "
-            f"| **{u1200['mbps']:.1f} Mbps** ({u1200['loss_pct']}%) "
+            f"| **{u1200['rx_mbps'] / 1000.0:.2f} Gbps** ({u1200['loss_pct']}%) " if u1200['rx_mbps'] >= 1000 else f"| **{u1200['rx_mbps']:.1f} Mbps** ({u1200['loss_pct']}%) "
             f"| {r['bulk_cpu_pct']:.1f}% "
             f"| {r['peak_hwm_mib']} / {r['rss_mib']} MiB |"
         )
@@ -591,6 +823,7 @@ def main():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    sink_bin, blast_bin = compile_udp_tools(out_dir)
     shoes_proc, shoes_log = start_shoes_upstream(Path(args.shoes_bin), out_dir)
     time.sleep(0.4)
 
@@ -602,6 +835,8 @@ def main():
                     bench_scenario(
                         Path(args.honk_bin),
                         Path(args.ebpf_obj),
+                        sink_bin,
+                        blast_bin,
                         proto,
                         nfq,
                         args.duration,

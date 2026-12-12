@@ -1078,26 +1078,25 @@ impl SsUdpTransport {
             spans[i] = (start, buf.len() - start);
         }
 
-        let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
-        let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
-        let base = buf.as_ptr();
-        for i in 0..count {
-            let (off, len) = spans[i];
-            iovs[i].iov_base = unsafe { base.add(off) as *mut libc::c_void };
-            iovs[i].iov_len = len;
-            msgs[i].msg_hdr.msg_iov = &mut iovs[i];
-            msgs[i].msg_hdr.msg_iovlen = 1;
-        }
-
         let mut sent_total = 0usize;
         while sent_total < count {
             self.socket.writable().await?;
             let remaining = count - sent_total;
             match self.socket.try_io(tokio::io::Interest::WRITABLE, || {
+                let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
+                let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
+                let base = buf.as_ptr();
+                for i in 0..remaining {
+                    let (off, len) = spans[sent_total + i];
+                    iovs[i].iov_base = unsafe { base.add(off) as *mut libc::c_void };
+                    iovs[i].iov_len = len;
+                    msgs[i].msg_hdr.msg_iov = &mut iovs[i];
+                    msgs[i].msg_hdr.msg_iovlen = 1;
+                }
                 let n = unsafe {
                     libc::sendmmsg(
                         self.socket.as_raw_fd(),
-                        msgs[sent_total..].as_mut_ptr(),
+                        msgs.as_mut_ptr(),
                         remaining as _,
                         libc::MSG_DONTWAIT,
                     )

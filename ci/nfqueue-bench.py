@@ -158,7 +158,15 @@ def start_shoes_upstream(shoes_bin: Path, workdir: Path):
     )
     log = (workdir / "shoes.log").open("w")
     proc = subprocess.Popen(
-        ["ip", "netns", "exec", NS_WAN, str(shoes_bin), str(cfg)],
+        [
+            "ip",
+            "netns",
+            "exec",
+            NS_WAN,
+            "sh",
+            "-c",
+            f"ulimit -n 524288 2>/dev/null || true; exec '{shoes_bin}' '{cfg}'",
+        ],
         stdout=log,
         stderr=subprocess.STDOUT,
     )
@@ -823,6 +831,7 @@ def bench_scenario(
     env["HONK_EBPF_OBJECT"] = str(ebpf_obj)
     start_sh = (
         "set -e; "
+        "ulimit -n 524288 2>/dev/null || true; "
         "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
         "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
         f"rm -rf '{pin_dir}' && mkdir -p '{pin_dir}'; "
@@ -877,6 +886,7 @@ def bench_singbox_scenario(
     log_file = log_path.open("w")
     start_sh = (
         "set -e; "
+        "ulimit -n 524288 2>/dev/null || true; "
         "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
         "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
         f"exec '{singbox_bin}' run -c '{cfg_path}'"

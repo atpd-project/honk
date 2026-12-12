@@ -403,6 +403,236 @@ const TOOLS: &[ToolSpec] = &[
         description: "Trigger a geodata (geosite/geoip) update check in honk.",
         schema: empty_schema,
     },
+    ToolSpec {
+        name: "update_config_source",
+        description: "Validate and atomically replace a config source file (defaults to the primary config.dae). Automatically supplies If-Match from the current revision if omitted.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string" },
+                    "source_id": { "type": "string" },
+                    "if_match": { "type": "string" }
+                },
+                "required": ["content"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "patch_config_source",
+        description: "Search-and-replace a text snippet directly inside the live config source (defaults to primary config.dae) without touching redacted secrets, then validate and atomically save.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string" },
+                    "replacement": { "type": "string" },
+                    "source_id": { "type": "string" },
+                    "replace_all": { "type": "boolean", "default": false }
+                },
+                "required": ["target", "replacement"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "list_config_revisions",
+        description: "List stored configuration revisions available for rollback.",
+        schema: empty_schema,
+    },
+    ToolSpec {
+        name: "activate_config_revision",
+        description: "Roll back / activate a previously stored configuration revision by revision number.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "number": { "type": "integer", "minimum": 1 } },
+                "required": ["number"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "patch_group_config",
+        description: "Patch runtime/source settings of a single proxy group (e.g. policy, check_url, interrupt_connections, tolerance).",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "group_id": { "type": "string" },
+                    "patch": { "type": "object" }
+                },
+                "required": ["group_id", "patch"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "list_providers",
+        description: "List all subscription/inline providers with traffic usage, expiry, and node counts.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+                }
+            })
+        },
+    },
+    ToolSpec {
+        name: "refresh_provider",
+        description: "Trigger an asynchronous refresh of a subscription provider by provider ID.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "provider_id": { "type": "string" } },
+                "required": ["provider_id"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "list_nodes",
+        description: "List outbound nodes with protocol, provider/subscription tag, group membership, and health latency samples.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "group_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                    "cursor": { "type": "string" }
+                }
+            })
+        },
+    },
+    ToolSpec {
+        name: "get_node",
+        description: "Get detailed information and health observations for a single outbound node by ID.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "node_id": { "type": "string" } },
+                "required": ["node_id"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "list_rules",
+        description: "List active traffic routing rules.",
+        schema: empty_schema,
+    },
+    ToolSpec {
+        name: "list_dns_rules",
+        description: "List active DNS routing rules.",
+        schema: empty_schema,
+    },
+    ToolSpec {
+        name: "query_dns",
+        description: "Execute a live DNS query through honk's internal DNS router and inspect upstream routing and answers.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "domain": { "type": "string" },
+                    "types": { "type": "array", "items": { "type": "string" } },
+                    "detail": { "type": "string", "enum": ["summary", "full"], "default": "full" }
+                },
+                "required": ["domain"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "list_dns_cache",
+        description: "Inspect cached DNS entries in honk.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "detail": { "type": "string", "enum": ["summary", "full"], "default": "summary" }
+                }
+            })
+        },
+    },
+    ToolSpec {
+        name: "list_flows",
+        description: "List recent historical/active flows with routing decisions, outbound chain, and byte counters.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                    "cursor": { "type": "string" },
+                    "detail": { "type": "string", "enum": ["summary", "full"], "default": "summary" }
+                }
+            })
+        },
+    },
+    ToolSpec {
+        name: "get_flow",
+        description: "Get detailed trace and metadata for a single flow by flow ID.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "flow_id": { "type": "string" } },
+                "required": ["flow_id"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "get_memory",
+        description: "Get live process memory statistics (RSS, PSS, allocator stats).",
+        schema: empty_schema,
+    },
+    ToolSpec {
+        name: "get_outbounds",
+        description: "Get live outbound runtime summary and per-outbound statistics.",
+        schema: empty_schema,
+    },
+    ToolSpec {
+        name: "get_runtime_settings",
+        description: "Read current runtime settings (such as dynamic log level).",
+        schema: empty_schema,
+    },
+    ToolSpec {
+        name: "patch_runtime_settings",
+        description: "Update runtime settings dynamically (e.g. {\"log\":{\"level\":\"debug\"}}) without restarting.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "settings": { "type": "object" } },
+                "required": ["settings"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "get_operation",
+        description: "Poll the status and result of an asynchronous honk operation (probe, provider refresh, geodata update, reload).",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "operation_id": { "type": "string" } },
+                "required": ["operation_id"]
+            })
+        },
+    },
+    ToolSpec {
+        name: "suspend",
+        description: "Suspend honk traffic interception temporarily without exiting the daemon.",
+        schema: empty_schema,
+    },
+    ToolSpec {
+        name: "resume",
+        description: "Resume honk traffic interception after a suspend.",
+        schema: empty_schema,
+    },
+    ToolSpec {
+        name: "reauth_tailscale",
+        description: "Trigger re-authentication for a named embedded Tailscale instance.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "name": { "type": "string" } },
+                "required": ["name"]
+            })
+        },
+    },
 ];
 
 fn list_tools_json() -> Vec<Value> {
@@ -425,10 +655,24 @@ async fn call_internal(
     uri: &str,
     json_body: Option<&Value>,
 ) -> Result<Value, String> {
+    call_internal_with_headers(state, req_id, method, uri, json_body, &[]).await
+}
+
+async fn call_internal_with_headers(
+    state: &Arc<NativeState>,
+    req_id: &RequestId,
+    method: Method,
+    uri: &str,
+    json_body: Option<&Value>,
+    extra_headers: &[(&str, &str)],
+) -> Result<Value, String> {
     let mut builder = axum::http::Request::builder()
         .method(method)
         .uri(uri)
         .header(header::ACCEPT, "application/json");
+    for &(name, value) in extra_headers {
+        builder = builder.header(name, value);
+    }
     let body = if let Some(payload) = json_body {
         builder = builder.header(header::CONTENT_TYPE, "application/json");
         let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
@@ -742,8 +986,385 @@ async fn dispatch_tool(
         "update_geodata" => {
             call_internal(state, req_id, Method::POST, "/api/v1/geodata/update", None).await
         }
+        "update_config_source" => {
+            let content = required_str(args, "content")?;
+            let source_id = resolve_source_id(state, req_id, args).await?;
+            let if_match = match args
+                .get("if_match")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(v) => v.to_owned(),
+                None => {
+                    let src = call_internal(
+                        state,
+                        req_id,
+                        Method::GET,
+                        &format!("/api/v1/config/sources/{}", encode_segment(&source_id)),
+                        None,
+                    )
+                    .await?;
+                    src.get("sha256")
+                        .and_then(Value::as_str)
+                        .map(|sha| format!("\"{sha}\""))
+                        .unwrap_or_else(|| "*".to_owned())
+                }
+            };
+            call_internal_with_headers(
+                state,
+                req_id,
+                Method::PUT,
+                &format!("/api/v1/config/sources/{}", encode_segment(&source_id)),
+                Some(&json!({ "content": content })),
+                &[("if-match", &if_match)],
+            )
+            .await
+        }
+        "patch_config_source" => {
+            let target = args
+                .get("target")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "missing required string parameter 'target'".to_owned())?;
+            let replacement = args
+                .get("replacement")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required string parameter 'replacement'".to_owned())?;
+            let replace_all = args
+                .get("replace_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let source_id = resolve_source_id(state, req_id, args).await?;
+            let src = call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &format!("/api/v1/config/sources/{}", encode_segment(&source_id)),
+                None,
+            )
+            .await?;
+            let current = src
+                .get("content")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "config source content unavailable".to_owned())?;
+            let matches = current.matches(target).count();
+            if matches == 0 {
+                return Err("target text not found in config source".to_owned());
+            }
+            if matches > 1 && !replace_all {
+                return Err(format!(
+                    "target text matched {matches} times; narrow target or set replace_all=true"
+                ));
+            }
+            let updated = if replace_all {
+                current.replace(target, replacement)
+            } else {
+                current.replacen(target, replacement, 1)
+            };
+            let if_match = src
+                .get("sha256")
+                .and_then(Value::as_str)
+                .map(|sha| format!("\"{sha}\""))
+                .unwrap_or_else(|| "*".to_owned());
+            call_internal_with_headers(
+                state,
+                req_id,
+                Method::PUT,
+                &format!("/api/v1/config/sources/{}", encode_segment(&source_id)),
+                Some(&json!({ "content": updated })),
+                &[("if-match", &if_match)],
+            )
+            .await
+        }
+        "list_config_revisions" => {
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                "/api/v1/x-honk/config/revisions",
+                None,
+            )
+            .await
+        }
+        "activate_config_revision" => {
+            let number = args
+                .get("number")
+                .and_then(Value::as_u64)
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| "missing required integer parameter 'number'".to_owned())?;
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                &format!("/api/v1/x-honk/config/revisions/{number}/activate"),
+                None,
+            )
+            .await
+        }
+        "patch_group_config" => {
+            let group_id = required_str(args, "group_id")?;
+            let patch = args
+                .get("patch")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| "missing required object parameter 'patch'".to_owned())?;
+            let group = call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &format!("/api/v1/groups/{}", encode_segment(group_id)),
+                None,
+            )
+            .await?;
+            let if_match = group
+                .get("config_revision")
+                .and_then(Value::as_str)
+                .map(|rev| format!("\"{rev}\""))
+                .unwrap_or_else(|| "*".to_owned());
+            call_internal_with_headers(
+                state,
+                req_id,
+                Method::PATCH,
+                &format!("/api/v1/groups/{}/config", encode_segment(group_id)),
+                Some(patch),
+                &[("if-match", &if_match)],
+            )
+            .await
+        }
+        "list_providers" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(200)
+                .clamp(1, 1000);
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &format!("/api/v1/providers?limit={limit}"),
+                None,
+            )
+            .await
+        }
+        "refresh_provider" => {
+            let provider_id = required_str(args, "provider_id")?;
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                &format!("/api/v1/providers/{}/refresh", encode_segment(provider_id)),
+                None,
+            )
+            .await
+        }
+        "list_nodes" => {
+            let mut params = Vec::new();
+            if let Some(group_id) = args
+                .get("group_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                params.push(format!("group_id={}", encode_segment(group_id)));
+            }
+            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                params.push(format!("limit={}", limit.clamp(1, 1000)));
+            }
+            if let Some(cursor) = args
+                .get("cursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                params.push(format!("cursor={}", encode_segment(cursor)));
+            }
+            let path = if params.is_empty() {
+                "/api/v1/nodes".to_owned()
+            } else {
+                format!("/api/v1/nodes?{}", params.join("&"))
+            };
+            call_internal(state, req_id, Method::GET, &path, None).await
+        }
+        "get_node" => {
+            let node_id = required_str(args, "node_id")?;
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &format!("/api/v1/nodes/{}", encode_segment(node_id)),
+                None,
+            )
+            .await
+        }
+        "list_rules" => call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await,
+        "list_dns_rules" => {
+            call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await
+        }
+        "query_dns" => {
+            let domain = required_str(args, "domain")?;
+            let detail = match args.get("detail").and_then(Value::as_str) {
+                Some("summary") => "summary",
+                _ => "full",
+            };
+            let mut payload = Map::new();
+            payload.insert("domain".into(), json!(domain));
+            if let Some(types) = args.get("types").and_then(Value::as_array) {
+                payload.insert("types".into(), Value::Array(types.clone()));
+            }
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                &format!("/api/v1/dns/query?detail={detail}"),
+                Some(&Value::Object(payload)),
+            )
+            .await
+        }
+        "list_dns_cache" => {
+            let detail = match args.get("detail").and_then(Value::as_str) {
+                Some("full") => "full",
+                _ => "summary",
+            };
+            let mut path = format!("/api/v1/dns/cache?detail={detail}");
+            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                path.push_str(&format!("&limit={}", limit.clamp(1, 500)));
+            }
+            call_internal(state, req_id, Method::GET, &path, None).await
+        }
+        "list_flows" => {
+            let detail = match args.get("detail").and_then(Value::as_str) {
+                Some("full") => "full",
+                _ => "summary",
+            };
+            let mut params = vec![format!("detail={detail}")];
+            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                params.push(format!("limit={}", limit.clamp(1, 1000)));
+            }
+            if let Some(cursor) = args
+                .get("cursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                params.push(format!("cursor={}", encode_segment(cursor)));
+            }
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &format!("/api/v1/flows?{}", params.join("&")),
+                None,
+            )
+            .await
+        }
+        "get_flow" => {
+            let flow_id = required_str(args, "flow_id")?;
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &format!("/api/v1/flows/{}", encode_segment(flow_id)),
+                None,
+            )
+            .await
+        }
+        "get_memory" => {
+            call_internal(state, req_id, Method::GET, "/api/v1/runtime/memory", None).await
+        }
+        "get_outbounds" => {
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                "/api/v1/runtime/outbounds",
+                None,
+            )
+            .await
+        }
+        "get_runtime_settings" => {
+            call_internal(state, req_id, Method::GET, "/api/v1/runtime/settings", None).await
+        }
+        "patch_runtime_settings" => {
+            let settings = args
+                .get("settings")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| "missing required object parameter 'settings'".to_owned())?;
+            call_internal(
+                state,
+                req_id,
+                Method::PATCH,
+                "/api/v1/runtime/settings",
+                Some(settings),
+            )
+            .await
+        }
+        "get_operation" => {
+            let op_id = required_str(args, "operation_id")?;
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &format!("/api/v1/operations/{}", encode_segment(op_id)),
+                None,
+            )
+            .await
+        }
+        "suspend" => {
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                "/api/v1/operations/suspend",
+                None,
+            )
+            .await
+        }
+        "resume" => {
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                "/api/v1/operations/resume",
+                None,
+            )
+            .await
+        }
+        "reauth_tailscale" => {
+            let ts_name = required_str(args, "name")?;
+            call_internal(
+                state,
+                req_id,
+                Method::POST,
+                &format!(
+                    "/api/v1/x-honk/tailscale/{}/reauth",
+                    encode_segment(ts_name)
+                ),
+                None,
+            )
+            .await
+        }
         other => Err(format!("unknown tool '{other}'")),
     }
+}
+
+async fn resolve_source_id(
+    state: &Arc<NativeState>,
+    req_id: &RequestId,
+    args: &Value,
+) -> Result<String, String> {
+    if let Some(id) = args
+        .get("source_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(id.to_owned());
+    }
+    let meta = call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
+    meta.get("sources")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|s| s.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "primary config source id not found".to_owned())
 }
 
 fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -797,16 +1418,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_list_excludes_reauth_and_exposes_core_tools() {
+    fn tool_list_exposes_core_and_extended_tools() {
         let tools = list_tools_json();
-        assert!(tools.len() >= 19);
+        assert!(tools.len() >= 40);
         assert!(tools.iter().any(|t| t["name"] == "get_status"));
-        assert!(tools.iter().any(|t| t["name"] == "get_tailscale_status"));
-        assert!(
-            tools
-                .iter()
-                .all(|t| !t["name"].as_str().unwrap().contains("reauth"))
-        );
+        assert!(tools.iter().any(|t| t["name"] == "patch_config_source"));
+        assert!(tools.iter().any(|t| t["name"] == "update_config_source"));
+        assert!(tools.iter().any(|t| t["name"] == "query_dns"));
+        assert!(tools.iter().any(|t| t["name"] == "reauth_tailscale"));
     }
 
     #[test]

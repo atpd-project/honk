@@ -313,6 +313,7 @@ fn public_route(method: &Method, path: &str) -> bool {
     match path {
         "/api" => matches!(*method, Method::GET | Method::HEAD),
         "/api/v1/auth/setup" | "/api/v1/auth/login" => *method == Method::POST,
+        "/mcp" => matches!(*method, Method::POST | Method::DELETE),
         _ => false,
     }
 }

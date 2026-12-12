@@ -173,6 +173,26 @@ pub trait MultiTargetTransport: PacketTransport {
     ) -> std::io::Result<()> {
         Err(super::PacketRejection::Policy.into())
     }
+    /// Whether this transport has an optimized multi-datagram batch send path
+    /// (e.g. Linux `sendmmsg`), so callers only batch when it pays off.
+    fn supports_send_batch(&self) -> bool {
+        false
+    }
+    /// Send up to `datagrams.len()` steady-state datagrams to `(target, domain)`
+    /// in one call, returning how many were sent from the front.
+    async fn send_to_batch(
+        &self,
+        target: SocketAddr,
+        domain: Option<&str>,
+        datagrams: &[&[u8]],
+    ) -> std::io::Result<usize> {
+        for (idx, data) in datagrams.iter().enumerate() {
+            if let Err(err) = self.send_to(target, domain, data, false, None).await {
+                return if idx > 0 { Ok(idx) } else { Err(err) };
+            }
+        }
+        Ok(datagrams.len())
+    }
     /// Server address reported when a shared association is reused.
     fn carrier_addr(&self) -> Option<SocketAddr> {
         None

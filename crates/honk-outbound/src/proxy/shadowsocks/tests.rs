@@ -55,6 +55,7 @@ fn legacy_transport(socket: tokio::net::UdpSocket, target: SocketAddr) -> SsUdpT
         server_addr: socket.peer_addr().unwrap(),
         socket,
         crypto: SsUdpCrypto::Legacy(LegacyUdpCrypto::new("aes-128-gcm", "test-password").unwrap()),
+        send_buf: tokio::sync::Mutex::new(Vec::new()),
         recv_buf: tokio::sync::Mutex::new(None),
         socks: addr::encode_address(target, None).unwrap(),
         target,
@@ -70,6 +71,7 @@ fn v2022_transport(socket: tokio::net::UdpSocket, target: SocketAddr) -> SsUdpTr
         crypto: SsUdpCrypto::V2022(tokio::sync::Mutex::new(Box::new(
             Ss2022UdpSession::new(method).unwrap(),
         ))),
+        send_buf: tokio::sync::Mutex::new(Vec::new()),
         recv_buf: tokio::sync::Mutex::new(None),
         socks: addr::encode_address(target, None).unwrap(),
         target,

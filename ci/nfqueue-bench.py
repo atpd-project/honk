@@ -396,22 +396,16 @@ def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: i
     log_file = log_path.open("w")
     env = os.environ.copy()
     env["HONK_EBPF_OBJECT"] = str(ebpf_obj)
+    start_sh = (
+        "set -e; "
+        "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+        "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+        f"rm -rf '{pin_dir}' && mkdir -p '{pin_dir}'; "
+        f"exec '{honk_bin}' -c '{cfg_path}' --data-dir '{data_dir}' "
+        f"--bpf-object '{ebpf_obj}' --bpf-pin-root '{pin_dir}'"
+    )
     honk_proc = subprocess.Popen(
-        [
-            "ip",
-            "netns",
-            "exec",
-            NS_PROXY,
-            str(honk_bin),
-            "-c",
-            str(cfg_path),
-            "--data-dir",
-            str(data_dir),
-            "--bpf-object",
-            str(ebpf_obj),
-            "--bpf-pin-root",
-            str(pin_dir),
-        ],
+        ["ip", "netns", "exec", NS_PROXY, "sh", "-c", start_sh],
         stdout=log_file,
         stderr=subprocess.STDOUT,
         env=env,

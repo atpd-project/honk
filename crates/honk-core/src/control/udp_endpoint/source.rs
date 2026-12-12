@@ -664,20 +664,29 @@ impl SourceEndpoint {
     }
 
     pub(super) async fn send_batch(&self, datagrams: &[&[u8]]) -> io::Result<usize> {
-        let _send_guard = self.owner.send_lock.lock().await;
+        let _send = self.owner.send_gate.lock().await;
+        let reusable = match &self.owner.transport {
+            #[cfg(feature = "rprx")]
+            SourceTransport::Vless(transport) => transport.source_send_usable().await,
+            SourceTransport::Hysteria2(_) | SourceTransport::Tuic(_) => true,
+            SourceTransport::Shared(transport) => !transport.frame_stream_torn(),
+        };
         let mut active = {
             let mut state = self.owner.state.lock();
             if self.retired.load(Ordering::Acquire) {
                 return Err(io::Error::new(
                     io::ErrorKind::ConnectionAborted,
-                    "UDP endpoint retired while sending",
+                    "UDP flow retired before source send",
                 ));
             }
-            if !state.ready {
+            if state.retirement.is_some() {
                 return Err(io::Error::new(
-                    io::ErrorKind::ConnectionReset,
-                    "UDP shared source is no longer ready",
+                    io::ErrorKind::ConnectionAborted,
+                    "UDP source retired before send",
                 ));
+            }
+            if reusable {
+                state.intentional_sender = 0;
             }
             state.active_sender = self.view;
             ActiveSourceSend {

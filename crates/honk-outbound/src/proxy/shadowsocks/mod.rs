@@ -1507,6 +1507,7 @@ impl LegacyUdpCrypto {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn seal(&self, socks: &[u8], payload: &[u8]) -> anyhow::Result<Vec<u8>> {
         let mut out = Vec::with_capacity(
             self.conf.salt_len + socks.len() + payload.len() + self.conf.tag_len,

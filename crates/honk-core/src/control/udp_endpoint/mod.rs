@@ -149,7 +149,7 @@ const DEFAULT_NAT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_ENDPOINTS: usize = 32_768;
 /// Reply sockets budgeted per endpoint: its eager primary plus a share of the
 /// process-wide foreign pool.
-pub(in crate::control) const MAX_REPLY_SOCKETS_PER_ENDPOINT: usize = 8;
+pub(in crate::control) const MAX_REPLY_SOCKETS_PER_ENDPOINT: usize = 3;
 enum EndpointTransport {
     Flow(Arc<dyn honk_outbound::proxy::PacketTransport>),
     Source(SourceEndpoint),
@@ -528,6 +528,29 @@ impl UdpEndpoint {
         self.send_packet_with_admission(data, confirmed, None, &mut None)
             .await
             .map(|_| ())
+    }
+
+    fn supports_source_batch(&self) -> bool {
+        match &self.transport {
+            EndpointTransport::Source(source) => source.supports_send_batch(),
+            EndpointTransport::Flow(_) => false,
+        }
+    }
+
+    async fn send_source_batch(&self, datagrams: &[&[u8]]) -> io::Result<usize> {
+        let operation = async {
+            match &self.transport {
+                EndpointTransport::Source(source) => source.send_batch(datagrams).await,
+                EndpointTransport::Flow(_) => Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "batch send requires a shared source endpoint",
+                )),
+            }
+        };
+        if let Some(observer) = self.native.observer() {
+            return observer.scope(operation).await;
+        }
+        operation.await
     }
 
     async fn send_packet_with_admission<'a>(

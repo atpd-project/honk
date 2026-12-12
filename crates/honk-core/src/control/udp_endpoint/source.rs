@@ -659,6 +659,48 @@ impl SourceEndpoint {
         result.map(|()| started_at)
     }
 
+    pub(super) fn supports_send_batch(&self) -> bool {
+        self.owner.transport.supports_send_batch()
+    }
+
+    pub(super) async fn send_batch(&self, datagrams: &[&[u8]]) -> io::Result<usize> {
+        let _send_guard = self.owner.send_lock.lock().await;
+        let mut active = {
+            let mut state = self.owner.state.lock();
+            if self.retired.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "UDP endpoint retired while sending",
+                ));
+            }
+            if !state.ready {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "UDP shared source is no longer ready",
+                ));
+            }
+            state.active_sender = self.view;
+            ActiveSourceSend {
+                owner: &self.owner,
+                view: self.view,
+                clear_intent: false,
+            }
+        };
+        self.owner.begin_receive();
+        let result = self
+            .owner
+            .transport
+            .send_to_batch(self.target, self.target_domain.as_deref(), datagrams)
+            .await;
+        if result.is_ok() {
+            active.clear_intent = true;
+            self.owner.note_sent();
+        } else if let Err(error) = &result {
+            active.clear_intent = !self.owner.handle_transport_error(error);
+        }
+        result
+    }
+
     pub(super) fn send_timeout(&self) -> Duration {
         #[cfg(test)]
         {

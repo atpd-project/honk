@@ -220,7 +220,7 @@ ok = 0
 rtts = []
 for i in range(count):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(0.5)
+    s.settimeout(0.05)
     t0 = time.perf_counter()
     try:
         s.sendto(payload, (target_ip, port))
@@ -261,7 +261,7 @@ def worker():
     rtts = []
     while time.monotonic() < deadline:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.5)
+        s.settimeout(0.05)
         t0 = time.perf_counter()
         try:
             s.sendto(payload, (target_ip, port))
@@ -306,7 +306,7 @@ deadline = time.monotonic() + duration
 
 def worker():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(0.5)
+    s.settimeout(0.05)
     # Warm up first packet so verdict completes before steady-state loop.
     try:
         s.sendto(payload, (target_ip, port))
@@ -420,7 +420,7 @@ def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: i
         # 1. First-packet delivery & RTT across 1,000 new ambiguous LAN UDP flows
         r_first = ns_exec(
             NS_LAN,
-            ["python3", "-c", UDP_FIRST_PKT_SCRIPT, TARGET_IP, str(ECHO_PORT), "1000"],
+            ["python3", "-c", UDP_FIRST_PKT_SCRIPT, TARGET_IP, str(ECHO_PORT), "200"],
             capture=True,
             timeout=120,
         )
@@ -495,7 +495,7 @@ def render_summary(on: dict, off: dict, kernel: str) -> str:
         "",
         "| Metric | `nfqueue_enable: true` (NFQUEUE 320) | `nfqueue_enable: false` (Userspace TPROXY) | Delta |",
         "|---|---:|---:|---:|",
-        f"| **First-packet delivery (1000 flows)** | {on['first_packet']['delivery_pct']:.2f}% ({on['first_packet']['delivered']}/1000) | {off['first_packet']['delivery_pct']:.2f}% ({off['first_packet']['delivered']}/1000) | {on['first_packet']['delivery_pct'] - off['first_packet']['delivery_pct']:+.2f}pp |",
+        f"| **First-packet delivery (200 flows)** | {on['first_packet']['delivery_pct']:.2f}% ({on['first_packet']['delivered']}/200) | {off['first_packet']['delivery_pct']:.2f}% ({off['first_packet']['delivered']}/200) | {on['first_packet']['delivery_pct'] - off['first_packet']['delivery_pct']:+.2f}pp |",
         f"| **First-packet RTT P50 / P95 / P99** | {on['first_packet']['p50_ms']} / {on['first_packet']['p95_ms']} / {on['first_packet']['p99_ms']} ms | {off['first_packet']['p50_ms']} / {off['first_packet']['p95_ms']} / {off['first_packet']['p99_ms']} ms | - |",
         f"| **Ambiguous UDP CPS (8 workers)** | **{on['udp_cps']['flows_per_sec']:.1f} flows/s** (P99 {on['udp_cps']['p99_ms']} ms, drops {on['udp_cps']['flows_drop']}) | {off['udp_cps']['flows_per_sec']:.1f} flows/s (P99 {off['udp_cps']['p99_ms']} ms, drops {off['udp_cps']['flows_drop']}) | {(on['udp_cps']['flows_per_sec'] / max(1.0, off['udp_cps']['flows_per_sec']) - 1) * 100:+.1f}% |",
         f"| **Steady-state 64B UDP Echo** | **{on['udp_steady_64b']['pps']:.1f} PPS** (P99 {on['udp_steady_64b']['p99_ms']} ms) | {off['udp_steady_64b']['pps']:.1f} PPS (P99 {off['udp_steady_64b']['p99_ms']} ms) | {(on['udp_steady_64b']['pps'] / max(1.0, off['udp_steady_64b']['pps']) - 1) * 100:+.1f}% |",

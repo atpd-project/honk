@@ -233,6 +233,80 @@ experimental {{
     )
 
 
+def write_singbox_config(cfg_path: Path, proto: str):
+    if proto == "direct":
+        outbounds = [{"type": "direct", "tag": "direct"}]
+        rules = [
+            {"ip_cidr": [f"{UPSTREAM_IP}/32"], "outbound": "direct"},
+            {"domain_suffix": ["example.invalid"], "outbound": "direct"},
+        ]
+    elif proto == "ss_aead":
+        outbounds = [
+            {
+                "type": "shadowsocks",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": SS_PORT,
+                "method": SS_METHOD,
+                "password": SS_PASSWORD,
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+        rules = [
+            {"ip_cidr": [f"{UPSTREAM_IP}/32"], "outbound": "direct"},
+            {"domain_suffix": ["example.invalid"], "outbound": "direct"},
+            {"ip_cidr": [f"{TARGET_IP}/32"], "outbound": "target"},
+        ]
+    elif proto == "hy2":
+        outbounds = [
+            {
+                "type": "hysteria2",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": HY2_PORT,
+                "password": HY2_PASSWORD,
+                "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+        rules = [
+            {"ip_cidr": [f"{UPSTREAM_IP}/32"], "outbound": "direct"},
+            {"domain_suffix": ["example.invalid"], "outbound": "direct"},
+            {"ip_cidr": [f"{TARGET_IP}/32"], "outbound": "target"},
+        ]
+    else:
+        raise ValueError(f"unknown proto: {proto}")
+
+    cfg = {
+        "log": {"level": "warn"},
+        "inbounds": [
+            {
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "network": ["tcp", "udp"],
+                "local": {"enabled": False},
+                "shared": {
+                    "enabled": True,
+                    "data_plane": "socket_assign",
+                    "interface": ["p_lan0"],
+                    "dns_mode": "hijack",
+                    "bypass_private_address": False,
+                },
+            }
+        ],
+        "outbounds": outbounds,
+        "route": {
+            "default_interface": "p_wan0",
+            "rules": rules,
+            "final": "direct",
+        },
+        "experimental": {
+            "clash_api": {"external_controller": "127.0.0.1:9090"},
+        },
+    }
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+
+
 def wait_honk_ready(honk_proc=None, log_path: Path = None, timeout_s=15.0):
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -673,6 +747,58 @@ def run_oneway_udp_bw(sink_bin: Path, blast_bin: Path, duration: int, port: int 
     }
 
 
+def run_udp_suite(engine_pid: int, sink_bin: Path, blast_bin: Path, duration: int):
+    clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+    _, _, cpu0 = read_proc_stats(engine_pid)
+    t0 = time.monotonic()
+
+    r_first = ns_exec(
+        NS_LAN,
+        ["python3", "-c", UDP_FIRST_PKT_SCRIPT, TARGET_IP, str(ECHO_PORT), "200"],
+        capture=True,
+        timeout=90,
+    )
+    first_pkt = json.loads(r_first.stdout)
+
+    r_64 = ns_exec(
+        NS_LAN,
+        ["python3", "-c", UDP_STEADY_SCRIPT, TARGET_IP, str(ECHO_PORT), "64", "8", str(duration)],
+        capture=True,
+        timeout=duration + 30,
+    )
+    udp_64 = json.loads(r_64.stdout)
+
+    _, _, cpu_b0 = read_proc_stats(engine_pid)
+    t_b0 = time.monotonic()
+    udp_1200 = run_oneway_udp_bw(sink_bin, blast_bin, duration)
+    hwm_mib, rss_mib, cpu_b1 = read_proc_stats(engine_pid)
+
+    r_cps = ns_exec(
+        NS_LAN,
+        ["python3", "-c", UDP_CPS_SCRIPT, TARGET_IP, str(ECHO_PORT), "8", str(duration)],
+        capture=True,
+        timeout=duration + 30,
+    )
+    udp_cps = json.loads(r_cps.stdout)
+
+    bulk_cpu_pct = round(
+        ((cpu_b1 - cpu_b0) / clk_tck) / max(0.1, time.monotonic() - t_b0) * 100.0, 1
+    )
+    overall_cpu_pct = round(
+        ((cpu_b1 - cpu0) / clk_tck) / max(0.1, time.monotonic() - t0) * 100.0, 1
+    )
+    return {
+        "first_packet": first_pkt,
+        "udp_cps": udp_cps,
+        "udp_64b": udp_64,
+        "udp_1200b": udp_1200,
+        "bulk_cpu_pct": bulk_cpu_pct,
+        "overall_cpu_pct": overall_cpu_pct,
+        "peak_hwm_mib": round(hwm_mib, 1),
+        "rss_mib": round(rss_mib, 1),
+    }
+
+
 def bench_scenario(
     honk_bin: Path,
     ebpf_obj: Path,
@@ -683,8 +809,8 @@ def bench_scenario(
     duration: int,
     out_dir: Path,
 ):
-    tag = f"{proto}_{'nfq_on' if nfqueue_enable else 'nfq_off'}"
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f"honk_{tag}_"))
+    tag = f"honk_{proto}_{'nfq_on' if nfqueue_enable else 'nfq_off'}"
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"{tag}_"))
     cfg_path = tmp_dir / "config.dae"
     data_dir = tmp_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -712,58 +838,14 @@ def bench_scenario(
 
     try:
         wait_honk_ready(honk_proc=honk_proc, log_path=log_path)
-        clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
-        _, _, cpu0 = read_proc_stats(honk_proc.pid)
-        t0 = time.monotonic()
-
-        r_first = ns_exec(
-            NS_LAN,
-            ["python3", "-c", UDP_FIRST_PKT_SCRIPT, TARGET_IP, str(ECHO_PORT), "200"],
-            capture=True,
-            timeout=90,
-        )
-        first_pkt = json.loads(r_first.stdout)
-
-        r_64 = ns_exec(
-            NS_LAN,
-            ["python3", "-c", UDP_STEADY_SCRIPT, TARGET_IP, str(ECHO_PORT), "64", "8", str(duration)],
-            capture=True,
-            timeout=duration + 30,
-        )
-        udp_64 = json.loads(r_64.stdout)
-
-        _, _, cpu_b0 = read_proc_stats(honk_proc.pid)
-        t_b0 = time.monotonic()
-        udp_1200 = run_oneway_udp_bw(sink_bin, blast_bin, duration)
-        hwm_mib, rss_mib, cpu_b1 = read_proc_stats(honk_proc.pid)
-
-        r_cps = ns_exec(
-            NS_LAN,
-            ["python3", "-c", UDP_CPS_SCRIPT, TARGET_IP, str(ECHO_PORT), "8", str(duration)],
-            capture=True,
-            timeout=duration + 30,
-        )
-        udp_cps = json.loads(r_cps.stdout)
-
-        bulk_cpu_pct = round(
-            ((cpu_b1 - cpu_b0) / clk_tck) / max(0.1, time.monotonic() - t_b0) * 100.0, 1
-        )
-        overall_cpu_pct = round(
-            ((cpu_b1 - cpu0) / clk_tck) / max(0.1, time.monotonic() - t0) * 100.0, 1
-        )
-
+        metrics = run_udp_suite(honk_proc.pid, sink_bin, blast_bin, duration)
         return {
             "tag": tag,
+            "engine": "honk",
+            "mode": "NFQ ON (`320`)" if nfqueue_enable else "NFQ OFF",
             "proto": proto,
             "nfqueue_enable": nfqueue_enable,
-            "first_packet": first_pkt,
-            "udp_cps": udp_cps,
-            "udp_64b": udp_64,
-            "udp_1200b": udp_1200,
-            "bulk_cpu_pct": bulk_cpu_pct,
-            "overall_cpu_pct": overall_cpu_pct,
-            "peak_hwm_mib": round(hwm_mib, 1),
-            "rss_mib": round(rss_mib, 1),
+            **metrics,
             "nft_table_present": fetch_nft_nfqueue_present(),
         }
     finally:
@@ -778,29 +860,85 @@ def bench_scenario(
         shutil.rmtree(pin_dir, ignore_errors=True)
 
 
+def bench_singbox_scenario(
+    singbox_bin: Path,
+    sink_bin: Path,
+    blast_bin: Path,
+    proto: str,
+    duration: int,
+    out_dir: Path,
+):
+    tag = f"singbox_{proto}_ebpf"
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"{tag}_"))
+    cfg_path = tmp_dir / "config.json"
+    write_singbox_config(cfg_path, proto)
+
+    log_path = out_dir / f"{tag}.log"
+    log_file = log_path.open("w")
+    start_sh = (
+        "set -e; "
+        "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+        "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+        f"exec '{singbox_bin}' run -c '{cfg_path}'"
+    )
+    sb_proc = subprocess.Popen(
+        ["ip", "netns", "exec", NS_PROXY, "sh", "-c", start_sh],
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+    )
+
+    try:
+        wait_honk_ready(honk_proc=sb_proc, log_path=log_path)
+        time.sleep(0.3)
+        metrics = run_udp_suite(sb_proc.pid, sink_bin, blast_bin, duration)
+        return {
+            "tag": tag,
+            "engine": "sing-box",
+            "mode": "eBPF (`socket_assign`)",
+            "proto": proto,
+            "nfqueue_enable": False,
+            **metrics,
+            "nft_table_present": False,
+        }
+    finally:
+        sb_proc.send_signal(signal.SIGTERM)
+        try:
+            sb_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            sb_proc.kill()
+            sb_proc.wait()
+        log_file.close()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        ns_exec(NS_PROXY, ["tc", "qdisc", "del", "dev", "p_lan0", "clsact"], check=False, capture=True)
+
+
 def render_summary(results: list, kernel: str) -> str:
     lines = [
-        "# Linux NFQUEUE 320 Multi-Protocol A/B Benchmark (`Direct` · `SS AEAD` · `Hysteria2`)",
+        "# Linux Gateway UDP Benchmark: `honk (NFQUEUE 320)` vs `sing-box (eBPF socket_assign)`",
         "",
-        f"- **Kernel**: `{kernel}` | **Topology**: `nfq_lan -> honk (p_lan0/p_wan0) -> nfq_wan (shoes)`",
-        "- **Ambiguous LAN UDP routing**: every scenario includes a `domain(...)` rule before fallback/target so every new LAN UDP flow enters ambiguous-UDP staging.",
+        f"- **Kernel**: `{kernel}` | **Topology**: `nfq_lan -> gateway (p_lan0/p_wan0) -> nfq_wan (shoes)`",
+        "- **Ambiguous LAN UDP routing**: every scenario includes a `domain` rule before target/fallback so every new LAN UDP flow traverses real gateway routing.",
         "",
-        "| Scenario | NFQUEUE | First-Pkt Delivery (200) | First-Pkt P50 / P99 | Ambiguous UDP CPS (8w) | 64B Steady Echo (PPS / P99) | 1200B UDP Bandwidth (rx / loss) | Bulk CPU% | Peak HWM / RSS |",
-        "|---|:---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Protocol | Engine / Mode | First-Pkt Delivery (200) | First-Pkt P50 / P99 | Ambiguous UDP CPS (8w) | 64B Steady Echo (PPS / P99) | 1200B UDP Bandwidth (rx / loss) | Bulk CPU% | Peak HWM / RSS |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
         fp = r["first_packet"]
         cps = r["udp_cps"]
         u64 = r["udp_64b"]
         u1200 = r["udp_1200b"]
-        nfq_flag = "ON (`320`)" if r["nfqueue_enable"] else "OFF"
+        if u1200["rx_mbps"] >= 1000.0:
+            bw_str = f"**{u1200['rx_mbps'] / 1000.0:.2f} Gbps** ({u1200['loss_pct']}%)"
+        else:
+            bw_str = f"**{u1200['rx_mbps']:.1f} Mbps** ({u1200['loss_pct']}%)"
+        label = f"**{r['engine']}** {r['mode']}"
         lines.append(
-            f"| **{r['proto']}** | {nfq_flag} "
+            f"| **{r['proto']}** | {label} "
             f"| {fp['delivery_pct']:.1f}% ({fp['delivered']}/{fp['sent']}) "
             f"| {fp['p50_ms']} / {fp['p99_ms']} ms "
             f"| {cps['flows_per_sec']:.1f} /s (P99 {cps['p99_ms']} ms) "
             f"| {u64['pps']:.0f} PPS / {u64['p99_ms']} ms "
-            f"| **{u1200['rx_mbps'] / 1000.0:.2f} Gbps** ({u1200['loss_pct']}%) " if u1200['rx_mbps'] >= 1000 else f"| **{u1200['rx_mbps']:.1f} Mbps** ({u1200['loss_pct']}%) "
+            f"| {bw_str} "
             f"| {r['bulk_cpu_pct']:.1f}% "
             f"| {r['peak_hwm_mib']} / {r['rss_mib']} MiB |"
         )
@@ -811,6 +949,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--honk-bin", required=True)
     parser.add_argument("--ebpf-obj", required=True)
+    parser.add_argument("--singbox-bin", default="")
     parser.add_argument("--shoes-bin", default="/opt/bench/bin/shoes")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--duration", type=int, default=8)
@@ -829,6 +968,7 @@ def main():
     shoes_proc, shoes_log = start_shoes_upstream(Path(args.shoes_bin), out_dir)
     time.sleep(0.4)
 
+    singbox_bin = Path(args.singbox_bin) if args.singbox_bin else None
     results = []
     try:
         for proto in ("direct", "ss_aead", "hy2"):
@@ -841,6 +981,17 @@ def main():
                         blast_bin,
                         proto,
                         nfq,
+                        args.duration,
+                        out_dir,
+                    )
+                )
+            if singbox_bin and singbox_bin.exists():
+                results.append(
+                    bench_singbox_scenario(
+                        singbox_bin,
+                        sink_bin,
+                        blast_bin,
+                        proto,
                         args.duration,
                         out_dir,
                     )

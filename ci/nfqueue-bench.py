@@ -106,9 +106,14 @@ def write_honk_config(cfg_path: Path, data_dir: Path, nfqueue_enable: bool):
     auto_config_kernel_parameter: false
     nfqueue_enable: {val}
     data_dir: '{data_dir}'
-    clash_api: '127.0.0.1:9090'
     udp_warm_node_count: 0
     preconnect_node_count: 0
+}}
+
+experimental {{
+    clash_api {{
+        external_controller: '127.0.0.1:9090'
+    }}
 }}
 
 node {{
@@ -130,9 +135,12 @@ routing {{
     )
 
 
-def wait_honk_ready(timeout_s=15.0):
+def wait_honk_ready(honk_proc=None, log_path: Path = None, timeout_s=15.0):
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
+        if honk_proc is not None and honk_proc.poll() is not None:
+            tail = log_path.read_text(errors="replace")[-2000:] if log_path and log_path.exists() else ""
+            raise RuntimeError(f"honk exited early (rc={honk_proc.returncode}):\n{tail}")
         res = ns_exec(
             NS_PROXY,
             ["curl", "-fsS", "http://127.0.0.1:9090/version"],
@@ -142,7 +150,8 @@ def wait_honk_ready(timeout_s=15.0):
         if res.returncode == 0:
             return
         time.sleep(0.1)
-    raise RuntimeError("honk clash_api did not become ready within timeout")
+    tail = log_path.read_text(errors="replace")[-2000:] if log_path and log_path.exists() else ""
+    raise RuntimeError(f"honk clash_api did not become ready within timeout:\n{tail}")
 
 
 def read_proc_stats(pid: int):
@@ -382,7 +391,9 @@ def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: i
 
     pin_dir = Path(f"/sys/fs/bpf/nfq_bench_{mode_name}")
     shutil.rmtree(pin_dir, ignore_errors=True)
-    log_file = (out_dir / f"{mode_name}.log").open("w")
+    pin_dir.mkdir(parents=True, exist_ok=True)
+    log_path = out_dir / f"{mode_name}.log"
+    log_file = log_path.open("w")
     env = os.environ.copy()
     env["HONK_EBPF_OBJECT"] = str(ebpf_obj)
     honk_proc = subprocess.Popen(
@@ -396,6 +407,8 @@ def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: i
             str(cfg_path),
             "--data-dir",
             str(data_dir),
+            "--bpf-object",
+            str(ebpf_obj),
             "--bpf-pin-root",
             str(pin_dir),
         ],
@@ -405,7 +418,7 @@ def bench_mode(honk_bin: Path, ebpf_obj: Path, nfqueue_enable: bool, duration: i
     )
 
     try:
-        wait_honk_ready()
+        wait_honk_ready(honk_proc=honk_proc, log_path=log_path)
         clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
         _, _, cpu0 = read_proc_stats(honk_proc.pid)
         t0 = time.monotonic()

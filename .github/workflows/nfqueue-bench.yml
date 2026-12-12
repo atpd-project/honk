@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@e849f83420a1b5b9f1fd8a6d62e881a545926867 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: stress-compare-${{ inputs.bench_image }}
           cache-on-failure: true

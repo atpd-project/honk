@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use honk_outbound::proxy::hysteria2::codec::{
@@ -56,6 +56,9 @@ pub async fn spawn(
     transport.keep_alive_interval(Some(Duration::from_secs(10)));
     transport.initial_rtt(Duration::from_millis(50));
     transport.initial_mtu(1252);
+    let mut mtud = quinn::MtuDiscoveryConfig::default();
+    mtud.upper_bound(1452);
+    transport.mtu_discovery_config(Some(mtud));
     transport.stream_receive_window((8 * 1024 * 1024u32).into());
     transport.receive_window((20 * 1024 * 1024u32).into());
     transport.send_window(32 * 1024 * 1024);
@@ -75,8 +78,8 @@ pub async fn spawn(
         Domain::IPV4
     };
     let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
-    let _ = sock.set_send_buffer_size(4 * 1024 * 1024);
+    let _ = sock.set_recv_buffer_size(8 * 1024 * 1024);
+    let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
     sock.set_nonblocking(true)?;
     sock.bind(&listen.into())?;
     let std_udp: std::net::UdpSocket = sock.into();
@@ -360,44 +363,17 @@ async fn handle_tcp_request(
             if send.write_all(&resp).await.is_err() {
                 return;
             }
-            let (mut u_read, mut u_write) = tokio::io::split(upstream);
-            let c2u = async move {
-                let mut buf = vec![0u8; 16 * 1024];
-                loop {
-                    match recv.read(&mut buf).await {
-                        Ok(Some(n)) => {
-                            u_write.write_all(&buf[..n]).await?;
-                            if n == buf.len() && buf.len() < 256 * 1024 {
-                                let next = (buf.len() * 2).min(256 * 1024);
-                                buf.resize(next, 0);
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(e) => return Err(std::io::Error::other(e)),
-                    }
-                }
-                let _ = u_write.shutdown().await;
-                Ok::<(), std::io::Error>(())
-            };
-            let u2c = async move {
-                let mut buf = vec![0u8; 16 * 1024];
-                loop {
-                    let n = u_read.read(&mut buf).await?;
-                    if n == 0 {
-                        break;
-                    }
-                    send.write_all(&buf[..n])
-                        .await
-                        .map_err(std::io::Error::other)?;
-                    if n == buf.len() && buf.len() < 256 * 1024 {
-                        let next = (buf.len() * 2).min(256 * 1024);
-                        buf.resize(next, 0);
-                    }
-                }
-                let _ = send.finish();
-                Ok::<(), std::io::Error>(())
-            };
-            let _ = tokio::try_join!(c2u, u2c);
+            if (*upstream).as_any().is::<tokio::net::TcpStream>() {
+                let tcp = *upstream
+                    .into_any()
+                    .downcast::<tokio::net::TcpStream>()
+                    .expect("checked TcpStream");
+                let (u_read, u_write) = tcp.into_split();
+                relay_quic_stream(send, recv, u_read, u_write).await;
+            } else {
+                let (u_read, u_write) = tokio::io::split(upstream);
+                relay_quic_stream(send, recv, u_read, u_write).await;
+            }
         }
         Err(err) => {
             let msg = err.to_string();
@@ -410,6 +386,56 @@ async fn handle_tcp_request(
             warn!(inbound = %inbound_name, %peer, error = %err, "hysteria2 open_tcp failed");
         }
     }
+}
+
+async fn relay_quic_stream<R, W>(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    mut u_read: R,
+    mut u_write: W,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let c2u = async move {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match recv.read(&mut buf).await {
+                Ok(Some(n)) => {
+                    u_write.write_all(&buf[..n]).await?;
+                    if n == buf.len() && buf.len() < 256 * 1024 {
+                        let next = (buf.len() * 2).min(256 * 1024);
+                        buf.resize(next, 0);
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => return Err(std::io::Error::other(e)),
+            }
+        }
+        let _ = u_write.shutdown().await;
+        Ok::<(), std::io::Error>(())
+    };
+    let u2c = async move {
+        let mut cap = 16 * 1024usize;
+        let mut buf = BytesMut::with_capacity(cap);
+        loop {
+            buf.reserve(cap);
+            let n = u_read.read_buf(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            let chunk = buf.split().freeze();
+            send.write_chunk(chunk)
+                .await
+                .map_err(std::io::Error::other)?;
+            if n >= cap && cap < 256 * 1024 {
+                cap = (cap * 2).min(256 * 1024);
+            }
+        }
+        let _ = send.finish();
+        Ok::<(), std::io::Error>(())
+    };
+    let _ = tokio::try_join!(c2u, u2c);
 }
 
 fn parse_host_port(addr: &str) -> Option<TargetAddr> {

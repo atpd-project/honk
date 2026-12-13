@@ -724,7 +724,12 @@ impl Hysteria2Handler {
         .await?;
         let quic = QuicClient::new(node.host().to_string(), node.port, server_name, config)
             .with_flow_control_profiles(profiles);
-        let mtu = hy2.quic.mtu.unwrap_or(1252);
+        let default_mtu = if obfs.is_some() || hop.is_some() {
+            1252
+        } else {
+            1452
+        };
+        let mtu = hy2.quic.mtu.unwrap_or(default_mtu);
         let quic = quic.with_max_udp_payload_size(mtu);
         let quic = match (obfs, hop) {
             (None, None) => quic,

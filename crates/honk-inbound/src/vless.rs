@@ -404,8 +404,7 @@ where
                 }
             }
         }
-        let mut c_buf = tokio::io::BufReader::with_capacity(256 * 1024, c_read);
-        let _ = tokio::io::copy_buf(&mut c_buf, &mut u_write).await;
+        let _ = copy_adaptive(&mut c_read, &mut u_write).await;
         let _ = u_write.shutdown().await;
         Ok::<(), io::Error>(())
     };
@@ -433,8 +432,7 @@ where
         }
         c_write.write_all(&out).await?;
         if n > 0 {
-            let mut u_buf = tokio::io::BufReader::with_capacity(256 * 1024, u_read);
-            let _ = tokio::io::copy_buf(&mut u_buf, &mut c_write).await;
+            let _ = copy_adaptive(&mut u_read, &mut c_write).await;
         }
         let _ = c_write.shutdown().await;
         Ok::<(), io::Error>(())
@@ -444,6 +442,29 @@ where
         debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
     }
     Ok(())
+}
+
+/// Adaptive stream copy: starts at 16 KiB so short connections avoid 256 KiB
+/// page-fault overhead, then doubles up to 256 KiB once bulk reads saturate.
+async fn copy_adaptive<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    const INIT_BUF: usize = 16 * 1024;
+    const MAX_BUF: usize = 256 * 1024;
+    let mut buf = vec![0u8; INIT_BUF];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        writer.write_all(&buf[..n]).await?;
+        if n == buf.len() && buf.len() < MAX_BUF {
+            let next = (buf.len() * 2).min(MAX_BUF);
+            buf.resize(next, 0);
+        }
+    }
 }
 
 /// XUDP (`CMD_MUX = 0x03`) server-side framing (xray-core / sing-box / honk-outbound).

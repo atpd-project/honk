@@ -249,13 +249,18 @@ async fn handle_tcp(
         Ok::<(), io::Error>(())
     };
     let u2c = async move {
-        const BATCH_CHUNKS: usize = 16;
-        let mut read_buf = vec![0u8; BATCH_CHUNKS * MAX_CHUNK];
-        let mut scratch = vec![0u8; BATCH_CHUNKS * (2 + TAG_LEN + MAX_CHUNK + TAG_LEN)];
+        const MAX_BATCH_CHUNKS: usize = 16;
+        let max_read = MAX_BATCH_CHUNKS * MAX_CHUNK;
+        let mut read_buf = vec![0u8; MAX_CHUNK];
+        let mut scratch = vec![0u8; 2 + TAG_LEN + MAX_CHUNK + TAG_LEN];
         loop {
             let n = up_r.read(&mut read_buf).await?;
             if n == 0 {
                 break;
+            }
+            let needed = n + n.div_ceil(MAX_CHUNK) * (2 + 2 * TAG_LEN);
+            if scratch.len() < needed {
+                scratch.resize(needed, 0);
             }
             write_aead_chunk(
                 &mut c_w,
@@ -265,6 +270,10 @@ async fn handle_tcp(
                 &mut scratch,
             )
             .await?;
+            if n == read_buf.len() && read_buf.len() < max_read {
+                let next = (read_buf.len() * 2).min(max_read);
+                read_buf.resize(next, 0);
+            }
         }
         let _ = c_w.shutdown().await;
         Ok::<(), io::Error>(())

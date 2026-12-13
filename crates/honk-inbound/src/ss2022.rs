@@ -328,9 +328,10 @@ async fn handle_tcp(
     let u2c = async move {
         let mut resp_nonce = [0u8; NONCE_LEN];
         const PAYLOAD_OFF: usize = 2 + TAG_LEN;
-        let mut frame = vec![0u8; PAYLOAD_OFF + MAX_CHUNK + TAG_LEN];
+        const INIT_READ: usize = 16 * 1024;
+        let mut first_buf = vec![0u8; PAYLOAD_OFF + INIT_READ + TAG_LEN];
         let first_n = u_read
-            .read(&mut frame[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
+            .read(&mut first_buf[PAYLOAD_OFF..PAYLOAD_OFF + INIT_READ])
             .await?;
 
         // Response fixed header: [type=1(1), ts(8), client_salt(key_len), first_len(2)]
@@ -347,23 +348,28 @@ async fn handle_tcp(
         init_frame.extend_from_slice(&enc_hdr);
         if first_n > 0 {
             let (p_pt, p_tag) =
-                frame[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN].split_at_mut(first_n);
+                first_buf[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN].split_at_mut(first_n);
             resp_aead
                 .seal_in_place(&resp_nonce, p_pt, p_tag, b"")
                 .map_err(io::Error::other)?;
             increment_nonce(&mut resp_nonce);
-            init_frame.extend_from_slice(&frame[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN]);
+            init_frame.extend_from_slice(&first_buf[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN]);
         }
         c_write.write_all(&init_frame).await?;
 
         if first_n > 0 {
             const BATCH_CHUNKS: usize = 4;
-            let mut read_buf = vec![0u8; BATCH_CHUNKS * MAX_CHUNK];
-            let mut scratch = vec![0u8; BATCH_CHUNKS * (PAYLOAD_OFF + MAX_CHUNK + TAG_LEN)];
+            let max_read = BATCH_CHUNKS * MAX_CHUNK;
+            let mut read_buf = vec![0u8; INIT_READ];
+            let mut scratch = vec![0u8; PAYLOAD_OFF + INIT_READ + TAG_LEN];
             loop {
                 let n = u_read.read(&mut read_buf).await?;
                 if n == 0 {
                     break;
+                }
+                let needed = n + n.div_ceil(MAX_CHUNK) * (PAYLOAD_OFF + TAG_LEN);
+                if scratch.len() < needed {
+                    scratch.resize(needed, 0);
                 }
                 let mut pos = 0usize;
                 for slice in read_buf[..n].chunks(MAX_CHUNK) {
@@ -385,6 +391,10 @@ async fn handle_tcp(
                     pos += wire_len;
                 }
                 c_write.write_all(&scratch[..pos]).await?;
+                if n == read_buf.len() && read_buf.len() < max_read {
+                    let next = (read_buf.len() * 2).min(max_read);
+                    read_buf.resize(next, 0);
+                }
             }
         }
         let _ = c_write.shutdown().await;

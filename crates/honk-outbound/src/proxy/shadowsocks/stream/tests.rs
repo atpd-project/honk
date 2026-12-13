@@ -1,5 +1,7 @@
 use super::*;
-use crate::proxy::shadowsocks::{CipherConf, ShadowsocksHandler, hkdf_sha1_derive};
+use crate::proxy::shadowsocks::{
+    CipherConf, ShadowsocksHandler, hkdf_sha1_derive, increment_nonce,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const METHOD: &str = "aes-128-gcm";

@@ -1841,11 +1841,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     drop(dns_upstream_pool);
 
     #[cfg(feature = "server")]
-    let inbound_server = {
+    let (inbound_server, endpoint_server) = {
         let config_handle = control_plane.config_handle();
-        let inbounds = config_handle.read().await.inbounds.clone();
-        if inbounds.is_empty() {
-            None
+        let (inbounds, endpoints) = {
+            let cfg = config_handle.read().await;
+            (cfg.inbounds.clone(), cfg.endpoints.clone())
+        };
+        if inbounds.is_empty() && endpoints.is_empty() {
+            (None, None)
         } else {
             let shared_outbounds = download_route::SharedOutbounds {
                 router: control_plane.traffic_router(),
@@ -1855,7 +1858,17 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 runtime_registry: control_plane.runtime_registry(),
             };
             let router = Arc::new(inbound::CoreInboundRouter::new(shared_outbounds));
-            Some(honk_inbound::InboundServer::start(&inbounds, router).await?)
+            let inb = if inbounds.is_empty() {
+                None
+            } else {
+                Some(honk_inbound::InboundServer::start(&inbounds, Arc::clone(&router) as _).await?)
+            };
+            let ep = if endpoints.is_empty() {
+                None
+            } else {
+                Some(honk_inbound::EndpointServer::start(&endpoints, router).await?)
+            };
+            (inb, ep)
         }
     };
 
@@ -2160,6 +2173,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let _ = sig_handle.await;
     let _ = sighup_handle.await;
     let subscription_result = subscription_supervisor.shutdown().await;
+    #[cfg(feature = "server")]
+    if let Some(server) = endpoint_server {
+        server.shutdown();
+    }
     #[cfg(feature = "server")]
     if let Some(server) = inbound_server {
         server.shutdown();

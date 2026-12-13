@@ -13,7 +13,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: ci/build-musl.sh <honk-core|honk-tool> [cargo build args...]
+usage: ci/build-musl.sh <honk-core|honk-tool|honk-wintun> [cargo build args...]
 EOF
   exit 2
 }
@@ -23,9 +23,10 @@ pkg=$1
 shift
 
 case "$pkg" in
-  honk-core|honk-tool) ;;
+  honk-core|honk-tool) bin_name="$pkg" ;;
+  honk-wintun) bin_name="honk" ;;
   -h|--help) usage ;;
-  *) echo "error: unsupported package '$pkg' (expected honk-core or honk-tool)" >&2; usage ;;
+  *) echo "error: unsupported package '$pkg' (expected honk-core, honk-tool, or honk-wintun)" >&2; usage ;;
 esac
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -250,6 +251,7 @@ fi
   -e "GIT_CONFIG_VALUE_0=*" \
   -e "HONK_HOST_REV=$host_rev" \
   -e "HONK_PKG=$pkg" \
+  -e "HONK_BIN=$bin_name" \
   -e "HONK_TARGET=$target" \
   "$image" \
   sh -eu -c '
@@ -261,7 +263,7 @@ fi
       fi
     fi
     cargo build --release -p "$HONK_PKG" --target "$HONK_TARGET" "$@"
-    bin="target/$HONK_TARGET/release/$HONK_PKG"
+    bin="target/$HONK_TARGET/release/$HONK_BIN"
     if readelf -l "$bin" | grep -q INTERP; then
       echo "error: $bin is dynamically linked (PT_INTERP present)" >&2
       readelf -l "$bin" | grep INTERP >&2
@@ -274,10 +276,10 @@ fi
     fi
   ' -- "$@"
 
-bin="$repo_root/target/$target/release/$pkg"
+bin="$repo_root/target/$target/release/$bin_name"
 actual_version=$("$bin" --version)
-if [[ -n "$expected_version" && "$actual_version" != "$pkg $expected_version" ]]; then
-  echo "error: unexpected --version output: got '$actual_version', expected '$pkg $expected_version'" >&2
+if [[ "$pkg" != "honk-wintun" && -n "$expected_version" && "$actual_version" != "$bin_name $expected_version" ]]; then
+  echo "error: unexpected --version output: got '$actual_version', expected '$bin_name $expected_version'" >&2
   exit 1
 fi
 echo "Verified static musl binary: $bin ($actual_version)"

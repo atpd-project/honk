@@ -147,8 +147,8 @@ jobs:
           set -euo pipefail
           pkg="honk-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release-musl/honk-core" "dist/${pkg}/honk-core"
-          install -m 0755 "target/${{ matrix.target }}/release-musl/honk-tool" "dist/${pkg}/honk-tool"
+          install -m 0755 "target/${{ matrix.target }}/release/honk-core" "dist/${pkg}/honk-core"
+          install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
           cp LICENSE README.md README.zh.md config.dae config.min.dae "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
@@ -164,6 +164,56 @@ jobs:
         with:
           name: honk-linux-${{ matrix.arch }}-musl
           path: dist/honk-linux-${{ matrix.arch }}-musl.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  build-linux-server:
+    name: Build Linux Server musl (${{ matrix.arch }}, no eBPF)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build static musl honk server (no eBPF) & honk-tool
+        run: |
+          set -euo pipefail
+          ci/build-musl.sh honk-wintun --bin honk
+          ci/build-musl.sh honk-tool
+
+      - name: Package Linux Server musl archive
+        run: |
+          set -euo pipefail
+          pkg="honk-server-linux-${{ matrix.arch }}-musl"
+          mkdir -p "dist/${pkg}"
+          install -m 0755 "target/${{ matrix.target }}/release/honk" "dist/${pkg}/honk"
+          install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
+          cp LICENSE README.md README.zh.md config.min.dae "dist/${pkg}/"
+          {
+            echo "source_commit=${GITHUB_SHA}"
+            echo "target=${{ matrix.target }}"
+            echo "mode=userspace-server-no-ebpf"
+          } > "dist/${pkg}/BUILD_INFO"
+          (cd "dist/${pkg}" && sha256sum honk honk-tool > SHA256SUMS)
+          tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
+          ls -lh "dist/${pkg}.tar.gz"
+
+      - name: Upload Linux Server musl artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: honk-server-linux-${{ matrix.arch }}-musl
+          path: dist/honk-server-linux-${{ matrix.arch }}-musl.tar.gz
           retention-days: 7
           if-no-files-found: error
 
@@ -377,8 +427,8 @@ jobs:
 
   publish-release:
     name: Publish Multi-Platform GitHub Release
-    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && needs.build-android.result == 'success' && (needs.e2e-gate.result == 'success' || needs.e2e-gate.result == 'skipped') }}
-    needs: [build-linux, build-windows, build-android, e2e-gate]
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) && needs.build-linux.result == 'success' && needs.build-linux-server.result == 'success' && needs.build-windows.result == 'success' && needs.build-android.result == 'success' && (needs.e2e-gate.result == 'success' || needs.e2e-gate.result == 'skipped') }}
+    needs: [build-linux, build-linux-server, build-windows, build-android, e2e-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -396,6 +446,8 @@ jobs:
           set -euo pipefail
           ls -lh
           sha256sum \
+            honk-server-linux-x86_64-musl.tar.gz \
+            honk-server-linux-aarch64-musl.tar.gz \
             honk-linux-x86_64-musl.tar.gz \
             honk-linux-aarch64-musl.tar.gz \
             honk-windows-x86_64.zip \
@@ -411,6 +463,8 @@ jobs:
           prerelease: ${{ contains(inputs.release_tag || github.ref_name, '-') }}
           generate_release_notes: true
           files: |
+            release-dist/honk-server-linux-x86_64-musl.tar.gz
+            release-dist/honk-server-linux-aarch64-musl.tar.gz
             release-dist/honk-linux-x86_64-musl.tar.gz
             release-dist/honk-linux-aarch64-musl.tar.gz
             release-dist/honk-windows-x86_64.zip

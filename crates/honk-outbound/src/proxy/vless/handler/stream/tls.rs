@@ -125,6 +125,11 @@ impl InnerTls {
         }
     }
 
+    /// True while downlink plaintext still needs ServerHello inspection.
+    pub(super) fn needs_downlink(&self) -> bool {
+        self.server.verdict == Verdict::Pending
+    }
+
     /// Observes plaintext delivered downstream until the ServerHello decides
     /// whether a client-side Direct switch is allowed.
     pub(super) fn observe_downlink(&mut self, data: &[u8]) {

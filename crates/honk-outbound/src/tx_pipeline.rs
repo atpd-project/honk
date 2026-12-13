@@ -144,12 +144,17 @@ impl TxPipeline {
         let state = Arc::new(Mutex::new(RingState::new()));
         let consumer_state = Arc::clone(&state);
         tokio::spawn(async move {
+            let mut batch: Vec<Vec<u8>> = Vec::with_capacity(MAX_IN_FLIGHT);
             loop {
-                let next_buf = std::future::poll_fn(|cx| {
+                batch.clear();
+                let next = std::future::poll_fn(|cx| {
                     let mut st = consumer_state.lock();
-                    if let Some(buf) = st.ready.pop_front() {
+                    if !st.ready.is_empty() {
+                        while let Some(buf) = st.ready.pop_front() {
+                            batch.push(buf);
+                        }
                         st.in_flight = true;
-                        return Poll::Ready(Ok(Some(buf)));
+                        return Poll::Ready(Ok(true));
                     }
                     if st.flush_requested {
                         st.flush_requested = false;
@@ -158,7 +163,7 @@ impl TxPipeline {
                         }
                     }
                     if st.shutdown_requested {
-                        return Poll::Ready(Ok(None));
+                        return Poll::Ready(Ok(false));
                     }
                     if st.closed {
                         return Poll::Ready(Err(()));
@@ -168,16 +173,22 @@ impl TxPipeline {
                 })
                 .await;
 
-                match next_buf {
-                    Ok(Some(mut buf)) => {
-                        let res = writer.write_all(&buf).await;
+                match next {
+                    Ok(true) => {
+                        let res = if batch.len() == 1 {
+                            writer.write_all(&batch[0]).await
+                        } else {
+                            write_all_vectored(&mut writer, &batch).await
+                        };
                         let mut st = consumer_state.lock();
                         st.in_flight = false;
                         match res {
                             Ok(()) => {
-                                buf.clear();
-                                if st.free.len() < MAX_IN_FLIGHT {
-                                    st.free.push(buf);
+                                for mut buf in batch.drain(..) {
+                                    buf.clear();
+                                    if st.free.len() < MAX_IN_FLIGHT {
+                                        st.free.push(buf);
+                                    }
                                 }
                                 if let Some(w) = st.prod_waker.take() {
                                     w.wake();
@@ -193,7 +204,7 @@ impl TxPipeline {
                             }
                         }
                     }
-                    Ok(None) => {
+                    Ok(false) => {
                         let res = writer.shutdown().await;
                         let mut st = consumer_state.lock();
                         if let Err(e) = res {
@@ -319,6 +330,50 @@ impl TxPipeline {
         }
         Poll::Pending
     }
+}
+
+async fn write_all_vectored<W>(writer: &mut W, batch: &[Vec<u8>]) -> io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut idx = 0usize;
+    let mut off = 0usize;
+    while idx < batch.len() {
+        let mut slices = [io::IoSlice::new(&[]); MAX_IN_FLIGHT];
+        let mut count = 0usize;
+        for (i, buf) in batch[idx..].iter().enumerate() {
+            let start = if i == 0 { off } else { 0 };
+            if start < buf.len() {
+                slices[count] = io::IoSlice::new(&buf[start..]);
+                count += 1;
+                if count == MAX_IN_FLIGHT {
+                    break;
+                }
+            }
+        }
+        if count == 0 {
+            break;
+        }
+        let mut written = writer.write_vectored(&slices[..count]).await?;
+        if written == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "TX pipeline vectored write zero",
+            ));
+        }
+        while written > 0 && idx < batch.len() {
+            let rem = batch[idx].len() - off;
+            if written >= rem {
+                written -= rem;
+                idx += 1;
+                off = 0;
+            } else {
+                off += written;
+                written = 0;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

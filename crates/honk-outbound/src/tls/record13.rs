@@ -57,7 +57,7 @@ const SEND_BATCH_PLAIN: usize = 128 * 1024;
 const SEND_BUF_CAP: usize =
     256 * 1024 + (256 * 1024 / TLS_RECORD_MAX_PLAIN + 2) * TLS_RECORD_OVERHEAD;
 const RECV_BUF_INIT: usize = 8 * 1024;
-const RECV_BUF_BULK: usize = 128 * 1024 + 4096;
+const RECV_BUF_BULK: usize = 64 * 1024 + 4096;
 
 /// Rekey TX proactively well before the RFC 8446 AEAD record limit.
 const TX_REKEY_RECORD_LIMIT: u64 = 1u64 << 23;
@@ -556,7 +556,9 @@ impl<S> Tls13RecordStream<S> {
         Ok(())
     }
 
-    /// Seal one TLS 1.3 record (`<= TLS_RECORD_MAX_PLAIN`) directly into `dst`.
+    /// Seal one TLS 1.3 record (`<= TLS_RECORD_MAX_PLAIN`) directly into `dst`
+    /// using BoringSSL `EVP_AEAD_CTX_seal_scatter` without copying `payload`
+    /// or zero-filling the tail.
     fn seal_record_into_buf(
         tx_aead: &AeadCtx,
         tx_iv: &[u8; 12],
@@ -565,6 +567,8 @@ impl<S> Tls13RecordStream<S> {
         payload: &[u8],
         dst: &mut Vec<u8>,
     ) -> io::Result<()> {
+        use foreign_types::ForeignTypeRef as _;
+
         debug_assert!(payload.len() <= TLS_RECORD_MAX_PLAIN);
         let cipher_len = payload.len() + 1 + TLS_AEAD_TAG_LEN;
         let hdr = [
@@ -582,26 +586,43 @@ impl<S> Tls13RecordStream<S> {
             let target = (dst.len() + needed).max(if payload.len() > 4096 {
                 SEND_BUF_CAP
             } else {
-                4096
+                needed.max(512)
             });
             dst.reserve(target - dst.len());
         }
         let start = dst.len();
         dst.extend_from_slice(&hdr);
-        let payload_start = dst.len();
-        dst.extend_from_slice(payload);
-        let tag_start = dst.len();
-        dst.resize(tag_start + 1 + TLS_AEAD_TAG_LEN, 0);
-
-        let (before_tag, tag_out) = dst[payload_start..].split_at_mut(payload.len());
+        let cipher_start = dst.len();
+        let out_ptr = dst.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+        let max_out_tag_len = 1 + TLS_AEAD_TAG_LEN;
+        let mut out_tag_len = max_out_tag_len;
         let content_byte = [content_type];
-        if tx_aead
-            .seal_scatter(&nonce, before_tag, tag_out, Some(&content_byte), &hdr)
-            .is_err()
-        {
+        // SAFETY: `dst` has at least `cipher_len == payload.len() + max_out_tag_len`
+        // spare writable bytes; `payload`, `content_byte`, `nonce`, and `hdr` do
+        // not alias `dst`; `set_len` commits only after BoringSSL succeeds.
+        let ok = unsafe {
+            let out_tag_ptr = out_ptr.add(payload.len());
+            boring_sys::EVP_AEAD_CTX_seal_scatter(
+                tx_aead.as_ptr(),
+                out_ptr,
+                out_tag_ptr,
+                &mut out_tag_len,
+                max_out_tag_len,
+                nonce.as_ptr(),
+                nonce.len(),
+                payload.as_ptr(),
+                payload.len(),
+                content_byte.as_ptr(),
+                content_byte.len(),
+                hdr.as_ptr(),
+                hdr.len(),
+            )
+        };
+        if ok != 1 || out_tag_len != max_out_tag_len {
             dst.truncate(start);
             return Err(io::Error::other("TLS 1.3 record seal failed"));
         }
+        unsafe { dst.set_len(cipher_start + payload.len() + out_tag_len) };
         Ok(())
     }
 
@@ -809,6 +830,95 @@ impl<S> Tls13RecordStream<S> {
             self.rx_seq += 1;
 
             let ct_end = body_end - TLS_AEAD_TAG_LEN;
+            let ct_len = ct_end - body_start;
+
+            // Fast path: decrypt directly into the caller's ReadBuf via
+            // EVP_AEAD_CTX_open_gather to avoid an extra plaintext memcpy.
+            if out.remaining() >= ct_len {
+                use foreign_types::ForeignTypeRef as _;
+
+                // SAFETY: we only write initialized decrypted bytes into the
+                // unfilled prefix via BoringSSL and never de-initialize bytes.
+                let dst_ptr = unsafe { out.unfilled_mut() }.as_mut_ptr().cast::<u8>();
+                // SAFETY: `dst_ptr` points to at least `ct_len` writable bytes
+                // inside `out` and does not alias `self.recv_buf`, `nonce`, or `hdr`.
+                let ok = unsafe {
+                    boring_sys::EVP_AEAD_CTX_open_gather(
+                        self.rx_aead.as_ptr(),
+                        dst_ptr,
+                        nonce.as_ptr(),
+                        nonce.len(),
+                        self.recv_buf.as_ptr().add(body_start),
+                        ct_len,
+                        self.recv_buf.as_ptr().add(ct_end),
+                        TLS_AEAD_TAG_LEN,
+                        hdr.as_ptr(),
+                        hdr.len(),
+                    )
+                };
+                if ok != 1 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "TLS 1.3 record decrypt failed",
+                    ));
+                }
+                // SAFETY: `EVP_AEAD_CTX_open_gather` initialized `ct_len` bytes at `dst_ptr`.
+                let plain = unsafe { std::slice::from_raw_parts(dst_ptr, ct_len) };
+
+                // RFC 8446 §5.4: strip zero padding, last non-zero byte is inner content type.
+                let mut inner_end = ct_len;
+                while inner_end > 0 && plain[inner_end - 1] == 0 {
+                    inner_end -= 1;
+                }
+                if inner_end == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "TLS 1.3 record missing inner content type",
+                    ));
+                }
+                let inner_type = plain[inner_end - 1];
+                let plain_len = inner_end - 1;
+
+                match inner_type {
+                    CONTENT_APPLICATION_DATA => {
+                        if plain_len == 0 {
+                            continue;
+                        }
+                        // SAFETY: `ct_len >= plain_len` bytes at the front of
+                        // `out.unfilled_mut()` were initialized above.
+                        unsafe {
+                            out.assume_init(plain_len);
+                        }
+                        out.advance(plain_len);
+                        if out.remaining() == 0 {
+                            return Ok(true);
+                        }
+                    }
+                    CONTENT_HANDSHAKE => {
+                        let msg = plain[..plain_len].to_vec();
+                        self.handle_post_handshake(&msg)?;
+                    }
+                    CONTENT_ALERT => {
+                        if plain_len >= 2 && plain[1] == 0 {
+                            self.eof = true;
+                            return Ok(true);
+                        }
+                        let desc = if plain_len >= 2 { plain[1] } else { 0 };
+                        return Err(io::Error::new(
+                            io::ErrorKind::ConnectionReset,
+                            format!("TLS 1.3 peer alert {desc}"),
+                        ));
+                    }
+                    other => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("unexpected TLS 1.3 inner content type {other}"),
+                        ));
+                    }
+                }
+                continue;
+            }
+
             let mut tag = [0u8; TLS_AEAD_TAG_LEN];
             tag.copy_from_slice(&self.recv_buf[ct_end..body_end]);
             self.rx_aead

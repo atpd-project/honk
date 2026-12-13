@@ -618,8 +618,8 @@ mod linux_tests {
         let env_override = std::env::var_os("HONK_QUIC_GSO").is_some();
 
         for (mtu, obfs, full_gso_expected) in [
-            (1252u16, false, 1usize),
-            (1252, true, 1),
+            (1252u16, false, 16usize),
+            (1252, true, 16),
             (1253, false, 16),
             (1253, true, 16),
             (4086, false, 16),
@@ -631,11 +631,7 @@ mod linux_tests {
         ] {
             let gso = crate::quic::quic_gso_enabled(mtu);
             if !env_override {
-                assert_eq!(
-                    gso,
-                    mtu > 1252,
-                    "unexpected default GSO policy for mtu {mtu}"
-                );
+                assert!(gso, "unexpected default GSO policy for mtu {mtu}");
             }
             let socket =
                 Hy2UdpSocket::new(false, obfs.then(|| Arc::clone(&cipher)), None, mtu).unwrap();

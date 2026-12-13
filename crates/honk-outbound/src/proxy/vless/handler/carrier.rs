@@ -7,6 +7,11 @@ use super::stream::start;
 use super::{CMD_TCP, VLessHandler};
 use crate::proxy::{AsyncReadWrite, ProxyStream, TunnelDialOptions, TunnelUnsupported};
 
+struct VlessHeader {
+    bytes: Vec<u8>,
+    defer: bool,
+}
+
 impl VLessHandler {
     /// Build the connected stream for a dial. Encrypted Vision keeps the
     /// concrete `EncryptedStream` through response and Vision wrapping so
@@ -16,18 +21,20 @@ impl VLessHandler {
         &self,
         node: &Node,
         uuid: [u8; 16],
-        header: Vec<u8>,
+        header: VlessHeader,
         tcp: Option<TcpStream>,
         connect_timeout: std::time::Duration,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+        let defer_header = header.defer;
+        let header = header.bytes;
         let vless = node.vless().unwrap();
         let vision = vless.is_vision().then_some(uuid);
         let encryption = self.encryption_config(node)?;
         if node.is_xhttp() {
             let stream =
                 crate::proxy::transport::wrap_transport(node, tcp, connect_timeout).await?;
-            return start_boxed(encryption, stream, &header, vision).await;
+            return start_boxed(encryption, stream, &header, vision, defer_header).await;
         }
         if encryption.is_none()
             && vision.is_some()
@@ -42,7 +49,7 @@ impl VLessHandler {
                         if tls.ssl().version2() != Some(boring::ssl::SslVersion::TLS1_3) {
                             anyhow::bail!("VLESS Vision requires negotiated TLS 1.3");
                         }
-                        start(tls, &header, vision).await?
+                        start(tls, &header, vision, defer_header).await?
                     }
                     crate::proxy::transport::MaybeTls::Plain(_) => {
                         anyhow::bail!("unencrypted VLESS Vision requires TLS or REALITY");
@@ -68,14 +75,19 @@ impl VLessHandler {
                     .0
                 {
                     crate::proxy::transport::MaybeFastTls::Fast(fast) => {
-                        start_maybe_owned(fast, &header, permit).await?
+                        start_maybe_owned(fast, &header, permit, defer_header).await?
                     }
                     crate::proxy::transport::MaybeFastTls::Tls(tls) => {
-                        start_maybe_owned(crate::tls::TlsBatchStream::new(tls), &header, permit)
-                            .await?
+                        start_maybe_owned(
+                            crate::tls::TlsBatchStream::new(tls),
+                            &header,
+                            permit,
+                            defer_header,
+                        )
+                        .await?
                     }
                     crate::proxy::transport::MaybeFastTls::Plain(plain) => {
-                        start_maybe_owned(*plain, &header, permit).await?
+                        start_maybe_owned(*plain, &header, permit, defer_header).await?
                     }
                 },
             );
@@ -90,7 +102,7 @@ impl VLessHandler {
             None => stream,
         };
         let stream = crate::proxy::transport::wrap_after_tls(node, stream).await?;
-        start_boxed(encryption, stream, &header, vision).await
+        start_boxed(encryption, stream, &header, vision, defer_header).await
     }
 
     pub(super) async fn dial_base(
@@ -110,7 +122,17 @@ impl VLessHandler {
             target_domain,
             vless.wire_flow(),
         )?;
-        let operation = self.dial_carrier(node, uuid, header, tcp, connect_timeout, None);
+        let operation = self.dial_carrier(
+            node,
+            uuid,
+            VlessHeader {
+                bytes: header,
+                defer: true,
+            },
+            tcp,
+            connect_timeout,
+            None,
+        );
         let stream =
             crate::runtime::flow_observation::request_write(std::pin::pin!(operation)).await?;
         Ok(ProxyStream {
@@ -168,7 +190,7 @@ impl VLessHandler {
             vless.wire_flow(),
         )?;
         let stream = crate::proxy::transport::wrap_tunnel(node, carrier, options).await?;
-        let operation = start(stream, &header, None);
+        let operation = start(stream, &header, None, command == CMD_TCP);
         Ok(crate::runtime::flow_observation::request_write(std::pin::pin!(operation)).await?)
     }
 
@@ -178,6 +200,7 @@ impl VLessHandler {
         uuid: [u8; 16],
         header: Vec<u8>,
         timeout: std::time::Duration,
+        defer_header: bool,
     ) -> anyhow::Result<(
         Box<dyn AsyncReadWrite>,
         crate::proxy::transport::TransportPreparation,
@@ -188,7 +211,10 @@ impl VLessHandler {
                 .scope_tasks(runtime.transport_quality().scope(self.dial_carrier(
                     &runtime.node,
                     uuid,
-                    header,
+                    VlessHeader {
+                        bytes: header,
+                        defer: defer_header,
+                    },
                     None,
                     timeout,
                     Some(permit),
@@ -207,7 +233,7 @@ impl VLessHandler {
                 let vision = runtime.node.vless().unwrap().is_vision().then_some(uuid);
                 let encryption = self.encryption_config(&runtime.node)?;
                 Ok((
-                    start_boxed(encryption, stream, &header, vision).await?,
+                    start_boxed(encryption, stream, &header, vision, defer_header).await?,
                     preparation,
                 ))
             }))
@@ -231,7 +257,7 @@ impl VLessHandler {
             vless.wire_flow(),
         )?;
         let (stream, preparation) = self
-            .prepare_retained_carrier(runtime, uuid, header, connect_timeout)
+            .prepare_retained_carrier(runtime, uuid, header, connect_timeout, true)
             .await?;
         Ok((
             ProxyStream {
@@ -260,7 +286,7 @@ impl VLessHandler {
             None,
             vless.wire_flow(),
         )?;
-        self.prepare_retained_carrier(runtime, uuid, header, timeout)
+        self.prepare_retained_carrier(runtime, uuid, header, timeout, false)
             .await
     }
 }
@@ -271,6 +297,7 @@ async fn start_maybe_owned<S>(
     inner: S,
     header: &[u8],
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    defer_header: bool,
 ) -> std::io::Result<Box<dyn AsyncReadWrite>>
 where
     S: AsyncReadWrite + super::stream::DirectIo + 'static,
@@ -281,10 +308,11 @@ where
                 crate::proxy::RuntimeOwnedIo::new(inner, permit),
                 header,
                 None,
+                defer_header,
             )
             .await
         }
-        None => start(inner, header, None).await,
+        None => start(inner, header, None, defer_header).await,
     }
 }
 
@@ -295,9 +323,10 @@ async fn start_boxed(
     stream: Box<dyn AsyncReadWrite>,
     header: &[u8],
     vision: Option<[u8; 16]>,
+    defer_header: bool,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     Ok(match encryption {
-        Some(config) => start(config.connect(stream).await?, header, vision).await?,
-        None => start(stream, header, vision).await?,
+        Some(config) => start(config.connect(stream).await?, header, vision, defer_header).await?,
+        None => start(stream, header, vision, defer_header).await?,
     })
 }

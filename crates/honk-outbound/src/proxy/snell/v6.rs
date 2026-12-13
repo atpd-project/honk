@@ -52,8 +52,11 @@ const TAG_LEN: usize = 16;
 const SEALED_HEADER_LEN: usize = HEADER_LEN + TAG_LEN;
 const NONCE_LEN: usize = 12;
 
-/// Userspace read buffer on the underlying stream (see `v4`).
-const READ_BUFFER_SIZE: usize = 64 * 1024;
+/// Userspace read buffer on the underlying stream: 4 KiB coalesces the 23-byte
+/// header and small HTTP responses into one syscall while bulk 64 KiB record
+/// bodies bypass `BufReader` directly into `RecvHalf::buf` (saving 60 KiB per
+/// idle connection vs 64 KiB).
+const READ_BUFFER_SIZE: usize = 4 * 1024;
 
 /// Caller bytes taken per `poll_write`; matches `MAX_RECORD_PAYLOAD` so bulk
 /// transfers fill whole records before entering the staging buffer.

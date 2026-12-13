@@ -209,14 +209,15 @@ impl<T: SsTransport> SsStream<T> {
     }
 
     fn ensure_recv_buf(&mut self, min_len: usize) {
-        let target = RECV_BUF_CAP.max(min_len);
-        if self.recv_buf.is_empty() {
-            // A fresh zeroed allocation this large is mapped on demand, so an
-            // idle connection keeps only the pages its reads reached; `resize`
-            // wrote zeros through all 272 KiB.
-            self.recv_buf = vec![0; target];
-        } else if self.recv_buf.len() < target {
-            self.recv_buf.resize(target, 0);
+        const RECV_BUF_INIT: usize = 8 * 1024;
+        let target = min_len.max(RECV_BUF_INIT);
+        if self.recv_buf.len() < target {
+            let grow = target.next_power_of_two().min(RECV_BUF_CAP).max(min_len);
+            if self.recv_buf.is_empty() {
+                self.recv_buf = vec![0; grow];
+            } else {
+                self.recv_buf.resize(grow, 0);
+            }
         }
     }
 
@@ -328,23 +329,34 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
 
         if self.plain_start == self.plain_end {
             // No buffered plaintext: pull and decrypt the next batch.
-            // Greedily drain the socket while data is immediately
-            // available — decrypt once per wakeup, not per read call.
+            // Cap each staging read to the caller's remaining buffer (plus one
+            // full chunk's framing) and break once at least one full chunk is
+            // guaranteed so multi-stream downloads yield promptly across workers.
             let this = self.as_mut().get_mut();
-            this.ensure_recv_buf(RECV_BUF_CAP);
+            let tag_len = this.tag_len();
+            let min_full_chunk = CHUNK_MAX_LEN + 2 + 2 * tag_len;
+            // Max single SS AEAD chunk is 0x3FFF + 34 = 16,417 B; keeping the
+            // staging floor at 20 KiB guarantees a full batch_cap read always
+            // produces at least one decrypted chunk without stalling on Pending.
+            const RECV_BUF_STAGE_MIN: usize = 20 * 1024;
+            let stage_need = if out.remaining() >= 32 * 1024 {
+                (out.remaining() + min_full_chunk).min(RECV_BUF_CAP)
+            } else {
+                (this.carry + out.remaining() + 512).max(RECV_BUF_STAGE_MIN)
+            };
+            this.ensure_recv_buf(stage_need);
             let mut filled = 0usize;
             let mut eof = false;
-            let batch_cap = this
-                .recv_buf
-                .len()
-                .min(RECV_BATCH_READ_LIMIT.max(out.remaining() + 512));
+            let batch_cap = this.recv_buf.len().min(
+                (out.remaining() + min_full_chunk).clamp(RECV_BUF_STAGE_MIN, RECV_BATCH_READ_LIMIT),
+            );
             loop {
                 let end = this.carry + filled;
                 if end >= batch_cap {
                     break; // batch full
                 }
                 let read_half = this.read_half.as_mut().expect("prologue completed");
-                let mut read_buf = ReadBuf::new(&mut this.recv_buf[end..]);
+                let mut read_buf = ReadBuf::new(&mut this.recv_buf[end..batch_cap]);
                 match Pin::new(read_half).poll_read(cx, &mut read_buf) {
                     Poll::Ready(Ok(())) => {
                         let n = read_buf.filled().len();
@@ -353,6 +365,9 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                             break;
                         }
                         filled += n;
+                        if this.carry + filled >= min_full_chunk {
+                            break;
+                        }
                     }
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => {
@@ -376,7 +391,6 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                 return Poll::Ready(Ok(()));
             }
             let total = this.carry + filled;
-            let tag_len = this.tag_len();
             let (out_len, rest) = decrypt_chunks_in_place(
                 this.recv_cipher.as_ref().expect("prologue completed"),
                 &mut this.recv_nonce,

@@ -87,3 +87,10 @@ Reproducible on-device benchmark toolkit and charts (pure `unshare -n`, prebuilt
 | `tb324zc-sm8850-20261210-opt2` | `2026-12-10 11:36` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 3 `honk_*` (`main`, `e2e57d64`) | 22.5–24.3 MiB | 11.99 / 18.66 (`honk` VLESS) | 12.51 / 20.43 (`honk` SS) | 8.55 / 11.16 (`honk` Snell) | `udp_sendto` SS -14.5% | [summary](runs/tb324zc-sm8850-20261210-opt2/summary.md) |
 | `tb324zc-sm8850-20261210-opt1` | `2026-12-10 11:07` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 3 `honk_*` (`main`, `117cd9b2`) | 22.5–24.3 MiB | 11.88 / 19.86 (`honk` VLESS) | 12.43 / 20.14 (`honk` SS) | 9.06 / 10.46 (`honk` Snell) | `dns_tcp_new` -5~6% | [summary](runs/tb324zc-sm8850-20261210-opt1/summary.md) |
 | `tb324zc-sm8850-20261210` | `2026-12-10 10:30` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 6 (`main` + `udp`) | 22.9–24.3 vs 56.1–56.6 MiB | 12.70 / 21.27 vs 8.53 / 18.80 | 12.81 / 20.87 (`honk` SS) | 8.71 / 19.44 vs 6.15 / 13.13 | 3.6–3.9% vs 54.3–56.4% | [summary](runs/tb324zc-sm8850-20261210/summary.md) |
+
+## Server 3-Way Comparison (`honk` / `meow-rs` / `sing-box`, 4-Stream MB/s)
+
+<!-- BENCH_SERVER_TABLE -->
+| Run ID | Date (UTC+8) | Commit | SS AEAD (H/M/S) | SS-2022 (H/M/S) | REALITY+Vision (H/M/S) | Hysteria2 (H/M/S) | Report |
+|---|---|---|---:|---:|---:|---:|---|
+| `server-49104428505` | `2026-12-13 19:38` | `85f005d5` | 737.3 / - / 799.3 | 806.3 / - / - | 724.7 / - / - | 449.0 / - / 460.1 | [summary](runs/server-49104428505/summary.md) |

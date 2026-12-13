@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - "ci/stress-compare.py"
       - "ci/unified-e2e-stress.py"
+      - "ci/windows-e2e-smoke.py"
       - "ci/nfqueue-bench.py"
       - "ci/build-android.sh"
       - "ci/test-android-*"
@@ -28,6 +29,7 @@ on:
     paths-ignore:
       - "ci/stress-compare.py"
       - "ci/unified-e2e-stress.py"
+      - "ci/windows-e2e-smoke.py"
       - "ci/nfqueue-bench.py"
       - "ci/build-android.sh"
       - "ci/test-android-*"

@@ -107,11 +107,11 @@ impl ObservedTcp {
         &self.inner
     }
 
-    pub(crate) fn try_into_tcp(self) -> Result<TcpStream, Self> {
+    pub(crate) fn try_into_tcp(self) -> Result<TcpStream, Box<Self>> {
         if !self.staging && self.stage_off == self.stage.len() {
             Ok(self.inner)
         } else {
-            Err(self)
+            Err(Box::new(self))
         }
     }
 

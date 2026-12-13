@@ -925,7 +925,7 @@ pub(crate) fn try_unwrap_plain_vless_tcp(
         return match inner.try_into_tcp() {
             Ok(tcp) => Ok((tcp, None)),
             Err(inner) => Err(Box::new(ResponseHeaderStrip {
-                inner,
+                inner: *inner,
                 state,
                 pending_header,
                 pending_header_offset,
@@ -952,7 +952,7 @@ pub(crate) fn try_unwrap_plain_vless_tcp(
         return match observed.try_into_tcp() {
             Ok(tcp) => Ok((tcp, Some(Box::new(permit)))),
             Err(observed) => Err(Box::new(ResponseHeaderStrip {
-                inner: crate::proxy::RuntimeOwnedIo::new(observed, permit),
+                inner: crate::proxy::RuntimeOwnedIo::new(*observed, permit),
                 state,
                 pending_header,
                 pending_header_offset,

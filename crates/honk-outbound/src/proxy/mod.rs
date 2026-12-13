@@ -155,7 +155,7 @@ pub fn try_unwrap_plain_tcp(
             .expect("checked ObservedTcp");
         return match observed.try_into_tcp() {
             Ok(tcp) => Ok((tcp, None)),
-            Err(observed) => Err(Box::new(observed)),
+            Err(observed) => Err(observed),
         };
     }
     #[cfg(feature = "rprx")]

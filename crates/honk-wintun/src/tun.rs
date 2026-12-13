@@ -21,7 +21,10 @@ impl Default for WintunConfig {
             ipv4_addr: Ipv4Addr::new(198, 18, 0, 1),
             ipv4_prefix: 24,
             dns_server: Some(Ipv4Addr::new(1, 1, 1, 1)),
-            mtu: 1500,
+            // Match sing-tun's 9000-byte jumbo MTU on Windows Wintun: traffic
+            // terminates at the local userspace netstack before dialing real
+            // upstream sockets, cutting per-MB Wintun packets & checksums ~6x.
+            mtu: 9000,
             auto_route: false,
             bypass_ips: Vec::new(),
         }
@@ -101,12 +104,15 @@ mod platform {
                 &cfg.bypass_ips,
             )?;
 
-            let (tcp_tx, mut tcp_rx) = mpsc::channel::<InboundTcpConn>(256);
-            let (udp_tx, mut udp_rx) = mpsc::channel::<InboundUdpPacket>(512);
+            let (tcp_tx, mut tcp_rx) = mpsc::channel::<InboundTcpConn>(1024);
+            let (udp_tx, mut udp_rx) = mpsc::channel::<InboundUdpPacket>(2048);
             let sink = Arc::new(WintunSink {
                 session: Arc::clone(&session),
             });
-            let netstack = ShardedNetstack::new_with_inbound(cfg.mtu, 4, sink, tcp_tx, udp_tx);
+            let shards = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(4, 16))
+                .unwrap_or(4);
+            let netstack = ShardedNetstack::new_with_inbound(cfg.mtu, shards, sink, tcp_tx, udp_tx);
 
             let shutdown = Arc::new(AtomicBool::new(false));
             let rx_shutdown = Arc::clone(&shutdown);
@@ -138,8 +144,13 @@ mod platform {
                         match router.open_tcp(&meta, &TargetAddr::Ip(conn.dst)).await {
                             Ok(mut upstream) => {
                                 let mut local = conn.stream;
-                                let _ =
-                                    tokio::io::copy_bidirectional(&mut local, &mut upstream).await;
+                                let _ = tokio::io::copy_bidirectional_with_sizes(
+                                    &mut local,
+                                    &mut upstream,
+                                    256 * 1024,
+                                    256 * 1024,
+                                )
+                                .await;
                             }
                             Err(err) => {
                                 debug!(adapter = %name, dst = %conn.dst, error = %err, "wintun TCP dial failed");

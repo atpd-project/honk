@@ -14,7 +14,7 @@ use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
-const PIPE_SIZE: usize = 512 * 1024;
+const PIPE_SIZE: usize = 1024 * 1024;
 const DEFAULT_PIPE_SIZE: usize = 64 * 1024;
 
 static SPLICE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -80,22 +80,42 @@ fn probe(src: &TcpStream, pipe: &Pipe) -> Result<usize, io::Error> {
 }
 
 async fn pump(src: &TcpStream, dst: &TcpStream, pipe: &Pipe, mut staged: usize) -> io::Result<()> {
+    const YIELD_BYTES: usize = 1024 * 1024;
+    let mut moved_since_yield = 0usize;
     loop {
         if staged == 0 {
-            staged = src
-                .async_io(Interest::READABLE, || {
-                    raw_splice(src, &pipe.write, pipe.capacity)
-                })
-                .await?;
-            if staged == 0 {
-                shutdown_write(dst);
-                return Ok(());
+            match src.try_io(Interest::READABLE, || {
+                raw_splice(src, &pipe.write, pipe.capacity)
+            }) {
+                Ok(0) => {
+                    shutdown_write(dst);
+                    return Ok(());
+                }
+                Ok(n) => staged = n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    src.readable().await?;
+                    moved_since_yield = 0;
+                    continue;
+                }
+                Err(e) => return Err(e),
             }
-        } else {
-            let n = dst
-                .async_io(Interest::WRITABLE, || raw_splice(&pipe.read, dst, staged))
-                .await?;
-            staged -= n;
+        }
+        while staged > 0 {
+            match dst.try_io(Interest::WRITABLE, || raw_splice(&pipe.read, dst, staged)) {
+                Ok(n) => {
+                    staged -= n;
+                    moved_since_yield += n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    dst.writable().await?;
+                    moved_since_yield = 0;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if moved_since_yield >= YIELD_BYTES {
+            moved_since_yield = 0;
+            tokio::task::yield_now().await;
         }
     }
 }

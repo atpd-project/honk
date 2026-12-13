@@ -103,6 +103,7 @@ pub(crate) struct SsStream<T: SsTransport> {
     tx_pipeline: Option<TxPipeline>,
     tx_pipeline_tried: bool,
     bulk_tx_bytes: u64,
+    is_2022: bool,
 }
 
 impl<T: SsTransport> SsStream<T> {
@@ -135,6 +136,7 @@ impl<T: SsTransport> SsStream<T> {
             tx_pipeline: None,
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
+            is_2022: false,
         }
     }
 
@@ -168,6 +170,7 @@ impl<T: SsTransport> SsStream<T> {
             tx_pipeline: None,
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
+            is_2022: true,
         }
     }
 
@@ -201,6 +204,7 @@ impl<T: SsTransport> SsStream<T> {
             tx_pipeline: None,
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
+            is_2022: false,
         }
     }
 
@@ -334,7 +338,11 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             // guaranteed so multi-stream downloads yield promptly across workers.
             let this = self.as_mut().get_mut();
             let tag_len = this.tag_len();
-            let min_full_chunk = CHUNK_MAX_LEN + 2 + 2 * tag_len;
+            let min_full_chunk = if this.is_2022 {
+                0xFFFF + 2 + 2 * tag_len
+            } else {
+                CHUNK_MAX_LEN + 2 + 2 * tag_len
+            };
             // Max single legacy SS AEAD chunk is 0x3FFF + 34 = 16,417 B; keeping
             // the staging floor at 20 KiB guarantees a legacy chunk completes
             // without extra reallocs, while SS-2022 chunks (up to 0xFFFF + 34 =

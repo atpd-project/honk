@@ -231,6 +231,8 @@ pub(super) struct ExactRecordBridge<S> {
     hdr: [u8; TLS_RECORD_HDR_LEN],
     hdr_pos: usize,
     rec_rem: usize,
+    rx_buf: Vec<u8>,
+    rx_off: usize,
 }
 
 impl<S> ExactRecordBridge<S> {
@@ -242,6 +244,8 @@ impl<S> ExactRecordBridge<S> {
             hdr: [0u8; TLS_RECORD_HDR_LEN],
             hdr_pos: 0,
             rec_rem: 0,
+            rx_buf: Vec::new(),
+            rx_off: 0,
         }
     }
 
@@ -253,19 +257,36 @@ impl<S> ExactRecordBridge<S> {
         self.cap_records = false;
     }
 
-    fn into_inner(self) -> S {
-        self.stream
+    fn into_parts(mut self) -> (S, Vec<u8>) {
+        if self.rx_off < self.rx_buf.len() {
+            if self.rx_off > 0 {
+                self.rx_buf.drain(..self.rx_off);
+            }
+            (self.stream, self.rx_buf)
+        } else {
+            (self.stream, Vec::new())
+        }
+    }
+
+    fn record_consumed(&mut self, data: &[u8]) {
+        if !self.cap_records || data.is_empty() {
+            return;
+        }
+        if self.rec_rem > 0 {
+            self.rec_rem -= data.len();
+        } else {
+            self.hdr[self.hdr_pos..self.hdr_pos + data.len()].copy_from_slice(data);
+            self.hdr_pos += data.len();
+            if self.hdr_pos == TLS_RECORD_HDR_LEN {
+                self.rec_rem = u16::from_be_bytes([self.hdr[3], self.hdr[4]]) as usize;
+                self.hdr_pos = 0;
+            }
+        }
     }
 }
 
 impl<S: AsyncRead + Unpin> io::Read for ExactRecordBridge<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let waker = self
-            .waker
-            .as_ref()
-            .expect("BUG: missing waker in ExactRecordBridge");
-        let mut cx = Context::from_waker(waker);
-
         let max_len = if !self.cap_records {
             buf.len()
         } else if self.rec_rem > 0 {
@@ -273,26 +294,74 @@ impl<S: AsyncRead + Unpin> io::Read for ExactRecordBridge<S> {
         } else {
             buf.len().min(TLS_RECORD_HDR_LEN - self.hdr_pos)
         };
-        let mut rb = ReadBuf::new(&mut buf[..max_len]);
-        match Pin::new(&mut self.stream).poll_read(&mut cx, &mut rb) {
-            Poll::Ready(Ok(())) => {
-                let n = rb.filled().len();
-                if self.cap_records && n > 0 {
-                    if self.rec_rem > 0 {
-                        self.rec_rem -= n;
-                    } else {
-                        self.hdr[self.hdr_pos..self.hdr_pos + n].copy_from_slice(&buf[..n]);
-                        self.hdr_pos += n;
-                        if self.hdr_pos == TLS_RECORD_HDR_LEN {
-                            self.rec_rem = u16::from_be_bytes([self.hdr[3], self.hdr[4]]) as usize;
-                            self.hdr_pos = 0;
-                        }
-                    }
+        if max_len == 0 {
+            return Ok(0);
+        }
+
+        if self.rx_off < self.rx_buf.len() {
+            let n = (self.rx_buf.len() - self.rx_off).min(max_len);
+            buf[..n].copy_from_slice(&self.rx_buf[self.rx_off..self.rx_off + n]);
+            self.rx_off += n;
+            if self.rx_off == self.rx_buf.len() {
+                self.rx_buf.clear();
+                self.rx_off = 0;
+            }
+            self.record_consumed(&buf[..n]);
+            return Ok(n);
+        }
+
+        let waker = self
+            .waker
+            .as_ref()
+            .expect("BUG: missing waker in ExactRecordBridge");
+        let mut cx = Context::from_waker(waker);
+
+        if !self.cap_records {
+            let mut rb = ReadBuf::new(&mut buf[..max_len]);
+            return match Pin::new(&mut self.stream).poll_read(&mut cx, &mut rb) {
+                Poll::Ready(Ok(())) => Ok(rb.filled().len()),
+                Poll::Ready(Err(e)) => Err(e),
+                Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            };
+        }
+
+        // Batch-read the server handshake flight in one syscall (4 KiB) so
+        // BoringSSL's 5-byte header + body reads are served from memory instead
+        // of ~10 separate socket reads (a major win on Windows IOCP).
+        const HANDSHAKE_READ_AHEAD: usize = 4096;
+        self.rx_buf.resize(HANDSHAKE_READ_AHEAD, 0);
+        let poll = {
+            let mut rb = ReadBuf::new(&mut self.rx_buf);
+            let res = Pin::new(&mut self.stream).poll_read(&mut cx, &mut rb);
+            (res, rb.filled().len())
+        };
+        match poll {
+            (Poll::Ready(Ok(())), filled) => {
+                self.rx_buf.truncate(filled);
+                self.rx_off = 0;
+                if filled == 0 {
+                    return Ok(0);
                 }
+                let n = filled.min(max_len);
+                buf[..n].copy_from_slice(&self.rx_buf[..n]);
+                self.rx_off = n;
+                if self.rx_off == filled {
+                    self.rx_buf.clear();
+                    self.rx_off = 0;
+                }
+                self.record_consumed(&buf[..n]);
                 Ok(n)
             }
-            Poll::Ready(Err(e)) => Err(e),
-            Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            (Poll::Ready(Err(e)), _) => {
+                self.rx_buf.clear();
+                self.rx_off = 0;
+                Err(e)
+            }
+            (Poll::Pending, _) => {
+                self.rx_buf.clear();
+                self.rx_off = 0;
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            }
         }
     }
 }
@@ -517,6 +586,14 @@ impl<S> Tls13RecordStream<S> {
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
         })
+    }
+
+    fn prefill_rx(&mut self, data: Vec<u8>) {
+        if !data.is_empty() {
+            self.rx_len = data.len();
+            self.rx_off = 0;
+            self.recv_buf = data;
+        }
     }
 
     #[cfg(any(unix, test))]
@@ -1314,9 +1391,12 @@ pub(super) async fn connect_fast_config(
         && tx_secret.len() == cipher.secret_len()
         && rx_secret.len() == cipher.secret_len()
     {
-        let observed = ssl_stream.into_inner().into_inner();
+        let (observed, prefill) = ssl_stream.into_inner().into_parts();
         match Tls13RecordStream::new(observed, cipher, tx_secret, rx_secret) {
-            Ok(fast) => return Ok((FastTlsStream::Record13(Box::new(fast)), alpn)),
+            Ok(mut fast) => {
+                fast.prefill_rx(prefill);
+                return Ok((FastTlsStream::Record13(Box::new(fast)), alpn));
+            }
             Err(_) => {
                 // `observed` was already moved; key derivation on valid BoringSSL
                 // secrets cannot fail unless OOM. Surface as setup failure.

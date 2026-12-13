@@ -1,4 +1,4 @@
-name: honk vs sing-box vs meow-rs stress comparison
+name: "Bench: Soft-Router 3-Engine Compare"
 
 on:
   workflow_dispatch:
@@ -143,7 +143,7 @@ jobs:
                 -H "Accept: application/vnd.github+json" \
                 -H "Authorization: Bearer ${GH_TOKEN}" \
                 -H "X-GitHub-Api-Version: 2022-11-28" \
-                "https://api.github.com/repos/${{ github.repository }}/actions/workflows/stress-compare.yml/dispatches" \
+                "https://api.github.com/repos/${{ github.repository }}/actions/workflows/bench-router.yml/dispatches" \
                 -d "$payload"
             else
               echo "::error::Exhausted $max_attempts attempts without landing on AWS."
@@ -279,7 +279,7 @@ jobs:
         if: always() && steps.cloud-gate.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: stress-compare-report-${{ github.run_id }}
+          name: bench-router-${{ github.run_id }}
           path: target/stress-compare
           retention-days: 30
 
@@ -305,6 +305,7 @@ jobs:
           if [[ -f "$dest/stress-report.json" && -f "$bench_dir/README.md" ]]; then
             RUN_ID="${{ github.run_id }}" \
             TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
+            UPSTREAM_SERVER="${{ inputs.upstream_server || 'honk' }}" \
             REPORT_JSON="$dest/stress-report.json" \
             README_PATH="$bench_dir/README.md" \
             python3 - <<'PYEOF'
@@ -344,8 +345,9 @@ jobs:
           kernel = meta.get("uname", "-")
           rid = os.environ["RUN_ID"]
           dt = os.environ["TEST_DATE"]
+          upstream = os.environ.get("UPSTREAM_SERVER", "honk")
           row = (
-              f"| `{rid}` | `{dt}` | `shoes` | `{kernel}` | {size_str} | "
+              f"| `{rid}` | `{dt}` | `{upstream}` | `{kernel}` | {size_str} | "
               f"{pair('honk_direct')} | {ka_str} | {pair('honk_vless_tls')} | "
               f"{pair('honk_vless_vision')} | {pair('honk_ss_aead')} | "
               f"{pair('honk_snell_v6')} | {pair('honk_hy2')} | {hwm_str} | "

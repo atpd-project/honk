@@ -1,15 +1,7 @@
-name: Snell interop
+name: "Interop: Snell Official Server"
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - android
-      - 'feat/snell**'
-    paths:
-      - 'crates/honk-outbound/src/proxy/snell/**'
-      - 'crates/honk-outbound/tests/snell_server_interop.rs'
-      - '.github/workflows/snell-interop.yml'
 
 permissions:
   contents: read

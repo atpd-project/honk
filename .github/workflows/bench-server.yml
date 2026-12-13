@@ -1,0 +1,142 @@
+name: "Bench: Server E2E & 3-Way Compare"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bench-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-and-stress:
+    name: Functional E2E + Stress Benchmark (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-unified-e2e
+
+      - name: Install boring-sys build deps
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev openssl
+
+      - name: Build unified honk binary (release)
+        run: cargo build --release -p honk-wintun --bin honk
+
+      - name: Extract sing-box & meow-rs control-group binaries from bench image
+        run: |
+          set -euo pipefail
+          docker pull ghcr.io/atpd-project/honk-bench:alpine
+          cid=$(docker create ghcr.io/atpd-project/honk-bench:alpine)
+          docker cp "${cid}:/opt/bench/bin/sing-box" ./sing-box
+          docker cp "${cid}:/opt/bench/bin/meow" ./meow
+          docker rm "$cid"
+          chmod +x ./sing-box ./meow
+          ./sing-box version
+          ./meow -v || true
+
+      - name: Run 3-way server comparison benchmark (honk vs meow-rs vs sing-box)
+        run: |
+          mkdir -p target/bench-server
+          python3 ci/unified-e2e-stress.py ./target/release/honk \
+            --sing-box ./sing-box \
+            --meow ./meow \
+            --json-out target/bench-server/report.json \
+            --md-out target/bench-server/summary.md
+
+      - name: Upload server benchmark report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-server-${{ github.run_id }}
+          path: target/bench-server
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Archive server benchmark report to bench branch
+        if: success()
+        run: |
+          set -euo pipefail
+          bench_dir="$RUNNER_TEMP/bench-branch"
+          rm -rf "$bench_dir"
+          git clone --depth 1 --branch bench "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$bench_dir"
+          dest="$bench_dir/runs/server-${{ github.run_id }}"
+          mkdir -p "$dest"
+          cp target/bench-server/summary.md "$dest/summary.md"
+          cp target/bench-server/report.json "$dest/report.json"
+          short_sha="${GITHUB_SHA::8}"
+          RUN_ID="${{ github.run_id }}" \
+          SHORT_SHA="$short_sha" \
+          TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
+          REPORT_JSON="$dest/report.json" \
+          README_PATH="$bench_dir/README.md" \
+          python3 - <<'PYEOF'
+          import json, os
+
+          with open(os.environ["REPORT_JSON"]) as f:
+              r = json.load(f)
+          honk = {x["name"]: x for x in r.get("honk_server", [])}
+          meow = r.get("meow_server", {})
+          sb = r.get("singbox_server", {})
+
+          def fmt(d, proto):
+              x = d.get(proto)
+              return f"{x['par4_mbs']:.1f}" if isinstance(x, dict) and "par4_mbs" in x else "-"
+
+          rid = os.environ["RUN_ID"]
+          sha = os.environ["SHORT_SHA"]
+          dt = os.environ["TEST_DATE"]
+          row = (
+              f"| `server-{rid}` | `{dt}` | `{sha}` "
+              f"| {fmt(honk,'ss-aes256')} / {fmt(meow,'ss-aes256')} / {fmt(sb,'ss-aes256')} "
+              f"| {fmt(honk,'ss-2022')} / {fmt(meow,'ss-2022')} / {fmt(sb,'ss-2022')} "
+              f"| {fmt(honk,'vless-reality-vision')} / {fmt(meow,'vless-reality-vision')} / {fmt(sb,'vless-reality-vision')} "
+              f"| {fmt(honk,'hysteria2')} / - / {fmt(sb,'hysteria2')} "
+              f"| [summary](runs/server-{rid}/summary.md) |"
+          )
+          readme_path = os.environ["README_PATH"]
+          with open(readme_path) as f:
+              text = f.read()
+          marker = "<!-- BENCH_SERVER_TABLE -->\n"
+          header = (
+              "\n## Server 3-Way Comparison (`honk` / `meow-rs` / `sing-box`, 4-Stream MB/s)\n\n"
+              "<!-- BENCH_SERVER_TABLE -->\n"
+              "| Run ID | Date (UTC+8) | Commit | SS AEAD (H/M/S) | SS-2022 (H/M/S) | REALITY+Vision (H/M/S) | Hysteria2 (H/M/S) | Report |\n"
+              "|---|---|---|---:|---:|---:|---:|---|\n"
+          )
+          sep = "|---|---|---|---:|---:|---:|---:|---|\n"
+          if marker not in text:
+              text += header
+          if f"`server-{rid}`" not in text and sep in text:
+              text = text.replace(sep, sep + row + "\n", 1)
+              with open(readme_path, "w") as f:
+                  f.write(text)
+          PYEOF
+          cd "$bench_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "runs/server-${{ github.run_id }}" README.md
+          if ! git diff --cached --quiet; then
+            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive server 3-way run ${GITHUB_RUN_ID} (${short_sha})"
+            for attempt in 1 2 3; do
+              if git push origin bench; then exit 0; fi
+              git pull --rebase origin bench
+            done
+          fi

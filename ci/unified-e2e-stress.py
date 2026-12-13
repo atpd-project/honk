@@ -658,6 +658,8 @@ def main():
     parser.add_argument("honk_bin", help="Path to unified honk binary")
     parser.add_argument("--sing-box", dest="singbox_bin", default=None, help="Optional path to sing-box binary for server control group")
     parser.add_argument("--meow", dest="meow_bin", default=None, help="Optional path to meow-rs binary for server control group")
+    parser.add_argument("--json-out", dest="json_out", default=None, help="Optional path to write structured JSON report")
+    parser.add_argument("--md-out", dest="md_out", default=None, help="Optional path to write Markdown summary report")
     args = parser.parse_args()
     honk_bin = args.honk_bin
 
@@ -989,6 +991,26 @@ routing {{
 
             report = "\n".join(lines) + "\n"
             print("\n" + report, flush=True)
+            if args.md_out:
+                os.makedirs(os.path.dirname(os.path.abspath(args.md_out)), exist_ok=True)
+                with open(args.md_out, "w") as mf:
+                    mf.write(report)
+            if args.json_out:
+                os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
+                with open(args.json_out, "w") as jf:
+                    json.dump(
+                        {
+                            "functional": [
+                                {"case": n, "status": s, "detail": d}
+                                for n, s, d in func_results
+                            ],
+                            "honk_server": bench_results,
+                            "meow_server": meow_results,
+                            "singbox_server": sb_results,
+                        },
+                        jf,
+                        indent=2,
+                    )
             summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
             if summary_file:
                 with open(summary_file, "a") as sf:

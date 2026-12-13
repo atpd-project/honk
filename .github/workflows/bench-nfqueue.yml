@@ -1,4 +1,4 @@
-name: Linux NFQUEUE 320 A/B benchmark
+name: "Bench: Linux NFQUEUE 320 A/B"
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ on:
         default: "ghcr.io/atpd-project/honk-bench:alpine"
 
 permissions:
-  contents: read
+  contents: write
   packages: read
 
 concurrency:
@@ -89,6 +89,57 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nfqueue-bench-report-${{ github.run_id }}
+          name: bench-nfqueue-${{ github.run_id }}
           path: target/nfqueue-bench
-          retention-days: 14
+          retention-days: 30
+
+      - name: Archive NFQUEUE benchmark report to bench branch
+        if: success()
+        run: |
+          set -euo pipefail
+          bench_dir="$RUNNER_TEMP/bench-branch"
+          rm -rf "$bench_dir"
+          git clone --depth 1 --branch bench "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$bench_dir"
+          dest="$bench_dir/runs/nfqueue-${{ github.run_id }}"
+          mkdir -p "$dest"
+          cp -r target/nfqueue-bench/* "$dest/"
+          short_sha="${GITHUB_SHA::8}"
+          RUN_ID="${{ github.run_id }}" \
+          SHORT_SHA="$short_sha" \
+          TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
+          README_PATH="$bench_dir/README.md" \
+          python3 - <<'PYEOF'
+          import os
+          rid = os.environ["RUN_ID"]
+          sha = os.environ["SHORT_SHA"]
+          dt = os.environ["TEST_DATE"]
+          row = f"| `nfqueue-{rid}` | `{dt}` | `{sha}` | [summary](runs/nfqueue-{rid}/summary.md) |"
+          readme_path = os.environ["README_PATH"]
+          with open(readme_path) as f:
+              text = f.read()
+          marker = "<!-- BENCH_NFQUEUE_TABLE -->\n"
+          header = (
+              "\n## Linux NFQUEUE 320 A/B Archive\n\n"
+              "<!-- BENCH_NFQUEUE_TABLE -->\n"
+              "| Run ID | Date (UTC+8) | Commit | Report |\n"
+              "|---|---|---|---|\n"
+          )
+          sep = "|---|---|---|---|\n"
+          if marker not in text:
+              text += header
+          if f"`nfqueue-{rid}`" not in text and sep in text:
+              text = text.replace(sep, sep + row + "\n", 1)
+              with open(readme_path, "w") as f:
+                  f.write(text)
+          PYEOF
+          cd "$bench_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "runs/nfqueue-${{ github.run_id }}" README.md
+          if ! git diff --cached --quiet; then
+            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive nfqueue run ${GITHUB_RUN_ID} (${short_sha})"
+            for attempt in 1 2 3; do
+              if git push origin bench; then exit 0; fi
+              git pull --rebase origin bench
+            done
+          fi

@@ -1,0 +1,385 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::time::Duration;
+
+use bytes::Bytes;
+use honk_config::inbound::InboundConfig;
+use honk_outbound::proxy::PacketTransport;
+use honk_outbound::proxy::hysteria2::codec::{
+    encode_udp_message, h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
+    random_padding, read_varint_stream, skip_bytes, write_varint,
+};
+use honk_outbound::quic::boring::BoringQuicServerConfig;
+use honk_outbound::quic::congestion_factory;
+use quinn::{Endpoint, ServerConfig, TransportConfig};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use tracing::{debug, warn};
+
+use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+
+const H3_FRAME_HEADERS: u64 = 0x01;
+const FRAME_TYPE_TCP_REQUEST: u64 = 0x401;
+const MAX_FIELD_SECTION: u64 = 64 * 1024;
+const MAX_ADDRESS_LENGTH: u64 = 2048;
+const MAX_PADDING_LENGTH: u64 = 4096;
+
+pub async fn spawn(
+    cfg: InboundConfig,
+    listen: SocketAddr,
+    router: Arc<dyn InboundRouter>,
+) -> anyhow::Result<JoinHandle<()>> {
+    let cert_path = cfg
+        .tls_cert
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("hysteria2 inbound requires tls_cert"))?;
+    let key_path = cfg
+        .tls_key
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("hysteria2 inbound requires tls_key"))?;
+    let password = Arc::<str>::from(
+        cfg.password
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("hysteria2 inbound requires password"))?,
+    );
+
+    let crypto = BoringQuicServerConfig::from_pem_files(cert_path, key_path, &[b"h3"])?;
+    let mut transport = TransportConfig::default();
+    transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
+    transport.keep_alive_interval(Some(Duration::from_secs(10)));
+    transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
+    transport.datagram_send_buffer_size(2 * 1024 * 1024);
+    transport.congestion_controller_factory(congestion_factory(Some("bbr")));
+
+    let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
+    server_cfg.transport_config(Arc::new(transport));
+
+    let endpoint = Endpoint::server(server_cfg, listen)?;
+    let name = cfg.name.clone();
+    Ok(tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let router = Arc::clone(&router);
+            let password = Arc::clone(&password);
+            let name = name.clone();
+            tokio::spawn(async move {
+                match incoming.await {
+                    Ok(conn) => {
+                        handle_connection(conn, password, name, router).await;
+                    }
+                    Err(err) => {
+                        debug!(inbound = %name, error = %err, "hysteria2 QUIC handshake failed");
+                    }
+                }
+            });
+        }
+    }))
+}
+
+async fn handle_connection(
+    conn: quinn::Connection,
+    password: Arc<str>,
+    inbound_name: String,
+    router: Arc<dyn InboundRouter>,
+) {
+    let peer = conn.remote_address();
+
+    // Send HTTP/3 server control stream preface (control stream 0x00 + empty SETTINGS frame 0x04)
+    // and keep the SendStream alive for the duration of the connection.
+    let _control_stream = match conn.open_uni().await {
+        Ok(mut send) => {
+            if send.write_all(&[0x00, 0x04, 0x00]).await.is_ok() {
+                Some(send)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+
+    // Drain client unidirectional H3 control / QPACK streams.
+    let uni_conn = conn.clone();
+    let uni_task = tokio::spawn(async move {
+        while let Ok(mut recv) = uni_conn.accept_uni().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                while matches!(recv.read(&mut buf).await, Ok(Some(_))) {}
+            });
+        }
+    });
+
+    let authenticated = Arc::new(AtomicBool::new(false));
+
+    // Bidirectional streams: H3 auth and TCP 0x401 requests.
+    let bi_conn = conn.clone();
+    let bi_auth = Arc::clone(&authenticated);
+    let bi_router = Arc::clone(&router);
+    let bi_name = inbound_name.clone();
+    let bi_task = tokio::spawn(async move {
+        while let Ok((send, recv)) = bi_conn.accept_bi().await {
+            let auth = Arc::clone(&bi_auth);
+            let password = Arc::clone(&password);
+            let router = Arc::clone(&bi_router);
+            let name = bi_name.clone();
+            tokio::spawn(async move {
+                handle_bi_stream(send, recv, peer, auth, &password, &name, router).await;
+            });
+        }
+    });
+
+    // QUIC datagrams: Hysteria2 UDP sessions.
+    struct UdpSession {
+        transport: Arc<dyn PacketTransport>,
+        reply_task: JoinHandle<()>,
+    }
+    let sessions: Arc<Mutex<HashMap<u32, UdpSession>>> = Arc::new(Mutex::new(HashMap::new()));
+    let next_pkt_id = Arc::new(AtomicU16::new(1));
+
+    while let Ok(datagram) = conn.read_datagram().await {
+        if !authenticated.load(Ordering::Acquire) {
+            continue;
+        }
+        let Some((session_id, target, payload)) = decode_single_udp_datagram(&datagram) else {
+            continue;
+        };
+
+        let transport = {
+            let mut guard = sessions.lock().await;
+            if let Some(existing) = guard.get(&session_id) {
+                Arc::clone(&existing.transport)
+            } else {
+                let meta = InboundMeta {
+                    inbound_name: inbound_name.clone(),
+                    protocol: "hysteria2",
+                    src_addr: peer,
+                };
+                match router.open_udp(&meta, &target).await {
+                    Ok(t) => {
+                        let t_recv = Arc::clone(&t);
+                        let conn_reply = conn.clone();
+                        let pkt_counter = Arc::clone(&next_pkt_id);
+                        let reply_task = tokio::spawn(async move {
+                            let mut buf = vec![0u8; 4096];
+                            loop {
+                                let Ok((n, src)) = t_recv.recv_packet(&mut buf).await else {
+                                    break;
+                                };
+                                let addr_str = src.to_string();
+                                let pkt_id = pkt_counter.fetch_add(1, Ordering::Relaxed);
+                                let frame = encode_udp_message(
+                                    session_id,
+                                    pkt_id,
+                                    0,
+                                    1,
+                                    &addr_str,
+                                    &buf[..n],
+                                );
+                                if conn_reply.send_datagram(Bytes::from(frame)).is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                        guard.insert(
+                            session_id,
+                            UdpSession {
+                                transport: Arc::clone(&t),
+                                reply_task,
+                            },
+                        );
+                        t
+                    }
+                    Err(err) => {
+                        debug!(inbound = %inbound_name, %peer, error = %err, "hysteria2 open_udp failed");
+                        continue;
+                    }
+                }
+            }
+        };
+
+        if let Err(err) = transport.send_packet(payload).await {
+            debug!(inbound = %inbound_name, %peer, error = %err, "hysteria2 UDP send_packet failed");
+        }
+    }
+
+    uni_task.abort();
+    bi_task.abort();
+    for (_, sess) in sessions.lock().await.drain() {
+        sess.reply_task.abort();
+    }
+}
+
+async fn handle_bi_stream(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    peer: SocketAddr,
+    authenticated: Arc<AtomicBool>,
+    password: &str,
+    inbound_name: &str,
+    router: Arc<dyn InboundRouter>,
+) {
+    let Ok(frame_type) = read_varint_stream(&mut recv).await else {
+        return;
+    };
+    match frame_type {
+        H3_FRAME_HEADERS => {
+            handle_auth_request(&mut send, &mut recv, authenticated, password).await;
+        }
+        FRAME_TYPE_TCP_REQUEST if authenticated.load(Ordering::Acquire) => {
+            handle_tcp_request(send, recv, peer, inbound_name, router).await;
+        }
+        _ => {}
+    }
+}
+
+async fn handle_auth_request(
+    send: &mut quinn::SendStream,
+    recv: &mut quinn::RecvStream,
+    authenticated: Arc<AtomicBool>,
+    password: &str,
+) {
+    let Ok(len) = read_varint_stream(recv).await else {
+        return;
+    };
+    if len > MAX_FIELD_SECTION {
+        return;
+    }
+    let mut payload = vec![0u8; len as usize];
+    if recv.read_exact(&mut payload).await.is_err() {
+        return;
+    }
+    let Ok(fields) = qpack_decode_field_section(&payload) else {
+        return;
+    };
+    let get = |name: &str| {
+        fields
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    };
+    let authed = get(":method") == Some("POST")
+        && get(":path") == Some("/auth")
+        && get("hysteria-auth") == Some(password);
+    if authed {
+        authenticated.store(true, Ordering::Release);
+    }
+    let status = if authed { "233" } else { "404" };
+    let udp = if authed { "true" } else { "false" };
+    let padding = random_padding(64, 512);
+    let section = qpack_encode_response_fields(&[
+        (":status", status),
+        ("hysteria-udp", udp),
+        ("hysteria-cc-rx", "0"),
+        ("hysteria-padding", &padding),
+        ("content-length", "0"),
+    ]);
+    let _ = send.write_all(&h3_headers_frame(&section)).await;
+    let _ = send.finish();
+}
+
+async fn handle_tcp_request(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    peer: SocketAddr,
+    inbound_name: &str,
+    router: Arc<dyn InboundRouter>,
+) {
+    let Ok(addr_len) = read_varint_stream(&mut recv).await else {
+        return;
+    };
+    if addr_len == 0 || addr_len > MAX_ADDRESS_LENGTH {
+        return;
+    }
+    let mut addr_bytes = vec![0u8; addr_len as usize];
+    if recv.read_exact(&mut addr_bytes).await.is_err() {
+        return;
+    }
+    let Ok(padding_len) = read_varint_stream(&mut recv).await else {
+        return;
+    };
+    if padding_len > MAX_PADDING_LENGTH || skip_bytes(&mut recv, padding_len).await.is_err() {
+        return;
+    }
+    let Ok(addr_str) = std::str::from_utf8(&addr_bytes) else {
+        return;
+    };
+    let Some(target) = parse_host_port(addr_str) else {
+        return;
+    };
+
+    let meta = InboundMeta {
+        inbound_name: inbound_name.to_string(),
+        protocol: "hysteria2",
+        src_addr: peer,
+    };
+
+    match router.open_tcp(&meta, &target).await {
+        Ok(upstream) => {
+            let pad = random_padding(64, 256);
+            let mut resp = vec![0x00u8, 0x00u8]; // status = 0 (OK), msg len = 0
+            write_varint(&mut resp, pad.len() as u64);
+            resp.extend_from_slice(pad.as_bytes());
+            if send.write_all(&resp).await.is_err() {
+                return;
+            }
+            let client_io = tokio::io::join(recv, send);
+            relay_bidirectional(client_io, upstream, inbound_name).await;
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            let mut resp = vec![0x01u8];
+            write_varint(&mut resp, msg.len() as u64);
+            resp.extend_from_slice(msg.as_bytes());
+            resp.push(0x00); // padding len = 0
+            let _ = send.write_all(&resp).await;
+            let _ = send.finish();
+            warn!(inbound = %inbound_name, %peer, error = %err, "hysteria2 open_tcp failed");
+        }
+    }
+}
+
+fn parse_host_port(addr: &str) -> Option<TargetAddr> {
+    if let Ok(sock) = addr.parse::<SocketAddr>() {
+        return Some(TargetAddr::Ip(sock));
+    }
+    let (host, port) = addr.rsplit_once(':')?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port: u16 = port.parse().ok()?;
+    if host.is_empty() {
+        return None;
+    }
+    Some(TargetAddr::Domain(host.to_string(), port))
+}
+
+fn decode_single_udp_datagram(data: &[u8]) -> Option<(u32, TargetAddr, &[u8])> {
+    if data.len() < 9 {
+        return None;
+    }
+    let session_id = u32::from_be_bytes(data[0..4].try_into().ok()?);
+    let _packet_id = u16::from_be_bytes(data[4..6].try_into().ok()?);
+    let frag_id = data[6];
+    let frag_total = data[7];
+    if frag_total != 1 || frag_id != 0 {
+        return None;
+    }
+    let first = data[8];
+    let len_len = 1usize << (first >> 6);
+    if data.len() < 8 + len_len {
+        return None;
+    }
+    let mut addr_len = (first & 0x3f) as u64;
+    for &b in &data[9..8 + len_len] {
+        addr_len = (addr_len << 8) | b as u64;
+    }
+    if addr_len == 0 || addr_len > MAX_ADDRESS_LENGTH {
+        return None;
+    }
+    let start = 8 + len_len;
+    let end = start.checked_add(usize::try_from(addr_len).ok()?)?;
+    if data.len() <= end {
+        return None;
+    }
+    let addr_str = std::str::from_utf8(&data[start..end]).ok()?;
+    let target = parse_host_port(addr_str)?;
+    Some((session_id, target, &data[end..]))
+}

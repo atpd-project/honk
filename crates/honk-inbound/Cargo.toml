@@ -1,0 +1,25 @@
+[package]
+name = "honk-inbound"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-config.workspace = true
+honk-outbound.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+boring.workspace = true
+tokio-boring.workspace = true
+bytes.workspace = true
+hkdf.workspace = true
+md-5.workspace = true
+parking_lot.workspace = true
+quinn.workspace = true
+rand.workspace = true
+sha1.workspace = true
+tokio.workspace = true
+tracing.workspace = true

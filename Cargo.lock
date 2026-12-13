@@ -1765,6 +1765,7 @@ dependencies = [
  "hmac 0.13.0",
  "honk-config",
  "honk-ebpf-common",
+ "honk-inbound",
  "honk-nfqueue",
  "honk-outbound",
  "honk-tailscale",
@@ -1823,6 +1824,28 @@ dependencies = [
  "aya",
  "aya-ebpf-bindings",
  "network-types",
+]
+
+[[package]]
+name = "honk-inbound"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "boring",
+ "bytes",
+ "hkdf",
+ "honk-config",
+ "honk-outbound",
+ "md-5",
+ "parking_lot 0.13.0",
+ "quinn",
+ "rand 0.10.4",
+ "sha1 0.11.0",
+ "tokio",
+ "tokio-boring",
+ "tracing",
 ]
 
 [[package]]

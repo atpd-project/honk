@@ -1,0 +1,393 @@
+//! Shadowsocks AEAD (AES-128-GCM / AES-256-GCM / ChaCha20-Poly1305) TCP & UDP server
+//! backed by BoringSSL 5.2.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use boring::aead::{AeadCtx, Algorithm};
+use hkdf::Hkdf;
+use honk_config::inbound::InboundConfig;
+use md5::{Digest, Md5};
+use parking_lot::Mutex;
+use rand::RngExt;
+use sha1::Sha1;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::task::JoinHandle;
+use tracing::debug;
+
+use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr};
+use crate::{InboundMeta, InboundRouter, TargetAddr};
+
+const MAX_CHUNK: usize = 0x3FFF;
+const TAG_LEN: usize = 16;
+const NONCE_LEN: usize = 12;
+
+#[derive(Clone, Copy)]
+enum CipherKind {
+    Aes128Gcm,
+    Aes256Gcm,
+    ChaCha20Poly1305,
+}
+
+impl CipherKind {
+    fn from_method(method: &str) -> anyhow::Result<Self> {
+        match method.trim().to_ascii_lowercase().as_str() {
+            "aes-128-gcm" => Ok(Self::Aes128Gcm),
+            "aes-256-gcm" => Ok(Self::Aes256Gcm),
+            "chacha20-ietf-poly1305" | "chacha20-poly1305" => Ok(Self::ChaCha20Poly1305),
+            other => anyhow::bail!("unsupported Shadowsocks method '{other}'"),
+        }
+    }
+
+    fn key_len(self) -> usize {
+        match self {
+            Self::Aes128Gcm => 16,
+            Self::Aes256Gcm | Self::ChaCha20Poly1305 => 32,
+        }
+    }
+
+    fn new_ctx(self, subkey: &[u8]) -> io::Result<AeadCtx> {
+        let alg = match self {
+            Self::Aes128Gcm => Algorithm::aes_128_gcm(),
+            Self::Aes256Gcm => Algorithm::aes_256_gcm(),
+            Self::ChaCha20Poly1305 => Algorithm::chacha20_poly1305(),
+        };
+        AeadCtx::new_default_tag(&alg, subkey).map_err(io::Error::other)
+    }
+}
+
+fn evp_bytes_to_key(password: &str, key_len: usize) -> Vec<u8> {
+    let mut key = Vec::with_capacity(key_len + 16);
+    let mut prev: Vec<u8> = Vec::new();
+    while key.len() < key_len {
+        let mut h = Md5::new();
+        h.update(&prev);
+        h.update(password.as_bytes());
+        prev = h.finalize().to_vec();
+        key.extend_from_slice(&prev);
+    }
+    key.truncate(key_len);
+    key
+}
+
+fn derive_subkey(master: &[u8], salt: &[u8], out: &mut [u8]) {
+    let hk = Hkdf::<Sha1>::new(Some(salt), master);
+    hk.expand(b"ss-subkey", out)
+        .expect("valid HKDF-SHA1 length");
+}
+
+fn inc_nonce(nonce: &mut [u8; NONCE_LEN]) {
+    for b in nonce.iter_mut() {
+        let (v, carry) = b.overflowing_add(1);
+        *b = v;
+        if !carry {
+            break;
+        }
+    }
+}
+
+pub async fn spawn(
+    cfg: InboundConfig,
+    listen: SocketAddr,
+    router: Arc<dyn InboundRouter>,
+) -> anyhow::Result<Vec<JoinHandle<()>>> {
+    let kind = CipherKind::from_method(cfg.method.as_deref().unwrap_or(""))?;
+    let master_key = Arc::new(evp_bytes_to_key(
+        cfg.password.as_deref().unwrap_or(""),
+        kind.key_len(),
+    ));
+    let mut tasks = Vec::new();
+
+    // TCP listener
+    let tcp_listener = TcpListener::bind(listen).await?;
+    let tcp_name = cfg.name.clone();
+    let tcp_key = Arc::clone(&master_key);
+    let tcp_router = Arc::clone(&router);
+    tasks.push(tokio::spawn(async move {
+        loop {
+            let Ok((stream, src_addr)) = tcp_listener.accept().await else {
+                continue;
+            };
+            let _ = stream.set_nodelay(true);
+            let name = tcp_name.clone();
+            let key = Arc::clone(&tcp_key);
+            let router = Arc::clone(&tcp_router);
+            tokio::spawn(async move {
+                if let Err(err) = handle_tcp(stream, src_addr, &name, kind, &key, router).await {
+                    debug!(inbound = %name, %src_addr, error = %err, "SS TCP inbound error");
+                }
+            });
+        }
+    }));
+
+    // Optional UDP listener
+    if cfg.udp {
+        let udp_socket = Arc::new(UdpSocket::bind(listen).await?);
+        let udp_name = cfg.name.clone();
+        tasks.push(tokio::spawn(async move {
+            run_udp(udp_socket, udp_name, kind, master_key, router).await;
+        }));
+    }
+
+    Ok(tasks)
+}
+
+async fn read_aead_chunk<R: AsyncReadExt + Unpin>(
+    reader: &mut R,
+    ctx: &AeadCtx,
+    nonce: &mut [u8; NONCE_LEN],
+    out: &mut Vec<u8>,
+) -> io::Result<bool> {
+    let mut len_buf = [0u8; 2 + TAG_LEN];
+    match reader.read_exact(&mut len_buf).await {
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(err) => return Err(err),
+    }
+    let (len_ct, len_tag) = len_buf.split_at_mut(2);
+    ctx.open_in_place(nonce, len_ct, len_tag, b"")
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SS len auth failed"))?;
+    inc_nonce(nonce);
+    let payload_len = (u16::from_be_bytes([len_ct[0], len_ct[1]]) as usize) & MAX_CHUNK;
+    if payload_len == 0 {
+        return Ok(false);
+    }
+
+    out.resize(payload_len + TAG_LEN, 0);
+    reader.read_exact(out).await?;
+    let (ct, tag) = out.split_at_mut(payload_len);
+    ctx.open_in_place(nonce, ct, tag, b"")
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SS payload auth failed"))?;
+    inc_nonce(nonce);
+    out.truncate(payload_len);
+    Ok(true)
+}
+
+async fn write_aead_chunk<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    ctx: &AeadCtx,
+    nonce: &mut [u8; NONCE_LEN],
+    plain: &[u8],
+    scratch: &mut Vec<u8>,
+) -> io::Result<()> {
+    for slice in plain.chunks(MAX_CHUNK) {
+        let len_bytes = (slice.len() as u16).to_be_bytes();
+        scratch.clear();
+        scratch.resize(2 + TAG_LEN + slice.len() + TAG_LEN, 0);
+        scratch[..2].copy_from_slice(&len_bytes);
+        let (l_body, rest) = scratch.split_at_mut(2);
+        let (l_tag, p_part) = rest.split_at_mut(TAG_LEN);
+        ctx.seal_in_place(nonce, l_body, l_tag, b"")
+            .map_err(io::Error::other)?;
+        inc_nonce(nonce);
+
+        p_part[..slice.len()].copy_from_slice(slice);
+        let (p_body, p_tag) = p_part.split_at_mut(slice.len());
+        ctx.seal_in_place(nonce, p_body, p_tag, b"")
+            .map_err(io::Error::other)?;
+        inc_nonce(nonce);
+
+        writer.write_all(scratch).await?;
+    }
+    Ok(())
+}
+
+async fn handle_tcp(
+    mut stream: TcpStream,
+    src_addr: SocketAddr,
+    name: &str,
+    kind: CipherKind,
+    master_key: &[u8],
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()> {
+    let key_len = kind.key_len();
+    let mut rx_salt = [0u8; 32];
+    stream.read_exact(&mut rx_salt[..key_len]).await?;
+    let mut rx_subkey = [0u8; 32];
+    derive_subkey(master_key, &rx_salt[..key_len], &mut rx_subkey[..key_len]);
+    let rx_ctx = kind.new_ctx(&rx_subkey[..key_len])?;
+    let mut rx_nonce = [0u8; NONCE_LEN];
+
+    let mut first_plain = Vec::with_capacity(2048);
+    if !read_aead_chunk(&mut stream, &rx_ctx, &mut rx_nonce, &mut first_plain).await? {
+        return Ok(());
+    }
+    let (target, consumed) = decode_socks_addr_slice(&first_plain)?;
+    let meta = InboundMeta {
+        inbound_name: name.to_owned(),
+        protocol: "ss",
+        src_addr,
+    };
+    let upstream = router.open_tcp(&meta, &target).await?;
+    let (mut up_r, mut up_w) = tokio::io::split(upstream);
+    if consumed < first_plain.len() {
+        up_w.write_all(&first_plain[consumed..]).await?;
+    }
+
+    let mut tx_salt = [0u8; 32];
+    rand::rng().fill(&mut tx_salt[..key_len]);
+    let mut tx_subkey = [0u8; 32];
+    derive_subkey(master_key, &tx_salt[..key_len], &mut tx_subkey[..key_len]);
+    let tx_ctx = kind.new_ctx(&tx_subkey[..key_len])?;
+    let mut tx_nonce = [0u8; NONCE_LEN];
+
+    let (mut c_r, mut c_w) = stream.into_split();
+    c_w.write_all(&tx_salt[..key_len]).await?;
+
+    let c2u = async move {
+        let mut buf = Vec::with_capacity(16 * 1024);
+        while read_aead_chunk(&mut c_r, &rx_ctx, &mut rx_nonce, &mut buf).await? {
+            up_w.write_all(&buf).await?;
+        }
+        let _ = up_w.shutdown().await;
+        Ok::<(), io::Error>(())
+    };
+    let u2c = async move {
+        let mut read_buf = vec![0u8; 32 * 1024];
+        let mut scratch = Vec::with_capacity(32 * 1024 + 128);
+        loop {
+            let n = up_r.read(&mut read_buf).await?;
+            if n == 0 {
+                break;
+            }
+            write_aead_chunk(
+                &mut c_w,
+                &tx_ctx,
+                &mut tx_nonce,
+                &read_buf[..n],
+                &mut scratch,
+            )
+            .await?;
+        }
+        let _ = c_w.shutdown().await;
+        Ok::<(), io::Error>(())
+    };
+    let _ = tokio::try_join!(c2u, u2c);
+    Ok(())
+}
+
+struct UdpSessionEntry {
+    transport: Arc<dyn honk_outbound::proxy::PacketTransport>,
+    last_active: Arc<Mutex<Instant>>,
+    reply_task: JoinHandle<()>,
+}
+
+async fn run_udp(
+    socket: Arc<UdpSocket>,
+    name: String,
+    kind: CipherKind,
+    master_key: Arc<Vec<u8>>,
+    router: Arc<dyn InboundRouter>,
+) {
+    let sessions: Arc<Mutex<HashMap<(SocketAddr, TargetAddr), UdpSessionEntry>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let mut buf = vec![0u8; 65535];
+    let key_len = kind.key_len();
+
+    loop {
+        let Ok((n, client_addr)) = socket.recv_from(&mut buf).await else {
+            continue;
+        };
+        if n <= key_len + TAG_LEN {
+            continue;
+        }
+        let (salt, rest) = buf[..n].split_at(key_len);
+        let mut subkey = [0u8; 32];
+        derive_subkey(&master_key, salt, &mut subkey[..key_len]);
+        let Ok(ctx) = kind.new_ctx(&subkey[..key_len]) else {
+            continue;
+        };
+        let mut plain = rest.to_vec();
+        let ct_len = plain.len() - TAG_LEN;
+        let (ct, tag) = plain.split_at_mut(ct_len);
+        if ctx.open_in_place(&[0u8; NONCE_LEN], ct, tag, b"").is_err() {
+            continue;
+        }
+        plain.truncate(ct_len);
+        let Ok((target, consumed)) = decode_socks_addr_slice(&plain) else {
+            continue;
+        };
+        let payload = &plain[consumed..];
+        let key = (client_addr, target.clone());
+
+        let transport = {
+            let mut map = sessions.lock();
+            if map.len() > 4096 {
+                let cutoff = Instant::now() - Duration::from_secs(60);
+                map.retain(|_, v| {
+                    let alive = *v.last_active.lock() > cutoff;
+                    if !alive {
+                        v.reply_task.abort();
+                    }
+                    alive
+                });
+            }
+            map.get(&key).map(|entry| {
+                *entry.last_active.lock() = Instant::now();
+                Arc::clone(&entry.transport)
+            })
+        };
+
+        let transport = match transport {
+            Some(t) => t,
+            None => {
+                let meta = InboundMeta {
+                    inbound_name: name.clone(),
+                    protocol: "ss-udp",
+                    src_addr: client_addr,
+                };
+                let Ok(t) = router.open_udp(&meta, &target).await else {
+                    continue;
+                };
+                let last_active = Arc::new(Mutex::new(Instant::now()));
+                let reply_sock = Arc::clone(&socket);
+                let reply_t = Arc::clone(&t);
+                let reply_key = Arc::clone(&master_key);
+                let reply_active = Arc::clone(&last_active);
+                let reply_task = tokio::spawn(async move {
+                    let mut rbuf = vec![0u8; 65535];
+                    let mut out = Vec::with_capacity(2048);
+                    while let Ok((rn, peer)) = reply_t.recv_packet(&mut rbuf).await {
+                        *reply_active.lock() = Instant::now();
+                        out.clear();
+                        let mut tx_salt = [0u8; 32];
+                        rand::rng().fill(&mut tx_salt[..key_len]);
+                        let mut tx_subkey = [0u8; 32];
+                        derive_subkey(&reply_key, &tx_salt[..key_len], &mut tx_subkey[..key_len]);
+                        let Ok(tx_ctx) = kind.new_ctx(&tx_subkey[..key_len]) else {
+                            continue;
+                        };
+                        out.extend_from_slice(&tx_salt[..key_len]);
+                        let body_start = out.len();
+                        encode_socket_addr(peer, &mut out);
+                        out.extend_from_slice(&rbuf[..rn]);
+                        let body_len = out.len() - body_start;
+                        out.resize(body_start + body_len + TAG_LEN, 0);
+                        let (body, tag) = out[body_start..].split_at_mut(body_len);
+                        if tx_ctx
+                            .seal_in_place(&[0u8; NONCE_LEN], body, tag, b"")
+                            .is_ok()
+                        {
+                            let _ = reply_sock.send_to(&out, client_addr).await;
+                        }
+                    }
+                });
+                sessions.lock().insert(
+                    key,
+                    UdpSessionEntry {
+                        transport: Arc::clone(&t),
+                        last_active,
+                        reply_task,
+                    },
+                );
+                t
+            }
+        };
+
+        let _ = transport.send_packet(payload).await;
+    }
+}

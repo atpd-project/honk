@@ -121,8 +121,10 @@ impl StandaloneRuleEngine {
         }
         let mut group_first_node = HashMap::new();
         for group in &cfg.groups {
-            if let Some(first) = group.nodes.first() {
-                group_first_node.insert(group.name.clone(), first.clone());
+            if let Some(first_id) = group.nodes.first()
+                && let Some(node) = cfg.nodes.iter().find(|n| n.id == *first_id)
+            {
+                group_first_node.insert(group.name.clone(), node.name.clone());
             } else if let Some(first_node) = cfg.nodes.first() {
                 group_first_node.insert(group.name.clone(), first_node.name.clone());
             }
@@ -189,18 +191,15 @@ impl StandaloneRuleEngine {
     }
 
     fn resolve_outbound(&self, outbound: &RoutingOutbound) -> RouteDecision {
-        match outbound {
-            RoutingOutbound::Direct => RouteDecision::Direct,
-            RoutingOutbound::Block => RouteDecision::Block,
-            RoutingOutbound::Proxy(name) | RoutingOutbound::Group(name) => {
-                self.resolve_outbound_name(name)
-            }
-        }
+        self.resolve_outbound_name(outbound.as_str())
     }
 
     fn resolve_outbound_name(&self, name: &str) -> RouteDecision {
         let trimmed = name.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("direct") {
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("direct")
+            || trimmed.eq_ignore_ascii_case("must_direct")
+        {
             return RouteDecision::Direct;
         }
         if trimmed.eq_ignore_ascii_case("block") {

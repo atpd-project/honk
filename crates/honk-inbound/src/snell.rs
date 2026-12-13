@@ -12,7 +12,7 @@ use honk_outbound::proxy::snell::protocol::{
 use honk_outbound::proxy::snell::v4::V4Conn;
 use honk_outbound::proxy::snell::v6::{SnellV6Mode, V6Codec, V6Conn};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tracing::debug;
 

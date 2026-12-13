@@ -633,3 +633,66 @@ async fn poll_write_pipelines_when_flush_pends_at_zero_offset() {
     assert_eq!(&wire[..first.len()], first.as_slice());
     assert_eq!(&wire[first.len()..plain_len], second.as_slice());
 }
+
+/// SS-2022 servers (honk, sing-box, meow-rs) legally emit TCP chunks up to
+/// 0xFFFF (65,535 B, 65,569 B on the wire). When the caller reads with a small
+/// buffer, `poll_read` must expand its staging target to the pending chunk
+/// length and keep reading instead of returning `Poll::Pending` without a
+/// registered waker.
+#[tokio::test]
+async fn ss2022_64k_chunks_with_small_caller_buffer_do_not_stall() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let conf = CipherConf::for_method(METHOD).unwrap();
+    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let c2s_salt = vec![7u8; conf.salt_len];
+    let s2c_salt = vec![9u8; conf.salt_len];
+    let (send_cipher, recv_cipher) = ciphers(&master, &c2s_salt, &s2c_salt);
+    let (_, peer_send_cipher) = ciphers(&master, &c2s_salt, &s2c_salt);
+
+    let chunk_size = u16::MAX as usize; // 65,535 B (SS-2022 max chunk)
+    let expected: Vec<u8> = (0..(chunk_size * 3))
+        .map(|i| ((i * 31 + 7) % 251) as u8)
+        .collect();
+    let expected_server = expected.clone();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut nonce = vec![0u8; 12];
+        let mut wire = Vec::with_capacity(expected_server.len() + 256);
+        for chunk in expected_server.chunks(chunk_size) {
+            let len_bytes = (chunk.len() as u16).to_be_bytes();
+            peer_send_cipher
+                .seal_into(&nonce, &len_bytes, &mut wire)
+                .unwrap();
+            increment_nonce(&mut nonce);
+            peer_send_cipher
+                .seal_into(&nonce, chunk, &mut wire)
+                .unwrap();
+            increment_nonce(&mut nonce);
+        }
+        sock.write_all(&wire).await.unwrap();
+        sock.shutdown().await.unwrap();
+    });
+
+    let client = TcpStream::connect(addr).await.unwrap();
+    let mut stream = legacy_stream(client, send_cipher, recv_cipher);
+
+    let mut got = Vec::with_capacity(expected.len());
+    let mut small = [0u8; 8 * 1024];
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let n = stream.read(&mut small).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&small[..n]);
+        }
+    })
+    .await
+    .expect("SS-2022 65535-byte chunk read stalled");
+
+    assert_eq!(got.len(), expected.len());
+    assert_eq!(got, expected);
+    server.await.unwrap();
+}

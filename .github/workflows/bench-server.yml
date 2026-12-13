@@ -7,6 +7,8 @@ on:
     paths:
       - 'ci/unified-e2e-stress.py'
       - '.github/workflows/bench-server.yml'
+      - 'crates/honk-inbound/**'
+      - 'crates/honk-outbound/src/proxy/shadowsocks/**'
 
 permissions:
   contents: write

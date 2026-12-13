@@ -335,85 +335,109 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             let this = self.as_mut().get_mut();
             let tag_len = this.tag_len();
             let min_full_chunk = CHUNK_MAX_LEN + 2 + 2 * tag_len;
-            // Max single SS AEAD chunk is 0x3FFF + 34 = 16,417 B; keeping the
-            // staging floor at 20 KiB guarantees a full batch_cap read always
-            // produces at least one decrypted chunk without stalling on Pending.
+            // Max single legacy SS AEAD chunk is 0x3FFF + 34 = 16,417 B; keeping
+            // the staging floor at 20 KiB guarantees a legacy chunk completes
+            // without extra reallocs, while SS-2022 chunks (up to 0xFFFF + 34 =
+            // 65,569 B) expand target_chunk dynamically once pending_len is known.
             const RECV_BUF_STAGE_MIN: usize = 20 * 1024;
-            let stage_need = if out.remaining() >= 32 * 1024 {
-                (out.remaining() + min_full_chunk).min(RECV_BUF_CAP)
-            } else {
-                (this.carry + out.remaining() + 512).max(RECV_BUF_STAGE_MIN)
-            };
-            this.ensure_recv_buf(stage_need);
-            let mut filled = 0usize;
-            let mut eof = false;
-            let batch_cap = this.recv_buf.len().min(
-                (out.remaining() + min_full_chunk).clamp(RECV_BUF_STAGE_MIN, RECV_BATCH_READ_LIMIT),
-            );
             loop {
-                let end = this.carry + filled;
-                if end >= batch_cap {
-                    break; // batch full
-                }
-                let read_half = this.read_half.as_mut().expect("prologue completed");
-                let mut read_buf = ReadBuf::new(&mut this.recv_buf[end..batch_cap]);
-                match Pin::new(read_half).poll_read(cx, &mut read_buf) {
-                    Poll::Ready(Ok(())) => {
-                        let n = read_buf.filled().len();
-                        if n == 0 {
-                            eof = true;
-                            break;
+                let target_chunk = match this.recv_pending_len {
+                    Some(pending) => (pending as usize + 2 + 2 * tag_len).max(min_full_chunk),
+                    None => min_full_chunk,
+                };
+                let stage_floor = RECV_BUF_STAGE_MIN.max(target_chunk);
+                let stage_need = if out.remaining() >= 32 * 1024 {
+                    (out.remaining() + target_chunk).min(RECV_BUF_CAP)
+                } else {
+                    (this.carry + out.remaining() + 512).max(stage_floor)
+                };
+                this.ensure_recv_buf(stage_need);
+                let mut filled = 0usize;
+                let mut eof = false;
+                let mut got_pending = false;
+                let batch_cap = this.recv_buf.len().min(
+                    (out.remaining() + target_chunk).clamp(stage_floor, RECV_BATCH_READ_LIMIT),
+                );
+                loop {
+                    let end = this.carry + filled;
+                    if end >= batch_cap {
+                        break; // batch full
+                    }
+                    let read_half = this.read_half.as_mut().expect("prologue completed");
+                    let mut read_buf = ReadBuf::new(&mut this.recv_buf[end..batch_cap]);
+                    match Pin::new(read_half).poll_read(cx, &mut read_buf) {
+                        Poll::Ready(Ok(())) => {
+                            let n = read_buf.filled().len();
+                            if n == 0 {
+                                eof = true;
+                                break;
+                            }
+                            filled += n;
+                            if this.carry + filled >= target_chunk {
+                                break;
+                            }
                         }
-                        filled += n;
-                        if this.carry + filled >= min_full_chunk {
+                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Pending => {
+                            if filled == 0 {
+                                return Poll::Pending;
+                            }
+                            got_pending = true;
                             break;
                         }
                     }
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => {
-                        if filled == 0 {
-                            return Poll::Pending;
-                        }
-                        break;
+                }
+                if filled == 0 && eof {
+                    // EOF: a truncated tail (incomplete chunk or a decrypted
+                    // length without its payload) is a stream error, not a
+                    // clean close.
+                    if this.carry > 0 || this.recv_pending_len.is_some() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "ss stream closed mid-chunk",
+                        )));
                     }
+                    return Poll::Ready(Ok(()));
                 }
-            }
-            if filled == 0 && eof {
-                // EOF: a truncated tail (incomplete chunk or a decrypted
-                // length without its payload) is a stream error, not a
-                // clean close.
-                if this.carry > 0 || this.recv_pending_len.is_some() {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "ss stream closed mid-chunk",
-                    )));
+                let total = this.carry + filled;
+                let (out_len, rest) = decrypt_chunks_in_place(
+                    this.recv_cipher.as_ref().expect("prologue completed"),
+                    &mut this.recv_nonce,
+                    &mut this.recv_pending_len,
+                    &mut this.recv_buf,
+                    total,
+                    tag_len,
+                )
+                .map_err(|e| {
+                    io::Error::new(io::ErrorKind::InvalidData, crate::proxy::NodeFailure(e))
+                })?;
+                if out_len > 0 {
+                    this.peer_authenticated = true;
+                    this.observe_pressure();
                 }
-                return Poll::Ready(Ok(()));
-            }
-            let total = this.carry + filled;
-            let (out_len, rest) = decrypt_chunks_in_place(
-                this.recv_cipher.as_ref().expect("prologue completed"),
-                &mut this.recv_nonce,
-                &mut this.recv_pending_len,
-                &mut this.recv_buf,
-                total,
-                tag_len,
-            )
-            .map_err(|e| {
-                io::Error::new(io::ErrorKind::InvalidData, crate::proxy::NodeFailure(e))
-            })?;
-            if out_len > 0 {
-                this.peer_authenticated = true;
-                this.observe_pressure();
-            }
-            this.plain_start = 0;
-            this.plain_end = out_len;
-            this.carry = rest;
-            if out_len == 0 {
-                // Only an incomplete chunk so far: the socket poll above
-                // already registered the waker; it fires when more data
-                // arrives. (Waking ourselves here would busy-spin.)
-                return Poll::Pending;
+                this.plain_start = 0;
+                this.plain_end = out_len;
+                this.carry = rest;
+                if out_len > 0 {
+                    break;
+                }
+                if eof {
+                    if this.carry > 0 || this.recv_pending_len.is_some() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "ss stream closed mid-chunk",
+                        )));
+                    }
+                    return Poll::Ready(Ok(()));
+                }
+                if got_pending {
+                    // Only an incomplete chunk so far: the socket poll above
+                    // returned Poll::Pending and registered the waker.
+                    return Poll::Pending;
+                }
+                // Otherwise the inner loop stopped early (e.g. a >16 KiB
+                // SS-2022 chunk whose pending_len is now known) without
+                // registering a waker — keep reading in the outer loop.
             }
         }
         let avail = self.plain_end - self.plain_start;

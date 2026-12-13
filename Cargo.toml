@@ -156,9 +156,10 @@ tempfile = "3"
 rcgen = "0.14"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true
 
 # Optimize BoringSSL and AEAD/hash crypto crates for speed while keeping
@@ -171,8 +172,10 @@ boring-sys = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
 chacha20poly1305 = { opt-level = 3 }
 ghash = { opt-level = 3 }
+honk-outbound = { opt-level = 2 }
 poly1305 = { opt-level = 3 }
 polyval = { opt-level = 3 }
+quinn-proto = { opt-level = 3 }
 sha2 = { opt-level = 3 }
 
 # Keep the shipping profile size-oriented; opt-in profiles isolate LTO effects
@@ -194,10 +197,30 @@ strip = true
 # Static musl build for portable deployment (VyOS/Debian/etc.)
 [profile.release-musl]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+
+# Heap profiling profile: keeps symbols, disables strip and LTO.
+[profile.dhat]
+inherits = "release"
+lto = false
+strip = false
+debug = 1
+opt-level = 1
+
+[workspace.lints.clippy]
+# Allocation-hygiene lints (adopt per-crate via `[lints] workspace = true`).
+redundant_clone = "warn"
+clone_on_ref_ptr = "warn"
+needless_collect = "warn"
+format_push_string = "warn"
+string_add = "warn"
+useless_format = "warn"
+large_enum_variant = "warn"
+unnecessary_box_returns = "warn"
+vec_init_then_push = "warn"
 
 [patch.crates-io]
 # honk rprx fork: preset X25519 keyshare + ClientHello fixup hooks (REALITY)

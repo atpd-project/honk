@@ -594,7 +594,7 @@ routing {{
             ("ss-aes256", 29002, f"ss://{ss_b64}@127.0.0.1:28002#win-ss"),
             ("ss-chacha20", 29003, f"ss://{ss_chacha_b64}@127.0.0.1:28003#win-ss-chacha"),
             ("ss-2022", 29004, f"ss://{ss2022_b64}@127.0.0.1:28004#win-ss2022"),
-            ("vless-plain", 29005, f"vless://{UUID_STR}@127.0.0.1:28005?encryption=none#win-vless-plain"),
+            ("vless-plain", 29005, f"vless://{UUID_STR}@127.0.0.1:28005?security=none#win-vless-plain"),
             (
                 "vless-tls-vision",
                 29006,

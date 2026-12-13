@@ -269,11 +269,6 @@ async fn handle_tcp(
         src_addr: peer,
     };
     let upstream = router.open_tcp(&meta, &target).await?;
-    let (mut u_read, mut u_write) = tokio::io::split(upstream);
-    if !initial_payload.is_empty() {
-        u_write.write_all(initial_payload).await?;
-    }
-
     let mut server_salt = vec![0u8; key_len];
     rand::rng().fill(server_salt.as_mut_slice());
     let resp_subkey = derive_subkey(
@@ -284,6 +279,64 @@ async fn handle_tcp(
     );
     let resp_aead = AeadCtx::new_default_tag(&key.cipher.boring_alg(), &resp_subkey)
         .map_err(io::Error::other)?;
+
+    if (*upstream).as_any().is::<TcpStream>() {
+        let tcp = *upstream
+            .into_any()
+            .downcast::<TcpStream>()
+            .expect("checked TcpStream");
+        let (u_read, u_write) = tcp.into_split();
+        relay_ss2022_tcp(
+            stream,
+            u_read,
+            u_write,
+            initial_payload,
+            req_aead,
+            req_nonce,
+            resp_aead,
+            server_salt,
+            client_salt,
+            key_len,
+        )
+        .await
+    } else {
+        let (u_read, u_write) = tokio::io::split(upstream);
+        relay_ss2022_tcp(
+            stream,
+            u_read,
+            u_write,
+            initial_payload,
+            req_aead,
+            req_nonce,
+            resp_aead,
+            server_salt,
+            client_salt,
+            key_len,
+        )
+        .await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn relay_ss2022_tcp<R, W>(
+    stream: TcpStream,
+    mut u_read: R,
+    mut u_write: W,
+    initial_payload: &[u8],
+    req_aead: AeadCtx,
+    mut req_nonce: [u8; NONCE_LEN],
+    resp_aead: AeadCtx,
+    server_salt: Vec<u8>,
+    client_salt: Vec<u8>,
+    key_len: usize,
+) -> io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    if !initial_payload.is_empty() {
+        u_write.write_all(initial_payload).await?;
+    }
 
     let (mut c_read, mut c_write) = stream.into_split();
 
@@ -358,42 +411,32 @@ async fn handle_tcp(
         c_write.write_all(&init_frame).await?;
 
         if first_n > 0 {
-            const BATCH_CHUNKS: usize = 4;
-            let max_read = BATCH_CHUNKS * MAX_CHUNK;
-            let mut read_buf = vec![0u8; INIT_READ];
-            let mut scratch = vec![0u8; PAYLOAD_OFF + INIT_READ + TAG_LEN];
+            let mut cur_read = INIT_READ;
             loop {
-                let n = u_read.read(&mut read_buf).await?;
+                let n = u_read
+                    .read(&mut first_buf[PAYLOAD_OFF..PAYLOAD_OFF + cur_read])
+                    .await?;
                 if n == 0 {
                     break;
                 }
-                let needed = n + n.div_ceil(MAX_CHUNK) * (PAYLOAD_OFF + TAG_LEN);
-                if scratch.len() < needed {
-                    scratch.resize(needed, 0);
-                }
-                let mut pos = 0usize;
-                for slice in read_buf[..n].chunks(MAX_CHUNK) {
-                    let wire_len = PAYLOAD_OFF + slice.len() + TAG_LEN;
-                    let seg = &mut scratch[pos..pos + wire_len];
-                    seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
-                    let (l_pt, rest) = seg.split_at_mut(2);
-                    let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
-                    resp_aead
-                        .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
-                        .map_err(io::Error::other)?;
-                    increment_nonce(&mut resp_nonce);
-                    b_part[..slice.len()].copy_from_slice(slice);
-                    let (b_pt, b_tag) = b_part.split_at_mut(slice.len());
-                    resp_aead
-                        .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
-                        .map_err(io::Error::other)?;
-                    increment_nonce(&mut resp_nonce);
-                    pos += wire_len;
-                }
-                c_write.write_all(&scratch[..pos]).await?;
-                if n == read_buf.len() && read_buf.len() < max_read {
-                    let next = (read_buf.len() * 2).min(max_read);
-                    read_buf.resize(next, 0);
+                first_buf[..2].copy_from_slice(&(n as u16).to_be_bytes());
+                let (l_pt, rest) = first_buf.split_at_mut(2);
+                let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                resp_aead
+                    .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
+                    .map_err(io::Error::other)?;
+                increment_nonce(&mut resp_nonce);
+                let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
+                resp_aead
+                    .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
+                    .map_err(io::Error::other)?;
+                increment_nonce(&mut resp_nonce);
+                c_write
+                    .write_all(&first_buf[..PAYLOAD_OFF + n + TAG_LEN])
+                    .await?;
+                if n == cur_read && cur_read < MAX_CHUNK {
+                    cur_read = (cur_read * 2).min(MAX_CHUNK);
+                    first_buf.resize(PAYLOAD_OFF + cur_read + TAG_LEN, 0);
                 }
             }
         }

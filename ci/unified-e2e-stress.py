@@ -13,6 +13,7 @@ import http.client
 import json
 import os
 import socket
+import struct
 import ssl
 import statistics
 import subprocess

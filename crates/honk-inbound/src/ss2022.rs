@@ -357,28 +357,34 @@ async fn handle_tcp(
         c_write.write_all(&init_frame).await?;
 
         if first_n > 0 {
+            const BATCH_CHUNKS: usize = 4;
+            let mut read_buf = vec![0u8; BATCH_CHUNKS * MAX_CHUNK];
+            let mut scratch = vec![0u8; BATCH_CHUNKS * (PAYLOAD_OFF + MAX_CHUNK + TAG_LEN)];
             loop {
-                let n = u_read
-                    .read(&mut frame[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
-                    .await?;
+                let n = u_read.read(&mut read_buf).await?;
                 if n == 0 {
                     break;
                 }
-                frame[..2].copy_from_slice(&(n as u16).to_be_bytes());
-                let (l_pt, rest) = frame.split_at_mut(2);
-                let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
-                resp_aead
-                    .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
-                    .map_err(io::Error::other)?;
-                increment_nonce(&mut resp_nonce);
-                let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
-                resp_aead
-                    .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
-                    .map_err(io::Error::other)?;
-                increment_nonce(&mut resp_nonce);
-                c_write
-                    .write_all(&frame[..PAYLOAD_OFF + n + TAG_LEN])
-                    .await?;
+                let mut pos = 0usize;
+                for slice in read_buf[..n].chunks(MAX_CHUNK) {
+                    let wire_len = PAYLOAD_OFF + slice.len() + TAG_LEN;
+                    let seg = &mut scratch[pos..pos + wire_len];
+                    seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
+                    let (l_pt, rest) = seg.split_at_mut(2);
+                    let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                    resp_aead
+                        .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
+                        .map_err(io::Error::other)?;
+                    increment_nonce(&mut resp_nonce);
+                    b_part[..slice.len()].copy_from_slice(slice);
+                    let (b_pt, b_tag) = b_part.split_at_mut(slice.len());
+                    resp_aead
+                        .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
+                        .map_err(io::Error::other)?;
+                    increment_nonce(&mut resp_nonce);
+                    pos += wire_len;
+                }
+                c_write.write_all(&scratch[..pos]).await?;
             }
         }
         let _ = c_write.shutdown().await;

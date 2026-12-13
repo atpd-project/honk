@@ -13,7 +13,8 @@ use honk_outbound::proxy::hysteria2::codec::{
 };
 use honk_outbound::quic::boring::BoringQuicServerConfig;
 use honk_outbound::quic::congestion_factory;
-use quinn::{Endpoint, ServerConfig, TransportConfig};
+use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
@@ -53,9 +54,12 @@ pub async fn spawn(
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(10)));
+    transport.initial_rtt(Duration::from_millis(50));
+    transport.initial_mtu(1252);
     transport.stream_receive_window((8 * 1024 * 1024u32).into());
     transport.receive_window((20 * 1024 * 1024u32).into());
-    transport.send_window(16 * 1024 * 1024);
+    transport.send_window(32 * 1024 * 1024);
+    transport.max_concurrent_bidi_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.datagram_send_buffer_size(2 * 1024 * 1024);
     transport.congestion_controller_factory(congestion_factory(Some("bbr")));
@@ -63,7 +67,23 @@ pub async fn spawn(
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::new(transport));
 
-    let endpoint = Endpoint::server(server_cfg, listen)?;
+    let domain = if listen.is_ipv6() {
+        Domain::IPV6
+    } else {
+        Domain::IPV4
+    };
+    let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
+    let _ = sock.set_send_buffer_size(4 * 1024 * 1024);
+    sock.set_nonblocking(true)?;
+    sock.bind(&listen.into())?;
+    let std_udp: std::net::UdpSocket = sock.into();
+    let endpoint = Endpoint::new(
+        EndpointConfig::default(),
+        Some(server_cfg),
+        std_udp,
+        Arc::new(quinn::TokioRuntime),
+    )?;
     let name = cfg.name.clone();
     Ok(tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {

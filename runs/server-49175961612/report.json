@@ -1,0 +1,203 @@
+{
+  "commit": "35fb5fe8c411d2351748181fdb268705b773489c",
+  "functional": [
+    {
+      "case": "mixed-http",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-socks5",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-aes256",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-chacha20",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-2022",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-2022-multi",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-plain",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-tls-vision",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-reality-vision",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "trojan-tls",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "hysteria2",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "snell-v6",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "ss-aes256-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "ss-2022-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "vless-plain-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "trojan-tls-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "hysteria2-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "routing-block",
+      "status": "PASS",
+      "detail": "domain(suffix: blocked.invalid) rejected"
+    },
+    {
+      "case": "vless-reality-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to fallback_dest"
+    },
+    {
+      "case": "shadowtls-v3-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to handshake_dest"
+    }
+  ],
+  "honk_server": [
+    {
+      "name": "ss-aes256",
+      "single_mbs": 637.7801805699938,
+      "par4_mbs": 811.3148915795302,
+      "p50_ms": 3.535185499970339,
+      "p95_ms": 1470.1967050000349,
+      "max_ms": 1873.5462689999167,
+      "reqs": 96
+    },
+    {
+      "name": "ss-chacha20",
+      "single_mbs": 578.3813870356835,
+      "par4_mbs": 646.3580300337721,
+      "p50_ms": 3.525252000031287,
+      "p95_ms": 1476.0247620000655,
+      "max_ms": 1884.9471429999767,
+      "reqs": 96
+    },
+    {
+      "name": "ss-2022",
+      "single_mbs": 662.336133641891,
+      "par4_mbs": 832.224102137964,
+      "p50_ms": 3.2545225000149003,
+      "p95_ms": 1844.2435690000138,
+      "max_ms": 1846.035479999955,
+      "reqs": 96
+    },
+    {
+      "name": "ss-2022-multi",
+      "single_mbs": 642.6537744965591,
+      "par4_mbs": 769.2515353236646,
+      "p50_ms": 3.681664999987788,
+      "p95_ms": 1431.4940709999746,
+      "max_ms": 1840.193623999994,
+      "reqs": 96
+    },
+    {
+      "name": "vless-plain",
+      "single_mbs": 689.3958912147345,
+      "par4_mbs": 978.1015592816741,
+      "p50_ms": 3.7113909999675343,
+      "p95_ms": 1475.0397789999852,
+      "max_ms": 1932.564386000081,
+      "reqs": 96
+    },
+    {
+      "name": "vless-tls-vision",
+      "single_mbs": 664.914851524916,
+      "par4_mbs": 804.9926853832205,
+      "p50_ms": 5.278411500000857,
+      "p95_ms": 1453.8314619999255,
+      "max_ms": 1905.5001199999424,
+      "reqs": 96
+    },
+    {
+      "name": "vless-reality-vision",
+      "single_mbs": 634.0914596876622,
+      "par4_mbs": 769.0243342602674,
+      "p50_ms": 5.202166499998384,
+      "p95_ms": 1070.872699000006,
+      "max_ms": 1276.6570759999922,
+      "reqs": 96
+    },
+    {
+      "name": "trojan-tls",
+      "single_mbs": 684.8855204227551,
+      "par4_mbs": 828.8454482070428,
+      "p50_ms": 6.2202685000443125,
+      "p95_ms": 1479.176530000018,
+      "max_ms": 1881.470734000004,
+      "reqs": 96
+    },
+    {
+      "name": "hysteria2",
+      "single_mbs": 394.34732683034116,
+      "par4_mbs": 447.18539590326805,
+      "p50_ms": 5.217972999957965,
+      "p95_ms": 1469.414147000066,
+      "max_ms": 1876.9840329999852,
+      "reqs": 96
+    },
+    {
+      "name": "snell-v6",
+      "single_mbs": 644.4531454575916,
+      "par4_mbs": 822.4295875622395,
+      "p50_ms": 5.437242499965578,
+      "p95_ms": 1230.7279599999674,
+      "max_ms": 1436.6555950000475,
+      "reqs": 96
+    }
+  ],
+  "singbox_server": {}
+}

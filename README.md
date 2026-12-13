@@ -96,6 +96,7 @@ Reproducible on-device benchmark toolkit and charts (pure `unshare -n`, prebuilt
 <!-- BENCH_SERVER_TABLE -->
 | Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |
 |---|---|---|---:|---:|---:|---:|---|
+| `server-49174749424` | `2026-12-14 06:52` | `1d91abcb` | 863.6 / 802.2 | 944.6 / 893.0 | 845.0 / 742.9 | 432.7 / 358.7 | [summary](runs/server-49174749424/summary.md) |
 | `server-49172650900` | `2026-12-14 06:33` | `a33a7a79` | 735.2 / 576.2 | 713.6 / 741.4 | 675.4 / 614.2 | 258.2 / 298.7 | [summary](runs/server-49172650900/summary.md) |
 | `server-49171283780` | `2026-12-14 06:20` | `8d816818` | 744.8 / 628.6 | 720.5 / 778.3 | 702.3 / 604.5 | 259.7 / 293.2 | [summary](runs/server-49171283780/summary.md) |
 | `server-49169086391` | `2026-12-14 06:00` | `ce0a6451` | 717.6 / 623.0 | 708.0 / 737.2 | 714.2 / 613.4 | 323.3 / 303.1 | [summary](runs/server-49169086391/summary.md) |

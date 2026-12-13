@@ -174,6 +174,12 @@ enum StripState {
 }
 
 impl<S> ResponseHeaderStrip<S> {
+    fn is_handshake_complete(&self) -> bool {
+        self.pending_header.is_none()
+            && !self.pending_header_unflushed
+            && matches!(self.state, StripState::Body)
+    }
+
     pub(super) fn new(inner: S) -> Self {
         Self {
             inner,
@@ -886,6 +892,75 @@ impl<S: AsyncRead + DirectIo + Unpin> VisionStream<S> {
             }
         }
     }
+}
+
+type PlainVlessTcp = ResponseHeaderStrip<ObservedTcp>;
+type PlainVlessOwnedTcp = ResponseHeaderStrip<
+    crate::proxy::RuntimeOwnedIo<ObservedTcp, tokio::sync::OwnedSemaphorePermit>,
+>;
+
+pub(crate) fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
+    let any = stream.as_any();
+    any.is::<PlainVlessTcp>() || any.is::<PlainVlessOwnedTcp>()
+}
+
+pub(crate) fn try_unwrap_plain_vless_tcp(
+    stream: Box<dyn AsyncReadWrite>,
+) -> Result<(TcpStream, Option<crate::proxy::SpliceGuard>), Box<dyn AsyncReadWrite>> {
+    if (*stream).as_any().is::<PlainVlessTcp>() {
+        let strip = *stream
+            .into_any()
+            .downcast::<PlainVlessTcp>()
+            .expect("checked PlainVlessTcp");
+        if !strip.is_handshake_complete() {
+            return Err(Box::new(strip));
+        }
+        let ResponseHeaderStrip {
+            inner,
+            state,
+            pending_header,
+            pending_header_offset,
+            pending_header_unflushed,
+        } = strip;
+        return match inner.try_into_tcp() {
+            Ok(tcp) => Ok((tcp, None)),
+            Err(inner) => Err(Box::new(ResponseHeaderStrip {
+                inner,
+                state,
+                pending_header,
+                pending_header_offset,
+                pending_header_unflushed,
+            })),
+        };
+    }
+    if (*stream).as_any().is::<PlainVlessOwnedTcp>() {
+        let strip = *stream
+            .into_any()
+            .downcast::<PlainVlessOwnedTcp>()
+            .expect("checked PlainVlessOwnedTcp");
+        if !strip.is_handshake_complete() {
+            return Err(Box::new(strip));
+        }
+        let ResponseHeaderStrip {
+            inner,
+            state,
+            pending_header,
+            pending_header_offset,
+            pending_header_unflushed,
+        } = strip;
+        let (observed, permit) = inner.into_parts();
+        return match observed.try_into_tcp() {
+            Ok(tcp) => Ok((tcp, Some(Box::new(permit)))),
+            Err(observed) => Err(Box::new(ResponseHeaderStrip {
+                inner: crate::proxy::RuntimeOwnedIo::new(observed, permit),
+                state,
+                pending_header,
+                pending_header_offset,
+                pending_header_unflushed,
+            })),
+        };
+    }
+    Err(stream)
 }
 
 type VisionTls = VisionStream<ResponseHeaderStrip<crate::tls::TlsStream<ObservedTcp>>>;

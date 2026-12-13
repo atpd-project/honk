@@ -53,6 +53,7 @@ pub use stream::VisionSplice;
 use stream::{
     DirectIo, ResponseHeaderStrip, VISION_COMMAND_DIRECT, VISION_COMMAND_END, VisionStream,
 };
+pub(crate) use stream::{is_plain_vless_tcp, try_unwrap_plain_vless_tcp};
 
 use async_trait::async_trait;
 use honk_config::node::{Node, VlessTcpPath, VlessUdpPath};

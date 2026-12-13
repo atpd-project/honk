@@ -114,6 +114,60 @@ where
     }
 }
 
+/// Opaque owner guard (e.g. a carrier semaphore permit) that must remain alive
+/// while a spliced raw [`tokio::net::TcpStream`] is in use.
+pub type SpliceGuard = Box<dyn std::any::Any + Send>;
+
+/// Returns `true` when `stream` is a plain-TCP VLESS wrapper that can unwrap
+/// into a raw [`tokio::net::TcpStream`] once its request/response header
+/// exchange completes.
+pub fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
+    #[cfg(feature = "rprx")]
+    {
+        vless::is_plain_vless_tcp(stream)
+    }
+    #[cfg(not(feature = "rprx"))]
+    {
+        let _ = stream;
+        false
+    }
+}
+
+/// Unwraps a raw or handshake-completed plain-TCP stream into a
+/// [`tokio::net::TcpStream`] plus an optional owner guard for `splice(2)`.
+pub fn try_unwrap_plain_tcp(
+    stream: Box<dyn AsyncReadWrite>,
+) -> Result<(tokio::net::TcpStream, Option<SpliceGuard>), Box<dyn AsyncReadWrite>> {
+    if (*stream).as_any().is::<tokio::net::TcpStream>() {
+        let tcp = *stream
+            .into_any()
+            .downcast::<tokio::net::TcpStream>()
+            .expect("checked TcpStream");
+        return Ok((tcp, None));
+    }
+    if (*stream)
+        .as_any()
+        .is::<crate::transport_quality::tcp::ObservedTcp>()
+    {
+        let observed = *stream
+            .into_any()
+            .downcast::<crate::transport_quality::tcp::ObservedTcp>()
+            .expect("checked ObservedTcp");
+        return match observed.try_into_tcp() {
+            Ok(tcp) => Ok((tcp, None)),
+            Err(observed) => Err(Box::new(observed)),
+        };
+    }
+    #[cfg(feature = "rprx")]
+    {
+        vless::try_unwrap_plain_vless_tcp(stream)
+    }
+    #[cfg(not(feature = "rprx"))]
+    {
+        Err(stream)
+    }
+}
+
 /// Keeps an owner alive until after the inner I/O is dropped.
 ///
 /// Independently retained I/O handles or driver tasks must retain their own owner.
@@ -128,6 +182,10 @@ impl<S, T> RuntimeOwnedIo<S, T> {
             inner,
             _owner: owner,
         }
+    }
+
+    pub(crate) fn into_parts(self) -> (S, T) {
+        (self.inner, self._owner)
     }
 }
 

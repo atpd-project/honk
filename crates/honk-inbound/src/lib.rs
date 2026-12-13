@@ -144,6 +144,91 @@ impl Drop for InboundServer {
     }
 }
 
+#[cfg(target_os = "linux")]
+async fn relay_vless_plain_then_splice(
+    mut tcp_a: tokio::net::TcpStream,
+    mut boxed_b: Box<dyn AsyncReadWrite>,
+    label: &str,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut c2s_buf = vec![0u8; 16 * 1024];
+    let mut s2c_buf = vec![0u8; 16 * 1024];
+    let mut c2s_eof = false;
+
+    loop {
+        let s2c_res = if c2s_eof {
+            boxed_b.read(&mut s2c_buf).await
+        } else {
+            tokio::select! {
+                res = tcp_a.read(&mut c2s_buf) => {
+                    match res {
+                        Ok(0) => {
+                            c2s_eof = true;
+                            let _ = boxed_b.shutdown().await;
+                        }
+                        Ok(n) => {
+                            if let Err(err) = boxed_b.write_all(&c2s_buf[..n]).await {
+                                warn!(inbound = label, error = %err, "VLESS plain client handshake write failed");
+                                return;
+                            }
+                        }
+                        Err(err) => {
+                            warn!(inbound = label, error = %err, "VLESS plain client handshake read failed");
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                res = boxed_b.read(&mut s2c_buf) => res,
+            }
+        };
+
+        match s2c_res {
+            Ok(0) => {
+                let _ = tcp_a.shutdown().await;
+                return;
+            }
+            Ok(n) => {
+                if let Err(err) = tcp_a.write_all(&s2c_buf[..n]).await {
+                    warn!(inbound = label, error = %err, "VLESS plain client response forward failed");
+                    return;
+                }
+                match honk_outbound::proxy::try_unwrap_plain_tcp(boxed_b) {
+                    Ok((tcp_b, _guard)) => {
+                        if c2s_eof {
+                            // Client already closed its write half; drain remaining server -> client via splice/copy.
+                            let mut tcp_b = tcp_b;
+                            let _ = tokio::io::copy(&mut tcp_b, &mut tcp_a).await;
+                            let _ = tcp_a.shutdown().await;
+                        } else {
+                            splice::relay_tcp_splice(tcp_a, tcp_b, label).await;
+                        }
+                        return;
+                    }
+                    Err(mut still_wrapped) => {
+                        if let Err(err) = tokio::io::copy_bidirectional_with_sizes(
+                            &mut tcp_a,
+                            &mut still_wrapped,
+                            256 * 1024,
+                            256 * 1024,
+                        )
+                        .await
+                        {
+                            warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
+                        }
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                warn!(inbound = label, error = %err, "VLESS plain server handshake read failed");
+                return;
+            }
+        }
+    }
+}
+
 pub(crate) async fn relay_bidirectional<A, B>(a: A, b: B, label: &str)
 where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
@@ -157,26 +242,31 @@ where
         if TypeId::of::<A>() == TypeId::of::<TcpStream>()
             && TypeId::of::<B>() == TypeId::of::<Box<dyn AsyncReadWrite>>()
         {
-            let b_any: Box<dyn Any> = Box::new(b);
-            let is_tcp = b_any
-                .downcast_ref::<Box<dyn AsyncReadWrite>>()
-                .is_some_and(|inner| (**inner).as_any().is::<TcpStream>());
-            if is_tcp {
-                let tcp_a = *(Box::new(a) as Box<dyn Any>)
-                    .downcast::<TcpStream>()
-                    .expect("checked TypeId");
-                let boxed_b = *b_any
-                    .downcast::<Box<dyn AsyncReadWrite>>()
-                    .expect("checked TypeId");
-                let tcp_b = *boxed_b
-                    .into_any()
-                    .downcast::<TcpStream>()
-                    .expect("checked inner TcpStream");
-                splice::relay_tcp_splice(tcp_a, tcp_b, label).await;
-                return;
+            let boxed_b = *(Box::new(b) as Box<dyn Any>)
+                .downcast::<Box<dyn AsyncReadWrite>>()
+                .expect("checked TypeId");
+            match honk_outbound::proxy::try_unwrap_plain_tcp(boxed_b) {
+                Ok((tcp_b, _guard)) => {
+                    let tcp_a = *(Box::new(a) as Box<dyn Any>)
+                        .downcast::<TcpStream>()
+                        .expect("checked TypeId");
+                    splice::relay_tcp_splice(tcp_a, tcp_b, label).await;
+                    return;
+                }
+                Err(boxed_b) => {
+                    if honk_outbound::proxy::is_plain_vless_tcp(&*boxed_b) {
+                        let tcp_a = *(Box::new(a) as Box<dyn Any>)
+                            .downcast::<TcpStream>()
+                            .expect("checked TypeId");
+                        relay_vless_plain_then_splice(tcp_a, boxed_b, label).await;
+                        return;
+                    }
+                    let b = *(Box::new(boxed_b) as Box<dyn Any>)
+                        .downcast::<B>()
+                        .expect("original B");
+                    (a, b)
+                }
             }
-            let b = *b_any.downcast::<B>().expect("original B");
-            (a, b)
         } else {
             (a, b)
         }

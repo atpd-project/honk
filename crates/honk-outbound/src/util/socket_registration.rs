@@ -1,30 +1,38 @@
 //! Optional socket ownership admission, independent of SO_MARK.
 
 use std::io;
+#[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
+#[cfg(unix)]
 use std::sync::{Arc, OnceLock};
 
+#[cfg(unix)]
 use parking_lot::Mutex;
 
 /// Register a live socket before it can originate traffic.
+#[cfg(unix)]
 pub trait SocketRegistrar: Send + Sync {
     fn register(&self, socket: BorrowedFd<'_>) -> io::Result<()>;
 }
 
+#[cfg(unix)]
 #[derive(Default)]
 struct Registry {
     current: Option<Arc<dyn SocketRegistrar>>,
     closed: bool,
 }
 
+#[cfg(unix)]
 static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
 
 /// Retains registration until the owning datapath has detached its hooks.
+#[cfg(unix)]
 pub struct SocketRegistrationGuard {
     registrar: Arc<dyn SocketRegistrar>,
 }
 
 /// Install before the first startup network operation. A process owns one datapath.
+#[cfg(unix)]
 pub fn install_socket_registrar(
     registrar: Arc<dyn SocketRegistrar>,
 ) -> io::Result<SocketRegistrationGuard> {
@@ -39,6 +47,7 @@ pub fn install_socket_registrar(
     Ok(SocketRegistrationGuard { registrar })
 }
 
+#[cfg(unix)]
 impl Drop for SocketRegistrationGuard {
     fn drop(&mut self) {
         let mut registry = REGISTRY.get().expect("installed socket registrar").lock();
@@ -54,6 +63,7 @@ impl Drop for SocketRegistrationGuard {
 }
 
 /// Standalone utilities need no registrar; a closed real datapath rejects late I/O.
+#[cfg(unix)]
 pub fn register_socket(socket: &impl AsFd) -> io::Result<()> {
     let Some(registry) = REGISTRY.get() else {
         return Ok(());
@@ -71,6 +81,12 @@ pub fn register_socket(socket: &impl AsFd) -> io::Result<()> {
     if let Some(registrar) = registrar {
         registrar.register(socket.as_fd())?;
     }
+    Ok(())
+}
+
+/// Windows/non-Unix targets do not install a Linux eBPF socket ownership registrar.
+#[cfg(not(unix))]
+pub fn register_socket<S>(_socket: &S) -> io::Result<()> {
     Ok(())
 }
 

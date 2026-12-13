@@ -369,44 +369,52 @@ fn interface_host_cidrs(iface: &str, default_interface: Option<&str>) -> Vec<Str
     // getifaddrs(3) — no `ip` subprocess needed. Link-local addresses
     // (v4 169.254/16, v6 fe80::/10) are excluded, matching the old
     // "not scope link" filter.
-    let mut cidrs = Vec::new();
-    // SAFETY: getifaddrs allocates a linked list freed by freeifaddrs;
-    // all pointers are checked before dereference.
-    unsafe {
-        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-        if libc::getifaddrs(&mut head) != 0 {
-            return cidrs;
-        }
-        let mut cur = head;
-        while !cur.is_null() {
-            let ifa = &*cur;
-            let name = std::ffi::CStr::from_ptr(ifa.ifa_name).to_string_lossy();
-            if name == iface && !ifa.ifa_addr.is_null() {
-                let family = (*ifa.ifa_addr).sa_family as i32;
-                if family == libc::AF_INET {
-                    // s_addr is network byte order in memory — read it in
-                    // native order to get the wire bytes as-is.
-                    let a = (*(ifa.ifa_addr as *const libc::sockaddr_in))
-                        .sin_addr
-                        .s_addr
-                        .to_ne_bytes();
-                    if !(a[0] == 169 && a[1] == 254) {
-                        cidrs.push(format!("{}.{}.{}.{}/32", a[0], a[1], a[2], a[3]));
-                    }
-                } else if family == libc::AF_INET6 {
-                    let a = (*(ifa.ifa_addr as *const libc::sockaddr_in6))
-                        .sin6_addr
-                        .s6_addr;
-                    if !(a[0] == 0xfe && (a[1] & 0xc0) == 0x80) {
-                        cidrs.push(format!("{}/128", std::net::Ipv6Addr::from(a)));
+    #[cfg(not(unix))]
+    {
+        let _ = iface;
+        return Vec::new();
+    }
+    #[cfg(unix)]
+    {
+        let mut cidrs = Vec::new();
+        // SAFETY: getifaddrs allocates a linked list freed by freeifaddrs;
+        // all pointers are checked before dereference.
+        unsafe {
+            let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+            if libc::getifaddrs(&mut head) != 0 {
+                return cidrs;
+            }
+            let mut cur = head;
+            while !cur.is_null() {
+                let ifa = &*cur;
+                let name = std::ffi::CStr::from_ptr(ifa.ifa_name).to_string_lossy();
+                if name == iface && !ifa.ifa_addr.is_null() {
+                    let family = (*ifa.ifa_addr).sa_family as i32;
+                    if family == libc::AF_INET {
+                        // s_addr is network byte order in memory — read it in
+                        // native order to get the wire bytes as-is.
+                        let a = (*(ifa.ifa_addr as *const libc::sockaddr_in))
+                            .sin_addr
+                            .s_addr
+                            .to_ne_bytes();
+                        if !(a[0] == 169 && a[1] == 254) {
+                            cidrs.push(format!("{}.{}.{}.{}/32", a[0], a[1], a[2], a[3]));
+                        }
+                    } else if family == libc::AF_INET6 {
+                        let a = (*(ifa.ifa_addr as *const libc::sockaddr_in6))
+                            .sin6_addr
+                            .s6_addr;
+                        if !(a[0] == 0xfe && (a[1] & 0xc0) == 0x80) {
+                            cidrs.push(format!("{}/128", std::net::Ipv6Addr::from(a)));
+                        }
                     }
                 }
+                cur = ifa.ifa_next;
             }
-            cur = ifa.ifa_next;
+            libc::freeifaddrs(head);
         }
-        libc::freeifaddrs(head);
+        cidrs
     }
-    cidrs
 }
 
 /// Parse `/proc/net/route` and select a real destination/mask-zero route.

@@ -223,6 +223,7 @@ impl ProxyStream {
 
     /// Borrowed file descriptor of the underlying TCP socket, if directly reachable.
     /// Returns `None` for non-TCP carriers; callers must treat `None` conservatively.
+    #[cfg(unix)]
     pub fn borrowed_fd(&self) -> Option<std::os::unix::io::BorrowedFd<'_>> {
         use std::os::unix::io::AsFd;
         // Vtable dispatch required — see into_tcp_stream.

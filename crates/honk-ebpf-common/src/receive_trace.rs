@@ -44,7 +44,13 @@ const _: () = {
 
 // SAFETY: Packet and batch leaves are only integers. The field-size sums
 // include candidate and every packet, excluding implicit and nested padding.
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for ReceiveTracePacket {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for ReceiveTraceBatch {}

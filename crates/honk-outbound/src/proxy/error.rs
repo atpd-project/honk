@@ -434,10 +434,20 @@ pub(crate) fn io_packet_rejection(error: &std::io::Error) -> Option<PacketReject
     find_cause::<PacketRejection>(error).copied()
 }
 
+#[cfg(unix)]
+const EMSGSIZE_OS_CODE: i32 = libc::EMSGSIZE;
+#[cfg(windows)]
+const EMSGSIZE_OS_CODE: i32 = 10040; // WSAEMSGSIZE
+
+#[cfg(unix)]
+const ENOBUFS_OS_CODE: i32 = libc::ENOBUFS;
+#[cfg(windows)]
+const ENOBUFS_OS_CODE: i32 = 10055; // WSAENOBUFS
+
 /// A datagram the native UDP send refuses as too large is a local size refusal
 /// that must not end a shared association or demote the node.
 pub(crate) fn send_size_refusal(error: std::io::Error) -> std::io::Error {
-    if error.raw_os_error() == Some(libc::EMSGSIZE) {
+    if error.raw_os_error() == Some(EMSGSIZE_OS_CODE) {
         PacketRejection::InvalidSize.into()
     } else {
         error
@@ -464,7 +474,7 @@ pub fn packet_error_class(error: &std::io::Error) -> PacketErrorClass {
     if matches!(
         error.kind(),
         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-    ) || error.raw_os_error() == Some(libc::ENOBUFS)
+    ) || error.raw_os_error() == Some(ENOBUFS_OS_CODE)
     {
         return PacketErrorClass::Congestion;
     }

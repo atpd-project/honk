@@ -10,6 +10,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
+use crate::reality::{self, RealityAcceptResult, RealityServerConfig};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 const VLESS_VERSION: u8 = 0;
@@ -27,6 +28,17 @@ pub async fn spawn(
 ) -> anyhow::Result<JoinHandle<()>> {
     let expected_uuid = parse_uuid(cfg.uuid.as_deref().unwrap_or_default())
         .ok_or_else(|| anyhow::anyhow!("invalid VLESS uuid"))?;
+
+    let reality_cfg = match (&cfg.reality_dest, &cfg.reality_private_key) {
+        (Some(dest), Some(priv_key)) => Some(Arc::new(RealityServerConfig::new(
+            dest.clone(),
+            priv_key,
+            &cfg.reality_short_ids,
+            cfg.reality_server_names.clone(),
+        )?)),
+        (None, None) => None,
+        _ => anyhow::bail!("vless REALITY requires both reality_dest and reality_private_key"),
+    };
 
     let tls_acceptor = match (&cfg.tls_cert, &cfg.tls_key) {
         (Some(cert), Some(key)) => Some(Arc::new(build_tls_acceptor(cert, key)?)),
@@ -49,18 +61,29 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let name = name.clone();
             let tls_acceptor = tls_acceptor.clone();
+            let reality_cfg = reality_cfg.clone();
             tokio::spawn(async move {
-                let res = match tls_acceptor {
-                    Some(acceptor) => match tokio_boring::accept(&acceptor, stream).await {
-                        Ok(tls_stream) => {
+                let res = if let Some(rcfg) = reality_cfg {
+                    match reality::accept(stream, &rcfg).await {
+                        Ok(RealityAcceptResult::Authenticated(tls_stream)) => {
                             handle_client(tls_stream, peer, expected_uuid, &name, router).await
                         }
-                        Err(err) => {
-                            debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
-                            return;
-                        }
-                    },
-                    None => handle_client(stream, peer, expected_uuid, &name, router).await,
+                        Ok(RealityAcceptResult::FallbackHandled) => Ok(()),
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    match tls_acceptor {
+                        Some(acceptor) => match tokio_boring::accept(&acceptor, stream).await {
+                            Ok(tls_stream) => {
+                                handle_client(tls_stream, peer, expected_uuid, &name, router).await
+                            }
+                            Err(err) => {
+                                debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
+                                return;
+                            }
+                        },
+                        None => handle_client(stream, peer, expected_uuid, &name, router).await,
+                    }
                 };
                 if let Err(err) = res {
                     debug!(inbound = %name, %peer, error = %err, "vless client ended");

@@ -3,8 +3,11 @@
 
 mod hysteria2;
 mod mixed;
+mod reality;
+mod snell;
 mod socks_addr;
 mod ss;
+mod trojan;
 mod vless;
 
 use std::io;
@@ -98,6 +101,12 @@ impl InboundServer {
                 }
                 InboundType::Hysteria2 => {
                     tasks.push(hysteria2::spawn(cfg, listen, router).await?);
+                }
+                InboundType::Trojan => {
+                    tasks.push(trojan::spawn(cfg, listen, router).await?);
+                }
+                InboundType::Snell => {
+                    tasks.push(snell::spawn(cfg, listen, router).await?);
                 }
             }
         }

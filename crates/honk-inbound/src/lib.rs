@@ -152,8 +152,8 @@ async fn relay_vless_plain_then_splice(
 ) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let mut c2s_buf = vec![0u8; 16 * 1024];
-    let mut s2c_buf = vec![0u8; 16 * 1024];
+    let mut c2s_buf = [0u8; 4096];
+    let mut s2c_buf = [0u8; 4096];
     let mut c2s_eof = false;
 
     loop {

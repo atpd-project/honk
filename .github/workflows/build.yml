@@ -271,10 +271,8 @@ jobs:
         run: cargo test -p honk-wintun
 
       - name: Run Windows client runtime smoke test (Mixed HTTP/SOCKS5 + Routing)
-        shell: pwsh
+        shell: python
         run: |
-          $ErrorActionPreference = "Stop"
-          python - << 'PY'
           import http.server, os, socket, struct, subprocess, tempfile, threading, time
 
           class Handler(http.server.BaseHTTPRequestHandler):
@@ -336,7 +334,6 @@ jobs:
                   proc.terminate()
                   proc.wait(timeout=5)
                   srv.shutdown()
-          PY
 
       - name: Package Windows x86_64 zip
         shell: pwsh

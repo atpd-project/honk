@@ -403,8 +403,8 @@ async fn relay_quic_stream<R, W>(
             match recv.read(&mut buf).await {
                 Ok(Some(n)) => {
                     u_write.write_all(&buf[..n]).await?;
-                    if n == buf.len() && buf.len() < 256 * 1024 {
-                        let next = (buf.len() * 2).min(256 * 1024);
+                    if n == buf.len() && buf.len() < 64 * 1024 {
+                        let next = (buf.len() * 2).min(64 * 1024);
                         buf.resize(next, 0);
                     }
                 }
@@ -428,8 +428,8 @@ async fn relay_quic_stream<R, W>(
             send.write_chunk(chunk)
                 .await
                 .map_err(std::io::Error::other)?;
-            if n >= cap && cap < 256 * 1024 {
-                cap = (cap * 2).min(256 * 1024);
+            if n >= cap && cap < 64 * 1024 {
+                cap = (cap * 2).min(64 * 1024);
             }
         }
         let _ = send.finish();

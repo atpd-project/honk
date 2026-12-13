@@ -56,6 +56,7 @@ impl<S> BatchRead<S> {
         }
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn get_ref(&self) -> &S {
         &self.inner
     }
@@ -159,6 +160,7 @@ impl TlsBatchStream {
         }
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn get_ref(&self) -> &TlsStream<crate::transport_quality::tcp::ObservedTcp> {
         &self.inner
     }

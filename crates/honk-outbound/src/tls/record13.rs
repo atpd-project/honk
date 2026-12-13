@@ -366,6 +366,7 @@ impl std::fmt::Debug for FallbackBoringStream {
 }
 
 impl FallbackBoringStream {
+    #[cfg(any(unix, test))]
     pub(crate) fn get_ref(&self) -> &ObservedTcp {
         &self.0.get_ref().stream
     }
@@ -518,6 +519,7 @@ impl<S> Tls13RecordStream<S> {
         })
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn get_ref(&self) -> &S {
         &self.inner
     }
@@ -1207,6 +1209,7 @@ pub(crate) enum FastTlsStream {
 }
 
 impl FastTlsStream {
+    #[cfg(any(unix, test))]
     pub(crate) fn get_ref(&self) -> &ObservedTcp {
         match self {
             Self::Record13(s) => s.get_ref(),

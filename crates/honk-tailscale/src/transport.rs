@@ -67,6 +67,8 @@ impl MarkedDirectTransport {
             }
             Err(e) => return Err(e),
         }
+        #[cfg(not(any(target_os = "android", target_os = "fuchsia", target_os = "linux")))]
+        let _ = sock;
         Ok(())
     }
 }

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use parking_lot::Mutex;
+#[cfg(any(unix, test))]
 use tokio::io::AsyncWriteExt as _;
 
 /// Maximum in-flight sealed buffers per active bulk stream (4 × 128 KiB ≈ 512 KiB).
@@ -24,6 +25,7 @@ const MAX_IN_FLIGHT: usize = 4;
 
 /// Maximum concurrent TX pipelines across the process so 8-stream workloads do
 /// not oversubscribe cores with extra writer tasks.
+#[cfg(any(unix, test))]
 const MAX_CONCURRENT_PIPELINES: usize = 4;
 
 static ACTIVE_PIPELINES: AtomicUsize = AtomicUsize::new(0);
@@ -47,6 +49,7 @@ struct RingState {
 }
 
 impl RingState {
+    #[cfg(any(unix, test))]
     fn new() -> Self {
         Self {
             ready: VecDeque::with_capacity(MAX_IN_FLIGHT),
@@ -137,6 +140,7 @@ impl TxPipeline {
         None
     }
 
+    #[cfg(any(unix, test))]
     fn spawn_with_writer<W>(mut writer: W, slot: ActiveSlotGuard) -> Self
     where
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -332,6 +336,7 @@ impl TxPipeline {
     }
 }
 
+#[cfg(any(unix, test))]
 async fn write_all_vectored<W>(writer: &mut W, batch: &[Vec<u8>]) -> io::Result<()>
 where
     W: tokio::io::AsyncWrite + Unpin,

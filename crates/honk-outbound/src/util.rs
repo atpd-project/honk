@@ -60,6 +60,7 @@ pub fn set_wan_device(name: Option<&str>) {
 /// The device for a socket marked `mark` whose peer (or local bind) address
 /// is `peer`: only honk's own bypass identity binds, and loopback never does.
 /// A `direct(mark: ...)` socket keeps its policy-route lookup.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn wan_device_for(device: Option<&str>, mark: u32, peer: Option<IpAddr>) -> Option<&str> {
     if mark != bypass_mark() || peer.is_some_and(|ip| ip.to_canonical().is_loopback()) {
         return None;
@@ -141,6 +142,8 @@ fn new_tcp_socket(addr: &SocketAddr, mark: Option<u32>) -> io::Result<socket2::S
         }
         apply_tcp_keepalive(&socket)?;
     }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = mark;
     Ok(socket)
 }
 
@@ -346,6 +349,8 @@ pub(crate) fn marked_udp_socket_with_mark(
     socket.set_nonblocking(true)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     set_mark_best_effort(&socket, mark, Some(bind_addr.ip()))?;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = mark;
     // QUIC throughput is buffer-bound: the default 208 KiB rmem caps a
     // ~1ms-RTT path at ~2 Gbps (quic-go sets ~7 MiB and lands dae at ~3
     // Gbps). Request 8 MiB; the kernel clamps to 2×rmem_max, and honk-core

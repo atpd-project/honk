@@ -293,7 +293,6 @@ async fn adaptive_profile_updates_live_connection_windows() {
         QuicClientOptions {
             stream_receive_window: Some(8 * MIB),
             conn_receive_window: Some(8 * MIB),
-            send_window: Some(8 * MIB),
             ..Default::default()
         },
     )
@@ -314,7 +313,7 @@ async fn adaptive_profile_updates_live_connection_windows() {
     let profile = AdaptiveFlowProfile {
         connection_receive_floor: 16 * MIB,
         stream_receive_floor: 16 * MIB,
-        send_floor: 20 * MIB,
+        send_floor: 40 * MIB,
         ..Default::default()
     };
 
@@ -322,7 +321,7 @@ async fn adaptive_profile_updates_live_connection_windows() {
     let stats = conn.stats().flow_control;
     assert_eq!(stats.stream_receive_window, 16 * MIB);
     assert_eq!(stats.receive_window, 16 * MIB);
-    assert_eq!(stats.send_window, 20 * MIB);
+    assert_eq!(stats.send_window, 40 * MIB);
     drop(client);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(Arc::strong_count(&profiles), 2);

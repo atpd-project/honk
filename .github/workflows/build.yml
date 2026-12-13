@@ -258,16 +258,12 @@ jobs:
         with:
           key: release-windows-x86_64
 
-      - name: Build single-binary honk.exe & honk-tool.exe
+      - name: Build single-binary honk.exe
         shell: pwsh
         run: |
           cargo build --release -p honk-wintun --bin honk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release -p honk-tool --bin honk-tool
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\release\honk.exe --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\target\release\honk-tool.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run honk-wintun unit tests
@@ -348,7 +344,6 @@ jobs:
           $pkg = "dist\honk-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
           Copy-Item .\target\release\honk.exe "$pkg\honk.exe"
-          Copy-Item .\target\release\honk-tool.exe "$pkg\honk-tool.exe"
           Copy-Item LICENSE, README.md, README.zh.md, config.min.dae $pkg
           @(
             "source_commit=$env:GITHUB_SHA"
@@ -356,8 +351,7 @@ jobs:
             "wintun_version=0.14.1"
           ) | Set-Content "$pkg\BUILD_INFO"
           $h1 = (Get-FileHash "$pkg\honk.exe" -Algorithm SHA256).Hash.ToLower()
-          $h2 = (Get-FileHash "$pkg\honk-tool.exe" -Algorithm SHA256).Hash.ToLower()
-          @("$h1  honk.exe", "$h2  honk-tool.exe") | Set-Content "$pkg\SHA256SUMS"
+          @("$h1  honk.exe") | Set-Content "$pkg\SHA256SUMS"
           Compress-Archive -Path "$pkg\*" -DestinationPath "dist\honk-windows-x86_64.zip" -Force
           Get-Item "dist\honk-windows-x86_64.zip" | Select-Object Name, Length
 

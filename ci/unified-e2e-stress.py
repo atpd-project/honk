@@ -488,7 +488,16 @@ routing {{
             sb_clients.append((proc, clog))
             wait_port(cport, timeout=10.0)
             print(f"[bench-singbox] running {name}...", flush=True)
-            results[name] = bench_protocol(f"sing-box/{name}", cport, bulk_mb=32, parallel_mb=16)
+            try:
+                results[name] = bench_protocol(f"sing-box/{name}", cport, bulk_mb=32, parallel_mb=16)
+            except Exception as exc:
+                print(f"[bench-singbox] WARN {name} failed: {exc}", flush=True)
+        return results
+    except Exception as exc:
+        sb_log.flush()
+        with open(os.path.join(workdir, "singbox_server.log")) as f:
+            print("=== SING-BOX SERVER LOG ===\n" + f.read()[-2000:], file=sys.stderr)
+        print(f"[bench-singbox] WARN control group error: {exc}", file=sys.stderr)
         return results
     finally:
         sb_proc.terminate()

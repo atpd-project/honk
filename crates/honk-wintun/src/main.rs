@@ -14,6 +14,7 @@ use honk_config::Config;
 use honk_config::types::NodeProtocol;
 use honk_inbound::{EndpointServer, InboundMeta, InboundRouter, InboundServer, TargetAddr};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport};
+use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_wintun::{
     FlowMeta, RouteDecision, StandaloneRuleEngine, WintunBridge, WintunConfig,
     collect_bypass_server_ips, lookup_process_name,
@@ -53,6 +54,7 @@ struct Cli {
 
 struct StandaloneRouter {
     registry: Arc<ProxyRegistry>,
+    runtimes: Arc<OutboundRuntimeRegistry>,
     rules: StandaloneRuleEngine,
     connect_timeout: Duration,
 }
@@ -60,9 +62,11 @@ struct StandaloneRouter {
 impl StandaloneRouter {
     fn from_config(cfg: &Config, outbound_override: Option<&str>) -> anyhow::Result<Self> {
         let registry = Arc::new(ProxyRegistry::default_resolver()?);
+        let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg.nodes)?);
         let rules = StandaloneRuleEngine::from_config(cfg, outbound_override);
         Ok(Self {
             registry,
+            runtimes,
             rules,
             connect_timeout: Duration::from_millis(cfg.global.connect_timeout_ms.max(1000)),
         })
@@ -76,7 +80,11 @@ impl InboundRouter for StandaloneRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        let pname = lookup_process_name(meta.src_addr, false);
+        let pname = if self.rules.needs_process_lookup() {
+            lookup_process_name(meta.src_addr, false)
+        } else {
+            None
+        };
         let (domain, dst_ip) = match target {
             TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
             TargetAddr::Ip(sock) => (None, Some(sock.ip())),
@@ -127,11 +135,19 @@ impl InboundRouter for StandaloneRouter {
                 Some(host.as_str()),
             ),
         };
-        let proxy_stream = entry
-            .tcp
-            .dial(&node, addr, domain, self.connect_timeout)
-            .await
-            .map_err(io::Error::other)?;
+        let proxy_stream = if let Some(runtime) = self.runtimes.get(&node.id) {
+            entry
+                .tcp
+                .dial_runtime(runtime, addr, domain, self.connect_timeout)
+                .await
+                .map_err(io::Error::other)?
+        } else {
+            entry
+                .tcp
+                .dial(&node, addr, domain, self.connect_timeout)
+                .await
+                .map_err(io::Error::other)?
+        };
         Ok(proxy_stream.stream)
     }
 
@@ -149,7 +165,11 @@ impl InboundRouter for StandaloneRouter {
                     io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
                 })?,
         };
-        let pname = lookup_process_name(meta.src_addr, true);
+        let pname = if self.rules.needs_process_lookup() {
+            lookup_process_name(meta.src_addr, true)
+        } else {
+            None
+        };
         let domain_opt = match target {
             TargetAddr::Domain(host, _) => Some(host.as_str()),
             TargetAddr::Ip(_) => None,
@@ -197,10 +217,17 @@ impl InboundRouter for StandaloneRouter {
                 format!("outbound {:?} does not support UDP", node.protocol()),
             )
         })?;
-        packet
-            .dial_udp_transport(&node, resolved, domain_opt, self.connect_timeout)
-            .await
-            .map_err(io::Error::other)
+        if let Some(runtime) = self.runtimes.get(&node.id) {
+            packet
+                .dial_udp_transport_runtime(runtime, resolved, domain_opt, self.connect_timeout)
+                .await
+                .map_err(io::Error::other)
+        } else {
+            packet
+                .dial_udp_transport(&node, resolved, domain_opt, self.connect_timeout)
+                .await
+                .map_err(io::Error::other)
+        }
     }
 }
 

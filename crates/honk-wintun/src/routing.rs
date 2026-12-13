@@ -101,6 +101,7 @@ pub struct StandaloneRuleEngine {
     nodes: HashMap<String, Node>,
     group_first_node: HashMap<String, String>,
     geodata: GeoData,
+    needs_process_lookup: bool,
 }
 
 struct CompiledRule {
@@ -135,7 +136,7 @@ impl StandaloneRuleEngine {
         let mut sorted_rules = cfg.routing.rules.clone();
         sorted_rules.sort_by_key(|r| r.priority);
 
-        let rules = sorted_rules
+        let rules: Vec<CompiledRule> = sorted_rules
             .into_iter()
             .map(|raw| {
                 for s in raw
@@ -167,6 +168,9 @@ impl StandaloneRuleEngine {
             })
             .collect();
 
+        let needs_process_lookup = rules.iter().any(|r| {
+            !r.raw.condition.process_name.is_empty() || !r.raw.condition.not.process_name.is_empty()
+        });
         let geodata = GeoData::load(&required_sites, &required_ips);
         let default_outbound = outbound_override
             .map(str::to_owned)
@@ -178,7 +182,12 @@ impl StandaloneRuleEngine {
             nodes,
             group_first_node,
             geodata,
+            needs_process_lookup,
         }
+    }
+
+    pub fn needs_process_lookup(&self) -> bool {
+        self.needs_process_lookup
     }
 
     pub fn decide(&self, flow: &FlowMeta<'_>) -> RouteDecision {

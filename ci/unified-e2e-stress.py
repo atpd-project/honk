@@ -5,10 +5,12 @@ End-to-end functional interop and stress benchmark for the unified `honk` binary
 Trojan, Hysteria2, plus REALITY & ShadowTLS v3 fallback verification).
 """
 
+import argparse
 import asyncio
 import base64
 import hashlib
 import http.client
+import json
 import os
 import socket
 import ssl
@@ -292,11 +294,216 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     }
 
 
+def run_singbox_control_group(
+    singbox_bin: str,
+    honk_bin: str,
+    workdir: str,
+    cert_path: str,
+    key_path: str,
+    priv_b64: str,
+    pub_b64: str,
+):
+    """Run an identical server-side control group using `sing-box` on ports 22002..22012."""
+    sb_cfg = {
+        "log": {"level": "error"},
+        "inbounds": [
+            {
+                "type": "shadowsocks",
+                "tag": "sb-ss-aes256",
+                "listen": "127.0.0.1",
+                "listen_port": 22002,
+                "method": "aes-256-gcm",
+                "password": SS_PASS,
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "sb-ss-chacha20",
+                "listen": "127.0.0.1",
+                "listen_port": 22003,
+                "method": "chacha20-ietf-poly1305",
+                "password": SS_PASS,
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "sb-ss-2022",
+                "listen": "127.0.0.1",
+                "listen_port": 22012,
+                "method": "2022-blake3-aes-128-gcm",
+                "password": SS2022_PSK,
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "sb-ss-2022-multi",
+                "listen": "127.0.0.1",
+                "listen_port": 22013,
+                "method": "2022-blake3-aes-128-gcm",
+                "password": SS2022_IPSK,
+                "users": [{"name": "alice", "password": SS2022_UPSK}],
+            },
+            {
+                "type": "vless",
+                "tag": "sb-vless-plain",
+                "listen": "127.0.0.1",
+                "listen_port": 22004,
+                "users": [{"uuid": UUID_STR}],
+            },
+            {
+                "type": "vless",
+                "tag": "sb-vless-tls-vision",
+                "listen": "127.0.0.1",
+                "listen_port": 22005,
+                "users": [{"uuid": UUID_STR, "flow": "xtls-rprx-vision"}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "certificate_path": cert_path,
+                    "key_path": key_path,
+                },
+            },
+            {
+                "type": "vless",
+                "tag": "sb-vless-reality-vision",
+                "listen": "127.0.0.1",
+                "listen_port": 22006,
+                "users": [{"uuid": UUID_STR, "flow": "xtls-rprx-vision"}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "reality": {
+                        "enabled": True,
+                        "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT},
+                        "private_key": priv_b64,
+                        "short_id": [SHORT_ID],
+                    },
+                },
+            },
+            {
+                "type": "trojan",
+                "tag": "sb-trojan-tls",
+                "listen": "127.0.0.1",
+                "listen_port": 22007,
+                "users": [{"password": TROJAN_PASS}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "certificate_path": cert_path,
+                    "key_path": key_path,
+                },
+            },
+            {
+                "type": "hysteria2",
+                "tag": "sb-hysteria2",
+                "listen": "127.0.0.1",
+                "listen_port": 22008,
+                "users": [{"password": HY2_PASS}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "certificate_path": cert_path,
+                    "key_path": key_path,
+                },
+            },
+        ],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+    }
+    sb_cfg_path = os.path.join(workdir, "singbox_server.json")
+    with open(sb_cfg_path, "w") as f:
+        json.dump(sb_cfg, f)
+
+    sb_log = open(os.path.join(workdir, "singbox_server.log"), "w")
+    sb_proc = subprocess.Popen(
+        [singbox_bin, "run", "-c", sb_cfg_path],
+        stdout=sb_log,
+        stderr=subprocess.STDOUT,
+    )
+    sb_clients = []
+    results = {}
+    try:
+        for p in [22002, 22003, 22004, 22005, 22006, 22007, 22012, 22013]:
+            wait_port(p, timeout=10.0)
+
+        ss_aead_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
+        ss_chacha_b64 = base64.b64encode(f"chacha20-ietf-poly1305:{SS_PASS}".encode()).decode()
+        ss2022_b64 = base64.b64encode(f"2022-blake3-aes-128-gcm:{SS2022_PSK}".encode()).decode()
+        ss2022_multi_b64 = base64.b64encode(
+            f"2022-blake3-aes-128-gcm:{SS2022_IPSK}:{SS2022_UPSK}".encode()
+        ).decode()
+
+        sb_protocols = [
+            ("ss-aes256", 23002, f"ss://{ss_aead_b64}@127.0.0.1:22002#sb-ss-aes256"),
+            ("ss-chacha20", 23003, f"ss://{ss_chacha_b64}@127.0.0.1:22003#sb-ss-chacha20"),
+            ("ss-2022", 23012, f"ss://{ss2022_b64}@127.0.0.1:22012#sb-ss-2022"),
+            ("ss-2022-multi", 23013, f"ss://{ss2022_multi_b64}@127.0.0.1:22013#sb-ss-2022-multi"),
+            ("vless-plain", 23004, f"vless://{UUID_STR}@127.0.0.1:22004?security=none#sb-vless-plain"),
+            (
+                "vless-tls-vision",
+                23005,
+                f"vless://{UUID_STR}@127.0.0.1:22005?security=tls&sni=localhost&allowInsecure=1&flow=xtls-rprx-vision#sb-vless-tls-vision",
+            ),
+            (
+                "vless-reality-vision",
+                23006,
+                f"vless://{UUID_STR}@127.0.0.1:22006?security=reality&sni=localhost&pbk={pub_b64}&sid={SHORT_ID}&flow=xtls-rprx-vision#sb-vless-reality-vision",
+            ),
+            (
+                "trojan-tls",
+                23007,
+                f"trojan://{TROJAN_PASS}@127.0.0.1:22007?sni=localhost&allowInsecure=1#sb-trojan-tls",
+            ),
+            (
+                "hysteria2",
+                23008,
+                f"hysteria2://{HY2_PASS}@127.0.0.1:22008?sni=localhost&insecure=1#sb-hysteria2",
+            ),
+        ]
+
+        for name, cport, uri in sb_protocols:
+            cdae = os.path.join(workdir, f"sb_client_{name}.dae")
+            with open(cdae, "w") as f:
+                f.write(
+                    f"""
+global {{
+    log_level: warn
+}}
+node {{
+    target_node: '{uri}'
+}}
+inbound {{
+    local_in {{
+        type: 'mixed'
+        listen: '127.0.0.1:{cport}'
+    }}
+}}
+routing {{
+    fallback: target_node
+}}
+"""
+                )
+            clog = open(os.path.join(workdir, f"sb_client_{name}.log"), "w")
+            proc = subprocess.Popen(
+                [honk_bin, "--config", cdae],
+                stdout=clog,
+                stderr=subprocess.STDOUT,
+            )
+            sb_clients.append((proc, clog))
+            wait_port(cport, timeout=10.0)
+            print(f"[bench-singbox] running {name}...", flush=True)
+            results[name] = bench_protocol(f"sing-box/{name}", cport, bulk_mb=32, parallel_mb=16)
+        return results
+    finally:
+        sb_proc.terminate()
+        for proc, clog in sb_clients:
+            proc.terminate()
+            clog.close()
+        sb_log.close()
+
+
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: unified-e2e-stress.py <path-to-honk-binary>", file=sys.stderr)
-        sys.exit(2)
-    honk_bin = sys.argv[1]
+    parser = argparse.ArgumentParser(description="Unified honk E2E & stress benchmark")
+    parser.add_argument("honk_bin", help="Path to unified honk binary")
+    parser.add_argument("--sing-box", dest="singbox_bin", default=None, help="Optional path to sing-box binary for server control group")
+    args = parser.parse_args()
+    honk_bin = args.honk_bin
 
     with tempfile.TemporaryDirectory(prefix="honk-e2e-") as workdir:
         cert_path, key_path, priv_b64, pub_b64 = gen_tls_and_x25519(workdir)
@@ -543,11 +750,25 @@ routing {{
             if failures:
                 raise RuntimeError(f"E2E functional failures: {failures}")
 
-            # 5. Stress & throughput benchmarks
+            # 5. Stress & throughput benchmarks (honk server)
             bench_results = []
             for name, cport in passing_bench_protocols:
-                print(f"[bench] running {name}...", flush=True)
+                print(f"[bench-honk] running {name}...", flush=True)
                 bench_results.append(bench_protocol(name, cport, bulk_mb=32, parallel_mb=16))
+
+            # 6. Optional sing-box server control group (same runner, same honk client, same certs/keys)
+            sb_results = {}
+            if args.singbox_bin and os.path.exists(args.singbox_bin):
+                print("\n[control-group] Starting sing-box server control group...", flush=True)
+                sb_results = run_singbox_control_group(
+                    args.singbox_bin,
+                    honk_bin,
+                    workdir,
+                    cert_path,
+                    key_path,
+                    priv_b64,
+                    pub_b64,
+                )
 
             # Print and write Markdown summary
             lines = [
@@ -563,17 +784,41 @@ routing {{
 
             lines += [
                 "",
-                "### 2. Stress & Throughput Benchmark (Client `honk` -> Server `honk` -> Target)",
+                "### 2. Server Throughput & Latency (`honk` server vs `sing-box` server control group)",
                 "",
-                "| Protocol | 1-Stream (32 MiB) | 4-Stream (64 MiB) | 32-way p50 | 32-way p95 | 32-way Max | Errors |",
-                "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
             ]
-            for b in bench_results:
-                lines.append(
-                    f"| `{b['name']}` | **{b['single_mbs']:.1f} MB/s** ({b['single_mbs']*8:.0f} Mbps) "
-                    f"| **{b['par4_mbs']:.1f} MB/s** ({b['par4_mbs']*8:.0f} Mbps) "
-                    f"| {b['p50_ms']:.2f} ms | {b['p95_ms']:.2f} ms | {b['max_ms']:.2f} ms | 0/{b['reqs']} |"
-                )
+            if sb_results:
+                lines += [
+                    "| Protocol | `honk` 1-Stream | `sing-box` 1-Stream | 1-Stream Delta | `honk` 4-Stream | `sing-box` 4-Stream | 4-Stream Delta | `honk` p50 | `sing-box` p50 |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ]
+                for b in bench_results:
+                    sb = sb_results.get(b["name"])
+                    if sb:
+                        d1 = (b["single_mbs"] - sb["single_mbs"]) / sb["single_mbs"] * 100.0
+                        d4 = (b["par4_mbs"] - sb["par4_mbs"]) / sb["par4_mbs"] * 100.0
+                        lines.append(
+                            f"| `{b['name']}` | **{b['single_mbs']:.1f} MB/s** | {sb['single_mbs']:.1f} MB/s | {d1:+.1f}% "
+                            f"| **{b['par4_mbs']:.1f} MB/s** | {sb['par4_mbs']:.1f} MB/s | {d4:+.1f}% "
+                            f"| {b['p50_ms']:.2f} ms | {sb['p50_ms']:.2f} ms |"
+                        )
+                    else:
+                        lines.append(
+                            f"| `{b['name']}` | **{b['single_mbs']:.1f} MB/s** | - | - "
+                            f"| **{b['par4_mbs']:.1f} MB/s** | - | - "
+                            f"| {b['p50_ms']:.2f} ms | - |"
+                        )
+            else:
+                lines += [
+                    "| Protocol | 1-Stream (32 MiB) | 4-Stream (64 MiB) | 32-way p50 | 32-way p95 | 32-way Max | Errors |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ]
+                for b in bench_results:
+                    lines.append(
+                        f"| `{b['name']}` | **{b['single_mbs']:.1f} MB/s** ({b['single_mbs']*8:.0f} Mbps) "
+                        f"| **{b['par4_mbs']:.1f} MB/s** ({b['par4_mbs']*8:.0f} Mbps) "
+                        f"| {b['p50_ms']:.2f} ms | {b['p95_ms']:.2f} ms | {b['max_ms']:.2f} ms | 0/{b['reqs']} |"
+                    )
 
             report = "\n".join(lines) + "\n"
             print("\n" + report, flush=True)

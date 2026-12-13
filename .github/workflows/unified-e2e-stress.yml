@@ -48,5 +48,15 @@ jobs:
       - name: Build unified honk binary (release)
         run: cargo build --release -p honk-wintun --bin honk
 
-      - name: Run full protocol E2E interop & stress benchmark
-        run: python3 ci/unified-e2e-stress.py ./target/release/honk
+      - name: Extract sing-box control-group binary from bench image
+        run: |
+          set -euo pipefail
+          docker pull ghcr.io/atpd-project/honk-bench:alpine
+          cid=$(docker create ghcr.io/atpd-project/honk-bench:alpine)
+          docker cp "${cid}:/opt/bench/bin/sing-box" ./sing-box
+          docker rm "$cid"
+          chmod +x ./sing-box
+          ./sing-box version
+
+      - name: Run full protocol E2E interop & stress benchmark (with sing-box control group)
+        run: python3 ci/unified-e2e-stress.py ./target/release/honk --sing-box ./sing-box

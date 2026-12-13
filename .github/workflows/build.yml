@@ -266,14 +266,6 @@ jobs:
           .\target\release\honk.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run honk-wintun unit tests
-        shell: pwsh
-        run: cargo test -p honk-wintun
-
-      - name: Run Windows client multi-protocol E2E smoke test
-        shell: pwsh
-        run: python ci/windows-e2e-smoke.py .\target\release\honk.exe
-
       - name: Package Windows x86_64 zip
         shell: pwsh
         run: |

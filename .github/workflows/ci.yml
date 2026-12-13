@@ -6,7 +6,6 @@ on:
     paths-ignore:
       - "ci/stress-compare.py"
       - "ci/unified-e2e-stress.py"
-      - "ci/windows-e2e-smoke.py"
       - "ci/nfqueue-bench.py"
       - "ci/build-android.sh"
       - "ci/test-android-*"
@@ -29,7 +28,6 @@ on:
     paths-ignore:
       - "ci/stress-compare.py"
       - "ci/unified-e2e-stress.py"
-      - "ci/windows-e2e-smoke.py"
       - "ci/nfqueue-bench.py"
       - "ci/build-android.sh"
       - "ci/test-android-*"
@@ -1597,6 +1595,62 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  windows:
+    name: Windows client unit & E2E smoke
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_code == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install build tools (nasm, ninja, llvm)
+        shell: pwsh
+        run: |
+          choco install -y nasm ninja llvm
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Download & verify official signed wintun.dll (0.14.1)
+        shell: pwsh
+        run: |
+          $url = "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          $zip = "$env:RUNNER_TEMP\wintun.zip"
+          $dst = "$env:RUNNER_TEMP\wintun"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          $expected = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+          if ($hash -ne $expected) {
+            throw "wintun.zip SHA-256 mismatch: got $hash, expected $expected"
+          }
+          Expand-Archive -Path $zip -DestinationPath $dst -Force
+          $dll = "$dst\wintun\bin\amd64\wintun.dll"
+          if (!(Test-Path $dll)) { throw "wintun.dll not found at $dll" }
+          echo "HONK_WINTUN_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ci-windows-x86_64
+
+      - name: Run honk-wintun unit tests
+        shell: pwsh
+        run: cargo test -p honk-wintun
+
+      - name: Build honk.exe & run multi-protocol E2E smoke test
+        shell: pwsh
+        run: |
+          cargo build --release -p honk-wintun --bin honk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/windows-e2e-smoke.py .\target\release\honk.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   ci-ok:
     name: ci-ok
     needs:
@@ -1612,6 +1666,7 @@ jobs:
       - ebpf-recent
       - aarch64
       - features
+      - windows
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

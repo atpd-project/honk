@@ -11,6 +11,7 @@ mod diagnose;
 mod geo;
 mod sub;
 mod tailscale;
+mod warp;
 
 use clap::{Parser, Subcommand};
 
@@ -42,6 +43,8 @@ enum Command {
     Geoip(geo::GeoipArgs),
     /// Inspect or control running Tailscale instances (status, set-exit-node, reauth).
     Tailscale(tailscale::TailscaleArgs),
+    /// Register and manage Cloudflare WARP MASQUE credentials.
+    Warp(warp::WarpArgs),
 }
 
 #[tokio::main]
@@ -60,5 +63,6 @@ async fn main() -> anyhow::Result<()> {
         Command::Geosite(args) => geo::run_geosite(args),
         Command::Geoip(args) => geo::run_geoip(args),
         Command::Tailscale(args) => tailscale::run(args).await,
+        Command::Warp(args) => warp::run(args).await,
     }
 }

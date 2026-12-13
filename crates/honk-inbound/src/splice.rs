@@ -10,12 +10,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nix::fcntl::{FcntlArg, OFlag, SpliceFFlags};
 use nix::sys::socket::Shutdown;
+use parking_lot::Mutex;
 use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
-const PIPE_SIZE: usize = 1024 * 1024;
+const PIPE_SIZE: usize = 128 * 1024;
 const DEFAULT_PIPE_SIZE: usize = 64 * 1024;
+const PIPE_POOL_MAX: usize = 16;
+
+static PIPE_POOL: Mutex<Vec<Pipe>> = Mutex::new(Vec::new());
 
 static SPLICE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 
@@ -50,7 +54,10 @@ struct Pipe {
 }
 
 impl Pipe {
-    fn new() -> io::Result<Self> {
+    fn acquire() -> io::Result<Self> {
+        if let Some(pipe) = PIPE_POOL.lock().pop() {
+            return Ok(pipe);
+        }
         let (read, write) =
             nix::unistd::pipe2(OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).map_err(io::Error::from)?;
         let _ = nix::fcntl::fcntl(&write, FcntlArg::F_SETPIPE_SZ(PIPE_SIZE as libc::c_int));
@@ -64,6 +71,14 @@ impl Pipe {
             write,
             capacity,
         })
+    }
+
+    /// Return a guaranteed-empty pipe to the pool (mirrors Go's `sync.Pool`).
+    fn release(self) {
+        let mut pool = PIPE_POOL.lock();
+        if pool.len() < PIPE_POOL_MAX {
+            pool.push(self);
+        }
     }
 }
 
@@ -122,7 +137,7 @@ async fn pump(src: &TcpStream, dst: &TcpStream, pipe: &Pipe, mut staged: usize) 
 
 pub(crate) async fn relay_tcp_splice(mut a: TcpStream, mut b: TcpStream, label: &str) {
     if !SPLICE_UNSUPPORTED.load(Ordering::Relaxed)
-        && let (Ok(pipe_ab), Ok(pipe_ba)) = (Pipe::new(), Pipe::new())
+        && let (Ok(pipe_ab), Ok(pipe_ba)) = (Pipe::acquire(), Pipe::acquire())
     {
         match (probe(&a, &pipe_ab), probe(&b, &pipe_ba)) {
             (Ok(staged_ab), Ok(staged_ba)) => {
@@ -130,6 +145,12 @@ pub(crate) async fn relay_tcp_splice(mut a: TcpStream, mut b: TcpStream, label: 
                     pump(&a, &b, &pipe_ab, staged_ab),
                     pump(&b, &a, &pipe_ba, staged_ba),
                 );
+                if res_ab.is_ok() {
+                    pipe_ab.release();
+                }
+                if res_ba.is_ok() {
+                    pipe_ba.release();
+                }
                 if let Err(err) = res_ab.and(res_ba) {
                     debug!(inbound = label, error = %err, "inbound TCP splice ended with error");
                 }

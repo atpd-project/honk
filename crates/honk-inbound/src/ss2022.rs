@@ -210,7 +210,8 @@ async fn handle_tcp(
         &client_salt,
         key_len,
     );
-    let req_aead = AeadCtx::new(key.cipher.boring_alg(), &req_subkey).map_err(io::Error::other)?;
+    let req_aead = AeadCtx::new_default_tag(&key.cipher.boring_alg(), &req_subkey)
+        .map_err(io::Error::other)?;
     let mut req_nonce = [0u8; NONCE_LEN];
 
     // Fixed-length request header: [type(1), timestamp(8), var_len(2)] + 16B tag = 27B
@@ -281,8 +282,8 @@ async fn handle_tcp(
         &server_salt,
         key_len,
     );
-    let resp_aead =
-        AeadCtx::new(key.cipher.boring_alg(), &resp_subkey).map_err(io::Error::other)?;
+    let resp_aead = AeadCtx::new_default_tag(&key.cipher.boring_alg(), &resp_subkey)
+        .map_err(io::Error::other)?;
 
     let (mut c_read, mut c_write) = stream.into_split();
 
@@ -417,14 +418,19 @@ async fn run_udp_loop(
             client_session_id,
             key.cipher.key_len(),
         );
-        let Ok(aead) = AeadCtx::new(key.cipher.boring_alg(), &subkey) else {
+        let Ok(aead) = AeadCtx::new_default_tag(&key.cipher.boring_alg(), &subkey) else {
             continue;
         };
-        let mut plain = vec![0u8; n - body_off];
-        let Ok(plain_len) = aead.open(&nonce, &buf[body_off..n], &[], &mut plain) else {
+        let ct_len = n - body_off;
+        if ct_len < TAG_LEN {
             continue;
-        };
-        plain.truncate(plain_len);
+        }
+        let mut plain = buf[body_off..n].to_vec();
+        let (ct, tag) = plain.split_at_mut(ct_len - TAG_LEN);
+        if aead.open_in_place(&nonce, ct, tag, b"").is_err() {
+            continue;
+        }
+        plain.truncate(ct_len - TAG_LEN);
         if plain.len() < 11 || plain[0] != HEADER_TYPE_CLIENT {
             continue;
         }
@@ -475,7 +481,9 @@ async fn run_udp_loop(
                         &srv_sid,
                         reply_cipher.key_len(),
                     );
-                    let Ok(srv_aead) = AeadCtx::new(reply_cipher.boring_alg(), &srv_subkey) else {
+                    let Ok(srv_aead) =
+                        AeadCtx::new_default_tag(&reply_cipher.boring_alg(), &srv_subkey)
+                    else {
                         return;
                     };
                     let mut pkt_id = 0u64;
@@ -496,12 +504,14 @@ async fn run_udp_loop(
                         encode_socket_addr(src_addr, &mut body);
                         body.extend_from_slice(&rbuf[..rn]);
 
-                        let mut enc_body = vec![0u8; body.len() + TAG_LEN];
-                        let Ok(enc_len) = srv_aead.seal(&resp_nonce, &body, &[], &mut enc_body)
-                        else {
+                        let body_len = body.len();
+                        let mut enc_body = Vec::with_capacity(body_len + TAG_LEN);
+                        enc_body.extend_from_slice(&body);
+                        enc_body.resize(body_len + TAG_LEN, 0);
+                        let (pt, tag) = enc_body.split_at_mut(body_len);
+                        if srv_aead.seal_in_place(&resp_nonce, pt, tag, b"").is_err() {
                             continue;
-                        };
-                        enc_body.truncate(enc_len);
+                        }
                         if aes_ecb_encrypt(&reply_server_psk, &mut sep).is_err() {
                             continue;
                         }
@@ -602,21 +612,23 @@ fn aead_open(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], ciphertext: &[u8]) -> i
             "SS-2022 ciphertext shorter than tag",
         ));
     }
-    let mut out = vec![0u8; ciphertext.len()];
-    let n = ctx
-        .open(nonce, ciphertext, &[], &mut out)
+    let plain_len = ciphertext.len() - TAG_LEN;
+    let mut out = ciphertext.to_vec();
+    let (ct, tag) = out.split_at_mut(plain_len);
+    ctx.open_in_place(nonce, ct, tag, b"")
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SS-2022 AEAD decrypt failed"))?;
-    out.truncate(n);
+    out.truncate(plain_len);
     increment_nonce(nonce);
     Ok(out)
 }
 
 fn aead_seal(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], plaintext: &[u8]) -> io::Result<Vec<u8>> {
-    let mut out = vec![0u8; plaintext.len() + TAG_LEN];
-    let n = ctx
-        .seal(nonce, plaintext, &[], &mut out)
+    let mut out = Vec::with_capacity(plaintext.len() + TAG_LEN);
+    out.extend_from_slice(plaintext);
+    out.resize(plaintext.len() + TAG_LEN, 0);
+    let (pt, tag) = out.split_at_mut(plaintext.len());
+    ctx.seal_in_place(nonce, pt, tag, b"")
         .map_err(io::Error::other)?;
-    out.truncate(n);
     increment_nonce(nonce);
     Ok(out)
 }

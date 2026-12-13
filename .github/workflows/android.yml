@@ -2,7 +2,7 @@ name: Android NDK build
 
 on:
   push:
-    tags: ["v*", "android-*"]
+    tags: ["android-*"]
   pull_request:
     branches: [android]
     paths:

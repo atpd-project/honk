@@ -1,5 +1,5 @@
 //! Standalone cross-platform `honk` runner (Windows single-binary `honk.exe`
-//! with embedded Wintun TUN + all `honk-inbound` servers + `honk-outbound` protocols).
+//! with embedded Wintun TUN + full dae routing/pname + all `honk-inbound` servers).
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -11,11 +11,12 @@ use anyhow::Context as _;
 use async_trait::async_trait;
 use clap::Parser;
 use honk_config::Config;
-use honk_config::node::Node;
 use honk_config::types::NodeProtocol;
 use honk_inbound::{EndpointServer, InboundMeta, InboundRouter, InboundServer, TargetAddr};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport};
-use honk_wintun::{WintunBridge, WintunConfig};
+use honk_wintun::{
+    FlowMeta, RouteDecision, StandaloneRuleEngine, WintunBridge, WintunConfig, lookup_process_name,
+};
 use tokio::net::{TcpStream, UdpSocket};
 use tracing::info;
 
@@ -29,7 +30,7 @@ struct Cli {
     /// Path to dae-syntax configuration file (`config.dae`).
     #[arg(short, long)]
     config: PathBuf,
-    /// Default outbound node name (or `direct`) when routing fallback is not a specific node.
+    /// Override default fallback outbound node name (or `direct`).
     #[arg(long)]
     outbound: Option<String>,
     /// Enable Windows Wintun L3 TUN adapter (requires Administrator privileges on Windows).
@@ -48,28 +49,17 @@ struct Cli {
 
 struct StandaloneRouter {
     registry: Arc<ProxyRegistry>,
-    default_node: Option<Node>,
+    rules: StandaloneRuleEngine,
     connect_timeout: Duration,
 }
 
 impl StandaloneRouter {
     fn from_config(cfg: &Config, outbound_override: Option<&str>) -> anyhow::Result<Self> {
         let registry = Arc::new(ProxyRegistry::default_resolver()?);
-        let fallback_name = outbound_override
-            .map(str::to_owned)
-            .unwrap_or_else(|| cfg.routing.default_outbound.clone());
-        let default_node = if fallback_name.is_empty() || fallback_name == "direct" {
-            None
-        } else {
-            cfg.nodes
-                .iter()
-                .find(|n| n.name == fallback_name)
-                .cloned()
-                .or_else(|| cfg.nodes.first().cloned())
-        };
+        let rules = StandaloneRuleEngine::from_config(cfg, outbound_override);
         Ok(Self {
             registry,
-            default_node,
+            rules,
             connect_timeout: Duration::from_millis(cfg.global.connect_timeout_ms.max(1000)),
         })
     }
@@ -79,18 +69,40 @@ impl StandaloneRouter {
 impl InboundRouter for StandaloneRouter {
     async fn open_tcp(
         &self,
-        _meta: &InboundMeta,
+        meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        let Some(node) = &self.default_node else {
-            let stream = match target {
-                TargetAddr::Ip(addr) => TcpStream::connect(*addr).await?,
-                TargetAddr::Domain(host, port) => {
-                    TcpStream::connect((host.as_str(), *port)).await?
-                }
-            };
-            let _ = stream.set_nodelay(true);
-            return Ok(Box::new(stream));
+        let pname = lookup_process_name(meta.src_addr, false);
+        let (domain, dst_ip) = match target {
+            TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
+            TargetAddr::Ip(sock) => (None, Some(sock.ip())),
+        };
+        let decision = self.rules.decide(&FlowMeta {
+            domain,
+            dst_ip,
+            dst_port: target.port(),
+            src_addr: meta.src_addr,
+            protocol: "tcp",
+            process_name: pname.as_deref(),
+        });
+        let node = match decision {
+            RouteDecision::Direct => {
+                let stream = match target {
+                    TargetAddr::Ip(addr) => TcpStream::connect(*addr).await?,
+                    TargetAddr::Domain(host, port) => {
+                        TcpStream::connect((host.as_str(), *port)).await?
+                    }
+                };
+                let _ = stream.set_nodelay(true);
+                return Ok(Box::new(stream));
+            }
+            RouteDecision::Block => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "blocked by routing rule",
+                ));
+            }
+            RouteDecision::Node(node) => node,
         };
         if node.protocol() == NodeProtocol::Block {
             return Err(io::Error::new(
@@ -113,7 +125,7 @@ impl InboundRouter for StandaloneRouter {
         };
         let proxy_stream = entry
             .tcp
-            .dial(node, addr, domain, self.connect_timeout)
+            .dial(&node, addr, domain, self.connect_timeout)
             .await
             .map_err(io::Error::other)?;
         Ok(proxy_stream.stream)
@@ -121,7 +133,7 @@ impl InboundRouter for StandaloneRouter {
 
     async fn open_udp(
         &self,
-        _meta: &InboundMeta,
+        meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         let resolved = match target {
@@ -133,13 +145,35 @@ impl InboundRouter for StandaloneRouter {
                     io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
                 })?,
         };
-        let Some(node) = &self.default_node else {
-            let bind_addr = match resolved.ip() {
-                IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-                IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
-            };
-            let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
-            return Ok(Arc::new(UdpSocketTransport::new(sock, resolved)));
+        let pname = lookup_process_name(meta.src_addr, true);
+        let domain_opt = match target {
+            TargetAddr::Domain(host, _) => Some(host.as_str()),
+            TargetAddr::Ip(_) => None,
+        };
+        let decision = self.rules.decide(&FlowMeta {
+            domain: domain_opt,
+            dst_ip: Some(resolved.ip()),
+            dst_port: resolved.port(),
+            src_addr: meta.src_addr,
+            protocol: "udp",
+            process_name: pname.as_deref(),
+        });
+        let node = match decision {
+            RouteDecision::Direct => {
+                let bind_addr = match resolved.ip() {
+                    IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+                    IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+                };
+                let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
+                return Ok(Arc::new(UdpSocketTransport::new(sock, resolved)));
+            }
+            RouteDecision::Block => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "blocked by routing rule",
+                ));
+            }
+            RouteDecision::Node(node) => node,
         };
         if node.protocol() == NodeProtocol::Block {
             return Err(io::Error::new(
@@ -159,12 +193,8 @@ impl InboundRouter for StandaloneRouter {
                 format!("outbound {:?} does not support UDP", node.protocol()),
             )
         })?;
-        let domain = match target {
-            TargetAddr::Domain(host, _) => Some(host.as_str()),
-            TargetAddr::Ip(_) => None,
-        };
         packet
-            .dial_udp_transport(node, resolved, domain, self.connect_timeout)
+            .dial_udp_transport(&node, resolved, domain_opt, self.connect_timeout)
             .await
             .map_err(io::Error::other)
     }

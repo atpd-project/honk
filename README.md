@@ -1,6 +1,6 @@
-# honk vs sing-box vs meow-rs Stress Benchmark Archive
+# honk vs sing-box Benchmark Archive
 
-Archived GitHub Actions `stress-compare.yml` benchmark runs (`summary.md`, `stress-report.json`, `timeseries.csv`, `charts/overview.png`) using `shoes` as the upstream proxy server.
+Archived GitHub Actions benchmark runs (`stress-compare.yml`, `bench-server.yml`, `nfqueue-bench.yml`) comparing `honk` against `sing-box` (default upstream server: `honk`; earlier `shoes` baselines retained in the `Upstream` column).
 
 | Run ID | Date (UTC+8) | Upstream | Kernel | Binary | Direct 1s/8s (Gbps) | Direct KA (RPS) | VLESS+TLS 1s/8s | VLESS+Vision 1s/8s | SS AEAD 1s/8s | Snell v6 1s/8s | Hysteria2 1s/8s | Direct HWM (MiB) | Report |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
@@ -90,23 +90,23 @@ Reproducible on-device benchmark toolkit and charts (pure `unshare -n`, prebuilt
 | `tb324zc-sm8850-20261210-opt1` | `2026-12-10 11:07` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 3 `honk_*` (`main`, `117cd9b2`) | 22.5–24.3 MiB | 11.88 / 19.86 (`honk` VLESS) | 12.43 / 20.14 (`honk` SS) | 9.06 / 10.46 (`honk` Snell) | `dns_tcp_new` -5~6% | [summary](runs/tb324zc-sm8850-20261210-opt1/summary.md) |
 | `tb324zc-sm8850-20261210` | `2026-12-10 10:30` | `TB324ZC` (`SM8850` / `canoe`, `6.12.38-android16`) | `shoes v0.4.7` | 6 (`main` + `udp`) | 22.9–24.3 vs 56.1–56.6 MiB | 12.70 / 21.27 vs 8.53 / 18.80 | 12.81 / 20.87 (`honk` SS) | 8.71 / 19.44 vs 6.15 / 13.13 | 3.6–3.9% vs 54.3–56.4% | [summary](runs/tb324zc-sm8850-20261210/summary.md) |
 
-## Server 3-Way Comparison (`honk` / `meow-rs` / `sing-box`, 4-Stream MB/s)
+## End-to-End Comparison (`honk↔honk` vs `sing-box↔sing-box`, 4-Stream MB/s)
 
 <!-- BENCH_SERVER_TABLE -->
-| Run ID | Date (UTC+8) | Commit | SS AEAD (H/M/S) | SS-2022 (H/M/S) | REALITY+Vision (H/M/S) | Hysteria2 (H/M/S) | Report |
+| Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |
 |---|---|---|---:|---:|---:|---:|---|
-| `server-49123039174` | `2026-12-13 22:46` | `25917e5b` | 738.6 / 725.5 / 689.2 | 802.2 / 774.7 / 710.2 | 696.2 / 463.6 / - | 442.6 / - / 416.6 | [summary](runs/server-49123039174/summary.md) |
-| `server-49122152759` | `2026-12-13 22:37` | `66541cab` | 847.3 / 941.6 / 859.0 | 983.2 / 1022.8 / 1018.8 | 890.7 / 571.8 / - | 603.1 / - / 550.3 | [summary](runs/server-49122152759/summary.md) |
-| `server-49121178863` | `2026-12-13 22:29` | `914383d8` | 664.8 / 688.0 / 640.8 | 721.0 / 752.4 / 758.3 | 678.4 / 486.6 / - | 426.1 / - / 391.2 | [summary](runs/server-49121178863/summary.md) |
-| `server-49120331675` | `2026-12-13 22:21` | `b79804ef` | 857.8 / 835.0 / 882.8 | 864.1 / 839.6 / 870.0 | 848.0 / 610.5 / - | 568.6 / - / 501.4 | [summary](runs/server-49120331675/summary.md) |
-| `server-49119046367` | `2026-12-13 22:08` | `ee953995` | 583.7 / 665.6 / 531.2 | 574.2 / 611.1 / 658.4 | 548.5 / 422.9 / - | 340.5 / - / 322.3 | [summary](runs/server-49119046367/summary.md) |
-| `server-49116693647` | `2026-12-13 21:46` | `e2f93434` | 786.3 / 802.4 / 730.6 | 774.2 / 759.5 / 793.6 | 801.7 / 546.5 / - | 521.1 / - / 448.8 | [summary](runs/server-49116693647/summary.md) |
-| `server-49114426469` | `2026-12-13 21:23` | `1928d8bf` | 576.8 / 545.3 / 577.7 | 589.5 / 601.0 / 592.4 | 547.7 / 425.2 / - | 342.4 / - / 334.3 | [summary](runs/server-49114426469/summary.md) |
-| `server-49112520958` | `2026-12-13 21:04` | `6b28d7ec` | 866.5 / 903.6 / 906.2 | 790.1 / 884.3 / 876.0 | 899.3 / 598.3 / - | 533.9 / - / 517.1 | [summary](runs/server-49112520958/summary.md) |
-| `server-49111633654` | `2026-12-13 20:55` | `0bba6bfc` | 612.2 / 566.8 / 542.5 | 585.6 / 588.6 / 604.2 | 565.7 / 405.2 / - | 342.1 / - / 313.1 | [summary](runs/server-49111633654/summary.md) |
-| `server-49109055971` | `2026-12-13 20:30` | `720d485b` | 679.5 / 768.1 / 689.7 | 710.7 / 747.7 / 724.9 | 570.4 / 480.4 / - | 457.6 / - / 415.3 | [summary](runs/server-49109055971/summary.md) |
-| `server-49105067442` | `2026-12-13 19:46` | `097570bd` | 602.8 / 713.7 / 643.0 | 630.5 / - / - | 603.7 / 489.1 / - | 347.0 / - / 385.4 | [summary](runs/server-49105067442/summary.md) |
-| `server-49104428505` | `2026-12-13 19:38` | `85f005d5` | 737.3 / - / 799.3 | 806.3 / - / - | 724.7 / - / - | 449.0 / - / 460.1 | [summary](runs/server-49104428505/summary.md) |
+| `server-49123039174` | `2026-12-13 22:46` | `25917e5b` | 738.6 / 689.2 | 802.2 / 710.2 | 681.1 / 602.1 | 442.6 / 416.6 | [summary](runs/server-49123039174/summary.md) |
+| `server-49122152759` | `2026-12-13 22:37` | `66541cab` | 847.3 / 859.0 | 983.2 / 1018.8 | 900.7 / 797.7 | 603.1 / 550.3 | [summary](runs/server-49122152759/summary.md) |
+| `server-49121178863` | `2026-12-13 22:29` | `914383d8` | 664.8 / 640.8 | 721.0 / 758.3 | 645.6 / 603.0 | 426.1 / 391.2 | [summary](runs/server-49121178863/summary.md) |
+| `server-49120331675` | `2026-12-13 22:21` | `b79804ef` | 857.8 / 882.8 | 864.1 / 870.0 | 855.7 / 844.4 | 568.6 / 501.4 | [summary](runs/server-49120331675/summary.md) |
+| `server-49119046367` | `2026-12-13 22:08` | `ee953995` | 583.7 / 531.2 | 574.2 / 658.4 | 566.7 / 514.1 | 340.5 / 322.3 | [summary](runs/server-49119046367/summary.md) |
+| `server-49116693647` | `2026-12-13 21:46` | `e2f93434` | 786.3 / 730.6 | 774.2 / 793.6 | 696.4 / 667.8 | 521.1 / 448.8 | [summary](runs/server-49116693647/summary.md) |
+| `server-49114426469` | `2026-12-13 21:23` | `1928d8bf` | 576.8 / 577.7 | 589.5 / 592.4 | 587.3 / 549.4 | 342.4 / 334.3 | [summary](runs/server-49114426469/summary.md) |
+| `server-49112520958` | `2026-12-13 21:04` | `6b28d7ec` | 866.5 / 906.2 | 790.1 / 876.0 | 872.3 / 815.5 | 533.9 / 517.1 | [summary](runs/server-49112520958/summary.md) |
+| `server-49111633654` | `2026-12-13 20:55` | `0bba6bfc` | 612.2 / 542.5 | 585.6 / 604.2 | 590.3 / 505.7 | 342.1 / 313.1 | [summary](runs/server-49111633654/summary.md) |
+| `server-49109055971` | `2026-12-13 20:30` | `720d485b` | 679.5 / 689.7 | 710.7 / 724.9 | 613.5 / 596.0 | 457.6 / 415.3 | [summary](runs/server-49109055971/summary.md) |
+| `server-49105067442` | `2026-12-13 19:46` | `097570bd` | 602.8 / 643.0 | 630.5 / - | 607.0 / 613.9 | 347.0 / 385.4 | [summary](runs/server-49105067442/summary.md) |
+| `server-49104428505` | `2026-12-13 19:38` | `85f005d5` | 737.3 / 799.3 | 806.3 / - | 645.6 / 526.3 | 449.0 / 460.1 | [summary](runs/server-49104428505/summary.md) |
 
 ## Linux NFQUEUE 320 A/B Archive
 

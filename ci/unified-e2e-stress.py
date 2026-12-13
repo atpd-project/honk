@@ -498,10 +498,166 @@ routing {{
         sb_log.close()
 
 
+def run_meow_control_group(
+    meow_bin: str,
+    honk_bin: str,
+    workdir: str,
+    cert_path: str,
+    key_path: str,
+    priv_b64: str,
+    pub_b64: str,
+):
+    """Run an identical server-side control group using `meow-rs` on ports 24002..24012."""
+    meow_cfg_path = os.path.join(workdir, "meow_server.yaml")
+    with open(meow_cfg_path, "w") as f:
+        f.write(
+            f"""log-level: warning
+mode: direct
+listeners:
+  - name: meow-ss-aes256
+    type: shadowsocks
+    listen: 127.0.0.1
+    port: 24002
+    cipher: aes-256-gcm
+    password: "{SS_PASS}"
+    udp: true
+  - name: meow-ss-chacha20
+    type: shadowsocks
+    listen: 127.0.0.1
+    port: 24003
+    cipher: chacha20-ietf-poly1305
+    password: "{SS_PASS}"
+    udp: true
+  - name: meow-ss-2022
+    type: shadowsocks
+    listen: 127.0.0.1
+    port: 24012
+    cipher: 2022-blake3-aes-128-gcm
+    password: "{SS2022_PSK}"
+    udp: true
+  - name: meow-vless-plain
+    type: vless
+    listen: 127.0.0.1
+    port: 24004
+    users:
+      - username: alice
+        uuid: "{UUID_STR}"
+  - name: meow-vless-tls-vision
+    type: vless
+    listen: 127.0.0.1
+    port: 24005
+    certificate: "{cert_path}"
+    private-key: "{key_path}"
+    users:
+      - username: alice
+        uuid: "{UUID_STR}"
+        flow: xtls-rprx-vision
+  - name: meow-vless-reality-vision
+    type: vless
+    listen: 127.0.0.1
+    port: 24006
+    users:
+      - username: alice
+        uuid: "{UUID_STR}"
+        flow: xtls-rprx-vision
+    reality-config:
+      dest: "127.0.0.1:{FALLBACK_TLS_PORT}"
+      private-key: "{priv_b64}"
+      short-id:
+        - "{SHORT_ID}"
+      server-names:
+        - localhost
+"""
+        )
+
+    meow_log = open(os.path.join(workdir, "meow_server.log"), "w")
+    meow_proc = subprocess.Popen(
+        [meow_bin, "-d", workdir, "-f", meow_cfg_path],
+        stdout=meow_log,
+        stderr=subprocess.STDOUT,
+    )
+    meow_clients = []
+    results = {}
+    try:
+        for p in [24002, 24003, 24004, 24005, 24006, 24012]:
+            wait_port(p, timeout=10.0)
+
+        ss_aead_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
+        ss_chacha_b64 = base64.b64encode(f"chacha20-ietf-poly1305:{SS_PASS}".encode()).decode()
+        ss2022_b64 = base64.b64encode(f"2022-blake3-aes-128-gcm:{SS2022_PSK}".encode()).decode()
+
+        meow_protocols = [
+            ("ss-aes256", 25002, f"ss://{ss_aead_b64}@127.0.0.1:24002#meow-ss-aes256"),
+            ("ss-chacha20", 25003, f"ss://{ss_chacha_b64}@127.0.0.1:24003#meow-ss-chacha20"),
+            ("ss-2022", 25012, f"ss://{ss2022_b64}@127.0.0.1:24012#meow-ss-2022"),
+            ("vless-plain", 25004, f"vless://{UUID_STR}@127.0.0.1:24004?security=none#meow-vless-plain"),
+            (
+                "vless-tls-vision",
+                25005,
+                f"vless://{UUID_STR}@127.0.0.1:24005?security=tls&sni=localhost&allowInsecure=1&flow=xtls-rprx-vision#meow-vless-tls-vision",
+            ),
+            (
+                "vless-reality-vision",
+                25006,
+                f"vless://{UUID_STR}@127.0.0.1:24006?security=reality&sni=localhost&pbk={pub_b64}&sid={SHORT_ID}&flow=xtls-rprx-vision#meow-vless-reality-vision",
+            ),
+        ]
+
+        for name, cport, uri in meow_protocols:
+            cdae = os.path.join(workdir, f"meow_client_{name}.dae")
+            with open(cdae, "w") as f:
+                f.write(
+                    f"""
+global {{
+    log_level: warn
+}}
+node {{
+    target_node: '{uri}'
+}}
+inbound {{
+    local_in {{
+        type: 'mixed'
+        listen: '127.0.0.1:{cport}'
+    }}
+}}
+routing {{
+    fallback: target_node
+}}
+"""
+                )
+            clog = open(os.path.join(workdir, f"meow_client_{name}.log"), "w")
+            proc = subprocess.Popen(
+                [honk_bin, "--config", cdae],
+                stdout=clog,
+                stderr=subprocess.STDOUT,
+            )
+            meow_clients.append((proc, clog))
+            wait_port(cport, timeout=10.0)
+            print(f"[bench-meow] running {name}...", flush=True)
+            try:
+                results[name] = bench_protocol(f"meow/{name}", cport, bulk_mb=32, parallel_mb=16)
+            except Exception as exc:
+                print(f"[bench-meow] WARN {name} failed: {exc}", flush=True)
+        return results
+    except Exception as exc:
+        meow_log.flush()
+        with open(os.path.join(workdir, "meow_server.log")) as f:
+            print("=== MEOW SERVER LOG ===\n" + f.read()[-2000:], file=sys.stderr)
+        print(f"[bench-meow] WARN control group error: {exc}", file=sys.stderr)
+        return results
+    finally:
+        meow_proc.terminate()
+        for proc, clog in meow_clients:
+            proc.terminate()
+            clog.close()
+        meow_log.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Unified honk E2E & stress benchmark")
     parser.add_argument("honk_bin", help="Path to unified honk binary")
     parser.add_argument("--sing-box", dest="singbox_bin", default=None, help="Optional path to sing-box binary for server control group")
+    parser.add_argument("--meow", dest="meow_bin", default=None, help="Optional path to meow-rs binary for server control group")
     args = parser.parse_args()
     honk_bin = args.honk_bin
 
@@ -756,12 +912,25 @@ routing {{
                 print(f"[bench-honk] running {name}...", flush=True)
                 bench_results.append(bench_protocol(name, cport, bulk_mb=32, parallel_mb=16))
 
-            # 6. Optional sing-box server control group (same runner, same honk client, same certs/keys)
+            # 6. Optional sing-box & meow-rs server control groups (same runner, same honk client, same certs/keys)
             sb_results = {}
             if args.singbox_bin and os.path.exists(args.singbox_bin):
                 print("\n[control-group] Starting sing-box server control group...", flush=True)
                 sb_results = run_singbox_control_group(
                     args.singbox_bin,
+                    honk_bin,
+                    workdir,
+                    cert_path,
+                    key_path,
+                    priv_b64,
+                    pub_b64,
+                )
+
+            meow_results = {}
+            if args.meow_bin and os.path.exists(args.meow_bin):
+                print("\n[control-group] Starting meow-rs server control group...", flush=True)
+                meow_results = run_meow_control_group(
+                    args.meow_bin,
                     honk_bin,
                     workdir,
                     cert_path,
@@ -784,30 +953,28 @@ routing {{
 
             lines += [
                 "",
-                "### 2. Server Throughput & Latency (`honk` server vs `sing-box` server control group)",
+                "### 2. Server Speed Comparison (`honk` vs `meow-rs` vs `sing-box`, unified `honk` client)",
                 "",
             ]
-            if sb_results:
+            if sb_results or meow_results:
                 lines += [
-                    "| Protocol | `honk` 1-Stream | `sing-box` 1-Stream | 1-Stream Delta | `honk` 4-Stream | `sing-box` 4-Stream | 4-Stream Delta | `honk` p50 | `sing-box` p50 |",
-                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                    "| Protocol | `honk` 1-Stream | `meow-rs` 1-Stream | `sing-box` 1-Stream | `honk` 4-Stream | `meow-rs` 4-Stream | `sing-box` 4-Stream | p50 (`honk` / `meow` / `sb`) |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
                 ]
                 for b in bench_results:
                     sb = sb_results.get(b["name"])
-                    if sb:
-                        d1 = (b["single_mbs"] - sb["single_mbs"]) / sb["single_mbs"] * 100.0
-                        d4 = (b["par4_mbs"] - sb["par4_mbs"]) / sb["par4_mbs"] * 100.0
-                        lines.append(
-                            f"| `{b['name']}` | **{b['single_mbs']:.1f} MB/s** | {sb['single_mbs']:.1f} MB/s | {d1:+.1f}% "
-                            f"| **{b['par4_mbs']:.1f} MB/s** | {sb['par4_mbs']:.1f} MB/s | {d4:+.1f}% "
-                            f"| {b['p50_ms']:.2f} ms | {sb['p50_ms']:.2f} ms |"
-                        )
-                    else:
-                        lines.append(
-                            f"| `{b['name']}` | **{b['single_mbs']:.1f} MB/s** | - | - "
-                            f"| **{b['par4_mbs']:.1f} MB/s** | - | - "
-                            f"| {b['p50_ms']:.2f} ms | - |"
-                        )
+                    mw = meow_results.get(b["name"])
+                    mw_s1 = f"{mw['single_mbs']:.1f} MB/s" if mw else "-"
+                    sb_s1 = f"{sb['single_mbs']:.1f} MB/s" if sb else "-"
+                    mw_s4 = f"{mw['par4_mbs']:.1f} MB/s" if mw else "-"
+                    sb_s4 = f"{sb['par4_mbs']:.1f} MB/s" if sb else "-"
+                    mw_p50 = f"{mw['p50_ms']:.2f}" if mw else "-"
+                    sb_p50 = f"{sb['p50_ms']:.2f}" if sb else "-"
+                    lines.append(
+                        f"| `{b['name']}` | **{b['single_mbs']:.1f} MB/s** | {mw_s1} | {sb_s1} "
+                        f"| **{b['par4_mbs']:.1f} MB/s** | {mw_s4} | {sb_s4} "
+                        f"| {b['p50_ms']:.2f} / {mw_p50} / {sb_p50} ms |"
+                    )
             else:
                 lines += [
                     "| Protocol | 1-Stream (32 MiB) | 4-Stream (64 MiB) | 32-way p50 | 32-way p95 | 32-way Max | Errors |",

@@ -31,7 +31,7 @@ impl<'a> Park<'a> {
 
 /// Bytes a connection must have moved before it pays for pipe setup.
 // ponytail: fixed threshold; make it adaptive only if measured flows mis-sort.
-const SPLICE_AFTER_BYTES: u64 = 256 * 1024;
+const SPLICE_AFTER_BYTES: u64 = 64 * 1024;
 
 pub(super) async fn relay_vision(
     client: &mut TcpStream,

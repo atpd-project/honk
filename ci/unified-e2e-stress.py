@@ -1001,6 +1001,7 @@ routing {{
                 with open(args.json_out, "w") as jf:
                     json.dump(
                         {
+                            "commit": os.environ.get("GITHUB_SHA", ""),
                             "functional": [
                                 {"case": n, "status": s, "detail": d}
                                 for n, s, d in func_results

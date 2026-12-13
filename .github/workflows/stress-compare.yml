@@ -28,21 +28,6 @@ on:
         required: false
         type: string
         default: "ghcr.io/atpd-project/honk-bench:alpine"
-      upstream_server:
-        description: Upstream proxy server engine ('honk' or 'shoes')
-        required: false
-        type: string
-        default: "honk"
-      shoes_tag:
-        description: Release tag of atpd-project/shoes (empty = use prebuilt /opt/bench/bin/shoes in image)
-        required: false
-        type: string
-        default: ""
-      shoes_ref:
-        description: Optional branch/tag/commit of atpd-project/shoes to build from source instead of image binary
-        required: false
-        type: string
-        default: ""
       require_aws:
         description: Skip and re-dispatch if runner is not AWS
         required: false
@@ -114,8 +99,6 @@ jobs:
                 IN_MAX_CONNS="${{ inputs.max_conns }}" \
                 IN_GVISOR="${{ inputs.include_gvisor }}" \
                 IN_IMAGE="${{ inputs.bench_image }}" \
-                IN_SHOES_TAG="${{ inputs.shoes_tag }}" \
-                IN_SHOES_REF="${{ inputs.shoes_ref }}" \
                 NEXT_ATTEMPT="$next" \
                 MAX_ATTEMPTS="$max_attempts" \
                 IN_ARCHIVE="${{ inputs.archive_to_bench }}" \
@@ -129,8 +112,6 @@ jobs:
                   "max_conns": os.environ["IN_MAX_CONNS"],
                   "include_gvisor": os.environ["IN_GVISOR"],
                   "bench_image": os.environ["IN_IMAGE"],
-                  "shoes_tag": os.environ["IN_SHOES_TAG"],
-                  "shoes_ref": os.environ["IN_SHOES_REF"],
                   "require_aws": "true",
                   "attempt": os.environ["NEXT_ATTEMPT"],
                   "max_attempts": os.environ["MAX_ATTEMPTS"],
@@ -167,6 +148,13 @@ jobs:
           echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
           echo "ebpf=$(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure GNU tar for rust-cache on Alpine
+        if: steps.cloud-gate.outputs.skip != 'true'
+        run: |
+          if command -v apk >/dev/null 2>&1; then
+            apk add --no-cache tar
+          fi
+
       - if: steps.cloud-gate.outputs.skip != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -176,35 +164,12 @@ jobs:
             . -> target
             crates/honk-ebpf -> target
 
-      - name: Resolve sing-box & shoes binaries
+      - name: Resolve sing-box binary
         if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           echo "SING_BOX_BIN=/opt/bench/bin/sing-box" >> "$GITHUB_ENV"
           /opt/bench/bin/sing-box version
-          shoes_ref="${{ inputs.shoes_ref }}"
-          shoes_tag="${{ inputs.shoes_tag }}"
-          if [[ -n "$shoes_ref" ]]; then
-            src="$RUNNER_TEMP/shoes-src"
-            rm -rf "$src"
-            git clone --depth 1 --branch "$shoes_ref" https://github.com/atpd-project/shoes.git "$src"
-            (cd "$src" && cargo build --release --bin shoes)
-            shoes_bin="$src/target/release/shoes"
-          elif [[ -n "$shoes_tag" ]]; then
-            ver="${shoes_tag#v}"
-            deb="$RUNNER_TEMP/shoes.deb"
-            dir="$RUNNER_TEMP/shoes-root"
-            rm -rf "$dir" && mkdir -p "$dir"
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$deb" \
-              "https://github.com/atpd-project/shoes/releases/download/${shoes_tag}/shoes_${ver}_amd64.deb"
-            dpkg-deb -x "$deb" "$dir"
-            shoes_bin="$(find "$dir" -type f -name shoes -executable | head -n 1)"
-          else
-            shoes_bin="/opt/bench/bin/shoes"
-          fi
-          test -x "$shoes_bin"
-          "$shoes_bin" --version || true
-          echo "SHOES_BIN=$shoes_bin" >> "$GITHUB_ENV"
 
       - name: Build eBPF object and release honk-core & honk server
         if: steps.cloud-gate.outputs.skip != 'true'
@@ -243,16 +208,10 @@ jobs:
           if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
             gvisor_flag="--include-gvisor"
           fi
-          upstream_flag=()
-          if [[ "${{ inputs.upstream_server }}" == "shoes" ]]; then
-            upstream_flag=(--shoes-bin "$SHOES_BIN")
-          else
-            upstream_flag=(--honk-server-bin "$PWD/target/release/honk-server")
-          fi
           python3 ci/stress-compare.py \
             --honk-bin "$PWD/target/release/honk-core" \
+            --honk-server-bin "$PWD/target/release/honk-server" \
             --singbox-bin "$SING_BOX_BIN" \
-            "${upstream_flag[@]}" \
             --out-dir "$PWD/target/stress-compare" \
             --duration "${{ inputs.duration }}" \
             --concurrency "${{ inputs.concurrency }}" \
@@ -294,7 +253,7 @@ jobs:
           if [[ -f "$dest/stress-report.json" && -f "$bench_dir/README.md" ]]; then
             RUN_ID="${{ github.run_id }}" \
             TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
-            UPSTREAM_SERVER="${{ inputs.upstream_server || 'honk' }}" \
+            UPSTREAM_SERVER="dual-end (honk/sb)" \
             REPORT_JSON="$dest/stress-report.json" \
             README_PATH="$bench_dir/README.md" \
             python3 - <<'PYEOF'

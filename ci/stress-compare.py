@@ -47,9 +47,13 @@ SS_PORT = 14432
 SNELL_PORT = 14433
 VLESS_VISION_PORT = 14434
 HY2_PORT = 14435
+SS2022_PORT = 14436
+SB_UPSTREAM_OFFSET = 1000
 VLESS_UUID = "00000000-0000-4000-8000-000000000001"
 SS_METHOD = "aes-128-gcm"
 SS_PASSWORD = "honk-bench-ss-password"
+SS2022_METHOD = "2022-blake3-aes-128-gcm"
+SS2022_PSK = base64.b64encode(b"0123456789abcdef").decode()
 SNELL_PSK = "honk-snell-v6-bench-psk"
 HY2_PASSWORD = "honk-bench-hy2-password"
 
@@ -441,6 +445,9 @@ http {{
     ))
 
     cert, key = generate_tls_cert(workdir)
+    ready_ports: list[tuple[str, int]] = [(TARGET_IP, 80), (TARGET_IP, 5201)]
+    log_paths: list[Path] = []
+
     if honk_server_bin:
         honk_srv_cfg = workdir / "honk_upstream_server.dae"
         honk_srv_cfg.write_text(
@@ -460,6 +467,13 @@ http {{
             f"        listen: '{UPSTREAM_IP}:{SS_PORT}'\n"
             f"        cipher: '{SS_METHOD}'\n"
             f"        password: '{SS_PASSWORD}'\n"
+            f"        udp: true\n"
+            f"    }}\n"
+            f"    in_ss2022 {{\n"
+            f"        type: 'ss'\n"
+            f"        listen: '{UPSTREAM_IP}:{SS2022_PORT}'\n"
+            f"        cipher: '{SS2022_METHOD}'\n"
+            f"        password: '{SS2022_PSK}'\n"
             f"        udp: true\n"
             f"    }}\n"
             f"    in_snell_v6 {{\n"
@@ -490,12 +504,22 @@ http {{
             f"    fallback: direct\n"
             f"}}\n"
         )
-        honk_srv_log = open(workdir / "upstream_honk.log", "w")
+        honk_log_path = workdir / "upstream_honk.log"
+        log_paths.append(honk_log_path)
+        honk_srv_log = open(honk_log_path, "w")
         procs.append(subprocess.Popen(
             ns_cmd("ns_upstream", [honk_server_bin, "--config", str(honk_srv_cfg)]),
             stdout=honk_srv_log, stderr=subprocess.STDOUT, text=True,
         ))
-    elif shoes_bin:
+        ready_ports.extend([
+            (UPSTREAM_IP, VLESS_PORT),
+            (UPSTREAM_IP, SS_PORT),
+            (UPSTREAM_IP, SS2022_PORT),
+            (UPSTREAM_IP, SNELL_PORT),
+            (UPSTREAM_IP, VLESS_VISION_PORT),
+        ])
+
+    if shoes_bin and not honk_server_bin:
         shoes_cfg = workdir / "shoes_upstream_server.yaml"
         shoes_cfg.write_text(
             f'- address: "{UPSTREAM_IP}:{VLESS_PORT}"\n'
@@ -568,100 +592,130 @@ http {{
             f'      action: allow\n'
             f'      client_chain: direct\n'
         )
-        shoes_log = open(workdir / "upstream_shoes.log", "w")
+        shoes_log_path = workdir / "upstream_shoes.log"
+        log_paths.append(shoes_log_path)
+        shoes_log = open(shoes_log_path, "w")
         procs.append(subprocess.Popen(
             ns_cmd("ns_upstream", [shoes_bin, str(shoes_cfg)]),
             stdout=shoes_log, stderr=subprocess.STDOUT, text=True,
         ))
+        ready_ports.extend([
+            (UPSTREAM_IP, VLESS_PORT),
+            (UPSTREAM_IP, SS_PORT),
+            (UPSTREAM_IP, SNELL_PORT),
+            (UPSTREAM_IP, VLESS_VISION_PORT),
+        ])
     else:
+        # True dual-end: when honk_server_bin is active, also run sing-box upstream server
+        # on +SB_UPSTREAM_OFFSET ports so sing-box router hits sing-box server while honk router hits honk server.
+        sb_off = SB_UPSTREAM_OFFSET if honk_server_bin else 0
+        sb_inbounds: list[dict[str, Any]] = [
+            {
+                "type": "vless",
+                "tag": "vless-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": VLESS_PORT + sb_off,
+                "users": [{"uuid": VLESS_UUID}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "bench.internal",
+                    "certificate_path": str(cert),
+                    "key_path": str(key),
+                },
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "ss-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": SS_PORT + sb_off,
+                "method": SS_METHOD,
+                "password": SS_PASSWORD,
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "ss2022-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": SS2022_PORT + sb_off,
+                "method": SS2022_METHOD,
+                "password": SS2022_PSK,
+            },
+            {
+                "type": "vless",
+                "tag": "vless-vision-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": VLESS_VISION_PORT + sb_off,
+                "users": [{"uuid": VLESS_UUID, "flow": "xtls-rprx-vision"}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "bench.internal",
+                    "certificate_path": str(cert),
+                    "key_path": str(key),
+                },
+            },
+            {
+                "type": "hysteria2",
+                "tag": "hy2-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": HY2_PORT + sb_off,
+                "users": [{"password": HY2_PASSWORD}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "bench.internal",
+                    "certificate_path": str(cert),
+                    "key_path": str(key),
+                },
+            },
+        ]
+        if not honk_server_bin:
+            sb_inbounds.append({
+                "type": "snell",
+                "tag": "snell-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": SNELL_PORT,
+                "version": 6,
+                "psk": SNELL_PSK,
+                "mode": "default",
+            })
         sb_server_cfg = workdir / "singbox_upstream_server.json"
         sb_server_cfg.write_text(json.dumps({
             "log": {"level": "warn"},
-            "inbounds": [
-                {
-                    "type": "vless",
-                    "tag": "vless-in",
-                    "listen": UPSTREAM_IP,
-                    "listen_port": VLESS_PORT,
-                    "users": [{"uuid": VLESS_UUID}],
-                    "tls": {
-                        "enabled": True,
-                        "server_name": "bench.internal",
-                        "certificate_path": str(cert),
-                        "key_path": str(key),
-                    },
-                },
-                {
-                    "type": "shadowsocks",
-                    "tag": "ss-in",
-                    "listen": UPSTREAM_IP,
-                    "listen_port": SS_PORT,
-                    "method": SS_METHOD,
-                    "password": SS_PASSWORD,
-                },
-                {
-                    "type": "snell",
-                    "tag": "snell-in",
-                    "listen": UPSTREAM_IP,
-                    "listen_port": SNELL_PORT,
-                    "version": 6,
-                    "psk": SNELL_PSK,
-                    "mode": "default",
-                },
-                {
-                    "type": "vless",
-                    "tag": "vless-vision-in",
-                    "listen": UPSTREAM_IP,
-                    "listen_port": VLESS_VISION_PORT,
-                    "users": [{"uuid": VLESS_UUID, "flow": "xtls-rprx-vision"}],
-                    "tls": {
-                        "enabled": True,
-                        "server_name": "bench.internal",
-                        "certificate_path": str(cert),
-                        "key_path": str(key),
-                    },
-                },
-                {
-                    "type": "hysteria2",
-                    "tag": "hy2-in",
-                    "listen": UPSTREAM_IP,
-                    "listen_port": HY2_PORT,
-                    "users": [{"password": HY2_PASSWORD}],
-                    "tls": {
-                        "enabled": True,
-                        "server_name": "bench.internal",
-                        "certificate_path": str(cert),
-                        "key_path": str(key),
-                    },
-                },
-            ],
+            "inbounds": sb_inbounds,
             "outbounds": [{"type": "direct", "tag": "direct"}],
             "route": {"final": "direct"},
         }, indent=2))
-        sb_log = open(workdir / "upstream_sb.log", "w")
+        sb_log_path = workdir / "upstream_sb.log"
+        log_paths.append(sb_log_path)
+        sb_log = open(sb_log_path, "w")
         procs.append(subprocess.Popen(
             ns_cmd("ns_upstream", [singbox_bin, "run", "--disable-color", "-c", str(sb_server_cfg)]),
             stdout=sb_log, stderr=subprocess.STDOUT, text=True,
         ))
+        ready_ports.extend([
+            (UPSTREAM_IP, VLESS_PORT + sb_off),
+            (UPSTREAM_IP, SS_PORT + sb_off),
+            (UPSTREAM_IP, SS2022_PORT + sb_off),
+            (UPSTREAM_IP, VLESS_VISION_PORT + sb_off),
+        ])
+        if not honk_server_bin:
+            ready_ports.append((UPSTREAM_IP, SNELL_PORT))
 
-    # Wait until HTTP, iperf3, VLESS, SS, Snell, and DNS sockets are ready inside ns_upstream.
+    # Wait until HTTP, iperf3, and all upstream proxy sockets are ready inside ns_upstream.
+    probe_expr = ", ".join(f"socket.create_connection(({ip!r}, {port}), 0.5).close()" for ip, port in ready_ports)
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
         res = run_cmd(ns_cmd("ns_client", [
             "python3", "-c",
-            f"import socket; [socket.create_connection(('{TARGET_IP}', 80), 0.5).close(), socket.create_connection(('{TARGET_IP}', 5201), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {VLESS_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {SS_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {SNELL_PORT}), 0.5).close(), socket.create_connection(('{UPSTREAM_IP}', {VLESS_VISION_PORT}), 0.5).close()]",
+            f"import socket; [{probe_expr}]",
         ]), check=False)
         if res.returncode == 0:
             break
         time.sleep(0.2)
     else:
-        log_path = workdir / (
-            "upstream_honk.log"
-            if honk_server_bin
-            else ("upstream_shoes.log" if shoes_bin else "upstream_sb.log")
+        tails = "\n---\n".join(
+            f"{lp.name}:\n{lp.read_text(errors='replace')[-1500:]}"
+            for lp in log_paths if lp.exists()
         )
-        tail = log_path.read_text(errors="replace")[-2000:] if log_path.exists() else ""
-        raise RuntimeError(f"Upstream bench services failed to become ready in ns_upstream:\n{tail}")
+        raise RuntimeError(f"Upstream bench services failed to become ready in ns_upstream:\n{tails}")
     return procs
 
 
@@ -681,6 +735,10 @@ def write_honk_config(path: Path, data_dir: Path, outbound_mode: str, exact: lis
         target_group = "proxy"
     elif outbound_mode == "ss-aead":
         node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT}#ss_node'\n}}\n"
+        target_group = "proxy"
+    elif outbound_mode == "ss-2022":
+        ss2022_cred = base64.b64encode(f"{SS2022_METHOD}:{SS2022_PSK}".encode()).decode()
+        node_block = f"node {{\n    ss2022_node: 'ss://{ss2022_cred}@{UPSTREAM_IP}:{SS2022_PORT}#ss2022_node'\n}}\n"
         target_group = "proxy"
     elif outbound_mode == "snell-v6":
         node_block = f"""subscription {{
@@ -768,6 +826,7 @@ def write_singbox_config(
     outbound_mode: str,
     exact: list[str],
     suffix: list[str],
+    port_offset: int = 0,
 ) -> None:
     if outbound_mode == "direct":
         outbounds = [{"type": "direct", "tag": "target"}]
@@ -777,7 +836,7 @@ def write_singbox_config(
                 "type": "vless",
                 "tag": "target",
                 "server": UPSTREAM_IP,
-                "server_port": VLESS_PORT,
+                "server_port": VLESS_PORT + port_offset,
                 "uuid": VLESS_UUID,
                 "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
             },
@@ -789,7 +848,7 @@ def write_singbox_config(
                 "type": "vless",
                 "tag": "target",
                 "server": UPSTREAM_IP,
-                "server_port": VLESS_VISION_PORT,
+                "server_port": VLESS_VISION_PORT + port_offset,
                 "uuid": VLESS_UUID,
                 "flow": "xtls-rprx-vision",
                 "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
@@ -802,7 +861,7 @@ def write_singbox_config(
                 "type": "hysteria2",
                 "tag": "target",
                 "server": UPSTREAM_IP,
-                "server_port": HY2_PORT,
+                "server_port": HY2_PORT + port_offset,
                 "password": HY2_PASSWORD,
                 "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
             },
@@ -814,9 +873,21 @@ def write_singbox_config(
                 "type": "shadowsocks",
                 "tag": "target",
                 "server": UPSTREAM_IP,
-                "server_port": SS_PORT,
+                "server_port": SS_PORT + port_offset,
                 "method": SS_METHOD,
                 "password": SS_PASSWORD,
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "ss-2022":
+        outbounds = [
+            {
+                "type": "shadowsocks",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": SS2022_PORT + port_offset,
+                "method": SS2022_METHOD,
+                "password": SS2022_PSK,
             },
             {"type": "direct", "tag": "direct"},
         ]
@@ -1733,50 +1804,55 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         "",
         f"- **honk-core binary**: `{report['meta']['honk_size_mib']:.2f} MiB` | **sing-box binary**: `{report['meta']['singbox_size_mib']:.2f} MiB` (`{report['meta']['singbox_version']}`){meow_meta}",
         f"- **Kernel**: `{report['meta']['uname']}` | **Workload**: `{report['meta']['duration']}s` per stage, `{report['meta']['concurrency']}` HTTP conns, `{report['meta']['max_conns']}` hold conns",
+        f"- **Upstream Mode**: `{report['meta'].get('upstream_mode', 'dual-end')}`",
         "",
         "## Overview Matrix",
         "",
-        "| Scenario | Cold Start (ms) | Idle RSS (MiB) | Peak HWM (MiB) | TCP 8-stream (Gbps) | HTTP KeepAlive (RPS / P99 ms) | HTTP CPS (RPS) | UDP 64B (PPS / P99 ms) | DNS QPS (P99 ms) | Post-12s RSS (MiB) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Scenario | Cold Start (ms) | Idle RSS (MiB) | Peak HWM (MiB) | TCP 8-stream (Gbps) | TCP CPU% | HTTP KeepAlive (RPS / P99 ms) | HTTP CPS (RPS) | UDP 64B (PPS / P99 ms) | UDP CPU% | DNS QPS (P99 ms) | Post-12s RSS (MiB) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
         idle = r.get("idle_startup", {}).get("rss_median_mib", "-")
         hwm = r.get("overall_peak_hwm_mib", "-")
         tcp8 = r.get("tcp_8stream", {}).get("gbps", "-")
+        tcp_cpu = r.get("tcp_throughput_stats", {}).get("cpu_avg_pct", "-")
         http = r.get("http_keepalive", {})
         http_s = f"{http.get('rps', '-')} / {http.get('p99_ms', '-')}"
         cps = r.get("http_cps", {}).get("rps", "-")
         udp = r.get("udp_echo_64b", {})
         udp_s = f"{udp.get('pps', '-')} / {udp.get('p99_ms', '-')}" if udp else "-"
+        udp_cpu = r.get("udp_stats", {}).get("cpu_avg_pct", "-") if udp else "-"
         dns = r.get("dns_stress", {})
         dns_s = f"{dns.get('qps', '-')} ({dns.get('p99_ms', '-')})" if dns else "-"
         rec = r.get("conn_scaling", {}).get("after_12s_recovery", {}).get("rss_median_mib", "-")
         lines.append(
-            f"| `{r['name']}` | {r.get('cold_start_ms', '-')} | {idle} | {hwm} | {tcp8} | {http_s} | {cps} | {udp_s} | {dns_s} | {rec} |"
+            f"| `{r['name']}` | {r.get('cold_start_ms', '-')} | {idle} | {hwm} | {tcp8} | {tcp_cpu} | {http_s} | {cps} | {udp_s} | {udp_cpu} | {dns_s} | {rec} |"
         )
 
-    # Grouped 3-engine side-by-side summary table (when meow-rs is present)
-    if any(r["name"].startswith("meow_") for r in results):
-        proto_rows = [
-            ("Direct", "honk_direct", "singbox_ebpf_socket_assign_direct", "singbox_tun_go_direct", "meow_tproxy_direct", "meow_tun_system_direct"),
-            ("VLESS+TLS", "honk_vless_tls", "singbox_ebpf_vless_tls", "singbox_tun_go_vless_tls", "meow_tproxy_vless_tls", "meow_tun_system_vless_tls"),
-            ("VLESS+Vision", "honk_vless_vision", "singbox_ebpf_vless_vision", "singbox_tun_go_vless_vision", "meow_tproxy_vless_vision", "meow_tun_system_vless_vision"),
-            ("SS AEAD", "honk_ss_aead", "singbox_ebpf_ss_aead", "singbox_tun_go_ss_aead", "meow_tproxy_ss_aead", "meow_tun_system_ss_aead"),
-            ("Snell v6", "honk_snell_v6", "singbox_ebpf_snell_v6", "singbox_tun_go_snell_v6", "meow_tproxy_snell_v6", "meow_tun_system_snell_v6"),
-            ("Hysteria2", "honk_hy2", "singbox_ebpf_hy2", "singbox_tun_go_hy2", "meow_tproxy_hy2", "meow_tun_system_hy2"),
-        ]
-        def _cell(k: str) -> str:
-            r = by_name.get(k)
-            if not r:
-                return "-"
-            g = r.get("tcp_8stream", {}).get("gbps")
-            ka = r.get("http_keepalive", {}).get("rps")
-            hwm = r.get("overall_peak_hwm_mib")
-            g_s = f"{g:.2f}G" if isinstance(g, (int, float)) else "-"
-            ka_s = f"{ka/1000:.1f}k" if isinstance(ka, (int, float)) else "-"
-            h_s = f"{hwm:.1f}M" if isinstance(hwm, (int, float)) else "-"
-            return f"{g_s} / {ka_s} / {h_s}"
+    # Grouped side-by-side protocol summary table
+    has_meow = any(r["name"].startswith("meow_") for r in results)
+    proto_rows = [
+        ("Direct", "honk_direct", "singbox_ebpf_socket_assign_direct", "singbox_tun_go_direct", "meow_tproxy_direct", "meow_tun_system_direct"),
+        ("VLESS+TLS", "honk_vless_tls", "singbox_ebpf_vless_tls", "singbox_tun_go_vless_tls", "meow_tproxy_vless_tls", "meow_tun_system_vless_tls"),
+        ("VLESS+Vision", "honk_vless_vision", "singbox_ebpf_vless_vision", "singbox_tun_go_vless_vision", "meow_tproxy_vless_vision", "meow_tun_system_vless_vision"),
+        ("SS AEAD", "honk_ss_aead", "singbox_ebpf_ss_aead", "singbox_tun_go_ss_aead", "meow_tproxy_ss_aead", "meow_tun_system_ss_aead"),
+        ("SS-2022", "honk_ss_2022", "singbox_ebpf_ss_2022", "singbox_tun_go_ss_2022", "meow_tproxy_ss_2022", "meow_tun_system_ss_2022"),
+        ("Snell v6", "honk_snell_v6", "singbox_ebpf_snell_v6", "singbox_tun_go_snell_v6", "meow_tproxy_snell_v6", "meow_tun_system_snell_v6"),
+        ("Hysteria2", "honk_hy2", "singbox_ebpf_hy2", "singbox_tun_go_hy2", "meow_tproxy_hy2", "meow_tun_system_hy2"),
+    ]
+    def _cell(k: str) -> str:
+        r = by_name.get(k)
+        if not r:
+            return "-"
+        g = r.get("tcp_8stream", {}).get("gbps")
+        ka = r.get("http_keepalive", {}).get("rps")
+        hwm = r.get("overall_peak_hwm_mib")
+        g_s = f"{g:.2f}G" if isinstance(g, (int, float)) else "-"
+        ka_s = f"{ka/1000:.1f}k" if isinstance(ka, (int, float)) else "-"
+        h_s = f"{hwm:.1f}M" if isinstance(hwm, (int, float)) else "-"
+        return f"{g_s} / {ka_s} / {h_s}"
 
+    if has_meow:
         lines += [
             "",
             "## 3-Engine Protocol Summary (`TCP 8s / HTTP RPS / Peak HWM`)",
@@ -1788,11 +1864,22 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
             lines.append(
                 f"| **{plabel}** | {_cell(k_hk)} | {_cell(k_sbe)} | {_cell(k_sbt)} | {_cell(k_mtp)} | {_cell(k_mtun)} |"
             )
+    else:
+        lines += [
+            "",
+            "## Protocol Summary (`TCP 8s / HTTP RPS / Peak HWM`)",
+            "",
+            "| Protocol | `honk` eBPF | `sing-box` eBPF | `sing-box` TUN Go |",
+            "|---|---:|---:|---:|",
+        ]
+        for plabel, k_hk, k_sbe, k_sbt, _, _ in proto_rows:
+            lines.append(
+                f"| **{plabel}** | {_cell(k_hk)} | {_cell(k_sbe)} | {_cell(k_sbt)} |"
+            )
 
-    # Pairwise Direct / VLESS / SS delta table
+    # Pairwise Direct / VLESS / SS / SS-2022 / Snell / Hy2 delta table
     pairs = [
         ("Direct (honk eBPF vs sing-box eBPF socket_assign)", "honk_direct", "singbox_ebpf_socket_assign_direct"),
-        ("Direct (honk eBPF vs sing-box eBPF packet_rewrite)", "honk_direct", "singbox_ebpf_packet_rewrite_direct"),
         ("Direct (honk eBPF vs sing-box TUN Go stack)", "honk_direct", "singbox_tun_go_direct"),
         ("Direct (honk eBPF vs sing-box TUN gvisor)", "honk_direct", "singbox_tun_gvisor_direct"),
         ("VLESS+TLS (honk eBPF vs sing-box eBPF)", "honk_vless_tls", "singbox_ebpf_vless_tls"),
@@ -1801,6 +1888,8 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         ("VLESS+Vision (honk eBPF vs sing-box TUN Go stack)", "honk_vless_vision", "singbox_tun_go_vless_vision"),
         ("Shadowsocks AEAD (honk eBPF vs sing-box eBPF)", "honk_ss_aead", "singbox_ebpf_ss_aead"),
         ("Shadowsocks AEAD (honk eBPF vs sing-box TUN Go stack)", "honk_ss_aead", "singbox_tun_go_ss_aead"),
+        ("Shadowsocks 2022 (honk eBPF vs sing-box eBPF)", "honk_ss_2022", "singbox_ebpf_ss_2022"),
+        ("Shadowsocks 2022 (honk eBPF vs sing-box TUN Go stack)", "honk_ss_2022", "singbox_tun_go_ss_2022"),
         ("Snell v6 (honk eBPF vs sing-box eBPF)", "honk_snell_v6", "singbox_ebpf_snell_v6"),
         ("Snell v6 (honk eBPF vs sing-box TUN Go stack)", "honk_snell_v6", "singbox_tun_go_snell_v6"),
         ("Hysteria2 (honk eBPF vs sing-box eBPF)", "honk_hy2", "singbox_ebpf_hy2"),
@@ -1858,6 +1947,9 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         "honk_ss_aead": "honk ss",
         "singbox_ebpf_ss_aead": "sb ebpf ss",
         "singbox_tun_go_ss_aead": "sb tun ss",
+        "honk_ss_2022": "honk ss2022",
+        "singbox_ebpf_ss_2022": "sb ebpf ss2022",
+        "singbox_tun_go_ss_2022": "sb tun ss2022",
         "honk_snell_v6": "honk snell6",
         "singbox_ebpf_snell_v6": "sb ebpf snell6",
         "singbox_tun_go_snell_v6": "sb tun snell6",
@@ -1971,7 +2063,7 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
 
     # Identify protocol group boundaries for subtle horizontal dividers
     def proto_key(name: str) -> str:
-        for suf in ("_direct", "_vless_tls", "_vless_vision", "_ss_aead", "_snell_v6", "_hy2"):
+        for suf in ("_direct", "_vless_tls", "_vless_vision", "_ss_aead", "_ss_2022", "_snell_v6", "_hy2"):
             if name.endswith(suf):
                 return suf
         return name
@@ -2046,7 +2138,6 @@ def main() -> int:
         plan: list[tuple[str, str, str, str, bool]] = [
             ("honk_direct", "honk", "ebpf", "direct", True),
             ("singbox_ebpf_socket_assign_direct", "sing-box", "ebpf_socket_assign", "direct", True),
-            ("singbox_ebpf_packet_rewrite_direct", "sing-box", "ebpf_packet_rewrite", "direct", True),
             ("singbox_tun_go_direct", "sing-box", "default_go", "direct", True),
         ]
         if args.include_gvisor:
@@ -2060,6 +2151,7 @@ def main() -> int:
             ("vless_tls", "vless-tls"),
             ("vless_vision", "vless-vision"),
             ("ss_aead", "ss-aead"),
+            ("ss_2022", "ss-2022"),
             ("snell_v6", "snell-v6"),
             ("hy2", "hy2"),
         ]:
@@ -2102,7 +2194,8 @@ def main() -> int:
                 cmd = ["sh", "-c", mount_prefix]
             elif engine == "sing-box":
                 cfg_path = workdir / f"{sc_name}.json"
-                write_singbox_config(cfg_path, stack, mode, exact_rules, suffix_rules)
+                sb_off = SB_UPSTREAM_OFFSET if args.honk_server_bin else 0
+                write_singbox_config(cfg_path, stack, mode, exact_rules, suffix_rules, port_offset=sb_off)
                 if stack.startswith("ebpf"):
                     mount_prefix = (
                         "set -e; "
@@ -2223,6 +2316,11 @@ def main() -> int:
                     "meow_version": meow_ver,
                 } if args.meow_bin else {}),
                 "uname": os.uname().release,
+                "upstream_mode": (
+                    "dual-end (honk↔honk vs sing-box↔sing-box; snell_v6→honk)"
+                    if args.honk_server_bin
+                    else ("shoes" if args.shoes_bin else "sing-box")
+                ),
                 "duration": args.duration,
                 "concurrency": args.concurrency,
                 "max_conns": args.max_conns,

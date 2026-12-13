@@ -800,6 +800,38 @@ pub(super) fn apply_protocol(
                 query_error(source, &[field], "invalid-config-value", message)
             })?;
         }
+        OutboundConfig::Snell(config) => {
+            if let Some(psk) = query.get("psk").filter(|v| !v.is_empty()) {
+                config.psk = Some(psk.clone());
+            }
+            if let Some(raw_version) = query.get("version") {
+                let parsed = raw_version.trim().parse::<u8>().map_err(|_| {
+                    query_error(
+                        source,
+                        &["snell_version"],
+                        "invalid-config-value",
+                        "Snell version must be an integer (1-6)",
+                    )
+                })?;
+                config.version = Some(parsed);
+            }
+            if let Some(mode) = query.get("mode").filter(|v| !v.is_empty()) {
+                config.mode = Some(mode.clone());
+            }
+            if let Some(obfs) = query.get("obfs").filter(|v| !v.is_empty()) {
+                config.obfs = Some(obfs.clone());
+            }
+            if let Some(obfs_host) = query
+                .get("obfs-host")
+                .or_else(|| query.get("obfs_host"))
+                .filter(|v| !v.is_empty())
+            {
+                config.obfs_host = Some(obfs_host.clone());
+            }
+            if let Some(userkey) = query.get("userkey").filter(|v| !v.is_empty()) {
+                config.userkey = Some(userkey.clone());
+            }
+        }
         _ => {}
     }
     Ok(())

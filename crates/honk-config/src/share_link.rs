@@ -208,6 +208,7 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
             },
             ..Default::default()
         }),
+        "snell" => OutboundConfig::Snell(Default::default()),
         "masque" => {
             let path = url.path();
             OutboundConfig::Masque(crate::node::MasqueConfig {
@@ -225,7 +226,7 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 "unknown-protocol",
                 source.clone(),
                 SettingPath::new("config").field("protocol"),
-                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, juicity, http, https, naive, naive+https or masque",
+                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, juicity, snell, http, https, naive, naive+https or masque",
             ));
         }
     };
@@ -292,12 +293,12 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 config.password = password()?;
             }
             OutboundConfig::AnyTls(config) => config.password = single()?,
+            OutboundConfig::Snell(config) => config.psk = single()?,
             OutboundConfig::Vmess(config) => {
                 config.uuid = single()?;
                 config.encryption = Some("auto".into());
             }
             OutboundConfig::Shadowsocks(_)
-            | OutboundConfig::Snell(_)
             | OutboundConfig::ShadowTls(_)
             | OutboundConfig::WireGuard(_)
             | OutboundConfig::Direct

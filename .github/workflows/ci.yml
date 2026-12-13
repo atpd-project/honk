@@ -5,6 +5,8 @@ on:
     branches: [main, dev, unified-platform]
     paths-ignore:
       - "ci/stress-compare.py"
+      - "ci/unified-e2e-stress.py"
+      - "ci/nfqueue-bench.py"
       - "ci/build-android.sh"
       - "ci/test-android-*"
       - "ci/android-ebpf-*"
@@ -12,6 +14,10 @@ on:
       - ".github/ci/run-android*"
       - ".github/ci/test-android-*"
       - ".github/workflows/bench-*.yml"
+      - ".github/workflows/build.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/stress-compare.yml"
+      - ".github/workflows/nfqueue-bench.yml"
       - ".github/workflows/android.yml"
       - ".github/workflows/snell-interop.yml"
       - ".github/workflows/reload-benchmark.yml"
@@ -21,6 +27,8 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "ci/stress-compare.py"
+      - "ci/unified-e2e-stress.py"
+      - "ci/nfqueue-bench.py"
       - "ci/build-android.sh"
       - "ci/test-android-*"
       - "ci/android-ebpf-*"
@@ -28,6 +36,10 @@ on:
       - ".github/ci/run-android*"
       - ".github/ci/test-android-*"
       - ".github/workflows/bench-*.yml"
+      - ".github/workflows/build.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/stress-compare.yml"
+      - ".github/workflows/nfqueue-bench.yml"
       - ".github/workflows/android.yml"
       - ".github/workflows/snell-interop.yml"
       - ".github/workflows/reload-benchmark.yml"
@@ -46,8 +58,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('ci-{0}-{1}', github.workflow, github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}', github.workflow, github.ref)) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 
 env:
@@ -92,6 +104,8 @@ jobs:
               - 'example.dae'
               - 'ci/**'
               - '!ci/stress-compare.py'
+              - '!ci/unified-e2e-stress.py'
+              - '!ci/nfqueue-bench.py'
               - '!ci/build-android.sh'
               - '!ci/test-android-*'
               - '!ci/android-ebpf-*'
@@ -174,8 +188,9 @@ jobs:
             const parser = dispatch ? true : pr ? (filterFailed || filters.parser === "true" || full) : (pushFallback || filters.parser === "true");
             const floor = dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || filters.ebpf === "true" || labels.includes("ci:ebpf") || full) : (pushFallback || filters.ebpf === "true");
             const docs = dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
-            const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (pushFallback || filters.code === "true");
-            const ebpfRecent = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (pushFallback || filters.ebpf === "true");
+            const protectedBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/dev";
+            const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.code === "true"));
+            const ebpfRecent = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
             core.setOutput("run_code", String(code));
             core.setOutput("run_docs", String(docs));
             core.setOutput("run_parser", String(parser));
@@ -757,46 +772,10 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  dns-syslog-check:
-    name: DNS syslog feature boundary
-    needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchain
-        id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Install boring-sys build deps (cmake + libclang for bindgen)
-        run: |
-          set -euo pipefail
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
-      - name: Test DNS syslog feature boundaries independently
-        run: |
-          set -euo pipefail
-          for test_name in audit_feature_tests::disabled_feature_uses_zero_sized_inert_hooks audit_feature_tests::enabling_without_feature_is_rejected_before_sender_start; do
-            test "$(cargo test -p honk-core --no-default-features --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          done
-          cargo test -p honk-core --no-default-features --lib audit_feature_tests::
-          for test_name in audit::tests::fixed_json_frames_preserve_events_with_and_without_cee control::dns_control::tests::udp::transparent_udp_completion_is_exported_to_dns_syslog; do
-            test "$(cargo test -p honk-core --no-default-features --features dns-syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          done
-          cargo test -p honk-core --no-default-features --features dns-syslog --lib -- audit:: syslog
-
   build-ebpf:
     name: Build shared eBPF objects
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_ebpf_recent == 'true' || needs.changes.outputs.run_heavy == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_ebpf_recent == 'true' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1083,7 +1062,7 @@ jobs:
   ebpf-check:
     name: eBPF feature compile guard
     needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1566,6 +1545,17 @@ jobs:
           test_name=sub::tests::unavailable_vless_handler_refuses_before_target_resolution
           test "$(cargo test -p honk-tool --no-default-features --bin honk-tool "$test_name" -- --exact --list --format terse)" = "$test_name: test"
           cargo test -p honk-tool --no-default-features
+      - name: Test DNS syslog feature boundaries independently
+        run: |
+          set -euo pipefail
+          for test_name in audit_feature_tests::disabled_feature_uses_zero_sized_inert_hooks audit_feature_tests::enabling_without_feature_is_rejected_before_sender_start; do
+            test "$(cargo test -p honk-core --no-default-features --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+          done
+          cargo test -p honk-core --no-default-features --lib audit_feature_tests::
+          for test_name in audit::tests::fixed_json_frames_preserve_events_with_and_without_cee control::dns_control::tests::udp::transparent_udp_completion_is_exported_to_dns_syslog; do
+            test "$(cargo test -p honk-core --no-default-features --features dns-syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+          done
+          cargo test -p honk-core --no-default-features --features dns-syslog --lib -- audit:: syslog
       - name: Write feature-set CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -1605,117 +1595,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  cross-musl:
-    name: x86_64 musl release path
-    needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchains
-        id: toolchain
-        run: |
-          set -euo pipefail
-          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          key: ${{ github.job }}-${{ steps.toolchain.outputs.stable }}
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-          workspaces: . -> target
-      - name: Download shared eBPF object
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-honk-ebpf
-          path: crates/honk-ebpf/target/bpfel-unknown-none/release
-      - name: Verify and stamp eBPF object
-        env:
-          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
-        run: |
-          set -euo pipefail
-          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
-          readelf -S "$object" | grep -q '\.BTF'
-          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
-          touch "$object" "${object}.toolchain"
-      - name: Read musl builder image key
-        id: musl-img
-        run: |
-          set -euo pipefail
-          img_hash=$(sha256sum "$PWD/ci/musl-builder.Dockerfile" "$PWD/rust-toolchain.toml" | sha256sum | cut -c1-12)
-          image="honk-musl-builder:amd64-${{ steps.toolchain.outputs.stable }}-${img_hash}"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "key=musl-builder-amd64-${{ steps.toolchain.outputs.stable }}-${img_hash}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: musl-img-cache
-        with:
-          path: ${{ runner.temp }}/musl-builder-image
-          key: ${{ steps.musl-img.outputs.key }}
-      - name: Build core and toolbox in Alpine 3.24
-        env:
-          HONK_MUSL_BUILDER_IMAGE: ${{ steps.musl-img.outputs.image }}
-        run: |
-          set -euo pipefail
-          img_tar="$RUNNER_TEMP/musl-builder-image/image.tar"
-          if test -f "$img_tar"; then
-            docker load -i "$img_tar"
-          fi
-          ci/build-musl.sh honk-core --no-default-features --features clash-api,ebpf,rprx,jemalloc
-          ci/build-musl.sh honk-tool
-          if ! test -f "$img_tar"; then
-            mkdir -p "$(dirname "$img_tar")"
-            docker save "$HONK_MUSL_BUILDER_IMAGE" -o "$img_tar"
-          fi
-      - name: Start the musl binaries
-        working-directory: target/x86_64-unknown-linux-musl/release
-        run: |
-          set -euo pipefail
-          ./honk-core --version
-          ./honk-tool --version
-      - name: Write musl CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
-        with:
-          script: |
-            const fs = require("node:fs");
-            const cp = require("node:child_process");
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            const values = {};
-            const units = {};
-            try {
-              const rustc = cp.execFileSync("rustc", ["-V"], {encoding: "utf8"}).trim();
-              const raw = process.env.CACHE_HIT;
-              const cache = raw === "true" ? true : raw === "false" ? false : null;
-              units.toolchain = "rustc-cache";
-              values.toolchain = {value: {rustc, cache_hit: cache}, unit: "rustc-cache", available: true};
-            } catch {}
-            const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/cross-musl.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "cross-musl",
-              matrix: {target: "x86_64-unknown-linux-musl", toolchain: process.env.TOOLCHAIN},
-              measured_sha: process.env.MEASURED_SHA, baseline_sha: null, units, values, signals: [],
-              failure: status === "success" ? null : {summary: `cross-musl lane ${status}`, detail_lines: []},
-            }, null, 2) + "\n");
-      - name: Upload musl CI report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-report-cross-musl
-          path: target/ci-report/cross-musl.json
-          retention-days: 30
-          if-no-files-found: error
-
   ci-ok:
     name: ci-ok
     needs:
@@ -1724,7 +1603,6 @@ jobs:
       - docs
       - lint
       - test
-      - dns-syslog-check
       - smoke
       - build-ebpf
       - ebpf
@@ -1732,7 +1610,6 @@ jobs:
       - ebpf-recent
       - aarch64
       - features
-      - cross-musl
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -1,0 +1,650 @@
+//! Shadowsocks 2022 (SIP022) TCP & UDP server backed by BoringSSL 5.2 + BLAKE3.
+//!
+//! Supports both single-user (`password: '<base64-psk>'`) and sing-box-compatible
+//! multi-user EIH (`password: '<server-iPSK>'` + `user: '<name>:<user-uPSK>'`).
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use aes_gcm::aes::cipher::{BlockCipherDecrypt as _, BlockCipherEncrypt as _, KeyInit as _};
+use base64::Engine as _;
+use boring::aead::{AeadCtx, Algorithm};
+use honk_config::inbound::InboundConfig;
+use parking_lot::Mutex;
+use rand::RngExt as _;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::task::JoinHandle;
+use tracing::debug;
+
+use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr};
+use crate::{InboundMeta, InboundRouter, TargetAddr};
+
+const HEADER_TYPE_CLIENT: u8 = 0;
+const HEADER_TYPE_SERVER: u8 = 1;
+const TAG_LEN: usize = 16;
+const NONCE_LEN: usize = 12;
+const MAX_TIME_DIFF_SECS: u64 = 30;
+const MAX_CHUNK: usize = 0xFFFF;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ss2022Cipher {
+    Aes128Gcm,
+    Aes256Gcm,
+    ChaCha20Poly1305,
+}
+
+impl Ss2022Cipher {
+    pub(crate) fn parse(method: &str) -> Option<Self> {
+        match method.trim().to_ascii_lowercase().as_str() {
+            "2022-blake3-aes-128-gcm" => Some(Self::Aes128Gcm),
+            "2022-blake3-aes-256-gcm" => Some(Self::Aes256Gcm),
+            "2022-blake3-chacha20-poly1305" => Some(Self::ChaCha20Poly1305),
+            _ => None,
+        }
+    }
+
+    fn key_len(self) -> usize {
+        match self {
+            Self::Aes128Gcm => 16,
+            Self::Aes256Gcm | Self::ChaCha20Poly1305 => 32,
+        }
+    }
+
+    fn boring_alg(self) -> Algorithm {
+        match self {
+            Self::Aes128Gcm => Algorithm::aes_128_gcm(),
+            Self::Aes256Gcm => Algorithm::aes_256_gcm(),
+            Self::ChaCha20Poly1305 => Algorithm::chacha20_poly1305(),
+        }
+    }
+
+    fn is_aes(self) -> bool {
+        matches!(self, Self::Aes128Gcm | Self::Aes256Gcm)
+    }
+}
+
+struct Ss2022ServerKey {
+    cipher: Ss2022Cipher,
+    /// Single-user PSK, or server identity PSK (`iPSK`) when `users` is non-empty.
+    server_psk: Vec<u8>,
+    /// Multi-user lookup table: `BLAKE3(uPSK)[..16] -> (user_name, uPSK)`.
+    users_by_hash: HashMap<[u8; 16], (String, Vec<u8>)>,
+}
+
+impl Ss2022ServerKey {
+    fn from_config(cfg: &InboundConfig, cipher: Ss2022Cipher) -> anyhow::Result<Self> {
+        let key_len = cipher.key_len();
+        let server_psk_str = cfg
+            .password
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("SS-2022 inbound '{}' requires password (PSK)", cfg.name)
+            })?;
+        let server_psk = decode_psk(server_psk_str, key_len)?;
+
+        let mut users_by_hash = HashMap::new();
+        if !cfg.users.is_empty() {
+            if !cipher.is_aes() {
+                anyhow::bail!(
+                    "SS-2022 multi-user EIH is only supported on AES ciphers (not {})",
+                    cfg.method.as_deref().unwrap_or("")
+                );
+            }
+            for u in &cfg.users {
+                let upsk = decode_psk(&u.credential, key_len)?;
+                let hash = blake3::hash(&upsk);
+                let mut key_id = [0u8; 16];
+                key_id.copy_from_slice(&hash.as_bytes()[..16]);
+                users_by_hash.insert(key_id, (u.name.clone(), upsk));
+            }
+        }
+        Ok(Self {
+            cipher,
+            server_psk,
+            users_by_hash,
+        })
+    }
+
+    fn is_multi_user(&self) -> bool {
+        !self.users_by_hash.is_empty()
+    }
+
+    fn resolve_user_psk(&self, salt: &[u8], eih: Option<&[u8; 16]>) -> io::Result<(&str, &[u8])> {
+        if !self.is_multi_user() {
+            return Ok(("default", &self.server_psk));
+        }
+        let eih_block = eih.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "missing SS-2022 EIH block")
+        })?;
+        let id_subkey = derive_subkey(
+            "shadowsocks 2022 identity subkey",
+            &self.server_psk,
+            salt,
+            self.cipher.key_len(),
+        );
+        let mut plain = *eih_block;
+        aes_ecb_decrypt(&id_subkey, &mut plain)?;
+        self.users_by_hash
+            .get(&plain)
+            .map(|(name, psk)| (name.as_str(), psk.as_slice()))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "unknown SS-2022 user"))
+    }
+}
+
+pub(crate) async fn spawn(
+    cfg: InboundConfig,
+    listen: SocketAddr,
+    cipher: Ss2022Cipher,
+    router: Arc<dyn InboundRouter>,
+) -> anyhow::Result<Vec<JoinHandle<()>>> {
+    let key = Arc::new(Ss2022ServerKey::from_config(&cfg, cipher)?);
+    let mut handles = Vec::new();
+
+    let tcp_listener = TcpListener::bind(listen).await?;
+    let tcp_key = Arc::clone(&key);
+    let tcp_router = Arc::clone(&router);
+    let tcp_name = cfg.name.clone();
+    handles.push(tokio::spawn(async move {
+        loop {
+            let (stream, peer) = match tcp_listener.accept().await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    debug!(inbound = %tcp_name, error = %err, "SS-2022 TCP accept error");
+                    continue;
+                }
+            };
+            let _ = stream.set_nodelay(true);
+            let key = Arc::clone(&tcp_key);
+            let router = Arc::clone(&tcp_router);
+            let name = tcp_name.clone();
+            tokio::spawn(async move {
+                if let Err(err) = handle_tcp(stream, peer, &key, &name, router).await {
+                    debug!(inbound = %name, %peer, error = %err, "SS-2022 TCP client ended");
+                }
+            });
+        }
+    }));
+
+    if cfg.udp && cipher.is_aes() {
+        let udp_sock = Arc::new(UdpSocket::bind(listen).await?);
+        let udp_key = Arc::clone(&key);
+        let udp_router = router;
+        let udp_name = cfg.name.clone();
+        handles.push(tokio::spawn(async move {
+            run_udp_loop(udp_sock, udp_key, udp_name, udp_router).await;
+        }));
+    }
+
+    Ok(handles)
+}
+
+async fn handle_tcp(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    key: &Ss2022ServerKey,
+    inbound_name: &str,
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()> {
+    let key_len = key.cipher.key_len();
+    let mut client_salt = vec![0u8; key_len];
+    stream.read_exact(&mut client_salt).await?;
+
+    let eih = if key.is_multi_user() {
+        let mut block = [0u8; 16];
+        stream.read_exact(&mut block).await?;
+        Some(block)
+    } else {
+        None
+    };
+
+    let (user_name, user_psk) = key.resolve_user_psk(&client_salt, eih.as_ref())?;
+    let req_subkey = derive_subkey(
+        "shadowsocks 2022 session subkey",
+        user_psk,
+        &client_salt,
+        key_len,
+    );
+    let req_aead = AeadCtx::new(key.cipher.boring_alg(), &req_subkey).map_err(io::Error::other)?;
+    let mut req_nonce = [0u8; NONCE_LEN];
+
+    // Fixed-length request header: [type(1), timestamp(8), var_len(2)] + 16B tag = 27B
+    let mut enc_fixed = [0u8; 11 + TAG_LEN];
+    stream.read_exact(&mut enc_fixed).await?;
+    let fixed = aead_open(&req_aead, &mut req_nonce, &enc_fixed)?;
+    if fixed.len() != 11 || fixed[0] != HEADER_TYPE_CLIENT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid SS-2022 client header type",
+        ));
+    }
+    let ts = u64::from_be_bytes(fixed[1..9].try_into().unwrap());
+    validate_timestamp(ts)?;
+    let var_len = u16::from_be_bytes([fixed[9], fixed[10]]) as usize;
+    if var_len == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty SS-2022 variable header",
+        ));
+    }
+
+    // Variable-length request header: [socks_addr, pad_len(2), padding, initial_payload...]
+    let mut enc_var = vec![0u8; var_len + TAG_LEN];
+    stream.read_exact(&mut enc_var).await?;
+    let var_plain = aead_open(&req_aead, &mut req_nonce, &enc_var)?;
+    let (target, consumed) = decode_socks_addr_slice(&var_plain)?;
+    if consumed + 2 > var_plain.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SS-2022 variable header truncated before padding length",
+        ));
+    }
+    let pad_len = u16::from_be_bytes([var_plain[consumed], var_plain[consumed + 1]]) as usize;
+    let payload_start = consumed + 2 + pad_len;
+    if payload_start > var_plain.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SS-2022 variable header padding overflow",
+        ));
+    }
+    let initial_payload = &var_plain[payload_start..];
+
+    debug!(
+        inbound = inbound_name,
+        user = user_name,
+        %peer,
+        ?target,
+        "SS-2022 TCP session authenticated"
+    );
+
+    let meta = InboundMeta {
+        inbound_name: inbound_name.to_owned(),
+        protocol: "ss-2022",
+        src_addr: peer,
+    };
+    let upstream = router.open_tcp(&meta, &target).await?;
+    let (mut u_read, mut u_write) = tokio::io::split(upstream);
+    if !initial_payload.is_empty() {
+        u_write.write_all(initial_payload).await?;
+    }
+
+    let mut server_salt = vec![0u8; key_len];
+    rand::rng().fill(server_salt.as_mut_slice());
+    let resp_subkey = derive_subkey(
+        "shadowsocks 2022 session subkey",
+        user_psk,
+        &server_salt,
+        key_len,
+    );
+    let resp_aead =
+        AeadCtx::new(key.cipher.boring_alg(), &resp_subkey).map_err(io::Error::other)?;
+
+    let (mut c_read, mut c_write) = stream.into_split();
+
+    let c2u = async move {
+        let mut len_buf = [0u8; 2 + TAG_LEN];
+        let mut enc_buf = Vec::new();
+        loop {
+            match c_read.read_exact(&mut len_buf).await {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(e),
+            }
+            let len_plain = aead_open(&req_aead, &mut req_nonce, &len_buf)?;
+            let chunk_len = u16::from_be_bytes([len_plain[0], len_plain[1]]) as usize;
+            enc_buf.resize(chunk_len + TAG_LEN, 0);
+            c_read.read_exact(&mut enc_buf).await?;
+            let plain = aead_open(&req_aead, &mut req_nonce, &enc_buf)?;
+            if !plain.is_empty() {
+                u_write.write_all(&plain).await?;
+            }
+        }
+        let _ = u_write.shutdown().await;
+        Ok::<(), io::Error>(())
+    };
+
+    let u2c = async move {
+        let mut resp_nonce = [0u8; NONCE_LEN];
+        let mut buf = vec![0u8; 16384];
+        let first_n = u_read.read(&mut buf).await?;
+
+        // Response fixed header: [type=1(1), ts(8), client_salt(key_len), first_len(2)]
+        let mut resp_hdr = Vec::with_capacity(1 + 8 + key_len + 2);
+        resp_hdr.push(HEADER_TYPE_SERVER);
+        resp_hdr.extend_from_slice(&unix_timestamp().to_be_bytes());
+        resp_hdr.extend_from_slice(&client_salt);
+        resp_hdr.extend_from_slice(&(first_n as u16).to_be_bytes());
+        let enc_hdr = aead_seal(&resp_aead, &mut resp_nonce, &resp_hdr)?;
+
+        let mut frame = Vec::with_capacity(server_salt.len() + enc_hdr.len() + first_n + TAG_LEN);
+        frame.extend_from_slice(&server_salt);
+        frame.extend_from_slice(&enc_hdr);
+        if first_n > 0 {
+            let enc_first = aead_seal(&resp_aead, &mut resp_nonce, &buf[..first_n])?;
+            frame.extend_from_slice(&enc_first);
+        }
+        c_write.write_all(&frame).await?;
+
+        if first_n > 0 {
+            loop {
+                let n = u_read.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                let mut off = 0;
+                while off < n {
+                    let take = (n - off).min(MAX_CHUNK);
+                    let len_enc =
+                        aead_seal(&resp_aead, &mut resp_nonce, &(take as u16).to_be_bytes())?;
+                    let body_enc = aead_seal(&resp_aead, &mut resp_nonce, &buf[off..off + take])?;
+                    c_write.write_all(&len_enc).await?;
+                    c_write.write_all(&body_enc).await?;
+                    off += take;
+                }
+            }
+        }
+        let _ = c_write.shutdown().await;
+        Ok::<(), io::Error>(())
+    };
+
+    let _ = tokio::try_join!(c2u, u2c);
+    Ok(())
+}
+
+async fn run_udp_loop(
+    sock: Arc<UdpSocket>,
+    key: Arc<Ss2022ServerKey>,
+    inbound_name: String,
+    router: Arc<dyn InboundRouter>,
+) {
+    struct UdpSession {
+        transport: Arc<dyn honk_outbound::proxy::PacketTransport>,
+        last_active: Arc<Mutex<Instant>>,
+        reply_task: JoinHandle<()>,
+    }
+
+    let sessions: Arc<Mutex<HashMap<(SocketAddr, TargetAddr), UdpSession>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let mut buf = vec![0u8; 65535];
+
+    loop {
+        let (n, peer) = match sock.recv_from(&mut buf).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                debug!(inbound = %inbound_name, error = %err, "SS-2022 UDP recv error");
+                continue;
+            }
+        };
+        let min_len = 16 + if key.is_multi_user() { 16 } else { 0 } + TAG_LEN + 11;
+        if n < min_len {
+            continue;
+        }
+
+        let mut sep_hdr = [0u8; 16];
+        sep_hdr.copy_from_slice(&buf[..16]);
+        if aes_ecb_decrypt(&key.server_psk, &mut sep_hdr).is_err() {
+            continue;
+        }
+        let client_session_id = &sep_hdr[..8];
+        let nonce: [u8; 12] = sep_hdr[4..16].try_into().unwrap();
+
+        let (user_psk, body_off) = if key.is_multi_user() {
+            let mut eih = [0u8; 16];
+            eih.copy_from_slice(&buf[16..32]);
+            let mut xored = eih;
+            for i in 0..16 {
+                xored[i] ^= sep_hdr[i];
+            }
+            if aes_ecb_decrypt(&key.server_psk, &mut xored).is_err() {
+                continue;
+            }
+            let Some((_, psk)) = key.users_by_hash.get(&xored) else {
+                continue;
+            };
+            (psk.as_slice(), 32)
+        } else {
+            (key.server_psk.as_slice(), 16)
+        };
+
+        let subkey = derive_subkey(
+            "shadowsocks 2022 session subkey",
+            user_psk,
+            client_session_id,
+            key.cipher.key_len(),
+        );
+        let Ok(aead) = AeadCtx::new(key.cipher.boring_alg(), &subkey) else {
+            continue;
+        };
+        let mut plain = vec![0u8; n - body_off];
+        let Ok(plain_len) = aead.open(&nonce, &buf[body_off..n], &[], &mut plain) else {
+            continue;
+        };
+        plain.truncate(plain_len);
+        if plain.len() < 11 || plain[0] != HEADER_TYPE_CLIENT {
+            continue;
+        }
+        let ts = u64::from_be_bytes(plain[1..9].try_into().unwrap());
+        if validate_timestamp(ts).is_err() {
+            continue;
+        }
+        let pad_len = u16::from_be_bytes([plain[9], plain[10]]) as usize;
+        let addr_start = 11 + pad_len;
+        if addr_start >= plain.len() {
+            continue;
+        }
+        let Ok((target, addr_consumed)) = decode_socks_addr_slice(&plain[addr_start..]) else {
+            continue;
+        };
+        let payload = &plain[addr_start + addr_consumed..];
+
+        let map_key = (peer, target.clone());
+        let transport = {
+            let mut map = sessions.lock();
+            if let Some(entry) = map.get(&map_key) {
+                *entry.last_active.lock() = Instant::now();
+                Arc::clone(&entry.transport)
+            } else {
+                drop(map);
+                let meta = InboundMeta {
+                    inbound_name: inbound_name.clone(),
+                    protocol: "ss-2022-udp",
+                    src_addr: peer,
+                };
+                let Ok(t) = router.open_udp(&meta, &target).await else {
+                    continue;
+                };
+                let reply_t = Arc::clone(&t);
+                let reply_sock = Arc::clone(&sock);
+                let reply_server_psk = key.server_psk.clone();
+                let reply_user_psk = user_psk.to_vec();
+                let reply_cipher = key.cipher;
+                let client_sid: [u8; 8] = client_session_id.try_into().unwrap();
+                let last_active = Arc::new(Mutex::new(Instant::now()));
+                let reply_active = Arc::clone(&last_active);
+                let reply_task = tokio::spawn(async move {
+                    let mut srv_sid = [0u8; 8];
+                    rand::rng().fill(&mut srv_sid);
+                    let srv_subkey = derive_subkey(
+                        "shadowsocks 2022 session subkey",
+                        &reply_user_psk,
+                        &srv_sid,
+                        reply_cipher.key_len(),
+                    );
+                    let Ok(srv_aead) = AeadCtx::new(reply_cipher.boring_alg(), &srv_subkey) else {
+                        return;
+                    };
+                    let mut pkt_id = 0u64;
+                    let mut rbuf = vec![0u8; 65535];
+                    while let Ok((rn, src_addr)) = reply_t.recv_packet(&mut rbuf).await {
+                        *reply_active.lock() = Instant::now();
+                        let mut sep = [0u8; 16];
+                        sep[..8].copy_from_slice(&srv_sid);
+                        sep[8..16].copy_from_slice(&pkt_id.to_be_bytes());
+                        pkt_id = pkt_id.wrapping_add(1);
+                        let resp_nonce: [u8; 12] = sep[4..16].try_into().unwrap();
+
+                        let mut body = Vec::with_capacity(19 + 32 + rn);
+                        body.push(HEADER_TYPE_SERVER);
+                        body.extend_from_slice(&unix_timestamp().to_be_bytes());
+                        body.extend_from_slice(&client_sid);
+                        body.extend_from_slice(&0u16.to_be_bytes()); // pad_len = 0
+                        encode_socket_addr(src_addr, &mut body);
+                        body.extend_from_slice(&rbuf[..rn]);
+
+                        let mut enc_body = vec![0u8; body.len() + TAG_LEN];
+                        let Ok(enc_len) = srv_aead.seal(&resp_nonce, &body, &[], &mut enc_body)
+                        else {
+                            continue;
+                        };
+                        enc_body.truncate(enc_len);
+                        if aes_ecb_encrypt(&reply_server_psk, &mut sep).is_err() {
+                            continue;
+                        }
+                        let mut packet = Vec::with_capacity(16 + enc_body.len());
+                        packet.extend_from_slice(&sep);
+                        packet.extend_from_slice(&enc_body);
+                        let _ = reply_sock.send_to(&packet, peer).await;
+                    }
+                });
+                let mut map = sessions.lock();
+                if map.len() > 2048 {
+                    let cutoff = Instant::now() - Duration::from_secs(60);
+                    map.retain(|_, v| {
+                        let alive = *v.last_active.lock() > cutoff;
+                        if !alive {
+                            v.reply_task.abort();
+                        }
+                        alive
+                    });
+                }
+                map.insert(
+                    map_key,
+                    UdpSession {
+                        transport: Arc::clone(&t),
+                        last_active,
+                        reply_task,
+                    },
+                );
+                t
+            }
+        };
+        let _ = transport.send_packet(payload).await;
+    }
+}
+
+fn decode_psk(raw: &str, key_len: usize) -> anyhow::Result<Vec<u8>> {
+    let psk = base64::engine::general_purpose::STANDARD
+        .decode(raw.trim())
+        .map_err(|e| anyhow::anyhow!("invalid base64 SS-2022 PSK: {e}"))?;
+    if psk.len() != key_len {
+        anyhow::bail!(
+            "SS-2022 PSK length mismatch: expected {key_len} bytes, got {}",
+            psk.len()
+        );
+    }
+    Ok(psk)
+}
+
+fn derive_subkey(context: &str, psk: &[u8], salt: &[u8], key_len: usize) -> Vec<u8> {
+    let mut mat = Vec::with_capacity(psk.len() + salt.len());
+    mat.extend_from_slice(psk);
+    mat.extend_from_slice(salt);
+    blake3::derive_key(context, &mat)[..key_len].to_vec()
+}
+
+fn aes_ecb_encrypt(key: &[u8], block: &mut [u8; 16]) -> io::Result<()> {
+    match key.len() {
+        16 => {
+            let c = aes_gcm::aes::Aes128::new_from_slice(key).map_err(io::Error::other)?;
+            c.encrypt_block(block.into());
+            Ok(())
+        }
+        32 => {
+            let c = aes_gcm::aes::Aes256::new_from_slice(key).map_err(io::Error::other)?;
+            c.encrypt_block(block.into());
+            Ok(())
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid AES key length",
+        )),
+    }
+}
+
+fn aes_ecb_decrypt(key: &[u8], block: &mut [u8; 16]) -> io::Result<()> {
+    match key.len() {
+        16 => {
+            let c = aes_gcm::aes::Aes128::new_from_slice(key).map_err(io::Error::other)?;
+            c.decrypt_block(block.into());
+            Ok(())
+        }
+        32 => {
+            let c = aes_gcm::aes::Aes256::new_from_slice(key).map_err(io::Error::other)?;
+            c.decrypt_block(block.into());
+            Ok(())
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid AES key length",
+        )),
+    }
+}
+
+fn aead_open(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], ciphertext: &[u8]) -> io::Result<Vec<u8>> {
+    if ciphertext.len() < TAG_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SS-2022 ciphertext shorter than tag",
+        ));
+    }
+    let mut out = vec![0u8; ciphertext.len()];
+    let n = ctx
+        .open(nonce, ciphertext, &[], &mut out)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SS-2022 AEAD decrypt failed"))?;
+    out.truncate(n);
+    increment_nonce(nonce);
+    Ok(out)
+}
+
+fn aead_seal(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], plaintext: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = vec![0u8; plaintext.len() + TAG_LEN];
+    let n = ctx
+        .seal(nonce, plaintext, &[], &mut out)
+        .map_err(io::Error::other)?;
+    out.truncate(n);
+    increment_nonce(nonce);
+    Ok(out)
+}
+
+fn increment_nonce(nonce: &mut [u8; NONCE_LEN]) {
+    for b in nonce.iter_mut() {
+        let (next, carry) = b.overflowing_add(1);
+        *b = next;
+        if !carry {
+            break;
+        }
+    }
+}
+
+fn unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn validate_timestamp(ts: u64) -> io::Result<()> {
+    let now = unix_timestamp();
+    if now.abs_diff(ts) > MAX_TIME_DIFF_SECS {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("SS-2022 timestamp skew too large (client={ts}, server={now})"),
+        ));
+    }
+    Ok(())
+}

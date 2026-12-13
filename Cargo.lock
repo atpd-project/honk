@@ -1850,9 +1850,11 @@ dependencies = [
 name = "honk-inbound"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "blake3",
  "boring",
  "bytes",
  "hkdf",

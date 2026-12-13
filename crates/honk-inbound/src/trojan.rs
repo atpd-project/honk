@@ -24,11 +24,15 @@ pub async fn spawn(
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let password = cfg
-        .password
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("trojan inbound requires password"))?;
-    let expected_hash = trojan_password_hash(password);
+    let user_hashes: Arc<Vec<(String, [u8; 56])>> = Arc::new(
+        cfg.effective_users()
+            .into_iter()
+            .map(|u| (u.name, trojan_password_hash(&u.credential)))
+            .collect(),
+    );
+    if user_hashes.is_empty() {
+        anyhow::bail!("trojan inbound requires at least one password/user");
+    }
     let cert_path = cfg
         .tls_cert
         .as_deref()
@@ -64,12 +68,13 @@ pub async fn spawn(
             let _ = stream.set_nodelay(true);
             let acceptor = Arc::clone(&acceptor);
             let router = Arc::clone(&router);
+            let user_hashes = Arc::clone(&user_hashes);
             let name = name.clone();
             tokio::spawn(async move {
                 match tokio_boring::accept(&acceptor, stream).await {
                     Ok(tls_stream) => {
                         if let Err(err) =
-                            handle_client(tls_stream, peer, expected_hash, &name, router).await
+                            handle_client(tls_stream, peer, &user_hashes, &name, router).await
                         {
                             debug!(inbound = %name, %peer, error = %err, "trojan client ended");
                         }
@@ -108,7 +113,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 async fn handle_client<S>(
     mut stream: S,
     peer: SocketAddr,
-    expected_hash: [u8; 56],
+    user_hashes: &[(String, [u8; 56])],
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
@@ -117,12 +122,16 @@ where
 {
     let mut hash_buf = [0u8; 56];
     stream.read_exact(&mut hash_buf).await?;
-    if !constant_time_eq(&hash_buf, &expected_hash) {
+    let Some((user_name, _)) = user_hashes
+        .iter()
+        .find(|(_, expected)| constant_time_eq(&hash_buf, expected))
+    else {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "trojan password mismatch",
         ));
-    }
+    };
+    debug!(inbound = inbound_name, user = %user_name, %peer, "trojan user authenticated");
 
     let mut crlf = [0u8; 2];
     stream.read_exact(&mut crlf).await?;

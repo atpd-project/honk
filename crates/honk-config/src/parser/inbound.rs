@@ -2,7 +2,7 @@ use super::cursor::{BodySyntax, Segment};
 use super::diagnostics::ParserDiagnostics;
 use super::read::{self, Text};
 use super::scalars::{scalar_error, strict_bool};
-use crate::inbound::{InboundConfig, InboundType};
+use crate::inbound::{InboundConfig, InboundType, InboundUser};
 
 pub(super) fn parse_inbound_section(
     section: &[Segment<'_, '_>],
@@ -55,6 +55,7 @@ pub(super) fn parse_inbound_section(
             let mut snell_mode: Option<String> = None;
             let mut handshake_dest: Option<String> = None;
             let mut inner_dest: Option<String> = None;
+            let mut users: Vec<InboundUser> = Vec::new();
 
             for line in read::child_statements(&child, diagnostics, BodySyntax::Statements) {
                 if line.has_error() {
@@ -135,6 +136,30 @@ pub(super) fn parse_inbound_section(
                     "inner_dest" | "detour" => {
                         inner_dest = (!unquoted.is_empty()).then_some(unquoted);
                     }
+                    "user" => {
+                        if !unquoted.is_empty() {
+                            let parts: Vec<&str> = unquoted.splitn(3, ':').collect();
+                            let user = match parts.as_slice() {
+                                [name, cred, flow] => InboundUser {
+                                    name: name.trim().to_owned(),
+                                    credential: cred.trim().to_owned(),
+                                    flow: (!flow.trim().is_empty()).then(|| flow.trim().to_owned()),
+                                },
+                                [name, cred] => InboundUser {
+                                    name: name.trim().to_owned(),
+                                    credential: cred.trim().to_owned(),
+                                    flow: None,
+                                },
+                                [cred] => InboundUser {
+                                    name: format!("user-{}", users.len() + 1),
+                                    credential: cred.trim().to_owned(),
+                                    flow: None,
+                                },
+                                _ => continue,
+                            };
+                            users.push(user);
+                        }
+                    }
                     _ => {
                         return Err(scalar_error(
                             key_text,
@@ -176,6 +201,7 @@ pub(super) fn parse_inbound_section(
                 snell_mode,
                 handshake_dest,
                 inner_dest,
+                users,
             };
             if cfg.validate().is_err() {
                 return Err(scalar_error(

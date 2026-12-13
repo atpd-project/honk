@@ -52,6 +52,25 @@ impl InboundType {
     }
 }
 
+/// A named user credential entry for multi-user inbounds (modeled after sing-box `users`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboundUser {
+    pub name: String,
+    pub credential: String,
+    #[serde(default)]
+    pub flow: Option<String>,
+}
+
+impl fmt::Debug for InboundUser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundUser")
+            .field("name", &self.name)
+            .field("credential", &"<redacted>")
+            .field("flow", &self.flow)
+            .finish()
+    }
+}
+
 /// Configuration for one server inbound listener in `inbound { <name> { ... } }`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundConfig {
@@ -91,6 +110,9 @@ pub struct InboundConfig {
     pub handshake_dest: Option<String>,
     #[serde(default)]
     pub inner_dest: Option<String>,
+    /// Multi-user credentials (`user: 'name:password_or_uuid[:flow]'`).
+    #[serde(default)]
+    pub users: Vec<InboundUser>,
 }
 
 fn default_udp() -> bool {
@@ -122,6 +144,7 @@ impl fmt::Debug for InboundConfig {
             .field("snell_mode", &self.snell_mode)
             .field("handshake_dest", &self.handshake_dest)
             .field("inner_dest", &self.inner_dest)
+            .field("users", &self.users)
             .finish()
     }
 }
@@ -132,6 +155,30 @@ impl InboundConfig {
             .trim()
             .parse::<SocketAddr>()
             .map_err(|_| format!("invalid listen address '{}'", self.listen))
+    }
+
+    /// Returns the effective user list: `self.users` if non-empty, otherwise a
+    /// single synthetic user derived from `uuid` / `password` / `username`.
+    pub fn effective_users(&self) -> Vec<InboundUser> {
+        if !self.users.is_empty() {
+            return self.users.clone();
+        }
+        let cred = match self.kind {
+            InboundType::VLess => self.uuid.as_deref(),
+            _ => self.password.as_deref(),
+        };
+        if let Some(c) = cred.map(str::trim).filter(|s| !s.is_empty()) {
+            vec![InboundUser {
+                name: self
+                    .username
+                    .clone()
+                    .unwrap_or_else(|| "default".to_owned()),
+                credential: c.to_owned(),
+                flow: self.flow.clone(),
+            }]
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -160,7 +207,10 @@ impl InboundConfig {
                     "aes-128-gcm"
                     | "aes-256-gcm"
                     | "chacha20-ietf-poly1305"
-                    | "chacha20-poly1305" => {}
+                    | "chacha20-poly1305"
+                    | "2022-blake3-aes-128-gcm"
+                    | "2022-blake3-aes-256-gcm"
+                    | "2022-blake3-chacha20-poly1305" => {}
                     _ => {
                         return Err(format!(
                             "inbound '{}': unsupported ss method '{}'",
@@ -168,15 +218,20 @@ impl InboundConfig {
                         ));
                     }
                 }
-                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
-                    return Err(format!("inbound '{}': ss requires password", self.name));
+                if self.password.as_deref().is_none_or(|p| p.trim().is_empty())
+                    && self.users.is_empty()
+                {
+                    return Err(format!(
+                        "inbound '{}': ss requires password or users",
+                        self.name
+                    ));
                 }
                 Ok(())
             }
             InboundType::Hysteria2 => {
-                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                if self.effective_users().is_empty() {
                     return Err(format!(
-                        "inbound '{}': hysteria2 requires password",
+                        "inbound '{}': hysteria2 requires password or users",
                         self.name
                     ));
                 }
@@ -189,29 +244,28 @@ impl InboundConfig {
                 Ok(())
             }
             InboundType::VLess => {
-                let raw_uuid = self
-                    .uuid
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| format!("inbound '{}': vless requires uuid", self.name))?;
-                if !is_valid_uuid_str(raw_uuid) {
+                let users = self.effective_users();
+                if users.is_empty() {
                     return Err(format!(
-                        "inbound '{}': invalid vless uuid '{}'",
-                        self.name, raw_uuid
+                        "inbound '{}': vless requires uuid or users",
+                        self.name
                     ));
                 }
-                if let Some(flow) = self
-                    .flow
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    && flow != "xtls-rprx-vision"
-                {
-                    return Err(format!(
-                        "inbound '{}': unsupported vless flow '{}'",
-                        self.name, flow
-                    ));
+                for u in &users {
+                    if !is_valid_uuid_str(&u.credential) {
+                        return Err(format!(
+                            "inbound '{}': invalid vless uuid for user '{}'",
+                            self.name, u.name
+                        ));
+                    }
+                    if let Some(flow) = u.flow.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                        && flow != "xtls-rprx-vision"
+                    {
+                        return Err(format!(
+                            "inbound '{}': unsupported vless flow '{}'",
+                            self.name, flow
+                        ));
+                    }
                 }
                 if self.reality_dest.is_some() != self.reality_private_key.is_some() {
                     return Err(format!(
@@ -228,8 +282,11 @@ impl InboundConfig {
                 Ok(())
             }
             InboundType::Trojan => {
-                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
-                    return Err(format!("inbound '{}': trojan requires password", self.name));
+                if self.effective_users().is_empty() {
+                    return Err(format!(
+                        "inbound '{}': trojan requires password or users",
+                        self.name
+                    ));
                 }
                 if self.tls_cert.is_none() || self.tls_key.is_none() {
                     return Err(format!(
@@ -257,9 +314,9 @@ impl InboundConfig {
                 Ok(())
             }
             InboundType::ShadowTls => {
-                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                if self.effective_users().is_empty() {
                     return Err(format!(
-                        "inbound '{}': shadowtls requires password",
+                        "inbound '{}': shadowtls requires password or users",
                         self.name
                     ));
                 }

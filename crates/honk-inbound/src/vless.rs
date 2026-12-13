@@ -27,13 +27,33 @@ const VISION_CMD_CONTINUE: u8 = 0x00;
 const VISION_CMD_END: u8 = 0x01;
 const VISION_CMD_DIRECT: u8 = 0x02;
 
+struct VlessUser {
+    name: String,
+    uuid: [u8; 16],
+    vision: bool,
+}
+
 pub async fn spawn(
     cfg: InboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let expected_uuid = parse_uuid(cfg.uuid.as_deref().unwrap_or_default())
-        .ok_or_else(|| anyhow::anyhow!("invalid VLESS uuid"))?;
+    let default_vision = cfg.flow.as_deref() == Some(VISION_FLOW);
+    let mut parsed_users = Vec::new();
+    for u in cfg.effective_users() {
+        let uuid = parse_uuid(&u.credential)
+            .ok_or_else(|| anyhow::anyhow!("invalid VLESS uuid for user '{}'", u.name))?;
+        let vision = default_vision || u.flow.as_deref() == Some(VISION_FLOW);
+        parsed_users.push(VlessUser {
+            name: u.name,
+            uuid,
+            vision,
+        });
+    }
+    if parsed_users.is_empty() {
+        anyhow::bail!("vless inbound requires at least one uuid/user");
+    }
+    let users = Arc::new(parsed_users);
 
     let reality_cfg = match (&cfg.reality_dest, &cfg.reality_private_key) {
         (Some(dest), Some(priv_key)) => Some(Arc::new(RealityServerConfig::new(
@@ -54,7 +74,6 @@ pub async fn spawn(
 
     let listener = TcpListener::bind(listen).await?;
     let name = cfg.name.clone();
-    let vision_enabled = cfg.flow.as_deref() == Some(VISION_FLOW);
     Ok(tokio::spawn(async move {
         loop {
             let (stream, peer) = match listener.accept().await {
@@ -69,19 +88,12 @@ pub async fn spawn(
             let name = name.clone();
             let tls_acceptor = tls_acceptor.clone();
             let reality_cfg = reality_cfg.clone();
+            let users = Arc::clone(&users);
             tokio::spawn(async move {
                 let res = if let Some(rcfg) = reality_cfg {
                     match reality::accept(stream, &rcfg).await {
                         Ok(RealityAcceptResult::Authenticated(tls_stream)) => {
-                            handle_client(
-                                tls_stream,
-                                peer,
-                                expected_uuid,
-                                vision_enabled,
-                                &name,
-                                router,
-                            )
-                            .await
+                            handle_client(tls_stream, peer, &users, &name, router).await
                         }
                         Ok(RealityAcceptResult::FallbackHandled) => Ok(()),
                         Err(err) => Err(err),
@@ -90,32 +102,14 @@ pub async fn spawn(
                     match tls_acceptor {
                         Some(acceptor) => match tokio_boring::accept(&acceptor, stream).await {
                             Ok(tls_stream) => {
-                                handle_client(
-                                    tls_stream,
-                                    peer,
-                                    expected_uuid,
-                                    vision_enabled,
-                                    &name,
-                                    router,
-                                )
-                                .await
+                                handle_client(tls_stream, peer, &users, &name, router).await
                             }
                             Err(err) => {
                                 debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
                                 return;
                             }
                         },
-                        None => {
-                            handle_client(
-                                stream,
-                                peer,
-                                expected_uuid,
-                                vision_enabled,
-                                &name,
-                                router,
-                            )
-                            .await
-                        }
+                        None => handle_client(stream, peer, &users, &name, router).await,
                     }
                 };
                 if let Err(err) = res {
@@ -143,8 +137,7 @@ fn build_tls_acceptor(cert_path: &str, key_path: &str) -> anyhow::Result<SslAcce
 async fn handle_client<S>(
     mut stream: S,
     peer: SocketAddr,
-    expected_uuid: [u8; 16],
-    vision_enabled: bool,
+    users: &[VlessUser],
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
@@ -159,12 +152,13 @@ where
             "unsupported VLESS version",
         ));
     }
-    if !constant_time_eq(&header[1..17], &expected_uuid) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "VLESS UUID mismatch",
-        ));
-    }
+    let matched_user = users
+        .iter()
+        .find(|u| constant_time_eq(&header[1..17], &u.uuid))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "VLESS UUID mismatch"))?;
+    debug!(inbound = inbound_name, user = %matched_user.name, %peer, "VLESS user authenticated");
+    let expected_uuid = matched_user.uuid;
+    let vision_enabled = matched_user.vision;
     let addons_len = header[17] as usize;
     let mut client_flow = None;
     if addons_len > 0 {

@@ -9,6 +9,7 @@ mod shadow_tls;
 mod snell;
 mod socks_addr;
 mod ss;
+mod ss2022;
 mod trojan;
 mod vless;
 
@@ -98,7 +99,13 @@ impl InboundServer {
                     tasks.push(mixed::spawn(cfg, listen, router).await?);
                 }
                 InboundType::SS => {
-                    tasks.extend(ss::spawn(cfg, listen, router).await?);
+                    if let Some(cipher) =
+                        cfg.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
+                    {
+                        tasks.extend(ss2022::spawn(cfg, listen, cipher, router).await?);
+                    } else {
+                        tasks.extend(ss::spawn(cfg, listen, router).await?);
+                    }
                 }
                 InboundType::VLess => {
                     tasks.push(vless::spawn(cfg, listen, router).await?);

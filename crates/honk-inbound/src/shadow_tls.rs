@@ -54,11 +54,15 @@ impl StlsHmac {
 }
 
 pub async fn spawn(cfg: InboundConfig, listen: SocketAddr) -> anyhow::Result<JoinHandle<()>> {
-    let password = Arc::<str>::from(
-        cfg.password
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("shadowtls inbound requires password"))?,
+    let passwords: Arc<Vec<(String, String)>> = Arc::new(
+        cfg.effective_users()
+            .into_iter()
+            .map(|u| (u.name, u.credential))
+            .collect(),
     );
+    if passwords.is_empty() {
+        anyhow::bail!("shadowtls inbound requires at least one password/user");
+    }
     let handshake_dest = Arc::<str>::from(
         cfg.handshake_dest
             .as_deref()
@@ -83,13 +87,13 @@ pub async fn spawn(cfg: InboundConfig, listen: SocketAddr) -> anyhow::Result<Joi
                 }
             };
             let _ = stream.set_nodelay(true);
-            let password = Arc::clone(&password);
+            let passwords = Arc::clone(&passwords);
             let handshake_dest = Arc::clone(&handshake_dest);
             let inner_dest = Arc::clone(&inner_dest);
             let name = name.clone();
             tokio::spawn(async move {
                 if let Err(err) =
-                    handle_client(stream, &password, &handshake_dest, &inner_dest).await
+                    handle_client(stream, &passwords, &handshake_dest, &inner_dest).await
                 {
                     debug!(inbound = %name, %peer, error = %err, "shadowtls client ended");
                 }
@@ -100,7 +104,7 @@ pub async fn spawn(cfg: InboundConfig, listen: SocketAddr) -> anyhow::Result<Joi
 
 async fn handle_client(
     mut client: TcpStream,
-    password: &str,
+    passwords: &[(String, String)],
     handshake_dest: &str,
     inner_dest: &str,
 ) -> io::Result<()> {
@@ -117,24 +121,31 @@ async fn handle_client(
     ch_record.extend_from_slice(&header);
     ch_record.extend_from_slice(&body);
 
-    let initial_hmac = StlsHmac::new(password.as_bytes());
-    let authed = if body.len() >= SESSION_ID_OFFSET + SESSION_ID_LEN
+    let matched_pw = if body.len() >= SESSION_ID_OFFSET + SESSION_ID_LEN
         && body[0] == TLS_HANDSHAKE_CLIENT_HELLO
         && body[38] == SESSION_ID_LEN as u8
     {
         let received = &body[67..71];
         let mut zeroed = body.clone();
         zeroed[67..71].fill(0);
-        let mut check = initial_hmac.clone();
-        check.update(&zeroed);
-        received == check.digest()
+        passwords.iter().find_map(|(uname, pw)| {
+            let mut check = StlsHmac::new(pw.as_bytes());
+            check.update(&zeroed);
+            if received == check.digest() {
+                debug!(user = %uname, "shadowtls user authenticated");
+                Some(pw.as_str())
+            } else {
+                None
+            }
+        })
     } else {
-        false
+        None
     };
 
-    if !authed {
+    let Some(password) = matched_pw else {
         return splice_fallback(client, &ch_record, handshake_dest).await;
-    }
+    };
+    let initial_hmac = StlsHmac::new(password.as_bytes());
 
     // Proxy the real TLS 1.3 handshake with `handshake_dest` and tag its
     // server APPLICATION_DATA records with `hmac_sr` + XOR mask.

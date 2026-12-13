@@ -28,6 +28,8 @@ UUID_STR = "b5bc10a6-5c72-4fd0-9f62-15c2b9f8a7d3"
 SHORT_ID = "0123456789abcdef"
 SS_PASS = "honk-e2e-secret-pass"
 SS2022_PSK = base64.b64encode(b"0123456789abcdef").decode("ascii")
+SS2022_IPSK = base64.b64encode(b"server-ipsk-1234").decode("ascii")
+SS2022_UPSK = base64.b64encode(b"alice-upsk-56789").decode("ascii")
 TROJAN_PASS = "honk-trojan-secret"
 HY2_PASS = "honk-hy2-secret"
 SNELL_PSK = "honk-snell-secret-psk-1234"
@@ -380,6 +382,19 @@ inbound {{
         handshake_dest: '127.0.0.1:{FALLBACK_TLS_PORT}'
         inner_dest: '127.0.0.1:20002'
     }}
+    in_ss2022 {{
+        type: 'ss'
+        listen: '127.0.0.1:20012'
+        cipher: '2022-blake3-aes-128-gcm'
+        password: '{SS2022_PSK}'
+    }}
+    in_ss2022_multi {{
+        type: 'ss'
+        listen: '127.0.0.1:20013'
+        cipher: '2022-blake3-aes-128-gcm'
+        password: '{SS2022_IPSK}'
+        user: 'alice:{SS2022_UPSK}'
+    }}
 }}
 routing {{
     fallback: direct
@@ -389,10 +404,16 @@ routing {{
 
         ss_aead_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
         ss_chacha_b64 = base64.b64encode(f"chacha20-ietf-poly1305:{SS_PASS}".encode()).decode()
+        ss2022_b64 = base64.b64encode(f"2022-blake3-aes-128-gcm:{SS2022_PSK}".encode()).decode()
+        ss2022_multi_b64 = base64.b64encode(
+            f"2022-blake3-aes-128-gcm:{SS2022_IPSK}:{SS2022_UPSK}".encode()
+        ).decode()
 
         client_protocols = [
             ("ss-aes256", 21002, f"ss://{ss_aead_b64}@127.0.0.1:20002#ss-aes256"),
             ("ss-chacha20", 21003, f"ss://{ss_chacha_b64}@127.0.0.1:20003#ss-chacha20"),
+            ("ss-2022", 21012, f"ss://{ss2022_b64}@127.0.0.1:20012#ss-2022"),
+            ("ss-2022-multi", 21013, f"ss://{ss2022_multi_b64}@127.0.0.1:20013#ss-2022-multi"),
             ("vless-plain", 21004, f"vless://{UUID_STR}@127.0.0.1:20004?security=none#vless-plain"),
             (
                 "vless-tls-vision",
@@ -427,7 +448,7 @@ routing {{
         )
         client_procs = []
         try:
-            for p in [20001, 20002, 20003, 20004, 20005, 20006, 20007, 20009, 20010, 20011]:
+            for p in [20001, 20002, 20003, 20004, 20005, 20006, 20007, 20009, 20010, 20011, 20012, 20013]:
                 wait_port(p, timeout=15.0)
 
             # Spawn one lightweight client honk per protocol (routing all traffic to its node).

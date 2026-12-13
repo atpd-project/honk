@@ -39,11 +39,15 @@ pub async fn spawn(
         .tls_key
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("hysteria2 inbound requires tls_key"))?;
-    let password = Arc::<str>::from(
-        cfg.password
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("hysteria2 inbound requires password"))?,
+    let passwords: Arc<Vec<(String, String)>> = Arc::new(
+        cfg.effective_users()
+            .into_iter()
+            .map(|u| (u.name, u.credential))
+            .collect(),
     );
+    if passwords.is_empty() {
+        anyhow::bail!("hysteria2 inbound requires at least one password/user");
+    }
 
     let crypto = BoringQuicServerConfig::from_pem_files(cert_path, key_path, &[b"h3"])?;
     let mut transport = TransportConfig::default();
@@ -61,12 +65,12 @@ pub async fn spawn(
     Ok(tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             let router = Arc::clone(&router);
-            let password = Arc::clone(&password);
+            let passwords = Arc::clone(&passwords);
             let name = name.clone();
             tokio::spawn(async move {
                 match incoming.await {
                     Ok(conn) => {
-                        handle_connection(conn, password, name, router).await;
+                        handle_connection(conn, passwords, name, router).await;
                     }
                     Err(err) => {
                         debug!(inbound = %name, error = %err, "hysteria2 QUIC handshake failed");
@@ -79,7 +83,7 @@ pub async fn spawn(
 
 async fn handle_connection(
     conn: quinn::Connection,
-    password: Arc<str>,
+    passwords: Arc<Vec<(String, String)>>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
 ) {
@@ -119,11 +123,11 @@ async fn handle_connection(
     let bi_task = tokio::spawn(async move {
         while let Ok((send, recv)) = bi_conn.accept_bi().await {
             let auth = Arc::clone(&bi_auth);
-            let password = Arc::clone(&password);
+            let passwords = Arc::clone(&passwords);
             let router = Arc::clone(&bi_router);
             let name = bi_name.clone();
             tokio::spawn(async move {
-                handle_bi_stream(send, recv, peer, auth, &password, &name, router).await;
+                handle_bi_stream(send, recv, peer, auth, &passwords, &name, router).await;
             });
         }
     });
@@ -214,7 +218,7 @@ async fn handle_bi_stream(
     mut recv: quinn::RecvStream,
     peer: SocketAddr,
     authenticated: Arc<AtomicBool>,
-    password: &str,
+    passwords: &[(String, String)],
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
 ) {
@@ -223,7 +227,7 @@ async fn handle_bi_stream(
     };
     match frame_type {
         H3_FRAME_HEADERS => {
-            handle_auth_request(&mut send, &mut recv, authenticated, password).await;
+            handle_auth_request(&mut send, &mut recv, authenticated, passwords).await;
         }
         FRAME_TYPE_TCP_REQUEST if authenticated.load(Ordering::Acquire) => {
             handle_tcp_request(send, recv, peer, inbound_name, router).await;
@@ -236,7 +240,7 @@ async fn handle_auth_request(
     send: &mut quinn::SendStream,
     recv: &mut quinn::RecvStream,
     authenticated: Arc<AtomicBool>,
-    password: &str,
+    passwords: &[(String, String)],
 ) {
     let Ok(len) = read_varint_stream(recv).await else {
         return;
@@ -257,10 +261,19 @@ async fn handle_auth_request(
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     };
-    let authed = get(":method") == Some("POST")
-        && get(":path") == Some("/auth")
-        && get("hysteria-auth") == Some(password);
-    if authed {
+    let authed_user = if get(":method") == Some("POST") && get(":path") == Some("/auth") {
+        get("hysteria-auth").and_then(|presented| {
+            passwords
+                .iter()
+                .find(|(_, expected)| expected == presented)
+                .map(|(name, _)| name.as_str())
+        })
+    } else {
+        None
+    };
+    let authed = authed_user.is_some();
+    if let Some(user_name) = authed_user {
+        debug!(user = user_name, "hysteria2 user authenticated");
         authenticated.store(true, Ordering::Release);
     }
     let status = if authed { "233" } else { "404" };

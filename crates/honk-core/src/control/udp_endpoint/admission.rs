@@ -1,8 +1,8 @@
 use super::*;
 
-/// At most 64 datagrams, including the initializer's first packet, may be
+/// At most 256 datagrams, including the initializer's first packet, may be
 /// retained for one flow.
-pub(super) const FLOW_QUEUE_CAPACITY: usize = 64;
+pub(super) const FLOW_QUEUE_CAPACITY: usize = 256;
 /// All retained payload bytes across UDP flows are bounded exactly by permits.
 pub(super) const GLOBAL_PAYLOAD_CAPACITY: usize = 8 * 1024 * 1024;
 

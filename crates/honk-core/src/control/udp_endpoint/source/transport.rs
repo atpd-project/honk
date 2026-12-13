@@ -91,6 +91,39 @@ impl SourceTransport {
         }
     }
 
+    pub(super) fn supports_send_batch(&self) -> bool {
+        match self {
+            Self::Shared(transport) => transport.supports_send_batch(),
+            #[cfg(feature = "rprx")]
+            Self::Vless(_) => false,
+            Self::Hysteria2(_) | Self::Tuic(_) => false,
+        }
+    }
+
+    pub(super) async fn send_to_batch(
+        &self,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        datagrams: &[&[u8]],
+    ) -> io::Result<usize> {
+        match self {
+            Self::Shared(transport) => {
+                transport
+                    .send_to_batch(target, target_domain, datagrams)
+                    .await
+            }
+            #[cfg(feature = "rprx")]
+            Self::Vless(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "batch send not supported for VLESS",
+            )),
+            Self::Hysteria2(_) | Self::Tuic(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "batch send not supported for QUIC",
+            )),
+        }
+    }
+
     pub(super) async fn send_to(
         &self,
         target: SocketAddr,

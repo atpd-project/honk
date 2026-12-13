@@ -659,6 +659,57 @@ impl SourceEndpoint {
         result.map(|()| started_at)
     }
 
+    pub(super) fn supports_send_batch(&self) -> bool {
+        self.owner.transport.supports_send_batch()
+    }
+
+    pub(super) async fn send_batch(&self, datagrams: &[&[u8]]) -> io::Result<usize> {
+        let _send = self.owner.send_gate.lock().await;
+        let reusable = match &self.owner.transport {
+            #[cfg(feature = "rprx")]
+            SourceTransport::Vless(transport) => transport.source_send_usable().await,
+            SourceTransport::Hysteria2(_) | SourceTransport::Tuic(_) => true,
+            SourceTransport::Shared(transport) => !transport.frame_stream_torn(),
+        };
+        let mut active = {
+            let mut state = self.owner.state.lock();
+            if self.retired.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "UDP flow retired before source send",
+                ));
+            }
+            if state.retirement.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "UDP source retired before send",
+                ));
+            }
+            if reusable {
+                state.intentional_sender = 0;
+            }
+            state.active_sender = self.view;
+            ActiveSourceSend {
+                owner: &self.owner,
+                view: self.view,
+                clear_intent: false,
+            }
+        };
+        self.owner.begin_receive();
+        let result = self
+            .owner
+            .transport
+            .send_to_batch(self.target, self.target_domain.as_deref(), datagrams)
+            .await;
+        if result.is_ok() {
+            active.clear_intent = true;
+            self.owner.note_sent();
+        } else if let Err(error) = &result {
+            active.clear_intent = !self.owner.handle_transport_error(error);
+        }
+        result
+    }
+
     pub(super) fn send_timeout(&self) -> Duration {
         #[cfg(test)]
         {
@@ -759,7 +810,8 @@ async fn run_source_receiver(pool: Arc<UdpEndpointPool>, owner: Arc<SourceOwner>
         }
     }
 
-    let reply_idle_timeout = tokio::time::sleep(REPLY_IDLE_TIMEOUT);
+    let mut last_timer_reset = tokio::time::Instant::now();
+    let reply_idle_timeout = tokio::time::sleep_until(last_timer_reset + REPLY_IDLE_TIMEOUT);
     tokio::pin!(reply_idle_timeout);
     // Created before the first readiness check and kept across packets: a retirement
     // that publishes `ready = false` and then notifies is seen by the flag or the
@@ -783,21 +835,25 @@ async fn run_source_receiver(pool: Arc<UdpEndpointPool>, owner: Arc<SourceOwner>
                         return;
                     }
                 };
+                let mut reset_idle = false;
                 match deliver_source_reply(&pool, &owner, peer, &buf[..len]).await {
                     SourceReplyDisposition::Delivered if owner.is_ready() => {
                         owner.report_available();
-                        reply_idle_timeout
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + REPLY_IDLE_TIMEOUT);
+                        reset_idle = true;
                     }
                     SourceReplyDisposition::Observed if owner.is_ready() => {
                         owner.note_reply();
-                        reply_idle_timeout
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + REPLY_IDLE_TIMEOUT);
+                        reset_idle = true;
                     }
                     SourceReplyDisposition::Delivered | SourceReplyDisposition::Observed => {}
                     SourceReplyDisposition::Drop => {}
+                }
+                if reset_idle {
+                    let now = tokio::time::Instant::now();
+                    if now.saturating_duration_since(last_timer_reset) >= Duration::from_secs(1) {
+                        last_timer_reset = now;
+                        reply_idle_timeout.as_mut().reset(now + REPLY_IDLE_TIMEOUT);
+                    }
                 }
             }
             _ = reply_idle_timeout.as_mut() => {

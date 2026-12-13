@@ -311,7 +311,7 @@ pub fn first_reply_metric_hot_batch(iterations: usize) {
     }
 }
 
-/// Prepared fixture for filling the exact 64-datagram bound and dropping newest.
+/// Prepared fixture for filling the exact 256-datagram bound and dropping newest.
 #[doc(hidden)]
 pub struct QueueSaturationBenchmark(QueuedBatch);
 

@@ -507,6 +507,8 @@ def render_markdown(report: dict) -> str:
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("honk_bin", help="Path to honk.exe")
     ap.add_argument("--sing-box", default="", help="Optional path to sing-box.exe control group")

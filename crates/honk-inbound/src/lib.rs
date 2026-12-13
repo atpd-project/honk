@@ -160,7 +160,7 @@ where
             let b_any: Box<dyn Any> = Box::new(b);
             let is_tcp = b_any
                 .downcast_ref::<Box<dyn AsyncReadWrite>>()
-                .is_some_and(|inner| inner.as_any().is::<TcpStream>());
+                .is_some_and(|inner| (**inner).as_any().is::<TcpStream>());
             if is_tcp {
                 let tcp_a = *(Box::new(a) as Box<dyn Any>)
                     .downcast::<TcpStream>()
@@ -188,5 +188,22 @@ where
         tokio::io::copy_bidirectional_with_sizes(&mut a, &mut b, 256 * 1024, 256 * 1024).await
     {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod relay_downcast_tests {
+    use super::*;
+    use tokio::net::{TcpListener, TcpStream};
+
+    #[tokio::test]
+    async fn boxed_async_read_write_downcasts_inner_tcp_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (c, _) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let boxed: Box<dyn AsyncReadWrite> = Box::new(c.unwrap());
+        assert!((*boxed).as_any().is::<TcpStream>());
+        let tcp = boxed.into_any().downcast::<TcpStream>();
+        assert!(tcp.is_ok());
     }
 }

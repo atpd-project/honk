@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: "ghcr.io/atpd-project/honk-bench:alpine"
+      upstream_server:
+        description: Upstream proxy server engine ('honk' or 'shoes')
+        required: false
+        type: string
+        default: "honk"
       shoes_tag:
         description: Release tag of atpd-project/shoes (empty = use prebuilt /opt/bench/bin/shoes in image)
         required: false
@@ -207,7 +212,7 @@ jobs:
             echo "MEOW_BIN=" >> "$GITHUB_ENV"
           fi
 
-      - name: Build eBPF object and release honk-core
+      - name: Build eBPF object and release honk-core & honk server
         if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
@@ -215,11 +220,15 @@ jobs:
           if ldd --version 2>&1 | grep -qi musl; then
             cargo build --release --target x86_64-unknown-linux-musl -p honk-core --bin honk-core \
               --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
+            cargo build --release --target x86_64-unknown-linux-musl -p honk-wintun --bin honk
             mkdir -p target/release
             cp target/x86_64-unknown-linux-musl/release/honk-core target/release/honk-core
+            cp target/x86_64-unknown-linux-musl/release/honk target/release/honk-server
           else
             cargo build --release -p honk-core --bin honk-core \
               --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
+            cargo build --release -p honk-wintun --bin honk
+            cp target/release/honk target/release/honk-server
           fi
 
       - name: Prepare kernel networking & bpffs
@@ -244,10 +253,16 @@ jobs:
           if [[ -n "${MEOW_BIN:-}" ]]; then
             meow_flag=(--meow-bin "$MEOW_BIN")
           fi
+          upstream_flag=()
+          if [[ "${{ inputs.upstream_server }}" == "shoes" ]]; then
+            upstream_flag=(--shoes-bin "$SHOES_BIN")
+          else
+            upstream_flag=(--honk-server-bin "$PWD/target/release/honk-server")
+          fi
           python3 ci/stress-compare.py \
             --honk-bin "$PWD/target/release/honk-core" \
             --singbox-bin "$SING_BOX_BIN" \
-            --shoes-bin "$SHOES_BIN" \
+            "${upstream_flag[@]}" \
             "${meow_flag[@]}" \
             --out-dir "$PWD/target/stress-compare" \
             --duration "${{ inputs.duration }}" \

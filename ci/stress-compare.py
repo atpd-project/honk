@@ -376,6 +376,7 @@ def start_upstream_services(
     workdir: Path,
     singbox_bin: str,
     shoes_bin: str = "",
+    honk_server_bin: str = "",
 ) -> list[subprocess.Popen[str]]:
     procs: list[subprocess.Popen[str]] = []
     os.chmod(workdir, 0o755)
@@ -440,7 +441,61 @@ http {{
     ))
 
     cert, key = generate_tls_cert(workdir)
-    if shoes_bin:
+    if honk_server_bin:
+        honk_srv_cfg = workdir / "honk_upstream_server.dae"
+        honk_srv_cfg.write_text(
+            f"global {{\n"
+            f"    log_level: warn\n"
+            f"}}\n"
+            f"inbound {{\n"
+            f"    in_vless_tls {{\n"
+            f"        type: 'vless'\n"
+            f"        listen: '{UPSTREAM_IP}:{VLESS_PORT}'\n"
+            f"        uuid: '{VLESS_UUID}'\n"
+            f"        tls_cert: '{cert}'\n"
+            f"        tls_key: '{key}'\n"
+            f"    }}\n"
+            f"    in_ss {{\n"
+            f"        type: 'ss'\n"
+            f"        listen: '{UPSTREAM_IP}:{SS_PORT}'\n"
+            f"        cipher: '{SS_METHOD}'\n"
+            f"        password: '{SS_PASSWORD}'\n"
+            f"        udp: true\n"
+            f"    }}\n"
+            f"    in_snell_v6 {{\n"
+            f"        type: 'snell'\n"
+            f"        listen: '{UPSTREAM_IP}:{SNELL_PORT}'\n"
+            f"        password: '{SNELL_PSK}'\n"
+            f"        version: 6\n"
+            f"        snell_mode: 'default'\n"
+            f"        udp: true\n"
+            f"    }}\n"
+            f"    in_vless_vision {{\n"
+            f"        type: 'vless'\n"
+            f"        listen: '{UPSTREAM_IP}:{VLESS_VISION_PORT}'\n"
+            f"        uuid: '{VLESS_UUID}'\n"
+            f"        flow: 'xtls-rprx-vision'\n"
+            f"        tls_cert: '{cert}'\n"
+            f"        tls_key: '{key}'\n"
+            f"    }}\n"
+            f"    in_hy2 {{\n"
+            f"        type: 'hysteria2'\n"
+            f"        listen: '{UPSTREAM_IP}:{HY2_PORT}'\n"
+            f"        password: '{HY2_PASSWORD}'\n"
+            f"        tls_cert: '{cert}'\n"
+            f"        tls_key: '{key}'\n"
+            f"    }}\n"
+            f"}}\n"
+            f"routing {{\n"
+            f"    fallback: direct\n"
+            f"}}\n"
+        )
+        honk_srv_log = open(workdir / "upstream_honk.log", "w")
+        procs.append(subprocess.Popen(
+            ns_cmd("ns_upstream", [honk_server_bin, "--config", str(honk_srv_cfg)]),
+            stdout=honk_srv_log, stderr=subprocess.STDOUT, text=True,
+        ))
+    elif shoes_bin:
         shoes_cfg = workdir / "shoes_upstream_server.yaml"
         shoes_cfg.write_text(
             f'- address: "{UPSTREAM_IP}:{VLESS_PORT}"\n'
@@ -600,7 +655,11 @@ http {{
             break
         time.sleep(0.2)
     else:
-        log_path = workdir / ("upstream_shoes.log" if shoes_bin else "upstream_sb.log")
+        log_path = workdir / (
+            "upstream_honk.log"
+            if honk_server_bin
+            else ("upstream_shoes.log" if shoes_bin else "upstream_sb.log")
+        )
         tail = log_path.read_text(errors="replace")[-2000:] if log_path.exists() else ""
         raise RuntimeError(f"Upstream bench services failed to become ready in ns_upstream:\n{tail}")
     return procs
@@ -1961,6 +2020,7 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--honk-bin", required=True)
+    ap.add_argument("--honk-server-bin", default="")
     ap.add_argument("--singbox-bin", required=True)
     ap.add_argument("--shoes-bin", default="")
     ap.add_argument("--meow-bin", default="")
@@ -1979,7 +2039,9 @@ def main() -> int:
     upstream_procs: list[subprocess.Popen[str]] = []
     try:
         setup_namespaces()
-        upstream_procs = start_upstream_services(workdir, args.singbox_bin, args.shoes_bin)
+        upstream_procs = start_upstream_services(
+            workdir, args.singbox_bin, args.shoes_bin, args.honk_server_bin
+        )
 
         plan: list[tuple[str, str, str, str, bool]] = [
             ("honk_direct", "honk", "ebpf", "direct", True),

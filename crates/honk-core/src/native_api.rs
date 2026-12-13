@@ -16,6 +16,7 @@ mod handlers;
 mod hashed_asset;
 pub(crate) mod logs;
 mod management;
+mod mcp;
 pub(crate) mod observation;
 pub(crate) mod offline;
 pub(crate) mod operations;
@@ -106,7 +107,7 @@ struct ConnectionRateSampler {
 impl ConnectionRateSampler {
     fn sample(&mut self, tracker: &ConnectionTracker, now: Instant) {
         let mut current_bytes = HashMap::new();
-        tracker.visit(|entry| {
+        tracker.visit(|entry, _| {
             current_bytes.insert(
                 entry.id.clone(),
                 (
@@ -340,7 +341,7 @@ impl Peer {
 }
 
 pub fn router(state: Arc<NativeState>) -> Router {
-    let router = handlers::routes();
+    let router = handlers::routes().route("/mcp", mcp::route());
     let router = if state.settings.ui.is_empty() {
         router.fallback(not_found)
     } else {
@@ -585,7 +586,12 @@ impl Ord for Candidate {
     }
 }
 
-fn connection(state: &NativeState, entry: &ConnectionEntry, full: bool) -> Connection {
+fn connection(
+    state: &NativeState,
+    entry: &ConnectionEntry,
+    uid: Option<u32>,
+    full: bool,
+) -> Connection {
     let evidence = entry
         .native_flow_id
         .as_deref()
@@ -596,6 +602,7 @@ fn connection(state: &NativeState, entry: &ConnectionEntry, full: bool) -> Conne
         flow_id: entry.native_flow_id.clone(),
         pname: entry.process.clone(),
         process_path: entry.process_path.clone(),
+        uid,
         state: "active",
         src: full.then(|| entry.source.clone()),
         dst: full.then(|| entry.destination.clone()),
@@ -664,7 +671,7 @@ fn snapshot_connections_json(
     let mut total_tcp = 0;
     let mut total_udp = 0;
     let mut selected: BinaryHeap<Candidate> = BinaryHeap::with_capacity(filter.limit);
-    state.tracker.visit(|entry| {
+    state.tracker.visit(|entry, uid| {
         let tcp = match entry.network.as_str() {
             "tcp" => true,
             "udp" => false,
@@ -699,7 +706,7 @@ fn snapshot_connections_json(
         selected.push(Candidate {
             observed: entry.start_time,
             tcp,
-            value: connection(state, entry, filter.full),
+            value: connection(state, entry, uid, filter.full),
         });
     });
     let truncated = total_tcp + total_udp > selected.len() as u64;

@@ -8,6 +8,7 @@ members = [
     "crates/honk-outbound",
     "crates/honk-tailscale",
     "crates/honk-core",
+    "crates/honk-mcp",
     "crates/honk-tool",
 ]
 exclude = ["crates/honk-ebpf", "fuzz"]

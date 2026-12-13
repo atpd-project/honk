@@ -15,7 +15,8 @@ use honk_config::types::NodeProtocol;
 use honk_inbound::{EndpointServer, InboundMeta, InboundRouter, InboundServer, TargetAddr};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport};
 use honk_wintun::{
-    FlowMeta, RouteDecision, StandaloneRuleEngine, WintunBridge, WintunConfig, lookup_process_name,
+    FlowMeta, RouteDecision, StandaloneRuleEngine, WintunBridge, WintunConfig,
+    collect_bypass_server_ips, lookup_process_name,
 };
 use tokio::net::{TcpStream, UdpSocket};
 use tracing::info;
@@ -42,6 +43,9 @@ struct Cli {
     /// Wintun adapter IPv4 address.
     #[arg(long, default_value = "198.18.0.1")]
     tun_ip: Ipv4Addr,
+    /// DNS server IPv4 address assigned to the Wintun adapter.
+    #[arg(long, default_value = "1.1.1.1")]
+    tun_dns: Ipv4Addr,
     /// Install default routes (0.0.0.0/1 and 128.0.0.0/1) onto the Wintun adapter.
     #[arg(long)]
     auto_route: bool,
@@ -231,10 +235,17 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let wintun_bridge = if cli.tun {
+        let bypass_ips = if cli.auto_route {
+            collect_bypass_server_ips(&cfg).await
+        } else {
+            Vec::new()
+        };
         let tun_cfg = WintunConfig {
             adapter_name: cli.tun_name,
             ipv4_addr: cli.tun_ip,
+            dns_server: Some(cli.tun_dns),
             auto_route: cli.auto_route,
+            bypass_ips,
             ..Default::default()
         };
         Some(WintunBridge::start(tun_cfg, Arc::clone(&router)).await?)

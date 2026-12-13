@@ -11,6 +11,7 @@ pub struct WintunConfig {
     pub dns_server: Option<Ipv4Addr>,
     pub mtu: u16,
     pub auto_route: bool,
+    pub bypass_ips: Vec<Ipv4Addr>,
 }
 
 impl Default for WintunConfig {
@@ -19,9 +20,10 @@ impl Default for WintunConfig {
             adapter_name: "honk".to_owned(),
             ipv4_addr: Ipv4Addr::new(198, 18, 0, 1),
             ipv4_prefix: 24,
-            dns_server: Some(Ipv4Addr::new(198, 18, 0, 2)),
+            dns_server: Some(Ipv4Addr::new(1, 1, 1, 1)),
             mtu: 1500,
             auto_route: false,
+            bypass_ips: Vec::new(),
         }
     }
 }
@@ -30,7 +32,6 @@ impl Default for WintunConfig {
 mod platform {
     use std::collections::HashMap;
     use std::net::{IpAddr, SocketAddr};
-    use std::process::Command;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -45,10 +46,11 @@ mod platform {
     use parking_lot::Mutex;
     use tokio::sync::mpsc;
     use tokio::task::JoinHandle;
-    use tracing::{debug, info, warn};
+    use tracing::{debug, info};
 
     use super::WintunConfig;
     use crate::dll::resolve_wintun_dll_path;
+    use crate::route::RouteGuard;
 
     struct WintunSink {
         session: Arc<wintun::Session>,
@@ -71,6 +73,7 @@ mod platform {
         session: Arc<wintun::Session>,
         netstack: Arc<ShardedNetstack>,
         tasks: Vec<JoinHandle<()>>,
+        route_guard: RouteGuard,
         _adapter: Arc<wintun::Adapter>,
     }
 
@@ -88,7 +91,15 @@ mod platform {
             };
             let session = Arc::new(adapter.start_session(wintun::MAX_RING_CAPACITY)?);
 
-            configure_interface(&cfg);
+            let route_guard = RouteGuard::apply(
+                &cfg.adapter_name,
+                cfg.ipv4_addr,
+                cfg.ipv4_prefix,
+                cfg.mtu,
+                cfg.dns_server,
+                cfg.auto_route,
+                &cfg.bypass_ips,
+            )?;
 
             let (tcp_tx, mut tcp_rx) = mpsc::channel::<InboundTcpConn>(256);
             let (udp_tx, mut udp_rx) = mpsc::channel::<InboundUdpPacket>(512);
@@ -224,11 +235,13 @@ mod platform {
                 session,
                 netstack,
                 tasks: vec![rx_task, tcp_task, udp_task],
+                route_guard,
                 _adapter: adapter,
             })
         }
 
         pub async fn shutdown(mut self) {
+            self.route_guard.cleanup();
             self.shutdown.store(true, Ordering::Release);
             let _ = self.session.shutdown();
             for t in self.tasks.drain(..) {
@@ -236,74 +249,6 @@ mod platform {
             }
             self.netstack.shutdown().await;
         }
-    }
-
-    fn configure_interface(cfg: &WintunConfig) {
-        let mask = prefix_to_ipv4_mask(cfg.ipv4_prefix);
-        let addr_str = cfg.ipv4_addr.to_string();
-        let status = Command::new("netsh")
-            .args([
-                "interface",
-                "ip",
-                "set",
-                "address",
-                &format!("name={}", cfg.adapter_name),
-                "source=static",
-                &format!("addr={addr_str}"),
-                &format!("mask={mask}"),
-            ])
-            .status();
-        if let Err(err) = status {
-            warn!(error = %err, "failed to configure Wintun IPv4 address via netsh");
-        }
-        if let Some(dns) = cfg.dns_server {
-            let _ = Command::new("netsh")
-                .args([
-                    "interface",
-                    "ip",
-                    "set",
-                    "dns",
-                    &format!("name={}", cfg.adapter_name),
-                    "source=static",
-                    &format!("addr={dns}"),
-                ])
-                .status();
-        }
-        if cfg.auto_route {
-            let _ = Command::new("netsh")
-                .args([
-                    "interface",
-                    "ipv4",
-                    "add",
-                    "route",
-                    "0.0.0.0/1",
-                    &cfg.adapter_name,
-                    &addr_str,
-                    "metric=1",
-                ])
-                .status();
-            let _ = Command::new("netsh")
-                .args([
-                    "interface",
-                    "ipv4",
-                    "add",
-                    "route",
-                    "128.0.0.0/1",
-                    &cfg.adapter_name,
-                    &addr_str,
-                    "metric=1",
-                ])
-                .status();
-        }
-    }
-
-    fn prefix_to_ipv4_mask(prefix: u8) -> std::net::Ipv4Addr {
-        let bits: u32 = if prefix == 0 {
-            0
-        } else {
-            !0u32 << (32 - prefix.min(32))
-        };
-        std::net::Ipv4Addr::from(bits)
     }
 
     fn encode_l3_udp(src: SocketAddr, dst: SocketAddr, payload: &[u8]) -> Option<Vec<u8>> {

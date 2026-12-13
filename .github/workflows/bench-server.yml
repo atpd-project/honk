@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: write
+  packages: read
 
 concurrency:
   group: bench-server-${{ github.ref }}
@@ -43,6 +44,7 @@ jobs:
       - name: Extract sing-box & meow-rs control-group binaries from bench image
         run: |
           set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker pull ghcr.io/atpd-project/honk-bench:alpine
           cid=$(docker create ghcr.io/atpd-project/honk-bench:alpine)
           docker cp "${cid}:/opt/bench/bin/sing-box" ./sing-box

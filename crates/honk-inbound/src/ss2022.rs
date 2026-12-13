@@ -449,99 +449,101 @@ async fn run_udp_loop(
         let payload = &plain[addr_start + addr_consumed..];
 
         let map_key = (peer, target.clone());
-        let transport = {
-            let mut map = sessions.lock();
-            if let Some(entry) = map.get(&map_key) {
+        let existing = {
+            let map = sessions.lock();
+            map.get(&map_key).map(|entry| {
                 *entry.last_active.lock() = Instant::now();
                 Arc::clone(&entry.transport)
-            } else {
-                drop(map);
-                let meta = InboundMeta {
-                    inbound_name: inbound_name.clone(),
-                    protocol: "ss-2022-udp",
-                    src_addr: peer,
-                };
-                let Ok(t) = router.open_udp(&meta, &target).await else {
-                    continue;
-                };
-                let reply_t = Arc::clone(&t);
-                let reply_sock = Arc::clone(&sock);
-                let reply_server_psk = key.server_psk.clone();
-                let reply_user_psk = user_psk.to_vec();
-                let reply_cipher = key.cipher;
-                let client_sid: [u8; 8] = client_session_id.try_into().unwrap();
-                let last_active = Arc::new(Mutex::new(Instant::now()));
-                let reply_active = Arc::clone(&last_active);
-                let reply_task = tokio::spawn(async move {
-                    let mut srv_sid = [0u8; 8];
-                    rand::rng().fill(&mut srv_sid);
-                    let srv_subkey = derive_subkey(
-                        "shadowsocks 2022 session subkey",
-                        &reply_user_psk,
-                        &srv_sid,
-                        reply_cipher.key_len(),
-                    );
-                    let Ok(srv_aead) =
-                        AeadCtx::new_default_tag(&reply_cipher.boring_alg(), &srv_subkey)
-                    else {
-                        return;
-                    };
-                    let mut pkt_id = 0u64;
-                    let mut rbuf = vec![0u8; 65535];
-                    while let Ok((rn, src_addr)) = reply_t.recv_packet(&mut rbuf).await {
-                        *reply_active.lock() = Instant::now();
-                        let mut sep = [0u8; 16];
-                        sep[..8].copy_from_slice(&srv_sid);
-                        sep[8..16].copy_from_slice(&pkt_id.to_be_bytes());
-                        pkt_id = pkt_id.wrapping_add(1);
-                        let resp_nonce: [u8; 12] = sep[4..16].try_into().unwrap();
-
-                        let mut body = Vec::with_capacity(19 + 32 + rn);
-                        body.push(HEADER_TYPE_SERVER);
-                        body.extend_from_slice(&unix_timestamp().to_be_bytes());
-                        body.extend_from_slice(&client_sid);
-                        body.extend_from_slice(&0u16.to_be_bytes()); // pad_len = 0
-                        encode_socket_addr(src_addr, &mut body);
-                        body.extend_from_slice(&rbuf[..rn]);
-
-                        let body_len = body.len();
-                        let mut enc_body = Vec::with_capacity(body_len + TAG_LEN);
-                        enc_body.extend_from_slice(&body);
-                        enc_body.resize(body_len + TAG_LEN, 0);
-                        let (pt, tag) = enc_body.split_at_mut(body_len);
-                        if srv_aead.seal_in_place(&resp_nonce, pt, tag, b"").is_err() {
-                            continue;
-                        }
-                        if aes_ecb_encrypt(&reply_server_psk, &mut sep).is_err() {
-                            continue;
-                        }
-                        let mut packet = Vec::with_capacity(16 + enc_body.len());
-                        packet.extend_from_slice(&sep);
-                        packet.extend_from_slice(&enc_body);
-                        let _ = reply_sock.send_to(&packet, peer).await;
-                    }
-                });
-                let mut map = sessions.lock();
-                if map.len() > 2048 {
-                    let cutoff = Instant::now() - Duration::from_secs(60);
-                    map.retain(|_, v| {
-                        let alive = *v.last_active.lock() > cutoff;
-                        if !alive {
-                            v.reply_task.abort();
-                        }
-                        alive
-                    });
-                }
-                map.insert(
-                    map_key,
-                    UdpSession {
-                        transport: Arc::clone(&t),
-                        last_active,
-                        reply_task,
-                    },
+            })
+        };
+        let transport = if let Some(t) = existing {
+            t
+        } else {
+            let meta = InboundMeta {
+                inbound_name: inbound_name.clone(),
+                protocol: "ss-2022-udp",
+                src_addr: peer,
+            };
+            let Ok(t) = router.open_udp(&meta, &target).await else {
+                continue;
+            };
+            let reply_t = Arc::clone(&t);
+            let reply_sock = Arc::clone(&sock);
+            let reply_server_psk = key.server_psk.clone();
+            let reply_user_psk = user_psk.to_vec();
+            let reply_cipher = key.cipher;
+            let client_sid: [u8; 8] = client_session_id.try_into().unwrap();
+            let last_active = Arc::new(Mutex::new(Instant::now()));
+            let reply_active = Arc::clone(&last_active);
+            let reply_task = tokio::spawn(async move {
+                let mut srv_sid = [0u8; 8];
+                rand::rng().fill(&mut srv_sid);
+                let srv_subkey = derive_subkey(
+                    "shadowsocks 2022 session subkey",
+                    &reply_user_psk,
+                    &srv_sid,
+                    reply_cipher.key_len(),
                 );
-                t
+                let Ok(srv_aead) =
+                    AeadCtx::new_default_tag(&reply_cipher.boring_alg(), &srv_subkey)
+                else {
+                    return;
+                };
+                let mut pkt_id = 0u64;
+                let mut rbuf = vec![0u8; 65535];
+                while let Ok((rn, src_addr)) = reply_t.recv_packet(&mut rbuf).await {
+                    *reply_active.lock() = Instant::now();
+                    let mut sep = [0u8; 16];
+                    sep[..8].copy_from_slice(&srv_sid);
+                    sep[8..16].copy_from_slice(&pkt_id.to_be_bytes());
+                    pkt_id = pkt_id.wrapping_add(1);
+                    let resp_nonce: [u8; 12] = sep[4..16].try_into().unwrap();
+
+                    let mut body = Vec::with_capacity(19 + 32 + rn);
+                    body.push(HEADER_TYPE_SERVER);
+                    body.extend_from_slice(&unix_timestamp().to_be_bytes());
+                    body.extend_from_slice(&client_sid);
+                    body.extend_from_slice(&0u16.to_be_bytes()); // pad_len = 0
+                    encode_socket_addr(src_addr, &mut body);
+                    body.extend_from_slice(&rbuf[..rn]);
+
+                    let body_len = body.len();
+                    let mut enc_body = Vec::with_capacity(body_len + TAG_LEN);
+                    enc_body.extend_from_slice(&body);
+                    enc_body.resize(body_len + TAG_LEN, 0);
+                    let (pt, tag) = enc_body.split_at_mut(body_len);
+                    if srv_aead.seal_in_place(&resp_nonce, pt, tag, b"").is_err() {
+                        continue;
+                    }
+                    if aes_ecb_encrypt(&reply_server_psk, &mut sep).is_err() {
+                        continue;
+                    }
+                    let mut packet = Vec::with_capacity(16 + enc_body.len());
+                    packet.extend_from_slice(&sep);
+                    packet.extend_from_slice(&enc_body);
+                    let _ = reply_sock.send_to(&packet, peer).await;
+                }
+            });
+            let mut map = sessions.lock();
+            if map.len() > 2048 {
+                let cutoff = Instant::now() - Duration::from_secs(60);
+                map.retain(|_, v| {
+                    let alive = *v.last_active.lock() > cutoff;
+                    if !alive {
+                        v.reply_task.abort();
+                    }
+                    alive
+                });
             }
+            map.insert(
+                map_key,
+                UdpSession {
+                    transport: Arc::clone(&t),
+                    last_active,
+                    reply_task,
+                },
+            );
+            t
         };
         let _ = transport.send_packet(payload).await;
     }

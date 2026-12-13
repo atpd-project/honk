@@ -318,11 +318,11 @@ inbound {{
         cipher: 'aes-256-gcm'
         password: '{SS_PASS}'
     }}
-    in_ss_2022 {{
+    in_ss_chacha {{
         type: 'ss'
         listen: '127.0.0.1:20003'
-        cipher: '2022-blake3-aes-128-gcm'
-        password: '{SS2022_PSK}'
+        cipher: 'chacha20-ietf-poly1305'
+        password: '{SS_PASS}'
     }}
     in_vless_plain {{
         type: 'vless'
@@ -388,11 +388,11 @@ routing {{
             )
 
         ss_aead_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
-        ss_2022_b64 = base64.b64encode(f"2022-blake3-aes-128-gcm:{SS2022_PSK}".encode()).decode()
+        ss_chacha_b64 = base64.b64encode(f"chacha20-ietf-poly1305:{SS_PASS}".encode()).decode()
 
         client_protocols = [
-            ("ss-aead", 21002, f"ss://{ss_aead_b64}@127.0.0.1:20002#ss-aead"),
-            ("ss-2022", 21003, f"ss://{ss_2022_b64}@127.0.0.1:20003#ss-2022"),
+            ("ss-aes256", 21002, f"ss://{ss_aead_b64}@127.0.0.1:20002#ss-aes256"),
+            ("ss-chacha20", 21003, f"ss://{ss_chacha_b64}@127.0.0.1:20003#ss-chacha20"),
             ("vless-plain", 21004, f"vless://{UUID_STR}@127.0.0.1:20004?security=none#vless-plain"),
             (
                 "vless-tls-vision",

@@ -23,7 +23,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   LINUX_FEATURES: ebpf,native-api,clash-api,rprx,jemalloc,server
-  ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale,server
 
 jobs:
   build-ebpf:
@@ -260,7 +259,7 @@ jobs:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
-      HONK_ANDROID_FEATURES: ${{ env.ANDROID_FEATURES }}
+      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale,server
       CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@v4

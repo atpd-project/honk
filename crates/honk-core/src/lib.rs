@@ -25,6 +25,8 @@ pub(crate) mod degradations;
 pub mod dns;
 pub(crate) mod download_route;
 pub mod ebpf;
+#[cfg(feature = "server")]
+pub mod inbound;
 mod logging;
 mod marked_http;
 pub mod mode;
@@ -1838,6 +1840,25 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // startup traffic router snapshot after that runtime retires.
     drop(dns_upstream_pool);
 
+    #[cfg(feature = "server")]
+    let inbound_server = {
+        let config_handle = control_plane.config_handle();
+        let inbounds = config_handle.read().await.inbounds.clone();
+        if inbounds.is_empty() {
+            None
+        } else {
+            let shared_outbounds = download_route::SharedOutbounds {
+                router: control_plane.traffic_router(),
+                config: Arc::clone(&config_handle),
+                group_manager: control_plane.group_manager(),
+                proxy_registry: control_plane.proxy_registry(),
+                runtime_registry: control_plane.runtime_registry(),
+            };
+            let router = Arc::new(inbound::CoreInboundRouter::new(shared_outbounds));
+            Some(honk_inbound::InboundServer::start(&inbounds, router).await?)
+        }
+    };
+
     #[cfg(feature = "clash-api")]
     let clash_cfg = control_plane
         .config_handle()
@@ -2139,6 +2160,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let _ = sig_handle.await;
     let _ = sighup_handle.await;
     let subscription_result = subscription_supervisor.shutdown().await;
+    #[cfg(feature = "server")]
+    if let Some(server) = inbound_server {
+        server.shutdown();
+    }
     #[cfg(feature = "tailscale")]
     if let Some(manager) = &tailscale_manager {
         manager.shutdown().await;

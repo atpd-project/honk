@@ -1,0 +1,199 @@
+//! Bridges `honk-inbound` server listeners into `honk-core`'s routing & outbound stack.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
+use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, UdpSocketTransport};
+use honk_outbound::runtime::EphemeralRuntimeGuard;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpStream, UdpSocket};
+
+use crate::download_route::{Route, SharedOutbounds};
+
+/// Routes accepted inbound connections through `honk-core`'s `Router`,
+/// `GroupManager`, and `ProxyRegistry`.
+pub struct CoreInboundRouter {
+    outbounds: SharedOutbounds,
+}
+
+impl CoreInboundRouter {
+    pub(crate) fn new(outbounds: SharedOutbounds) -> Self {
+        Self { outbounds }
+    }
+}
+
+struct GuardedStream {
+    inner: Box<dyn AsyncReadWrite>,
+    _guard: Option<EphemeralRuntimeGuard>,
+}
+
+impl std::fmt::Debug for GuardedStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuardedStream").finish_non_exhaustive()
+    }
+}
+
+impl AsyncRead for GuardedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(self.inner.as_mut()).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for GuardedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.inner.as_mut()).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.inner.as_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.inner.as_mut()).poll_shutdown(cx)
+    }
+}
+
+#[async_trait]
+impl InboundRouter for CoreInboundRouter {
+    async fn open_tcp(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+    ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        let host = target.host_string();
+        let port = target.port();
+        let decision = self
+            .outbounds
+            .outbounds()
+            .decide(
+                None,
+                "inbound",
+                &meta.inbound_name,
+                (&host, port),
+                None,
+                None,
+            )
+            .await
+            .map_err(io::Error::other)?;
+
+        match decision.route {
+            Route::Block => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "blocked by routing rule",
+            )),
+            Route::Direct { .. } => {
+                let stream = match target {
+                    TargetAddr::Ip(addr) => TcpStream::connect(*addr).await?,
+                    TargetAddr::Domain(domain, p) => {
+                        TcpStream::connect((domain.as_str(), *p)).await?
+                    }
+                };
+                let _ = stream.set_nodelay(true);
+                Ok(Box::new(stream))
+            }
+            Route::Proxy { proxy, .. } => {
+                let tunnel = proxy
+                    .tunnel(&self.outbounds.proxy_registry, (&host, port))
+                    .map_err(io::Error::other)?;
+                let (stream, guard) = tunnel.dial_with_guard().await.map_err(io::Error::other)?;
+                if guard.is_some() {
+                    Ok(Box::new(GuardedStream {
+                        inner: stream,
+                        _guard: guard,
+                    }))
+                } else {
+                    Ok(stream)
+                }
+            }
+        }
+    }
+
+    async fn open_udp(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+    ) -> io::Result<Arc<dyn PacketTransport>> {
+        let host = target.host_string();
+        let port = target.port();
+        let decision = self
+            .outbounds
+            .outbounds()
+            .decide(
+                None,
+                "inbound",
+                &meta.inbound_name,
+                (&host, port),
+                None,
+                None,
+            )
+            .await
+            .map_err(io::Error::other)?;
+
+        let resolved_addr = match target {
+            TargetAddr::Ip(addr) => *addr,
+            TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
+                .await?
+                .next()
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
+                })?,
+        };
+
+        match decision.route {
+            Route::Block => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "blocked by routing rule",
+            )),
+            Route::Direct { .. } => {
+                let bind_addr = match resolved_addr.ip() {
+                    IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+                    IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+                };
+                let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
+                Ok(Arc::new(UdpSocketTransport::new(sock, resolved_addr)))
+            }
+            Route::Proxy { proxy, .. } => {
+                let node = &proxy.target.node;
+                let entry = self
+                    .outbounds
+                    .proxy_registry
+                    .find(node.protocol())
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            format!("no outbound handler for {:?}", node.protocol()),
+                        )
+                    })?;
+                let domain_opt = match target {
+                    TargetAddr::Domain(d, _) => Some(d.as_str()),
+                    TargetAddr::Ip(_) => None,
+                };
+                let timeout = Duration::from_secs(10);
+                let packet = entry.packet.as_ref().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        format!("outbound {:?} does not support UDP", node.protocol()),
+                    )
+                })?;
+                packet
+                    .dial_udp_transport(node, resolved_addr, domain_opt, timeout)
+                    .await
+                    .map_err(io::Error::other)
+            }
+        }
+    }
+}

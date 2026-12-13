@@ -435,7 +435,7 @@ impl Tunnel<'_> {
         Ok(proxy?.stream)
     }
 
-    #[cfg(feature = "tailscale")]
+    #[cfg(any(feature = "tailscale", feature = "server"))]
     pub(crate) async fn dial_with_guard(
         mut self,
     ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<EphemeralRuntimeGuard>)> {

@@ -11,6 +11,7 @@ members = [
     "crates/honk-core",
     "crates/honk-mcp",
     "crates/honk-tool",
+    "crates/honk-wintun",
 ]
 exclude = ["crates/honk-ebpf", "fuzz"]
 

@@ -1,0 +1,35 @@
+[package]
+name = "honk-wintun"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Cross-platform honk standalone runner with single-binary embedded Wintun TUN for Windows"
+
+[lib]
+name = "honk_wintun"
+path = "src/lib.rs"
+
+[[bin]]
+name = "honk"
+path = "src/main.rs"
+
+[dependencies]
+honk-config.workspace = true
+honk-inbound.workspace = true
+honk-outbound = { workspace = true, features = ["rprx", "tailscale"] }
+honk-tailscale.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+clap.workspace = true
+parking_lot.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wintun = "0.5"

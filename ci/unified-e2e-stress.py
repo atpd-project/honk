@@ -453,78 +453,154 @@ def run_singbox_control_group(
         stdout=sb_log,
         stderr=subprocess.STDOUT,
     )
-    sb_clients = []
+    sb_client_proc = None
+    sb_client_log = None
     results = {}
     try:
         for p in [22002, 22003, 22004, 22005, 22006, 22007, 22012, 22013]:
             wait_port(p, timeout=10.0)
 
-        ss_aead_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
-        ss_chacha_b64 = base64.b64encode(f"chacha20-ietf-poly1305:{SS_PASS}".encode()).decode()
-        ss2022_b64 = base64.b64encode(f"2022-blake3-aes-128-gcm:{SS2022_PSK}".encode()).decode()
-        ss2022_multi_b64 = base64.b64encode(
-            f"2022-blake3-aes-128-gcm:{SS2022_IPSK}:{SS2022_UPSK}".encode()
-        ).decode()
-
         sb_protocols = [
-            ("ss-aes256", 23002, f"ss://{ss_aead_b64}@127.0.0.1:22002#sb-ss-aes256"),
-            ("ss-chacha20", 23003, f"ss://{ss_chacha_b64}@127.0.0.1:22003#sb-ss-chacha20"),
-            ("ss-2022", 23012, f"ss://{ss2022_b64}@127.0.0.1:22012#sb-ss-2022"),
-            ("ss-2022-multi", 23013, f"ss://{ss2022_multi_b64}@127.0.0.1:22013#sb-ss-2022-multi"),
-            ("vless-plain", 23004, f"vless://{UUID_STR}@127.0.0.1:22004?security=none#sb-vless-plain"),
-            (
-                "vless-tls-vision",
-                23005,
-                f"vless://{UUID_STR}@127.0.0.1:22005?security=tls&sni=localhost&allowInsecure=1&flow=xtls-rprx-vision#sb-vless-tls-vision",
-            ),
-            (
-                "vless-reality-vision",
-                23006,
-                f"vless://{UUID_STR}@127.0.0.1:22006?security=reality&sni=localhost&pbk={pub_b64}&sid={SHORT_ID}&flow=xtls-rprx-vision#sb-vless-reality-vision",
-            ),
-            (
-                "trojan-tls",
-                23007,
-                f"trojan://{TROJAN_PASS}@127.0.0.1:22007?sni=localhost&allowInsecure=1#sb-trojan-tls",
-            ),
-            (
-                "hysteria2",
-                23008,
-                f"hysteria2://{HY2_PASS}@127.0.0.1:22008?sni=localhost&insecure=1#sb-hysteria2",
-            ),
+            ("ss-aes256", 23002),
+            ("ss-chacha20", 23003),
+            ("ss-2022", 23012),
+            ("ss-2022-multi", 23013),
+            ("vless-plain", 23004),
+            ("vless-tls-vision", 23005),
+            ("vless-reality-vision", 23006),
+            ("trojan-tls", 23007),
+            ("hysteria2", 23008),
         ]
 
-        for name, cport, uri in sb_protocols:
-            cdae = os.path.join(workdir, f"sb_client_{name}.dae")
-            with open(cdae, "w") as f:
-                f.write(
-                    f"""
-global {{
-    log_level: warn
-}}
-node {{
-    target_node: '{uri}'
-}}
-inbound {{
-    local_in {{
-        type: 'mixed'
-        listen: '127.0.0.1:{cport}'
-    }}
-}}
-routing {{
-    fallback: target_node
-}}
-"""
-                )
-            clog = open(os.path.join(workdir, f"sb_client_{name}.log"), "w")
-            proc = subprocess.Popen(
-                [honk_bin, "--config", cdae],
-                stdout=clog,
-                stderr=subprocess.STDOUT,
-            )
-            sb_clients.append((proc, clog))
+        sb_client_cfg = {
+            "log": {"level": "error"},
+            "inbounds": [
+                {
+                    "type": "mixed",
+                    "tag": f"in-{name}",
+                    "listen": "127.0.0.1",
+                    "listen_port": cport,
+                }
+                for name, cport in sb_protocols
+            ],
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "out-ss-aes256",
+                    "server": "127.0.0.1",
+                    "server_port": 22002,
+                    "method": "aes-256-gcm",
+                    "password": SS_PASS,
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "out-ss-chacha20",
+                    "server": "127.0.0.1",
+                    "server_port": 22003,
+                    "method": "chacha20-ietf-poly1305",
+                    "password": SS_PASS,
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "out-ss-2022",
+                    "server": "127.0.0.1",
+                    "server_port": 22012,
+                    "method": "2022-blake3-aes-128-gcm",
+                    "password": SS2022_PSK,
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "out-ss-2022-multi",
+                    "server": "127.0.0.1",
+                    "server_port": 22013,
+                    "method": "2022-blake3-aes-128-gcm",
+                    "password": f"{SS2022_IPSK}:{SS2022_UPSK}",
+                },
+                {
+                    "type": "vless",
+                    "tag": "out-vless-plain",
+                    "server": "127.0.0.1",
+                    "server_port": 22004,
+                    "uuid": UUID_STR,
+                },
+                {
+                    "type": "vless",
+                    "tag": "out-vless-tls-vision",
+                    "server": "127.0.0.1",
+                    "server_port": 22005,
+                    "uuid": UUID_STR,
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "localhost",
+                        "insecure": True,
+                    },
+                },
+                {
+                    "type": "vless",
+                    "tag": "out-vless-reality-vision",
+                    "server": "127.0.0.1",
+                    "server_port": 22006,
+                    "uuid": UUID_STR,
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "localhost",
+                        "utls": {"enabled": True, "fingerprint": "chrome"},
+                        "reality": {
+                            "enabled": True,
+                            "public_key": pub_b64,
+                            "short_id": SHORT_ID,
+                        },
+                    },
+                },
+                {
+                    "type": "trojan",
+                    "tag": "out-trojan-tls",
+                    "server": "127.0.0.1",
+                    "server_port": 22007,
+                    "password": TROJAN_PASS,
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "localhost",
+                        "insecure": True,
+                    },
+                },
+                {
+                    "type": "hysteria2",
+                    "tag": "out-hysteria2",
+                    "server": "127.0.0.1",
+                    "server_port": 22008,
+                    "password": HY2_PASS,
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "localhost",
+                        "insecure": True,
+                    },
+                },
+            ],
+            "route": {
+                "rules": [
+                    {"inbound": [f"in-{name}"], "outbound": f"out-{name}"}
+                    for name, _ in sb_protocols
+                ]
+            },
+        }
+        sb_client_cfg_path = os.path.join(workdir, "singbox_client.json")
+        with open(sb_client_cfg_path, "w") as f:
+            json.dump(sb_client_cfg, f)
+
+        sb_client_log = open(os.path.join(workdir, "singbox_client.log"), "w")
+        sb_client_proc = subprocess.Popen(
+            [singbox_bin, "run", "-c", sb_client_cfg_path],
+            stdout=sb_client_log,
+            stderr=subprocess.STDOUT,
+        )
+        for _, cport in sb_protocols:
             wait_port(cport, timeout=10.0)
-            print(f"[bench-singbox] running {name}...", flush=True)
+
+        for name, cport in sb_protocols:
+            print(f"[bench-singbox] running {name} (sing-box client <-> sing-box server)...", flush=True)
             try:
                 results[name] = bench_protocol(f"sing-box/{name}", cport, bulk_mb=32, parallel_mb=16)
             except Exception as exc:
@@ -534,13 +610,18 @@ routing {{
         sb_log.flush()
         with open(os.path.join(workdir, "singbox_server.log")) as f:
             print("=== SING-BOX SERVER LOG ===\n" + f.read()[-2000:], file=sys.stderr)
+        if sb_client_log is not None:
+            sb_client_log.flush()
+            with open(os.path.join(workdir, "singbox_client.log")) as f:
+                print("=== SING-BOX CLIENT LOG ===\n" + f.read()[-2000:], file=sys.stderr)
         print(f"[bench-singbox] WARN control group error: {exc}", file=sys.stderr)
         return results
     finally:
         sb_proc.terminate()
-        for proc, clog in sb_clients:
-            proc.terminate()
-            clog.close()
+        if sb_client_proc is not None:
+            sb_client_proc.terminate()
+        if sb_client_log is not None:
+            sb_client_log.close()
         sb_log.close()
 
 
@@ -852,7 +933,7 @@ routing {{
 
             lines += [
                 "",
-                "### 2. Server Speed Comparison (`honk` vs `sing-box`, unified `honk` client)",
+                "### 2. End-to-End Speed Comparison (`honk↔honk` vs `sing-box↔sing-box`)",
                 "",
             ]
             if sb_results:

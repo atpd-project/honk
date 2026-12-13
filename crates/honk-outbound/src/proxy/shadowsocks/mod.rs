@@ -900,9 +900,9 @@ impl ShadowsocksHandler {
         let socks = addr::encode_address(target, target_domain)?;
 
         let crypto = if is_2022_method(method) {
-            SsUdpCrypto::V2022(Box::new(Ss2022UdpSession::new(Ss2022Method::new(
-                method, password,
-            )?)?))
+            SsUdpCrypto::V2022(tokio::sync::Mutex::new(Box::new(Ss2022UdpSession::new(
+                Ss2022Method::new(method, password)?,
+            )?)))
         } else {
             SsUdpCrypto::Legacy(LegacyUdpCrypto::new(method, password)?)
         };
@@ -942,7 +942,8 @@ impl ShadowsocksHandler {
         );
         Ok(SsUdpTransport {
             socket: outbound,
-            crypto: tokio::sync::Mutex::new(crypto),
+            crypto,
+            send_buf: tokio::sync::Mutex::new(Vec::new()),
             recv_buf: tokio::sync::Mutex::new(None),
             socks,
             target,
@@ -960,7 +961,8 @@ impl ShadowsocksHandler {
 /// authenticated inner address names the real remote peer.
 struct SsUdpTransport {
     socket: tokio::net::UdpSocket,
-    crypto: tokio::sync::Mutex<SsUdpCrypto>,
+    crypto: SsUdpCrypto,
+    send_buf: tokio::sync::Mutex<Vec<u8>>,
     recv_buf: tokio::sync::Mutex<Option<Vec<u8>>>,
     /// Pre-encoded address of the default `target`.
     socks: Vec<u8>,
@@ -1018,8 +1020,8 @@ fn encode_socks_addr(
 }
 
 impl SsUdpTransport {
-    /// The one send path of both trait entry points: seal under the shared
-    /// crypto state, release it, then send.
+    /// The one send path of both trait entry points: seal into the reusable
+    /// buffer (zero per-packet heap allocation for Legacy AEAD) and send.
     async fn send_sealed(
         &self,
         socks: &[u8],
@@ -1027,21 +1029,18 @@ impl SsUdpTransport {
         data: &[u8],
         admitted: Option<&AtomicBool>,
     ) -> std::io::Result<()> {
-        // The endpoint driver already serializes this flow's sends. Receive
-        // holds the shared cipher only for one decrypt, so awaiting that
-        // short critical section preserves datagrams without an unobservable
-        // overload drop or a per-packet task.
-        let mut crypto = self.crypto.lock().await;
-        let packet = crypto
-            .seal(socks, target_port, data)
+        let mut buf = self.send_buf.lock().await;
+        buf.clear();
+        self.crypto
+            .seal_into(socks, target_port, data, &mut buf)
+            .await
             .map_err(std::io::Error::other)?;
-        drop(crypto);
         let sent = self
             .socket
-            .send(&packet)
+            .send(&buf)
             .await
             .map_err(crate::proxy::send_size_refusal)?;
-        if sent != packet.len() {
+        if sent != buf.len() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WriteZero,
                 "partial Shadowsocks UDP datagram send",
@@ -1051,6 +1050,85 @@ impl SsUdpTransport {
             admitted.store(true, Ordering::Release);
         }
         Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    async fn send_sealed_batch(
+        &self,
+        socks: &[u8],
+        target_port: u16,
+        datagrams: &[&[u8]],
+    ) -> std::io::Result<usize> {
+        use std::os::fd::AsRawFd as _;
+
+        const MAX_BATCH: usize = 16;
+        let count = datagrams.len().min(MAX_BATCH);
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut buf = self.send_buf.lock().await;
+        buf.clear();
+        let mut spans = [(0usize, 0usize); MAX_BATCH];
+        for (i, data) in datagrams[..count].iter().enumerate() {
+            let start = buf.len();
+            self.crypto
+                .seal_into(socks, target_port, data, &mut buf)
+                .await
+                .map_err(std::io::Error::other)?;
+            spans[i] = (start, buf.len() - start);
+        }
+
+        let mut sent_total = 0usize;
+        while sent_total < count {
+            self.socket.writable().await?;
+            let remaining = count - sent_total;
+            match self.socket.try_io(tokio::io::Interest::WRITABLE, || {
+                let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
+                let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
+                let base = buf.as_ptr();
+                for i in 0..remaining {
+                    let (off, len) = spans[sent_total + i];
+                    iovs[i].iov_base = unsafe { base.add(off) as *mut libc::c_void };
+                    iovs[i].iov_len = len;
+                    msgs[i].msg_hdr.msg_iov = &mut iovs[i];
+                    msgs[i].msg_hdr.msg_iovlen = 1 as _;
+                }
+                let n = unsafe {
+                    libc::sendmmsg(
+                        self.socket.as_raw_fd(),
+                        msgs.as_mut_ptr(),
+                        remaining as _,
+                        libc::MSG_DONTWAIT as _,
+                    )
+                };
+                if n < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(n as usize)
+                }
+            }) {
+                Ok(0) => {
+                    return if sent_total > 0 {
+                        Ok(sent_total)
+                    } else {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::WriteZero,
+                            "Shadowsocks UDP sendmmsg returned 0",
+                        ))
+                    };
+                }
+                Ok(n) => sent_total += n,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(err) => {
+                    return if sent_total > 0 {
+                        Ok(sent_total)
+                    } else {
+                        Err(crate::proxy::send_size_refusal(err))
+                    };
+                }
+            }
+        }
+        Ok(sent_total)
     }
 
     async fn send(
@@ -1124,7 +1202,7 @@ impl PacketTransport for SsUdpTransport {
                 None => &mut *buf,
             };
             let n = self.socket.recv(wire).await?;
-            let opened = self.crypto.lock().await.open(&wire[..n]);
+            let opened = self.crypto.open(&wire[..n]).await;
             let datagram = match opened {
                 Ok(datagram) => datagram,
                 Err(error) => {
@@ -1187,6 +1265,40 @@ impl MultiTargetTransport for SsUdpTransport {
             current,
         )
         .await
+    }
+
+    fn supports_send_batch(&self) -> bool {
+        cfg!(any(target_os = "linux", target_os = "android"))
+    }
+
+    async fn send_to_batch(
+        &self,
+        target: SocketAddr,
+        domain: Option<&str>,
+        datagrams: &[&[u8]],
+    ) -> std::io::Result<usize> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let domain = addr::dialed_name(self.target_domain.as_deref(), domain);
+            if target == self.target && domain == self.target_domain.as_deref() {
+                return self
+                    .send_sealed_batch(&self.socks, target.port(), datagrams)
+                    .await;
+            }
+            let mut socks = [0u8; MAX_SOCKS_ADDR_LEN];
+            let len = encode_socks_addr(target, domain, &mut socks)?;
+            self.send_sealed_batch(&socks[..len], target.port(), datagrams)
+                .await
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            for (idx, data) in datagrams.iter().enumerate() {
+                if let Err(err) = self.send_to(target, domain, data, false, None).await {
+                    return if idx > 0 { Ok(idx) } else { Err(err) };
+                }
+            }
+            Ok(datagrams.len())
+        }
     }
 
     fn carrier_addr(&self) -> Option<SocketAddr> {
@@ -1315,41 +1427,92 @@ pub(crate) fn increment_nonce(nonce: &mut [u8]) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LegacyCipherKind {
+    Aes128Gcm,
+    Aes256Gcm,
+    ChaCha20Poly1305,
+}
+
+impl LegacyCipherKind {
+    fn from_method(method: &str) -> anyhow::Result<Self> {
+        match method.to_lowercase().as_str() {
+            "aes-128-gcm" => Ok(Self::Aes128Gcm),
+            "aes-256-gcm" => Ok(Self::Aes256Gcm),
+            "chacha20-ietf-poly1305" | "chacha20-poly1305" => Ok(Self::ChaCha20Poly1305),
+            _ => anyhow::bail!("unsupported Shadowsocks cipher: {}", method),
+        }
+    }
+
+    fn new_ctx(self, key: &[u8]) -> anyhow::Result<boring::aead::AeadCtx> {
+        use boring::aead::Algorithm;
+        let algorithm = match self {
+            Self::Aes128Gcm => Algorithm::aes_128_gcm(),
+            Self::Aes256Gcm => Algorithm::aes_256_gcm(),
+            Self::ChaCha20Poly1305 => Algorithm::chacha20_poly1305(),
+        };
+        Ok(boring::aead::AeadCtx::new_default_tag(&algorithm, key)?)
+    }
+}
+
 /// Legacy AEAD UDP encapsulation: `salt | AEAD(subkey)(addr | payload)`
 /// with a fresh random salt and an all-zero nonce per datagram.
 pub(crate) struct LegacyUdpCrypto {
-    method: String,
+    kind: LegacyCipherKind,
     master_key: Vec<u8>,
     conf: CipherConf,
 }
 
 impl LegacyUdpCrypto {
     pub(crate) fn new(method: &str, password: &str) -> anyhow::Result<Self> {
+        let kind = LegacyCipherKind::from_method(method)?;
         let conf = CipherConf::for_method(method)?;
         Ok(Self {
-            method: method.to_string(),
+            kind,
             master_key: ShadowsocksHandler::master_key(password, conf.key_len),
             conf,
         })
     }
 
-    pub(crate) fn seal(&self, socks: &[u8], payload: &[u8]) -> anyhow::Result<Vec<u8>> {
-        let mut salt = vec![0u8; self.conf.salt_len];
-        rand::rng().fill_bytes(&mut salt);
-        let mut subkey = vec![0u8; self.conf.key_len];
-        hkdf_sha1_derive(&self.master_key, &salt, &mut subkey);
-        let cipher = AeadCipher::new(&self.method, &subkey)?;
-        let nonce = vec![0u8; self.conf.nonce_len];
+    pub(crate) fn seal_into(
+        &self,
+        socks: &[u8],
+        payload: &[u8],
+        out: &mut Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let salt_len = self.conf.salt_len;
+        let tag_len = self.conf.tag_len;
+        let body_len = socks.len() + payload.len();
+        let start = out.len();
+        out.reserve(salt_len + body_len + tag_len);
 
-        let mut body = Vec::with_capacity(socks.len() + payload.len());
-        body.extend_from_slice(socks);
-        body.extend_from_slice(payload);
-        let sealed = cipher
-            .seal(&nonce, &body)
+        let mut salt = [0u8; 32];
+        let salt = &mut salt[..salt_len];
+        rand::rng().fill_bytes(salt);
+
+        let mut subkey = [0u8; 32];
+        let subkey = &mut subkey[..self.conf.key_len];
+        hkdf_sha1_derive(&self.master_key, salt, subkey);
+
+        let ctx = self.kind.new_ctx(subkey)?;
+        out.extend_from_slice(salt);
+        out.extend_from_slice(socks);
+        out.extend_from_slice(payload);
+        out.resize(start + salt_len + body_len + tag_len, 0);
+
+        let (body, tag) = out[start + salt_len..].split_at_mut(body_len);
+        const ZERO_NONCE: [u8; 12] = [0u8; 12];
+        ctx.seal_in_place(&ZERO_NONCE[..self.conf.nonce_len], body, tag, b"")
             .map_err(|e| anyhow::anyhow!("seal UDP packet failed: {:?}", e))?;
+        Ok(())
+    }
 
-        let mut out = salt;
-        out.extend_from_slice(&sealed);
+    #[cfg(test)]
+    pub(crate) fn seal(&self, socks: &[u8], payload: &[u8]) -> anyhow::Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(
+            self.conf.salt_len + socks.len() + payload.len() + self.conf.tag_len,
+        );
+        self.seal_into(socks, payload, &mut out)?;
         Ok(out)
     }
 
@@ -1358,13 +1521,18 @@ impl LegacyUdpCrypto {
             anyhow::bail!("UDP packet too short");
         }
         let (salt, ciphertext) = packet.split_at(self.conf.salt_len);
-        let mut subkey = vec![0u8; self.conf.key_len];
-        hkdf_sha1_derive(&self.master_key, salt, &mut subkey);
-        let cipher = AeadCipher::new(&self.method, &subkey)?;
-        let nonce = vec![0u8; self.conf.nonce_len];
-        let body = cipher
-            .open(&nonce, ciphertext)
+        let mut subkey = [0u8; 32];
+        let subkey = &mut subkey[..self.conf.key_len];
+        hkdf_sha1_derive(&self.master_key, salt, subkey);
+
+        let ctx = self.kind.new_ctx(subkey)?;
+        let mut body = ciphertext.to_vec();
+        let ct_len = body.len() - self.conf.tag_len;
+        let (ct, tag) = body.split_at_mut(ct_len);
+        let nonce = [0u8; 12];
+        ctx.open_in_place(&nonce[..self.conf.nonce_len], ct, tag, b"")
             .map_err(|e| anyhow::anyhow!("open UDP packet failed: {:?}", e))?;
+        body.truncate(ct_len);
         UdpDatagram::new(body, 0)
     }
 }
@@ -1399,21 +1567,31 @@ impl UdpDatagram {
 /// UDP encapsulation for the two Shadowsocks cipher families.
 pub(crate) enum SsUdpCrypto {
     Legacy(LegacyUdpCrypto),
-    V2022(Box<Ss2022UdpSession>),
+    V2022(tokio::sync::Mutex<Box<Ss2022UdpSession>>),
 }
 
 impl SsUdpCrypto {
-    fn seal(&mut self, socks: &[u8], target_port: u16, payload: &[u8]) -> anyhow::Result<Vec<u8>> {
+    async fn seal_into(
+        &self,
+        socks: &[u8],
+        target_port: u16,
+        payload: &[u8],
+        out: &mut Vec<u8>,
+    ) -> anyhow::Result<()> {
         match self {
-            SsUdpCrypto::Legacy(c) => c.seal(socks, payload),
-            SsUdpCrypto::V2022(s) => s.seal_packet(socks, target_port, payload),
+            SsUdpCrypto::Legacy(c) => c.seal_into(socks, payload, out),
+            SsUdpCrypto::V2022(s) => {
+                let packet = s.lock().await.seal_packet(socks, target_port, payload)?;
+                out.extend_from_slice(&packet);
+                Ok(())
+            }
         }
     }
 
-    fn open(&mut self, packet: &[u8]) -> anyhow::Result<UdpDatagram> {
+    async fn open(&self, packet: &[u8]) -> anyhow::Result<UdpDatagram> {
         match self {
             SsUdpCrypto::Legacy(c) => c.open(packet),
-            SsUdpCrypto::V2022(s) => s.open_packet(packet),
+            SsUdpCrypto::V2022(s) => s.lock().await.open_packet(packet),
         }
     }
 }

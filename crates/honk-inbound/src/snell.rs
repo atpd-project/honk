@@ -1,4 +1,4 @@
-//! Snell v4 TCP server inbound reusing `honk_outbound::proxy::snell::v4::V4Conn`.
+//! Snell v4 & v6 TCP server inbound reusing `honk_outbound::proxy::snell::{v4::V4Conn, v6::V6Conn}`.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -10,7 +10,8 @@ use honk_outbound::proxy::snell::protocol::{
     RESPONSE_TUNNEL,
 };
 use honk_outbound::proxy::snell::v4::V4Conn;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use honk_outbound::proxy::snell::v6::{SnellV6Mode, V6Codec, V6Conn};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -30,6 +31,10 @@ pub async fn spawn(
             .ok_or_else(|| anyhow::anyhow!("snell inbound requires password (psk)"))?
             .as_bytes(),
     );
+    let version = cfg.version.unwrap_or(4);
+    let v6_mode = SnellV6Mode::parse(cfg.snell_mode.as_deref().unwrap_or("")).ok_or_else(|| {
+        anyhow::anyhow!("invalid snell_mode (expected default, unshaped, or unsafe-raw)")
+    })?;
     let listener = TcpListener::bind(listen).await?;
     let name = cfg.name.clone();
 
@@ -47,7 +52,15 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let name = name.clone();
             tokio::spawn(async move {
-                if let Err(err) = handle_client(stream, peer, psk, &name, router).await {
+                let res = if version == 6 {
+                    let codec = V6Codec::new(v6_mode, &psk);
+                    let conn = V6Conn::new(stream, psk, codec);
+                    handle_snell_stream(conn, peer, &name, router).await
+                } else {
+                    let conn = V4Conn::new(stream, psk);
+                    handle_snell_stream(conn, peer, &name, router).await
+                };
+                if let Err(err) = res {
                     debug!(inbound = %name, %peer, error = %err, "snell client ended");
                 }
             });
@@ -55,15 +68,15 @@ pub async fn spawn(
     }))
 }
 
-async fn handle_client(
-    stream: TcpStream,
+async fn handle_snell_stream<S>(
+    mut conn: S,
     peer: SocketAddr,
-    psk: Arc<[u8]>,
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
-) -> io::Result<()> {
-    let mut conn = V4Conn::new(stream, psk);
-
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mut hdr = [0u8; 3];
     conn.read_exact(&mut hdr).await?;
     if hdr[0] != HEADER_VERSION {
@@ -119,7 +132,7 @@ async fn handle_client(
                     let msg_bytes = &msg.as_bytes()[..msg.len().min(255)];
                     let mut resp = Vec::with_capacity(3 + msg_bytes.len());
                     resp.push(RESPONSE_ERROR);
-                    resp.push(1); // generic dial error code
+                    resp.push(1);
                     resp.push(msg_bytes.len() as u8);
                     resp.extend_from_slice(msg_bytes);
                     let _ = conn.write_all(&resp).await;

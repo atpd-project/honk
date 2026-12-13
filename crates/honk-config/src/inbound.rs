@@ -19,8 +19,10 @@ pub enum InboundType {
     VLess,
     /// Trojan TLS TCP/UDP server.
     Trojan,
-    /// Snell v4 TCP server.
+    /// Snell v4 / v6 TCP server.
     Snell,
+    /// ShadowTLS v3 handshake-relay wrapper server.
+    ShadowTls,
 }
 
 impl InboundType {
@@ -32,6 +34,7 @@ impl InboundType {
             "vless" => Some(Self::VLess),
             "trojan" => Some(Self::Trojan),
             "snell" => Some(Self::Snell),
+            "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
             _ => None,
         }
     }
@@ -44,6 +47,7 @@ impl InboundType {
             Self::VLess => "vless",
             Self::Trojan => "trojan",
             Self::Snell => "snell",
+            Self::ShadowTls => "shadowtls",
         }
     }
 }
@@ -79,6 +83,14 @@ pub struct InboundConfig {
     pub reality_short_ids: Vec<String>,
     #[serde(default)]
     pub reality_server_names: Vec<String>,
+    #[serde(default)]
+    pub version: Option<u8>,
+    #[serde(default)]
+    pub snell_mode: Option<String>,
+    #[serde(default)]
+    pub handshake_dest: Option<String>,
+    #[serde(default)]
+    pub inner_dest: Option<String>,
 }
 
 fn default_udp() -> bool {
@@ -106,6 +118,10 @@ impl fmt::Debug for InboundConfig {
             )
             .field("reality_short_ids", &self.reality_short_ids)
             .field("reality_server_names", &self.reality_server_names)
+            .field("version", &self.version)
+            .field("snell_mode", &self.snell_mode)
+            .field("handshake_dest", &self.handshake_dest)
+            .field("inner_dest", &self.inner_dest)
             .finish()
     }
 }
@@ -227,6 +243,43 @@ impl InboundConfig {
                 if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
                     return Err(format!(
                         "inbound '{}': snell requires password (psk)",
+                        self.name
+                    ));
+                }
+                if let Some(ver) = self.version
+                    && !matches!(ver, 4 | 6)
+                {
+                    return Err(format!(
+                        "inbound '{}': snell version must be 4 or 6",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::ShadowTls => {
+                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                    return Err(format!(
+                        "inbound '{}': shadowtls requires password",
+                        self.name
+                    ));
+                }
+                if self
+                    .handshake_dest
+                    .as_deref()
+                    .is_none_or(|d| d.trim().is_empty())
+                {
+                    return Err(format!(
+                        "inbound '{}': shadowtls requires handshake_dest",
+                        self.name
+                    ));
+                }
+                if self
+                    .inner_dest
+                    .as_deref()
+                    .is_none_or(|d| d.trim().is_empty())
+                {
+                    return Err(format!(
+                        "inbound '{}': shadowtls requires inner_dest",
                         self.name
                     ));
                 }

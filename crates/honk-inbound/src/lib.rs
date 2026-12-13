@@ -5,6 +5,7 @@ pub mod endpoint;
 mod hysteria2;
 mod mixed;
 mod reality;
+mod shadow_tls;
 mod snell;
 mod socks_addr;
 mod ss;
@@ -110,6 +111,9 @@ impl InboundServer {
                 }
                 InboundType::Snell => {
                     tasks.push(snell::spawn(cfg, listen, router).await?);
+                }
+                InboundType::ShadowTls => {
+                    tasks.push(shadow_tls::spawn(cfg, listen).await?);
                 }
             }
         }

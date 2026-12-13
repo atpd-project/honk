@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use boring::ssl::{SslAcceptor, SslFiletype, SslMethod};
 use honk_config::inbound::InboundConfig;
+use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -20,6 +21,11 @@ const CMD_UDP: u8 = 2;
 const ATYP_IPV4: u8 = 1;
 const ATYP_DOMAIN: u8 = 2;
 const ATYP_IPV6: u8 = 3;
+
+const VISION_FLOW: &str = "xtls-rprx-vision";
+const VISION_CMD_CONTINUE: u8 = 0x00;
+const VISION_CMD_END: u8 = 0x01;
+const VISION_CMD_DIRECT: u8 = 0x02;
 
 pub async fn spawn(
     cfg: InboundConfig,
@@ -48,6 +54,7 @@ pub async fn spawn(
 
     let listener = TcpListener::bind(listen).await?;
     let name = cfg.name.clone();
+    let vision_enabled = cfg.flow.as_deref() == Some(VISION_FLOW);
     Ok(tokio::spawn(async move {
         loop {
             let (stream, peer) = match listener.accept().await {
@@ -66,7 +73,15 @@ pub async fn spawn(
                 let res = if let Some(rcfg) = reality_cfg {
                     match reality::accept(stream, &rcfg).await {
                         Ok(RealityAcceptResult::Authenticated(tls_stream)) => {
-                            handle_client(tls_stream, peer, expected_uuid, &name, router).await
+                            handle_client(
+                                tls_stream,
+                                peer,
+                                expected_uuid,
+                                vision_enabled,
+                                &name,
+                                router,
+                            )
+                            .await
                         }
                         Ok(RealityAcceptResult::FallbackHandled) => Ok(()),
                         Err(err) => Err(err),
@@ -75,14 +90,32 @@ pub async fn spawn(
                     match tls_acceptor {
                         Some(acceptor) => match tokio_boring::accept(&acceptor, stream).await {
                             Ok(tls_stream) => {
-                                handle_client(tls_stream, peer, expected_uuid, &name, router).await
+                                handle_client(
+                                    tls_stream,
+                                    peer,
+                                    expected_uuid,
+                                    vision_enabled,
+                                    &name,
+                                    router,
+                                )
+                                .await
                             }
                             Err(err) => {
                                 debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
                                 return;
                             }
                         },
-                        None => handle_client(stream, peer, expected_uuid, &name, router).await,
+                        None => {
+                            handle_client(
+                                stream,
+                                peer,
+                                expected_uuid,
+                                vision_enabled,
+                                &name,
+                                router,
+                            )
+                            .await
+                        }
                     }
                 };
                 if let Err(err) = res {
@@ -111,6 +144,7 @@ async fn handle_client<S>(
     mut stream: S,
     peer: SocketAddr,
     expected_uuid: [u8; 16],
+    vision_enabled: bool,
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
@@ -132,9 +166,11 @@ where
         ));
     }
     let addons_len = header[17] as usize;
+    let mut client_flow = None;
     if addons_len > 0 {
         let mut addons = vec![0u8; addons_len];
         stream.read_exact(&mut addons).await?;
+        client_flow = parse_addons_flow(&addons);
     }
 
     let mut cmd_port = [0u8; 3];
@@ -149,12 +185,18 @@ where
         src_addr: peer,
     };
 
+    let use_vision = vision_enabled || client_flow.as_deref() == Some(VISION_FLOW);
+
     match cmd {
         CMD_TCP => {
             let upstream = router.open_tcp(&meta, &target).await?;
-            stream.write_all(&[VLESS_VERSION, 0x00]).await?;
-            relay_bidirectional(stream, upstream, inbound_name).await;
-            Ok(())
+            if use_vision {
+                relay_vision(stream, upstream, expected_uuid, inbound_name).await
+            } else {
+                stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+                relay_bidirectional(stream, upstream, inbound_name).await;
+                Ok(())
+            }
         }
         CMD_UDP => {
             let udp = router.open_udp(&meta, &target).await?;
@@ -271,4 +313,126 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Extract `flow` (protobuf field 1, length-delimited string) from VLESS addons.
+fn parse_addons_flow(addons: &[u8]) -> Option<String> {
+    if addons.len() < 2 || addons[0] != 0x0a {
+        return None;
+    }
+    let len = addons[1] as usize;
+    if 2 + len > addons.len() {
+        return None;
+    }
+    std::str::from_utf8(&addons[2..2 + len])
+        .ok()
+        .map(ToOwned::to_owned)
+}
+
+/// XTLS Vision server-side framing:
+/// - Client -> Upstream: strips leading 16-byte UUID and Vision padding headers
+///   (`command`, `content_len`, `padding_len`) until `END` (1) or `DIRECT` (2),
+///   then relays raw bytes.
+/// - Upstream -> Client: sends VLESS response `[0, 0]` + 16-byte UUID + a single
+///   `VISION_CMD_END` padded frame carrying the first upstream chunk, then relays
+///   remaining upstream bytes raw.
+async fn relay_vision<S, U>(
+    client: S,
+    upstream: U,
+    uuid: [u8; 16],
+    inbound_name: &str,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    U: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut c_read, mut c_write) = tokio::io::split(client);
+    let (mut u_read, mut u_write) = tokio::io::split(upstream);
+
+    let c2u = async move {
+        let mut first_block = true;
+        let mut content_buf = Vec::new();
+        let mut pad_buf = Vec::new();
+        loop {
+            if first_block {
+                let mut client_uuid = [0u8; 16];
+                match c_read.read_exact(&mut client_uuid).await {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                    Err(e) => return Err(e),
+                }
+                if !constant_time_eq(&client_uuid, &uuid) {
+                    // Fallback: if peer did not send Vision UUID prefix, forward raw bytes.
+                    u_write.write_all(&client_uuid).await?;
+                    break;
+                }
+                first_block = false;
+            }
+            let mut hdr = [0u8; 5];
+            match c_read.read_exact(&mut hdr).await {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                Err(e) => return Err(e),
+            }
+            let cmd = hdr[0];
+            let content_len = u16::from_be_bytes([hdr[1], hdr[2]]) as usize;
+            let pad_len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+            if content_len > 0 {
+                content_buf.resize(content_len, 0);
+                c_read.read_exact(&mut content_buf).await?;
+                u_write.write_all(&content_buf).await?;
+            }
+            if pad_len > 0 {
+                pad_buf.resize(pad_len, 0);
+                c_read.read_exact(&mut pad_buf).await?;
+            }
+            match cmd {
+                VISION_CMD_CONTINUE => continue,
+                VISION_CMD_END | VISION_CMD_DIRECT => break,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("unknown VLESS Vision padding command {cmd}"),
+                    ));
+                }
+            }
+        }
+        let _ = tokio::io::copy(&mut c_read, &mut u_write).await;
+        let _ = u_write.shutdown().await;
+        Ok::<(), io::Error>(())
+    };
+
+    let u2c = async move {
+        let mut first_buf = vec![0u8; 8192];
+        let n = u_read.read(&mut first_buf).await?;
+        let pad_len: usize = if n < 900 {
+            let mut rng = rand::rng();
+            rng.random_range(16..=64)
+        } else {
+            0
+        };
+        let mut out = Vec::with_capacity(2 + 16 + 5 + n + pad_len);
+        out.extend_from_slice(&[VLESS_VERSION, 0x00]);
+        out.extend_from_slice(&uuid);
+        out.push(VISION_CMD_END);
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+        out.extend_from_slice(&(pad_len as u16).to_be_bytes());
+        out.extend_from_slice(&first_buf[..n]);
+        if pad_len > 0 {
+            let start = out.len();
+            out.resize(start + pad_len, 0);
+            rand::rng().fill(&mut out[start..]);
+        }
+        c_write.write_all(&out).await?;
+        if n > 0 {
+            let _ = tokio::io::copy(&mut u_read, &mut c_write).await;
+        }
+        let _ = c_write.shutdown().await;
+        Ok::<(), io::Error>(())
+    };
+
+    if let Err(err) = tokio::try_join!(c2u, u2c) {
+        debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
+    }
+    Ok(())
 }

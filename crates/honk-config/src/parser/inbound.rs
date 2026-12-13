@@ -51,6 +51,10 @@ pub(super) fn parse_inbound_section(
             let mut reality_private_key: Option<String> = None;
             let mut reality_short_ids: Vec<String> = Vec::new();
             let mut reality_server_names: Vec<String> = Vec::new();
+            let mut version: Option<u8> = None;
+            let mut snell_mode: Option<String> = None;
+            let mut handshake_dest: Option<String> = None;
+            let mut inner_dest: Option<String> = None;
 
             for line in read::child_statements(&child, diagnostics, BodySyntax::Statements) {
                 if line.has_error() {
@@ -68,7 +72,7 @@ pub(super) fn parse_inbound_section(
                                 val_text,
                                 "invalid-inbound-type",
                                 "inbound.type",
-                                "inbound type must be mixed, ss, hysteria2, vless, trojan, or snell",
+                                "inbound type must be mixed, ss, hysteria2, vless, trojan, snell, or shadowtls",
                             )
                         })?);
                     }
@@ -112,6 +116,25 @@ pub(super) fn parse_inbound_section(
                             .map(str::to_owned)
                             .collect();
                     }
+                    "version" => {
+                        version = Some(unquoted.parse::<u8>().map_err(|_| {
+                            scalar_error(
+                                val_text,
+                                "invalid-inbound-version",
+                                "inbound.version",
+                                "inbound version must be a valid integer",
+                            )
+                        })?);
+                    }
+                    "mode" | "snell_mode" => {
+                        snell_mode = (!unquoted.is_empty()).then_some(unquoted);
+                    }
+                    "handshake_dest" | "handshake" => {
+                        handshake_dest = (!unquoted.is_empty()).then_some(unquoted);
+                    }
+                    "inner_dest" | "detour" => {
+                        inner_dest = (!unquoted.is_empty()).then_some(unquoted);
+                    }
                     _ => {
                         return Err(scalar_error(
                             key_text,
@@ -149,6 +172,10 @@ pub(super) fn parse_inbound_section(
                 reality_private_key,
                 reality_short_ids,
                 reality_server_names,
+                version,
+                snell_mode,
+                handshake_dest,
+                inner_dest,
             };
             if cfg.validate().is_err() {
                 return Err(scalar_error(

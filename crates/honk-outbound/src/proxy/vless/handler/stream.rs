@@ -429,6 +429,8 @@ pub(super) struct VisionStream<S> {
     write: WriteState,
     /// Accepted uplink frame bytes the outer codec has not taken yet.
     outbox: BytesMut,
+    /// Deferred read error saved when a batched `Raw` read already delivered bytes.
+    pending_error: Option<io::Error>,
 }
 
 #[derive(Debug)]
@@ -541,6 +543,7 @@ impl<S> VisionStream<S> {
             tls: InnerTls::default(),
             write: WriteState::Padding,
             outbox: BytesMut::new(),
+            pending_error: None,
         }
     }
 }
@@ -831,7 +834,36 @@ impl<S: AsyncRead + DirectIo + Unpin> VisionStream<S> {
                         if buf.filled().len() > initial_filled {
                             return Poll::Ready(Ok(()));
                         }
-                        return Pin::new(&mut this.inner).poll_read(cx, buf);
+                        if let Some(err) = this.pending_error.take() {
+                            return Poll::Ready(Err(err));
+                        }
+                        loop {
+                            if buf.remaining() == 0 {
+                                return Poll::Ready(Ok(()));
+                            }
+                            let before = buf.filled().len();
+                            match Pin::new(&mut this.inner).poll_read(cx, buf) {
+                                Poll::Ready(Ok(())) => {
+                                    if buf.filled().len() == before {
+                                        return Poll::Ready(Ok(()));
+                                    }
+                                }
+                                Poll::Ready(Err(err)) => {
+                                    if buf.filled().len() > initial_filled {
+                                        this.pending_error = Some(err);
+                                        return Poll::Ready(Ok(()));
+                                    }
+                                    return Poll::Ready(Err(err));
+                                }
+                                Poll::Pending => {
+                                    return if buf.filled().len() > initial_filled {
+                                        Poll::Ready(Ok(()))
+                                    } else {
+                                        Poll::Pending
+                                    };
+                                }
+                            }
+                        }
                     }
                     VisionState::Direct => {
                         this.state = VisionState::Direct;

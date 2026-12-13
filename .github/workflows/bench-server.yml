@@ -1,4 +1,4 @@
-name: "Bench: Server E2E & 3-Way Compare"
+name: "Bench: Server E2E & Compare (honk vs sing-box)"
 
 on:
   workflow_dispatch:
@@ -48,25 +48,22 @@ jobs:
       - name: Build unified honk binary (release)
         run: cargo build --release -p honk-wintun --bin honk
 
-      - name: Extract sing-box & meow-rs control-group binaries from bench image
+      - name: Extract sing-box control-group binary from bench image
         run: |
           set -euo pipefail
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker pull ghcr.io/atpd-project/honk-bench:alpine
           cid=$(docker create ghcr.io/atpd-project/honk-bench:alpine)
           docker cp "${cid}:/opt/bench/bin/sing-box" ./sing-box
-          docker cp "${cid}:/opt/bench/bin/meow" ./meow
           docker rm "$cid"
-          chmod +x ./sing-box ./meow
+          chmod +x ./sing-box
           ./sing-box version
-          ./meow -v || true
 
-      - name: Run 3-way server comparison benchmark (honk vs meow-rs vs sing-box)
+      - name: Run server comparison benchmark (honk vs sing-box)
         run: |
           mkdir -p target/bench-server
           python3 ci/unified-e2e-stress.py ./target/release/honk \
             --sing-box ./sing-box \
-            --meow ./meow \
             --json-out target/bench-server/report.json \
             --md-out target/bench-server/summary.md
 
@@ -102,7 +99,6 @@ jobs:
           with open(os.environ["REPORT_JSON"]) as f:
               r = json.load(f)
           honk = {x["name"]: x for x in r.get("honk_server", [])}
-          meow = r.get("meow_server", {})
           sb = r.get("singbox_server", {})
 
           def fmt(d, proto):
@@ -114,10 +110,10 @@ jobs:
           dt = os.environ["TEST_DATE"]
           row = (
               f"| `server-{rid}` | `{dt}` | `{sha}` "
-              f"| {fmt(honk,'ss-aes256')} / {fmt(meow,'ss-aes256')} / {fmt(sb,'ss-aes256')} "
-              f"| {fmt(honk,'ss-2022')} / {fmt(meow,'ss-2022')} / {fmt(sb,'ss-2022')} "
-              f"| {fmt(honk,'vless-reality-vision')} / {fmt(meow,'vless-reality-vision')} / {fmt(sb,'vless-reality-vision')} "
-              f"| {fmt(honk,'hysteria2')} / - / {fmt(sb,'hysteria2')} "
+              f"| {fmt(honk,'ss-aes256')} / {fmt(sb,'ss-aes256')} "
+              f"| {fmt(honk,'ss-2022')} / {fmt(sb,'ss-2022')} "
+              f"| {fmt(honk,'vless-tls-vision')} / {fmt(sb,'vless-tls-vision')} "
+              f"| {fmt(honk,'hysteria2')} / {fmt(sb,'hysteria2')} "
               f"| [summary](runs/server-{rid}/summary.md) |"
           )
           readme_path = os.environ["README_PATH"]
@@ -125,9 +121,9 @@ jobs:
               text = f.read()
           marker = "<!-- BENCH_SERVER_TABLE -->\n"
           header = (
-              "\n## Server 3-Way Comparison (`honk` / `meow-rs` / `sing-box`, 4-Stream MB/s)\n\n"
+              "\n## Server Comparison (`honk` vs `sing-box`, 4-Stream MB/s)\n\n"
               "<!-- BENCH_SERVER_TABLE -->\n"
-              "| Run ID | Date (UTC+8) | Commit | SS AEAD (H/M/S) | SS-2022 (H/M/S) | REALITY+Vision (H/M/S) | Hysteria2 (H/M/S) | Report |\n"
+              "| Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
               "|---|---|---|---:|---:|---:|---:|---|\n"
           )
           sep = "|---|---|---|---:|---:|---:|---:|---|\n"
@@ -143,7 +139,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "runs/server-${{ github.run_id }}" README.md
           if ! git diff --cached --quiet; then
-            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive server 3-way run ${GITHUB_RUN_ID} (${short_sha})"
+            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive server compare run ${GITHUB_RUN_ID} (${short_sha})"
             for attempt in 1 2 3; do
               if git push origin bench; then exit 0; fi
               git pull --rebase origin bench

@@ -1,4 +1,4 @@
-name: "Bench: Soft-Router 3-Engine Compare"
+name: "Bench: Soft-Router Compare (honk vs sing-box)"
 
 on:
   workflow_dispatch:
@@ -75,7 +75,7 @@ concurrency:
 
 jobs:
   stress-compare:
-    name: honk vs sing-box vs meow-rs stress comparison
+    name: honk vs sing-box stress comparison
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     container:
@@ -205,12 +205,6 @@ jobs:
           test -x "$shoes_bin"
           "$shoes_bin" --version || true
           echo "SHOES_BIN=$shoes_bin" >> "$GITHUB_ENV"
-          if [[ -x /opt/bench/bin/meow ]]; then
-            /opt/bench/bin/meow -v || true
-            echo "MEOW_BIN=/opt/bench/bin/meow" >> "$GITHUB_ENV"
-          else
-            echo "MEOW_BIN=" >> "$GITHUB_ENV"
-          fi
 
       - name: Build eBPF object and release honk-core & honk server
         if: steps.cloud-gate.outputs.skip != 'true'
@@ -249,10 +243,6 @@ jobs:
           if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
             gvisor_flag="--include-gvisor"
           fi
-          meow_flag=()
-          if [[ -n "${MEOW_BIN:-}" ]]; then
-            meow_flag=(--meow-bin "$MEOW_BIN")
-          fi
           upstream_flag=()
           if [[ "${{ inputs.upstream_server }}" == "shoes" ]]; then
             upstream_flag=(--shoes-bin "$SHOES_BIN")
@@ -263,7 +253,6 @@ jobs:
             --honk-bin "$PWD/target/release/honk-core" \
             --singbox-bin "$SING_BOX_BIN" \
             "${upstream_flag[@]}" \
-            "${meow_flag[@]}" \
             --out-dir "$PWD/target/stress-compare" \
             --duration "${{ inputs.duration }}" \
             --concurrency "${{ inputs.concurrency }}" \

@@ -47,6 +47,10 @@ pub(super) fn parse_inbound_section(
             let mut udp = true;
             let mut tls_cert: Option<String> = None;
             let mut tls_key: Option<String> = None;
+            let mut reality_dest: Option<String> = None;
+            let mut reality_private_key: Option<String> = None;
+            let mut reality_short_ids: Vec<String> = Vec::new();
+            let mut reality_server_names: Vec<String> = Vec::new();
 
             for line in read::child_statements(&child, diagnostics, BodySyntax::Statements) {
                 if line.has_error() {
@@ -64,13 +68,13 @@ pub(super) fn parse_inbound_section(
                                 val_text,
                                 "invalid-inbound-type",
                                 "inbound.type",
-                                "inbound type must be mixed, ss, hysteria2, or vless",
+                                "inbound type must be mixed, ss, hysteria2, vless, trojan, or snell",
                             )
                         })?);
                     }
                     "listen" | "address" => listen = unquoted,
                     "username" => username = (!unquoted.is_empty()).then_some(unquoted),
-                    "password" => password = (!unquoted.is_empty()).then_some(unquoted),
+                    "password" | "psk" => password = (!unquoted.is_empty()).then_some(unquoted),
                     "method" | "cipher" => method = (!unquoted.is_empty()).then_some(unquoted),
                     "uuid" => uuid = (!unquoted.is_empty()).then_some(unquoted),
                     "flow" => flow = (!unquoted.is_empty()).then_some(unquoted),
@@ -86,6 +90,28 @@ pub(super) fn parse_inbound_section(
                     }
                     "tls_cert" | "cert" => tls_cert = (!unquoted.is_empty()).then_some(unquoted),
                     "tls_key" | "key" => tls_key = (!unquoted.is_empty()).then_some(unquoted),
+                    "reality_dest" | "dest" => {
+                        reality_dest = (!unquoted.is_empty()).then_some(unquoted)
+                    }
+                    "reality_private_key" => {
+                        reality_private_key = (!unquoted.is_empty()).then_some(unquoted)
+                    }
+                    "reality_short_ids" | "short_ids" => {
+                        reality_short_ids = unquoted
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                    }
+                    "reality_server_names" | "server_names" => {
+                        reality_server_names = unquoted
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                    }
                     _ => {
                         return Err(scalar_error(
                             key_text,
@@ -119,6 +145,10 @@ pub(super) fn parse_inbound_section(
                 udp,
                 tls_cert,
                 tls_key,
+                reality_dest,
+                reality_private_key,
+                reality_short_ids,
+                reality_server_names,
             };
             if cfg.validate().is_err() {
                 return Err(scalar_error(

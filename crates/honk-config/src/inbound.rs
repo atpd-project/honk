@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
-/// Supported server inbound protocols (Phase 1 MVP).
+/// Supported server inbound protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InboundType {
@@ -15,8 +15,12 @@ pub enum InboundType {
     SS,
     /// Hysteria2 QUIC/HTTP3 server.
     Hysteria2,
-    /// VLESS TCP (optional TLS / Vision) server.
+    /// VLESS TCP/UDP (optional TLS / REALITY) server.
     VLess,
+    /// Trojan TLS TCP/UDP server.
+    Trojan,
+    /// Snell v4 TCP server.
+    Snell,
 }
 
 impl InboundType {
@@ -26,6 +30,8 @@ impl InboundType {
             "ss" | "shadowsocks" => Some(Self::SS),
             "hysteria2" | "hy2" => Some(Self::Hysteria2),
             "vless" => Some(Self::VLess),
+            "trojan" => Some(Self::Trojan),
+            "snell" => Some(Self::Snell),
             _ => None,
         }
     }
@@ -36,6 +42,8 @@ impl InboundType {
             Self::SS => "ss",
             Self::Hysteria2 => "hysteria2",
             Self::VLess => "vless",
+            Self::Trojan => "trojan",
+            Self::Snell => "snell",
         }
     }
 }
@@ -63,6 +71,14 @@ pub struct InboundConfig {
     pub tls_cert: Option<String>,
     #[serde(default)]
     pub tls_key: Option<String>,
+    #[serde(default)]
+    pub reality_dest: Option<String>,
+    #[serde(default)]
+    pub reality_private_key: Option<String>,
+    #[serde(default)]
+    pub reality_short_ids: Vec<String>,
+    #[serde(default)]
+    pub reality_server_names: Vec<String>,
 }
 
 fn default_udp() -> bool {
@@ -83,6 +99,13 @@ impl fmt::Debug for InboundConfig {
             .field("udp", &self.udp)
             .field("tls_cert", &self.tls_cert)
             .field("tls_key", &self.tls_key)
+            .field("reality_dest", &self.reality_dest)
+            .field(
+                "reality_private_key",
+                &self.reality_private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("reality_short_ids", &self.reality_short_ids)
+            .field("reality_server_names", &self.reality_server_names)
             .finish()
     }
 }
@@ -172,6 +195,39 @@ impl InboundConfig {
                     return Err(format!(
                         "inbound '{}': unsupported vless flow '{}'",
                         self.name, flow
+                    ));
+                }
+                if self.reality_dest.is_some() != self.reality_private_key.is_some() {
+                    return Err(format!(
+                        "inbound '{}': reality_dest and reality_private_key must both be set",
+                        self.name
+                    ));
+                }
+                if self.reality_dest.is_some() && self.tls_cert.is_some() {
+                    return Err(format!(
+                        "inbound '{}': cannot combine REALITY with static tls_cert/tls_key",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::Trojan => {
+                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                    return Err(format!("inbound '{}': trojan requires password", self.name));
+                }
+                if self.tls_cert.is_none() || self.tls_key.is_none() {
+                    return Err(format!(
+                        "inbound '{}': trojan requires tls_cert and tls_key",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::Snell => {
+                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                    return Err(format!(
+                        "inbound '{}': snell requires password (psk)",
+                        self.name
                     ));
                 }
                 Ok(())

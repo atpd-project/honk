@@ -108,3 +108,5 @@ harness = false
 name = "vless_vision"
 harness = false
 required-features = ["rprx"]
+
+[lints]

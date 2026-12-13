@@ -35,3 +35,5 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 wintun = "0.5"
+
+[lints]

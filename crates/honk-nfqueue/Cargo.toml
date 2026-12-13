@@ -11,3 +11,5 @@ libc.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[lints]

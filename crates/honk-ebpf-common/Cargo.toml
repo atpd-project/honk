@@ -15,3 +15,5 @@ network-types.workspace = true
 # aya is userspace-only; exclude it from BPF target builds.
 [target.'cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "bpf")))'.dependencies]
 aya.workspace = true
+
+[lints]

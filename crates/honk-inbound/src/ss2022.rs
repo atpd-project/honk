@@ -411,10 +411,10 @@ where
         c_write.write_all(&init_frame).await?;
 
         if first_n > 0 {
-            let mut cur_read = INIT_READ;
+            first_buf.resize(PAYLOAD_OFF + MAX_CHUNK + TAG_LEN, 0);
             loop {
                 let n = u_read
-                    .read(&mut first_buf[PAYLOAD_OFF..PAYLOAD_OFF + cur_read])
+                    .read(&mut first_buf[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
                     .await?;
                 if n == 0 {
                     break;
@@ -434,17 +434,13 @@ where
                 c_write
                     .write_all(&first_buf[..PAYLOAD_OFF + n + TAG_LEN])
                     .await?;
-                if n == cur_read && cur_read < MAX_CHUNK {
-                    cur_read = (cur_read * 2).min(MAX_CHUNK);
-                    first_buf.resize(PAYLOAD_OFF + cur_read + TAG_LEN, 0);
-                }
             }
         }
         let _ = c_write.shutdown().await;
         Ok::<(), io::Error>(())
     };
 
-    let _ = tokio::try_join!(c2u, u2c);
+    let _ = tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await;
     Ok(())
 }
 

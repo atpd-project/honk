@@ -143,16 +143,18 @@ async fn pump_lazy(
             let pipe = pipe_opt.as_ref().expect("pipe acquired when staged > 0");
             while staged > 0 {
                 match dst.try_io(Interest::WRITABLE, || {
-                    raw_splice(
-                        &pipe.read,
-                        dst,
-                        staged,
-                        SpliceFFlags::SPLICE_F_NONBLOCK | SpliceFFlags::SPLICE_F_MOVE,
-                    )
-                }) {
-                    Ok(n) => {
+                    while staged > 0 {
+                        let n = raw_splice(
+                            &pipe.read,
+                            dst,
+                            staged,
+                            SpliceFFlags::SPLICE_F_NONBLOCK | SpliceFFlags::SPLICE_F_MOVE,
+                        )?;
                         staged -= n;
                     }
+                    Ok(())
+                }) {
+                    Ok(()) => break,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         dst.writable().await?;
                     }

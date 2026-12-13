@@ -317,8 +317,13 @@ where
         }
     };
 
-    if let Err(err) =
-        tokio::io::copy_bidirectional_with_sizes(&mut a, &mut b, 256 * 1024, 256 * 1024).await
+    if let Err(err) = tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
+        &mut a,
+        &mut b,
+        256 * 1024,
+        256 * 1024,
+    ))
+    .await
     {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }

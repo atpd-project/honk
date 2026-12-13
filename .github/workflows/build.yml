@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read eBPF Rust toolchain
         id: toolchain
@@ -40,12 +40,12 @@ jobs:
           echo "ebpf=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust nightly for eBPF
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.ebpf }}
           components: rust-src, llvm-tools
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-ebpf-${{ steps.toolchain.outputs.ebpf }}
           workspaces: crates/honk-ebpf -> target
@@ -57,7 +57,7 @@ jobs:
           source .github/ci/pins.env
           echo "sha256=$BPF_LINKER_SHA256" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-cache
           key: bpf-linker-${{ runner.os }}-${{ steps.linker-pin.outputs.sha256 }}
@@ -95,7 +95,7 @@ jobs:
           printf '%s' "$EBPF_TOOLCHAIN" > "${object}.toolchain"
 
       - name: Upload eBPF object
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-honk-ebpf
           path: |
@@ -120,12 +120,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Download shared eBPF object
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-honk-ebpf
           path: crates/honk-ebpf/target/bpfel-unknown-none/release
@@ -161,7 +161,7 @@ jobs:
           ls -lh "dist/${pkg}.tar.gz"
 
       - name: Upload Linux musl artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: honk-linux-${{ matrix.arch }}-musl
           path: dist/honk-linux-${{ matrix.arch }}-musl.tar.gz
@@ -183,7 +183,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -211,7 +211,7 @@ jobs:
           ls -lh "dist/${pkg}.tar.gz"
 
       - name: Upload Linux Server musl artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: honk-server-linux-${{ matrix.arch }}-musl
           path: dist/honk-server-linux-${{ matrix.arch }}-musl.tar.gz
@@ -223,7 +223,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -254,7 +254,7 @@ jobs:
           echo "HONK_WINTUN_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-windows-x86_64
 
@@ -294,7 +294,7 @@ jobs:
           Get-Item "dist\honk-windows-x86_64.zip" | Select-Object Name, Length
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: honk-windows-x86_64
           path: dist/honk-windows-x86_64.zip
@@ -313,7 +313,7 @@ jobs:
       HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale,server
       CARGO_BUILD_JOBS: 4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -324,19 +324,19 @@ jobs:
           echo "stable=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust and Android target
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
           targets: aarch64-linux-android
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-android-ndk-r29-api29
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
           key: android-ndk-${{ runner.os }}-${{ env.ANDROID_NDK_VERSION }}
@@ -354,7 +354,7 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ndk_root" >> "$GITHUB_ENV"
 
       - name: Download shared eBPF object
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-honk-ebpf
           path: crates/honk-ebpf/target/bpfel-unknown-none/release
@@ -387,7 +387,7 @@ jobs:
           ls -lh dist/honk-android-arm64.tar.gz
 
       - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: honk-android-arm64
           path: dist/honk-android-arm64.tar.gz

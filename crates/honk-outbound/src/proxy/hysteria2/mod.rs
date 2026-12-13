@@ -87,6 +87,16 @@ pub(in crate::proxy) mod wire;
 
 pub use udp::Hy2UdpTransport;
 
+/// Minimal Hysteria2/H3 wire helpers reused by `honk-inbound`.
+pub mod codec {
+    pub use super::h3::{
+        h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
+    };
+    pub use super::wire::{
+        encode_udp_message, random_padding, read_varint_stream, skip_bytes, write_varint,
+    };
+}
+
 use h3::*;
 use salamander::*;
 use wire::{

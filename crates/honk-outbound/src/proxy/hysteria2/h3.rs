@@ -528,9 +528,7 @@ pub(super) fn read_qpack_str(cursor: &mut &[u8]) -> io::Result<String> {
 /// Only the forms reachable with a zero-capacity dynamic table are accepted:
 /// indexed static field lines, literal field lines with a static name
 /// reference, and literal field lines with a literal name.
-pub(in crate::proxy) fn qpack_decode_field_section(
-    buf: &[u8],
-) -> io::Result<Vec<(String, String)>> {
+pub fn qpack_decode_field_section(buf: &[u8]) -> io::Result<Vec<(String, String)>> {
     let mut cursor = buf;
     // Header block prefix: Required Insert Count (8-bit prefix), then Delta
     // Base (sign + 7-bit prefix). Both are zero with an empty dynamic table.
@@ -658,11 +656,22 @@ pub(super) fn client_preface() -> Vec<u8> {
     out
 }
 
-pub(in crate::proxy) fn h3_headers_frame(field_section: &[u8]) -> Vec<u8> {
+pub fn h3_headers_frame(field_section: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + field_section.len());
     write_varint(&mut out, H3_FRAME_HEADERS);
     write_varint(&mut out, field_section.len() as u64);
     out.extend_from_slice(field_section);
+    out
+}
+
+/// Encode HTTP/3 response headers as a QPACK field section (literal fields, no dynamic table).
+pub fn qpack_encode_response_fields(fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = vec![0x00, 0x00];
+    for &(name, value) in fields {
+        write_prefixed_int(&mut out, 3, 0x20, name.len() as u64);
+        out.extend_from_slice(name.as_bytes());
+        write_qpack_str(&mut out, value);
+    }
     out
 }
 

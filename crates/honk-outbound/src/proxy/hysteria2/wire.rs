@@ -52,7 +52,7 @@ pub(super) fn varint_len(value: u64) -> usize {
     }
 }
 
-pub(in crate::proxy) fn write_varint(out: &mut Vec<u8>, value: u64) {
+pub fn write_varint(out: &mut Vec<u8>, value: u64) {
     if value <= 63 {
         out.push(value as u8);
     } else if value <= 16383 {
@@ -64,7 +64,7 @@ pub(in crate::proxy) fn write_varint(out: &mut Vec<u8>, value: u64) {
     }
 }
 
-pub(in crate::proxy) async fn read_varint_stream(recv: &mut quinn::RecvStream) -> io::Result<u64> {
+pub async fn read_varint_stream(recv: &mut quinn::RecvStream) -> io::Result<u64> {
     let mut first = [0u8; 1];
     read_exact(recv, &mut first).await?;
     let len = 1usize << (first[0] >> 6);
@@ -77,10 +77,7 @@ pub(in crate::proxy) async fn read_varint_stream(recv: &mut quinn::RecvStream) -
     Ok(value)
 }
 
-pub(in crate::proxy) async fn skip_bytes(
-    recv: &mut quinn::RecvStream,
-    mut n: u64,
-) -> io::Result<()> {
+pub async fn skip_bytes(recv: &mut quinn::RecvStream, mut n: u64) -> io::Result<()> {
     let mut buf = [0u8; 512];
     while n > 0 {
         let chunk = n.min(buf.len() as u64) as usize;
@@ -92,7 +89,7 @@ pub(in crate::proxy) async fn skip_bytes(
 
 /// Random padding string from the padding alphabet
 /// (`protocol/padding.go:7-24`), `max` exclusive like sing's range.
-pub(super) fn random_padding(min: usize, max: usize) -> String {
+pub fn random_padding(min: usize, max: usize) -> String {
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let mut rng = rand::rng();
     let n = rng.random_range(min..max);
@@ -208,7 +205,7 @@ pub(super) fn decode_udp_message(data: Bytes) -> Option<UdpInbound> {
 }
 
 /// Encode one UDP message datagram (`protocol/proxy.go:180-193`).
-pub(super) fn encode_udp_message(
+pub fn encode_udp_message(
     session_id: u32,
     packet_id: u16,
     frag_id: u8,

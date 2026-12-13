@@ -30,6 +30,7 @@ use foreign_types::ForeignTypeRef;
 use hkdf::Hkdf;
 use quinn_proto::crypto::{
     self, CryptoError, ExportKeyingMaterialError, HeaderKey, KeyPair, Keys, PacketKey, Session,
+    UnsupportedVersion,
 };
 use quinn_proto::transport_parameters::TransportParameters;
 use quinn_proto::{ConnectError, ConnectionId, Side, TransportError, TransportErrorCode};
@@ -763,6 +764,7 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
         unsafe { boring_sys::SSL_set_connect_state(ssl.as_ptr()) };
 
         Ok(Box::new(BoringQuicSession {
+            side: Side::Client,
             ssl,
             state,
             reported_level: LEVEL_INITIAL,
@@ -772,6 +774,131 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
             offered_session,
             resumed_transport_params,
         }))
+    }
+}
+
+/// `crypto::ServerConfig` backed by a BoringSSL `SSL_CTX` (TLS 1.3 only).
+pub struct BoringQuicServerConfig {
+    ctx: SslContext,
+}
+
+impl BoringQuicServerConfig {
+    /// Load a PEM certificate chain and private key for a QUIC server listener.
+    /// `alpn_protos` is a list of protocol names (e.g. `&[b"h3"]`).
+    pub fn from_pem_files(
+        cert_path: &str,
+        key_path: &str,
+        alpn_protos: &[&[u8]],
+    ) -> anyhow::Result<Self> {
+        let mut builder = SslContextBuilder::new(SslMethod::tls())?;
+        builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
+        builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
+        builder
+            .set_certificate_chain_file(cert_path)
+            .with_context(|| format!("failed to load QUIC TLS certificate chain '{cert_path}'"))?;
+        builder
+            .set_private_key_file(key_path, boring::ssl::SslFiletype::PEM)
+            .with_context(|| format!("failed to load QUIC TLS private key '{key_path}'"))?;
+        builder
+            .check_private_key()
+            .context("QUIC TLS certificate and private key do not match")?;
+
+        if !alpn_protos.is_empty() {
+            let allowed: Vec<Vec<u8>> = alpn_protos.iter().map(|p| p.to_vec()).collect();
+            builder.set_alpn_select_callback(move |_ssl, client_protos| {
+                let mut pos = 0;
+                while pos < client_protos.len() {
+                    let len = client_protos[pos] as usize;
+                    pos += 1;
+                    if pos + len > client_protos.len() {
+                        break;
+                    }
+                    let offered = &client_protos[pos..pos + len];
+                    if allowed.iter().any(|p| p.as_slice() == offered) {
+                        return Ok(offered);
+                    }
+                    pos += len;
+                }
+                Err(boring::ssl::AlpnError::NOACK)
+            });
+        }
+
+        Ok(Self {
+            ctx: builder.build(),
+        })
+    }
+}
+
+impl crypto::ServerConfig for BoringQuicServerConfig {
+    fn initial_keys(
+        &self,
+        version: u32,
+        dst_cid: &ConnectionId,
+    ) -> Result<Keys, UnsupportedVersion> {
+        if version != 0x0000_0001 && !(0xff00_0021..=0xff00_0022).contains(&version) {
+            return Err(UnsupportedVersion);
+        }
+        Ok(initial_keys_v1(dst_cid, Side::Server))
+    }
+
+    fn retry_tag(&self, _version: u32, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16] {
+        let mut pseudo_packet = Vec::with_capacity(1 + orig_dst_cid.len() + packet.len());
+        pseudo_packet.push(orig_dst_cid.len() as u8);
+        pseudo_packet.extend_from_slice(orig_dst_cid);
+        pseudo_packet.extend_from_slice(packet);
+        let ctx = AeadCtx::new_default_tag(&AeadAlgorithm::aes_128_gcm(), &RETRY_INTEGRITY_KEY_V1)
+            .expect("AES-128-GCM retry tag ctx");
+        let mut tag = [0u8; 16];
+        ctx.seal_in_place(&RETRY_INTEGRITY_NONCE_V1, &mut [], &mut tag, &pseudo_packet)
+            .expect("retry tag seal");
+        tag
+    }
+
+    fn start_session(
+        self: Arc<Self>,
+        _version: u32,
+        params: &TransportParameters,
+    ) -> Box<dyn Session> {
+        let ssl = Ssl::new(&self.ctx).expect("SSL_new failed");
+        let ok = unsafe { boring_sys::SSL_set_quic_method(ssl.as_ptr(), &QUIC_METHOD) };
+        assert_eq!(ok, 1, "SSL_set_quic_method");
+
+        let mut transport_params = Vec::new();
+        params.write(&mut transport_params);
+        let ok = unsafe {
+            boring_sys::SSL_set_quic_transport_params(
+                ssl.as_ptr(),
+                transport_params.as_ptr(),
+                transport_params.len(),
+            )
+        };
+        assert_eq!(ok, 1, "SSL_set_quic_transport_params");
+
+        let state = Box::new(QuicCryptoState::default());
+        let ok = unsafe {
+            boring_sys::SSL_set_ex_data(
+                ssl.as_ptr(),
+                *EX_DATA_INDEX,
+                (&*state as *const QuicCryptoState)
+                    .cast_mut()
+                    .cast::<c_void>(),
+            )
+        };
+        assert_eq!(ok, 1, "SSL_set_ex_data");
+
+        unsafe { boring_sys::SSL_set_accept_state(ssl.as_ptr()) };
+
+        Box::new(BoringQuicSession {
+            side: Side::Server,
+            ssl,
+            state,
+            reported_level: LEVEL_INITIAL,
+            got_handshake_data: false,
+            driven: false,
+            cur_1rtt: None,
+            offered_session: None,
+            resumed_transport_params: None,
+        })
     }
 }
 
@@ -788,8 +915,9 @@ pub struct BoringHandshakeData {
     pub early_data_accepted: bool,
 }
 
-/// quinn `crypto::Session` over a BoringSSL QUIC client handshake.
+/// quinn `crypto::Session` over a BoringSSL QUIC handshake (client or server).
 struct BoringQuicSession {
+    side: Side,
     ssl: Ssl,
     state: Box<QuicCryptoState>,
     /// Highest level whose keys quinn has been given (mirrors quinn's
@@ -1007,13 +1135,13 @@ impl Session for BoringQuicSession {
         }
         if !data.is_null() && len > 0 {
             let mut bytes: &[u8] = unsafe { std::slice::from_raw_parts(data, len) };
-            return TransportParameters::read(Side::Client, &mut bytes)
+            return TransportParameters::read(self.side, &mut bytes)
                 .map(Some)
                 .map_err(Into::into);
         }
         if let Some(resumed) = self.resumed_transport_params.as_deref() {
             let mut bytes = resumed;
-            return TransportParameters::read(Side::Client, &mut bytes)
+            return TransportParameters::read(self.side, &mut bytes)
                 .map(Some)
                 .map_err(Into::into);
         }
@@ -1021,8 +1149,9 @@ impl Session for BoringQuicSession {
     }
 
     fn write_handshake(&mut self, buf: &mut Vec<u8>) -> Option<Keys> {
-        // The first write produces the ClientHello.
-        if !self.driven {
+        // The client's first write produces the ClientHello; the server waits
+        // for the client's Initial CRYPTO flight in `read_handshake`.
+        if !self.driven && self.side == Side::Client {
             self.driven = true;
             // The first flight cannot fail meaningfully; real errors surface
             // through read_handshake.

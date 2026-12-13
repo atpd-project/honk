@@ -72,6 +72,11 @@ pub(super) struct Security {
     /// interface the request arrived on. DNS names still need `allowed_hosts`,
     /// since only a name can be rebound to point at this listener.
     wildcard_port: Option<u16>,
+    /// The listen port when `allow_tailscale` is active with credentials:
+    /// Tailscale IP literals at that port are the listener itself via inbound forwarding.
+    tailscale_port: Option<u16>,
+    /// Reject globally routable public peer IPs at TCP accept.
+    deny_public: bool,
 }
 
 impl Security {
@@ -105,7 +110,10 @@ impl Security {
             && listen.ip().is_loopback();
         let anonymous = config.secret.is_empty()
             && !config.password_auth
-            && (config.allow_anonymous || anonymous_loopback);
+            && (config.allow_anonymous
+                || anonymous_loopback
+                || config.deny_public
+                || config.allow_tailscale);
         Self {
             expected: (!config.secret.is_empty())
                 .then(|| Sha256::digest(config.secret.as_bytes()).into()),
@@ -114,7 +122,13 @@ impl Security {
             hosts,
             origins,
             wildcard_port: listen.ip().is_unspecified().then_some(listen.port()),
+            tailscale_port: config.allow_tailscale.then_some(listen.port()),
+            deny_public: config.deny_public,
         }
+    }
+
+    pub(super) fn allows_peer(&self, ip: std::net::IpAddr) -> bool {
+        !self.deny_public || honk_config::experimental::is_non_public_ip(ip)
     }
 
     pub(super) fn anonymous_loopback(&self) -> bool {
@@ -141,8 +155,14 @@ impl Security {
     }
 
     fn listener_itself(&self, host: &str, port: u16) -> bool {
-        self.wildcard_port == Some(port)
-            && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok())
+        (self.wildcard_port == Some(port)
+            && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok()))
+            || (self.tailscale_port == Some(port)
+                && (host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(honk_config::experimental::is_tailscale_ip)
+                    || host.ends_with(".ts.net")
+                    || (!host.is_empty() && !host.contains('.'))))
     }
 
     fn host_allowed(&self, authority: &(String, u16)) -> bool {
@@ -172,7 +192,18 @@ impl Security {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| parse_native_authority(value, 80))
             .filter(|authority| self.host_allowed(authority))
-            .ok_or_else(|| forbidden(request_id))?;
+            .ok_or_else(|| {
+                let raw_host = headers
+                    .get("host")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                tracing::warn!(
+                    status = 403u64,
+                    domain = raw_host,
+                    message = "native_api: rejected disallowed Host header"
+                );
+                forbidden(request_id)
+            })?;
         let origin = single_header(headers, "origin").map_err(|()| forbidden(request_id))?;
         if let Some(origin) = origin {
             let allowed = origin
@@ -181,15 +212,26 @@ impl Security {
                 .and_then(parse_native_origin)
                 .is_some_and(|origin| self.origin_allowed(&origin, &authority));
             if !allowed {
+                let raw_origin = origin.to_str().unwrap_or("");
+                tracing::warn!(
+                    status = 403u64,
+                    domain = raw_origin,
+                    message = "native_api: rejected Origin not in allow_origins"
+                );
                 return Err(forbidden(request_id));
             }
         }
-        if self.anonymous {
+        if self.anonymous && origin.is_none() {
             let site =
                 single_header(headers, "sec-fetch-site").map_err(|()| forbidden(request_id))?;
             if let Some(site) = site {
                 let site = site.to_str().map_err(|_| forbidden(request_id))?;
                 if site.eq_ignore_ascii_case("cross-site") {
+                    tracing::warn!(
+                        status = 403u64,
+                        domain = authority.0.as_str(),
+                        message = "native_api: rejected cross-site request without allowed Origin"
+                    );
                     return Err(forbidden(request_id));
                 }
             }
@@ -271,6 +313,7 @@ fn public_route(method: &Method, path: &str) -> bool {
     match path {
         "/api" => matches!(*method, Method::GET | Method::HEAD),
         "/api/v1/auth/setup" | "/api/v1/auth/login" => *method == Method::POST,
+        "/mcp" => matches!(*method, Method::POST | Method::DELETE),
         _ => false,
     }
 }
@@ -285,7 +328,7 @@ pub(super) async fn boundary(
     let method = request.method().clone();
     let path = request.uri().path();
     let public = public_route(&method, path);
-    let is_api = path == "/api" || path.starts_with("/api/");
+    let is_api = path == "/api" || path.starts_with("/api/") || path == "/mcp";
     let is_ui = state.ui.is_some() && (matches!(path, "/" | "/ui") || path.starts_with("/ui/"));
     let route = request.extensions().get::<MatchedPath>().cloned();
     let template = route.as_ref().map_or("unmatched", MatchedPath::as_str);
@@ -317,7 +360,14 @@ pub(super) async fn boundary(
                     lease = session;
                     request.extensions_mut().insert(Admitted);
                 }
-                Err(error) if !public || carries_credential(&request) => return Err(error),
+                Err(error) if !public || carries_credential(&request) => {
+                    tracing::warn!(
+                        status = 401u64,
+                        domain = request.uri().path(),
+                        message = "native_api: authentication failed"
+                    );
+                    return Err(error);
+                }
                 Err(_) => {}
             }
             let (parts, body) = request.into_parts();
@@ -371,6 +421,12 @@ pub(super) async fn boundary(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static("Location, Retry-After, ETag"),
         );
+        if method == Method::OPTIONS {
+            response.headers_mut().insert(
+                header::HeaderName::from_static("access-control-allow-private-network"),
+                HeaderValue::from_static("true"),
+            );
+        }
     }
     if method == Method::HEAD {
         if !response.headers().contains_key(header::CONTENT_LENGTH)
@@ -614,6 +670,10 @@ pub(super) fn preflight(
     response.headers_mut().insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
         HeaderValue::from_static(ALLOW_HEADERS),
+    );
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
     );
     response.headers_mut().append(
         header::VARY,

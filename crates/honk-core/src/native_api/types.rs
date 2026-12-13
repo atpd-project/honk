@@ -353,6 +353,8 @@ pub(super) struct Connection {
     pub(super) flow_id: Option<String>,
     pub(super) pname: Option<String>,
     pub(super) process_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) uid: Option<u32>,
     pub(super) state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) src: Option<String>,

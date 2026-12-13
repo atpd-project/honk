@@ -27,6 +27,8 @@ const NATIVE_API_KEYS: &[&str] = &[
     "password_auth",
     "allow_anonymous_loopback",
     "allow_anonymous",
+    "allow_tailscale",
+    "deny_public",
     "allow_origins",
     "allowed_hosts",
     "ui",
@@ -342,6 +344,16 @@ pub(super) fn parse_experimental_section(
                             "allow_anonymous",
                             "experimental.native_api.allow_anonymous",
                             &mut config.native_api.allow_anonymous,
+                        ),
+                        (
+                            "allow_tailscale",
+                            "experimental.native_api.allow_tailscale",
+                            &mut config.native_api.allow_tailscale,
+                        ),
+                        (
+                            "deny_public",
+                            "experimental.native_api.deny_public",
+                            &mut config.native_api.deny_public,
                         ),
                         (
                             "password_auth",

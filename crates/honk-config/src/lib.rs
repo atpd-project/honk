@@ -11,6 +11,7 @@ pub mod config;
 pub mod cron;
 pub mod diagnostic;
 pub mod dns;
+pub mod endpoint;
 pub mod error;
 pub mod experimental;
 pub mod group;

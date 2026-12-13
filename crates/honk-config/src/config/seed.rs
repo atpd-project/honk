@@ -45,6 +45,7 @@ enum Field {
     Assets,
     Tailscales,
     Inbounds,
+    Endpoints,
     #[serde(other)]
     Ignore,
 }
@@ -129,6 +130,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 Field::Assets => config.assets = map.next_value()?,
                 Field::Tailscales => config.tailscales = map.next_value()?,
                 Field::Inbounds => config.inbounds = map.next_value()?,
+                Field::Endpoints => config.endpoints = map.next_value()?,
                 Field::Ignore => unreachable!(),
             }
         }
@@ -152,6 +154,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let assets = seq.next_element()?.unwrap_or_default();
         let tailscales = seq.next_element()?.unwrap_or_default();
         let inbounds = seq.next_element()?.unwrap_or_default();
+        let endpoints = seq.next_element()?.unwrap_or_default();
         if experimental.legacy_udp_nfqueue.is_some() {
             self.diagnostics
                 .push(crate::diagnostic::legacy_nfqueue_warning(
@@ -182,6 +185,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             assets,
             tailscales,
             inbounds,
+            endpoints,
         })
     }
 }

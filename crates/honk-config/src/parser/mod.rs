@@ -4,6 +4,7 @@ pub mod conformance;
 pub mod cursor;
 mod diagnostics;
 mod dns;
+mod endpoint;
 mod entries;
 mod experimental;
 mod groups;
@@ -16,6 +17,7 @@ mod scalars;
 pub mod source_edit;
 mod sources;
 mod tailscale;
+use endpoint::parse_endpoint_section;
 use entries::{parse_node_section, parse_subscription_section};
 use experimental::parse_experimental_section;
 use groups::{parse_group_section, resolve_group_filters_inner};
@@ -688,6 +690,11 @@ fn parse_documents(
                 config
                     .inbounds
                     .extend(parse_inbound_section(segments, diagnostics)?);
+            }
+            Some(Root::Endpoint) => {
+                config
+                    .endpoints
+                    .extend(parse_endpoint_section(segments, diagnostics)?);
             }
             Some(Root::Routing) => config.routing = routing::parse_section(segments, diagnostics)?,
             Some(Root::Node) => config.nodes = parse_node_section(segments, diagnostics)?,

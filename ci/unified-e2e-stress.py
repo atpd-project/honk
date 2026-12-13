@@ -798,7 +798,7 @@ routing {{
         ]
 
         proc_env = os.environ.copy()
-        proc_env["RUST_LOG"] = "honk=debug,honk_inbound=debug,honk_outbound=debug,info"
+        proc_env["RUST_LOG"] = "warn"
         server_log = open(os.path.join(workdir, "server.log"), "w")
         server_proc = subprocess.Popen(
             [honk_bin, "--config", server_dae],
@@ -818,7 +818,7 @@ routing {{
                     f.write(
                         f"""
 global {{
-    log_level: debug
+    log_level: warn
 }}
 node {{
     target_node: '{uri}'

@@ -150,17 +150,19 @@ async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, lab
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn copy_lazy_64k(
+async fn copy_lazy_ramping(
     mut src: tokio::net::tcp::OwnedReadHalf,
     mut dst: tokio::net::tcp::OwnedWriteHalf,
 ) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    const INIT_BUF: usize = 64 * 1024;
+    const MAX_BUF: usize = 512 * 1024;
     let mut buf: Vec<u8> = Vec::new();
     loop {
         if buf.is_empty() {
             src.readable().await?;
-            buf.resize(64 * 1024, 0);
+            buf.resize(INIT_BUF, 0);
         }
         let n = src.read(&mut buf).await?;
         if n == 0 {
@@ -168,6 +170,10 @@ async fn copy_lazy_64k(
             return Ok(());
         }
         dst.write_all(&buf[..n]).await?;
+        if n == buf.len() && buf.len() < MAX_BUF {
+            let next = (buf.len() * 2).min(MAX_BUF);
+            buf.resize(next, 0);
+        }
     }
 }
 
@@ -175,8 +181,8 @@ async fn copy_lazy_64k(
 async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
     let (ar, aw) = a.into_split();
     let (br, bw) = b.into_split();
-    let ba_task = tokio::spawn(copy_lazy_64k(br, aw));
-    let res_ab = copy_lazy_64k(ar, bw).await;
+    let ba_task = tokio::spawn(copy_lazy_ramping(br, aw));
+    let res_ab = copy_lazy_ramping(ar, bw).await;
     let res_ba = match ba_task.await {
         Ok(r) => r,
         Err(err) => Err(std::io::Error::other(err)),
@@ -194,7 +200,7 @@ async fn relay_vless_plain_then_fast(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let mut c2s_buf = [0u8; 4096];
-    let mut s2c_buf = [0u8; 4096];
+    let mut s2c_buf = [0u8; 16 * 1024];
     let mut c2s_eof = false;
 
     loop {
@@ -202,6 +208,7 @@ async fn relay_vless_plain_then_fast(
             boxed_b.read(&mut s2c_buf).await
         } else {
             tokio::select! {
+                biased;
                 res = tcp_a.read(&mut c2s_buf) => {
                     match res {
                         Ok(0) => {

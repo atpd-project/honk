@@ -293,9 +293,9 @@ jobs:
               cfg = os.path.join(td, "smoke.dae")
               with open(cfg, "w") as f:
                   f.write(
-                      "global { log_level: info }\n"
-                      "inbound { local_in { type: 'mixed' listen: '127.0.0.1:28080' } }\n"
-                      "routing { domain(suffix: blocked.invalid) -> block\n fallback: direct }\n"
+                      "global {\n    log_level: info\n}\n"
+                      "inbound {\n    local_in {\n        type: 'mixed'\n        listen: '127.0.0.1:28080'\n    }\n}\n"
+                      "routing {\n    domain(suffix: blocked.invalid) -> block\n    fallback: direct\n}\n"
                   )
               proc = subprocess.Popen([r".\target\release\honk.exe", "--config", cfg])
               try:

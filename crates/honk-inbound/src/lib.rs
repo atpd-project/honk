@@ -1,6 +1,7 @@
 //! `honk-inbound`: Multi-protocol proxy server listeners built on the same
 //! BoringSSL 5.2 + `quinn` stack as `honk-outbound`.
 
+pub mod endpoint;
 mod hysteria2;
 mod mixed;
 mod reality;
@@ -19,6 +20,8 @@ use honk_config::inbound::{InboundConfig, InboundType};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
+
+pub use endpoint::EndpointServer;
 
 /// Target address decoded from an inbound protocol handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

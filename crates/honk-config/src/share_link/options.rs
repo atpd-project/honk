@@ -756,6 +756,24 @@ pub(super) fn apply_protocol(
             {
                 config.congestion = Some(raw_cc.clone());
             }
+            if let Some(raw_warp) = query.get("warp").or_else(|| query.get("masque_warp")) {
+                config.warp = matches!(
+                    raw_warp.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes"
+                );
+            }
+            if let Some(raw_pk) = query
+                .get("private_key")
+                .or_else(|| query.get("masque_private_key"))
+            {
+                config.private_key = Some(raw_pk.clone());
+            }
+            if let Some(raw_peer) = query
+                .get("peer_public_key")
+                .or_else(|| query.get("masque_peer_public_key"))
+            {
+                config.peer_public_key = Some(raw_peer.clone());
+            }
             for addr in query
                 .values("local_address")
                 .chain(query.values("masque_local_address"))

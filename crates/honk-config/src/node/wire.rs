@@ -279,6 +279,12 @@ struct FlatNode {
     #[serde(default)]
     masque_congestion: Option<String>,
     #[serde(default)]
+    masque_warp: bool,
+    #[serde(default)]
+    masque_private_key: Option<String>,
+    #[serde(default)]
+    masque_peer_public_key: Option<String>,
+    #[serde(default)]
     hops: Vec<String>,
     #[serde(default)]
     mark: Option<u32>,
@@ -742,6 +748,15 @@ impl FlatNode {
             self.masque_congestion.is_some() && !masque,
             masque_congestion
         );
+        strip!(self.masque_warp && !masque, masque_warp);
+        strip!(
+            self.masque_private_key.is_some() && !masque,
+            masque_private_key
+        );
+        strip!(
+            self.masque_peer_public_key.is_some() && !masque,
+            masque_peer_public_key
+        );
 
         if !dropped.is_empty() {
             diagnostics.push(DetailedDiagnostic::warning(
@@ -1146,6 +1161,9 @@ impl FlatNode {
                     disable_version_fallback: flat.masque_disable_version_fallback,
                     mtu: flat.masque_mtu,
                     congestion: flat.masque_congestion.take(),
+                    warp: flat.masque_warp,
+                    private_key: flat.masque_private_key.take(),
+                    peer_public_key: flat.masque_peer_public_key.take(),
                     network: flat.network.take(),
                     tls,
                 };
@@ -1368,6 +1386,12 @@ struct WireOptions<'a> {
     masque_mtu: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     masque_congestion: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_warp: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_private_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    masque_peer_public_key: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hops: Option<&'a [String]>,
     mark: Option<u32>,
@@ -1603,6 +1627,9 @@ impl<'a> WireOptions<'a> {
                     config.disable_version_fallback.then_some(true);
                 wire.masque_mtu = config.mtu;
                 wire.masque_congestion = config.congestion.as_deref();
+                wire.masque_warp = config.warp.then_some(true);
+                wire.masque_private_key = config.private_key.as_deref();
+                wire.masque_peer_public_key = config.peer_public_key.as_deref();
                 wire.network = config.network.as_deref();
                 wire.set_tls(&config.tls);
             }

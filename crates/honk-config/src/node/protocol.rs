@@ -1092,6 +1092,9 @@ pub struct MasqueConfig {
     pub disable_version_fallback: bool,
     pub mtu: Option<u16>,
     pub congestion: Option<String>,
+    pub warp: bool,
+    pub private_key: Option<String>,
+    pub peer_public_key: Option<String>,
     pub network: Option<String>,
     pub tls: TlsOptions,
 }
@@ -1122,6 +1125,7 @@ impl MasqueConfig {
                     .replace("{target}", "*")
                     .replace("{ipproto}", "*")
             }
+            None if self.warp => "/".to_owned(),
             None => "/.well-known/masque/ip/*/*/".to_owned(),
         }
     }
@@ -1152,6 +1156,16 @@ impl MasqueConfig {
             }
             None => None,
         };
+        self.private_key = self
+            .private_key
+            .take()
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty());
+        self.peer_public_key = self
+            .peer_public_key
+            .take()
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty());
         Ok(())
     }
 
@@ -1208,6 +1222,12 @@ impl MasqueConfig {
             return Err((
                 "masque_path",
                 "MASQUE path must not contain whitespace or control characters",
+            ));
+        }
+        if self.warp && self.private_key.is_none() {
+            return Err((
+                "masque_private_key",
+                "WARP MASQUE requires masque_private_key (ECDSA P-256 PKCS#8 base64 or PEM)",
             ));
         }
         Ok(())

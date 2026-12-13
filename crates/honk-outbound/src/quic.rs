@@ -60,7 +60,11 @@ pub fn congestion_factory(
         "new_reno" => Arc::new(congestion::NewRenoConfig::default()),
         "bbr" => match *BBR_VARIANT {
             BbrVariant::V1 => Arc::new(congestion::BbrConfig::default()),
-            BbrVariant::V3 => Arc::new(congestion::Bbr3Config::default()),
+            BbrVariant::V3 => {
+                let mut cfg = congestion::Bbr3Config::default();
+                cfg.initial_window(64 * 1024);
+                Arc::new(cfg)
+            }
         },
         other => {
             warn!("unknown QUIC congestion control '{other}', falling back to cubic");
@@ -556,6 +560,8 @@ pub async fn client_config(
                 .congestion
                 .unwrap_or_else(|| congestion_factory(None)),
         )
+        .initial_rtt(Duration::from_millis(50))
+        .send_window(32 * 1024 * 1024)
         .max_concurrent_uni_streams(VarInt::from_u32(4096));
     if let Some(w) = options.stream_receive_window {
         transport.stream_receive_window(VarInt::from_u64(w)?);

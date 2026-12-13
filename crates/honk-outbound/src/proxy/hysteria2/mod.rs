@@ -715,7 +715,7 @@ impl Hysteria2Handler {
                 // and quinn doubles it up to 32 MiB only while the
                 // application drains it faster than four RTTs per window.
                 stream_receive_window: hy2.init_stream_recv_window.or(Some(8 << 20)),
-                conn_receive_window: hy2.init_conn_recv_window.or(Some(8 << 20)),
+                conn_receive_window: hy2.init_conn_recv_window.or(Some(20 << 20)),
                 disable_mtu_discovery: hy2.quic.disable_mtu_discovery,
                 max_udp_payload_size: hy2.quic.mtu,
                 ..Default::default()

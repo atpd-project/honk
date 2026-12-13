@@ -181,13 +181,11 @@ async fn copy_lazy_ramping(
 async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
     let (ar, aw) = a.into_split();
     let (br, bw) = b.into_split();
-    let ba_task = tokio::spawn(copy_lazy_ramping(br, aw));
-    let res_ab = copy_lazy_ramping(ar, bw).await;
-    let res_ba = match ba_task.await {
-        Ok(r) => r,
-        Err(err) => Err(std::io::Error::other(err)),
-    };
-    if let Err(err) = res_ab.and(res_ba) {
+    let res = tokio::task::coop::unconstrained(async {
+        tokio::try_join!(copy_lazy_ramping(ar, bw), copy_lazy_ramping(br, aw))
+    })
+    .await;
+    if let Err(err) = res {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }
 }

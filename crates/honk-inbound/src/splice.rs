@@ -6,7 +6,6 @@
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use nix::fcntl::{FcntlArg, OFlag, SpliceFFlags};
@@ -102,8 +101,8 @@ fn probe(src: &TcpStream, pipe: &Pipe) -> Result<usize, io::Error> {
 }
 
 async fn pump_lazy(
-    src: Arc<TcpStream>,
-    dst: Arc<TcpStream>,
+    src: &TcpStream,
+    dst: &TcpStream,
     initial: Option<(Pipe, usize)>,
 ) -> io::Result<()> {
     let (mut pipe_opt, mut staged) = match initial {
@@ -123,14 +122,14 @@ async fn pump_lazy(
                 };
                 match src.try_io(Interest::READABLE, || {
                     raw_splice(
-                        &*src,
+                        src,
                         &pipe.write,
                         pipe.capacity,
                         SpliceFFlags::SPLICE_F_NONBLOCK,
                     )
                 }) {
                     Ok(0) => {
-                        shutdown_write(&dst);
+                        shutdown_write(dst);
                         return Ok(());
                     }
                     Ok(n) => staged = n,
@@ -146,7 +145,7 @@ async fn pump_lazy(
                 match dst.try_io(Interest::WRITABLE, || {
                     raw_splice(
                         &pipe.read,
-                        &*dst,
+                        dst,
                         staged,
                         SpliceFFlags::SPLICE_F_NONBLOCK | SpliceFFlags::SPLICE_F_MOVE,
                     )
@@ -179,15 +178,11 @@ async fn run_parallel_splice(
     initial_ab: Option<(Pipe, usize)>,
     label: &str,
 ) {
-    let a = Arc::new(a);
-    let b = Arc::new(b);
-    let ba_task = tokio::spawn(pump_lazy(Arc::clone(&b), Arc::clone(&a), None));
-    let res_ab = pump_lazy(a, b, initial_ab).await;
-    let res_ba = match ba_task.await {
-        Ok(r) => r,
-        Err(err) => Err(io::Error::other(err)),
-    };
-    if let Err(err) = res_ab.and(res_ba) {
+    let res = tokio::task::coop::unconstrained(async {
+        tokio::try_join!(pump_lazy(&a, &b, initial_ab), pump_lazy(&b, &a, None))
+    })
+    .await;
+    if let Err(err) = res {
         debug!(inbound = label, error = %err, "inbound TCP splice ended with error");
     }
 }

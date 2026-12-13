@@ -6,6 +6,7 @@
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use nix::fcntl::{FcntlArg, OFlag, SpliceFFlags};
@@ -37,9 +38,8 @@ fn raw_splice(
     fd_in: &impl AsFd,
     fd_out: &impl AsFd,
     len: usize,
-    extra: SpliceFFlags,
+    flags: SpliceFFlags,
 ) -> io::Result<usize> {
-    let flags = SpliceFFlags::SPLICE_F_MOVE | SpliceFFlags::SPLICE_F_NONBLOCK | extra;
     loop {
         match nix::fcntl::splice(fd_in, None, fd_out, None, len, flags) {
             Ok(moved) => return Ok(moved),
@@ -89,7 +89,12 @@ fn shutdown_write(stream: &TcpStream) {
 }
 
 fn probe(src: &TcpStream, pipe: &Pipe) -> Result<usize, io::Error> {
-    match raw_splice(src, &pipe.write, pipe.capacity, SpliceFFlags::empty()) {
+    match raw_splice(
+        src,
+        &pipe.write,
+        pipe.capacity,
+        SpliceFFlags::SPLICE_F_NONBLOCK,
+    ) {
         Ok(n) => Ok(n),
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
         Err(e) => Err(e),
@@ -97,12 +102,10 @@ fn probe(src: &TcpStream, pipe: &Pipe) -> Result<usize, io::Error> {
 }
 
 async fn pump_lazy(
-    src: &TcpStream,
-    dst: &TcpStream,
+    src: Arc<TcpStream>,
+    dst: Arc<TcpStream>,
     initial: Option<(Pipe, usize)>,
 ) -> io::Result<()> {
-    const YIELD_BYTES: usize = 16 * 1024 * 1024;
-    let mut moved_since_yield = 0usize;
     let (mut pipe_opt, mut staged) = match initial {
         Some((p, n)) => (Some(p), n),
         None => (None, 0),
@@ -119,16 +122,20 @@ async fn pump_lazy(
                     }
                 };
                 match src.try_io(Interest::READABLE, || {
-                    raw_splice(src, &pipe.write, pipe.capacity, SpliceFFlags::empty())
+                    raw_splice(
+                        &*src,
+                        &pipe.write,
+                        pipe.capacity,
+                        SpliceFFlags::SPLICE_F_NONBLOCK,
+                    )
                 }) {
                     Ok(0) => {
-                        shutdown_write(dst);
+                        shutdown_write(&dst);
                         return Ok(());
                     }
                     Ok(n) => staged = n,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         src.readable().await?;
-                        moved_since_yield = 0;
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -137,22 +144,21 @@ async fn pump_lazy(
             let pipe = pipe_opt.as_ref().expect("pipe acquired when staged > 0");
             while staged > 0 {
                 match dst.try_io(Interest::WRITABLE, || {
-                    raw_splice(&pipe.read, dst, staged, SpliceFFlags::SPLICE_F_MORE)
+                    raw_splice(
+                        &pipe.read,
+                        &*dst,
+                        staged,
+                        SpliceFFlags::SPLICE_F_NONBLOCK | SpliceFFlags::SPLICE_F_MOVE,
+                    )
                 }) {
                     Ok(n) => {
                         staged -= n;
-                        moved_since_yield += n;
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         dst.writable().await?;
-                        moved_since_yield = 0;
                     }
                     Err(e) => return Err(e),
                 }
-            }
-            if moved_since_yield >= YIELD_BYTES {
-                moved_since_yield = 0;
-                tokio::task::yield_now().await;
             }
         }
     }
@@ -167,13 +173,29 @@ async fn pump_lazy(
     res
 }
 
+async fn run_parallel_splice(
+    a: TcpStream,
+    b: TcpStream,
+    initial_ab: Option<(Pipe, usize)>,
+    label: &str,
+) {
+    let a = Arc::new(a);
+    let b = Arc::new(b);
+    let ba_task = tokio::spawn(pump_lazy(Arc::clone(&b), Arc::clone(&a), None));
+    let res_ab = pump_lazy(a, b, initial_ab).await;
+    let res_ba = match ba_task.await {
+        Ok(r) => r,
+        Err(err) => Err(io::Error::other(err)),
+    };
+    if let Err(err) = res_ab.and(res_ba) {
+        debug!(inbound = label, error = %err, "inbound TCP splice ended with error");
+    }
+}
+
 pub(crate) async fn relay_tcp_splice(mut a: TcpStream, mut b: TcpStream, label: &str) {
     let state = SPLICE_STATE.load(Ordering::Relaxed);
     if state == SPLICE_SUPPORTED {
-        let (res_ab, res_ba) = tokio::join!(pump_lazy(&a, &b, None), pump_lazy(&b, &a, None));
-        if let Err(err) = res_ab.and(res_ba) {
-            debug!(inbound = label, error = %err, "inbound TCP splice ended with error");
-        }
+        run_parallel_splice(a, b, None, label).await;
         return;
     }
     if state == SPLICE_UNKNOWN
@@ -182,13 +204,7 @@ pub(crate) async fn relay_tcp_splice(mut a: TcpStream, mut b: TcpStream, label: 
         match probe(&a, &pipe_ab) {
             Ok(staged_ab) => {
                 SPLICE_STATE.store(SPLICE_SUPPORTED, Ordering::Relaxed);
-                let (res_ab, res_ba) = tokio::join!(
-                    pump_lazy(&a, &b, Some((pipe_ab, staged_ab))),
-                    pump_lazy(&b, &a, None),
-                );
-                if let Err(err) = res_ab.and(res_ba) {
-                    debug!(inbound = label, error = %err, "inbound TCP splice ended with error");
-                }
+                run_parallel_splice(a, b, Some((pipe_ab, staged_ab)), label).await;
                 return;
             }
             Err(err) if is_unsupported_errno(&err) => {

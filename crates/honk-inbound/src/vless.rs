@@ -391,7 +391,8 @@ where
                 }
             }
         }
-        let _ = tokio::io::copy(&mut c_read, &mut u_write).await;
+        let mut c_buf = tokio::io::BufReader::with_capacity(256 * 1024, c_read);
+        let _ = tokio::io::copy_buf(&mut c_buf, &mut u_write).await;
         let _ = u_write.shutdown().await;
         Ok::<(), io::Error>(())
     };
@@ -419,7 +420,8 @@ where
         }
         c_write.write_all(&out).await?;
         if n > 0 {
-            let _ = tokio::io::copy(&mut u_read, &mut c_write).await;
+            let mut u_buf = tokio::io::BufReader::with_capacity(256 * 1024, u_read);
+            let _ = tokio::io::copy_buf(&mut u_buf, &mut c_write).await;
         }
         let _ = c_write.shutdown().await;
         Ok::<(), io::Error>(())

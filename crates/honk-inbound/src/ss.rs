@@ -172,14 +172,12 @@ async fn write_aead_chunk<W: AsyncWriteExt + Unpin>(
     ctx: &AeadCtx,
     nonce: &mut [u8; NONCE_LEN],
     plain: &[u8],
-    scratch: &mut Vec<u8>,
+    scratch: &mut [u8],
 ) -> io::Result<()> {
-    scratch.clear();
+    let mut pos = 0usize;
     for slice in plain.chunks(MAX_CHUNK) {
-        let base = scratch.len();
         let chunk_wire_len = 2 + TAG_LEN + slice.len() + TAG_LEN;
-        scratch.resize(base + chunk_wire_len, 0);
-        let seg = &mut scratch[base..];
+        let seg = &mut scratch[pos..pos + chunk_wire_len];
         seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
         let (l_body, rest) = seg.split_at_mut(2);
         let (l_tag, p_part) = rest.split_at_mut(TAG_LEN);
@@ -192,9 +190,10 @@ async fn write_aead_chunk<W: AsyncWriteExt + Unpin>(
         ctx.seal_in_place(nonce, p_body, p_tag, b"")
             .map_err(io::Error::other)?;
         inc_nonce(nonce);
+        pos += chunk_wire_len;
     }
-    if !scratch.is_empty() {
-        writer.write_all(scratch).await?;
+    if pos > 0 {
+        writer.write_all(&scratch[..pos]).await?;
     }
     Ok(())
 }
@@ -250,8 +249,9 @@ async fn handle_tcp(
         Ok::<(), io::Error>(())
     };
     let u2c = async move {
-        let mut read_buf = vec![0u8; 64 * 1024];
-        let mut scratch = Vec::with_capacity(64 * 1024 + 256);
+        const BATCH_CHUNKS: usize = 16;
+        let mut read_buf = vec![0u8; BATCH_CHUNKS * MAX_CHUNK];
+        let mut scratch = vec![0u8; BATCH_CHUNKS * (2 + TAG_LEN + MAX_CHUNK + TAG_LEN)];
         loop {
             let n = up_r.read(&mut read_buf).await?;
             if n == 0 {

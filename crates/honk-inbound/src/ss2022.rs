@@ -296,13 +296,29 @@ async fn handle_tcp(
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
                 Err(e) => return Err(e),
             }
-            let len_plain = aead_open(&req_aead, &mut req_nonce, &len_buf)?;
-            let chunk_len = u16::from_be_bytes([len_plain[0], len_plain[1]]) as usize;
-            enc_buf.resize(chunk_len + TAG_LEN, 0);
-            c_read.read_exact(&mut enc_buf).await?;
-            let plain = aead_open(&req_aead, &mut req_nonce, &enc_buf)?;
-            if !plain.is_empty() {
-                u_write.write_all(&plain).await?;
+            let (l_ct, l_tag) = len_buf.split_at_mut(2);
+            req_aead
+                .open_in_place(&req_nonce, l_ct, l_tag, b"")
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "AEAD decryption failed")
+                })?;
+            increment_nonce(&mut req_nonce);
+            let chunk_len = u16::from_be_bytes([l_ct[0], l_ct[1]]) as usize;
+            if enc_buf.len() < chunk_len + TAG_LEN {
+                enc_buf.resize(chunk_len + TAG_LEN, 0);
+            }
+            c_read
+                .read_exact(&mut enc_buf[..chunk_len + TAG_LEN])
+                .await?;
+            let (p_ct, p_tag) = enc_buf[..chunk_len + TAG_LEN].split_at_mut(chunk_len);
+            req_aead
+                .open_in_place(&req_nonce, p_ct, p_tag, b"")
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "AEAD decryption failed")
+                })?;
+            increment_nonce(&mut req_nonce);
+            if chunk_len > 0 {
+                u_write.write_all(p_ct).await?;
             }
         }
         let _ = u_write.shutdown().await;
@@ -311,8 +327,11 @@ async fn handle_tcp(
 
     let u2c = async move {
         let mut resp_nonce = [0u8; NONCE_LEN];
-        let mut buf = vec![0u8; MAX_CHUNK];
-        let first_n = u_read.read(&mut buf).await?;
+        const PAYLOAD_OFF: usize = 2 + TAG_LEN;
+        let mut frame = vec![0u8; PAYLOAD_OFF + MAX_CHUNK + TAG_LEN];
+        let first_n = u_read
+            .read(&mut frame[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
+            .await?;
 
         // Response fixed header: [type=1(1), ts(8), client_salt(key_len), first_len(2)]
         let mut resp_hdr = Vec::with_capacity(1 + 8 + key_len + 2);
@@ -322,38 +341,44 @@ async fn handle_tcp(
         resp_hdr.extend_from_slice(&(first_n as u16).to_be_bytes());
         let enc_hdr = aead_seal(&resp_aead, &mut resp_nonce, &resp_hdr)?;
 
-        let mut frame = Vec::with_capacity(server_salt.len() + enc_hdr.len() + first_n + TAG_LEN);
-        frame.extend_from_slice(&server_salt);
-        frame.extend_from_slice(&enc_hdr);
+        let mut init_frame =
+            Vec::with_capacity(server_salt.len() + enc_hdr.len() + first_n + TAG_LEN);
+        init_frame.extend_from_slice(&server_salt);
+        init_frame.extend_from_slice(&enc_hdr);
         if first_n > 0 {
-            let enc_first = aead_seal(&resp_aead, &mut resp_nonce, &buf[..first_n])?;
-            frame.extend_from_slice(&enc_first);
+            let (p_pt, p_tag) =
+                frame[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN].split_at_mut(first_n);
+            resp_aead
+                .seal_in_place(&resp_nonce, p_pt, p_tag, b"")
+                .map_err(io::Error::other)?;
+            increment_nonce(&mut resp_nonce);
+            init_frame.extend_from_slice(&frame[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN]);
         }
-        c_write.write_all(&frame).await?;
+        c_write.write_all(&init_frame).await?;
 
         if first_n > 0 {
-            let mut scratch = Vec::with_capacity(2 + TAG_LEN + MAX_CHUNK + TAG_LEN);
             loop {
-                let n = u_read.read(&mut buf).await?;
+                let n = u_read
+                    .read(&mut frame[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
+                    .await?;
                 if n == 0 {
                     break;
                 }
-                scratch.clear();
-                scratch.resize(2 + TAG_LEN + n + TAG_LEN, 0);
-                scratch[..2].copy_from_slice(&(n as u16).to_be_bytes());
-                let (l_pt, rest) = scratch.split_at_mut(2);
+                frame[..2].copy_from_slice(&(n as u16).to_be_bytes());
+                let (l_pt, rest) = frame.split_at_mut(2);
                 let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
                 resp_aead
                     .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
                     .map_err(io::Error::other)?;
                 increment_nonce(&mut resp_nonce);
-                b_part[..n].copy_from_slice(&buf[..n]);
-                let (b_pt, b_tag) = b_part.split_at_mut(n);
+                let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
                 resp_aead
                     .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
                     .map_err(io::Error::other)?;
                 increment_nonce(&mut resp_nonce);
-                c_write.write_all(&scratch).await?;
+                c_write
+                    .write_all(&frame[..PAYLOAD_OFF + n + TAG_LEN])
+                    .await?;
             }
         }
         let _ = c_write.shutdown().await;

@@ -58,6 +58,8 @@ pub struct Config {
     pub assets: crate::assets::AssetsConfig,
     #[serde(default)]
     pub tailscales: Vec<TailscaleConfig>,
+    #[serde(default)]
+    pub inbounds: Vec<crate::inbound::InboundConfig>,
 }
 
 /// Global configuration matching dae `global { ... }` section.

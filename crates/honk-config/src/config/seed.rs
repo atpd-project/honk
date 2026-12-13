@@ -17,6 +17,7 @@ pub(crate) const CONFIG_FIELDS: &[&str] = &[
     "experimental",
     "assets",
     "tailscales",
+    "inbounds",
 ];
 
 /// Public data-only adapter. Its serde errors are always redacted.
@@ -43,6 +44,7 @@ enum Field {
     Experimental,
     Assets,
     Tailscales,
+    Inbounds,
     #[serde(other)]
     Ignore,
 }
@@ -126,6 +128,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Assets => config.assets = map.next_value()?,
                 Field::Tailscales => config.tailscales = map.next_value()?,
+                Field::Inbounds => config.inbounds = map.next_value()?,
                 Field::Ignore => unreachable!(),
             }
         }
@@ -148,6 +151,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let experimental = input.into_config(self.diagnostics, &self.source);
         let assets = seq.next_element()?.unwrap_or_default();
         let tailscales = seq.next_element()?.unwrap_or_default();
+        let inbounds = seq.next_element()?.unwrap_or_default();
         if experimental.legacy_udp_nfqueue.is_some() {
             self.diagnostics
                 .push(crate::diagnostic::legacy_nfqueue_warning(
@@ -177,6 +181,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             experimental,
             assets,
             tailscales,
+            inbounds,
         })
     }
 }

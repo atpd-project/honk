@@ -1,0 +1,249 @@
+//! Server inbound listener configuration (`inbound { ... }` section).
+
+use std::fmt;
+use std::net::SocketAddr;
+
+use serde::{Deserialize, Serialize};
+
+/// Supported server inbound protocols (Phase 1 MVP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InboundType {
+    /// Combined SOCKS5 + HTTP proxy listener.
+    Mixed,
+    /// Shadowsocks AEAD TCP/UDP server.
+    SS,
+    /// Hysteria2 QUIC/HTTP3 server.
+    Hysteria2,
+    /// VLESS TCP (optional TLS / Vision) server.
+    VLess,
+}
+
+impl InboundType {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mixed" | "socks5" | "http" => Some(Self::Mixed),
+            "ss" | "shadowsocks" => Some(Self::SS),
+            "hysteria2" | "hy2" => Some(Self::Hysteria2),
+            "vless" => Some(Self::VLess),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mixed => "mixed",
+            Self::SS => "ss",
+            Self::Hysteria2 => "hysteria2",
+            Self::VLess => "vless",
+        }
+    }
+}
+
+/// Configuration for one server inbound listener in `inbound { <name> { ... } }`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboundConfig {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: InboundType,
+    pub listen: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub flow: Option<String>,
+    #[serde(default = "default_udp")]
+    pub udp: bool,
+    #[serde(default)]
+    pub tls_cert: Option<String>,
+    #[serde(default)]
+    pub tls_key: Option<String>,
+}
+
+fn default_udp() -> bool {
+    true
+}
+
+impl fmt::Debug for InboundConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundConfig")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("listen", &self.listen)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("method", &self.method)
+            .field("uuid", &self.uuid.as_ref().map(|_| "<redacted>"))
+            .field("flow", &self.flow)
+            .field("udp", &self.udp)
+            .field("tls_cert", &self.tls_cert)
+            .field("tls_key", &self.tls_key)
+            .finish()
+    }
+}
+
+impl InboundConfig {
+    pub fn listen_addr(&self) -> Result<SocketAddr, String> {
+        self.listen
+            .trim()
+            .parse::<SocketAddr>()
+            .map_err(|_| format!("invalid listen address '{}'", self.listen))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("inbound name must not be empty".to_owned());
+        }
+        self.listen_addr()?;
+
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            return Err(format!(
+                "inbound '{}': tls_cert and tls_key must both be set or both omitted",
+                self.name
+            ));
+        }
+
+        match self.kind {
+            InboundType::Mixed => Ok(()),
+            InboundType::SS => {
+                let method = self
+                    .method
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("inbound '{}': ss requires method", self.name))?;
+                match method.to_ascii_lowercase().as_str() {
+                    "aes-128-gcm"
+                    | "aes-256-gcm"
+                    | "chacha20-ietf-poly1305"
+                    | "chacha20-poly1305" => {}
+                    _ => {
+                        return Err(format!(
+                            "inbound '{}': unsupported ss method '{}'",
+                            self.name, method
+                        ));
+                    }
+                }
+                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                    return Err(format!("inbound '{}': ss requires password", self.name));
+                }
+                Ok(())
+            }
+            InboundType::Hysteria2 => {
+                if self.password.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                    return Err(format!(
+                        "inbound '{}': hysteria2 requires password",
+                        self.name
+                    ));
+                }
+                if self.tls_cert.is_none() || self.tls_key.is_none() {
+                    return Err(format!(
+                        "inbound '{}': hysteria2 requires tls_cert and tls_key",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::VLess => {
+                let raw_uuid = self
+                    .uuid
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("inbound '{}': vless requires uuid", self.name))?;
+                if !is_valid_uuid_str(raw_uuid) {
+                    return Err(format!(
+                        "inbound '{}': invalid vless uuid '{}'",
+                        self.name, raw_uuid
+                    ));
+                }
+                if let Some(flow) = self
+                    .flow
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && flow != "xtls-rprx-vision"
+                {
+                    return Err(format!(
+                        "inbound '{}': unsupported vless flow '{}'",
+                        self.name, flow
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn is_valid_uuid_str(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_dae_config;
+
+    #[test]
+    fn parse_inbound_section_mixed_ss_hy2_vless() {
+        let dae = r#"
+inbound {
+    local_mixed {
+        type: mixed
+        listen: '127.0.0.1:7890'
+    }
+    ss_in {
+        type: ss
+        listen: '0.0.0.0:18388'
+        method: 'aes-128-gcm'
+        password: 'secret'
+        udp: true
+    }
+    hy2_in {
+        type: hysteria2
+        listen: '0.0.0.0:18443'
+        password: 'hy2-password'
+        tls_cert: '/tmp/cert.pem'
+        tls_key: '/tmp/key.pem'
+    }
+    vless_in {
+        type: vless
+        listen: '0.0.0.0:1443'
+        uuid: '11111111-2222-3333-4444-555555555555'
+        flow: 'xtls-rprx-vision'
+        tls_cert: '/tmp/cert.pem'
+        tls_key: '/tmp/key.pem'
+    }
+}
+"#;
+        let cfg = parse_dae_config(dae).expect("parse inbound section");
+        assert_eq!(cfg.inbounds.len(), 4);
+        assert_eq!(cfg.inbounds[0].kind, InboundType::Mixed);
+        assert_eq!(cfg.inbounds[1].kind, InboundType::SS);
+        assert_eq!(cfg.inbounds[2].kind, InboundType::Hysteria2);
+        assert_eq!(cfg.inbounds[3].kind, InboundType::VLess);
+        for ib in &cfg.inbounds {
+            ib.validate().expect("valid inbound");
+        }
+        let dbg = format!("{:?}", cfg.inbounds[1]);
+        assert!(!dbg.contains("secret"));
+    }
+}

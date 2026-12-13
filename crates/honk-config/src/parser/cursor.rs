@@ -18,15 +18,16 @@ pub enum Root {
     Routing,
     Dns,
     Tailscale,
+    Inbound,
     Experimental,
     Assets,
 }
 
 /// Names the valid roots; the ignored header itself may carry operator text.
-const UNKNOWN_BLOCK: &str = "unknown top-level block ignored; expected include, global, node, group, subscription, routing, dns, tailscale, experimental or assets";
+const UNKNOWN_BLOCK: &str = "unknown top-level block ignored; expected include, global, node, group, subscription, routing, dns, tailscale, inbound, experimental or assets";
 
 impl Root {
-    pub const ALL: [Root; 10] = [
+    pub const ALL: [Root; 11] = [
         Root::Include,
         Root::Global,
         Root::Node,
@@ -35,6 +36,7 @@ impl Root {
         Root::Routing,
         Root::Dns,
         Root::Tailscale,
+        Root::Inbound,
         Root::Experimental,
         Root::Assets,
     ];
@@ -60,6 +62,7 @@ impl Root {
             Root::Routing => "routing",
             Root::Dns => "dns",
             Root::Tailscale => "tailscale",
+            Root::Inbound => "inbound",
             Root::Experimental => "experimental",
             Root::Assets => "assets",
         }

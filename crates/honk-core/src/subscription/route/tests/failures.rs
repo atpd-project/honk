@@ -147,7 +147,6 @@ async fn a_direct_connection_refusal_is_staged_and_an_invalid_url_is_not() {
 #[test]
 fn direct_errors_map_to_the_stage_their_cause_names() {
     use std::io::{Error, ErrorKind};
-    use tokio_rustls::rustls::{CertificateError, Error as TlsError};
     let stage = |error: Error| direct_stage(&anyhow::Error::new(error));
     let named = |stage: &'static str, cause: &str| Some((stage, Some(cause.to_owned())));
     assert_eq!(
@@ -158,11 +157,9 @@ fn direct_errors_map_to_the_stage_their_cause_names() {
         stage(Error::new(ErrorKind::NotFound, "no DNS addresses")),
         named("resolution_failed", "no DNS addresses")
     );
+    let tls_err = boring::x509::X509::from_der(b"not-a-cert").unwrap_err();
     assert_eq!(
-        stage(Error::other(TlsError::InvalidCertificate(
-            CertificateError::UnknownIssuer
-        )))
-        .map(|found| found.0),
+        stage(Error::other(tls_err)).map(|found| found.0),
         Some("tls_failed")
     );
     assert_eq!(

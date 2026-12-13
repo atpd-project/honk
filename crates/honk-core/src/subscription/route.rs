@@ -242,10 +242,9 @@ fn direct_stage(error: &anyhow::Error) -> Option<(&'static str, Option<String>)>
         return Some((failed.stage, None));
     }
     let io = error.downcast_ref::<std::io::Error>()?;
-    let stage = if io
-        .get_ref()
-        .is_some_and(|inner| inner.is::<tokio_rustls::rustls::Error>())
-    {
+    let stage = if io.get_ref().is_some_and(|inner| {
+        inner.is::<boring::ssl::Error>() || inner.is::<boring::error::ErrorStack>()
+    }) {
         "tls_failed"
     } else {
         match io.kind() {

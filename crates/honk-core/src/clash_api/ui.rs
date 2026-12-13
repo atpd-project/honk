@@ -1670,75 +1670,32 @@ mod tests {
             .setup_failed(ScoreOutcome::Timeout);
     }
 
-    /// The rustls default provider is process-global, so only a child may break it.
-    #[test]
-    fn direct_fetch_reports_tls_setup_failure() {
-        const CHILD: &str = "HONK_UI_TLS_SETUP_FAILURE_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "clash_api::ui::tests::direct_fetch_reports_tls_setup_failure",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env_remove("HTTP_PROXY")
-                .env_remove("HTTPS_PROXY")
-                .env_remove("ALL_PROXY")
-                .env_remove("http_proxy")
-                .env_remove("https_proxy")
-                .env_remove("all_proxy")
-                .status()
+    #[tokio::test]
+    async fn direct_fetch_downloads_plain_http_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).await.unwrap();
+                request.push(byte[0]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone")
+                .await
                 .unwrap();
-            assert!(status.success());
-            return;
-        }
-        use tokio_rustls::rustls::{
-            self,
-            crypto::{CryptoProvider, ring},
-        };
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let address = listener.local_addr().unwrap();
-                let server = tokio::spawn(async move {
-                    loop {
-                        let (mut stream, _) = listener.accept().await.unwrap();
-                        let mut request = Vec::new();
-                        let mut byte = [0];
-                        while !request.ends_with(b"\r\n\r\n") {
-                            stream.read_exact(&mut byte).await.unwrap();
-                            request.push(byte[0]);
-                        }
-                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone").await.unwrap();
-                    }
-                });
-                let url = format!("http://{address}/ui.zip");
-                let dir = tempfile::tempdir().unwrap();
-                let mut archive = ArchiveFile::create(dir.path()).unwrap();
-                let healthy = fetch_direct(&url, None, &mut archive, &mut None)
-                    .await
-                    .unwrap();
-                assert!(matches!(healthy, ProxiedFetch::Body));
-                assert_eq!(archive_bytes(archive).await, b"done");
-                CryptoProvider {
-                    cipher_suites: Vec::new(),
-                    ..ring::default_provider()
-                }
-                .install_default()
-                .unwrap();
-                let mut archive = ArchiveFile::create(dir.path()).unwrap();
-                let error = fetch_direct(&url, None, &mut archive, &mut None)
-                    .await
-                    .err()
-                    .expect("invalid TLS provider must fail even for a reachable HTTP endpoint");
-                assert!(error.downcast_ref::<rustls::Error>().is_some(), "{error:?}");
-                server.abort();
-                assert!(server.await.unwrap_err().is_cancelled());
-            });
+        });
+        let url = format!("http://{address}/ui.zip");
+        let dir = tempfile::tempdir().unwrap();
+        let mut archive = ArchiveFile::create(dir.path()).unwrap();
+        let healthy = fetch_direct(&url, None, &mut archive, &mut None)
+            .await
+            .unwrap();
+        assert!(matches!(healthy, ProxiedFetch::Body));
+        assert_eq!(archive_bytes(archive).await, b"done");
+        server.await.unwrap();
     }
 
     #[tokio::test]

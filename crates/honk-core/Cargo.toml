@@ -54,7 +54,8 @@ toml.workspace = true
 url.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-tokio-rustls.workspace = true
+boring.workspace = true
+tokio-boring.workspace = true
 socket2.workspace = true
 bytes.workspace = true
 pin-project-lite.workspace = true
@@ -113,9 +114,6 @@ zip = { workspace = true, optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 libsystemd.workspace = true
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
-rustls-platform-verifier.workspace = true
-
 [target.'cfg(target_os = "android")'.dependencies]
 webpki-root-certs.workspace = true
 
@@ -161,8 +159,7 @@ reqwest.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 rcgen.workspace = true
-boring.workspace = true
-tokio-boring.workspace = true
+tokio-rustls.workspace = true
 rustls-pemfile.workspace = true
 webpki-roots.workspace = true
 brotli.workspace = true

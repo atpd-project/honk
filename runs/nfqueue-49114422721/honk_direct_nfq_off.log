@@ -1,0 +1,7 @@
+2026-12-13T13:37:24.523634+00:00  WARN honk_core::daens: failed to set net.core.rmem_max=16777216: sysctl -w net.core.rmem_max=16777216 failed: sysctl: setting key "net.core.rmem_max": Operation not permitted
+ (proc write also failed: Permission denied (os error 13))
+2026-12-13T13:37:24.524799+00:00  WARN honk_core::daens: failed to set net.core.wmem_max=16777216: sysctl -w net.core.wmem_max=16777216 failed: sysctl: setting key "net.core.wmem_max": Operation not permitted
+ (proc write also failed: Permission denied (os error 13))
+2026-12-13T13:37:24.629554+00:00  WARN honk_core::control::runtime: LAN self-protection coverage could not be confirmed; review explicit direct(must) rules for management access, excluding port 53 if transparent DNS is intended; configured routing is unchanged lan_interfaces=["p_lan0"] local_addresses=["10.220.0.1/32", "10.221.0.1/32"]
+2026-12-13T13:37:24.631427+00:00  WARN honk_outbound::alive: Failed to resolve health check URL 'www.gstatic.com'
+2026-12-13T13:37:24.631831+00:00  WARN honk_core::control::runtime: LAN self-protection coverage could not be confirmed; review explicit direct(must) rules for management access, excluding port 53 if transparent DNS is intended; configured routing is unchanged lan_interfaces=["p_lan0"] local_addresses=["10.220.0.1/32", "10.221.0.1/32"]

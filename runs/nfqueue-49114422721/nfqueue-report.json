@@ -1,0 +1,383 @@
+{
+  "kernel": "7.0.0-1020-azure",
+  "results": [
+    {
+      "tag": "honk_direct_nfq_on",
+      "engine": "honk",
+      "mode": "NFQ ON (`320`)",
+      "proto": "direct",
+      "nfqueue_enable": true,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 200,
+        "delivery_pct": 100.0,
+        "p50_ms": 0.258,
+        "p95_ms": 0.301,
+        "p99_ms": 0.353
+      },
+      "udp_cps": {
+        "flows_ok": 107411,
+        "flows_drop": 26,
+        "flows_per_sec": 13424.7,
+        "p50_ms": 0.62,
+        "p95_ms": 1.201,
+        "p99_ms": 1.457
+      },
+      "udp_64b": {
+        "pps": 21645.6,
+        "mbps": 22.2,
+        "loss_pct": 0.0,
+        "p50_ms": 0.366,
+        "p99_ms": 0.434
+      },
+      "udp_1200b": {
+        "rx_mbps": 3149.0,
+        "tx_mbps": 3346.2,
+        "rx_pkts": 2656866,
+        "tx_pkts": 2799424,
+        "loss_pct": 5.09
+      },
+      "bulk_cpu_pct": 0.1,
+      "overall_cpu_pct": 0.4,
+      "peak_hwm_mib": 59.5,
+      "rss_mib": 46.3,
+      "nft_table_present": true
+    },
+    {
+      "tag": "honk_direct_nfq_off",
+      "engine": "honk",
+      "mode": "NFQ OFF",
+      "proto": "direct",
+      "nfqueue_enable": false,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 0,
+        "delivery_pct": 0.0,
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "p99_ms": 0.0
+      },
+      "udp_cps": {
+        "flows_ok": 0,
+        "flows_drop": 800,
+        "flows_per_sec": 0.0,
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "p99_ms": 0.0
+      },
+      "udp_64b": {
+        "pps": 0.0,
+        "mbps": 0.0,
+        "loss_pct": 100.0,
+        "p50_ms": 0.0,
+        "p99_ms": 0.0
+      },
+      "udp_1200b": {
+        "rx_mbps": 1021.4,
+        "tx_mbps": 2504.3,
+        "rx_pkts": 861712,
+        "tx_pkts": 2095104,
+        "loss_pct": 58.87
+      },
+      "bulk_cpu_pct": 81.1,
+      "overall_cpu_pct": 33.5,
+      "peak_hwm_mib": 58.5,
+      "rss_mib": 41.3,
+      "nft_table_present": false
+    },
+    {
+      "tag": "singbox_direct_ebpf",
+      "engine": "sing-box",
+      "mode": "eBPF (`socket_assign`)",
+      "proto": "direct",
+      "nfqueue_enable": false,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 200,
+        "delivery_pct": 100.0,
+        "p50_ms": 0.388,
+        "p95_ms": 0.459,
+        "p99_ms": 3.817
+      },
+      "udp_cps": {
+        "flows_ok": 24990,
+        "flows_drop": 475,
+        "flows_per_sec": 3097.9,
+        "p50_ms": 0.908,
+        "p95_ms": 1.686,
+        "p99_ms": 2.534
+      },
+      "udp_64b": {
+        "pps": 14664.1,
+        "mbps": 15.0,
+        "loss_pct": 0.0,
+        "p50_ms": 0.464,
+        "p99_ms": 1.093
+      },
+      "udp_1200b": {
+        "rx_mbps": 985.4,
+        "tx_mbps": 3389.1,
+        "rx_pkts": 835289,
+        "tx_pkts": 2836096,
+        "loss_pct": 70.55
+      },
+      "bulk_cpu_pct": 49.5,
+      "overall_cpu_pct": 84.8,
+      "peak_hwm_mib": 107.2,
+      "rss_mib": 94.8,
+      "nft_table_present": false
+    },
+    {
+      "tag": "honk_ss_aead_nfq_on",
+      "engine": "honk",
+      "mode": "NFQ ON (`320`)",
+      "proto": "ss_aead",
+      "nfqueue_enable": true,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 200,
+        "delivery_pct": 100.0,
+        "p50_ms": 0.505,
+        "p95_ms": 0.578,
+        "p99_ms": 6.023
+      },
+      "udp_cps": {
+        "flows_ok": 20663,
+        "flows_drop": 0,
+        "flows_per_sec": 2581.9,
+        "p50_ms": 3.34,
+        "p95_ms": 4.179,
+        "p99_ms": 4.694
+      },
+      "udp_64b": {
+        "pps": 13627.6,
+        "mbps": 14.0,
+        "loss_pct": 0.0,
+        "p50_ms": 0.584,
+        "p99_ms": 1.203
+      },
+      "udp_1200b": {
+        "rx_mbps": 384.1,
+        "tx_mbps": 2047.4,
+        "rx_pkts": 324281,
+        "tx_pkts": 1713792,
+        "loss_pct": 81.08
+      },
+      "bulk_cpu_pct": 68.4,
+      "overall_cpu_pct": 79.6,
+      "peak_hwm_mib": 57.9,
+      "rss_mib": 43.2,
+      "nft_table_present": true
+    },
+    {
+      "tag": "honk_ss_aead_nfq_off",
+      "engine": "honk",
+      "mode": "NFQ OFF",
+      "proto": "ss_aead",
+      "nfqueue_enable": false,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 200,
+        "delivery_pct": 100.0,
+        "p50_ms": 0.948,
+        "p95_ms": 1.044,
+        "p99_ms": 1.197
+      },
+      "udp_cps": {
+        "flows_ok": 18356,
+        "flows_drop": 0,
+        "flows_per_sec": 2293.5,
+        "p50_ms": 3.488,
+        "p95_ms": 4.177,
+        "p99_ms": 4.694
+      },
+      "udp_64b": {
+        "pps": 14137.2,
+        "mbps": 14.5,
+        "loss_pct": 0.0,
+        "p50_ms": 0.543,
+        "p99_ms": 1.076
+      },
+      "udp_1200b": {
+        "rx_mbps": 392.3,
+        "tx_mbps": 2069.9,
+        "rx_pkts": 331340,
+        "tx_pkts": 1731904,
+        "loss_pct": 80.87
+      },
+      "bulk_cpu_pct": 63.5,
+      "overall_cpu_pct": 77.3,
+      "peak_hwm_mib": 58.5,
+      "rss_mib": 39.7,
+      "nft_table_present": false
+    },
+    {
+      "tag": "singbox_ss_aead_ebpf",
+      "engine": "sing-box",
+      "mode": "eBPF (`socket_assign`)",
+      "proto": "ss_aead",
+      "nfqueue_enable": false,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 200,
+        "delivery_pct": 100.0,
+        "p50_ms": 0.981,
+        "p95_ms": 1.069,
+        "p99_ms": 5.593
+      },
+      "udp_cps": {
+        "flows_ok": 17431,
+        "flows_drop": 0,
+        "flows_per_sec": 2177.7,
+        "p50_ms": 3.649,
+        "p95_ms": 4.394,
+        "p99_ms": 5.526
+      },
+      "udp_64b": {
+        "pps": 11838.5,
+        "mbps": 12.1,
+        "loss_pct": 0.0,
+        "p50_ms": 0.648,
+        "p99_ms": 1.378
+      },
+      "udp_1200b": {
+        "rx_mbps": 348.0,
+        "tx_mbps": 2285.0,
+        "rx_pkts": 295265,
+        "tx_pkts": 1912192,
+        "loss_pct": 84.56
+      },
+      "bulk_cpu_pct": 58.6,
+      "overall_cpu_pct": 85.3,
+      "peak_hwm_mib": 93.1,
+      "rss_mib": 91.2,
+      "nft_table_present": false
+    },
+    {
+      "tag": "honk_hy2_nfq_on",
+      "engine": "honk",
+      "mode": "NFQ ON (`320`)",
+      "proto": "hy2",
+      "nfqueue_enable": true,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 200,
+        "delivery_pct": 100.0,
+        "p50_ms": 0.503,
+        "p95_ms": 0.556,
+        "p99_ms": 0.643
+      },
+      "udp_cps": {
+        "flows_ok": 41607,
+        "flows_drop": 0,
+        "flows_per_sec": 5199.8,
+        "p50_ms": 1.374,
+        "p95_ms": 2.754,
+        "p99_ms": 3.562
+      },
+      "udp_64b": {
+        "pps": 10816.4,
+        "mbps": 11.1,
+        "loss_pct": 0.0,
+        "p50_ms": 0.711,
+        "p99_ms": 1.391
+      },
+      "udp_1200b": {
+        "rx_mbps": 326.7,
+        "tx_mbps": 2871.2,
+        "rx_pkts": 275956,
+        "tx_pkts": 2402496,
+        "loss_pct": 88.51
+      },
+      "bulk_cpu_pct": 51.3,
+      "overall_cpu_pct": 73.7,
+      "peak_hwm_mib": 57.2,
+      "rss_mib": 50.1,
+      "nft_table_present": true
+    },
+    {
+      "tag": "honk_hy2_nfq_off",
+      "engine": "honk",
+      "mode": "NFQ OFF",
+      "proto": "hy2",
+      "nfqueue_enable": false,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 200,
+        "delivery_pct": 100.0,
+        "p50_ms": 0.587,
+        "p95_ms": 1.02,
+        "p99_ms": 1.559
+      },
+      "udp_cps": {
+        "flows_ok": 42242,
+        "flows_drop": 0,
+        "flows_per_sec": 5279.4,
+        "p50_ms": 1.346,
+        "p95_ms": 2.715,
+        "p99_ms": 3.462
+      },
+      "udp_64b": {
+        "pps": 10893.8,
+        "mbps": 11.2,
+        "loss_pct": 0.0,
+        "p50_ms": 0.7,
+        "p99_ms": 1.412
+      },
+      "udp_1200b": {
+        "rx_mbps": 331.9,
+        "tx_mbps": 2882.3,
+        "rx_pkts": 280421,
+        "tx_pkts": 2411200,
+        "loss_pct": 88.37
+      },
+      "bulk_cpu_pct": 51.2,
+      "overall_cpu_pct": 73.0,
+      "peak_hwm_mib": 58.8,
+      "rss_mib": 50.4,
+      "nft_table_present": false
+    },
+    {
+      "tag": "singbox_hy2_ebpf",
+      "engine": "sing-box",
+      "mode": "eBPF (`socket_assign`)",
+      "proto": "hy2",
+      "nfqueue_enable": false,
+      "first_packet": {
+        "sent": 200,
+        "delivered": 200,
+        "delivery_pct": 100.0,
+        "p50_ms": 0.57,
+        "p95_ms": 0.717,
+        "p99_ms": 0.854
+      },
+      "udp_cps": {
+        "flows_ok": 29038,
+        "flows_drop": 264,
+        "flows_per_sec": 3612.0,
+        "p50_ms": 1.35,
+        "p95_ms": 2.175,
+        "p99_ms": 3.028
+      },
+      "udp_64b": {
+        "pps": 9685.5,
+        "mbps": 9.9,
+        "loss_pct": 0.0,
+        "p50_ms": 0.79,
+        "p99_ms": 1.54
+      },
+      "udp_1200b": {
+        "rx_mbps": 116.6,
+        "tx_mbps": 2538.7,
+        "rx_pkts": 97043,
+        "tx_pkts": 2124736,
+        "loss_pct": 95.43
+      },
+      "bulk_cpu_pct": 55.1,
+      "overall_cpu_pct": 83.2,
+      "peak_hwm_mib": 93.9,
+      "rss_mib": 93.6,
+      "nft_table_present": false
+    }
+  ]
+}

@@ -100,3 +100,10 @@ Reproducible on-device benchmark toolkit and charts (pure `unshare -n`, prebuilt
 | `server-49109055971` | `2026-12-13 20:30` | `720d485b` | 679.5 / 768.1 / 689.7 | 710.7 / 747.7 / 724.9 | 570.4 / 480.4 / - | 457.6 / - / 415.3 | [summary](runs/server-49109055971/summary.md) |
 | `server-49105067442` | `2026-12-13 19:46` | `097570bd` | 602.8 / 713.7 / 643.0 | 630.5 / - / - | 603.7 / 489.1 / - | 347.0 / - / 385.4 | [summary](runs/server-49105067442/summary.md) |
 | `server-49104428505` | `2026-12-13 19:38` | `85f005d5` | 737.3 / - / 799.3 | 806.3 / - / - | 724.7 / - / - | 449.0 / - / 460.1 | [summary](runs/server-49104428505/summary.md) |
+
+## Linux NFQUEUE 320 A/B Archive
+
+<!-- BENCH_NFQUEUE_TABLE -->
+| Run ID | Date (UTC+8) | Commit | Report |
+|---|---|---|---|
+| `nfqueue-49114422721` | `2026-12-13 13:41` | `1928d8bf` | [summary](runs/nfqueue-49114422721/summary.md) |

@@ -1,0 +1,11 @@
+Starting Shadowsocks TCP server at 10.221.0.2:18388
+Starting Hysteria2 QUIC server at 10.221.0.2:18443
+Servers ready
+[2026-12-13T13:38:56.878 ERROR shoes::tcp::tcp_server] 10.221.0.1:33532 finished with error: Custom { kind: ConnectionAborted, error: "failed to setup server stream: EOF while reading" }
+[2026-12-13T13:39:22.813 ERROR shoes::tcp::tcp_server] 10.221.0.1:51436 finished with error: Custom { kind: ConnectionAborted, error: "failed to setup server stream: EOF while reading" }
+[2026-12-13T13:40:14.468 ERROR shoes::hysteria2_server] Connection failed: failed to read datagram: closed by peer: generation shutdown (code 0)
+[2026-12-13T13:40:14.468 ERROR shoes::hysteria2_server] Connection ended with error: failed to read datagram: closed by peer: generation shutdown (code 0)
+[2026-12-13T13:40:40.644 ERROR shoes::hysteria2_server] Connection failed: failed to read datagram: closed by peer: generation shutdown (code 0)
+[2026-12-13T13:40:40.645 ERROR shoes::hysteria2_server] Connection ended with error: failed to read datagram: closed by peer: generation shutdown (code 0)
+[2026-12-13T13:41:06.500 ERROR shoes::hysteria2_server] Connection failed: failed to read datagram: closed by peer: 0
+[2026-12-13T13:41:06.500 ERROR shoes::hysteria2_server] Connection ended with error: failed to read datagram: closed by peer: 0

@@ -1,0 +1,2 @@
+[33mWARN[0m[0017] inbound/ebpf[ebpf-in]: lookup TC eBPF UDP assignment: TC eBPF assignment not found: no such file or directory
+[33mWARN[0m[0023] inbound/ebpf[ebpf-in]: eBPF {"capacity":32768,"entries":32617,"event":"tc_map_pressure","max_idle":"15s"}

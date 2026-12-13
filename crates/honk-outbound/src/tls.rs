@@ -843,6 +843,66 @@ pub fn pin_sha256_custom_verify(
     }
 }
 
+/// Custom verify callback pinning the peer leaf certificate's SubjectPublicKeyInfo
+/// (SPKI) SHA-256 hash — used by Cloudflare WARP MASQUE (`peer_public_key`).
+pub fn pin_spki_sha256_custom_verify(
+    pin: [u8; 32],
+) -> impl Fn(&mut boring::ssl::SslRef) -> Result<(), boring::ssl::SslVerifyError> + Send + Sync + 'static
+{
+    use sha2::Digest as _;
+    move |ssl| {
+        let matches = ssl
+            .peer_certificate()
+            .and_then(|cert| cert.public_key().ok())
+            .and_then(|pkey| pkey.public_key_to_der().ok())
+            .is_some_and(|spki_der| {
+                let digest = sha2::Sha256::digest(&spki_der);
+                digest.as_slice() == pin
+            });
+        if matches {
+            Ok(())
+        } else {
+            Err(boring::ssl::SslVerifyError::Invalid(
+                boring::ssl::SslAlert::BAD_CERTIFICATE,
+            ))
+        }
+    }
+}
+
+/// Build a BoringSSL `SslConnector` configured for mTLS (client cert + key PEM)
+/// and optional SPKI SHA-256 pinning (used by WARP MASQUE HTTP/2 fallback).
+pub fn build_mtls_ssl_connector(
+    alpn: &[&[u8]],
+    client_cert_pem: &[u8],
+    client_key_pem: &[u8],
+    pin_spki_sha256: Option<[u8; 32]>,
+    skip_cert_verify: bool,
+) -> anyhow::Result<boring::ssl::SslConnector> {
+    let mut builder = boring::ssl::SslConnector::builder(boring::ssl::SslMethod::tls())?;
+    builder.set_min_proto_version(Some(boring::ssl::SslVersion::TLS1_2))?;
+    let cert = boring::x509::X509::from_pem(client_cert_pem)?;
+    let pkey = boring::pkey::PKey::private_key_from_pem(client_key_pem)?;
+    builder.set_certificate(&cert)?;
+    builder.set_private_key(&pkey)?;
+    builder.check_private_key()?;
+    if !alpn.is_empty() {
+        let alpn_wire: Vec<u8> = alpn
+            .iter()
+            .flat_map(|p| std::iter::once(p.len() as u8).chain(p.iter().copied()))
+            .collect();
+        builder.set_alpn_protos(&alpn_wire)?;
+    }
+    if let Some(pin) = pin_spki_sha256 {
+        builder.set_custom_verify_callback(SslVerifyMode::PEER, pin_spki_sha256_custom_verify(pin));
+    } else if skip_cert_verify {
+        builder.set_verify(SslVerifyMode::NONE);
+    } else {
+        builder.set_verify(SslVerifyMode::PEER);
+        builder.set_verify_cert_store(root_store()?)?;
+    }
+    Ok(builder.build())
+}
+
 pub(crate) fn apply_chrome_ctx(builder: &mut SslContextBuilder) -> anyhow::Result<()> {
     builder.set_grease_enabled(true);
     builder.set_sigalgs_list(CHROME_SIGALGS)?;

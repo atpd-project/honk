@@ -17,6 +17,8 @@ use super::{
 mod tests;
 #[cfg(feature = "tailscale")]
 mod transport;
+#[cfg(feature = "tailscale")]
+mod warp_tls;
 #[cfg(any(feature = "tailscale", test))]
 mod wire;
 
@@ -251,11 +253,16 @@ mod live {
 
             // Wait briefly for initial `ADDRESS_ASSIGN` / `ROUTE_ADVERTISEMENT`
             // capsules so our netstack source IP reflects server DHCP right away.
+            // In WARP static-address mode (`masque_warp: true` with `masque_local_address`),
+            // Cloudflare uses the registered static IPs directly without waiting for DHCP.
             let mut assigned_ips: Vec<IpAddr> = Vec::new();
             let mut initial_routes: Vec<AddressRange> = Vec::new();
             let mut prebuffered_packets: Vec<Vec<u8>> = Vec::new();
 
-            let deadline = if configured_ips.is_empty() {
+            let skip_wait = cfg.warp && !configured_ips.is_empty();
+            let deadline = if skip_wait {
+                tokio::time::Instant::now()
+            } else if configured_ips.is_empty() {
                 tokio::time::Instant::now() + connect_timeout
             } else {
                 tokio::time::Instant::now() + connect_timeout.min(ADDRESS_ASSIGN_GRACE)

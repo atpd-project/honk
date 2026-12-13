@@ -16,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, trace, warn};
 
+use super::warp_tls::{WARP_DEFAULT_SNI, WarpTlsMaterial};
 use super::wire::{
     AssignedAddress, Capsule, CapsuleDecoder, H3_FRAME_DATA, H3_SETTINGS_H3_DATAGRAM,
     MasqueVersion, basic_auth_header, decode_h3_datagram, encode_datagram_capsule,
@@ -94,12 +95,28 @@ pub(super) async fn connect_masque(
         "node '{}': no compatible MASQUE HTTP version matches current TLS/ALPN config",
         node.name
     );
+    let warp_material = if config.warp {
+        let priv_key = config
+            .private_key
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("WARP MASQUE requires masque_private_key"))?;
+        Some(WarpTlsMaterial::from_config(
+            priv_key,
+            config.peer_public_key.as_deref(),
+        )?)
+    } else {
+        None
+    };
 
     let mut last_err = None;
     for (idx, &version) in candidates.iter().enumerate() {
         let attempt = match version {
-            MasqueVersion::H3 => connect_h3(node, config, connect_timeout).await,
-            MasqueVersion::H2 => connect_h2(node, config, connect_timeout).await,
+            MasqueVersion::H3 => {
+                connect_h3(node, config, warp_material.as_ref(), connect_timeout).await
+            }
+            MasqueVersion::H2 => {
+                connect_h2(node, config, warp_material.as_ref(), connect_timeout).await
+            }
             MasqueVersion::H1 => connect_h1(node, config, connect_timeout).await,
         };
         match attempt {
@@ -203,12 +220,26 @@ async fn resolve_remote_addrs(node: &Node) -> anyhow::Result<Vec<SocketAddr>> {
     Ok(addrs)
 }
 
+fn effective_server_name(node: &Node, config: &MasqueConfig) -> String {
+    if config.warp
+        && node
+            .tls()
+            .and_then(|t| t.sni.as_deref())
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        WARP_DEFAULT_SNI.to_owned()
+    } else {
+        node.tls_server_name().into_owned()
+    }
+}
+
 async fn connect_h3(
     node: &Node,
     config: &MasqueConfig,
+    warp: Option<&WarpTlsMaterial>,
     connect_timeout: Duration,
 ) -> Result<MasqueTransport, ConnectFailure> {
-    connect_h3_inner(node, config, connect_timeout)
+    connect_h3_inner(node, config, warp, connect_timeout)
         .await
         .map_err(ConnectFailure::retriable)
         .and_then(|res| res)
@@ -217,20 +248,31 @@ async fn connect_h3(
 async fn connect_h3_inner(
     node: &Node,
     config: &MasqueConfig,
+    warp: Option<&WarpTlsMaterial>,
     connect_timeout: Duration,
 ) -> anyhow::Result<Result<MasqueTransport, ConnectFailure>> {
     validate_custom_headers(&config.headers)?;
+    let (client_cert_pem, client_key_pem, pin_spki_sha256) = match warp {
+        Some(mat) => {
+            let (cert, key) = mat.current_client_cert_and_key()?;
+            (Some(cert), Some(key), mat.pin_spki_sha256())
+        }
+        None => (None, None, None),
+    };
     let opts = crate::quic::QuicClientOptions {
         congestion: Some(crate::quic::congestion_factory(
             config.congestion.as_deref(),
         )),
         keep_alive: Some(Duration::from_secs(15)),
         max_udp_payload_size: config.mtu.map(|m| m.saturating_add(80)),
+        pin_spki_sha256,
+        client_cert_pem,
+        client_key_pem,
         ..Default::default()
     };
     let client_cfg = crate::quic::client_config(node, &[b"h3"], opts).await?;
     let addrs = resolve_remote_addrs(node).await?;
-    let server_name = node.tls_server_name();
+    let server_name = effective_server_name(node, config);
     let endpoint_mtu = config.mtu.map(|m| m.saturating_add(80));
 
     let (conn, endpoint) = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
@@ -317,7 +359,12 @@ async fn connect_h3_inner(
 
         let (mut send, mut recv) = conn.open_bi().await.context("MASQUE H3 request stream")?;
         let quarter_stream_id = u64::from(send.id()) / 4;
-        let authority = format_authority(node.host(), node.port, true);
+        let auth_host = if config.warp {
+            server_name.as_str()
+        } else {
+            node.host()
+        };
+        let authority = format_authority(auth_host, node.port, true);
         let path = config.effective_path();
         let auth_hdr = basic_auth_header(config.username.as_deref(), config.password.as_deref());
 
@@ -329,6 +376,9 @@ async fn connect_h3_inner(
             (":path", &path),
             ("capsule-protocol", "?1"),
         ];
+        if config.warp {
+            fields.push(("cf-connect-ip", "1"));
+        }
         if let Some(auth) = auth_hdr.as_deref() {
             fields.push(("authorization", auth));
         }
@@ -502,9 +552,43 @@ fn process_h3_frames(
 async fn dial_tcp_with_alpn(
     node: &Node,
     config: &MasqueConfig,
+    warp: Option<&WarpTlsMaterial>,
     alpn: &str,
     connect_timeout: Duration,
 ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<Vec<u8>>)> {
+    if let Some(mat) = warp {
+        let (cert_pem, key_pem) = mat.current_client_cert_and_key()?;
+        let connector = crate::tls::build_mtls_ssl_connector(
+            &[alpn.as_bytes()],
+            &cert_pem,
+            &key_pem,
+            mat.pin_spki_sha256(),
+            config.tls.skip_cert_verify,
+        )?;
+        let addrs = resolve_remote_addrs(node).await?;
+        let server_name = effective_server_name(node, config);
+        let tcp = crate::address_race::race_resolved_addrs(&addrs, |addr| async move {
+            crate::util::connect_proxy_addr(addr, connect_timeout).await
+        })
+        .await
+        .ok_or_else(|| anyhow::anyhow!("WARP MASQUE H2 resolved no addresses"))??;
+        let mut ssl_cfg = connector.configure()?;
+        if mat.pin_spki_sha256().is_some() || config.tls.skip_cert_verify {
+            ssl_cfg.set_verify_hostname(false);
+        }
+        let tls_stream = tokio::time::timeout(
+            connect_timeout,
+            tokio_boring::connect(ssl_cfg, &server_name, tcp),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("WARP MASQUE H2 TLS handshake timed out"))?
+        .map_err(|e| anyhow::anyhow!("WARP MASQUE H2 TLS handshake failed: {e}"))?;
+        let negotiated = tls_stream
+            .ssl()
+            .selected_alpn_protocol()
+            .map(|p| p.to_vec());
+        return Ok((Box::new(tls_stream), negotiated));
+    }
     if !config.tls.enabled {
         return maybe_tls_wrap_with_alpn(node, None, connect_timeout).await;
     }
@@ -518,9 +602,10 @@ async fn dial_tcp_with_alpn(
 async fn connect_h2(
     node: &Node,
     config: &MasqueConfig,
+    warp: Option<&WarpTlsMaterial>,
     connect_timeout: Duration,
 ) -> Result<MasqueTransport, ConnectFailure> {
-    connect_h2_inner(node, config, connect_timeout)
+    connect_h2_inner(node, config, warp, connect_timeout)
         .await
         .map_err(ConnectFailure::retriable)
         .and_then(|res| res)
@@ -529,10 +614,12 @@ async fn connect_h2(
 async fn connect_h2_inner(
     node: &Node,
     config: &MasqueConfig,
+    warp: Option<&WarpTlsMaterial>,
     connect_timeout: Duration,
 ) -> anyhow::Result<Result<MasqueTransport, ConnectFailure>> {
     validate_custom_headers(&config.headers)?;
-    let (stream, negotiated_alpn) = dial_tcp_with_alpn(node, config, "h2", connect_timeout).await?;
+    let (stream, negotiated_alpn) =
+        dial_tcp_with_alpn(node, config, warp, "h2", connect_timeout).await?;
     if config.tls.enabled && !matches!(negotiated_alpn.as_deref(), Some(b"h2") | None) {
         anyhow::bail!("MASQUE HTTP/2 server negotiated non-h2 ALPN");
     }
@@ -557,7 +644,12 @@ async fn connect_h2_inner(
     .context("MASQUE H2 client poll_ready timed out")??;
 
     let scheme = if config.tls.enabled { "https" } else { "http" };
-    let authority = format_authority(node.host(), node.port, config.tls.enabled);
+    let auth_host = if config.warp {
+        effective_server_name(node, config)
+    } else {
+        node.host().to_owned()
+    };
+    let authority = format_authority(&auth_host, node.port, config.tls.enabled);
     let path = config.effective_path();
     let uri = http::Uri::builder()
         .scheme(scheme)
@@ -572,6 +664,9 @@ async fn connect_h2_inner(
         .uri(uri)
         .extension(h2::ext::Protocol::from_static("connect-ip"))
         .header("capsule-protocol", "?1");
+    if config.warp {
+        req_builder = req_builder.header("cf-connect-ip", "1");
+    }
     if let Some(auth) = basic_auth_header(config.username.as_deref(), config.password.as_deref()) {
         req_builder = req_builder.header(header::AUTHORIZATION, auth);
     }
@@ -686,7 +781,7 @@ async fn connect_h1_inner(
 ) -> anyhow::Result<Result<MasqueTransport, ConnectFailure>> {
     validate_custom_headers(&config.headers)?;
     let (mut stream, negotiated_alpn) =
-        dial_tcp_with_alpn(node, config, "http/1.1", connect_timeout).await?;
+        dial_tcp_with_alpn(node, config, None, "http/1.1", connect_timeout).await?;
     if config.tls.enabled && negotiated_alpn.as_deref() == Some(b"h2") {
         anyhow::bail!("MASQUE HTTP/1.1 Upgrade requires http/1.1, but server negotiated h2");
     }

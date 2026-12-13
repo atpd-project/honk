@@ -214,6 +214,7 @@ impl JuicityHandler {
                 // memory budget (see hy2).
                 stream_receive_window: Some(8 << 20),
                 conn_receive_window: Some(8 << 20),
+                ..Default::default()
             },
         )
         .await?;

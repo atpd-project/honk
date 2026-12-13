@@ -83,7 +83,11 @@ impl MasqueVersion {
         ordered
             .iter()
             .copied()
-            .filter(|&ver| (config.tls.enabled || ver != Self::H3) && alpn_allows(ver))
+            .filter(|&ver| {
+                (config.tls.enabled || ver != Self::H3)
+                    && (!config.warp || ver != Self::H1)
+                    && alpn_allows(ver)
+            })
             .collect()
     }
 }

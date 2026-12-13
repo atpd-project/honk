@@ -551,6 +551,12 @@ pub struct BoringQuicOptions {
     /// pinSHA256 leaf-certificate fingerprint; replaces PKI and hostname
     /// verification when set.
     pub pin_sha256: Option<[u8; 32]>,
+    /// SubjectPublicKeyInfo (SPKI) SHA-256 fingerprint (Cloudflare WARP MASQUE).
+    pub pin_spki_sha256: Option<[u8; 32]>,
+    /// Optional mTLS client certificate (PEM).
+    pub client_cert_pem: Option<Vec<u8>>,
+    /// Optional mTLS client private key (PEM).
+    pub client_key_pem: Option<Vec<u8>>,
     /// Server-identity component of the ticket key (defaults to the server
     /// name). Include SNI|port to separate servers sharing a certificate;
     /// the backend adds the certificate-verification policy.
@@ -582,6 +588,9 @@ impl BoringQuicClientConfig {
             chrome,
             ech_config_list,
             pin_sha256,
+            pin_spki_sha256,
+            client_cert_pem,
+            client_key_pem,
             ticket_key,
             key_exchange_groups,
         } = options;
@@ -596,7 +605,12 @@ impl BoringQuicClientConfig {
         builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
         builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
 
-        if let Some(pin) = pin_sha256 {
+        if let Some(pin) = pin_spki_sha256 {
+            builder.set_custom_verify_callback(
+                SslVerifyMode::PEER,
+                crate::tls::pin_spki_sha256_custom_verify(pin),
+            );
+        } else if let Some(pin) = pin_sha256 {
             // pinSHA256: fingerprint check replaces PKI + hostname checks.
             builder.set_custom_verify_callback(
                 SslVerifyMode::PEER,
@@ -607,6 +621,17 @@ impl BoringQuicClientConfig {
         } else {
             builder.set_verify(SslVerifyMode::PEER);
             builder.set_verify_cert_store(crate::tls::root_store()?)?;
+        }
+        if let (Some(cert_pem), Some(key_pem)) = (&client_cert_pem, &client_key_pem) {
+            let cert = boring::x509::X509::from_pem(cert_pem)
+                .context("invalid QUIC mTLS client certificate PEM")?;
+            let pkey = boring::pkey::PKey::private_key_from_pem(key_pem)
+                .context("invalid QUIC mTLS client private key PEM")?;
+            builder.set_certificate(&cert)?;
+            builder.set_private_key(&pkey)?;
+            builder
+                .check_private_key()
+                .context("QUIC mTLS client certificate and key do not match")?;
         }
         if chrome {
             crate::tls::apply_chrome_ctx(&mut builder)?;
@@ -640,7 +665,7 @@ impl BoringQuicClientConfig {
             chrome,
             has_custom_curves,
             ech_config_list,
-            has_pin: pin_sha256.is_some(),
+            has_pin: pin_sha256.is_some() || pin_spki_sha256.is_some(),
             skip_cert_verify,
             ticket_key,
         })

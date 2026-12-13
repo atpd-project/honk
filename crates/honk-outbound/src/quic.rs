@@ -449,6 +449,12 @@ pub struct QuicClientOptions {
     /// `max_udp_payload_size` (receive advertisement) is set separately by
     /// the protocol handler from the same node field.
     pub max_udp_payload_size: Option<u16>,
+    /// Optional SubjectPublicKeyInfo (SPKI) SHA-256 pin (Cloudflare WARP MASQUE).
+    pub pin_spki_sha256: Option<[u8; 32]>,
+    /// Optional mTLS client certificate PEM.
+    pub client_cert_pem: Option<Vec<u8>>,
+    /// Optional mTLS client private key PEM.
+    pub client_key_pem: Option<Vec<u8>>,
 }
 
 impl QuicClientOptions {
@@ -527,6 +533,9 @@ pub async fn client_config(
             chrome: crate::tls::chrome_mode(),
             ech_config_list: ech,
             pin_sha256,
+            pin_spki_sha256: options.pin_spki_sha256,
+            client_cert_pem: options.client_cert_pem,
+            client_key_pem: options.client_key_pem,
             key_exchange_groups: tls.key_exchange_groups.clone(),
             ticket_key: Some(format!(
                 "{}|{}|{}|{}",

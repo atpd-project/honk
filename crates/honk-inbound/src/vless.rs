@@ -8,8 +8,8 @@ use boring::ssl::{SslAcceptor, SslFiletype, SslMethod};
 use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -146,7 +146,7 @@ fn build_tls_acceptor(cert_path: &str, key_path: &str) -> anyhow::Result<SslAcce
 }
 
 async fn handle_client<S>(
-    mut stream: S,
+    stream: S,
     peer: SocketAddr,
     users: &[VlessUser],
     inbound_name: &str,
@@ -155,8 +155,9 @@ async fn handle_client<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let mut reader = BufReader::with_capacity(512, stream);
     let mut header = [0u8; 18];
-    stream.read_exact(&mut header).await?;
+    reader.read_exact(&mut header).await?;
     if header[0] != VLESS_VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -174,11 +175,11 @@ where
     let mut client_flow = None;
     if addons_len > 0 {
         let mut addons = vec![0u8; addons_len];
-        stream.read_exact(&mut addons).await?;
+        reader.read_exact(&mut addons).await?;
         client_flow = parse_addons_flow(&addons);
     }
 
-    let cmd = stream.read_u8().await?;
+    let cmd = reader.read_u8().await?;
     let meta = InboundMeta {
         inbound_name: inbound_name.to_string(),
         protocol: "vless",
@@ -186,20 +187,25 @@ where
     };
 
     if cmd == CMD_MUX {
-        return handle_xudp(stream, meta, router).await;
+        return handle_xudp(reader, meta, router).await;
     }
 
-    let port = stream.read_u16().await?;
-    let target = read_vless_addr(&mut stream, port).await?;
+    let port = reader.read_u16().await?;
+    let target = read_vless_addr(&mut reader, port).await?;
 
     let use_vision = vision_enabled || client_flow.as_deref() == Some(VISION_FLOW);
 
     match cmd {
         CMD_TCP => {
-            let upstream = router.open_tcp(&meta, &target).await?;
+            let mut upstream = router.open_tcp(&meta, &target).await?;
             if use_vision {
-                relay_vision(stream, upstream, expected_uuid, inbound_name).await
+                relay_vision(reader, upstream, expected_uuid, inbound_name).await
             } else {
+                let leftover = reader.buffer().to_vec();
+                let mut stream = reader.into_inner();
+                if !leftover.is_empty() {
+                    upstream.write_all(&leftover).await?;
+                }
                 stream.write_all(&[VLESS_VERSION, 0x00]).await?;
                 relay_bidirectional(stream, upstream, inbound_name).await;
                 Ok(())
@@ -207,8 +213,8 @@ where
         }
         CMD_UDP => {
             let udp = router.open_udp(&meta, &target).await?;
-            stream.write_all(&[VLESS_VERSION, 0x00]).await?;
-            let (mut reader, mut writer) = tokio::io::split(stream);
+            reader.write_all(&[VLESS_VERSION, 0x00]).await?;
+            let (mut reader, mut writer) = tokio::io::split(reader);
             let udp_recv = Arc::clone(&udp);
             let recv_task = tokio::spawn(async move {
                 let mut buf = vec![0u8; 65535];
@@ -343,18 +349,41 @@ fn parse_addons_flow(addons: &[u8]) -> Option<String> {
 /// - Upstream -> Client: sends VLESS response `[0, 0]` + 16-byte UUID + a single
 ///   `VISION_CMD_END` padded frame carrying the first upstream chunk, then relays
 ///   remaining upstream bytes raw.
-async fn relay_vision<S, U>(
+async fn relay_vision<S>(
     client: S,
-    upstream: U,
+    upstream: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
     uuid: [u8; 16],
     inbound_name: &str,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    U: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    if (*upstream).as_any().is::<TcpStream>() {
+        let tcp = *upstream
+            .into_any()
+            .downcast::<TcpStream>()
+            .expect("checked TcpStream");
+        let (u_read, u_write) = tcp.into_split();
+        relay_vision_parts(client, u_read, u_write, uuid, inbound_name).await
+    } else {
+        let (u_read, u_write) = tokio::io::split(upstream);
+        relay_vision_parts(client, u_read, u_write, uuid, inbound_name).await
+    }
+}
+
+async fn relay_vision_parts<S, R, W>(
+    client: S,
+    mut u_read: R,
+    mut u_write: W,
+    uuid: [u8; 16],
+    inbound_name: &str,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
 {
     let (mut c_read, mut c_write) = tokio::io::split(client);
-    let (mut u_read, mut u_write) = tokio::io::split(upstream);
 
     let c2u = async move {
         let mut first_block = true;
@@ -451,7 +480,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    const INIT_BUF: usize = 16 * 1024;
+    const INIT_BUF: usize = 64 * 1024;
     const MAX_BUF: usize = 256 * 1024;
     let mut buf = vec![0u8; INIT_BUF];
     loop {

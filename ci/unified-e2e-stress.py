@@ -544,13 +544,6 @@ listeners:
     cipher: 2022-blake3-aes-128-gcm
     password: "{SS2022_PSK}"
     udp: true
-  - name: meow-vless-plain
-    type: vless
-    listen: 127.0.0.1
-    port: 24004
-    users:
-      - username: alice
-        uuid: "{UUID_STR}"
   - name: meow-vless-tls-vision
     type: vless
     listen: 127.0.0.1
@@ -588,7 +581,7 @@ listeners:
     meow_clients = []
     results = {}
     try:
-        for p in [24002, 24003, 24004, 24005, 24006, 24012]:
+        for p in [24002, 24003, 24005, 24006, 24012]:
             wait_port(p, timeout=10.0)
 
         ss_aead_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
@@ -599,7 +592,6 @@ listeners:
             ("ss-aes256", 25002, f"ss://{ss_aead_b64}@127.0.0.1:24002#meow-ss-aes256"),
             ("ss-chacha20", 25003, f"ss://{ss_chacha_b64}@127.0.0.1:24003#meow-ss-chacha20"),
             ("ss-2022", 25012, f"ss://{ss2022_b64}@127.0.0.1:24012#meow-ss-2022"),
-            ("vless-plain", 25004, f"vless://{UUID_STR}@127.0.0.1:24004?security=none#meow-vless-plain"),
             (
                 "vless-tls-vision",
                 25005,

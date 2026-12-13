@@ -32,6 +32,7 @@ SS_PASS = "honk-win-ss-pass"
 SS2022_PSK = base64.b64encode(b"0123456789abcdef").decode("ascii")
 TROJAN_PASS = "honk-win-trojan-pass"
 HY2_PASS = "honk-win-hy2-pass"
+SNELL_PSK = "honk-win-snell-psk-1234"
 CHUNK_64K = bytes((i * 31 + 17) & 0xFF for i in range(65536))
 CHUNK_64K_SHA256 = hashlib.sha256(CHUNK_64K).hexdigest()
 BLOB_CHUNK = b"H" * (256 * 1024)
@@ -325,6 +326,15 @@ def run_singbox_suite(
                             "key_path": key_path,
                         },
                     },
+                    {
+                        "type": "snell",
+                        "tag": "snell-v6",
+                        "listen": "127.0.0.1",
+                        "listen_port": 38009,
+                        "version": 6,
+                        "psk": SNELL_PSK,
+                        "mode": "default",
+                    },
                 ],
                 "outbounds": [{"type": "direct", "tag": "direct"}],
             },
@@ -416,13 +426,26 @@ def run_singbox_suite(
                 "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
             },
         ),
+        (
+            "snell-v6",
+            39009,
+            {
+                "type": "snell",
+                "tag": "proxy",
+                "server": "127.0.0.1",
+                "server_port": 38009,
+                "version": 6,
+                "psk": SNELL_PSK,
+                "mode": "default",
+            },
+        ),
     ]
 
     results: dict[str, dict[str, float]] = {}
     procs: list[subprocess.Popen] = []
     try:
         procs.append(subprocess.Popen([singbox_bin, "run", "--disable-color", "-c", sb_srv_cfg]))
-        for p in [38002, 38003, 38004, 38005, 38006, 38007]:
+        for p in [38002, 38003, 38004, 38005, 38006, 38007, 38009]:
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
 
@@ -582,6 +605,13 @@ inbound {{
         tls_cert: '{cert_path}'
         tls_key: '{key_path}'
     }}
+    in_snell_v6 {{
+        type: 'snell'
+        listen: '127.0.0.1:28009'
+        password: '{SNELL_PSK}'
+        version: 6
+        snell_mode: 'default'
+    }}
 }}
 routing {{
     fallback: direct
@@ -612,12 +642,17 @@ routing {{
                 29008,
                 f"hysteria2://{HY2_PASS}@127.0.0.1:28008?sni=localhost&insecure=1#win-hy2",
             ),
+            (
+                "snell-v6",
+                29009,
+                f"snell://{SNELL_PSK}@127.0.0.1:28009?version=6&mode=default#win-snell-v6",
+            ),
         ]
 
         srv_procs: list[subprocess.Popen] = []
         try:
             srv_procs.append(subprocess.Popen([args.honk_bin, "--config", server_cfg]))
-            for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007]:
+            for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
                 wait_port(p, timeout=15.0)
             time.sleep(0.3)
 

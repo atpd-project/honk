@@ -440,6 +440,15 @@ def run_singbox_control_group(
                     "key_path": key_path,
                 },
             },
+            {
+                "type": "snell",
+                "tag": "sb-snell-v6",
+                "listen": "127.0.0.1",
+                "listen_port": 22010,
+                "version": 6,
+                "psk": SNELL_PSK,
+                "mode": "default",
+            },
         ],
         "outbounds": [{"type": "direct", "tag": "direct"}],
     }
@@ -457,7 +466,7 @@ def run_singbox_control_group(
     sb_client_log = None
     results = {}
     try:
-        for p in [22002, 22003, 22004, 22005, 22006, 22007, 22012, 22013]:
+        for p in [22002, 22003, 22004, 22005, 22006, 22007, 22010, 22012, 22013]:
             wait_port(p, timeout=10.0)
 
         sb_protocols = [
@@ -470,6 +479,7 @@ def run_singbox_control_group(
             ("vless-reality-vision", 23006),
             ("trojan-tls", 23007),
             ("hysteria2", 23008),
+            ("snell-v6", 23010),
         ]
 
         sb_client_cfg = {
@@ -577,6 +587,15 @@ def run_singbox_control_group(
                         "server_name": "localhost",
                         "insecure": True,
                     },
+                },
+                {
+                    "type": "snell",
+                    "tag": "out-snell-v6",
+                    "server": "127.0.0.1",
+                    "server_port": 22010,
+                    "version": 6,
+                    "psk": SNELL_PSK,
+                    "mode": "default",
                 },
             ],
             "route": {
@@ -770,6 +789,11 @@ routing {{
                 "hysteria2",
                 21008,
                 f"hysteria2://{HY2_PASS}@127.0.0.1:20008?sni=localhost&insecure=1#hysteria2",
+            ),
+            (
+                "snell-v6",
+                21010,
+                f"snell://{SNELL_PSK}@127.0.0.1:20010?version=6&mode=default#snell-v6",
             ),
         ]
 

@@ -52,14 +52,46 @@ jobs:
       - name: Build unified honk binary (release)
         run: cargo build --release -p honk-wintun --bin honk
 
-      - name: Extract sing-box control-group binary from bench image
+      - name: Resolve reF1nd/sing-box revision
+        id: ref1nd
         run: |
           set -euo pipefail
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker pull ghcr.io/atpd-project/honk-bench:alpine
-          cid=$(docker create ghcr.io/atpd-project/honk-bench:alpine)
-          docker cp "${cid}:/opt/bench/bin/sing-box" ./sing-box
-          docker rm "$cid"
+          sha=$(git ls-remote https://github.com/reF1nd/sing-box.git refs/heads/reF1nd-testing | awk '{print $1}')
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "short=${sha::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache reF1nd/sing-box binary (Linux)
+        id: ref1nd-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ref1nd-sing-box
+          key: ref1nd-sing-box-linux-${{ steps.ref1nd.outputs.sha }}
+
+      - name: Setup Go for reF1nd/sing-box
+        if: steps.ref1nd-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          cache: false
+
+      - name: Build reF1nd/sing-box control-group binary (Linux)
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/ref1nd-sing-box/sing-box"
+          if [ ! -x "$bin" ]; then
+            src="$RUNNER_TEMP/ref1nd-src"
+            rm -rf "$src"
+            git clone --depth 1 --branch reF1nd-testing https://github.com/reF1nd/sing-box.git "$src"
+            cd "$src"
+            tags="$(tr -d '\r\n' < release/DEFAULT_BUILD_TAGS_OTHERS)"
+            ldflags_shared="$(tr -d '\r\n' < release/LDFLAGS)"
+            mkdir -p "$RUNNER_TEMP/ref1nd-sing-box"
+            CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath \
+              -tags "${tags}" \
+              -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=reF1nd-testing-${{ steps.ref1nd.outputs.short }}' ${ldflags_shared} -s -w -buildid=" \
+              -o "$bin" ./cmd/sing-box
+          fi
+          cp "$bin" ./sing-box
           chmod +x ./sing-box
           ./sing-box version
 
@@ -185,23 +217,50 @@ jobs:
           if (!(Test-Path $dll)) { throw "wintun.dll not found at $dll" }
           echo "HONK_WINTUN_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Download latest sing-box.exe control-group binary
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve reF1nd/sing-box revision
+        id: ref1nd
+        shell: bash
         run: |
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "honk-ci" }
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/SagerNet/sing-box/releases/latest" -Headers $headers
-          $asset = $rel.assets | Where-Object { $_.name -match 'windows-amd64\.zip$' } | Select-Object -First 1
-          if (-not $asset) { throw "No windows-amd64.zip asset found in sing-box latest release" }
-          $zip = "$env:RUNNER_TEMP\sing-box.zip"
-          $dst = "$env:RUNNER_TEMP\sing-box"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
-          Expand-Archive -Path $zip -DestinationPath $dst -Force
-          $exe = Get-ChildItem -Path $dst -Recurse -Filter "sing-box.exe" | Select-Object -First 1
-          if (-not $exe) { throw "sing-box.exe not found after extraction" }
-          & $exe.FullName version
-          echo "SING_BOX_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          set -euo pipefail
+          sha=$(git ls-remote https://github.com/reF1nd/sing-box.git refs/heads/reF1nd-testing | awk '{print $1}')
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "short=${sha::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache reF1nd/sing-box binary (Windows)
+        id: ref1nd-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ref1nd-sing-box
+          key: ref1nd-sing-box-windows-${{ steps.ref1nd.outputs.sha }}
+
+      - name: Setup Go for reF1nd/sing-box
+        if: steps.ref1nd-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          cache: false
+
+      - name: Build reF1nd/sing-box.exe control-group binary (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/ref1nd-sing-box/sing-box.exe"
+          if [ ! -f "$bin" ]; then
+            src="$RUNNER_TEMP/ref1nd-src"
+            rm -rf "$src"
+            git clone --depth 1 --branch reF1nd-testing https://github.com/reF1nd/sing-box.git "$src"
+            cd "$src"
+            tags="$(tr -d '\r\n' < release/DEFAULT_BUILD_TAGS_OTHERS)"
+            ldflags_shared="$(tr -d '\r\n' < release/LDFLAGS)"
+            mkdir -p "$RUNNER_TEMP/ref1nd-sing-box"
+            CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath \
+              -tags "${tags}" \
+              -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=reF1nd-testing-${{ steps.ref1nd.outputs.short }}' ${ldflags_shared} -s -w -buildid=" \
+              -o "$bin" ./cmd/sing-box
+          fi
+          win_bin="$(cygpath -w "$bin")"
+          "$bin" version
+          echo "SING_BOX_EXE=${win_bin}" >> "$GITHUB_ENV"
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

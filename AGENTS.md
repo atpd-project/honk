@@ -172,6 +172,7 @@ When unsure, take the higher class. `CONTRIBUTING.md` §2 changes must be origin
 
 - **Read to the end of the path before describing a defect.** The trigger, the consequence, and the absence of a thing are each bounded by code you have not opened yet: the callee, the caller, the consumer that clamps the value, the search that would have settled it.
 - **Fix where the paths converge**, not where you first saw the failure: a guard on one loader leaves its siblings failing open.
+- **Inspect reference implementations directly before optimizing or changing protocol hot paths.** Before editing proxy protocols, zero-copy relays (`splice(2)`, `writev`), QUIC/TLS transports, or TUN/eBPF datapaths, read the actual source of mature reference implementations (e.g. `SagerNet/sing-box`, `SagerNet/sing`, `SagerNet/sing-vmess`, `SagerNet/sing-quic`, `XTLS/Xray-core`, `apernet/hysteria`, `daeuniverse/dae` via `gh api` or local checkout) instead of guessing syscall flags, buffer sizes, handshake coalescing, or concurrency models from memory.
 
 ### Ablation
 

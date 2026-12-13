@@ -145,7 +145,48 @@ impl Drop for InboundServer {
 }
 
 #[cfg(target_os = "linux")]
-async fn relay_vless_plain_then_splice(
+async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
+    splice::relay_tcp_splice(a, b, label).await;
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn copy_lazy_64k(
+    mut src: tokio::net::tcp::OwnedReadHalf,
+    mut dst: tokio::net::tcp::OwnedWriteHalf,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        if buf.is_empty() {
+            src.readable().await?;
+            buf.resize(64 * 1024, 0);
+        }
+        let n = src.read(&mut buf).await?;
+        if n == 0 {
+            let _ = dst.shutdown().await;
+            return Ok(());
+        }
+        dst.write_all(&buf[..n]).await?;
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
+    let (ar, aw) = a.into_split();
+    let (br, bw) = b.into_split();
+    let ba_task = tokio::spawn(copy_lazy_64k(br, aw));
+    let res_ab = copy_lazy_64k(ar, bw).await;
+    let res_ba = match ba_task.await {
+        Ok(r) => r,
+        Err(err) => Err(std::io::Error::other(err)),
+    };
+    if let Err(err) = res_ab.and(res_ba) {
+        warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
+    }
+}
+
+async fn relay_vless_plain_then_fast(
     mut tcp_a: tokio::net::TcpStream,
     mut boxed_b: Box<dyn AsyncReadWrite>,
     label: &str,
@@ -202,7 +243,7 @@ async fn relay_vless_plain_then_splice(
                             let _ = tokio::io::copy(&mut tcp_b, &mut tcp_a).await;
                             let _ = tcp_a.shutdown().await;
                         } else {
-                            splice::relay_tcp_splice(tcp_a, tcp_b, label).await;
+                            relay_plain_tcp(tcp_a, tcp_b, label).await;
                         }
                         return;
                     }
@@ -234,7 +275,6 @@ where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
-    #[cfg(target_os = "linux")]
     let (mut a, mut b) = {
         use std::any::{Any, TypeId};
         use tokio::net::TcpStream;
@@ -250,7 +290,7 @@ where
                     let tcp_a = *(Box::new(a) as Box<dyn Any>)
                         .downcast::<TcpStream>()
                         .expect("checked TypeId");
-                    splice::relay_tcp_splice(tcp_a, tcp_b, label).await;
+                    relay_plain_tcp(tcp_a, tcp_b, label).await;
                     return;
                 }
                 Err(boxed_b) => {
@@ -258,7 +298,7 @@ where
                         let tcp_a = *(Box::new(a) as Box<dyn Any>)
                             .downcast::<TcpStream>()
                             .expect("checked TypeId");
-                        relay_vless_plain_then_splice(tcp_a, boxed_b, label).await;
+                        relay_vless_plain_then_fast(tcp_a, boxed_b, label).await;
                         return;
                     }
                     let b = *(Box::new(boxed_b) as Box<dyn Any>)
@@ -271,8 +311,6 @@ where
             (a, b)
         }
     };
-    #[cfg(not(target_os = "linux"))]
-    let (mut a, mut b) = (a, b);
 
     if let Err(err) =
         tokio::io::copy_bidirectional_with_sizes(&mut a, &mut b, 256 * 1024, 256 * 1024).await

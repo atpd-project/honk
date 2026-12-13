@@ -54,7 +54,7 @@ pub async fn spawn(
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(10)));
-    transport.initial_rtt(Duration::from_millis(50));
+    transport.initial_rtt(Duration::from_millis(20));
     transport.initial_mtu(1252);
     let mut mtud = quinn::MtuDiscoveryConfig::default();
     mtud.upper_bound(1452);
@@ -66,7 +66,7 @@ pub async fn spawn(
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.datagram_send_buffer_size(2 * 1024 * 1024);
     let mut bbr = quinn::congestion::Bbr3Config::default();
-    bbr.initial_window(64 * 1024);
+    bbr.initial_window(256 * 1024);
     transport.congestion_controller_factory(Arc::new(bbr));
 
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));

@@ -1,0 +1,52 @@
+name: Unified E2E & Stress Benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [unified-platform]
+    paths:
+      - 'crates/honk-inbound/**'
+      - 'crates/honk-outbound/**'
+      - 'crates/honk-wintun/**'
+      - 'ci/unified-e2e-stress.py'
+      - '.github/workflows/unified-e2e-stress.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unified-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-and-stress:
+    name: Functional E2E + Stress Benchmark (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-unified-e2e
+
+      - name: Install boring-sys build deps
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev openssl
+
+      - name: Build unified honk binary (release)
+        run: cargo build --release -p honk-wintun --bin honk
+
+      - name: Run full protocol E2E interop & stress benchmark
+        run: python3 ci/unified-e2e-stress.py ./target/release/honk

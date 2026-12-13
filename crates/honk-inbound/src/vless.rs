@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -5,9 +6,11 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use boring::ssl::{SslAcceptor, SslFiletype, SslMethod};
 use honk_config::inbound::InboundConfig;
+use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -17,6 +20,14 @@ use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 const VLESS_VERSION: u8 = 0;
 const CMD_TCP: u8 = 1;
 const CMD_UDP: u8 = 2;
+const CMD_MUX: u8 = 3;
+
+const XUDP_STATUS_NEW: u8 = 0x01;
+const XUDP_STATUS_KEEP: u8 = 0x02;
+const XUDP_STATUS_END: u8 = 0x03;
+const XUDP_STATUS_KEEPALIVE: u8 = 0x04;
+const XUDP_OPTION_DATA: u8 = 0x01;
+const XUDP_NETWORK_UDP: u8 = 0x02;
 
 const ATYP_IPV4: u8 = 1;
 const ATYP_DOMAIN: u8 = 2;
@@ -167,17 +178,19 @@ where
         client_flow = parse_addons_flow(&addons);
     }
 
-    let mut cmd_port = [0u8; 3];
-    stream.read_exact(&mut cmd_port).await?;
-    let cmd = cmd_port[0];
-    let port = u16::from_be_bytes([cmd_port[1], cmd_port[2]]);
-    let target = read_vless_addr(&mut stream, port).await?;
-
+    let cmd = stream.read_u8().await?;
     let meta = InboundMeta {
         inbound_name: inbound_name.to_string(),
         protocol: "vless",
         src_addr: peer,
     };
+
+    if cmd == CMD_MUX {
+        return handle_xudp(stream, meta, router).await;
+    }
+
+    let port = stream.read_u16().await?;
+    let target = read_vless_addr(&mut stream, port).await?;
 
     let use_vision = vision_enabled || client_flow.as_deref() == Some(VISION_FLOW);
 
@@ -431,4 +444,148 @@ where
         debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
     }
     Ok(())
+}
+
+/// XUDP (`CMD_MUX = 0x03`) server-side framing (xray-core / sing-box / honk-outbound).
+async fn handle_xudp<S>(
+    mut stream: S,
+    meta: InboundMeta,
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+    let (mut reader, writer) = tokio::io::split(stream);
+    let writer = Arc::new(Mutex::new(writer));
+    let mut sessions: HashMap<u16, (Arc<dyn PacketTransport>, JoinHandle<()>)> = HashMap::new();
+    let mut meta_buf = Vec::new();
+    let mut payload_buf = Vec::new();
+
+    loop {
+        let meta_len = match reader.read_u16().await {
+            Ok(n) => n as usize,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => {
+                for (_, (_, t)) in sessions.drain() {
+                    t.abort();
+                }
+                return Err(e);
+            }
+        };
+        if !(4..=512).contains(&meta_len) {
+            break;
+        }
+        meta_buf.resize(meta_len, 0);
+        if reader.read_exact(&mut meta_buf).await.is_err() {
+            break;
+        }
+        let id = u16::from_be_bytes([meta_buf[0], meta_buf[1]]);
+        let status = meta_buf[2];
+        let options = meta_buf[3];
+        let has_data = (options & XUDP_OPTION_DATA) != 0;
+        if has_data {
+            let Ok(data_len) = reader.read_u16().await else {
+                break;
+            };
+            payload_buf.resize(data_len as usize, 0);
+            if reader.read_exact(&mut payload_buf).await.is_err() {
+                break;
+            }
+        }
+
+        match status {
+            XUDP_STATUS_NEW | XUDP_STATUS_KEEP => {
+                if !sessions.contains_key(&id)
+                    && let Some(target) = parse_xudp_target(&meta_buf[4..])
+                    && let Ok(udp) = router.open_udp(&meta, &target).await
+                {
+                    let reply_udp = Arc::clone(&udp);
+                    let reply_writer = Arc::clone(&writer);
+                    let reply_task = tokio::spawn(async move {
+                        let mut rbuf = vec![0u8; 65535];
+                        let mut frame = Vec::with_capacity(2048);
+                        while let Ok((n, remote_src)) = reply_udp.recv_packet(&mut rbuf).await {
+                            let Ok(data_len) = u16::try_from(n) else {
+                                continue;
+                            };
+                            frame.clear();
+                            let mlen: u16 = match remote_src {
+                                SocketAddr::V4(_) => 12,
+                                SocketAddr::V6(_) => 24,
+                            };
+                            frame.extend_from_slice(&mlen.to_be_bytes());
+                            frame.extend_from_slice(&id.to_be_bytes());
+                            frame.push(XUDP_STATUS_KEEP);
+                            frame.push(XUDP_OPTION_DATA);
+                            frame.push(XUDP_NETWORK_UDP);
+                            frame.extend_from_slice(&remote_src.port().to_be_bytes());
+                            match remote_src.ip() {
+                                IpAddr::V4(ip) => {
+                                    frame.push(ATYP_IPV4);
+                                    frame.extend_from_slice(&ip.octets());
+                                }
+                                IpAddr::V6(ip) => {
+                                    frame.push(ATYP_IPV6);
+                                    frame.extend_from_slice(&ip.octets());
+                                }
+                            }
+                            frame.extend_from_slice(&data_len.to_be_bytes());
+                            frame.extend_from_slice(&rbuf[..n]);
+                            let mut w = reply_writer.lock().await;
+                            if w.write_all(&frame).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    sessions.insert(id, (udp, reply_task));
+                }
+                if has_data && let Some((udp, _)) = sessions.get(&id) {
+                    let _ = udp.send_packet(&payload_buf).await;
+                }
+            }
+            XUDP_STATUS_END => {
+                if let Some((_, task)) = sessions.remove(&id) {
+                    task.abort();
+                }
+            }
+            XUDP_STATUS_KEEPALIVE => {}
+            _ => break,
+        }
+    }
+
+    for (_, (_, task)) in sessions.drain() {
+        task.abort();
+    }
+    Ok(())
+}
+
+fn parse_xudp_target(rest: &[u8]) -> Option<TargetAddr> {
+    if rest.len() < 4 || rest[0] != XUDP_NETWORK_UDP {
+        return None;
+    }
+    let port = u16::from_be_bytes([rest[1], rest[2]]);
+    match rest[3] {
+        ATYP_IPV4 if rest.len() >= 8 => Some(TargetAddr::Ip(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(rest[4], rest[5], rest[6], rest[7])),
+            port,
+        ))),
+        ATYP_IPV6 if rest.len() >= 20 => {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&rest[4..20]);
+            Some(TargetAddr::Ip(SocketAddr::new(
+                IpAddr::V6(Ipv6Addr::from(octets)),
+                port,
+            )))
+        }
+        ATYP_DOMAIN if rest.len() >= 5 => {
+            let len = rest[4] as usize;
+            if len == 0 || rest.len() < 5 + len {
+                return None;
+            }
+            let host = std::str::from_utf8(&rest[5..5 + len]).ok()?.to_owned();
+            Some(TargetAddr::Domain(host, port))
+        }
+        _ => None,
+    }
 }

@@ -416,11 +416,14 @@ routing {{
             ),
         ]
 
+        proc_env = os.environ.copy()
+        proc_env["RUST_LOG"] = "honk=debug,honk_inbound=debug,honk_outbound=debug,info"
         server_log = open(os.path.join(workdir, "server.log"), "w")
         server_proc = subprocess.Popen(
             [honk_bin, "--config", server_dae],
             stdout=server_log,
             stderr=subprocess.STDOUT,
+            env=proc_env,
         )
         client_procs = []
         try:
@@ -434,7 +437,7 @@ routing {{
                     f.write(
                         f"""
 global {{
-    log_level: warn
+    log_level: debug
 }}
 node {{
     target_node: '{uri}'
@@ -456,44 +459,72 @@ routing {{
                     [honk_bin, "--config", cdae],
                     stdout=clog,
                     stderr=subprocess.STDOUT,
+                    env=proc_env,
                 )
                 client_procs.append((name, cport, proc, clog))
                 wait_port(cport, timeout=10.0)
 
             func_results = []
+            failures = []
 
             # 1. Mixed HTTP + SOCKS5 direct to server
             for label, fn in [
                 ("mixed-http", lambda: http_get_via_http_proxy(20001, "/verify64k")),
                 ("mixed-socks5", lambda: http_get_via_socks5(20001, "/verify64k")),
             ]:
-                body = fn()
-                assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256
-                func_results.append((label, "PASS", "64 KiB SHA-256 verified"))
+                try:
+                    body = fn()
+                    assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256
+                    print(f"[e2e] PASS {label}", flush=True)
+                    func_results.append((label, "PASS", "64 KiB SHA-256 verified"))
+                except Exception as e:
+                    print(f"[e2e] FAIL {label}: {e}", flush=True)
+                    failures.append((label, str(e)))
+                    func_results.append((label, "FAIL", str(e)))
 
             # 2. Full client -> protocol -> server -> target E2E
+            passing_bench_protocols = []
             for name, cport, _ in client_protocols:
-                body = http_get_via_socks5(cport, "/verify64k")
-                assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, f"{name} SHA-256 mismatch"
-                func_results.append((name, "PASS", "64 KiB SHA-256 verified"))
+                try:
+                    body = http_get_via_socks5(cport, "/verify64k")
+                    assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, f"{name} SHA-256 mismatch"
+                    print(f"[e2e] PASS {name}", flush=True)
+                    func_results.append((name, "PASS", "64 KiB SHA-256 verified"))
+                    passing_bench_protocols.append((name, cport))
+                except Exception as e:
+                    print(f"[e2e] FAIL {name}: {e}", flush=True)
+                    failures.append((name, str(e)))
+                    func_results.append((name, "FAIL", str(e)))
 
             # 3. Routing block rule check
             try:
                 http_get_via_http_proxy(21002, "/ping", host_header="sub.blocked.invalid:80")
-                raise AssertionError("blocked.invalid should have been rejected")
+                failures.append(("routing-block", "blocked.invalid was not rejected"))
+                func_results.append(("routing-block", "FAIL", "blocked.invalid was not rejected"))
             except Exception:
+                print("[e2e] PASS routing-block", flush=True)
                 func_results.append(("routing-block", "PASS", "domain(suffix: blocked.invalid) rejected"))
 
             # 4. Unauthenticated fallback verification for REALITY & ShadowTLS v3
-            assert test_tls_fallback(20006), "VLESS REALITY fallback failed"
-            func_results.append(("vless-reality-fallback", "PASS", "unauthorized TLS spliced to fallback_dest"))
+            for label, port, desc in [
+                ("vless-reality-fallback", 20006, "unauthorized TLS spliced to fallback_dest"),
+                ("shadowtls-v3-fallback", 20011, "unauthorized TLS spliced to handshake_dest"),
+            ]:
+                try:
+                    assert test_tls_fallback(port), f"{label} did not return FALLBACK-OK"
+                    print(f"[e2e] PASS {label}", flush=True)
+                    func_results.append((label, "PASS", desc))
+                except Exception as e:
+                    print(f"[e2e] FAIL {label}: {e}", flush=True)
+                    failures.append((label, str(e)))
+                    func_results.append((label, "FAIL", str(e)))
 
-            assert test_tls_fallback(20011), "ShadowTLS v3 fallback failed"
-            func_results.append(("shadowtls-v3-fallback", "PASS", "unauthorized TLS spliced to handshake_dest"))
+            if failures:
+                raise RuntimeError(f"E2E functional failures: {failures}")
 
             # 5. Stress & throughput benchmarks
             bench_results = []
-            for name, cport, _ in client_protocols:
+            for name, cport in passing_bench_protocols:
                 print(f"[bench] running {name}...", flush=True)
                 bench_results.append(bench_protocol(name, cport, bulk_mb=32, parallel_mb=16))
 

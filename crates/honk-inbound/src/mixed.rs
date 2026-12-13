@@ -1,17 +1,19 @@
 //! Combined SOCKS5 + HTTP CONNECT inbound listener.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use base64::Engine as _;
 use honk_config::inbound::InboundConfig;
+use honk_outbound::proxy::PacketTransport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
-use crate::socks_addr::read_socks_addr;
+use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr, read_socks_addr};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 pub async fn spawn(
@@ -107,34 +109,128 @@ async fn handle_socks5(
 
     let mut hdr = [0u8; 3];
     stream.read_exact(&mut hdr).await?;
-    if hdr[0] != 0x05 || hdr[1] != 0x01 {
+    if hdr[0] != 0x05 {
         stream
             .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await?;
         return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "only SOCKS5 CONNECT is supported",
+            io::ErrorKind::InvalidData,
+            "invalid SOCKS5 version in request",
         ));
     }
-    let target = read_socks_addr(&mut stream).await?;
-    let meta = InboundMeta {
-        inbound_name: name.to_owned(),
-        protocol: "socks5",
-        src_addr,
-    };
-    let upstream = match router.open_tcp(&meta, &target).await {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = stream
-                .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-                .await;
-            return Err(err);
+    match hdr[1] {
+        0x01 => {
+            let target = read_socks_addr(&mut stream).await?;
+            let meta = InboundMeta {
+                inbound_name: name.to_owned(),
+                protocol: "socks5",
+                src_addr,
+            };
+            let upstream = match router.open_tcp(&meta, &target).await {
+                Ok(s) => s,
+                Err(err) => {
+                    let _ = stream
+                        .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await;
+                    return Err(err);
+                }
+            };
+            stream
+                .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await?;
+            relay_bidirectional(stream, upstream, name).await;
+            Ok(())
         }
-    };
-    stream
-        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-        .await?;
-    relay_bidirectional(stream, upstream, name).await;
+        0x03 => handle_socks5_udp_associate(stream, src_addr, name, router).await,
+        _ => {
+            stream
+                .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await?;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unsupported SOCKS5 command",
+            ))
+        }
+    }
+}
+
+async fn handle_socks5_udp_associate(
+    mut stream: TcpStream,
+    src_addr: SocketAddr,
+    name: &str,
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()> {
+    let _client_hint = read_socks_addr(&mut stream).await?;
+    let bind_addr = SocketAddr::new(stream.local_addr()?.ip(), 0);
+    let udp_sock = Arc::new(UdpSocket::bind(bind_addr).await?);
+    let local_udp = udp_sock.local_addr()?;
+
+    let mut reply = Vec::with_capacity(24);
+    reply.extend_from_slice(&[0x05, 0x00, 0x00]);
+    encode_socket_addr(local_udp, &mut reply);
+    stream.write_all(&reply).await?;
+
+    let mut sessions: HashMap<TargetAddr, (Arc<dyn PacketTransport>, JoinHandle<()>)> =
+        HashMap::new();
+    let mut udp_buf = vec![0u8; 65535];
+    let mut ctrl_buf = [0u8; 64];
+
+    loop {
+        tokio::select! {
+            ctrl = stream.read(&mut ctrl_buf) => {
+                match ctrl {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+            recv = udp_sock.recv_from(&mut udp_buf) => {
+                let Ok((n, client_udp)) = recv else {
+                    break;
+                };
+                if n < 4 || udp_buf[0] != 0 || udp_buf[1] != 0 || udp_buf[2] != 0 {
+                    continue;
+                }
+                let Ok((target, consumed)) = decode_socks_addr_slice(&udp_buf[3..n]) else {
+                    continue;
+                };
+                let payload = &udp_buf[3 + consumed..n];
+                let transport = if let Some((t, _)) = sessions.get(&target) {
+                    Arc::clone(t)
+                } else {
+                    let meta = InboundMeta {
+                        inbound_name: name.to_owned(),
+                        protocol: "socks5-udp",
+                        src_addr,
+                    };
+                    let Ok(t) = router.open_udp(&meta, &target).await else {
+                        continue;
+                    };
+                    let reply_t = Arc::clone(&t);
+                    let reply_sock = Arc::clone(&udp_sock);
+                    let reply_task = tokio::spawn(async move {
+                        let mut rbuf = vec![0u8; 65535];
+                        let mut out = Vec::with_capacity(2048);
+                        while let Ok((rn, remote_src)) = reply_t.recv_packet(&mut rbuf).await {
+                            out.clear();
+                            out.extend_from_slice(&[0x00, 0x00, 0x00]);
+                            encode_socket_addr(remote_src, &mut out);
+                            out.extend_from_slice(&rbuf[..rn]);
+                            if reply_sock.send_to(&out, client_udp).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    sessions.insert(target, (Arc::clone(&t), reply_task));
+                    t
+                };
+                let _ = transport.send_packet(payload).await;
+            }
+        }
+    }
+
+    for (_, (_, task)) in sessions.drain() {
+        task.abort();
+    }
     Ok(())
 }
 

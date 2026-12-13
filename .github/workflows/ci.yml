@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, unified-platform]
+    branches: [main, dev]
     paths-ignore:
       - "ci/stress-compare.py"
       - "ci/unified-e2e-stress.py"
@@ -188,7 +188,7 @@ jobs:
             const parser = dispatch ? true : pr ? (filterFailed || filters.parser === "true" || full) : (pushFallback || filters.parser === "true");
             const floor = dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || filters.ebpf === "true" || labels.includes("ci:ebpf") || full) : (pushFallback || filters.ebpf === "true");
             const docs = dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
-            const protectedBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/dev";
+            const protectedBranch = context.ref === "refs/heads/main";
             const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.code === "true"));
             const ebpfRecent = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
             core.setOutput("run_code", String(code));

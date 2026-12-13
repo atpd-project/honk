@@ -4,7 +4,7 @@ on:
   workflow_call:
   workflow_dispatch:
   push:
-    branches: [main, dev, unified-platform]
+    branches: [main, dev]
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -273,6 +273,74 @@ jobs:
       - name: Run honk-wintun unit tests
         shell: pwsh
         run: cargo test -p honk-wintun
+
+      - name: Run Windows client runtime smoke test (Mixed HTTP/SOCKS5 + Routing)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python - << 'PY'
+          import http.server, os, socket, struct, subprocess, tempfile, threading, time
+
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = b"pong-win-smoke"
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+              def log_message(self, *args):
+                  pass
+
+          srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+          http_port = srv.server_address[1]
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+          with tempfile.TemporaryDirectory(prefix="honk-win-smoke-") as td:
+              cfg = os.path.join(td, "smoke.dae")
+              with open(cfg, "w") as f:
+                  f.write(
+                      "global { log_level: info }\n"
+                      "inbound { local_in { type: 'mixed' listen: '127.0.0.1:28080' } }\n"
+                      "routing { domain(suffix: blocked.invalid) -> block\n fallback: direct }\n"
+                  )
+              proc = subprocess.Popen([r".\target\release\honk.exe", "--config", cfg])
+              try:
+                  deadline = time.time() + 10.0
+                  while time.time() < deadline:
+                      try:
+                          with socket.create_connection(("127.0.0.1", 28080), timeout=0.5):
+                              break
+                      except OSError:
+                          time.sleep(0.1)
+                  # 1. HTTP proxy test
+                  with socket.create_connection(("127.0.0.1", 28080), timeout=5) as s:
+                      s.sendall(f"GET http://127.0.0.1:{http_port}/ping HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n".encode())
+                      resp = b""
+                      while chunk := s.recv(4096):
+                          resp += chunk
+                      assert b"pong-win-smoke" in resp, f"HTTP smoke failed: {resp!r}"
+                  # 2. SOCKS5 proxy test
+                  with socket.create_connection(("127.0.0.1", 28080), timeout=5) as s:
+                      s.sendall(b"\x05\x01\x00")
+                      assert s.recv(2) == b"\x05\x00"
+                      s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", http_port))
+                      assert s.recv(10)[:2] == b"\x05\x00"
+                      s.sendall(f"GET /ping HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n".encode())
+                      resp = b""
+                      while chunk := s.recv(4096):
+                          resp += chunk
+                      assert b"pong-win-smoke" in resp, f"SOCKS5 smoke failed: {resp!r}"
+                  # 3. Routing block rule check
+                  with socket.create_connection(("127.0.0.1", 28080), timeout=5) as s:
+                      s.sendall(b"GET http://sub.blocked.invalid/ping HTTP/1.1\r\nHost: sub.blocked.invalid\r\nConnection: close\r\n\r\n")
+                      resp = s.recv(4096)
+                      assert b"200 OK" not in resp, f"blocked.invalid was not rejected: {resp!r}"
+                  print("Windows client smoke test PASSED (HTTP + SOCKS5 + routing block)")
+              finally:
+                  proc.terminate()
+                  proc.wait(timeout=5)
+                  srv.shutdown()
+          PY
 
       - name: Package Windows x86_64 zip
         shell: pwsh

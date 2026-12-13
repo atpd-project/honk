@@ -3,7 +3,7 @@ name: "Bench: Server E2E & 3-Way Compare"
 on:
   workflow_dispatch:
   push:
-    branches: [unified-platform]
+    branches: [dev]
     paths:
       - 'ci/unified-e2e-stress.py'
       - '.github/workflows/bench-server.yml'

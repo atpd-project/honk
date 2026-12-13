@@ -72,7 +72,7 @@ jobs:
           path: release-dist
           merge-multiple: true
 
-      - name: Generate unified SHA256SUMS
+      - name: Generate and verify unified SHA256SUMS + archive integrity
         working-directory: release-dist
         run: |
           set -euo pipefail
@@ -85,6 +85,22 @@ jobs:
             honk-windows-x86_64.zip \
             honk-android-arm64.tar.gz > SHA256SUMS
           cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+          for tgz in honk-server-linux-x86_64-musl.tar.gz honk-server-linux-aarch64-musl.tar.gz honk-linux-x86_64-musl.tar.gz honk-linux-aarch64-musl.tar.gz honk-android-arm64.tar.gz; do
+            tar -tzf "$tgz" > /dev/null
+          done
+          unzip -t honk-windows-x86_64.zip > /dev/null
+          # Verify Linux musl binaries are 100% static (zero INTERP / NEEDED).
+          mkdir -p /tmp/verify-musl
+          for tgz in honk-server-linux-x86_64-musl.tar.gz honk-server-linux-aarch64-musl.tar.gz honk-linux-x86_64-musl.tar.gz honk-linux-aarch64-musl.tar.gz; do
+            rm -rf /tmp/verify-musl/*
+            tar -xzf "$tgz" -C /tmp/verify-musl
+            bin=$(find /tmp/verify-musl -maxdepth 2 -type f \( -name honk -o -name honk-core \) | head -n1)
+            test -n "$bin"
+            ! readelf -l "$bin" | grep -q INTERP
+            ! readelf -d "$bin" 2>/dev/null | grep -q NEEDED
+            echo "Verified static binary in $tgz: $(basename "$bin")"
+          done
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.6

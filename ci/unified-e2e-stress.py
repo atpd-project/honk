@@ -102,7 +102,43 @@ def start_servers(cert_path: str, key_path: str):
     tls_srv.socket = ctx.wrap_socket(tls_srv.socket, server_side=True)
     t_tls = threading.Thread(target=tls_srv.serve_forever, daemon=True)
     t_tls.start()
+
+    udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    udp_sock.bind(("127.0.0.1", 19997))
+
+    def udp_echo_loop():
+        while True:
+            try:
+                data, peer = udp_sock.recvfrom(65535)
+                udp_sock.sendto(b"echo:" + data, peer)
+            except OSError:
+                break
+
+    threading.Thread(target=udp_echo_loop, daemon=True).start()
     return http_srv, tls_srv
+
+
+def udp_echo_via_socks5(proxy_port: int, payload: bytes, target_port: int = 19997, timeout: float = 5.0) -> bytes:
+    with socket.create_connection(("127.0.0.1", proxy_port), timeout=timeout) as ctrl:
+        ctrl.settimeout(timeout)
+        ctrl.sendall(b"\x05\x01\x00")
+        assert ctrl.recv(2) == b"\x05\x00", "SOCKS5 UDP auth failed"
+        # CMD = 0x03 (UDP ASSOCIATE), ATYP = IPv4 0.0.0.0:0
+        ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
+        rep = ctrl.recv(10)
+        assert len(rep) >= 10 and rep[0] == 0x05 and rep[1] == 0x00, f"UDP ASSOCIATE rejected: {rep!r}"
+        bnd_ip = socket.inet_ntoa(rep[4:8])
+        bnd_port = struct.unpack("!H", rep[8:10])[0]
+        if bnd_ip == "0.0.0.0":
+            bnd_ip = "127.0.0.1"
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.settimeout(timeout)
+            dgram = b"\x00\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", target_port) + payload
+            udp.sendto(dgram, (bnd_ip, bnd_port))
+            resp, _ = udp.recvfrom(65535)
+            assert len(resp) > 10 and resp[:4] == b"\x00\x00\x00\x01", f"bad SOCKS5 UDP header: {resp[:10]!r}"
+            return resp[10:]
 
 
 def gen_tls_and_x25519(workdir: str):
@@ -882,6 +918,26 @@ routing {{
                     print(f"[e2e] FAIL {name}: {e}", flush=True)
                     failures.append((name, str(e)))
                     func_results.append((name, "FAIL", str(e)))
+
+            # 2b. Full UDP E2E via SOCKS5 UDP ASSOCIATE -> protocol -> server -> UDP echo
+            for label, cport in [
+                ("mixed-udp", 20001),
+                ("ss-aes256-udp", 21002),
+                ("ss-2022-udp", 21012),
+                ("vless-plain-udp", 21004),
+                ("trojan-tls-udp", 21007),
+                ("hysteria2-udp", 21008),
+            ]:
+                try:
+                    msg = f"honk-udp-{label}".encode()
+                    got = udp_echo_via_socks5(cport, msg)
+                    assert got == b"echo:" + msg, f"{label} mismatch: {got!r}"
+                    print(f"[e2e] PASS {label}", flush=True)
+                    func_results.append((label, "PASS", "SOCKS5 UDP echo verified"))
+                except Exception as e:
+                    print(f"[e2e] FAIL {label}: {e}", flush=True)
+                    failures.append((label, str(e)))
+                    func_results.append((label, "FAIL", str(e)))
 
             # 3. Routing block rule check
             try:

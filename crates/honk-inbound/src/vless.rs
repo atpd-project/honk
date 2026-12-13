@@ -127,7 +127,7 @@ pub async fn spawn(
 }
 
 fn build_tls_acceptor(cert_path: &str, key_path: &str) -> anyhow::Result<SslAcceptor> {
-    let mut builder = SslAcceptor::mozilla_modern(SslMethod::tls())?;
+    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
     builder
         .set_certificate_chain_file(cert_path)
         .with_context(|| format!("failed to load TLS certificate chain '{cert_path}'"))?;

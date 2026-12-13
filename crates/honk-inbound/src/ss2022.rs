@@ -311,7 +311,7 @@ async fn handle_tcp(
 
     let u2c = async move {
         let mut resp_nonce = [0u8; NONCE_LEN];
-        let mut buf = vec![0u8; 16384];
+        let mut buf = vec![0u8; MAX_CHUNK];
         let first_n = u_read.read(&mut buf).await?;
 
         // Response fixed header: [type=1(1), ts(8), client_salt(key_len), first_len(2)]
@@ -332,21 +332,28 @@ async fn handle_tcp(
         c_write.write_all(&frame).await?;
 
         if first_n > 0 {
+            let mut scratch = Vec::with_capacity(2 + TAG_LEN + MAX_CHUNK + TAG_LEN);
             loop {
                 let n = u_read.read(&mut buf).await?;
                 if n == 0 {
                     break;
                 }
-                let mut off = 0;
-                while off < n {
-                    let take = (n - off).min(MAX_CHUNK);
-                    let len_enc =
-                        aead_seal(&resp_aead, &mut resp_nonce, &(take as u16).to_be_bytes())?;
-                    let body_enc = aead_seal(&resp_aead, &mut resp_nonce, &buf[off..off + take])?;
-                    c_write.write_all(&len_enc).await?;
-                    c_write.write_all(&body_enc).await?;
-                    off += take;
-                }
+                scratch.clear();
+                scratch.resize(2 + TAG_LEN + n + TAG_LEN, 0);
+                scratch[..2].copy_from_slice(&(n as u16).to_be_bytes());
+                let (l_pt, rest) = scratch.split_at_mut(2);
+                let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                resp_aead
+                    .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
+                    .map_err(io::Error::other)?;
+                increment_nonce(&mut resp_nonce);
+                b_part[..n].copy_from_slice(&buf[..n]);
+                let (b_pt, b_tag) = b_part.split_at_mut(n);
+                resp_aead
+                    .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
+                    .map_err(io::Error::other)?;
+                increment_nonce(&mut resp_nonce);
+                c_write.write_all(&scratch).await?;
             }
         }
         let _ = c_write.shutdown().await;

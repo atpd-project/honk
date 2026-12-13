@@ -53,6 +53,9 @@ pub async fn spawn(
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(10)));
+    transport.stream_receive_window((8 * 1024 * 1024u32).into());
+    transport.receive_window((20 * 1024 * 1024u32).into());
+    transport.send_window(16 * 1024 * 1024);
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.datagram_send_buffer_size(2 * 1024 * 1024);
     transport.congestion_controller_factory(congestion_factory(Some("bbr")));

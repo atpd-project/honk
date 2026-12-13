@@ -147,7 +147,9 @@ where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    if let Err(err) = tokio::io::copy_bidirectional(&mut a, &mut b).await {
+    if let Err(err) =
+        tokio::io::copy_bidirectional_with_sizes(&mut a, &mut b, 64 * 1024, 64 * 1024).await
+    {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }
 }

@@ -8,6 +8,8 @@ mod reality;
 mod shadow_tls;
 mod snell;
 mod socks_addr;
+#[cfg(target_os = "linux")]
+mod splice;
 mod ss;
 mod ss2022;
 mod trojan;
@@ -142,11 +144,46 @@ impl Drop for InboundServer {
     }
 }
 
-pub(crate) async fn relay_bidirectional<A, B>(mut a: A, mut b: B, label: &str)
+pub(crate) async fn relay_bidirectional<A, B>(a: A, b: B, label: &str)
 where
-    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
+    #[cfg(target_os = "linux")]
+    let (mut a, mut b) = {
+        use std::any::{Any, TypeId};
+        use tokio::net::TcpStream;
+
+        if TypeId::of::<A>() == TypeId::of::<TcpStream>()
+            && TypeId::of::<B>() == TypeId::of::<Box<dyn AsyncReadWrite>>()
+        {
+            let b_any: Box<dyn Any> = Box::new(b);
+            let is_tcp = b_any
+                .downcast_ref::<Box<dyn AsyncReadWrite>>()
+                .is_some_and(|inner| inner.as_any().is::<TcpStream>());
+            if is_tcp {
+                let tcp_a = *(Box::new(a) as Box<dyn Any>)
+                    .downcast::<TcpStream>()
+                    .expect("checked TypeId");
+                let boxed_b = *b_any
+                    .downcast::<Box<dyn AsyncReadWrite>>()
+                    .expect("checked TypeId");
+                let tcp_b = *boxed_b
+                    .into_any()
+                    .downcast::<TcpStream>()
+                    .expect("checked inner TcpStream");
+                splice::relay_tcp_splice(tcp_a, tcp_b, label).await;
+                return;
+            }
+            let b = *b_any.downcast::<B>().expect("original B");
+            (a, b)
+        } else {
+            (a, b)
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (mut a, mut b) = (a, b);
+
     if let Err(err) =
         tokio::io::copy_bidirectional_with_sizes(&mut a, &mut b, 256 * 1024, 256 * 1024).await
     {

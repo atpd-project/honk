@@ -12,14 +12,14 @@ use honk_outbound::proxy::hysteria2::codec::{
     random_padding, read_varint_stream, skip_bytes, write_varint,
 };
 use honk_outbound::quic::boring::BoringQuicServerConfig;
-use honk_outbound::quic::congestion_factory;
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use socket2::{Domain, Protocol, Socket, Type};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+use crate::{InboundMeta, InboundRouter, TargetAddr};
 
 const H3_FRAME_HEADERS: u64 = 0x01;
 const FRAME_TYPE_TCP_REQUEST: u64 = 0x401;
@@ -62,7 +62,9 @@ pub async fn spawn(
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.datagram_send_buffer_size(2 * 1024 * 1024);
-    transport.congestion_controller_factory(congestion_factory(Some("bbr")));
+    let mut bbr = quinn::congestion::Bbr3Config::default();
+    bbr.initial_window(64 * 1024);
+    transport.congestion_controller_factory(Arc::new(bbr));
 
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::new(transport));
@@ -358,8 +360,44 @@ async fn handle_tcp_request(
             if send.write_all(&resp).await.is_err() {
                 return;
             }
-            let client_io = tokio::io::join(recv, send);
-            relay_bidirectional(client_io, upstream, inbound_name).await;
+            let (mut u_read, mut u_write) = tokio::io::split(upstream);
+            let c2u = async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                loop {
+                    match recv.read(&mut buf).await {
+                        Ok(Some(n)) => {
+                            u_write.write_all(&buf[..n]).await?;
+                            if n == buf.len() && buf.len() < 256 * 1024 {
+                                let next = (buf.len() * 2).min(256 * 1024);
+                                buf.resize(next, 0);
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => return Err(std::io::Error::other(e)),
+                    }
+                }
+                let _ = u_write.shutdown().await;
+                Ok::<(), std::io::Error>(())
+            };
+            let u2c = async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                loop {
+                    let n = u_read.read(&mut buf).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    send.write_all(&buf[..n])
+                        .await
+                        .map_err(std::io::Error::other)?;
+                    if n == buf.len() && buf.len() < 256 * 1024 {
+                        let next = (buf.len() * 2).min(256 * 1024);
+                        buf.resize(next, 0);
+                    }
+                }
+                let _ = send.finish();
+                Ok::<(), std::io::Error>(())
+            };
+            let _ = tokio::try_join!(c2u, u2c);
         }
         Err(err) => {
             let msg = err.to_string();

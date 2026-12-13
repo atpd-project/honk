@@ -214,6 +214,7 @@ impl DnsForwarder {
             cache: CacheAccess::Refresh,
             forced_upstream: options.forced_upstream.clone(),
             node_host: options.node_host,
+            local_only: false,
         };
         let spawned = self.refresh_tasks.spawn(async move {
             let result = crate::dns::engine::pipeline::resolve_with_owner(

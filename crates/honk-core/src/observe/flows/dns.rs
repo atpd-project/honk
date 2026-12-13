@@ -222,6 +222,7 @@ impl LookupGuard {
                     DnsForwardError::Exchange { .. } => "upstream_failed",
                     DnsForwardError::Response(_) => "invalid_response",
                     DnsForwardError::Overloaded => "overloaded",
+                    DnsForwardError::LocalMiss => "local_miss",
                     DnsForwardError::Internal(_) | DnsForwardError::RejectedPlanEscaped => {
                         "resolution_failed"
                     }

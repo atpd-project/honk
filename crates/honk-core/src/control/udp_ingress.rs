@@ -312,6 +312,92 @@ impl UdpLoopState {
             }
             work
         };
+        if let UdpSlowPathWork::Dns {
+            admission,
+            data,
+            validated,
+            audit,
+            #[cfg(feature = "native-api")]
+            packet_route,
+        } = work
+        {
+            #[cfg(feature = "native-api")]
+            let mut observation =
+                crate::control::connection::observation::ConnectionObservation::begin(
+                    self.handle.native.as_deref(),
+                    crate::observe::vocab::Network::Udp,
+                    src_addr,
+                    original_dst,
+                );
+            #[cfg(feature = "native-api")]
+            if let Some(capture) = packet_route.clone() {
+                observation.packet_route(capture);
+            }
+            #[cfg(feature = "native-api")]
+            let observer =
+                observation.observer(|| self.handle.diagnostics.read().generation, "client_dns");
+            #[cfg(feature = "native-api")]
+            let inline_allowed = observer.is_none();
+            #[cfg(not(feature = "native-api"))]
+            let inline_allowed = true;
+
+            if inline_allowed {
+                #[cfg(feature = "native-api")]
+                let started = std::time::Instant::now();
+                let metadata =
+                    crate::dns::query::DnsRequestMeta::new(Some(src_addr.ip()), Some(original_dst));
+                if let Some(response) = self
+                    .dns_controller
+                    .try_answer_local(&admission, &data, metadata, validated.ingress())
+                    .await
+                {
+                    if let Some(audit) = audit {
+                        audit.finish(response.wire(), response.outcome());
+                    }
+                    let delivery = admission
+                        .run_reply(send_udp_reply_from_orig_dst(
+                            response.wire(),
+                            src_addr,
+                            original_dst,
+                        ))
+                        .await;
+                    crate::observe::flows::dns::reply_delivery(
+                        &delivery,
+                        |length| *length == response.wire().len(),
+                        "client_send_failed",
+                    );
+                    #[cfg(feature = "native-api")]
+                    {
+                        self.dns_controller.dns_service().observer.observe_client(
+                            &data,
+                            validated.ingress(),
+                            Some(src_addr),
+                            response.outcome(),
+                            response.wire(),
+                            started.elapsed(),
+                        );
+                        observation.finish(
+                            crate::observe::vocab::ConnectionState::Closed,
+                            "dns_query_completed",
+                        );
+                    }
+                    return;
+                }
+            }
+            self.spawn_work(
+                src_addr,
+                original_dst,
+                UdpSlowPathWork::Dns {
+                    admission,
+                    data,
+                    validated,
+                    audit,
+                    #[cfg(feature = "native-api")]
+                    packet_route,
+                },
+            );
+            return;
+        }
         self.spawn_work(src_addr, original_dst, work);
     }
 

@@ -293,6 +293,7 @@ async fn adaptive_profile_updates_live_connection_windows() {
         QuicClientOptions {
             stream_receive_window: Some(8 * MIB),
             conn_receive_window: Some(8 * MIB),
+            send_window: Some(8 * MIB),
             ..Default::default()
         },
     )

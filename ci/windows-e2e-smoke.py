@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
 import hashlib
 import http.server
 import json
 import os
+import platform
+import re
 import socket
 import ssl
 import statistics
@@ -190,6 +193,85 @@ STREAM_RUNS = 5
 
 def rate_cell(res: dict[str, float], prefix: str) -> str:
     return f"{res[f'{prefix}_mbs']:.1f} MB/s ({res[f'{prefix}_min_mbs']:.0f}–{res[f'{prefix}_max_mbs']:.0f})"
+
+
+def shorten_cpu_name(cpu: str) -> str:
+    s = re.sub(r"\((?:R|TM)\)", "", cpu)
+    s = re.sub(r"\b\d+-Core Processor\b|\bProcessor\b|\bCPU\b", "", s)
+    s = re.sub(r"\s*@\s*\S+", "", s)
+    return " ".join(s.split())
+
+
+def classify_windows_tier(sb_bench: dict) -> str:
+    ss22 = sb_bench.get("ss-2022")
+    if isinstance(ss22, dict) and "par4_mbs" in ss22:
+        p4 = float(ss22["par4_mbs"])
+        if p4 >= 1200.0:
+            return "fast"
+        if p4 >= 950.0:
+            return "mid"
+        return "slow"
+    return "unknown"
+
+
+def collect_runner_info(sb_bench: dict) -> dict[str, object]:
+    cpu = ""
+    if os.name == "nt":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            ) as key:
+                cpu = " ".join(str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).split())
+        except OSError:
+            pass
+    if not cpu:
+        cpu = " ".join((platform.processor() or platform.machine()).split())
+
+    ram_gib = 0.0
+    if os.name == "nt":
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_uint32),
+                ("dwMemoryLoad", ctypes.c_uint32),
+                ("ullTotalPhys", ctypes.c_uint64),
+                ("ullAvailPhys", ctypes.c_uint64),
+                ("ullTotalPageFile", ctypes.c_uint64),
+                ("ullAvailPageFile", ctypes.c_uint64),
+                ("ullTotalVirtual", ctypes.c_uint64),
+                ("ullAvailVirtual", ctypes.c_uint64),
+                ("ullAvailExtendedVirtual", ctypes.c_uint64),
+            ]
+
+        mem = _MemoryStatusEx()
+        mem.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+            ram_gib = round(mem.ullTotalPhys / (1024**3), 1)
+
+    cores = os.cpu_count() or 0
+    tier = classify_windows_tier(sb_bench)
+    info: dict[str, object] = {
+        "cpu": cpu,
+        "cpu_short": shorten_cpu_name(cpu),
+        "cores": cores,
+        "ram_gib": ram_gib,
+        "os": platform.system(),
+        "arch": platform.machine(),
+        "tier": tier,
+    }
+    if os.environ.get("ImageOS"):
+        info["image"] = os.environ["ImageOS"]
+    if os.environ.get("RUNNER_NAME"):
+        info["runner_name"] = os.environ["RUNNER_NAME"]
+    ss22 = sb_bench.get("ss-2022")
+    if isinstance(ss22, dict) and "par4_mbs" in ss22:
+        info["sb_ss2022_4s"] = round(float(ss22["par4_mbs"]), 1)
+    vp = sb_bench.get("vless-plain")
+    if isinstance(vp, dict) and "single_mbs" in vp:
+        info["sb_vless_plain_1s"] = round(float(vp["single_mbs"]), 1)
+    return info
 
 
 def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int = 24) -> dict[str, float]:
@@ -656,6 +738,14 @@ def run_singbox_suite(
 
 
 def render_markdown(report: dict) -> str:
+    runner = report.get("runner", {})
+    runner_line = []
+    if isinstance(runner, dict) and runner.get("cpu"):
+        tier = runner.get("tier", "unknown")
+        tier_suffix = f" | **Tier**: `{tier}`" if tier != "unknown" else ""
+        runner_line = [
+            f"- **Runner**: `{runner['cpu']}` ({runner.get('cores', 0)} vCPU, {runner.get('ram_gib', 0.0)} GiB RAM, {runner.get('os', '')}/{runner.get('arch', '')}){tier_suffix}",
+        ]
     lines = [
         "## Windows `honk.exe` Functional E2E & Speed Comparison",
         "",
@@ -665,6 +755,7 @@ def render_markdown(report: dict) -> str:
             if report.get("singbox_size_mib")
             else ""
         ),
+        *runner_line,
         "",
         "### 1. Functional E2E Matrix",
         "",
@@ -932,10 +1023,17 @@ routing {{
 
         srv.shutdown()
 
+    runner_info = collect_runner_info(sb_bench)
+    print(
+        f"[runner] cpu={runner_info['cpu']} cores={runner_info['cores']} "
+        f"ram={runner_info['ram_gib']}GiB tier={runner_info['tier']}",
+        flush=True,
+    )
     report = {
         "honk_size_mib": round(os.path.getsize(args.honk_bin) / (1024 * 1024), 2),
         "singbox_size_mib": sb_size_mib,
         "singbox_version": sb_version,
+        "runner": runner_info,
         "bytes_mb": args.bytes_mb,
         "functional": functional,
         "honk": honk_bench,

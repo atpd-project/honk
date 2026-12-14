@@ -3,16 +3,6 @@ name: "Build (Linux, Windows, Android)"
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches: [main, dev]
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'crates/**'
-      - 'ci/build-musl.sh'
-      - 'ci/build-android.sh'
-      - '.github/workflows/build.yml'
 
 permissions:
   contents: read

@@ -1,0 +1,387 @@
+{
+  "commit": "9c4867847e1bb18a31a413ca02d38053b06ec404",
+  "runner": {
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "cpu_short": "AMD EPYC 7763",
+    "cores": 4,
+    "ram_gib": 15.6,
+    "os": "Linux",
+    "arch": "x86_64",
+    "tier": "slow",
+    "image": "ubuntu26",
+    "runner_name": "GitHub Actions 1000011554",
+    "sb_vless_plain_1s": 576.9,
+    "sb_ss2022_4s": 620.7
+  },
+  "functional": [
+    {
+      "case": "mixed-http",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-socks5",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-aes256",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-chacha20",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-2022",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-2022-multi",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-plain",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-tls-vision",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-reality-vision",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "trojan-tls",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "hysteria2",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "snell-v6",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "ss-aes256-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "ss-2022-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "vless-plain-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "trojan-tls-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "hysteria2-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "routing-block",
+      "status": "PASS",
+      "detail": "domain(suffix: blocked.invalid) rejected"
+    },
+    {
+      "case": "vless-reality-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to fallback_dest"
+    },
+    {
+      "case": "shadowtls-v3-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to handshake_dest"
+    }
+  ],
+  "honk_server": [
+    {
+      "name": "ss-aes256",
+      "single_mbs": 432.75707626448946,
+      "single_min_mbs": 428.4630006532494,
+      "single_max_mbs": 438.3401679697574,
+      "par4_mbs": 643.9690970903389,
+      "par4_min_mbs": 567.1079531547181,
+      "par4_max_mbs": 689.1225727462129,
+      "p50_ms": 8.548340500013296,
+      "p95_ms": 1269.6122410000044,
+      "max_ms": 1277.0509310000193,
+      "reqs": 96
+    },
+    {
+      "name": "ss-chacha20",
+      "single_mbs": 424.5412940769496,
+      "single_min_mbs": 381.98661425798974,
+      "single_max_mbs": 436.3728914358976,
+      "par4_mbs": 560.06286075542,
+      "par4_min_mbs": 502.8176289337694,
+      "par4_max_mbs": 572.3580092908941,
+      "p50_ms": 5.348410000010517,
+      "p95_ms": 1481.141823999991,
+      "max_ms": 1932.9232389999902,
+      "reqs": 96
+    },
+    {
+      "name": "ss-2022",
+      "single_mbs": 530.6837707813281,
+      "single_min_mbs": 501.1484521522949,
+      "single_max_mbs": 535.8318368136848,
+      "par4_mbs": 668.3801357298748,
+      "par4_min_mbs": 609.7491495807616,
+      "par4_max_mbs": 707.6730936874163,
+      "p50_ms": 6.014555000007249,
+      "p95_ms": 1464.3441610000423,
+      "max_ms": 1869.2096789999937,
+      "reqs": 96
+    },
+    {
+      "name": "ss-2022-multi",
+      "single_mbs": 503.0572202117989,
+      "single_min_mbs": 484.2412609811354,
+      "single_max_mbs": 526.2608090682268,
+      "par4_mbs": 654.5905350053531,
+      "par4_min_mbs": 609.59202577453,
+      "par4_max_mbs": 676.0054567161859,
+      "p50_ms": 6.582414000007475,
+      "p95_ms": 1492.8936219999969,
+      "max_ms": 1498.7095099999692,
+      "reqs": 96
+    },
+    {
+      "name": "vless-plain",
+      "single_mbs": 640.5035639014981,
+      "single_min_mbs": 613.6522985477167,
+      "single_max_mbs": 658.4355365888924,
+      "par4_mbs": 744.6605598064305,
+      "par4_min_mbs": 612.7588787777308,
+      "par4_max_mbs": 791.3532490485151,
+      "p50_ms": 6.124676000041518,
+      "p95_ms": 1476.388944000007,
+      "max_ms": 1881.293583999991,
+      "reqs": 96
+    },
+    {
+      "name": "vless-tls-vision",
+      "single_mbs": 378.68324333632717,
+      "single_min_mbs": 374.8227000779027,
+      "single_max_mbs": 398.2694098900566,
+      "par4_mbs": 623.7749158118158,
+      "par4_min_mbs": 583.7544422346679,
+      "par4_max_mbs": 633.0040393569865,
+      "p50_ms": 8.860893999980135,
+      "p95_ms": 1224.4403199999851,
+      "max_ms": 1457.7997099999607,
+      "reqs": 96
+    },
+    {
+      "name": "vless-reality-vision",
+      "single_mbs": 397.2275404508511,
+      "single_min_mbs": 368.00403203618964,
+      "single_max_mbs": 413.32531361675547,
+      "par4_mbs": 588.1314305394997,
+      "par4_min_mbs": 577.3313723312268,
+      "par4_max_mbs": 619.1368046907809,
+      "p50_ms": 9.654322999978149,
+      "p95_ms": 1442.9594100000145,
+      "max_ms": 2050.852089999978,
+      "reqs": 96
+    },
+    {
+      "name": "trojan-tls",
+      "single_mbs": 398.9745406738862,
+      "single_min_mbs": 330.86825796872256,
+      "single_max_mbs": 459.4499852436003,
+      "par4_mbs": 610.4132572146307,
+      "par4_min_mbs": 589.4607548542552,
+      "par4_max_mbs": 639.6840920113069,
+      "p50_ms": 6.773376499978667,
+      "p95_ms": 1479.0143209999655,
+      "max_ms": 1938.6161740000034,
+      "reqs": 96
+    },
+    {
+      "name": "hysteria2",
+      "single_mbs": 203.3813651900751,
+      "single_min_mbs": 199.1440936214469,
+      "single_max_mbs": 207.92055958392265,
+      "par4_mbs": 235.74503549686372,
+      "par4_min_mbs": 234.50121816235566,
+      "par4_max_mbs": 238.6684285617626,
+      "p50_ms": 7.356364000003168,
+      "p95_ms": 2058.6535909999952,
+      "max_ms": 2068.7272389999976,
+      "reqs": 96
+    },
+    {
+      "name": "snell-v6",
+      "single_mbs": 324.25501371970756,
+      "single_min_mbs": 272.9750658432934,
+      "single_max_mbs": 333.0798803619652,
+      "par4_mbs": 549.4242999121589,
+      "par4_min_mbs": 541.3363781700722,
+      "par4_max_mbs": 583.522475913573,
+      "p50_ms": 7.990894000016624,
+      "p95_ms": 1276.3239290000001,
+      "max_ms": 1477.252625999995,
+      "reqs": 96
+    }
+  ],
+  "singbox_server": {
+    "ss-aes256": {
+      "name": "sing-box/ss-aes256",
+      "single_mbs": 280.0390003314557,
+      "single_min_mbs": 264.23318691045097,
+      "single_max_mbs": 302.44069832566987,
+      "par4_mbs": 472.3173090855044,
+      "par4_min_mbs": 463.06871440488106,
+      "par4_max_mbs": 500.19134663664613,
+      "p50_ms": 7.258828500027903,
+      "p95_ms": 1477.3626940000213,
+      "max_ms": 1482.8185910000116,
+      "reqs": 96
+    },
+    "ss-chacha20": {
+      "name": "sing-box/ss-chacha20",
+      "single_mbs": 278.9192864327082,
+      "single_min_mbs": 264.12402392556413,
+      "single_max_mbs": 285.1410986420329,
+      "par4_mbs": 436.8069477638669,
+      "par4_min_mbs": 431.1121717967285,
+      "par4_max_mbs": 465.0963738914313,
+      "p50_ms": 5.96391900000981,
+      "p95_ms": 1465.5523069999958,
+      "max_ms": 1861.8480909999562,
+      "reqs": 96
+    },
+    "ss-2022": {
+      "name": "sing-box/ss-2022",
+      "single_mbs": 429.21295823413845,
+      "single_min_mbs": 426.0581590422811,
+      "single_max_mbs": 467.5140348808022,
+      "par4_mbs": 620.7130971248988,
+      "par4_min_mbs": 596.6598292868097,
+      "par4_max_mbs": 638.8440691527119,
+      "p50_ms": 7.630688500000815,
+      "p95_ms": 1452.694452000003,
+      "max_ms": 1883.0071219999809,
+      "reqs": 96
+    },
+    "ss-2022-multi": {
+      "name": "sing-box/ss-2022-multi",
+      "single_mbs": 430.34099844169907,
+      "single_min_mbs": 415.87225859793205,
+      "single_max_mbs": 443.2556758164063,
+      "par4_mbs": 614.1378800570939,
+      "par4_min_mbs": 586.840630681283,
+      "par4_max_mbs": 646.853679949037,
+      "p50_ms": 6.042501499990749,
+      "p95_ms": 1270.5551210000294,
+      "max_ms": 1275.489303000029,
+      "reqs": 96
+    },
+    "vless-plain": {
+      "name": "sing-box/vless-plain",
+      "single_mbs": 576.9332668684217,
+      "single_min_mbs": 566.6376701645246,
+      "single_max_mbs": 585.2213182665681,
+      "par4_mbs": 718.2325947776884,
+      "par4_min_mbs": 688.417430514343,
+      "par4_max_mbs": 760.8761298416854,
+      "p50_ms": 7.662112500014473,
+      "p95_ms": 1442.048671000009,
+      "max_ms": 1841.7585319999716,
+      "reqs": 96
+    },
+    "vless-tls-vision": {
+      "name": "sing-box/vless-tls-vision",
+      "single_mbs": 317.64535533349255,
+      "single_min_mbs": 290.13349286813315,
+      "single_max_mbs": 326.1296890377891,
+      "par4_mbs": 473.14471621281234,
+      "par4_min_mbs": 452.28773887310643,
+      "par4_max_mbs": 485.0276621506418,
+      "p50_ms": 16.320977000020775,
+      "p95_ms": 1455.9200420000025,
+      "max_ms": 1481.814197999995,
+      "reqs": 96
+    },
+    "vless-reality-vision": {
+      "name": "sing-box/vless-reality-vision",
+      "single_mbs": 295.4414828703313,
+      "single_min_mbs": 283.42938681446753,
+      "single_max_mbs": 308.91959176345523,
+      "par4_mbs": 461.6786853411734,
+      "par4_min_mbs": 441.1794803811793,
+      "par4_max_mbs": 482.7776175728211,
+      "p50_ms": 40.12933100000282,
+      "p95_ms": 50.505160999989585,
+      "max_ms": 55.060708999974395,
+      "reqs": 96
+    },
+    "trojan-tls": {
+      "name": "sing-box/trojan-tls",
+      "single_mbs": 328.63538776664853,
+      "single_min_mbs": 309.85751453952275,
+      "single_max_mbs": 366.51025803216623,
+      "par4_mbs": 480.72757156519003,
+      "par4_min_mbs": 458.1489260044677,
+      "par4_max_mbs": 502.09578704135856,
+      "p50_ms": 17.398614999990514,
+      "p95_ms": 1473.1891810000093,
+      "max_ms": 1864.6571329999801,
+      "reqs": 96
+    },
+    "hysteria2": {
+      "name": "sing-box/hysteria2",
+      "single_mbs": 206.24558155091185,
+      "single_min_mbs": 200.15211435601285,
+      "single_max_mbs": 209.71648592108804,
+      "par4_mbs": 213.4063894539913,
+      "par4_min_mbs": 212.94540713605798,
+      "par4_max_mbs": 220.82172712448957,
+      "p50_ms": 9.085854500000323,
+      "p95_ms": 1263.5770750000006,
+      "max_ms": 1560.5371159999777,
+      "reqs": 96
+    },
+    "snell-v6": {
+      "name": "sing-box/snell-v6",
+      "single_mbs": 245.35042542541763,
+      "single_min_mbs": 220.6278337318572,
+      "single_max_mbs": 265.670120334043,
+      "par4_mbs": 438.34114969804074,
+      "par4_min_mbs": 428.17287035408447,
+      "par4_max_mbs": 463.8608544999081,
+      "p50_ms": 8.375427000004265,
+      "p95_ms": 2051.2036029999763,
+      "max_ms": 2062.844950999988,
+      "reqs": 96
+    }
+  }
+}

@@ -555,6 +555,7 @@ def run_singbox_suite(
     tls_diag: dict[str, dict[str, float]],
     pool,
     harness_pids: dict[str, int],
+    selected_protocols: set[str] | None = None,
 ) -> dict[str, dict[str, float]]:
     sb_srv_cfg = os.path.join(td, "sb_server.json")
     with open(sb_srv_cfg, "w", encoding="utf-8") as f:
@@ -754,13 +755,23 @@ def run_singbox_suite(
         for p in [38002, 38003, 38004, 38005, 38006, 38007, 38009]:
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
-        tls_diag["sing-box"] = print_tls_accept(
-            "sing-box", {"vless-tls-vision": 38006, "trojan-tls": 38007}, procs[0].pid
-        )
-        tls_diag["sing-box"]["vless-plain-eager"] = vless_plain_eager_p50(38005, http_port)
-        print(f"[win-diag][sing-box] vless-plain eager request p50={tls_diag['sing-box']['vless-plain-eager']:.2f} ms", flush=True)
+        sb_tls_ports = {
+            k: v
+            for k, v in {"vless-tls-vision": 38006, "trojan-tls": 38007}.items()
+            if selected_protocols is None or k in selected_protocols
+        }
+        tls_diag["sing-box"] = print_tls_accept("sing-box", sb_tls_ports, procs[0].pid) if sb_tls_ports else {}
+        if selected_protocols is None or "vless-plain" in selected_protocols:
+            tls_diag["sing-box"]["vless-plain-eager"] = vless_plain_eager_p50(38005, http_port)
+            print(
+                f"[win-diag][sing-box] vless-plain eager request p50={tls_diag['sing-box']['vless-plain-eager']:.2f} ms",
+                flush=True,
+            )
 
-        for name, cport, out_cfg in sb_outbounds:
+        active_sb_outbounds = [
+            item for item in sb_outbounds if selected_protocols is None or item[0] in selected_protocols
+        ]
+        for name, cport, out_cfg in active_sb_outbounds:
             ccfg = os.path.join(td, f"sb_client_{name}.json")
             with open(ccfg, "w", encoding="utf-8") as f:
                 json.dump(
@@ -876,6 +887,39 @@ def render_markdown(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def parse_protocols(raw: str) -> set[str] | None:
+    tokens = [t.strip().lower().replace("_", "-") for t in raw.replace(",", " ").split() if t.strip()]
+    if not tokens or tokens == ["all"]:
+        return None
+    valid = {
+        "ss-aes256",
+        "ss-chacha20",
+        "ss-2022",
+        "vless-plain",
+        "vless-tls-vision",
+        "trojan-tls",
+        "hysteria2",
+        "snell-v6",
+    }
+    aliases = {
+        "hy2": "hysteria2",
+        "vless-vision": "vless-tls-vision",
+        "ss-aead": "ss-aes256",
+        "snell": "snell-v6",
+    }
+    selected: set[str] = set()
+    unknown: list[str] = []
+    for tok in tokens:
+        canon = aliases.get(tok, tok)
+        if canon in valid:
+            selected.add(canon)
+        else:
+            unknown.append(tok)
+    if unknown:
+        raise SystemExit(f"error: unknown protocol(s) {unknown}; valid: {', '.join(sorted(valid))}")
+    return selected
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -885,7 +929,9 @@ def main() -> int:
     ap.add_argument("--bytes-mb", type=int, default=32, help="Payload size per stream in MiB")
     ap.add_argument("--md-out", default="", help="Optional Markdown summary output path")
     ap.add_argument("--json-out", default="", help="Optional JSON report output path")
+    ap.add_argument("--protocols", default="", help="Comma-separated protocol filter (empty = all)")
     args = ap.parse_args()
+    selected_protocols = parse_protocols(args.protocols)
 
     port_queue = multiprocessing.Queue()
     target_proc = multiprocessing.Process(target=serve_target, args=(port_queue,), daemon=True)
@@ -999,6 +1045,10 @@ routing {{
                 f"snell://{SNELL_PSK}@127.0.0.1:28009?version=6&mode=default#win-snell-v6",
             ),
         ]
+        if selected_protocols is not None:
+            protocols = [item for item in protocols if item[0] in selected_protocols]
+        if not protocols:
+            raise RuntimeError("No protocols selected by --protocols")
 
         srv_procs: list[subprocess.Popen] = []
         try:
@@ -1008,11 +1058,18 @@ routing {{
             for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
                 wait_port(p, timeout=15.0)
             time.sleep(0.3)
-            tls_diag["honk"] = print_tls_accept(
-                "honk", {"vless-tls-vision": 28006, "trojan-tls": 28007}, srv_procs[0].pid
-            )
-            tls_diag["honk"]["vless-plain-eager"] = vless_plain_eager_p50(28005, http_port)
-            print(f"[win-diag][honk] vless-plain eager request p50={tls_diag['honk']['vless-plain-eager']:.2f} ms", flush=True)
+            honk_tls_ports = {
+                k: v
+                for k, v in {"vless-tls-vision": 28006, "trojan-tls": 28007}.items()
+                if selected_protocols is None or k in selected_protocols
+            }
+            tls_diag["honk"] = print_tls_accept("honk", honk_tls_ports, srv_procs[0].pid) if honk_tls_ports else {}
+            if selected_protocols is None or "vless-plain" in selected_protocols:
+                tls_diag["honk"]["vless-plain-eager"] = vless_plain_eager_p50(28005, http_port)
+                print(
+                    f"[win-diag][honk] vless-plain eager request p50={tls_diag['honk']['vless-plain-eager']:.2f} ms",
+                    flush=True,
+                )
 
             # 1. Mixed HTTP + SOCKS5 direct smoke
             raw = http_get_via_http_proxy(28001, http_port, "/ping")
@@ -1092,7 +1149,16 @@ routing {{
             out = subprocess.run([args.sing_box, "version"], text=True, capture_output=True, check=False)
             sb_version = out.stdout.splitlines()[0].strip() if out.stdout else ""
             sb_bench = run_singbox_suite(
-                args.sing_box, td, cert_path, key_path, http_port, args.bytes_mb, tls_diag, pool, harness_pids
+                args.sing_box,
+                td,
+                cert_path,
+                key_path,
+                http_port,
+                args.bytes_mb,
+                tls_diag,
+                pool,
+                harness_pids,
+                selected_protocols,
             )
 
         pool.close()

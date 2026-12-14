@@ -57,6 +57,11 @@ on:
         required: false
         type: boolean
         default: true
+      protocols:
+        description: Comma-separated protocol filter (direct,vless-tls,vless-vision,ss-aead,ss-2022,snell-v6,hy2); empty runs all
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -112,6 +117,7 @@ jobs:
                 NEXT_ATTEMPT="$next" \
                 MAX_ATTEMPTS="$max_attempts" \
                 IN_ARCHIVE="${{ inputs.archive_to_bench }}" \
+                IN_PROTOCOLS="${{ inputs.protocols }}" \
                 python3 -c '
           import json, os
           print(json.dumps({
@@ -127,6 +133,7 @@ jobs:
                   "attempt": os.environ["NEXT_ATTEMPT"],
                   "max_attempts": os.environ["MAX_ATTEMPTS"],
                   "archive_to_bench": os.environ["IN_ARCHIVE"],
+                  "protocols": os.environ["IN_PROTOCOLS"],
               },
           }))
           '
@@ -226,6 +233,10 @@ jobs:
               shoes_flags="$shoes_flags --server-compare-only"
             fi
           fi
+          proto_flags=()
+          if [[ -n "${{ inputs.protocols }}" ]]; then
+            proto_flags=(--protocols "${{ inputs.protocols }}")
+          fi
           python3 ci/stress-compare.py \
             --honk-bin "$PWD/target/release/honk-core" \
             --honk-server-bin "$PWD/target/release/honk-server" \
@@ -235,7 +246,8 @@ jobs:
             --concurrency "${{ inputs.concurrency }}" \
             --max-conns "${{ inputs.max_conns }}" \
             $gvisor_flag \
-            $shoes_flags
+            $shoes_flags \
+            "${proto_flags[@]}"
           cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean bpf pins

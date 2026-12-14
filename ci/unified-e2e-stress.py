@@ -674,6 +674,7 @@ def run_singbox_control_group(
     key_path: str,
     priv_b64: str,
     pub_b64: str,
+    selected_protocols: set[str] | None = None,
 ):
     """Run an identical server-side control group using `sing-box` on ports 22002..22012."""
     sb_cfg = {
@@ -816,6 +817,8 @@ def run_singbox_control_group(
             ("hysteria2", 23008),
             ("snell-v6", 23010),
         ]
+        if selected_protocols is not None:
+            sb_protocols = [item for item in sb_protocols if item[0] in selected_protocols]
 
         sb_client_cfg = {
             "log": {"level": "warn"},
@@ -1099,6 +1102,41 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
     return results
 
 
+def parse_protocols(raw: str) -> set[str] | None:
+    tokens = [t.strip().lower().replace("_", "-") for t in raw.replace(",", " ").split() if t.strip()]
+    if not tokens or tokens == ["all"]:
+        return None
+    valid = {
+        "ss-aes256",
+        "ss-chacha20",
+        "ss-2022",
+        "ss-2022-multi",
+        "vless-plain",
+        "vless-tls-vision",
+        "vless-reality-vision",
+        "trojan-tls",
+        "hysteria2",
+        "snell-v6",
+    }
+    aliases = {
+        "hy2": "hysteria2",
+        "vless-vision": "vless-tls-vision",
+        "ss-aead": "ss-aes256",
+        "snell": "snell-v6",
+    }
+    selected: set[str] = set()
+    unknown: list[str] = []
+    for tok in tokens:
+        canon = aliases.get(tok, tok)
+        if canon in valid:
+            selected.add(canon)
+        else:
+            unknown.append(tok)
+    if unknown:
+        raise SystemExit(f"error: unknown protocol(s) {unknown}; valid: {', '.join(sorted(valid))}")
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser(description="Unified honk E2E & stress benchmark")
     parser.add_argument("honk_bin", help="Path to unified honk binary")
@@ -1106,7 +1144,9 @@ def main():
     parser.add_argument("--shoes", dest="shoes_bin", default=None, help="Optional path to shoes binary; benches the honk client against a shoes server")
     parser.add_argument("--json-out", dest="json_out", default=None, help="Optional path to write structured JSON report")
     parser.add_argument("--md-out", dest="md_out", default=None, help="Optional path to write Markdown summary report")
+    parser.add_argument("--protocols", dest="protocols", default="", help="Comma-separated protocol filter (empty = all)")
     args = parser.parse_args()
+    selected_protocols = parse_protocols(args.protocols)
     honk_bin = args.honk_bin
 
     with tempfile.TemporaryDirectory(prefix="honk-e2e-") as workdir:
@@ -1254,6 +1294,10 @@ routing {{
                 f"snell://{SNELL_PSK}@127.0.0.1:20010?version=6&mode=default#snell-v6",
             ),
         ]
+        if selected_protocols is not None:
+            client_protocols = [item for item in client_protocols if item[0] in selected_protocols]
+        if not client_protocols:
+            raise RuntimeError("No protocols selected by --protocols")
 
         proc_env = os.environ.copy()
         proc_env["RUST_LOG"] = "warn"
@@ -1338,14 +1382,17 @@ routing {{
                     func_results.append((name, "FAIL", str(e)))
 
             # 2b. Full UDP E2E via SOCKS5 UDP ASSOCIATE -> protocol -> server -> UDP echo
-            for label, cport in [
-                ("mixed-udp", 20001),
-                ("ss-aes256-udp", 21002),
-                ("ss-2022-udp", 21012),
-                ("vless-plain-udp", 21004),
-                ("trojan-tls-udp", 21007),
-                ("hysteria2-udp", 21008),
-            ]:
+            udp_cases = [
+                ("mixed-udp", None, 20001),
+                ("ss-aes256-udp", "ss-aes256", 21002),
+                ("ss-2022-udp", "ss-2022", 21012),
+                ("vless-plain-udp", "vless-plain", 21004),
+                ("trojan-tls-udp", "trojan-tls", 21007),
+                ("hysteria2-udp", "hysteria2", 21008),
+            ]
+            for label, proto_key, cport in udp_cases:
+                if proto_key is not None and selected_protocols is not None and proto_key not in selected_protocols:
+                    continue
                 try:
                     msg = f"honk-udp-{label}".encode()
                     got = udp_echo_via_socks5(cport, msg)
@@ -1359,7 +1406,7 @@ routing {{
 
             # 3. Routing block rule check
             try:
-                http_get_via_http_proxy(21002, "/ping", host_header="sub.blocked.invalid:80")
+                http_get_via_http_proxy(client_protocols[0][1], "/ping", host_header="sub.blocked.invalid:80")
                 failures.append(("routing-block", "blocked.invalid was not rejected"))
                 func_results.append(("routing-block", "FAIL", "blocked.invalid was not rejected"))
             except Exception:
@@ -1413,6 +1460,7 @@ routing {{
                     key_path,
                     priv_b64,
                     pub_b64,
+                    selected_protocols,
                 )
 
             shoes_results = {}

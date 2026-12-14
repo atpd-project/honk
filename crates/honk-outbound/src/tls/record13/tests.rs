@@ -111,6 +111,43 @@ async fn tls13_record_stream_roundtrips_short_and_bulk_traffic() {
 }
 
 #[tokio::test]
+async fn tls13_record_stream_caches_tickets_so_the_next_handshake_resumes() {
+    let acceptor = test_acceptor(SslVersion::TLS1_3);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        (0..2)
+            .map(|_| {
+                let (stream, _) = listener.accept().unwrap();
+                let mut tls = acceptor.accept(stream).unwrap();
+                let reused = tls.ssl().session_reused();
+                tls.write_all(b"pong").unwrap();
+                tls.flush().unwrap();
+                let _ = tls.shutdown();
+                reused
+            })
+            .collect::<Vec<_>>()
+    });
+
+    let connector = build_connector(&test_node()).unwrap();
+    for _ in 0..2 {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let (mut fast, _alpn) = connector
+            .connect_fast("record13-resume.localhost", ObservedTcp::new(tcp))
+            .await
+            .unwrap();
+        assert!(fast.is_record13());
+        // The server's NewSessionTicket records arrive ahead of this reply.
+        let mut reply = [0u8; 4];
+        fast.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+    }
+    assert_eq!(server.join().unwrap(), [false, true]);
+}
+
+#[tokio::test]
 async fn tls12_connection_falls_back_to_boring_stream() {
     let acceptor = test_acceptor(SslVersion::TLS1_2);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

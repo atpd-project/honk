@@ -21,8 +21,8 @@ use boring::error::ErrorStack;
 use boring::ex_data::Index;
 use boring::ssl::{
     CertificateCompressionAlgorithm, CertificateCompressor, ConnectConfiguration, Ssl,
-    SslConnector, SslContextBuilder, SslMethod, SslSession, SslSessionCacheMode, SslVerifyMode,
-    SslVersion,
+    SslConnector, SslContextBuilder, SslMethod, SslRef, SslSession, SslSessionCacheMode,
+    SslVerifyMode, SslVersion,
 };
 use boring::x509::X509;
 use boring::x509::store::X509StoreBuilder;
@@ -878,11 +878,19 @@ fn evict_session_attempt(attempt: Option<SessionAttempt>) {
 
 fn enable_client_session_cache(builder: &mut SslContextBuilder) {
     builder.set_session_cache_mode(SslSessionCacheMode::CLIENT);
-    builder.set_new_session_callback(|ssl, session| {
-        if let Some(key) = ssl.ex_data(*SESSION_KEY_INDEX) {
-            store_session_ticket(key.clone(), session);
-        }
-    });
+    builder.set_new_session_callback(|ssl, session| store_session_for(ssl, session));
+}
+
+/// Caches `session` under the ticket key `attach_session_ticket` put on `ssl`.
+fn store_session_for(ssl: &SslRef, session: SslSession) {
+    if let Some(key) = ssl.ex_data(*SESSION_KEY_INDEX) {
+        store_session_ticket(key.clone(), session);
+    }
+}
+
+/// Whether `ssl` was set up to cache the session tickets it receives.
+fn caches_session_tickets(ssl: &SslRef) -> bool {
+    ssl.ex_data(*SESSION_KEY_INDEX).is_some()
 }
 
 fn shared_connector(

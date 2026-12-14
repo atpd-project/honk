@@ -225,7 +225,7 @@ impl Tls13Cipher {
 /// 5-byte TLS record headers and record bodies so BoringSSL's internal
 /// `read_buffer` never over-reads past `ServerFinished`.
 pub(super) struct ExactRecordBridge<S> {
-    stream: S,
+    stream: Option<S>,
     waker: Option<Waker>,
     cap_records: bool,
     hdr: [u8; TLS_RECORD_HDR_LEN],
@@ -238,7 +238,7 @@ pub(super) struct ExactRecordBridge<S> {
 impl<S> ExactRecordBridge<S> {
     fn new(stream: S) -> Self {
         Self {
-            stream,
+            stream: Some(stream),
             waker: None,
             cap_records: true,
             hdr: [0u8; TLS_RECORD_HDR_LEN],
@@ -257,15 +257,17 @@ impl<S> ExactRecordBridge<S> {
         self.cap_records = false;
     }
 
-    fn into_parts(mut self) -> (S, Vec<u8>) {
-        if self.rx_off < self.rx_buf.len() {
-            if self.rx_off > 0 {
-                self.rx_buf.drain(..self.rx_off);
-            }
-            (self.stream, self.rx_buf)
-        } else {
-            (self.stream, Vec::new())
-        }
+    /// Takes the socket and any bytes read past the handshake, leaving the
+    /// bridge without a stream: later reads and writes fail with `NotConnected`.
+    fn detach(&mut self) -> (S, Vec<u8>) {
+        let stream = self
+            .stream
+            .take()
+            .expect("ExactRecordBridge detached twice");
+        let mut prefill = std::mem::take(&mut self.rx_buf);
+        prefill.drain(..self.rx_off);
+        self.rx_off = 0;
+        (stream, prefill)
     }
 
     fn record_consumed(&mut self, data: &[u8]) {
@@ -283,6 +285,10 @@ impl<S> ExactRecordBridge<S> {
             }
         }
     }
+}
+
+fn detached() -> io::Error {
+    io::Error::from(io::ErrorKind::NotConnected)
 }
 
 impl<S: AsyncRead + Unpin> io::Read for ExactRecordBridge<S> {
@@ -316,9 +322,10 @@ impl<S: AsyncRead + Unpin> io::Read for ExactRecordBridge<S> {
             .expect("BUG: missing waker in ExactRecordBridge");
         let mut cx = Context::from_waker(waker);
 
+        let stream = self.stream.as_mut().ok_or_else(detached)?;
         if !self.cap_records {
             let mut rb = ReadBuf::new(&mut buf[..max_len]);
-            return match Pin::new(&mut self.stream).poll_read(&mut cx, &mut rb) {
+            return match Pin::new(stream).poll_read(&mut cx, &mut rb) {
                 Poll::Ready(Ok(())) => Ok(rb.filled().len()),
                 Poll::Ready(Err(e)) => Err(e),
                 Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
@@ -332,7 +339,7 @@ impl<S: AsyncRead + Unpin> io::Read for ExactRecordBridge<S> {
         self.rx_buf.resize(HANDSHAKE_READ_AHEAD, 0);
         let poll = {
             let mut rb = ReadBuf::new(&mut self.rx_buf);
-            let res = Pin::new(&mut self.stream).poll_read(&mut cx, &mut rb);
+            let res = Pin::new(stream).poll_read(&mut cx, &mut rb);
             (res, rb.filled().len())
         };
         match poll {
@@ -373,7 +380,8 @@ impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
             .as_ref()
             .expect("BUG: missing waker in ExactRecordBridge");
         let mut cx = Context::from_waker(waker);
-        match Pin::new(&mut self.stream).poll_write(&mut cx, buf) {
+        let stream = self.stream.as_mut().ok_or_else(detached)?;
+        match Pin::new(stream).poll_write(&mut cx, buf) {
             Poll::Ready(r) => r,
             Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
         }
@@ -385,7 +393,8 @@ impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
             .as_ref()
             .expect("BUG: missing waker in ExactRecordBridge");
         let mut cx = Context::from_waker(waker);
-        match Pin::new(&mut self.stream).poll_flush(&mut cx) {
+        let stream = self.stream.as_mut().ok_or_else(detached)?;
+        match Pin::new(stream).poll_flush(&mut cx) {
             Poll::Ready(r) => r,
             Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
         }
@@ -424,6 +433,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> std::future::Future for ExactHandshakeFu
     }
 }
 
+const FALLBACK_KEEPS_STREAM: &str = "FallbackBoringStream bridge is never detached";
+
 /// Fallback stream when a connection negotiates TLS 1.2 or an unsupported suite.
 pub(crate) struct FallbackBoringStream(boring::ssl::SslStream<ExactRecordBridge<ObservedTcp>>);
 
@@ -437,11 +448,19 @@ impl std::fmt::Debug for FallbackBoringStream {
 impl FallbackBoringStream {
     #[cfg(any(unix, test))]
     pub(crate) fn get_ref(&self) -> &ObservedTcp {
-        &self.0.get_ref().stream
+        self.0
+            .get_ref()
+            .stream
+            .as_ref()
+            .expect(FALLBACK_KEEPS_STREAM)
     }
 
     pub(crate) fn get_mut(&mut self) -> &mut ObservedTcp {
-        &mut self.0.get_mut().stream
+        self.0
+            .get_mut()
+            .stream
+            .as_mut()
+            .expect(FALLBACK_KEEPS_STREAM)
     }
 }
 
@@ -512,7 +531,38 @@ impl AsyncWrite for FallbackBoringStream {
                 return Poll::Ready(Err(e.into_io_error().unwrap_or_else(io::Error::other)));
             }
         }
-        Pin::new(&mut self.0.get_mut().stream).poll_shutdown(cx)
+        Pin::new(
+            self.0
+                .get_mut()
+                .stream
+                .as_mut()
+                .expect(FALLBACK_KEEPS_STREAM),
+        )
+        .poll_shutdown(cx)
+    }
+}
+
+/// The handshake's `Ssl`, kept after promotion only to turn NewSessionTicket
+/// messages into resumable sessions; its bridge no longer owns the socket.
+struct TicketSink(boring::ssl::SslStream<ExactRecordBridge<ObservedTcp>>);
+
+impl TicketSink {
+    fn accept(&mut self, msg: &[u8]) {
+        use foreign_types::{ForeignType as _, ForeignTypeRef as _};
+
+        let ssl = self.0.ssl_mut();
+        // SAFETY: `ssl` is a completed TLS 1.3 client handshake and `msg` is one
+        // whole NewSessionTicket message, header included.
+        let session = unsafe {
+            boring_sys::SSL_process_tls13_new_session_ticket(ssl.as_ptr(), msg.as_ptr(), msg.len())
+        };
+        if session.is_null() {
+            // A ticket we cannot use only costs a future full handshake.
+            drop(boring::error::ErrorStack::get());
+            return;
+        }
+        // SAFETY: BoringSSL hands ownership of the new session to the caller.
+        super::store_session_for(ssl, unsafe { boring::ssl::SslSession::from_ptr(session) });
     }
 }
 
@@ -541,6 +591,7 @@ pub(crate) struct Tls13RecordStream<S> {
     tx_pipeline: Option<TxPipeline>,
     tx_pipeline_tried: bool,
     bulk_tx_bytes: u64,
+    tickets: Option<TicketSink>,
 }
 
 impl<S> std::fmt::Debug for Tls13RecordStream<S> {
@@ -585,6 +636,7 @@ impl<S> Tls13RecordStream<S> {
             tx_pipeline: None,
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
+            tickets: None,
         })
     }
 
@@ -814,11 +866,14 @@ impl<S> Tls13RecordStream<S> {
                     "incomplete TLS 1.3 post-handshake message",
                 ));
             }
-            let body = &payload[4..4 + msg_len];
-            payload = &payload[4 + msg_len..];
+            let (msg, rest) = payload.split_at(4 + msg_len);
+            let body = &msg[4..];
+            payload = rest;
             match msg_type {
                 HANDSHAKE_NEW_SESSION_TICKET => {
-                    // Client does not need session tickets on this connection.
+                    if let Some(tickets) = self.tickets.as_mut() {
+                        tickets.accept(msg);
+                    }
                 }
                 HANDSHAKE_KEY_UPDATE => {
                     if body.len() != 1 || body[0] > 1 {
@@ -1391,10 +1446,13 @@ pub(super) async fn connect_fast_config(
         && tx_secret.len() == cipher.secret_len()
         && rx_secret.len() == cipher.secret_len()
     {
-        let (observed, prefill) = ssl_stream.into_inner().into_parts();
+        let (observed, prefill) = ssl_stream.get_mut().detach();
         match Tls13RecordStream::new(observed, cipher, tx_secret, rx_secret) {
             Ok(mut fast) => {
                 fast.prefill_rx(prefill);
+                if super::caches_session_tickets(ssl_stream.ssl()) {
+                    fast.tickets = Some(TicketSink(ssl_stream));
+                }
                 return Ok((FastTlsStream::Record13(Box::new(fast)), alpn));
             }
             Err(_) => {

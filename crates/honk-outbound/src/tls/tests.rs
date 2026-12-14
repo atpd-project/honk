@@ -801,3 +801,158 @@ async fn key_exchange_groups_enforces_pq_and_classical_curves_in_boring_handshak
     );
     srv.await.unwrap();
 }
+
+fn spawn_multi_accept_server(
+    cert_pem: &str,
+    key_pem: &str,
+    accepts: usize,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncWriteExt;
+
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+    acceptor
+        .set_certificate(&X509::from_pem(cert_pem.as_bytes()).unwrap())
+        .unwrap();
+    acceptor
+        .set_private_key(&PKey::private_key_from_pem(key_pem.as_bytes()).unwrap())
+        .unwrap();
+    let acceptor = Arc::new(acceptor.build());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let handle = tokio::spawn(async move {
+        for _ in 0..accepts {
+            let (tcp, _) = listener.accept().await.unwrap();
+            if let Ok(mut tls) = tokio_boring::accept(&acceptor, tcp).await {
+                let _ = tls.write_all(b"pong").await;
+                let _ = tls.shutdown().await;
+            }
+        }
+    });
+    (port, handle)
+}
+
+#[tokio::test]
+async fn client_resumes_cached_tls_session_across_connections() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (cert, key) = server_cert();
+    let (port, server) = spawn_multi_accept_server(&cert, &key, 2);
+
+    set_tls_mode("tls");
+    let connector = build_connector(&test_node()).unwrap();
+    let sni = "resume-test.localhost";
+
+    // First handshake runs full auth and reads post-handshake NewSessionTicket.
+    let tcp1 = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut s1 = connector.connect(sni, tcp1).await.unwrap();
+    let mut buf = [0u8; 4];
+    s1.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"pong");
+    s1.shutdown().await.unwrap();
+
+    // Second handshake offers the cached session and resumes on the server.
+    let tcp2 = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut s2 = connector.connect(sni, tcp2).await.unwrap();
+    assert!(
+        s2.ssl().session_reused(),
+        "second TLS handshake should reuse the cached session ticket"
+    );
+    s2.read_exact(&mut buf).await.unwrap();
+    s2.shutdown().await.unwrap();
+
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn pinned_connector_never_caches_or_resumes_sessions() {
+    use boring::hash::MessageDigest;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (cert, key) = server_cert();
+    let pin: String = X509::from_pem(cert.as_bytes())
+        .unwrap()
+        .digest(MessageDigest::sha256())
+        .unwrap()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let (port, server) = spawn_multi_accept_server(&cert, &key, 2);
+
+    set_tls_mode("tls");
+    let mut node = test_node();
+    node.tls_mut().unwrap().pin_sha256 = Some(pin);
+    let connector = build_connector(&node).unwrap();
+    assert!(!connector.resumable);
+    let sni = "pin-test.localhost";
+
+    for _ in 0..2 {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut s = connector.connect(sni, tcp).await.unwrap();
+        assert!(!s.ssl().session_reused());
+        let mut buf = [0u8; 4];
+        s.read_exact(&mut buf).await.unwrap();
+        s.shutdown().await.unwrap();
+    }
+
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_ticket_is_evicted_on_handshake_failure() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (cert, key) = server_cert();
+    let (port1, server1) = spawn_multi_accept_server(&cert, &key, 1);
+
+    set_tls_mode("tls");
+    let connector = build_connector(&test_node()).unwrap();
+    let key_entry = SessionTicketKey {
+        ctx_id: connector.ctx_id,
+        server_name: "evict-test.localhost".to_string(),
+    };
+
+    let tcp1 = tokio::net::TcpStream::connect(("127.0.0.1", port1))
+        .await
+        .unwrap();
+    let mut s1 = connector
+        .connect("evict-test.localhost", tcp1)
+        .await
+        .unwrap();
+    let mut buf = [0u8; 4];
+    s1.read_exact(&mut buf).await.unwrap();
+    s1.shutdown().await.unwrap();
+    server1.await.unwrap();
+    assert!(
+        session_tickets().lock().peek(&key_entry).is_some(),
+        "ticket must be cached after first read"
+    );
+
+    // Dead-accept listener immediately drops the TCP socket during handshake.
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead_listener.local_addr().unwrap().port();
+    let dead_server = tokio::spawn(async move {
+        let _ = dead_listener.accept().await.unwrap();
+    });
+    let tcp2 = tokio::net::TcpStream::connect(("127.0.0.1", dead_port))
+        .await
+        .unwrap();
+    assert!(
+        connector
+            .connect("evict-test.localhost", tcp2)
+            .await
+            .is_err()
+    );
+    dead_server.await.unwrap();
+    assert!(
+        session_tickets().lock().peek(&key_entry).is_none(),
+        "offered ticket must be evicted when handshake fails"
+    );
+}

@@ -13,14 +13,16 @@
 //! (only the Chrome profile exists; other values warn and fall back).
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::Context as _;
 use boring::error::ErrorStack;
+use boring::ex_data::Index;
 use boring::ssl::{
-    CertificateCompressionAlgorithm, CertificateCompressor, ConnectConfiguration, SslConnector,
-    SslContextBuilder, SslMethod, SslVerifyMode, SslVersion,
+    CertificateCompressionAlgorithm, CertificateCompressor, ConnectConfiguration, Ssl,
+    SslConnector, SslContextBuilder, SslMethod, SslSession, SslSessionCacheMode, SslVerifyMode,
+    SslVersion,
 };
 use boring::x509::X509;
 use boring::x509::store::X509StoreBuilder;
@@ -342,6 +344,8 @@ impl CertificateCompressor for BrotliCertCompression {
 #[derive(Clone, Debug)]
 pub struct TlsConnector {
     connector: SslConnector,
+    ctx_id: u64,
+    resumable: bool,
     chrome: bool,
     alps: bool,
     custom_curves: bool,
@@ -403,13 +407,36 @@ impl TlsConnector {
         }
     }
 
+    fn attach_session_ticket(
+        &self,
+        cfg: &mut ConnectConfiguration,
+        domain: &str,
+    ) -> Option<SessionAttempt> {
+        if !self.resumable {
+            return None;
+        }
+        let key = SessionTicketKey {
+            ctx_id: self.ctx_id,
+            server_name: domain.to_ascii_lowercase(),
+        };
+        cfg.set_ex_data(*SESSION_KEY_INDEX, key.clone());
+        let offered_ptr = take_session_ticket(&key).and_then(|session| {
+            let ptr = ForeignTypeRef::as_ptr(&*session) as usize;
+            // SAFETY: `ctx_id` uniquely identifies `self.connector`'s `SslContext`,
+            // and `session` was stored under that exact context in `new_session_callback`.
+            unsafe { cfg.set_session(&session) }.ok().map(|()| ptr)
+        });
+        Some(SessionAttempt { key, offered_ptr })
+    }
+
     /// TLS client handshake over `stream`, verifying the peer against
     /// `domain` (unless the node skips verification).
     pub async fn connect<S>(&self, domain: &str, stream: S) -> anyhow::Result<TlsStream<S>>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        let (cfg, has_ech) = self.connect_configuration(domain).await?;
+        let (mut cfg, has_ech) = self.connect_configuration(domain).await?;
+        let session_attempt = self.attach_session_ticket(&mut cfg, domain);
         match tokio_boring::connect(cfg, domain, stream).await {
             Ok(stream) => {
                 if has_ech {
@@ -422,6 +449,7 @@ impl TlsConnector {
                 Ok(stream)
             }
             Err(e) => {
+                evict_session_attempt(session_attempt);
                 // ECH rejection: the server may hand us fresh retry configs.
                 // NB: SSL_get0_ech_retry_configs asserts unless the failure
                 // reason really is ECH_REJECTED — gate on the error text.
@@ -454,7 +482,8 @@ impl TlsConnector {
         domain: &str,
         stream: crate::transport_quality::tcp::ObservedTcp,
     ) -> anyhow::Result<(FastTlsStream, Option<Vec<u8>>)> {
-        let (cfg, has_ech) = self.connect_configuration(domain).await?;
+        let (mut cfg, has_ech) = self.connect_configuration(domain).await?;
+        let session_attempt = self.attach_session_ticket(&mut cfg, domain);
         match record13::connect_fast_config(cfg, domain, stream).await {
             Ok((stream, alpn)) => {
                 if has_ech {
@@ -463,6 +492,7 @@ impl TlsConnector {
                 Ok((stream, alpn))
             }
             Err(e) => {
+                evict_session_attempt(session_attempt);
                 let err_msg = match &e {
                     boring::ssl::HandshakeError::SetupFailure(err) => err.to_string(),
                     boring::ssl::HandshakeError::Failure(s) => s.error().to_string(),
@@ -787,24 +817,99 @@ struct ConnectorKey {
 /// cache restarts empty. Handshakes in flight keep their own context clone.
 // ponytail: restart-on-full instead of an LRU; add one if pinned fleets thrash it.
 const MAX_SHARED_CONNECTORS: usize = 128;
+const SESSION_TICKETS_CAP: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SessionTicketKey {
+    ctx_id: u64,
+    server_name: String,
+}
+
+struct SessionAttempt {
+    key: SessionTicketKey,
+    offered_ptr: Option<usize>,
+}
+
+#[derive(Clone)]
+struct CachedConnector {
+    connector: SslConnector,
+    ctx_id: u64,
+}
+
+static SESSION_KEY_INDEX: LazyLock<Index<Ssl, SessionTicketKey>> = LazyLock::new(|| {
+    Ssl::new_ex_index::<SessionTicketKey>().expect("alloc BoringSSL session ticket ex_data index")
+});
+
+fn session_tickets() -> &'static parking_lot::Mutex<lru::LruCache<SessionTicketKey, SslSession>> {
+    static CACHE: LazyLock<parking_lot::Mutex<lru::LruCache<SessionTicketKey, SslSession>>> =
+        LazyLock::new(|| {
+            parking_lot::Mutex::new(lru::LruCache::new(
+                std::num::NonZeroUsize::new(SESSION_TICKETS_CAP).expect("non-zero capacity"),
+            ))
+        });
+    &CACHE
+}
+
+fn store_session_ticket(key: SessionTicketKey, session: SslSession) {
+    session_tickets().lock().put(key, session);
+}
+
+fn take_session_ticket(key: &SessionTicketKey) -> Option<SslSession> {
+    session_tickets().lock().get(key).cloned()
+}
+
+fn evict_session_ticket_if_current(key: &SessionTicketKey, offered_ptr: usize) {
+    let mut cache = session_tickets().lock();
+    let matches = cache
+        .peek(key)
+        .is_some_and(|current| ForeignTypeRef::as_ptr(&**current) as usize == offered_ptr);
+    if matches {
+        cache.pop(key);
+    }
+}
+
+fn evict_session_attempt(attempt: Option<SessionAttempt>) {
+    if let Some(attempt) = attempt
+        && let Some(offered_ptr) = attempt.offered_ptr
+    {
+        evict_session_ticket_if_current(&attempt.key, offered_ptr);
+    }
+}
+
+fn enable_client_session_cache(builder: &mut SslContextBuilder) {
+    builder.set_session_cache_mode(SslSessionCacheMode::CLIENT);
+    builder.set_new_session_callback(|ssl, session| {
+        if let Some(key) = ssl.ex_data(*SESSION_KEY_INDEX) {
+            store_session_ticket(key.clone(), session);
+        }
+    });
+}
 
 fn shared_connector(
     key: ConnectorKey,
     build: impl FnOnce() -> anyhow::Result<SslConnector>,
-) -> anyhow::Result<SslConnector> {
+) -> anyhow::Result<(SslConnector, u64)> {
+    static NEXT_CTX_ID: AtomicU64 = AtomicU64::new(1);
     static CACHE: LazyLock<
-        parking_lot::Mutex<std::collections::HashMap<ConnectorKey, SslConnector>>,
+        parking_lot::Mutex<std::collections::HashMap<ConnectorKey, CachedConnector>>,
     > = LazyLock::new(Default::default);
     let mut cache = CACHE.lock();
-    if let Some(connector) = cache.get(&key) {
-        return Ok(connector.clone());
+    if let Some(entry) = cache.get(&key) {
+        return Ok((entry.connector.clone(), entry.ctx_id));
     }
     let connector = build()?;
+    let ctx_id = NEXT_CTX_ID.fetch_add(1, Ordering::Relaxed);
     if cache.len() >= MAX_SHARED_CONNECTORS {
         cache.clear();
     }
-    cache.insert(key, connector.clone());
-    Ok(connector)
+    cache.insert(
+        key,
+        CachedConnector {
+            connector: connector.clone(),
+            ctx_id,
+        },
+    );
+    Ok((connector, ctx_id))
 }
 
 /// Parse a `pinSHA256` value (hex, optionally colon-separated) into 32 bytes.
@@ -1021,10 +1126,14 @@ pub(crate) fn build_connector_from_tls(
         curves: curves.clone(),
         chrome,
     };
-    let connector = shared_connector(key, || {
+    let resumable = pin.is_none();
+    let (connector, ctx_id) = shared_connector(key, || {
         let mut builder = base_builder(skip_verify, read_ahead)?;
         if let Some(pin) = pin {
+            builder.set_session_cache_mode(SslSessionCacheMode::OFF);
             builder.set_custom_verify_callback(SslVerifyMode::PEER, pin_sha256_custom_verify(pin));
+        } else {
+            enable_client_session_cache(&mut builder);
         }
         if chrome {
             apply_chrome_ctx(&mut builder)?;
@@ -1040,6 +1149,8 @@ pub(crate) fn build_connector_from_tls(
 
     Ok(TlsConnector {
         connector,
+        ctx_id,
+        resumable,
         chrome,
         alps,
         custom_curves,
@@ -1064,8 +1175,9 @@ pub fn build_dns_connector(
         curves: None,
         chrome,
     };
-    let connector = shared_connector(key, || {
+    let (connector, ctx_id) = shared_connector(key, || {
         let mut builder = base_builder(skip_cert_verify, true)?;
+        enable_client_session_cache(&mut builder);
         if chrome {
             apply_chrome_ctx(&mut builder)?;
         }
@@ -1076,6 +1188,8 @@ pub fn build_dns_connector(
     })?;
     Ok(TlsConnector {
         connector,
+        ctx_id,
+        resumable: true,
         chrome,
         alps: chrome && alpn_wire.windows(3).any(|proto| proto == b"\x02h2"),
         custom_curves: false,
@@ -1123,6 +1237,7 @@ pub fn build_reality_connector(chrome: bool) -> anyhow::Result<SslConnector> {
     };
     shared_connector(key, || {
         let mut builder = base_builder(true, false)?;
+        builder.set_session_cache_mode(SslSessionCacheMode::OFF);
         builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
         if chrome {
             apply_chrome_ctx(&mut builder)?;
@@ -1133,4 +1248,5 @@ pub fn build_reality_connector(chrome: bool) -> anyhow::Result<SslConnector> {
         }
         Ok(builder.build())
     })
+    .map(|(connector, _)| connector)
 }

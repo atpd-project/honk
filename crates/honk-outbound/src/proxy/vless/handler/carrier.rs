@@ -45,10 +45,11 @@ impl VLessHandler {
                 match crate::proxy::transport::maybe_tls_wrap_concrete(node, tcp, connect_timeout)
                     .await?
                 {
-                    crate::proxy::transport::MaybeTls::Tls(tls) => {
+                    crate::proxy::transport::MaybeTls::Tls(mut tls) => {
                         if tls.ssl().version2() != Some(boring::ssl::SslVersion::TLS1_3) {
                             anyhow::bail!("VLESS Vision requires negotiated TLS 1.3");
                         }
+                        tls.get_mut().enable_read_ahead();
                         start(tls, &header, vision, defer_header).await?
                     }
                     crate::proxy::transport::MaybeTls::Plain(_) => {

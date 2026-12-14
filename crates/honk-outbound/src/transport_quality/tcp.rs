@@ -72,6 +72,9 @@ pub(crate) struct ObservedTcp {
     stage: Vec<u8>,
     stage_off: usize,
     staging: bool,
+    read_ahead: Option<Box<[u8]>>,
+    ahead_pos: usize,
+    ahead_end: usize,
 }
 
 #[cfg(unix)]
@@ -90,6 +93,11 @@ impl std::os::fd::AsRawFd for ObservedTcp {
 
 pub(crate) const STAGE_RESERVE: usize = 128 * 1024 + 8192;
 
+/// Matches the `Record13` receive buffer: BoringSSL reads each TLS record as
+/// an exact 5-byte header then its body, so without this every record costs
+/// two `recv` calls.
+const READ_AHEAD_LEN: usize = 128 * 1024;
+
 impl ObservedTcp {
     pub(crate) fn new(inner: TcpStream) -> Self {
         let pressure = TcpPressure::new(&inner);
@@ -100,6 +108,9 @@ impl ObservedTcp {
             stage: Vec::new(),
             stage_off: 0,
             staging: false,
+            read_ahead: None,
+            ahead_pos: 0,
+            ahead_end: 0,
         }
     }
 
@@ -108,11 +119,23 @@ impl ObservedTcp {
     }
 
     pub(crate) fn try_into_tcp(self) -> Result<TcpStream, Box<Self>> {
-        if !self.staging && self.stage_off == self.stage.len() {
+        if !self.staging && self.stage_off == self.stage.len() && !self.has_read_ahead() {
             Ok(self.inner)
         } else {
             Err(Box::new(self))
         }
+    }
+
+    /// Serves small reads from one large `recv`. Only for owners that never
+    /// read the socket around this wrapper while [`Self::has_read_ahead`].
+    pub(crate) fn enable_read_ahead(&mut self) {
+        self.read_ahead
+            .get_or_insert_with(|| vec![0; READ_AHEAD_LEN].into_boxed_slice());
+    }
+
+    /// Received bytes not yet returned by `poll_read`.
+    pub(crate) fn has_read_ahead(&self) -> bool {
+        self.ahead_pos < self.ahead_end
     }
 
     pub(crate) fn set_staging(&mut self, enabled: bool) {
@@ -229,6 +252,21 @@ impl AsyncRead for ObservedTcp {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if let Some(ahead) = this.read_ahead.as_deref_mut() {
+            if this.ahead_pos == this.ahead_end && buf.remaining() < ahead.len() {
+                let mut fill = ReadBuf::new(ahead);
+                std::task::ready!(Pin::new(&mut this.inner).poll_read(cx, &mut fill))?;
+                this.ahead_pos = 0;
+                this.ahead_end = fill.filled().len();
+            }
+            if this.ahead_pos < this.ahead_end {
+                let n = (this.ahead_end - this.ahead_pos).min(buf.remaining());
+                buf.put_slice(&ahead[this.ahead_pos..this.ahead_pos + n]);
+                this.ahead_pos += n;
+                this.observe();
+                return Poll::Ready(Ok(()));
+            }
+        }
         let before = buf.filled().len();
         let result = Pin::new(&mut this.inner).poll_read(cx, buf);
         if matches!(&result, Poll::Ready(Ok(()))) && buf.filled().len() > before {

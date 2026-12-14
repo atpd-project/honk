@@ -51,7 +51,7 @@ pub(super) trait DirectIo {
     /// Keeps the outer codec from emitting anything once the uplink is Direct.
     fn seal_outer_write(&mut self) {}
 
-    /// Plaintext the outer codec decoded ahead of the raw stream.
+    /// Bytes buffered above the raw socket: decoded plaintext or read-ahead.
     fn has_buffered_input(&self) -> bool {
         false
     }
@@ -82,7 +82,8 @@ impl DirectIo for tokio_boring::SslStream<ObservedTcp> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Option<Poll<io::Result<()>>> {
-        if self.has_buffered_input() {
+        // Read-ahead bytes past the last record are raw; ObservedTcp serves them first.
+        if self.ssl().pending() > 0 {
             return Some(AsyncRead::poll_read(self, cx, buf));
         }
         Some(Pin::new(self.get_mut().get_mut()).poll_read(cx, buf))
@@ -117,7 +118,7 @@ impl DirectIo for tokio_boring::SslStream<ObservedTcp> {
     }
 
     fn has_buffered_input(&self) -> bool {
-        self.ssl().pending() > 0
+        self.ssl().pending() > 0 || self.get_ref().has_read_ahead()
     }
 }
 

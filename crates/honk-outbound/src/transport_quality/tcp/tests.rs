@@ -85,3 +85,34 @@ async fn observed_tcp_loopback_preserves_cancelled_reads_payload_and_half_close(
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn read_ahead_serves_exact_small_reads_and_blocks_unwrap_until_drained() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut observed = ObservedTcp::new(socket);
+        observed.enable_read_ahead();
+        let payload: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
+        peer.write_all(&payload).await.unwrap();
+        peer.shutdown().await.unwrap();
+
+        let mut header = [0u8; 5];
+        observed.read_exact(&mut header).await.unwrap();
+        assert_eq!(header, payload[..5]);
+        assert!(observed.has_read_ahead());
+        let mut observed = *observed
+            .try_into_tcp()
+            .expect_err("buffered bytes must keep the wrapper");
+        let mut rest = Vec::new();
+        observed.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, payload[5..]);
+        assert!(!observed.has_read_ahead());
+        assert!(observed.try_into_tcp().is_ok());
+    })
+    .await
+    .unwrap();
+}

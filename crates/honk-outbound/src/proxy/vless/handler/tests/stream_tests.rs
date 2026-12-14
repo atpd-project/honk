@@ -806,6 +806,8 @@ async fn vision_downlink_direct_drains_buffered_tls_plaintext_before_the_raw_soc
     let raw = b"raw-after-direct";
     let mut record = vision_frame(VISION_COMMAND_DIRECT, &direct_content, 0);
     record.extend_from_slice(&trailing);
+    // Raw bytes leave only after the record is drained, so read-ahead cannot hold them.
+    let (raw_go, raw_wait) = std::sync::mpsc::channel::<()>();
 
     let (port, server) = spawn_outer_tls_server({
         let server_hello = server_hello.clone();
@@ -824,6 +826,7 @@ async fn vision_downlink_direct_drains_buffered_tls_plaintext_before_the_raw_soc
             // One outer record, so BoringSSL decrypts all of it at once.
             tls.write_all(&record).unwrap();
             tls.flush().unwrap();
+            raw_wait.recv().unwrap();
             // After Direct the server writes to the socket, not through TLS.
             tls.get_mut().tcp.write_all(raw).unwrap();
         }
@@ -871,6 +874,7 @@ async fn vision_downlink_direct_drains_buffered_tls_plaintext_before_the_raw_soc
         vision.read_exact(&mut rest).await.unwrap();
         assert_eq!(rest, &trailing[taken..]);
         assert!(ready.load(Relaxed));
+        raw_go.send(()).unwrap();
         let (socket, _) = vision
             .raw_parts()
             .expect("drained carrier lends its socket");
@@ -886,6 +890,109 @@ async fn vision_downlink_direct_drains_buffered_tls_plaintext_before_the_raw_soc
             }
         }
         assert_eq!(received, raw);
+    })
+    .await
+    .expect("Direct drain script stalled");
+    server.join().unwrap();
+}
+
+/// Raw bytes that arrive in the same `recv` as the Direct record sit in the
+/// carrier's read-ahead: they are raw, never TLS, and the socket stays
+/// unlent until Vision has returned them.
+#[tokio::test]
+async fn vision_downlink_direct_returns_read_ahead_raw_bytes_before_lending_the_socket() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let uuid = [6_u8; 16];
+    let inner_hello = inner_client_hello();
+    let app_record = tls_record(23, &[0x33; 64]);
+    let server_hello = tls13_server_hello();
+    let direct_content = [0xd1_u8; 64];
+    let trailing: Vec<u8> = (0..10_000)
+        .map(|index: usize| (index % 251) as u8)
+        .collect();
+    let raw = b"raw-after-direct";
+    let mut record = vision_frame(VISION_COMMAND_DIRECT, &direct_content, 0);
+    record.extend_from_slice(&trailing);
+
+    let (written_tx, written) = tokio::sync::oneshot::channel::<()>();
+    let (port, server) = spawn_outer_tls_server({
+        let server_hello = server_hello.clone();
+        move |mut tls| {
+            use std::io::Write as _;
+
+            read_vision_request(&mut tls, uuid);
+            read_uplink_frame(&mut tls, &[]);
+            let mut downlink = vec![0, 0];
+            downlink.extend_from_slice(&uuid);
+            downlink.extend(vision_frame(0, &server_hello, 0));
+            tls.write_all(&downlink).unwrap();
+            tls.flush().unwrap();
+            let (command, _, _) = read_uplink_frame(&mut tls, &[]);
+            assert_eq!(command, VISION_COMMAND_DIRECT);
+            // One outer record, so BoringSSL decrypts all of it at once.
+            tls.write_all(&record).unwrap();
+            tls.flush().unwrap();
+            // After Direct the server writes to the socket, not through TLS.
+            tls.get_mut().tcp.write_all(raw).unwrap();
+            written_tx.send(()).unwrap();
+        }
+    });
+
+    let node = vision_node("06060606-0606-0606-0606-060606060606", port);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut vision = VLessHandler::new()
+            .dial(
+                &node,
+                "127.0.0.1:443".parse().unwrap(),
+                None,
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .unwrap()
+            .into_vision_splice()
+            .unwrap();
+        let ready = vision.ready_signal();
+        vision.write_all(&inner_hello).await.unwrap();
+        vision.flush().await.unwrap();
+        let mut hello = vec![0; server_hello.len()];
+        vision.read_exact(&mut hello).await.unwrap();
+        assert_eq!(hello, server_hello);
+        vision.write_all(&app_record).await.unwrap();
+        vision.flush().await.unwrap();
+        // Record and raw bytes are both queued, so one read-ahead recv takes them.
+        written.await.unwrap();
+
+        // Vision's first read takes 8192 plaintext bytes of the record: the
+        // frame header, the Direct content and the head of what follows.
+        let head_len = 8192 - 5;
+        let taken = head_len - direct_content.len();
+        let mut head = vec![0; head_len];
+        vision.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head[..direct_content.len()], &direct_content[..]);
+        assert_eq!(&head[direct_content.len()..], &trailing[..taken]);
+        // Both directions are Direct and Vision holds nothing, yet the rest
+        // of the record is still inside the outer session.
+        assert!(
+            !ready.load(Relaxed),
+            "lent the socket over buffered plaintext"
+        );
+        assert!(vision.raw_parts().is_none());
+
+        let mut rest = vec![0; trailing.len() - taken];
+        vision.read_exact(&mut rest).await.unwrap();
+        assert_eq!(rest, &trailing[taken..]);
+        assert!(
+            !ready.load(Relaxed),
+            "lent the socket over read-ahead raw bytes"
+        );
+        assert!(vision.raw_parts().is_none());
+
+        let mut received = vec![0; raw.len()];
+        vision.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, raw);
+        assert!(ready.load(Relaxed));
+        assert!(vision.raw_parts().is_some());
     })
     .await
     .expect("Direct drain script stalled");

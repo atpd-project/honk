@@ -962,6 +962,9 @@ async fn vision_downlink_direct_returns_read_ahead_raw_bytes_before_lending_the_
         vision.flush().await.unwrap();
         // Record and raw bytes are both queued, so one read-ahead recv takes them.
         written.await.unwrap();
+        // Give loopback softirq a brief beat to coalesce both writes into the
+        // receive queue so the first read-ahead recv reliably observes `raw`.
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 
         // Vision's first read takes 8192 plaintext bytes of the record: the
         // frame header, the Direct content and the head of what follows.

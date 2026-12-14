@@ -230,7 +230,7 @@ async fn handle_tcp(
     let mut tx_subkey = [0u8; 32];
     derive_subkey(master_key, &tx_salt[..key_len], &mut tx_subkey[..key_len]);
     let tx_ctx = kind.new_ctx(&tx_subkey[..key_len])?;
-    let mut tx_nonce = [0u8; NONCE_LEN];
+    let tx_nonce = [0u8; NONCE_LEN];
 
     let initial_payload = &first_plain[consumed..];
     if (*upstream).as_any().is::<TcpStream>() {

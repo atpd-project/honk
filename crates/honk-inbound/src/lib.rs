@@ -253,6 +253,10 @@ async fn relay_vless_plain_then_fast(
                         return;
                     }
                     Err(mut still_wrapped) => {
+                        warn!(
+                            inbound = label,
+                            "VLESS plain unwrap failed; falling back to copy_bidirectional"
+                        );
                         if let Err(err) = tokio::io::copy_bidirectional_with_sizes(
                             &mut tcp_a,
                             &mut still_wrapped,

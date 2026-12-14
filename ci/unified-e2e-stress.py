@@ -12,6 +12,7 @@ import copy
 import hashlib
 import http.client
 import json
+import multiprocessing
 import os
 import platform
 import re
@@ -103,10 +104,26 @@ class BackloggedHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128
 
 
+# Spawn, not fork: by the time the pool starts, the harness runs server threads.
+MP = multiprocessing.get_context("spawn")
+# The target server's process and the 4-stream download pool, set by main().
+TARGET_PROC = None
+BENCH_POOL = None
+
+
+def serve_target(ready) -> None:
+    """Bench target HTTP server in its own process, so it never shares a GIL with the clients."""
+    srv = ThreadingHTTPServer(("127.0.0.1", TARGET_HTTP_PORT), TargetHandler)
+    ready.set()
+    srv.serve_forever()
+
+
 def start_servers(cert_path: str, key_path: str):
-    http_srv = ThreadingHTTPServer(("127.0.0.1", TARGET_HTTP_PORT), TargetHandler)
-    t_http = threading.Thread(target=http_srv.serve_forever, daemon=True)
-    t_http.start()
+    ready = MP.Event()
+    target_proc = MP.Process(target=serve_target, args=(ready,), daemon=True)
+    target_proc.start()
+    if not ready.wait(30):
+        raise RuntimeError("target HTTP server did not start")
 
     tls_srv = BackloggedHTTPServer(("127.0.0.1", FALLBACK_TLS_PORT), TargetHandler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -133,7 +150,7 @@ def start_servers(cert_path: str, key_path: str):
                 break
 
     threading.Thread(target=udp_echo_loop, daemon=True).start()
-    return http_srv, tls_srv
+    return target_proc, tls_srv
 
 
 def udp_echo_via_socks5(proxy_port: int, payload: bytes, target_port: int = 19997, timeout: float = 5.0) -> bytes:
@@ -354,6 +371,38 @@ def collect_runner_info(sb_results: dict) -> dict:
     return info
 
 
+def download_bulk(proxy_port: int, mb: int) -> int:
+    """Download /bulk through the proxy, counting bytes into a reused buffer."""
+    with socket.create_connection(("127.0.0.1", proxy_port), timeout=20) as s:
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        s.sendall(b"\x05\x01\x00")
+        assert s.recv(2) == b"\x05\x00"
+        s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + TARGET_HTTP_PORT.to_bytes(2, "big"))
+        rep = s.recv(10)
+        assert len(rep) >= 4 and rep[1] == 0x00, f"SOCKS5 reply error: {rep!r}"
+        s.sendall(
+            f"GET /bulk?mb={mb} HTTP/1.1\r\nHost: 127.0.0.1:{TARGET_HTTP_PORT}\r\nConnection: close\r\n\r\n".encode()
+        )
+        hdr = b""
+        while b"\r\n\r\n" not in hdr:
+            chunk = s.recv(4096)
+            if not chunk:
+                raise RuntimeError("EOF before HTTP headers")
+            hdr += chunk
+        total = len(hdr.partition(b"\r\n\r\n")[2])
+        buf = memoryview(bytearray(256 * 1024))
+        while n := s.recv_into(buf):
+            total += n
+        return total
+
+
+def par4_download(proxy_port: int, mb: int) -> tuple[int, float]:
+    """One 4-stream download in a pool worker; returns bytes and the worker's CPU ms."""
+    cpu0 = time.process_time()
+    n = download_bulk(proxy_port, mb)
+    return n, (time.process_time() - cpu0) * 1000.0
+
+
 def process_cpu_ms(pid: int):
     """User + system CPU time of a process from /proc, or None once it is gone."""
     try:
@@ -365,7 +414,7 @@ def process_cpu_ms(pid: int):
 
 
 def print_par4_cpu(name: str, res: dict) -> None:
-    roles = [r for r in ("client", "server", "harness") if f"par4_cpu_ms_per_mb_{r}" in res]
+    roles = [r for r in ("client", "server", "target", "downloaders", "harness") if f"par4_cpu_ms_per_mb_{r}" in res]
     if roles:
         cells = ", ".join(
             f"{r}={res[f'par4_cpu_ms_per_mb_{r}']:.3f} ms ({res[f'par4_cores_{r}']:.2f} cores)" for r in roles
@@ -380,9 +429,9 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     singles = []
     for _ in range(STREAM_RUNS):
         t0 = time.perf_counter()
-        data = http_get_via_socks5(proxy_port, f"/bulk?mb={bulk_mb}")
+        got = download_bulk(proxy_port, bulk_mb)
         dt = time.perf_counter() - t0
-        assert len(data) == expected_len, f"{name}: short read {len(data)} != {expected_len}"
+        assert got == expected_len, f"{name}: short read {got} != {expected_len}"
         singles.append(bulk_mb / dt)
     single_mbs = statistics.median(singles)
 
@@ -397,15 +446,27 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
 
     par4s = []
     par4_wall_s = 0.0
-    cpu0 = {role: process_cpu_ms(pid) for role, pid in (cpu_pids or {}).items()}
+    downloader_cpu_ms = 0.0
+    cpu_pids = {**(cpu_pids or {}), **({"target": TARGET_PROC.pid} if TARGET_PROC else {})}
+    cpu0 = {role: process_cpu_ms(pid) for role, pid in cpu_pids.items()}
     for _ in range(STREAM_RUNS):
         errs = []
         t0 = time.perf_counter()
-        threads = [threading.Thread(target=par4_worker, args=(errs,)) for _ in range(4)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        if BENCH_POOL is not None:
+            # One process per stream, so the clients do not share a GIL.
+            try:
+                done = BENCH_POOL.starmap(par4_download, [(proxy_port, parallel_mb)] * 4)
+            except Exception as e:
+                done = []
+                errs.append(str(e))
+            errs += [f"short read {n}" for n, _ in done if n != parallel_mb * 1024 * 1024]
+            downloader_cpu_ms += sum(cpu for _, cpu in done)
+        else:
+            threads = [threading.Thread(target=par4_worker, args=(errs,)) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
         dt4 = time.perf_counter() - t0
         assert not errs, f"{name} 4-stream errors: {errs}"
         par4s.append((parallel_mb * 4) / dt4)
@@ -414,7 +475,10 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     # CPU per MB and average busy cores over every 4-stream run.
     par4_cpu = {}
     par4_mb = parallel_mb * 4 * STREAM_RUNS
-    for role, pid in (cpu_pids or {}).items():
+    if BENCH_POOL is not None:
+        par4_cpu["par4_cpu_ms_per_mb_downloaders"] = round(downloader_cpu_ms / par4_mb, 3)
+        par4_cpu["par4_cores_downloaders"] = round(downloader_cpu_ms / (par4_wall_s * 1000.0), 2)
+    for role, pid in cpu_pids.items():
         cpu1 = process_cpu_ms(pid)
         if cpu0[role] is not None and cpu1 is not None:
             par4_cpu[f"par4_cpu_ms_per_mb_{role}"] = round((cpu1 - cpu0[role]) / par4_mb, 3)
@@ -922,7 +986,9 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="honk-e2e-") as workdir:
         cert_path, key_path, priv_b64, pub_b64 = gen_tls_and_x25519(workdir)
-        http_srv, tls_srv = start_servers(cert_path, key_path)
+        global TARGET_PROC, BENCH_POOL
+        TARGET_PROC, tls_srv = start_servers(cert_path, key_path)
+        BENCH_POOL = MP.Pool(4)
 
         server_dae = os.path.join(workdir, "server.dae")
         with open(server_dae, "w") as f:
@@ -1329,7 +1395,8 @@ routing {{
                 clog.close()
             server_log.close()
             print_tls_trace_summary(os.path.join(workdir, "server.log"))
-            http_srv.shutdown()
+            BENCH_POOL.terminate()
+            TARGET_PROC.terminate()
             tls_srv.shutdown()
 
 

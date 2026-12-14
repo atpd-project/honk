@@ -185,15 +185,25 @@ def download_blob_bytes(proxy_port: int, target_port: int, mb: int) -> int:
         return total
 
 
+SINGLE_STREAM_RUNS = 5
+
+
+def single_cell(res: dict[str, float]) -> str:
+    return f"{res['single_mbs']:.1f} MB/s ({res['single_min_mbs']:.0f}–{res['single_max_mbs']:.0f})"
+
+
 def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int = 24) -> dict[str, float]:
     # Warm-up
     _ = http_get_via_socks5(proxy_port, target_port, "/ping")
 
-    # 1-Stream throughput
-    t0 = time.perf_counter()
-    n1 = download_blob_bytes(proxy_port, target_port, mb)
-    t1 = time.perf_counter()
-    single_mbs = (n1 / (1024 * 1024)) / max(t1 - t0, 1e-6)
+    # 1-Stream throughput: one download swings several-fold between runs on
+    # unchanged code, so report the median and range of several.
+    singles: list[float] = []
+    for _ in range(SINGLE_STREAM_RUNS):
+        t0 = time.perf_counter()
+        n1 = download_blob_bytes(proxy_port, target_port, mb)
+        t1 = time.perf_counter()
+        singles.append((n1 / (1024 * 1024)) / max(t1 - t0, 1e-6))
 
     # 4-Stream throughput
     errors: list[BaseException] = []
@@ -238,7 +248,9 @@ def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int =
         connect_lats.append((tc - ts) * 1000.0)
 
     return {
-        "single_mbs": round(single_mbs, 2),
+        "single_mbs": round(statistics.median(singles), 2),
+        "single_min_mbs": round(min(singles), 2),
+        "single_max_mbs": round(max(singles), 2),
         "par4_mbs": round(par4_mbs, 2),
         "p50_ms": round(statistics.median(lats), 2),
         "connect_p50_ms": round(statistics.median(connect_lats), 2),
@@ -575,6 +587,8 @@ def render_markdown(report: dict) -> str:
         "",
         "### 2. End-to-End Speed Comparison (`honk.exe↔honk.exe` vs `sing-box.exe↔sing-box.exe`)",
         "",
+        f"1-Stream is the median of {SINGLE_STREAM_RUNS} downloads, with their min–max in parentheses.",
+        "",
         "| Protocol | `honk` 1-Stream | `sing-box` 1-Stream | 1-Stream Δ | `honk` 4-Stream | `sing-box` 4-Stream | 4-Stream Δ | p50 (`honk` / `sb`) |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
@@ -585,13 +599,13 @@ def render_markdown(report: dict) -> str:
             d1 = (hk["single_mbs"] - sb["single_mbs"]) / max(sb["single_mbs"], 1e-6) * 100.0
             d4 = (hk["par4_mbs"] - sb["par4_mbs"]) / max(sb["par4_mbs"], 1e-6) * 100.0
             lines.append(
-                f"| `{name}` | **{hk['single_mbs']:.1f} MB/s** | {sb['single_mbs']:.1f} MB/s | {d1:+.1f}% | "
+                f"| `{name}` | **{single_cell(hk)}** | {single_cell(sb)} | {d1:+.1f}% | "
                 f"**{hk['par4_mbs']:.1f} MB/s** | {sb['par4_mbs']:.1f} MB/s | {d4:+.1f}% | "
                 f"{hk['p50_ms']:.2f} / {sb['p50_ms']:.2f} ms |"
             )
         else:
             lines.append(
-                f"| `{name}` | **{hk['single_mbs']:.1f} MB/s** | - | - | "
+                f"| `{name}` | **{single_cell(hk)}** | - | - | "
                 f"**{hk['par4_mbs']:.1f} MB/s** | - | - | {hk['p50_ms']:.2f} / - ms |"
             )
 

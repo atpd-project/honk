@@ -185,11 +185,11 @@ def download_blob_bytes(proxy_port: int, target_port: int, mb: int) -> int:
         return total
 
 
-SINGLE_STREAM_RUNS = 5
+STREAM_RUNS = 5
 
 
-def single_cell(res: dict[str, float]) -> str:
-    return f"{res['single_mbs']:.1f} MB/s ({res['single_min_mbs']:.0f}–{res['single_max_mbs']:.0f})"
+def rate_cell(res: dict[str, float], prefix: str) -> str:
+    return f"{res[f'{prefix}_mbs']:.1f} MB/s ({res[f'{prefix}_min_mbs']:.0f}–{res[f'{prefix}_max_mbs']:.0f})"
 
 
 def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int = 24) -> dict[str, float]:
@@ -199,32 +199,34 @@ def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int =
     # 1-Stream throughput: one download swings several-fold between runs on
     # unchanged code, so report the median and range of several.
     singles: list[float] = []
-    for _ in range(SINGLE_STREAM_RUNS):
+    for _ in range(STREAM_RUNS):
         t0 = time.perf_counter()
         n1 = download_blob_bytes(proxy_port, target_port, mb)
         t1 = time.perf_counter()
         singles.append((n1 / (1024 * 1024)) / max(t1 - t0, 1e-6))
 
     # 4-Stream throughput
-    errors: list[BaseException] = []
-    totals = [0] * 4
-
-    def worker(idx: int) -> None:
+    def par4_worker(idx: int, totals: list[int], errors: list[BaseException]) -> None:
         try:
             totals[idx] = download_blob_bytes(proxy_port, target_port, mb)
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
 
-    t2 = time.perf_counter()
-    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
-    for th in threads:
-        th.start()
-    for th in threads:
-        th.join()
-    t3 = time.perf_counter()
-    if errors:
-        raise errors[0]
-    par4_mbs = (sum(totals) / (1024 * 1024)) / max(t3 - t2, 1e-6)
+    par4s: list[float] = []
+    for _ in range(STREAM_RUNS):
+        errors: list[BaseException] = []
+        totals = [0] * 4
+        t2 = time.perf_counter()
+        threads = [threading.Thread(target=par4_worker, args=(i, totals, errors)) for i in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        t3 = time.perf_counter()
+        if errors:
+            raise errors[0]
+        par4s.append((sum(totals) / (1024 * 1024)) / max(t3 - t2, 1e-6))
+    par4_mbs = statistics.median(par4s)
 
     # p50 latency (ms), split at the SOCKS5 reply: both clients reply after the
     # outbound dial, so `connect` holds the client dial and server accept.
@@ -252,6 +254,8 @@ def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int =
         "single_min_mbs": round(min(singles), 2),
         "single_max_mbs": round(max(singles), 2),
         "par4_mbs": round(par4_mbs, 2),
+        "par4_min_mbs": round(min(par4s), 2),
+        "par4_max_mbs": round(max(par4s), 2),
         "p50_ms": round(statistics.median(lats), 2),
         "connect_p50_ms": round(statistics.median(connect_lats), 2),
     }
@@ -674,7 +678,7 @@ def render_markdown(report: dict) -> str:
         "",
         "### 2. End-to-End Speed Comparison (`honk.exe↔honk.exe` vs `sing-box.exe↔sing-box.exe`)",
         "",
-        f"1-Stream is the median of {SINGLE_STREAM_RUNS} downloads, with their min–max in parentheses.",
+        f"1-Stream and 4-Stream are each the median of {STREAM_RUNS} runs, with their min–max in parentheses.",
         "",
         "| Protocol | `honk` 1-Stream | `sing-box` 1-Stream | 1-Stream Δ | `honk` 4-Stream | `sing-box` 4-Stream | 4-Stream Δ | p50 (`honk` / `sb`) |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -686,14 +690,14 @@ def render_markdown(report: dict) -> str:
             d1 = (hk["single_mbs"] - sb["single_mbs"]) / max(sb["single_mbs"], 1e-6) * 100.0
             d4 = (hk["par4_mbs"] - sb["par4_mbs"]) / max(sb["par4_mbs"], 1e-6) * 100.0
             lines.append(
-                f"| `{name}` | **{single_cell(hk)}** | {single_cell(sb)} | {d1:+.1f}% | "
-                f"**{hk['par4_mbs']:.1f} MB/s** | {sb['par4_mbs']:.1f} MB/s | {d4:+.1f}% | "
+                f"| `{name}` | **{rate_cell(hk, 'single')}** | {rate_cell(sb, 'single')} | {d1:+.1f}% | "
+                f"**{rate_cell(hk, 'par4')}** | {rate_cell(sb, 'par4')} | {d4:+.1f}% | "
                 f"{hk['p50_ms']:.2f} / {sb['p50_ms']:.2f} ms |"
             )
         else:
             lines.append(
-                f"| `{name}` | **{single_cell(hk)}** | - | - | "
-                f"**{hk['par4_mbs']:.1f} MB/s** | - | - | {hk['p50_ms']:.2f} / - ms |"
+                f"| `{name}` | **{rate_cell(hk, 'single')}** | - | - | "
+                f"**{rate_cell(hk, 'par4')}** | - | - | {hk['p50_ms']:.2f} / - ms |"
             )
 
     lines += [

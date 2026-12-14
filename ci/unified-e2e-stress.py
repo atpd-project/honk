@@ -278,11 +278,11 @@ def test_tls_fallback(port: int) -> bool:
     return b"FALLBACK-OK" in data
 
 
-SINGLE_STREAM_RUNS = 5
+STREAM_RUNS = 5
 
 
-def single_cell(res: dict) -> str:
-    return f"{res['single_mbs']:.1f} MB/s ({res['single_min_mbs']:.0f}–{res['single_max_mbs']:.0f})"
+def rate_cell(res: dict, prefix: str) -> str:
+    return f"{res[f'{prefix}_mbs']:.1f} MB/s ({res[f'{prefix}_min_mbs']:.0f}–{res[f'{prefix}_max_mbs']:.0f})"
 
 
 def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: int = 16):
@@ -290,7 +290,7 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     # unchanged code, so report the median and range of several.
     expected_len = bulk_mb * 1024 * 1024
     singles = []
-    for _ in range(SINGLE_STREAM_RUNS):
+    for _ in range(STREAM_RUNS):
         t0 = time.perf_counter()
         data = http_get_via_socks5(proxy_port, f"/bulk?mb={bulk_mb}")
         dt = time.perf_counter() - t0
@@ -299,8 +299,7 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     single_mbs = statistics.median(singles)
 
     # 2. 4-stream parallel throughput
-    errs = []
-    def worker():
+    def par4_worker(errs: list[str]) -> None:
         try:
             d = http_get_via_socks5(proxy_port, f"/bulk?mb={parallel_mb}")
             if len(d) != parallel_mb * 1024 * 1024:
@@ -308,15 +307,19 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
         except Exception as e:
             errs.append(str(e))
 
-    t0 = time.perf_counter()
-    threads = [threading.Thread(target=worker) for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    dt4 = time.perf_counter() - t0
-    assert not errs, f"{name} 4-stream errors: {errs}"
-    par_mbs = (parallel_mb * 4) / dt4
+    par4s = []
+    for _ in range(STREAM_RUNS):
+        errs = []
+        t0 = time.perf_counter()
+        threads = [threading.Thread(target=par4_worker, args=(errs,)) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        dt4 = time.perf_counter() - t0
+        assert not errs, f"{name} 4-stream errors: {errs}"
+        par4s.append((parallel_mb * 4) / dt4)
+    par_mbs = statistics.median(par4s)
 
     # 3. 32-way concurrency latency (3 rounds = 96 requests)
     latencies = []
@@ -352,6 +355,8 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
         "single_min_mbs": min(singles),
         "single_max_mbs": max(singles),
         "par4_mbs": par_mbs,
+        "par4_min_mbs": min(par4s),
+        "par4_max_mbs": max(par4s),
         "p50_ms": p50,
         "p95_ms": p95,
         "max_ms": pmax,
@@ -1095,7 +1100,7 @@ routing {{
                 "",
                 "### 2. End-to-End Speed Comparison (`honk↔honk` vs `sing-box↔sing-box`)",
                 "",
-                f"1-Stream is the median of {SINGLE_STREAM_RUNS} downloads, with their min–max in parentheses.",
+                f"1-Stream and 4-Stream are each the median of {STREAM_RUNS} runs, with their min–max in parentheses.",
                 "",
             ]
             if sb_results:
@@ -1105,14 +1110,14 @@ routing {{
                 ]
                 for b in bench_results:
                     sb = sb_results.get(b["name"])
-                    sb_s1 = single_cell(sb) if sb else "-"
-                    sb_s4 = f"{sb['par4_mbs']:.1f} MB/s" if sb else "-"
+                    sb_s1 = rate_cell(sb, "single") if sb else "-"
+                    sb_s4 = rate_cell(sb, "par4") if sb else "-"
                     d1 = f"{(b['single_mbs'] / sb['single_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
                     d4 = f"{(b['par4_mbs'] / sb['par4_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
                     sb_p50 = f"{sb['p50_ms']:.2f}" if sb else "-"
                     lines.append(
-                        f"| `{b['name']}` | **{single_cell(b)}** | {sb_s1} | {d1} "
-                        f"| **{b['par4_mbs']:.1f} MB/s** | {sb_s4} | {d4} "
+                        f"| `{b['name']}` | **{rate_cell(b, 'single')}** | {sb_s1} | {d1} "
+                        f"| **{rate_cell(b, 'par4')}** | {sb_s4} | {d4} "
                         f"| {b['p50_ms']:.2f} / {sb_p50} ms |"
                     )
             else:

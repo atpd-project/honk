@@ -111,15 +111,23 @@ pub async fn spawn(
                     }
                 } else {
                     match tls_acceptor {
-                        Some(acceptor) => match tokio_boring::accept(&acceptor, stream).await {
-                            Ok(tls_stream) => {
-                                handle_client(tls_stream, peer, &users, &name, router).await
+                        Some(acceptor) => {
+                            match tokio_boring::accept(
+                                &acceptor,
+                                crate::HandshakeBufferedStream::new(stream),
+                            )
+                            .await
+                            {
+                                Ok(mut tls_stream) => {
+                                    tls_stream.get_mut().finish_handshake();
+                                    handle_client(tls_stream, peer, &users, &name, router).await
+                                }
+                                Err(err) => {
+                                    debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
+                                    return;
+                                }
                             }
-                            Err(err) => {
-                                debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
-                                return;
-                            }
-                        },
+                        }
                         None => handle_client(stream, peer, &users, &name, router).await,
                     }
                 };

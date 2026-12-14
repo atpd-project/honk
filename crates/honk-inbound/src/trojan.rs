@@ -72,8 +72,11 @@ pub async fn spawn(
             let user_hashes = Arc::clone(&user_hashes);
             let name = name.clone();
             tokio::spawn(async move {
-                match tokio_boring::accept(&acceptor, stream).await {
-                    Ok(tls_stream) => {
+                match tokio_boring::accept(&acceptor, crate::HandshakeBufferedStream::new(stream))
+                    .await
+                {
+                    Ok(mut tls_stream) => {
+                        tls_stream.get_mut().finish_handshake();
                         if let Err(err) =
                             handle_client(tls_stream, peer, &user_hashes, &name, router).await
                         {

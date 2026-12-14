@@ -333,6 +333,217 @@ where
     }
 }
 
+/// Handshake-only 4 KiB read-ahead wrapper for `tokio_boring::accept`.
+///
+/// BoringSSL ignores `SSL_CTX_set_read_ahead` (a stub returning 1) and reads
+/// each TLS record via two `BIO_read` calls (5-byte header then body). Buffering
+/// up to 4 KiB while `handshake_active` coalesces the client handshake flight
+/// into a single socket read on Windows IOCP, then transitions to zero-copy
+/// passthrough once handshake finishes and any pipelined tail drains.
+pub(crate) struct HandshakeBufferedStream<S> {
+    inner: S,
+    rx_buf: Vec<u8>,
+    rx_off: usize,
+    handshake_active: bool,
+}
+
+impl<S> HandshakeBufferedStream<S> {
+    pub(crate) fn new(inner: S) -> Self {
+        Self {
+            inner,
+            rx_buf: Vec::new(),
+            rx_off: 0,
+            handshake_active: true,
+        }
+    }
+
+    pub(crate) fn finish_handshake(&mut self) {
+        self.handshake_active = false;
+        if self.rx_off == self.rx_buf.len() {
+            self.rx_buf = Vec::new();
+            self.rx_off = 0;
+        }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HandshakeBufferedStream<S> {
+    #[inline]
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        use std::task::Poll;
+
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let this = self.as_mut().get_mut();
+        if this.rx_off < this.rx_buf.len() {
+            let n = (this.rx_buf.len() - this.rx_off).min(buf.remaining());
+            buf.put_slice(&this.rx_buf[this.rx_off..this.rx_off + n]);
+            this.rx_off += n;
+            if this.rx_off == this.rx_buf.len() {
+                this.rx_off = 0;
+                if this.handshake_active {
+                    this.rx_buf.clear();
+                } else {
+                    this.rx_buf = Vec::new();
+                }
+            }
+            return Poll::Ready(Ok(()));
+        }
+        if !this.handshake_active || buf.remaining() >= 4096 {
+            return std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        }
+
+        this.rx_buf.resize(4096, 0);
+        let filled = {
+            let mut rb = tokio::io::ReadBuf::new(&mut this.rx_buf);
+            match std::pin::Pin::new(&mut this.inner).poll_read(cx, &mut rb) {
+                Poll::Ready(Ok(())) => rb.filled().len(),
+                Poll::Ready(Err(e)) => {
+                    this.rx_buf.clear();
+                    return Poll::Ready(Err(e));
+                }
+                Poll::Pending => {
+                    this.rx_buf.clear();
+                    return Poll::Pending;
+                }
+            }
+        };
+        if filled == 0 {
+            this.rx_buf.clear();
+            return Poll::Ready(Ok(()));
+        }
+        this.rx_buf.truncate(filled);
+        let n = filled.min(buf.remaining());
+        buf.put_slice(&this.rx_buf[..n]);
+        if n < filled {
+            this.rx_off = n;
+        } else {
+            this.rx_buf.clear();
+            this.rx_off = 0;
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HandshakeBufferedStream<S> {
+    #[inline]
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    #[inline]
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    #[inline]
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+}
+
+#[cfg(test)]
+mod handshake_buffer_tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+
+    struct CountingReader {
+        chunks: Vec<Vec<u8>>,
+        idx: usize,
+        poll_calls: usize,
+    }
+
+    impl AsyncRead for CountingReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            self.poll_calls += 1;
+            if self.idx >= self.chunks.len() {
+                return Poll::Ready(Ok(()));
+            }
+            let chunk = &self.chunks[self.idx];
+            let n = chunk.len().min(buf.remaining());
+            buf.put_slice(&chunk[..n]);
+            if n == chunk.len() {
+                self.idx += 1;
+            } else {
+                self.chunks[self.idx].drain(..n);
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn coalesces_handshake_reads_and_preserves_pipelined_tail() {
+        // First flight simulates TLS record hdr(5) + body(300) + pipelined tail(12),
+        // followed by a post-handshake chunk served via zero-copy passthrough.
+        let mut flight = vec![0x16, 0x03, 0x03, 0x01, 0x2C];
+        flight.extend((0..300u32).map(|i| (i % 251) as u8));
+        flight.extend_from_slice(b"pipelined-hd");
+
+        let reader = CountingReader {
+            chunks: vec![flight.clone(), b"after-handshake".to_vec()],
+            idx: 0,
+            poll_calls: 0,
+        };
+        let mut stream = HandshakeBufferedStream::new(reader);
+
+        let mut hdr = [0u8; 5];
+        stream.read_exact(&mut hdr).await.unwrap();
+        assert_eq!(&hdr, &flight[..5]);
+
+        let mut body = [0u8; 300];
+        stream.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, &flight[5..305]);
+
+        // Both small reads must have been satisfied by a single underlying poll_read.
+        assert_eq!(stream.inner.poll_calls, 1);
+
+        stream.finish_handshake();
+
+        let mut tail = [0u8; 12];
+        stream.read_exact(&mut tail).await.unwrap();
+        assert_eq!(&tail, b"pipelined-hd");
+        assert!(stream.rx_buf.is_empty());
+
+        let mut post = Vec::new();
+        stream.read_to_end(&mut post).await.unwrap();
+        assert_eq!(&post, b"after-handshake");
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod relay_downcast_tests {
     use super::*;

@@ -465,7 +465,7 @@ where
         if pos < rem.len() {
             u_write.write_all(&rem[pos..]).await?;
         }
-        let _ = copy_adaptive(&mut c_read, &mut u_write).await;
+        let _ = copy_one_way(&mut c_read, &mut u_write).await;
         let _ = u_write.shutdown().await;
         Ok::<(), io::Error>(())
     };
@@ -493,7 +493,7 @@ where
         }
         c_write.write_all(&out).await?;
         if n > 0 {
-            let _ = copy_adaptive(&mut u_read, &mut c_write).await;
+            let _ = copy_one_way(&mut u_read, &mut c_write).await;
         }
         let _ = c_write.shutdown().await;
         Ok::<(), io::Error>(())
@@ -505,27 +505,20 @@ where
     Ok(())
 }
 
-/// Adaptive stream copy: starts at 16 KiB so short connections avoid 256 KiB
-/// page-fault overhead, then doubles up to 256 KiB once bulk reads saturate.
-async fn copy_adaptive<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
+/// One-way copy on tokio's copy loop, which keeps reading while a write is
+/// pending, with the same 256 KiB buffer as `relay_bidirectional`. tokio only
+/// exposes the sized loop bidirectionally, so the reverse leg is an empty
+/// reader into a sink that ends at once. Shuts `writer` down at EOF.
+async fn copy_one_way<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    const INIT_BUF: usize = 64 * 1024;
-    const MAX_BUF: usize = 256 * 1024;
-    let mut buf = vec![0u8; INIT_BUF];
-    loop {
-        let n = reader.read(&mut buf).await?;
-        if n == 0 {
-            return Ok(());
-        }
-        writer.write_all(&buf[..n]).await?;
-        if n == buf.len() && buf.len() < MAX_BUF {
-            let next = (buf.len() * 2).min(MAX_BUF);
-            buf.resize(next, 0);
-        }
-    }
+    let mut src = tokio::io::join(reader, tokio::io::sink());
+    let mut dst = tokio::io::join(tokio::io::empty(), writer);
+    tokio::io::copy_bidirectional_with_sizes(&mut src, &mut dst, 256 * 1024, 0)
+        .await
+        .map(|_| ())
 }
 
 /// XUDP (`CMD_MUX = 0x03`) server-side framing (xray-core / sing-box / honk-outbound).
@@ -669,5 +662,31 @@ fn parse_xudp_target(rest: &[u8]) -> Option<TargetAddr> {
             Some(TargetAddr::Domain(host, port))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn copy_one_way_moves_every_byte_across_partial_writes_then_shuts_down() {
+        let (mut client, mut relay_in) = tokio::io::duplex(1024);
+        let (mut relay_out, mut target) = tokio::io::duplex(1024);
+        let data: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+
+        let send = data.clone();
+        let writer = tokio::spawn(async move {
+            client.write_all(&send).await.unwrap();
+            client.shutdown().await.unwrap();
+            client
+        });
+        let relay = tokio::spawn(async move { copy_one_way(&mut relay_in, &mut relay_out).await });
+
+        let mut got = Vec::new();
+        target.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, data);
+        relay.await.unwrap().unwrap();
+        drop(writer.await.unwrap());
     }
 }

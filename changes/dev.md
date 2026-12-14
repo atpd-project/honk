@@ -6,3 +6,4 @@ Changed
 - On non-Linux hosts the plain TCP relay uses 256 KiB buffers and allocates them only once a connection carries data.
 - The honk_inbound::tls_trace log target, at debug, records each VLESS and Trojan server TLS handshake timeline.
 - A Snell inbound client that half-closes its upload no longer ends the relay with a "zero chunk" warning; the download direction stays open.
+- The VLESS Vision server relay keeps reading while a write is pending after the padding phase, with 256 KiB buffers as the Trojan relay uses.

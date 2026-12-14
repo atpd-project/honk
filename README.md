@@ -7,6 +7,7 @@ Archived GitHub Actions benchmark runs (`bench-server.yml`, `nfqueue-bench.yml`,
 <!-- BENCH_SERVER_TABLE -->
 | Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |
 |---|---|---|---:|---:|---:|---:|---|
+| `server-49208415437` | `2026-12-14 11:57` | `3873f03a` | 693.8 / 622.8 | 630.6 / 670.8 | 697.4 / 617.0 | 326.8 / 306.7 | [summary](runs/server-49208415437/summary.md) |
 | `server-49206686880` | `2026-12-14 11:42` | `59504c61` | 517.6 / 520.4 | 564.2 / 554.8 | 588.1 / 481.7 | 235.9 / 225.8 | [summary](runs/server-49206686880/summary.md) |
 | `server-49205077977` | `2026-12-14 11:28` | `a1338ec4` | 525.7 / 491.6 | 649.3 / 558.1 | 592.3 / 476.5 | 221.0 / 212.2 | [summary](runs/server-49205077977/summary.md) |
 | `server-49203756909` | `2026-12-14 11:16` | `aa14d5df` | 662.8 / 618.3 | 671.8 / 666.7 | 669.9 / 614.3 | 319.2 / 287.7 | [summary](runs/server-49203756909/summary.md) |

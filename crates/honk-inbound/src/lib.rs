@@ -270,7 +270,7 @@ where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
-    let (mut a, mut b) = {
+    let (a, b) = {
         use std::any::{Any, TypeId};
         use tokio::net::TcpStream;
 

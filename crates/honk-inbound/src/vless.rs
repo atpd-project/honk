@@ -509,7 +509,7 @@ where
 /// pending, with the same 256 KiB buffer as `relay_bidirectional`. tokio only
 /// exposes the sized loop bidirectionally, so the reverse leg is an empty
 /// reader into a sink that ends at once. Shuts `writer` down at EOF.
-pub(crate) async fn copy_one_way<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
+async fn copy_one_way<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,

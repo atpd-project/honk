@@ -8,4 +8,3 @@ Changed
 - A Snell inbound client that half-closes its upload no longer ends the relay with a "zero chunk" warning; the download direction stays open.
 - The VLESS Vision server relay keeps reading while a write is pending after the padding phase, with 256 KiB buffers as the Trojan relay uses.
 - The VLESS Vision client returns every TLS record already buffered above the socket in one read after the padding phase, instead of one record per read.
-- On non-Linux hosts the plain TCP relay keeps reading while a write is pending, as the Vision server relay does.

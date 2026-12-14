@@ -151,12 +151,16 @@ async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, lab
 
 #[cfg(not(target_os = "linux"))]
 async fn copy_lazy(
-    mut src: tokio::net::tcp::OwnedReadHalf,
+    src: tokio::net::tcp::OwnedReadHalf,
     mut dst: tokio::net::tcp::OwnedWriteHalf,
 ) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
     // Idle connections hold no relay buffer until their first byte arrives.
     src.readable().await?;
-    vless::copy_one_way(&mut src, &mut dst).await
+    let mut src = tokio::io::BufReader::with_capacity(256 * 1024, src);
+    tokio::io::copy_buf(&mut src, &mut dst).await?;
+    dst.shutdown().await
 }
 
 #[cfg(not(target_os = "linux"))]

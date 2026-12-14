@@ -2,6 +2,12 @@ name: "Bench: Server E2E & Compare (honk vs sing-box)"
 
 on:
   workflow_dispatch:
+    inputs:
+      protocols:
+        description: Comma-separated protocol filter (e.g. hysteria2,vless-plain); empty runs all
+        required: false
+        type: string
+        default: ""
   push:
     branches: [dev]
     paths:
@@ -110,11 +116,16 @@ jobs:
           HONK_SYSCALL_PROFILE: vless-plain,ss-2022
         run: |
           mkdir -p target/bench-server
+          proto_flags=()
+          if [[ -n "${{ inputs.protocols }}" ]]; then
+            proto_flags=(--protocols "${{ inputs.protocols }}")
+          fi
           python3 ci/unified-e2e-stress.py ./target/release/honk \
             --sing-box ./sing-box \
             --shoes ./shoes \
             --json-out target/bench-server/report.json \
-            --md-out target/bench-server/summary.md
+            --md-out target/bench-server/summary.md \
+            "${proto_flags[@]}"
 
       - name: Upload server benchmark report
         if: always()
@@ -320,10 +331,15 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path target\bench-windows | Out-Null
+          $protoArgs = @()
+          if (-not [string]::IsNullOrWhiteSpace("${{ inputs.protocols }}")) {
+            $protoArgs = @("--protocols", "${{ inputs.protocols }}")
+          }
           python ci/windows-e2e-smoke.py .\target\release\honk.exe `
             --sing-box "$env:SING_BOX_EXE" `
             --md-out target\bench-windows\summary.md `
-            --json-out target\bench-windows\report.json
+            --json-out target\bench-windows\report.json `
+            @protoArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content target\bench-windows\summary.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 

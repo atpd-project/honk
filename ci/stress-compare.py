@@ -2191,6 +2191,28 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
     fig.savefig(charts_dir / "overview.png", dpi=150)
     plt.close(fig)
 
+def parse_protocols(raw: str) -> set[str] | None:
+    """Parse comma/space-separated protocol names into canonical mode keys, or None for all."""
+    tokens = [t.strip().lower().replace("_", "-") for t in raw.replace(",", " ").split() if t.strip()]
+    if not tokens or tokens == ["all"]:
+        return None
+    valid = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2"}
+    aliases = {"hysteria2": "hy2", "ss": "ss-aead", "snell": "snell-v6"}
+    selected: set[str] = set()
+    unknown: list[str] = []
+    for tok in tokens:
+        canon = aliases.get(tok, tok)
+        if canon in valid:
+            selected.add(canon)
+        else:
+            unknown.append(tok)
+    if unknown:
+        raise SystemExit(
+            f"error: unknown protocol(s) {unknown}; valid: {', '.join(sorted(valid))}"
+        )
+    return selected
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--honk-bin", required=True)
@@ -2205,7 +2227,9 @@ def main() -> int:
     ap.add_argument("--include-gvisor", action="store_true")
     ap.add_argument("--compare-shoes", action="store_true")
     ap.add_argument("--server-compare-only", action="store_true")
+    ap.add_argument("--protocols", default="", help="Comma-separated protocol filter (empty = all)")
     args = ap.parse_args()
+    selected_protocols = parse_protocols(args.protocols)
     if args.server_compare_only:
         args.compare_shoes = True
     if args.compare_shoes and not args.shoes_bin:
@@ -2229,7 +2253,7 @@ def main() -> int:
         )
 
         plan: list[tuple[str, str, str, str, bool]] = []
-        if not args.server_compare_only:
+        if not args.server_compare_only and (selected_protocols is None or "direct" in selected_protocols):
             plan.extend([
                 ("honk_direct", "honk", "ebpf", "direct", True),
                 ("singbox_ebpf_socket_assign_direct", "sing-box", "ebpf_socket_assign", "direct", True),
@@ -2250,6 +2274,8 @@ def main() -> int:
             ("snell_v6", "snell-v6"),
             ("hy2", "hy2"),
         ]:
+            if selected_protocols is not None and mode_key not in selected_protocols:
+                continue
             if args.server_compare_only and mode_key == "ss-2022":
                 continue
             plan.append((f"honk_{mode_slug}", "honk", "ebpf", mode_key, False))
@@ -2265,6 +2291,8 @@ def main() -> int:
                         (f"meow_tproxy_{mode_slug}", "meow-rs", "tproxy", mode_key, False),
                         (f"meow_tun_system_{mode_slug}", "meow-rs", "tun_system", mode_key, False),
                     ])
+        if not plan:
+            ap.error("no scenarios selected by --protocols")
 
         scenarios: list[dict[str, Any]] = []
         csv_rows: list[SamplePoint] = []

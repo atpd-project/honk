@@ -516,7 +516,8 @@ where
 {
     let mut src = tokio::io::join(reader, tokio::io::sink());
     let mut dst = tokio::io::join(tokio::io::empty(), writer);
-    tokio::io::copy_bidirectional_with_sizes(&mut src, &mut dst, 256 * 1024, 0)
+    // tokio::io::copy_bidirectional_with_sizes asserts both buffer sizes are > 0.
+    tokio::io::copy_bidirectional_with_sizes(&mut src, &mut dst, 256 * 1024, 1)
         .await
         .map(|_| ())
 }

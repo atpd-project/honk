@@ -354,7 +354,26 @@ def collect_runner_info(sb_results: dict) -> dict:
     return info
 
 
-def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: int = 16):
+def process_cpu_ms(pid: int):
+    """User + system CPU time of a process from /proc, or None once it is gone."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+    except OSError:
+        return None
+    return (int(fields[11]) + int(fields[12])) * 1000.0 / os.sysconf("SC_CLK_TCK")
+
+
+def print_par4_cpu(name: str, res: dict) -> None:
+    roles = [r for r in ("client", "server", "harness") if f"par4_cpu_ms_per_mb_{r}" in res]
+    if roles:
+        cells = ", ".join(
+            f"{r}={res[f'par4_cpu_ms_per_mb_{r}']:.3f} ms ({res[f'par4_cores_{r}']:.2f} cores)" for r in roles
+        )
+        print(f"[cpu] {name} 4-stream CPU per MB: {cells}", flush=True)
+
+
+def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: int = 16, cpu_pids=None):
     # 1. Single-stream throughput: one download swings widely between runs on
     # unchanged code, so report the median and range of several.
     expected_len = bulk_mb * 1024 * 1024
@@ -377,6 +396,8 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
             errs.append(str(e))
 
     par4s = []
+    par4_wall_s = 0.0
+    cpu0 = {role: process_cpu_ms(pid) for role, pid in (cpu_pids or {}).items()}
     for _ in range(STREAM_RUNS):
         errs = []
         t0 = time.perf_counter()
@@ -388,7 +409,16 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
         dt4 = time.perf_counter() - t0
         assert not errs, f"{name} 4-stream errors: {errs}"
         par4s.append((parallel_mb * 4) / dt4)
+        par4_wall_s += dt4
     par_mbs = statistics.median(par4s)
+    # CPU per MB and average busy cores over every 4-stream run.
+    par4_cpu = {}
+    par4_mb = parallel_mb * 4 * STREAM_RUNS
+    for role, pid in (cpu_pids or {}).items():
+        cpu1 = process_cpu_ms(pid)
+        if cpu0[role] is not None and cpu1 is not None:
+            par4_cpu[f"par4_cpu_ms_per_mb_{role}"] = round((cpu1 - cpu0[role]) / par4_mb, 3)
+            par4_cpu[f"par4_cores_{role}"] = round((cpu1 - cpu0[role]) / (par4_wall_s * 1000.0), 2)
 
     # 3. 32-way concurrency latency (3 rounds = 96 requests)
     latencies = []
@@ -430,6 +460,7 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
         "p95_ms": p95,
         "max_ms": pmax,
         "reqs": len(latencies),
+        **par4_cpu,
     }
 
 
@@ -831,7 +862,14 @@ def run_singbox_control_group(
         for name, cport in sb_protocols:
             print(f"[bench-singbox] running {name} (sing-box client <-> sing-box server)...", flush=True)
             try:
-                results[name] = bench_protocol(f"sing-box/{name}", cport, bulk_mb=32, parallel_mb=16)
+                results[name] = bench_protocol(
+                    f"sing-box/{name}",
+                    cport,
+                    bulk_mb=32,
+                    parallel_mb=16,
+                    cpu_pids={"client": sb_client_proc.pid, "server": sb_proc.pid, "harness": os.getpid()},
+                )
+                print_par4_cpu(f"sing-box/{name}", results[name])
                 if name in profile_protocols():
                     syscall_profile(
                         f"sing-box/{name}",
@@ -1158,9 +1196,18 @@ routing {{
             bench_results = []
             for name, cport in passing_bench_protocols:
                 print(f"[bench-honk] running {name}...", flush=True)
-                bench_results.append(bench_protocol(name, cport, bulk_mb=32, parallel_mb=16))
+                client_pid = next(proc.pid for cname, _, proc, _ in client_procs if cname == name)
+                bench_results.append(
+                    bench_protocol(
+                        name,
+                        cport,
+                        bulk_mb=32,
+                        parallel_mb=16,
+                        cpu_pids={"client": client_pid, "server": server_proc.pid, "harness": os.getpid()},
+                    )
+                )
+                print_par4_cpu(name, bench_results[-1])
                 if name in profile_protocols():
-                    client_pid = next(proc.pid for cname, _, proc, _ in client_procs if cname == name)
                     syscall_profile(name, {"server": server_proc.pid, "client": client_pid}, cport)
 
             # 6. Optional sing-box & meow-rs server control groups (same runner, same honk client, same certs/keys)

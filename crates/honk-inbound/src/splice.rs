@@ -15,8 +15,7 @@ use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
-// reF1nd/sing splice_linux.go: F_SETPIPE_SZ 1 << 20, one splice per readiness.
-const PIPE_SIZE: usize = 1024 * 1024;
+const PIPE_SIZE: usize = 512 * 1024;
 const DEFAULT_PIPE_SIZE: usize = 64 * 1024;
 const PIPE_POOL_MAX: usize = 16;
 

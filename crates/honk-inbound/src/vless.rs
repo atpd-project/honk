@@ -9,7 +9,7 @@ use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -83,7 +83,7 @@ pub async fn spawn(
         _ => anyhow::bail!("vless inbound requires both tls_cert and tls_key when TLS is enabled"),
     };
 
-    let listener = TcpListener::bind(listen).await?;
+    let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
     Ok(tokio::spawn(async move {
         loop {

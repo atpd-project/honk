@@ -144,34 +144,49 @@ impl Drop for InboundServer {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+pub(crate) async fn bind_tcp_listener(
+    listen: std::net::SocketAddr,
+) -> io::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind(listen).await
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn bind_tcp_listener(
+    listen: std::net::SocketAddr,
+) -> io::Result<tokio::net::TcpListener> {
+    let domain = if listen.is_ipv6() {
+        socket2::Domain::IPV6
+    } else {
+        socket2::Domain::IPV4
+    };
+    let sock = socket2::Socket::new(domain, socket2::Type::STREAM, None)?;
+    // Set SO_RCVBUF before listen() so accepted loopback sockets inherit a
+    // larger TCP receive window during the 3-way handshake, avoiding 64 KiB
+    // AFD stalls on single-stream bulk transfers without disabling dynamic send
+    // buffering (SO_SNDBUF stays untouched).
+    let _ = sock.set_recv_buffer_size(512 * 1024);
+    sock.set_nonblocking(true)?;
+    sock.bind(&listen.into())?;
+    sock.listen(1024)?;
+    tokio::net::TcpListener::from_std(sock.into())
+}
+
 #[cfg(target_os = "linux")]
 async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
     splice::relay_tcp_splice(a, b, label).await;
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn copy_lazy(
-    src: tokio::net::tcp::OwnedReadHalf,
-    mut dst: tokio::net::tcp::OwnedWriteHalf,
-) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
-    // Idle connections hold no relay buffer until their first byte arrives.
-    src.readable().await?;
-    let mut src = tokio::io::BufReader::with_capacity(256 * 1024, src);
-    tokio::io::copy_buf(&mut src, &mut dst).await?;
-    dst.shutdown().await
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
-    let (ar, aw) = a.into_split();
-    let (br, bw) = b.into_split();
-    let res = tokio::task::coop::unconstrained(async {
-        tokio::try_join!(copy_lazy(ar, bw), copy_lazy(br, aw))
-    })
-    .await;
-    if let Err(err) = res {
+async fn relay_plain_tcp(mut a: tokio::net::TcpStream, mut b: tokio::net::TcpStream, label: &str) {
+    if let Err(err) = tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
+        &mut a,
+        &mut b,
+        256 * 1024,
+        256 * 1024,
+    ))
+    .await
+    {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }
 }

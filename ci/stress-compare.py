@@ -49,6 +49,7 @@ VLESS_VISION_PORT = 14434
 HY2_PORT = 14435
 SS2022_PORT = 14436
 SB_UPSTREAM_OFFSET = 1000
+SHOES_UPSTREAM_OFFSET = 2000
 VLESS_UUID = "00000000-0000-4000-8000-000000000001"
 SS_METHOD = "aes-128-gcm"
 SS_PASSWORD = "honk-bench-ss-password"
@@ -381,6 +382,9 @@ def start_upstream_services(
     singbox_bin: str,
     shoes_bin: str = "",
     honk_server_bin: str = "",
+    *,
+    compare_shoes: bool = False,
+    server_compare_only: bool = False,
 ) -> list[subprocess.Popen[str]]:
     procs: list[subprocess.Popen[str]] = []
     os.chmod(workdir, 0o755)
@@ -402,6 +406,18 @@ def start_upstream_services(
 """)
     for asset in ("healthz", "small.bin", "1m.bin", "snell_sub.yaml"):
         os.chmod(web_root / asset, 0o644)
+    if shoes_bin and compare_shoes:
+        (web_root / "snell_sub_shoes.yaml").write_text(f"""proxies:
+  - name: snell_node
+    type: snell
+    server: {UPSTREAM_IP}
+    port: {SNELL_PORT + SHOES_UPSTREAM_OFFSET}
+    psk: {SNELL_PSK}
+    version: 6
+    mode: default
+    reuse: false
+""")
+        os.chmod(web_root / "snell_sub_shoes.yaml", 0o644)
 
     nginx_conf = workdir / "nginx.conf"
     nginx_pid = workdir / "nginx.pid"
@@ -519,10 +535,11 @@ http {{
             (UPSTREAM_IP, VLESS_VISION_PORT),
         ])
 
-    if shoes_bin and not honk_server_bin:
+    if shoes_bin and (not honk_server_bin or compare_shoes):
+        sh_off = SHOES_UPSTREAM_OFFSET if honk_server_bin else 0
         shoes_cfg = workdir / "shoes_upstream_server.yaml"
         shoes_cfg.write_text(
-            f'- address: "{UPSTREAM_IP}:{VLESS_PORT}"\n'
+            f'- address: "{UPSTREAM_IP}:{VLESS_PORT + sh_off}"\n'
             f'  transport: tcp\n'
             f'  protocol:\n'
             f'    type: tls\n'
@@ -537,7 +554,7 @@ http {{
             f'    - mask: 0.0.0.0/0\n'
             f'      action: allow\n'
             f'      client_chain: direct\n\n'
-            f'- address: "{UPSTREAM_IP}:{SS_PORT}"\n'
+            f'- address: "{UPSTREAM_IP}:{SS_PORT + sh_off}"\n'
             f'  protocol:\n'
             f'    type: shadowsocks\n'
             f'    cipher: "{SS_METHOD}"\n'
@@ -547,7 +564,7 @@ http {{
             f'    - mask: 0.0.0.0/0\n'
             f'      action: allow\n'
             f'      client_chain: direct\n\n'
-            f'- address: "{UPSTREAM_IP}:{SNELL_PORT}"\n'
+            f'- address: "{UPSTREAM_IP}:{SNELL_PORT + sh_off}"\n'
             f'  transport: tcp\n'
             f'  protocol:\n'
             f'    type: snell\n'
@@ -560,7 +577,7 @@ http {{
             f'    - mask: 0.0.0.0/0\n'
             f'      action: allow\n'
             f'      client_chain: direct\n\n'
-            f'- address: "{UPSTREAM_IP}:{VLESS_VISION_PORT}"\n'
+            f'- address: "{UPSTREAM_IP}:{VLESS_VISION_PORT + sh_off}"\n'
             f'  transport: tcp\n'
             f'  protocol:\n'
             f'    type: tls\n'
@@ -577,7 +594,7 @@ http {{
             f'    - mask: 0.0.0.0/0\n'
             f'      action: allow\n'
             f'      client_chain: direct\n\n'
-            f'- address: "{UPSTREAM_IP}:{HY2_PORT}"\n'
+            f'- address: "{UPSTREAM_IP}:{HY2_PORT + sh_off}"\n'
             f'  transport: quic\n'
             f'  protocol:\n'
             f'    type: hysteria2\n'
@@ -600,12 +617,12 @@ http {{
             stdout=shoes_log, stderr=subprocess.STDOUT, text=True,
         ))
         ready_ports.extend([
-            (UPSTREAM_IP, VLESS_PORT),
-            (UPSTREAM_IP, SS_PORT),
-            (UPSTREAM_IP, SNELL_PORT),
-            (UPSTREAM_IP, VLESS_VISION_PORT),
+            (UPSTREAM_IP, VLESS_PORT + sh_off),
+            (UPSTREAM_IP, SS_PORT + sh_off),
+            (UPSTREAM_IP, SNELL_PORT + sh_off),
+            (UPSTREAM_IP, VLESS_VISION_PORT + sh_off),
         ])
-    else:
+    if not server_compare_only and (not shoes_bin or honk_server_bin):
         # True dual-end: when honk_server_bin is active, also run sing-box upstream server
         # on +SB_UPSTREAM_OFFSET ports so sing-box router hits sing-box server while honk router hits honk server.
         sb_off = SB_UPSTREAM_OFFSET if honk_server_bin else 0
@@ -719,30 +736,39 @@ http {{
     return procs
 
 
-def write_honk_config(path: Path, data_dir: Path, outbound_mode: str, exact: list[str], suffix: list[str]) -> None:
+def write_honk_config(
+    path: Path,
+    data_dir: Path,
+    outbound_mode: str,
+    exact: list[str],
+    suffix: list[str],
+    *,
+    port_offset: int = 0,
+    snell_sub_name: str = "snell_sub.yaml",
+) -> None:
     ss_cred = base64.b64encode(f"{SS_METHOD}:{SS_PASSWORD}".encode()).decode()
     if outbound_mode == "direct":
         node_block = ""
         target_group = "direct"
     elif outbound_mode == "vless-tls":
-        node_block = f"node {{\n    vless_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_PORT}?security=tls&sni=bench.internal&allowInsecure=1#vless_node'\n}}\n"
+        node_block = f"node {{\n    vless_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_PORT + port_offset}?security=tls&sni=bench.internal&allowInsecure=1#vless_node'\n}}\n"
         target_group = "proxy"
     elif outbound_mode == "vless-vision":
-        node_block = f"node {{\n    vless_vision_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_VISION_PORT}?security=tls&sni=bench.internal&flow=xtls-rprx-vision&allowInsecure=1#vless_vision_node'\n}}\n"
+        node_block = f"node {{\n    vless_vision_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_VISION_PORT + port_offset}?security=tls&sni=bench.internal&flow=xtls-rprx-vision&allowInsecure=1#vless_vision_node'\n}}\n"
         target_group = "proxy"
     elif outbound_mode == "hy2":
-        node_block = f"node {{\n    hy2_node: 'hysteria2://{HY2_PASSWORD}@{UPSTREAM_IP}:{HY2_PORT}?sni=bench.internal&insecure=1#hy2_node'\n}}\n"
+        node_block = f"node {{\n    hy2_node: 'hysteria2://{HY2_PASSWORD}@{UPSTREAM_IP}:{HY2_PORT + port_offset}?sni=bench.internal&insecure=1#hy2_node'\n}}\n"
         target_group = "proxy"
     elif outbound_mode == "ss-aead":
-        node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT}#ss_node'\n}}\n"
+        node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT + port_offset}#ss_node'\n}}\n"
         target_group = "proxy"
     elif outbound_mode == "ss-2022":
         ss2022_cred = base64.b64encode(f"{SS2022_METHOD}:{SS2022_PSK}".encode()).decode()
-        node_block = f"node {{\n    ss2022_node: 'ss://{ss2022_cred}@{UPSTREAM_IP}:{SS2022_PORT}#ss2022_node'\n}}\n"
+        node_block = f"node {{\n    ss2022_node: 'ss://{ss2022_cred}@{UPSTREAM_IP}:{SS2022_PORT + port_offset}#ss2022_node'\n}}\n"
         target_group = "proxy"
     elif outbound_mode == "snell-v6":
         node_block = f"""subscription {{
-    snell_sub: 'http://{TARGET_IP}/snell_sub.yaml' {{
+    snell_sub: 'http://{TARGET_IP}/{snell_sub_name}' {{
         cache: false
         route: direct
     }}
@@ -1151,10 +1177,11 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
     raise RuntimeError(f"Proxy did not pass Clash API + HTTP readiness within 20s:\n{log_path.read_text()[-4000:]}")
 
 
-def run_iperf_tcp(duration: int, streams: int) -> dict[str, Any]:
-    res = run_cmd(ns_cmd("ns_client", [
-        "iperf3", "-c", TARGET_IP, "-p", "5201", "-P", str(streams), "-t", str(duration), "-O", "2", "-J",
-    ]), check=False, timeout=duration + 25)
+def run_iperf_tcp(duration: int, streams: int, *, reverse: bool = False) -> dict[str, Any]:
+    cmd = ["iperf3", "-c", TARGET_IP, "-p", "5201", "-P", str(streams), "-t", str(duration), "-O", "2", "-J"]
+    if reverse:
+        cmd.append("-R")
+    res = run_cmd(ns_cmd("ns_client", cmd), check=False, timeout=duration + 25)
     if res.returncode != 0:
         return {"error": res.stderr[-400:], "gbps": 0.0, "retransmits": -1}
     data = json.loads(res.stdout)
@@ -1713,6 +1740,7 @@ def benchmark_scenario(
     concurrency: int,
     max_conns: int,
     full_suite: bool,
+    measure_bidirectional: bool = False,
     exact_rules: list[str],
 ) -> tuple[dict[str, Any], list[SamplePoint]]:
     log_path = workdir / f"{name}.log"
@@ -1743,17 +1771,20 @@ def benchmark_scenario(
         sampler.phase = "tcp_throughput"
         result["tcp_1stream"] = run_iperf_tcp(duration, 1)
         result["tcp_8stream"] = run_iperf_tcp(duration, 8)
+        if measure_bidirectional:
+            result["tcp_8stream_dl"] = run_iperf_tcp(duration, 8, reverse=True)
         result["tcp_throughput_stats"] = sampler.summarize_phase("tcp_throughput")
 
         sampler.phase = "http_keepalive"
         result["http_keepalive"] = run_wrk(duration, 4, concurrency, close_conn=False)
         result["http_keepalive_stats"] = sampler.summarize_phase("http_keepalive")
 
-        if full_suite:
+        if full_suite or measure_bidirectional:
             sampler.phase = "http_cps"
             result["http_cps"] = run_wrk(duration, 4, min(concurrency, 64), close_conn=True)
             result["http_cps_stats"] = sampler.summarize_phase("http_cps")
 
+        if full_suite:
             sampler.phase = "udp_echo"
             result["udp_echo_64b"] = run_udp_echo_pps(duration, 16)
             result["udp_iperf_1200b"] = run_iperf_udp(duration, 1200, "200M")
@@ -1799,6 +1830,9 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
     if report["meta"].get("meow_size_mib"):
         meow_meta = f" | **meow binary**: `{report['meta']['meow_size_mib']:.2f} MiB` (`{report['meta'].get('meow_version', '')}`)"
     title_str = "# honk vs sing-box vs meow-rs Benchmark Comparison" if meow_meta else "# honk vs sing-box Benchmark Comparison"
+    has_dl = any("tcp_8stream_dl" in r for r in results)
+    dl_hdr = " TCP 8s DL (Gbps) |" if has_dl else ""
+    dl_sep = "---:|" if has_dl else ""
     lines = [
         title_str,
         "",
@@ -1808,13 +1842,14 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         "",
         "## Overview Matrix",
         "",
-        "| Scenario | Cold Start (ms) | Idle RSS (MiB) | Peak HWM (MiB) | TCP 8-stream (Gbps) | TCP CPU% | HTTP KeepAlive (RPS / P99 ms) | HTTP CPS (RPS) | UDP 64B (PPS / P99 ms) | UDP CPU% | DNS QPS (P99 ms) | Post-12s RSS (MiB) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        f"| Scenario | Cold Start (ms) | Idle RSS (MiB) | Peak HWM (MiB) | TCP 8-stream (Gbps) |{dl_hdr} TCP CPU% | HTTP KeepAlive (RPS / P99 ms) | HTTP CPS (RPS) | UDP 64B (PPS / P99 ms) | UDP CPU% | DNS QPS (P99 ms) | Post-12s RSS (MiB) |",
+        f"|---|---:|---:|---:|---:|{dl_sep}---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
         idle = r.get("idle_startup", {}).get("rss_median_mib", "-")
         hwm = r.get("overall_peak_hwm_mib", "-")
         tcp8 = r.get("tcp_8stream", {}).get("gbps", "-")
+        tcp8_dl = f" {r.get('tcp_8stream_dl', {}).get('gbps', '-')} |" if has_dl else ""
         tcp_cpu = r.get("tcp_throughput_stats", {}).get("cpu_avg_pct", "-")
         http = r.get("http_keepalive", {})
         http_s = f"{http.get('rps', '-')} / {http.get('p99_ms', '-')}"
@@ -1826,7 +1861,7 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         dns_s = f"{dns.get('qps', '-')} ({dns.get('p99_ms', '-')})" if dns else "-"
         rec = r.get("conn_scaling", {}).get("after_12s_recovery", {}).get("rss_median_mib", "-")
         lines.append(
-            f"| `{r['name']}` | {r.get('cold_start_ms', '-')} | {idle} | {hwm} | {tcp8} | {tcp_cpu} | {http_s} | {cps} | {udp_s} | {udp_cpu} | {dns_s} | {rec} |"
+            f"| `{r['name']}` | {r.get('cold_start_ms', '-')} | {idle} | {hwm} | {tcp8} |{tcp8_dl} {tcp_cpu} | {http_s} | {cps} | {udp_s} | {udp_cpu} | {dns_s} | {rec} |"
         )
 
     # Grouped side-by-side protocol summary table
@@ -1931,6 +1966,43 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
             m_d = delta_pct(hk["overall_peak_hwm_mib"], sb["overall_peak_hwm_mib"], False)
             lines.append(f"| {label} | {t_d} | {h_d} | {m_d} |")
 
+    has_shoes = any(r["name"].startswith("honk_shoes_") for r in results)
+    if has_shoes:
+        lines += [
+            "",
+            "## Server 1v1 Comparison (`honk` server vs `shoes`, `honk` eBPF client)",
+            "",
+            "| Protocol | `honk` Up (Gbps) | `shoes` Up (Gbps) | Up Δ | `honk` Down (Gbps) | `shoes` Down (Gbps) | Down Δ | `honk` KA (RPS) | `shoes` KA (RPS) | KA Δ | `honk` CPS (RPS) | `shoes` CPS (RPS) | CPS Δ |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for plabel, slug in [
+            ("VLESS+TLS", "vless_tls"),
+            ("VLESS+Vision", "vless_vision"),
+            ("SS AEAD", "ss_aead"),
+            ("Snell v6", "snell_v6"),
+            ("Hysteria2", "hy2"),
+        ]:
+            hk = by_name.get(f"honk_{slug}")
+            sh = by_name.get(f"honk_shoes_{slug}")
+            if not (hk and sh):
+                continue
+
+            def srv_cmp(a: float | None, b: float | None, fmt_fn) -> tuple[str, str, str]:
+                sa = fmt_fn(a) if isinstance(a, (int, float)) else "-"
+                sb = fmt_fn(b) if isinstance(b, (int, float)) else "-"
+                if not isinstance(a, (int, float)) or not isinstance(b, (int, float)) or b == 0:
+                    return sa, sb, "-"
+                d = (a - b) / b * 100.0
+                return sa, sb, f"{'+' if d >= 0 else ''}{d:.1f}%"
+
+            u1, u2, ud = srv_cmp(hk.get("tcp_8stream", {}).get("gbps"), sh.get("tcp_8stream", {}).get("gbps"), lambda v: f"{v:.3f}")
+            d1, d2, dd = srv_cmp(hk.get("tcp_8stream_dl", {}).get("gbps"), sh.get("tcp_8stream_dl", {}).get("gbps"), lambda v: f"{v:.3f}")
+            k1, k2, kd = srv_cmp(hk.get("http_keepalive", {}).get("rps"), sh.get("http_keepalive", {}).get("rps"), lambda v: f"{v:.1f}")
+            c1, c2, cd = srv_cmp(hk.get("http_cps", {}).get("rps"), sh.get("http_cps", {}).get("rps"), lambda v: f"{v:.1f}")
+            lines.append(
+                f"| **{plabel}** | {u1} | {u2} | {ud} | {d1} | {d2} | {dd} | {k1} | {k2} | {kd} | {c1} | {c2} | {cd} |"
+            )
+
     # Mermaid charts (GitHub renders xychart-beta natively in step summaries)
     short_labels = {
         "honk_direct": "honk direct",
@@ -1939,21 +2011,26 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         "singbox_tun_go_direct": "sb tun direct",
         "singbox_tun_gvisor_direct": "sb gvisor direct",
         "honk_vless_tls": "honk vless",
+        "honk_shoes_vless_tls": "shoes vless",
         "singbox_ebpf_vless_tls": "sb ebpf vless",
         "singbox_tun_go_vless_tls": "sb tun vless",
         "honk_vless_vision": "honk vision",
+        "honk_shoes_vless_vision": "shoes vision",
         "singbox_ebpf_vless_vision": "sb ebpf vision",
         "singbox_tun_go_vless_vision": "sb tun vision",
         "honk_ss_aead": "honk ss",
+        "honk_shoes_ss_aead": "shoes ss",
         "singbox_ebpf_ss_aead": "sb ebpf ss",
         "singbox_tun_go_ss_aead": "sb tun ss",
         "honk_ss_2022": "honk ss2022",
         "singbox_ebpf_ss_2022": "sb ebpf ss2022",
         "singbox_tun_go_ss_2022": "sb tun ss2022",
         "honk_snell_v6": "honk snell6",
+        "honk_shoes_snell_v6": "shoes snell6",
         "singbox_ebpf_snell_v6": "sb ebpf snell6",
         "singbox_tun_go_snell_v6": "sb tun snell6",
         "honk_hy2": "honk hy2",
+        "honk_shoes_hy2": "shoes hy2",
         "singbox_ebpf_hy2": "sb ebpf hy2",
         "singbox_tun_go_hy2": "sb tun hy2",
         "meow_tproxy_direct": "meow tp direct",
@@ -2014,6 +2091,8 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
     names = [s["name"] for s in scenarios]
 
     def bar_color(name: str) -> str:
+        if name.startswith("honk_shoes_"):
+            return "#9467bd"
         if name.startswith("honk_"):
             return "#1f77b4"
         if name.startswith("singbox_ebpf_"):
@@ -2028,6 +2107,7 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
 
     colors = [bar_color(n) for n in names]
     has_meow = any(n.startswith("meow_") for n in names)
+    has_shoes = any(n.startswith("honk_shoes_") for n in names)
 
     fig_h = max(12.0, round(len(scenarios) * 0.44 + 2.2, 1))
     fig, axes = plt.subplots(2, 2, figsize=(18, fig_h))
@@ -2047,6 +2127,8 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
         Patch(facecolor="#ff7f0e", label="sing-box (eBPF)"),
         Patch(facecolor="#ffb366", label="sing-box (TUN Go)"),
     ]
+    if has_shoes:
+        legend_items.append(Patch(facecolor="#9467bd", label="honk client -> shoes"))
     if has_meow:
         legend_items += [
             Patch(facecolor="#2ca02c", label="meow-rs (TProxy)"),
@@ -2121,7 +2203,13 @@ def main() -> int:
     ap.add_argument("--concurrency", type=int, default=128)
     ap.add_argument("--max-conns", type=int, default=1000)
     ap.add_argument("--include-gvisor", action="store_true")
+    ap.add_argument("--compare-shoes", action="store_true")
+    ap.add_argument("--server-compare-only", action="store_true")
     args = ap.parse_args()
+    if args.server_compare_only:
+        args.compare_shoes = True
+    if args.compare_shoes and not args.shoes_bin:
+        ap.error("--compare-shoes requires --shoes-bin")
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2132,21 +2220,28 @@ def main() -> int:
     try:
         setup_namespaces()
         upstream_procs = start_upstream_services(
-            workdir, args.singbox_bin, args.shoes_bin, args.honk_server_bin
+            workdir,
+            args.singbox_bin,
+            args.shoes_bin,
+            args.honk_server_bin,
+            compare_shoes=args.compare_shoes,
+            server_compare_only=args.server_compare_only,
         )
 
-        plan: list[tuple[str, str, str, str, bool]] = [
-            ("honk_direct", "honk", "ebpf", "direct", True),
-            ("singbox_ebpf_socket_assign_direct", "sing-box", "ebpf_socket_assign", "direct", True),
-            ("singbox_tun_go_direct", "sing-box", "default_go", "direct", True),
-        ]
-        if args.include_gvisor:
-            plan.append(("singbox_tun_gvisor_direct", "sing-box", "gvisor", "direct", True))
-        if args.meow_bin:
+        plan: list[tuple[str, str, str, str, bool]] = []
+        if not args.server_compare_only:
             plan.extend([
-                ("meow_tproxy_direct", "meow-rs", "tproxy", "direct", True),
-                ("meow_tun_system_direct", "meow-rs", "tun_system", "direct", True),
+                ("honk_direct", "honk", "ebpf", "direct", True),
+                ("singbox_ebpf_socket_assign_direct", "sing-box", "ebpf_socket_assign", "direct", True),
+                ("singbox_tun_go_direct", "sing-box", "default_go", "direct", True),
             ])
+            if args.include_gvisor:
+                plan.append(("singbox_tun_gvisor_direct", "sing-box", "gvisor", "direct", True))
+            if args.meow_bin:
+                plan.extend([
+                    ("meow_tproxy_direct", "meow-rs", "tproxy", "direct", True),
+                    ("meow_tun_system_direct", "meow-rs", "tun_system", "direct", True),
+                ])
         for mode_slug, mode_key in [
             ("vless_tls", "vless-tls"),
             ("vless_vision", "vless-vision"),
@@ -2155,16 +2250,21 @@ def main() -> int:
             ("snell_v6", "snell-v6"),
             ("hy2", "hy2"),
         ]:
-            plan.extend([
-                (f"honk_{mode_slug}", "honk", "ebpf", mode_key, False),
-                (f"singbox_ebpf_{mode_slug}", "sing-box", "ebpf_socket_assign", mode_key, False),
-                (f"singbox_tun_go_{mode_slug}", "sing-box", "default_go", mode_key, False),
-            ])
-            if args.meow_bin:
+            if args.server_compare_only and mode_key == "ss-2022":
+                continue
+            plan.append((f"honk_{mode_slug}", "honk", "ebpf", mode_key, False))
+            if args.compare_shoes and mode_key != "ss-2022":
+                plan.append((f"honk_shoes_{mode_slug}", "honk", "ebpf", mode_key, False))
+            if not args.server_compare_only:
                 plan.extend([
-                    (f"meow_tproxy_{mode_slug}", "meow-rs", "tproxy", mode_key, False),
-                    (f"meow_tun_system_{mode_slug}", "meow-rs", "tun_system", mode_key, False),
+                    (f"singbox_ebpf_{mode_slug}", "sing-box", "ebpf_socket_assign", mode_key, False),
+                    (f"singbox_tun_go_{mode_slug}", "sing-box", "default_go", mode_key, False),
                 ])
+                if args.meow_bin:
+                    plan.extend([
+                        (f"meow_tproxy_{mode_slug}", "meow-rs", "tproxy", mode_key, False),
+                        (f"meow_tun_system_{mode_slug}", "meow-rs", "tun_system", mode_key, False),
+                    ])
 
         scenarios: list[dict[str, Any]] = []
         csv_rows: list[SamplePoint] = []
@@ -2183,7 +2283,25 @@ def main() -> int:
                 data_dir = workdir / f"data_{sc_name}"
                 pin_dir = Path("/sys/fs/bpf") / f"stress_{sc_name}"
                 data_dir.mkdir(parents=True, exist_ok=True)
-                write_honk_config(cfg_path, data_dir, mode, exact_rules, suffix_rules)
+                port_offset = (
+                    SHOES_UPSTREAM_OFFSET
+                    if sc_name.startswith("honk_shoes_") and args.honk_server_bin
+                    else 0
+                )
+                snell_sub_name = (
+                    "snell_sub_shoes.yaml"
+                    if sc_name.startswith("honk_shoes_")
+                    else "snell_sub.yaml"
+                )
+                write_honk_config(
+                    cfg_path,
+                    data_dir,
+                    mode,
+                    exact_rules,
+                    suffix_rules,
+                    port_offset=port_offset,
+                    snell_sub_name=snell_sub_name,
+                )
                 mount_prefix = (
                     "set -e; "
                     "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
@@ -2246,63 +2364,65 @@ def main() -> int:
                 concurrency=args.concurrency,
                 max_conns=args.max_conns,
                 full_suite=full_suite,
+                measure_bidirectional=args.compare_shoes,
                 exact_rules=exact_rules,
             )
             scenarios.append(res)
             csv_rows.extend(pts)
 
-        honk_profile_cmd = [
-            "sh", "-c",
-            "set -e; "
-            "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
-            "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
-            "rm -rf /sys/fs/bpf/stress_profile && mkdir -p /sys/fs/bpf/stress_profile; "
-            "export RUST_LOG=info,honk_core::ebpf::real::bindings=debug; "
-            f"exec strace -f --seccomp-bpf -ttt -T -e trace=bpf -o '{workdir / 'honk_bpf_profile_strace.log'}' "
-            f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
-            "--bpf-pin-root /sys/fs/bpf/stress_profile",
-        ]
-        try:
-            profile_honk_bpf_syscalls(honk_profile_cmd, workdir)
-        except Exception as exc:  # diagnostic only; keep the benchmark report
-            print(f"bpf-profile: failed: {exc!s:.400}", flush=True)
-
-        repo_root = Path(__file__).resolve().parent.parent
-        shim = workdir / "verifier-log-shim.so"
-        verifier_log_dir = workdir / "verifier_logs"
-        try:
-            run_cmd(["gcc", "-O2", "-shared", "-fPIC", "-o", str(shim),
-                     str(repo_root / "ci" / "verifier-log-shim.c"), "-ldl"])
-            verifier_log_dir.mkdir(exist_ok=True)
-            honk_verifier_cmd = [
+        if not args.server_compare_only:
+            honk_profile_cmd = [
                 "sh", "-c",
                 "set -e; "
                 "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
                 "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
-                "rm -rf /sys/fs/bpf/stress_verifier && mkdir -p /sys/fs/bpf/stress_verifier; "
-                f"exec env LD_PRELOAD='{shim}' HONK_VERIFIER_LOG_DIR='{verifier_log_dir}' "
+                "rm -rf /sys/fs/bpf/stress_profile && mkdir -p /sys/fs/bpf/stress_profile; "
+                "export RUST_LOG=info,honk_core::ebpf::real::bindings=debug; "
+                f"exec strace -f --seccomp-bpf -ttt -T -e trace=bpf -o '{workdir / 'honk_bpf_profile_strace.log'}' "
                 f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
-                "--bpf-pin-root /sys/fs/bpf/stress_verifier",
+                "--bpf-pin-root /sys/fs/bpf/stress_profile",
             ]
-            profile_honk_verifier(honk_verifier_cmd, workdir, verifier_log_dir, repo_root)
-        except Exception as exc:  # diagnostic only; keep the benchmark report
-            print(f"verifier-profile: failed: {exc!s:.400}", flush=True)
-        try:
-            profile_honk_bpf_check([
-                "sh", "-c",
-                "set -e; "
-                "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
-                "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
-                "rm -rf /sys/fs/bpf/stress_bpf_check && mkdir -p /sys/fs/bpf/stress_bpf_check; "
-                f"exec '{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
-                "--bpf-pin-root /sys/fs/bpf/stress_bpf_check",
-            ], workdir)
-        except Exception as exc:  # diagnostic only; keep the benchmark report
-            print(f"bpf-check-profile: failed: {exc!s:.400}", flush=True)
-        try:
-            probe_tc_attach_costs()
-        except Exception as exc:  # diagnostic only; keep the benchmark report
-            print(f"tc-attach-probe: failed: {exc!s:.400}", flush=True)
+            try:
+                profile_honk_bpf_syscalls(honk_profile_cmd, workdir)
+            except Exception as exc:  # diagnostic only; keep the benchmark report
+                print(f"bpf-profile: failed: {exc!s:.400}", flush=True)
+
+            repo_root = Path(__file__).resolve().parent.parent
+            shim = workdir / "verifier-log-shim.so"
+            verifier_log_dir = workdir / "verifier_logs"
+            try:
+                run_cmd(["gcc", "-O2", "-shared", "-fPIC", "-o", str(shim),
+                         str(repo_root / "ci" / "verifier-log-shim.c"), "-ldl"])
+                verifier_log_dir.mkdir(exist_ok=True)
+                honk_verifier_cmd = [
+                    "sh", "-c",
+                    "set -e; "
+                    "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                    "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                    "rm -rf /sys/fs/bpf/stress_verifier && mkdir -p /sys/fs/bpf/stress_verifier; "
+                    f"exec env LD_PRELOAD='{shim}' HONK_VERIFIER_LOG_DIR='{verifier_log_dir}' "
+                    f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                    "--bpf-pin-root /sys/fs/bpf/stress_verifier",
+                ]
+                profile_honk_verifier(honk_verifier_cmd, workdir, verifier_log_dir, repo_root)
+            except Exception as exc:  # diagnostic only; keep the benchmark report
+                print(f"verifier-profile: failed: {exc!s:.400}", flush=True)
+            try:
+                profile_honk_bpf_check([
+                    "sh", "-c",
+                    "set -e; "
+                    "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                    "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                    "rm -rf /sys/fs/bpf/stress_bpf_check && mkdir -p /sys/fs/bpf/stress_bpf_check; "
+                    f"exec '{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                    "--bpf-pin-root /sys/fs/bpf/stress_bpf_check",
+                ], workdir)
+            except Exception as exc:  # diagnostic only; keep the benchmark report
+                print(f"bpf-check-profile: failed: {exc!s:.400}", flush=True)
+            try:
+                probe_tc_attach_costs()
+            except Exception as exc:  # diagnostic only; keep the benchmark report
+                print(f"tc-attach-probe: failed: {exc!s:.400}", flush=True)
 
         sb_ver = run_cmd([args.singbox_bin, "version"]).stdout.splitlines()[0].strip()
         meow_ver = run_cmd([args.meow_bin, "-v"]).stdout.splitlines()[0].strip() if args.meow_bin else ""
@@ -2317,9 +2437,17 @@ def main() -> int:
                 } if args.meow_bin else {}),
                 "uname": os.uname().release,
                 "upstream_mode": (
-                    "dual-end (honk↔honk vs sing-box↔sing-box; snell_v6→honk)"
-                    if args.honk_server_bin
-                    else ("shoes" if args.shoes_bin else "sing-box")
+                    "honk server vs shoes (honk eBPF client)"
+                    if args.server_compare_only
+                    else (
+                        "dual-end (honk↔honk vs sing-box↔sing-box) + shoes"
+                        if args.compare_shoes
+                        else (
+                            "dual-end (honk↔honk vs sing-box↔sing-box; snell_v6→honk)"
+                            if args.honk_server_bin
+                            else ("shoes" if args.shoes_bin else "sing-box")
+                        )
+                    )
                 ),
                 "duration": args.duration,
                 "concurrency": args.concurrency,

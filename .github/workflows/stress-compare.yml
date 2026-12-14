@@ -23,6 +23,15 @@ on:
         required: false
         type: boolean
         default: false
+      upstream_compare:
+        description: Upstream server comparison mode (default, honk-vs-shoes 1v1, or full-with-shoes)
+        required: false
+        type: choice
+        options:
+          - default
+          - honk-vs-shoes
+          - full-with-shoes
+        default: "default"
       bench_image:
         description: Prebuilt benchmark container image (built by bench-image.yml)
         required: false
@@ -98,6 +107,7 @@ jobs:
                 IN_CONCURRENCY="${{ inputs.concurrency }}" \
                 IN_MAX_CONNS="${{ inputs.max_conns }}" \
                 IN_GVISOR="${{ inputs.include_gvisor }}" \
+                IN_UPSTREAM_COMPARE="${{ inputs.upstream_compare }}" \
                 IN_IMAGE="${{ inputs.bench_image }}" \
                 NEXT_ATTEMPT="$next" \
                 MAX_ATTEMPTS="$max_attempts" \
@@ -111,6 +121,7 @@ jobs:
                   "concurrency": os.environ["IN_CONCURRENCY"],
                   "max_conns": os.environ["IN_MAX_CONNS"],
                   "include_gvisor": os.environ["IN_GVISOR"],
+                  "upstream_compare": os.environ["IN_UPSTREAM_COMPARE"],
                   "bench_image": os.environ["IN_IMAGE"],
                   "require_aws": "true",
                   "attempt": os.environ["NEXT_ATTEMPT"],
@@ -208,6 +219,13 @@ jobs:
           if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
             gvisor_flag="--include-gvisor"
           fi
+          shoes_flags=""
+          if [[ "${{ inputs.upstream_compare }}" != "default" ]]; then
+            shoes_flags="--shoes-bin /opt/bench/bin/shoes --compare-shoes"
+            if [[ "${{ inputs.upstream_compare }}" == "honk-vs-shoes" ]]; then
+              shoes_flags="$shoes_flags --server-compare-only"
+            fi
+          fi
           python3 ci/stress-compare.py \
             --honk-bin "$PWD/target/release/honk-core" \
             --honk-server-bin "$PWD/target/release/honk-server" \
@@ -216,7 +234,8 @@ jobs:
             --duration "${{ inputs.duration }}" \
             --concurrency "${{ inputs.concurrency }}" \
             --max-conns "${{ inputs.max_conns }}" \
-            $gvisor_flag
+            $gvisor_flag \
+            $shoes_flags
           cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean bpf pins
@@ -253,7 +272,7 @@ jobs:
           if [[ -f "$dest/stress-report.json" && -f "$bench_dir/README.md" ]]; then
             RUN_ID="${{ github.run_id }}" \
             TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
-            UPSTREAM_SERVER="dual-end (honk/sb)" \
+            UPSTREAM_SERVER="${{ inputs.upstream_compare == 'default' && 'dual-end (honk/sb)' || inputs.upstream_compare }}" \
             REPORT_JSON="$dest/stress-report.json" \
             README_PATH="$bench_dir/README.md" \
             python3 - <<'PYEOF'

@@ -336,10 +336,22 @@ def tls_accept_timeline(port: int, iters: int = 24) -> str:
             rows.append(((tc - ts) * 1000.0, (t_first - t_sent) * 1000.0, (te - t_first) * 1000.0, recvs, received))
     rows = rows[1:]
     med = lambda i: statistics.median(r[i] for r in rows)  # noqa: E731
+    connects = [r[0] for r in rows]
     return (
-        f"connect={med(0):.2f} ms, ClientHello->first byte={med(1):.2f} ms, "
+        f"connect={med(0):.2f} ms ({min(connects):.2f}-{max(connects):.2f}), ClientHello->first byte={med(1):.2f} ms, "
         f"first byte->flight done={med(2):.2f} ms, recv calls={med(3):.0f}, flight bytes={med(4):.0f}"
     )
+
+
+def connect_only_p50(port: int, iters: int = 24) -> str:
+    """TCP connect time to a port when no TLS handshake runs on it."""
+    lats: list[float] = []
+    for _ in range(iters + 1):
+        ts = time.perf_counter()
+        with socket.create_connection(("127.0.0.1", port), timeout=10.0):
+            lats.append((time.perf_counter() - ts) * 1000.0)
+    lats = lats[1:]
+    return f"{statistics.median(lats):.2f} ms ({min(lats):.2f}-{max(lats):.2f})"
 
 
 def print_tls_accept(impl: str, ports: dict[str, int]) -> dict[str, float]:
@@ -347,6 +359,7 @@ def print_tls_accept(impl: str, ports: dict[str, int]) -> dict[str, float]:
     for name, ms in out.items():
         print(f"[win-diag][{impl}] {name} server TLS accept p50={ms:.2f} ms", flush=True)
         print(f"[win-diag][{impl}] {name} TLS timeline p50: {tls_accept_timeline(ports[name])}", flush=True)
+        print(f"[win-diag][{impl}] {name} TCP connect without TLS p50: {connect_only_p50(ports[name])}", flush=True)
     return out
 
 

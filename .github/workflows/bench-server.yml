@@ -114,11 +114,12 @@ jobs:
       - name: Run server comparison benchmark (honk vs sing-box)
         env:
           HONK_SYSCALL_PROFILE: vless-plain,ss-2022
+          BENCH_PROTOCOLS: ${{ inputs.protocols }}
         run: |
           mkdir -p target/bench-server
           proto_flags=()
-          if [[ -n "${{ inputs.protocols }}" ]]; then
-            proto_flags=(--protocols "${{ inputs.protocols }}")
+          if [[ -n "$BENCH_PROTOCOLS" ]]; then
+            proto_flags=(--protocols "$BENCH_PROTOCOLS")
           fi
           python3 ci/unified-e2e-stress.py ./target/release/honk \
             --sing-box ./sing-box \
@@ -329,11 +330,13 @@ jobs:
 
       - name: Run Windows E2E & speed comparison (honk.exe vs sing-box.exe)
         shell: pwsh
+        env:
+          BENCH_PROTOCOLS: ${{ inputs.protocols }}
         run: |
           New-Item -ItemType Directory -Force -Path target\bench-windows | Out-Null
           $protoArgs = @()
-          if (-not [string]::IsNullOrWhiteSpace("${{ inputs.protocols }}")) {
-            $protoArgs = @("--protocols", "${{ inputs.protocols }}")
+          if (-not [string]::IsNullOrWhiteSpace($env:BENCH_PROTOCOLS)) {
+            $protoArgs = @("--protocols", $env:BENCH_PROTOCOLS)
           }
           python ci/windows-e2e-smoke.py .\target\release\honk.exe `
             --sing-box "$env:SING_BOX_EXE" `

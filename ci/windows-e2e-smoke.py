@@ -907,13 +907,15 @@ def parse_protocols(raw: str) -> set[str] | None:
         "ss-aead": "ss-aes256",
         "snell": "snell-v6",
     }
+    # The same dispatch input reaches the Linux job; its Linux-only protocols are skipped here.
+    linux_only = {"ss-2022-multi", "vless-reality-vision"}
     selected: set[str] = set()
     unknown: list[str] = []
     for tok in tokens:
         canon = aliases.get(tok, tok)
         if canon in valid:
             selected.add(canon)
-        else:
+        elif canon not in linux_only:
             unknown.append(tok)
     if unknown:
         raise SystemExit(f"error: unknown protocol(s) {unknown}; valid: {', '.join(sorted(valid))}")
@@ -932,6 +934,13 @@ def main() -> int:
     ap.add_argument("--protocols", default="", help="Comma-separated protocol filter (empty = all)")
     args = ap.parse_args()
     selected_protocols = parse_protocols(args.protocols)
+    if selected_protocols == set():
+        note = f"No Windows protocols selected by --protocols {args.protocols!r}; skipped.\n"
+        print(note, end="", flush=True)
+        if args.md_out:
+            with open(args.md_out, "w", encoding="utf-8") as f:
+                f.write(note)
+        return 0
 
     port_queue = multiprocessing.Queue()
     target_proc = multiprocessing.Process(target=serve_target, args=(port_queue,), daemon=True)

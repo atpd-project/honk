@@ -103,6 +103,9 @@ def start_servers(cert_path: str, key_path: str):
     tls_srv = ThreadingHTTPServer(("127.0.0.1", FALLBACK_TLS_PORT), TargetHandler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    # OpenSSL acknowledges SNI only with a callback installed; without that empty
+    # extension sing-box's REALITY server cannot pad its EncryptedExtensions to match.
+    ctx.sni_callback = lambda _sock, _name, _ctx: None
     tls_srv.socket = ctx.wrap_socket(tls_srv.socket, server_side=True)
     t_tls = threading.Thread(target=tls_srv.serve_forever, daemon=True)
     t_tls.start()

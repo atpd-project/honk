@@ -149,6 +149,7 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for BatchRead<S> {
 pub(crate) struct TlsBatchStream {
     inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>,
     pending_error: Option<io::Error>,
+    single_record_reads: bool,
 }
 
 const TLS_RECORD_MAX: usize = 16 * 1024;
@@ -159,12 +160,28 @@ impl TlsBatchStream {
         Self {
             inner,
             pending_error: None,
+            single_record_reads: false,
         }
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn get_ref(&self) -> &TlsStream<crate::transport_quality::tcp::ObservedTcp> {
         &self.inner
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut TlsStream<crate::transport_quality::tcp::ObservedTcp> {
+        &mut self.inner
+    }
+
+    pub(crate) fn set_single_record_reads(&mut self, enabled: bool) {
+        self.single_record_reads = enabled;
+    }
+
+    pub(crate) fn take_pending_error(&mut self) -> Option<io::Error> {
+        self.pending_error.take()
+    }
+
+    pub(crate) fn has_pending_error(&self) -> bool {
+        self.pending_error.is_some()
     }
 }
 
@@ -194,7 +211,10 @@ impl tokio::io::AsyncRead for TlsBatchStream {
                     // Self-contained HTTP/RPC responses sit inside a single
                     // short TLS record; return on the first recv unless full
                     // bulk records are streaming.
-                    if before == start && read < 16_000 && self.inner.ssl().pending() == 0 {
+                    if before == start
+                        && (self.single_record_reads
+                            || (read < 16_000 && self.inner.ssl().pending() == 0))
+                    {
                         return Poll::Ready(Ok(()));
                     }
                 }

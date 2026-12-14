@@ -295,6 +295,12 @@ impl TxPipeline {
         Ok(())
     }
 
+    /// Whether any sealed buffers are still queued or actively writing.
+    pub(crate) fn has_pending(&self) -> bool {
+        let st = self.state.lock();
+        !st.ready.is_empty() || st.in_flight
+    }
+
     /// Wait until all queued buffers have been written to the socket.
     pub(crate) fn poll_flush(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut st = self.state.lock();

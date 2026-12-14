@@ -257,6 +257,24 @@ impl<S> ExactRecordBridge<S> {
         self.cap_records = false;
     }
 
+    fn has_buffered(&self) -> bool {
+        self.rx_off < self.rx_buf.len()
+    }
+
+    fn drain_buffered_into(&mut self, buf: &mut ReadBuf<'_>) -> usize {
+        if self.rx_off >= self.rx_buf.len() || buf.remaining() == 0 {
+            return 0;
+        }
+        let take = (self.rx_buf.len() - self.rx_off).min(buf.remaining());
+        buf.put_slice(&self.rx_buf[self.rx_off..self.rx_off + take]);
+        self.rx_off += take;
+        if self.rx_off == self.rx_buf.len() {
+            self.rx_buf.clear();
+            self.rx_off = 0;
+        }
+        take
+    }
+
     /// Takes the socket and any bytes read past the handshake, leaving the
     /// bridge without a stream: later reads and writes fail with `NotConnected`.
     fn detach(&mut self) -> (S, Vec<u8>) {
@@ -446,7 +464,6 @@ impl std::fmt::Debug for FallbackBoringStream {
 }
 
 impl FallbackBoringStream {
-    #[cfg(any(unix, test))]
     pub(crate) fn get_ref(&self) -> &ObservedTcp {
         self.0
             .get_ref()
@@ -461,6 +478,58 @@ impl FallbackBoringStream {
             .stream
             .as_mut()
             .expect(FALLBACK_KEEPS_STREAM)
+    }
+
+    pub(crate) fn is_tls13(&self) -> bool {
+        self.0.ssl().version2() == Some(SslVersion::TLS1_3)
+    }
+
+    pub(crate) fn has_buffered_input(&self) -> bool {
+        self.0.ssl().pending() > 0
+            || self.0.get_ref().has_buffered()
+            || self.get_ref().has_read_ahead()
+    }
+
+    pub(crate) fn seal_outer_write(&mut self) {
+        use foreign_types::ForeignTypeRef as _;
+
+        let ssl = self.0.ssl_mut().as_ptr();
+        unsafe {
+            boring_sys::SSL_set_shutdown(
+                ssl,
+                boring_sys::SSL_get_shutdown(ssl) | boring_sys::SSL_SENT_SHUTDOWN,
+            );
+        }
+    }
+
+    pub(crate) fn poll_direct_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Option<Poll<io::Result<()>>> {
+        if self.0.ssl().pending() > 0 {
+            return Some(AsyncRead::poll_read(self, cx, buf));
+        }
+        let bridge = self.0.get_mut();
+        if bridge.drain_buffered_into(buf) > 0 {
+            return Some(Poll::Ready(Ok(())));
+        }
+        Some(Pin::new(bridge.stream.as_mut().expect(FALLBACK_KEEPS_STREAM)).poll_read(cx, buf))
+    }
+
+    pub(crate) fn poll_direct_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.as_mut().get_mut().get_mut()).poll_write(cx, buf)
+    }
+
+    pub(crate) fn poll_direct_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(self.as_mut().get_mut().get_mut()).poll_shutdown(cx)
     }
 }
 
@@ -590,7 +659,9 @@ pub(crate) struct Tls13RecordStream<S> {
     close_notify_queued: bool,
     tx_pipeline: Option<TxPipeline>,
     tx_pipeline_tried: bool,
+    outer_write_sealed: bool,
     bulk_tx_bytes: u64,
+    single_record_reads: bool,
     tickets: Option<TicketSink>,
 }
 
@@ -635,7 +706,9 @@ impl<S> Tls13RecordStream<S> {
             close_notify_queued: false,
             tx_pipeline: None,
             tx_pipeline_tried: false,
+            outer_write_sealed: false,
             bulk_tx_bytes: 0,
+            single_record_reads: false,
             tickets: None,
         })
     }
@@ -655,6 +728,51 @@ impl<S> Tls13RecordStream<S> {
 
     pub(crate) fn get_mut(&mut self) -> &mut S {
         &mut self.inner
+    }
+
+    pub(crate) fn set_single_record_reads(&mut self, enabled: bool) {
+        self.single_record_reads = enabled;
+    }
+
+    pub(crate) fn seal_outer_write(&mut self) {
+        self.outer_write_sealed = true;
+        // Prevent any future TxPipeline spawn once the outer codec is sealed,
+        // and drop any drained pipeline so it cannot race with raw writes or
+        // intercept poll_flush.
+        self.tx_pipeline_tried = true;
+        if let Some(pipe) = self.tx_pipeline.take() {
+            debug_assert!(
+                !pipe.has_pending(),
+                "seal_outer_write called with unflushed TxPipeline buffers"
+            );
+        }
+    }
+
+    fn drain_direct_buffered(&mut self, buf: &mut ReadBuf<'_>) -> bool {
+        if buf.remaining() == 0 {
+            return true;
+        }
+        if self.plain_off < self.plain_end {
+            let take = (self.plain_end - self.plain_off).min(buf.remaining());
+            buf.put_slice(&self.recv_buf[self.plain_off..self.plain_off + take]);
+            self.plain_off += take;
+            if self.plain_off == self.plain_end {
+                self.plain_off = 0;
+                self.plain_end = 0;
+            }
+            return true;
+        }
+        if self.rx_off < self.rx_len {
+            let take = (self.rx_len - self.rx_off).min(buf.remaining());
+            buf.put_slice(&self.recv_buf[self.rx_off..self.rx_off + take]);
+            self.rx_off += take;
+            if self.rx_off == self.rx_len {
+                self.rx_off = 0;
+                self.rx_len = 0;
+            }
+            return true;
+        }
+        false
     }
 
     #[inline]
@@ -883,7 +1001,7 @@ impl<S> Tls13RecordStream<S> {
                         ));
                     }
                     self.rekey_rx()?;
-                    if body[0] == 1 {
+                    if body[0] == 1 && !self.outer_write_sealed {
                         self.queue_key_update_and_rekey_tx()?;
                     }
                 }
@@ -1024,7 +1142,7 @@ impl<S> Tls13RecordStream<S> {
                             out.assume_init(plain_len);
                         }
                         out.advance(plain_len);
-                        if out.remaining() == 0 {
+                        if out.remaining() == 0 || self.single_record_reads {
                             return Ok(true);
                         }
                     }
@@ -1088,7 +1206,7 @@ impl<S> Tls13RecordStream<S> {
                         self.plain_end = plain_end;
                         return Ok(true);
                     }
-                    if out.remaining() == 0 {
+                    if out.remaining() == 0 || self.single_record_reads {
                         return Ok(true);
                     }
                 }
@@ -1150,7 +1268,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
 
         loop {
             let delivered = this.drain_records_into(buf)?;
-            if this.send_off < this.send_buf.len() {
+            if !this.outer_write_sealed && this.send_off < this.send_buf.len() {
                 let _ = this.poll_flush_send(cx);
             }
             if delivered {
@@ -1199,6 +1317,12 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.as_mut().get_mut();
+        if this.outer_write_sealed {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "TLS 1.3 outer write side is sealed",
+            )));
+        }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
@@ -1207,6 +1331,7 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
             this.bulk_tx_bytes = this.bulk_tx_bytes.saturating_add(buf.len() as u64);
             if this.tx_pipeline.is_none()
                 && !this.tx_pipeline_tried
+                && !this.single_record_reads
                 && this.bulk_tx_bytes >= PIPELINE_BULK_THRESHOLD
                 && this.send_off == this.send_buf.len()
             {
@@ -1266,7 +1391,9 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
         }
 
         let remaining_cap = SEND_BUF_CAP.saturating_sub(this.send_buf.len());
-        if remaining_cap < TLS_RECORD_MAX_PLAIN + TLS_RECORD_OVERHEAD && flush_pending {
+        if (this.single_record_reads || remaining_cap < TLS_RECORD_MAX_PLAIN + TLS_RECORD_OVERHEAD)
+            && flush_pending
+        {
             return Poll::Pending;
         }
 
@@ -1304,6 +1431,9 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
+        if this.outer_write_sealed {
+            return Pin::new(&mut this.inner).poll_shutdown(cx);
+        }
         if let Some(pipe) = &this.tx_pipeline {
             if !this.close_notify_queued {
                 this.close_notify_queued = true;
@@ -1359,6 +1489,75 @@ impl FastTlsStream {
     #[cfg(test)]
     pub(crate) fn is_record13(&self) -> bool {
         matches!(self, Self::Record13(_))
+    }
+
+    pub(crate) fn is_tls13(&self) -> bool {
+        match self {
+            Self::Record13(_) => true,
+            Self::Boring(s) => s.is_tls13(),
+        }
+    }
+
+    pub(crate) fn set_single_record_reads(&mut self, enabled: bool) {
+        match self {
+            Self::Record13(s) => s.set_single_record_reads(enabled),
+            // FallbackBoringStream::poll_read invokes SslStream::read once without
+            // looping, so BoringSSL never coalesces multiple TLS records per poll.
+            Self::Boring(_) => {}
+        }
+    }
+
+    pub(crate) fn has_buffered_input(&self) -> bool {
+        match self {
+            Self::Record13(s) => {
+                s.plain_off < s.plain_end || s.rx_off < s.rx_len || s.inner.has_read_ahead()
+            }
+            Self::Boring(s) => s.has_buffered_input(),
+        }
+    }
+
+    pub(crate) fn seal_outer_write(&mut self) {
+        match self {
+            Self::Record13(s) => s.seal_outer_write(),
+            Self::Boring(s) => s.seal_outer_write(),
+        }
+    }
+
+    pub(crate) fn poll_direct_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Option<Poll<io::Result<()>>> {
+        match self.as_mut().get_mut() {
+            Self::Record13(s) => {
+                if s.drain_direct_buffered(buf) {
+                    return Some(Poll::Ready(Ok(())));
+                }
+                Some(Pin::new(&mut s.inner).poll_read(cx, buf))
+            }
+            Self::Boring(s) => Pin::new(&mut **s).poll_direct_read(cx, buf),
+        }
+    }
+
+    pub(crate) fn poll_direct_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.as_mut().get_mut() {
+            Self::Record13(s) => Pin::new(&mut s.inner).poll_write(cx, buf),
+            Self::Boring(s) => Pin::new(&mut **s).poll_direct_write(cx, buf),
+        }
+    }
+
+    pub(crate) fn poll_direct_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.as_mut().get_mut() {
+            Self::Record13(s) => Pin::new(&mut s.inner).poll_shutdown(cx),
+            Self::Boring(s) => Pin::new(&mut **s).poll_direct_shutdown(cx),
+        }
     }
 }
 

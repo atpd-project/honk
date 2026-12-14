@@ -662,7 +662,7 @@ def main():
             f.write(
                 f"""
 global {{
-    log_level: info
+    log_level: warn
 }}
 inbound {{
     in_mixed {{

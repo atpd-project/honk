@@ -106,7 +106,9 @@ def start_servers(cert_path: str, key_path: str):
     # OpenSSL acknowledges SNI only with a callback installed; without that empty
     # extension sing-box's REALITY server cannot pad its EncryptedExtensions to match.
     ctx.sni_callback = lambda _sock, _name, _ctx: None
-    tls_srv.socket = ctx.wrap_socket(tls_srv.socket, server_side=True)
+    # Handshake in each handler thread: REALITY servers abandon the target's
+    # handshake mid-way, which would otherwise stall the shared accept loop.
+    tls_srv.socket = ctx.wrap_socket(tls_srv.socket, server_side=True, do_handshake_on_connect=False)
     t_tls = threading.Thread(target=tls_srv.serve_forever, daemon=True)
     t_tls.start()
 

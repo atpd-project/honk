@@ -18,6 +18,7 @@ import http.server
 import json
 import os
 import socket
+import ssl
 import statistics
 import struct
 import subprocess
@@ -215,20 +216,56 @@ def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int =
         raise errors[0]
     par4_mbs = (sum(totals) / (1024 * 1024)) / max(t3 - t2, 1e-6)
 
-    # p50 latency (ms)
+    # p50 latency (ms), split at the SOCKS5 reply: both clients reply after the
+    # outbound dial, so `connect` holds the client dial and server accept.
     lats: list[float] = []
+    connect_lats: list[float] = []
     for _ in range(ping_iters):
         ts = time.perf_counter()
-        body = http_get_via_socks5(proxy_port, target_port, "/ping")
+        with socks5_connect(proxy_port, target_port) as s:
+            tc = time.perf_counter()
+            s.sendall(
+                f"GET /ping HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\nConnection: close\r\n\r\n".encode()
+            )
+            chunks = []
+            while chunk := s.recv(65536):
+                chunks.append(chunk)
+        body = b"".join(chunks).partition(b"\r\n\r\n")[2]
         if body != b"pong-win-smoke":
             raise RuntimeError(f"unexpected ping body: {body!r}")
-        lats.append((time.perf_counter() - ts) * 1000.0)
+        te = time.perf_counter()
+        lats.append((te - ts) * 1000.0)
+        connect_lats.append((tc - ts) * 1000.0)
 
     return {
         "single_mbs": round(single_mbs, 2),
         "par4_mbs": round(par4_mbs, 2),
         "p50_ms": round(statistics.median(lats), 2),
+        "connect_p50_ms": round(statistics.median(connect_lats), 2),
     }
+
+
+def tls_accept_p50(port: int, iters: int = 24) -> float:
+    """Median TCP connect + TLS handshake against a server port, using Python's
+    own TLS client so only the server side differs between implementations."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    lats: list[float] = []
+    for _ in range(iters + 1):
+        ts = time.perf_counter()
+        with socket.create_connection(("127.0.0.1", port), timeout=10.0) as raw:
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with ctx.wrap_socket(raw, server_hostname="localhost"):
+                lats.append((time.perf_counter() - ts) * 1000.0)
+    return round(statistics.median(lats[1:]), 2)
+
+
+def print_tls_accept(impl: str, ports: dict[str, int]) -> dict[str, float]:
+    out = {name: tls_accept_p50(port) for name, port in ports.items()}
+    for name, ms in out.items():
+        print(f"[win-diag][{impl}] {name} server TLS accept p50={ms:.2f} ms", flush=True)
+    return out
 
 
 def stop_procs(procs: list[subprocess.Popen]) -> None:
@@ -249,6 +286,7 @@ def run_singbox_suite(
     key_path: str,
     http_port: int,
     mb: int,
+    tls_diag: dict[str, dict[str, float]],
 ) -> dict[str, dict[str, float]]:
     sb_srv_cfg = os.path.join(td, "sb_server.json")
     with open(sb_srv_cfg, "w", encoding="utf-8") as f:
@@ -448,6 +486,7 @@ def run_singbox_suite(
         for p in [38002, 38003, 38004, 38005, 38006, 38007, 38009]:
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
+        tls_diag["sing-box"] = print_tls_accept("sing-box", {"vless-tls-vision": 38006, "trojan-tls": 38007})
 
         for name, cport, out_cfg in sb_outbounds:
             ccfg = os.path.join(td, f"sb_client_{name}.json")
@@ -474,7 +513,7 @@ def run_singbox_suite(
                 res = bench_protocol(cport, http_port, mb)
                 results[name] = res
                 print(
-                    f"[win-bench][sing-box] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms",
+                    f"[win-bench][sing-box] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms, connect p50={res['connect_p50_ms']:.2f} ms",
                     flush=True,
                 )
             finally:
@@ -526,6 +565,27 @@ def render_markdown(report: dict) -> str:
                 f"| `{name}` | **{hk['single_mbs']:.1f} MB/s** | - | - | "
                 f"**{hk['par4_mbs']:.1f} MB/s** | - | - | {hk['p50_ms']:.2f} / - ms |"
             )
+
+    lines += [
+        "",
+        "### 3. Latency Breakdown (sequential p50)",
+        "",
+        "`connect` = SOCKS5 CONNECT to reply (client dial + server accept); `server TLS` = Python TLS client to the server port.",
+        "",
+        "| Protocol | connect (`honk` / `sb`) | total (`honk` / `sb`) | server TLS (`honk` / `sb`) |",
+        "| :--- | ---: | ---: | ---: |",
+    ]
+    diag = report.get("tls_accept_p50_ms", {})
+    for name, hk in report["honk"].items():
+        sb = sb_map.get(name, {})
+        tls_hk = diag.get("honk", {}).get(name)
+        tls_sb = diag.get("sing-box", {}).get(name)
+        tls_cell = f"{tls_hk:.2f} / {tls_sb:.2f} ms" if tls_hk is not None and tls_sb is not None else "-"
+        sb_connect = f"{sb['connect_p50_ms']:.2f}" if sb else "-"
+        sb_total = f"{sb['p50_ms']:.2f}" if sb else "-"
+        lines.append(
+            f"| `{name}` | {hk['connect_p50_ms']:.2f} / {sb_connect} ms | {hk['p50_ms']:.2f} / {sb_total} ms | {tls_cell} |"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -546,6 +606,7 @@ def main() -> int:
 
     functional: list[dict[str, str]] = []
     honk_bench: dict[str, dict[str, float]] = {}
+    tls_diag: dict[str, dict[str, float]] = {}
 
     with tempfile.TemporaryDirectory(prefix="honk-win-e2e-") as td:
         cert_path, key_path = gen_self_signed_cert(td)
@@ -655,6 +716,7 @@ routing {{
             for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
                 wait_port(p, timeout=15.0)
             time.sleep(0.3)
+            tls_diag["honk"] = print_tls_accept("honk", {"vless-tls-vision": 28006, "trojan-tls": 28007})
 
             # 1. Mixed HTTP + SOCKS5 direct smoke
             raw = http_get_via_http_proxy(28001, http_port, "/ping")
@@ -711,7 +773,7 @@ routing {{
                     res = bench_protocol(cport, http_port, args.bytes_mb)
                     honk_bench[name] = res
                     print(
-                        f"[win-bench][honk] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms",
+                        f"[win-bench][honk] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms, connect p50={res['connect_p50_ms']:.2f} ms",
                         flush=True,
                     )
                 finally:
@@ -726,7 +788,7 @@ routing {{
             sb_size_mib = round(os.path.getsize(args.sing_box) / (1024 * 1024), 2)
             out = subprocess.run([args.sing_box, "version"], text=True, capture_output=True, check=False)
             sb_version = out.stdout.splitlines()[0].strip() if out.stdout else ""
-            sb_bench = run_singbox_suite(args.sing_box, td, cert_path, key_path, http_port, args.bytes_mb)
+            sb_bench = run_singbox_suite(args.sing_box, td, cert_path, key_path, http_port, args.bytes_mb, tls_diag)
 
         srv.shutdown()
 
@@ -738,6 +800,7 @@ routing {{
         "functional": functional,
         "honk": honk_bench,
         "singbox": sb_bench,
+        "tls_accept_p50_ms": tls_diag,
     }
     md = render_markdown(report)
     print("\n" + md, flush=True)

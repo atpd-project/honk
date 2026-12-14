@@ -4,4 +4,3 @@ Changed
 - The SS-2022 server reads up to four chunks from the target with one vectored read on Unix.
 - Trojan and VLESS over TLS 1.3 cache the server's session tickets, so later handshakes to the same server resume instead of running in full.
 - On non-Linux hosts the plain TCP relay uses 256 KiB buffers and allocates them only once a connection carries data.
-- On Linux the VLESS server relays plain TCP through 256 KiB userspace buffers instead of splice(2).

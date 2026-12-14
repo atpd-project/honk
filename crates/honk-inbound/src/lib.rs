@@ -499,7 +499,8 @@ mod handshake_buffer_tests {
             if n == chunk.len() {
                 self.idx += 1;
             } else {
-                self.chunks[self.idx].drain(..n);
+                let idx = self.idx;
+                self.chunks[idx].drain(..n);
             }
             Poll::Ready(Ok(()))
         }

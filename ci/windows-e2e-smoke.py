@@ -300,10 +300,53 @@ def vless_plain_eager_p50(port: int, target_port: int, iters: int = 24) -> float
     return round(statistics.median(lats[1:]), 2)
 
 
+def tls_accept_timeline(port: int, iters: int = 24) -> str:
+    """Split the TLS accept time at the socket: TCP connect, ClientHello sent to
+    the server's first byte, and first byte to a complete server flight."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    rows: list[tuple[float, float, float, int, int]] = []
+    for _ in range(iters + 1):
+        ts = time.perf_counter()
+        with socket.create_connection(("127.0.0.1", port), timeout=10.0) as raw:
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            tc = time.perf_counter()
+            incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+            tls = ctx.wrap_bio(incoming, outgoing, server_hostname="localhost")
+            t_sent = t_first = None
+            recvs = received = 0
+            while True:
+                try:
+                    tls.do_handshake()
+                    break
+                except ssl.SSLWantReadError:
+                    pending = outgoing.read()
+                    if pending:
+                        raw.sendall(pending)
+                        t_sent = t_sent or time.perf_counter()
+                    chunk = raw.recv(65536)
+                    if not chunk:
+                        raise RuntimeError("EOF during TLS handshake")
+                    t_first = t_first or time.perf_counter()
+                    recvs += 1
+                    received += len(chunk)
+                    incoming.write(chunk)
+            te = time.perf_counter()
+            rows.append(((tc - ts) * 1000.0, (t_first - t_sent) * 1000.0, (te - t_first) * 1000.0, recvs, received))
+    rows = rows[1:]
+    med = lambda i: statistics.median(r[i] for r in rows)  # noqa: E731
+    return (
+        f"connect={med(0):.2f} ms, ClientHello->first byte={med(1):.2f} ms, "
+        f"first byte->flight done={med(2):.2f} ms, recv calls={med(3):.0f}, flight bytes={med(4):.0f}"
+    )
+
+
 def print_tls_accept(impl: str, ports: dict[str, int]) -> dict[str, float]:
     out = {name: tls_accept_p50(port) for name, port in ports.items()}
     for name, ms in out.items():
         print(f"[win-diag][{impl}] {name} server TLS accept p50={ms:.2f} ms", flush=True)
+        print(f"[win-diag][{impl}] {name} TLS timeline p50: {tls_accept_timeline(ports[name])}", flush=True)
     return out
 
 

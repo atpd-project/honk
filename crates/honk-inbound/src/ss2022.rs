@@ -411,29 +411,67 @@ where
         c_write.write_all(&init_frame).await?;
 
         if first_n > 0 {
+            const MAX_BATCH_CHUNKS: usize = 4;
+            const CHUNK_WIRE_OVERHEAD: usize = PAYLOAD_OFF + TAG_LEN;
+            let max_read = MAX_BATCH_CHUNKS * MAX_CHUNK;
+            let mut cur_read = MAX_CHUNK;
             first_buf.resize(PAYLOAD_OFF + MAX_CHUNK + TAG_LEN, 0);
+            let mut batch_wire = Vec::new();
             loop {
-                let n = u_read
-                    .read(&mut first_buf[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
-                    .await?;
+                let n = if cur_read == MAX_CHUNK {
+                    u_read
+                        .read(&mut first_buf[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
+                        .await?
+                } else {
+                    u_read.read(&mut first_buf[..cur_read]).await?
+                };
                 if n == 0 {
                     break;
                 }
-                first_buf[..2].copy_from_slice(&(n as u16).to_be_bytes());
-                let (l_pt, rest) = first_buf.split_at_mut(2);
-                let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
-                resp_aead
-                    .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
-                    .map_err(io::Error::other)?;
-                increment_nonce(&mut resp_nonce);
-                let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
-                resp_aead
-                    .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
-                    .map_err(io::Error::other)?;
-                increment_nonce(&mut resp_nonce);
-                c_write
-                    .write_all(&first_buf[..PAYLOAD_OFF + n + TAG_LEN])
-                    .await?;
+                if cur_read == MAX_CHUNK {
+                    first_buf[..2].copy_from_slice(&(n as u16).to_be_bytes());
+                    let (l_pt, rest) = first_buf.split_at_mut(2);
+                    let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                    resp_aead
+                        .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
+                        .map_err(io::Error::other)?;
+                    increment_nonce(&mut resp_nonce);
+                    let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
+                    resp_aead
+                        .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
+                        .map_err(io::Error::other)?;
+                    increment_nonce(&mut resp_nonce);
+                    c_write
+                        .write_all(&first_buf[..PAYLOAD_OFF + n + TAG_LEN])
+                        .await?;
+                    if n == MAX_CHUNK {
+                        cur_read = max_read;
+                        first_buf.resize(max_read, 0);
+                        batch_wire.resize(max_read + MAX_BATCH_CHUNKS * CHUNK_WIRE_OVERHEAD, 0);
+                    }
+                } else {
+                    let mut pos = 0usize;
+                    for slice in first_buf[..n].chunks(MAX_CHUNK) {
+                        let wire_len = CHUNK_WIRE_OVERHEAD + slice.len();
+                        let seg = &mut batch_wire[pos..pos + wire_len];
+                        seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
+                        let (l_pt, rest) = seg.split_at_mut(2);
+                        let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                        resp_aead
+                            .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
+                            .map_err(io::Error::other)?;
+                        increment_nonce(&mut resp_nonce);
+                        b_part[..slice.len()].copy_from_slice(slice);
+                        let (b_pt, b_tag) =
+                            b_part[..slice.len() + TAG_LEN].split_at_mut(slice.len());
+                        resp_aead
+                            .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
+                            .map_err(io::Error::other)?;
+                        increment_nonce(&mut resp_nonce);
+                        pos += wire_len;
+                    }
+                    c_write.write_all(&batch_wire[..pos]).await?;
+                }
             }
         }
         let _ = c_write.shutdown().await;

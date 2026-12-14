@@ -261,6 +261,33 @@ def tls_accept_p50(port: int, iters: int = 24) -> float:
     return round(statistics.median(lats[1:]), 2)
 
 
+def vless_plain_eager_p50(port: int, target_port: int, iters: int = 24) -> float:
+    """Median connect-to-EOF of a raw VLESS plain request sent at connect.
+
+    Unlike the honk client (which defers the header until the first payload),
+    this sends at once, so the bytes land before the server registers the
+    accepted socket: the same timing a TLS ClientHello has.
+    """
+    uuid = bytes.fromhex(UUID_STR.replace("-", ""))
+    req = (
+        b"\x00" + uuid + b"\x00\x01" + struct.pack("!H", target_port) + b"\x01" + socket.inet_aton("127.0.0.1")
+        + f"GET /ping HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\nConnection: close\r\n\r\n".encode()
+    )
+    lats: list[float] = []
+    for _ in range(iters + 1):
+        ts = time.perf_counter()
+        with socket.create_connection(("127.0.0.1", port), timeout=10.0) as s:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            s.sendall(req)
+            data = b""
+            while chunk := s.recv(65536):
+                data += chunk
+        if b"pong-win-smoke" not in data:
+            raise RuntimeError(f"vless eager probe got {data[:64]!r}")
+        lats.append((time.perf_counter() - ts) * 1000.0)
+    return round(statistics.median(lats[1:]), 2)
+
+
 def print_tls_accept(impl: str, ports: dict[str, int]) -> dict[str, float]:
     out = {name: tls_accept_p50(port) for name, port in ports.items()}
     for name, ms in out.items():
@@ -487,6 +514,8 @@ def run_singbox_suite(
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
         tls_diag["sing-box"] = print_tls_accept("sing-box", {"vless-tls-vision": 38006, "trojan-tls": 38007})
+        tls_diag["sing-box"]["vless-plain-eager"] = vless_plain_eager_p50(38005, http_port)
+        print(f"[win-diag][sing-box] vless-plain eager request p50={tls_diag['sing-box']['vless-plain-eager']:.2f} ms", flush=True)
 
         for name, cport, out_cfg in sb_outbounds:
             ccfg = os.path.join(td, f"sb_client_{name}.json")
@@ -717,6 +746,8 @@ routing {{
                 wait_port(p, timeout=15.0)
             time.sleep(0.3)
             tls_diag["honk"] = print_tls_accept("honk", {"vless-tls-vision": 28006, "trojan-tls": 28007})
+            tls_diag["honk"]["vless-plain-eager"] = vless_plain_eager_p50(28005, http_port)
+            print(f"[win-diag][honk] vless-plain eager request p50={tls_diag['honk']['vless-plain-eager']:.2f} ms", flush=True)
 
             # 1. Mixed HTTP + SOCKS5 direct smoke
             raw = http_get_via_http_proxy(28001, http_port, "/ping")

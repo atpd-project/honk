@@ -29,6 +29,13 @@ const TAG_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const MAX_TIME_DIFF_SECS: u64 = 30;
 const MAX_CHUNK: usize = 0xFFFF;
+/// Sealed length field that precedes every chunk payload.
+const CHUNK_HDR: usize = 2 + TAG_LEN;
+/// One chunk in wire order: sealed length, payload, payload tag.
+const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
+/// sing-box reads the target with one `readv` across several chunk buffers.
+#[cfg(not(windows))]
+const READ_SLOTS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ss2022Cipher {
@@ -331,7 +338,7 @@ async fn relay_ss2022_tcp<R, W>(
     key_len: usize,
 ) -> io::Result<()>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: tokio::io::AsyncRead + ChunkSource + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
     if !initial_payload.is_empty() {
@@ -413,29 +420,27 @@ where
         if first_n > 0 {
             #[cfg(not(windows))]
             {
-                first_buf.resize(PAYLOAD_OFF + MAX_CHUNK + TAG_LEN, 0);
+                let mut slots = 1;
+                first_buf.resize(CHUNK_SLOT, 0);
                 loop {
-                    let n = u_read
-                        .read(&mut first_buf[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
-                        .await?;
+                    let n = {
+                        let mut bufs: Vec<_> = first_buf
+                            .chunks_mut(CHUNK_SLOT)
+                            .map(|slot| {
+                                io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
+                            })
+                            .collect();
+                        u_read.read_slots(&mut bufs).await?
+                    };
                     if n == 0 {
                         break;
                     }
-                    first_buf[..2].copy_from_slice(&(n as u16).to_be_bytes());
-                    let (l_pt, rest) = first_buf.split_at_mut(2);
-                    let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
-                    resp_aead
-                        .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
-                        .map_err(io::Error::other)?;
-                    increment_nonce(&mut resp_nonce);
-                    let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
-                    resp_aead
-                        .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
-                        .map_err(io::Error::other)?;
-                    increment_nonce(&mut resp_nonce);
-                    c_write
-                        .write_all(&first_buf[..PAYLOAD_OFF + n + TAG_LEN])
-                        .await?;
+                    let wire = seal_slots(&resp_aead, &mut resp_nonce, &mut first_buf, n)?;
+                    c_write.write_all(&first_buf[..wire]).await?;
+                    if n == slots * MAX_CHUNK && slots < READ_SLOTS {
+                        slots = READ_SLOTS;
+                        first_buf.resize(slots * CHUNK_SLOT, 0);
+                    }
                 }
             }
             #[cfg(windows)]
@@ -790,6 +795,66 @@ fn aead_seal(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], plaintext: &[u8]) -> io
     Ok(out)
 }
 
+/// Target reads that fill the payload areas of consecutive chunk slots.
+#[cfg_attr(windows, allow(dead_code))]
+trait ChunkSource {
+    /// Fills `bufs` in order; returns 0 only at EOF.
+    fn read_slots(
+        &mut self,
+        bufs: &mut [io::IoSliceMut<'_>],
+    ) -> impl std::future::Future<Output = io::Result<usize>> + Send;
+}
+
+impl ChunkSource for tokio::net::tcp::OwnedReadHalf {
+    async fn read_slots(&mut self, bufs: &mut [io::IoSliceMut<'_>]) -> io::Result<usize> {
+        loop {
+            self.readable().await?;
+            match self.try_read_vectored(bufs) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                result => return result,
+            }
+        }
+    }
+}
+
+impl<T: tokio::io::AsyncRead + Send> ChunkSource for tokio::io::ReadHalf<T> {
+    async fn read_slots(&mut self, bufs: &mut [io::IoSliceMut<'_>]) -> io::Result<usize> {
+        self.read(&mut bufs[0]).await
+    }
+}
+
+/// Seals `n` bytes that a [`ChunkSource`] read into the payload areas of the
+/// slots in `buf`. Every slot but the last is full, so the sealed chunks are
+/// contiguous: returns their total wire length from the front of `buf`.
+#[cfg_attr(windows, allow(dead_code))]
+fn seal_slots(
+    aead: &AeadCtx,
+    nonce: &mut [u8; NONCE_LEN],
+    buf: &mut [u8],
+    mut n: usize,
+) -> io::Result<usize> {
+    let mut wire = 0;
+    for slot in buf.chunks_mut(CHUNK_SLOT) {
+        if n == 0 {
+            break;
+        }
+        let len = n.min(MAX_CHUNK);
+        slot[..2].copy_from_slice(&(len as u16).to_be_bytes());
+        let (l_pt, rest) = slot.split_at_mut(2);
+        let (l_tag, body) = rest.split_at_mut(TAG_LEN);
+        aead.seal_in_place(nonce, l_pt, l_tag, b"")
+            .map_err(io::Error::other)?;
+        increment_nonce(nonce);
+        let (b_pt, b_tag) = body[..len + TAG_LEN].split_at_mut(len);
+        aead.seal_in_place(nonce, b_pt, b_tag, b"")
+            .map_err(io::Error::other)?;
+        increment_nonce(nonce);
+        wire += CHUNK_HDR + len + TAG_LEN;
+        n -= len;
+    }
+    Ok(wire)
+}
+
 fn increment_nonce(nonce: &mut [u8; NONCE_LEN]) {
     for b in nonce.iter_mut() {
         let (next, carry) = b.overflowing_add(1);
@@ -816,4 +881,125 @@ fn validate_timestamp(ts: u64) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn aead() -> AeadCtx {
+        AeadCtx::new_default_tag(&Algorithm::aes_256_gcm(), &[7u8; 32]).unwrap()
+    }
+
+    /// Lays `payload` into consecutive slot payload areas, as `readv` does.
+    fn fill_slots(payload: &[u8]) -> Vec<u8> {
+        let slots = payload.len().div_ceil(MAX_CHUNK).max(1);
+        let mut buf = vec![0u8; slots * CHUNK_SLOT];
+        for (slot, part) in buf.chunks_mut(CHUNK_SLOT).zip(payload.chunks(MAX_CHUNK)) {
+            slot[CHUNK_HDR..CHUNK_HDR + part.len()].copy_from_slice(part);
+        }
+        buf
+    }
+
+    fn open_wire(mut wire: &mut [u8], nonce: &mut [u8; NONCE_LEN]) -> Vec<u8> {
+        let ctx = aead();
+        let mut out = Vec::new();
+        while !wire.is_empty() {
+            let (hdr, rest) = wire.split_at_mut(CHUNK_HDR);
+            let (l_ct, l_tag) = hdr.split_at_mut(2);
+            ctx.open_in_place(nonce, l_ct, l_tag, b"").unwrap();
+            increment_nonce(nonce);
+            let len = u16::from_be_bytes([l_ct[0], l_ct[1]]) as usize;
+            let (body, rest) = rest.split_at_mut(len + TAG_LEN);
+            let (b_ct, b_tag) = body.split_at_mut(len);
+            ctx.open_in_place(nonce, b_ct, b_tag, b"").unwrap();
+            increment_nonce(nonce);
+            out.extend_from_slice(b_ct);
+            wire = rest;
+        }
+        out
+    }
+
+    #[test]
+    fn seal_slots_emits_contiguous_chunks_at_every_slot_boundary() {
+        for n in [
+            1,
+            MAX_CHUNK - 1,
+            MAX_CHUNK,
+            MAX_CHUNK + 1,
+            2 * MAX_CHUNK,
+            3 * MAX_CHUNK + 7,
+            4 * MAX_CHUNK,
+        ] {
+            let payload: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+            let mut buf = fill_slots(&payload);
+            let mut seal_nonce = [0u8; NONCE_LEN];
+            let wire = seal_slots(&aead(), &mut seal_nonce, &mut buf, n).unwrap();
+            let chunks = n.div_ceil(MAX_CHUNK);
+            assert_eq!(wire, n + chunks * (CHUNK_HDR + TAG_LEN), "n={n}");
+            let mut open_nonce = [0u8; NONCE_LEN];
+            assert_eq!(
+                open_wire(&mut buf[..wire], &mut open_nonce),
+                payload,
+                "n={n}"
+            );
+            assert_eq!(open_nonce, seal_nonce, "n={n}");
+        }
+    }
+
+    #[test]
+    fn seal_slots_with_nothing_read_emits_nothing() {
+        let mut buf = vec![0u8; CHUNK_SLOT];
+        let mut nonce = [0u8; NONCE_LEN];
+        assert_eq!(seal_slots(&aead(), &mut nonce, &mut buf, 0).unwrap(), 0);
+        assert_eq!(nonce, [0u8; NONCE_LEN]);
+    }
+
+    #[tokio::test]
+    async fn tcp_read_slots_preserves_order_across_partial_reads_and_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (client, accepted) = tokio::join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        let (mut u_read, _u_write) = accepted.unwrap().0.into_split();
+        let mut peer = client.unwrap();
+        let payload: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let writer = {
+            let payload = payload.clone();
+            tokio::spawn(async move {
+                for part in payload.chunks(70_001) {
+                    peer.write_all(part).await.unwrap();
+                    tokio::task::yield_now().await;
+                }
+                peer.shutdown().await.unwrap();
+            })
+        };
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 4 * CHUNK_SLOT];
+        loop {
+            let n = {
+                let mut bufs: Vec<_> = buf
+                    .chunks_mut(CHUNK_SLOT)
+                    .map(|slot| io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK]))
+                    .collect();
+                u_read.read_slots(&mut bufs).await.unwrap()
+            };
+            if n == 0 {
+                break;
+            }
+            assert!(n <= 4 * MAX_CHUNK);
+            let mut left = n;
+            for slot in buf.chunks(CHUNK_SLOT) {
+                let take = left.min(MAX_CHUNK);
+                got.extend_from_slice(&slot[CHUNK_HDR..CHUNK_HDR + take]);
+                left -= take;
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        writer.await.unwrap();
+        assert_eq!(got, payload);
+    }
 }

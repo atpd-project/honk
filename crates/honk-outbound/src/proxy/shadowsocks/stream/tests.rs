@@ -786,3 +786,107 @@ async fn carry_fast_path_decrypts_unaligned_chunks_and_detects_truncated_eof() {
     assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     server2.await.unwrap();
 }
+
+#[tokio::test]
+async fn ss2022_direct_decrypt_handles_fragmentation_zero_len_and_truncated_eof() {
+    let conf = CipherConf::for_method(METHOD).unwrap();
+    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let c2s_salt = vec![11u8; conf.salt_len];
+    let s2c_salt = vec![13u8; conf.salt_len];
+
+    // 1. Multi-chunk 64 KiB stream with an embedded zero-length chunk, delivered
+    // in fragmented slices (7 B to hit mid-length Pending, 10 KiB to hit
+    // mid-payload Pending, and full chunks to hit the zero-copy direct path).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (send_cipher, recv_cipher) = ciphers(&master, &c2s_salt, &s2c_salt);
+    let (_, peer_send) = ciphers(&master, &c2s_salt, &s2c_salt);
+    let chunk_size = u16::MAX as usize;
+    let expected: Vec<u8> = (0..(chunk_size * 3 + 777))
+        .map(|i| ((i * 29 + 7) % 251) as u8)
+        .collect();
+    let expected_server = expected.clone();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut nonce = vec![0u8; 12];
+        let mut wire = Vec::with_capacity(expected_server.len() + 512);
+        for (idx, chunk) in expected_server.chunks(chunk_size).enumerate() {
+            if idx == 1 {
+                // Valid zero-length chunk between payload chunks.
+                peer_send
+                    .seal_into(&nonce, &0u16.to_be_bytes(), &mut wire)
+                    .unwrap();
+                increment_nonce(&mut nonce);
+                peer_send.seal_into(&nonce, &[], &mut wire).unwrap();
+                increment_nonce(&mut nonce);
+            }
+            peer_send
+                .seal_into(&nonce, &(chunk.len() as u16).to_be_bytes(), &mut wire)
+                .unwrap();
+            increment_nonce(&mut nonce);
+            peer_send.seal_into(&nonce, chunk, &mut wire).unwrap();
+            increment_nonce(&mut nonce);
+        }
+        // Fragment first chunk across length + payload boundaries, then send bulk.
+        let mut off = 0usize;
+        for step in [7usize, 11, 500, 10_000, wire.len()] {
+            if off >= wire.len() {
+                break;
+            }
+            let end = (off + step).min(wire.len());
+            sock.write_all(&wire[off..end]).await.unwrap();
+            off = end;
+            tokio::task::yield_now().await;
+        }
+        sock.shutdown().await.unwrap();
+    });
+
+    let client = TcpStream::connect(addr).await.unwrap();
+    let mut stream = legacy_stream(client, send_cipher, recv_cipher);
+    stream.is_2022 = true;
+    let mut got = Vec::with_capacity(expected.len());
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = stream.read(&mut buf).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(got, expected);
+    server.await.unwrap();
+
+    // 2. Truncated EOF mid-length header and mid-payload must both return UnexpectedEof.
+    for truncate_at in [9usize, 18 + 500] {
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let (send2, recv2) = ciphers(&master, &c2s_salt, &s2c_salt);
+        let (_, peer_send2) = ciphers(&master, &c2s_salt, &s2c_salt);
+        let server2 = tokio::spawn(async move {
+            let (mut sock, _) = listener2.accept().await.unwrap();
+            let mut nonce = vec![0u8; 12];
+            let mut wire = Vec::new();
+            let payload = vec![0x42u8; 2048];
+            peer_send2
+                .seal_into(&nonce, &(payload.len() as u16).to_be_bytes(), &mut wire)
+                .unwrap();
+            increment_nonce(&mut nonce);
+            peer_send2.seal_into(&nonce, &payload, &mut wire).unwrap();
+            increment_nonce(&mut nonce);
+            sock.write_all(&wire[..truncate_at]).await.unwrap();
+            sock.shutdown().await.unwrap();
+        });
+
+        let client2 = TcpStream::connect(addr2).await.unwrap();
+        let mut stream2 = legacy_stream(client2, send2, recv2);
+        stream2.is_2022 = true;
+        let mut buf2 = vec![0u8; 256 * 1024];
+        let err = stream2.read(&mut buf2).await.unwrap_err();
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::UnexpectedEof,
+            "truncate_at={truncate_at}"
+        );
+        server2.await.unwrap();
+    }
+}

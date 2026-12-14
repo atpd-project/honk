@@ -281,6 +281,125 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             }
         }
 
+        #[cfg(not(windows))]
+        if self.is_2022
+            && self.plain_start == self.plain_end
+            && self.carry == 0
+            && self.recv_pending_len.is_none()
+            && out.remaining() >= 0xFFFF + self.tag_len()
+        {
+            // Zero-copy direct-decrypt fast path for SS-2022 on Unix (mirrors
+            // sing-shadowsocks Reader): read the 18-byte length chunk into a
+            // stack buffer, then read the exact payload+tag directly into the
+            // caller's buffer and decrypt in place at offset 0 — zero
+            // `copy_within`, zero carry save/restore, L2-resident 64 KiB set.
+            let this = self.as_mut().get_mut();
+            let tag_len = this.tag_len();
+            let len_field = 2 + tag_len;
+            loop {
+                let mut len_buf = [0u8; 18];
+                let mut len_filled = 0usize;
+                while len_filled < len_field {
+                    let read_half = this.read_half.as_mut().expect("prologue completed");
+                    let mut rb = ReadBuf::new(&mut len_buf[len_filled..len_field]);
+                    match Pin::new(read_half).poll_read(cx, &mut rb) {
+                        Poll::Ready(Ok(())) => {
+                            let n = rb.filled().len();
+                            if n == 0 {
+                                if len_filled > 0 {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::UnexpectedEof,
+                                        "ss stream closed mid-chunk",
+                                    )));
+                                }
+                                return Poll::Ready(Ok(()));
+                            }
+                            len_filled += n;
+                        }
+                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Pending => {
+                            if len_filled > 0 {
+                                this.ensure_recv_buf(len_filled);
+                                this.recv_buf[..len_filled].copy_from_slice(&len_buf[..len_filled]);
+                                this.carry = len_filled;
+                            }
+                            return Poll::Pending;
+                        }
+                    }
+                }
+                let cipher = this.recv_cipher.as_ref().expect("prologue completed");
+                cipher
+                    .open_in_place(&this.recv_nonce, &mut len_buf[..len_field])
+                    .map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            crate::proxy::NodeFailure(anyhow::anyhow!(
+                                "decrypt length failed: {:?}",
+                                e
+                            )),
+                        )
+                    })?;
+                super::increment_nonce(&mut this.recv_nonce);
+                let len = u16::from_be_bytes([len_buf[0], len_buf[1]]) as usize;
+                let need = len + tag_len;
+
+                let dst = out.initialize_unfilled();
+                let mut filled = 0usize;
+                while filled < need {
+                    let read_half = this.read_half.as_mut().expect("prologue completed");
+                    let mut rb = ReadBuf::new(&mut dst[filled..need]);
+                    match Pin::new(read_half).poll_read(cx, &mut rb) {
+                        Poll::Ready(Ok(())) => {
+                            let n = rb.filled().len();
+                            if n == 0 {
+                                return Poll::Ready(Err(io::Error::new(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "ss stream closed mid-chunk",
+                                )));
+                            }
+                            filled += n;
+                        }
+                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Pending => {
+                            // Hand off to the staging path using the exact
+                            // `decrypt_chunks_in_place` invariant: `recv_buf`
+                            // holds the 18-byte length prefix followed by the
+                            // partial payload bytes, with `recv_pending_len`
+                            // recording the already-decrypted payload length.
+                            let carry = len_field + filled;
+                            this.ensure_recv_buf(carry);
+                            this.recv_buf[..len_field].copy_from_slice(&len_buf[..len_field]);
+                            if filled > 0 {
+                                this.recv_buf[len_field..carry].copy_from_slice(&dst[..filled]);
+                            }
+                            this.recv_pending_len = Some(len as u16);
+                            this.carry = carry;
+                            return Poll::Pending;
+                        }
+                    }
+                }
+                let cipher = this.recv_cipher.as_ref().expect("prologue completed");
+                cipher
+                    .open_in_place(&this.recv_nonce, &mut dst[..need])
+                    .map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            crate::proxy::NodeFailure(anyhow::anyhow!(
+                                "decrypt payload failed: {:?}",
+                                e
+                            )),
+                        )
+                    })?;
+                super::increment_nonce(&mut this.recv_nonce);
+                this.peer_authenticated = true;
+                this.observe_pressure();
+                if len > 0 {
+                    out.advance(len);
+                    return Poll::Ready(Ok(()));
+                }
+            }
+        }
+
         if self.plain_start == self.plain_end && self.carry < out.remaining() {
             // Fast path (steady state): prepend any carried tail and read the
             // next batch straight into the caller's buffer, decrypting in place

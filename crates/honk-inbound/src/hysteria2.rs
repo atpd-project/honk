@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::IoSlice;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -59,15 +60,13 @@ pub async fn spawn(
     let mut mtud = quinn::MtuDiscoveryConfig::default();
     mtud.upper_bound(1452);
     transport.mtu_discovery_config(Some(mtud));
-    transport.stream_receive_window((8 * 1024 * 1024u32).into());
-    transport.receive_window((20 * 1024 * 1024u32).into());
-    transport.send_window(32 * 1024 * 1024);
+    transport.stream_receive_window((2 * 1024 * 1024u32).into());
+    transport.receive_window((12 * 1024 * 1024u32).into());
+    transport.send_window(12 * 1024 * 1024);
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.datagram_send_buffer_size(2 * 1024 * 1024);
-    let mut cubic = quinn::congestion::CubicConfig::default();
-    cubic.initial_window(256 * 1024);
-    transport.congestion_controller_factory(Arc::new(cubic));
+    transport.congestion_controller_factory(Arc::new(quinn::congestion::CubicConfig::default()));
 
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::new(transport));
@@ -388,6 +387,59 @@ async fn handle_tcp_request(
     }
 }
 
+async fn write_all_chunks<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    chunks: &[Bytes],
+) -> std::io::Result<()> {
+    let mut idx = 0;
+    let mut off = 0;
+    while idx < chunks.len() {
+        while idx < chunks.len() && off == chunks[idx].len() {
+            idx += 1;
+            off = 0;
+        }
+        if idx >= chunks.len() {
+            break;
+        }
+        if writer.is_write_vectored() {
+            let mut slices = std::array::from_fn::<_, 32, _>(|_| IoSlice::new(&[]));
+            let mut count = 0;
+            slices[count] = IoSlice::new(&chunks[idx][off..]);
+            count += 1;
+            for chunk in &chunks[idx + 1..] {
+                if count == slices.len() {
+                    break;
+                }
+                if !chunk.is_empty() {
+                    slices[count] = IoSlice::new(chunk);
+                    count += 1;
+                }
+            }
+            let n = writer.write_vectored(&slices[..count]).await?;
+            if n == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            let mut rem = n;
+            while rem > 0 && idx < chunks.len() {
+                let avail = chunks[idx].len() - off;
+                if rem >= avail {
+                    rem -= avail;
+                    idx += 1;
+                    off = 0;
+                } else {
+                    off += rem;
+                    rem = 0;
+                }
+            }
+        } else {
+            writer.write_all(&chunks[idx][off..]).await?;
+            idx += 1;
+            off = 0;
+        }
+    }
+    Ok(())
+}
+
 async fn relay_quic_stream<R, W>(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
@@ -397,17 +449,13 @@ async fn relay_quic_stream<R, W>(
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
+    const MIN_U2C_BUF: usize = 32 * 1024;
+    const MAX_U2C_BUF: usize = 256 * 1024;
     let c2u = async move {
-        let mut buf = vec![0u8; 16 * 1024];
+        let mut chunks = [const { Bytes::new() }; 32];
         loop {
-            match recv.read(&mut buf).await {
-                Ok(Some(n)) => {
-                    u_write.write_all(&buf[..n]).await?;
-                    if n == buf.len() && buf.len() < 64 * 1024 {
-                        let next = (buf.len() * 2).min(64 * 1024);
-                        buf.resize(next, 0);
-                    }
-                }
+            match recv.read_chunks(&mut chunks).await {
+                Ok(Some(count)) => write_all_chunks(&mut u_write, &chunks[..count]).await?,
                 Ok(None) => break,
                 Err(e) => return Err(std::io::Error::other(e)),
             }
@@ -416,26 +464,29 @@ async fn relay_quic_stream<R, W>(
         Ok::<(), std::io::Error>(())
     };
     let u2c = async move {
-        let mut cap = 16 * 1024usize;
-        let mut buf = BytesMut::with_capacity(cap);
+        let mut cap = MIN_U2C_BUF;
+        let mut buf = BytesMut::new();
         loop {
-            buf.reserve(cap);
+            if buf.capacity() < cap {
+                buf = BytesMut::with_capacity(cap);
+            }
+            let read_cap = buf.capacity();
             let n = u_read.read_buf(&mut buf).await?;
             if n == 0 {
                 break;
+            }
+            if n == read_cap && cap < MAX_U2C_BUF {
+                cap = (cap * 2).min(MAX_U2C_BUF);
             }
             let chunk = buf.split().freeze();
             send.write_chunk(chunk)
                 .await
                 .map_err(std::io::Error::other)?;
-            if n >= cap && cap < 64 * 1024 {
-                cap = (cap * 2).min(64 * 1024);
-            }
         }
         let _ = send.finish();
         Ok::<(), std::io::Error>(())
     };
-    let _ = tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await;
+    let _ = tokio::try_join!(c2u, u2c);
 }
 
 fn parse_host_port(addr: &str) -> Option<TargetAddr> {
@@ -482,4 +533,77 @@ fn decode_single_udp_datagram(data: &[u8]) -> Option<(u32, TargetAddr, &[u8])> {
     let addr_str = std::str::from_utf8(&data[start..end]).ok()?;
     let target = parse_host_port(addr_str)?;
     Some((session_id, target, &data[end..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct PartialVectoredWriter {
+        out: Vec<u8>,
+        max_per_call: usize,
+    }
+
+    impl tokio::io::AsyncWrite for PartialVectoredWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let n = buf.len().min(self.max_per_call);
+            self.out.extend_from_slice(&buf[..n]);
+            Poll::Ready(Ok(n))
+        }
+
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            bufs: &[IoSlice<'_>],
+        ) -> Poll<std::io::Result<usize>> {
+            let mut rem = self.max_per_call;
+            let mut written = 0;
+            for slice in bufs {
+                assert!(!slice.is_empty());
+                if rem == 0 {
+                    break;
+                }
+                let take = slice.len().min(rem);
+                self.out.extend_from_slice(&slice[..take]);
+                written += take;
+                rem -= take;
+            }
+            Poll::Ready(Ok(written))
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            true
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn write_all_chunks_handles_partial_vectored_and_empty_chunks() {
+        let mut writer = PartialVectoredWriter {
+            out: Vec::new(),
+            max_per_call: 5,
+        };
+        let chunks = vec![
+            Bytes::new(),
+            Bytes::from_static(b"hello "),
+            Bytes::new(),
+            Bytes::from_static(b"world!"),
+            Bytes::new(),
+        ];
+        write_all_chunks(&mut writer, &chunks).await.unwrap();
+        assert_eq!(&writer.out, b"hello world!");
+    }
 }

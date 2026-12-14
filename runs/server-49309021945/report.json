@@ -1,0 +1,102 @@
+{
+  "commit": "a768250ca08a12aa57bcff4e45f632e22f5c5e2c",
+  "runner": {
+    "cpu": "AMD EPYC 9V45 96-Core Processor",
+    "cpu_short": "AMD EPYC 9V45",
+    "cores": 4,
+    "ram_gib": 15.6,
+    "os": "Linux",
+    "arch": "x86_64",
+    "tier": "unknown",
+    "image": "ubuntu26",
+    "runner_name": "GitHub Actions 1000011865"
+  },
+  "functional": [
+    {
+      "case": "mixed-http",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-socks5",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-reality-vision",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "routing-block",
+      "status": "PASS",
+      "detail": "domain(suffix: blocked.invalid) rejected"
+    },
+    {
+      "case": "vless-reality-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to fallback_dest"
+    },
+    {
+      "case": "shadowtls-v3-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to handshake_dest"
+    }
+  ],
+  "honk_server": [
+    {
+      "name": "vless-reality-vision",
+      "single_mbs": 1337.067540127683,
+      "single_min_mbs": 1012.6872945368615,
+      "single_max_mbs": 1453.622668445828,
+      "par4_mbs": 2568.2363339245835,
+      "par4_min_mbs": 2425.544960261586,
+      "par4_max_mbs": 2668.402351210452,
+      "p50_ms": 9.06956299999706,
+      "p95_ms": 1258.3591080000076,
+      "max_ms": 1465.134006999989,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.138,
+      "par4_cores_downloaders": 0.35,
+      "par4_cpu_ms_per_mb_client": 0.469,
+      "par4_cores_client": 1.2,
+      "par4_cpu_ms_per_mb_server": 0.5,
+      "par4_cores_server": 1.28,
+      "par4_cpu_ms_per_mb_harness": 0.0,
+      "par4_cores_harness": 0.0,
+      "par4_cpu_ms_per_mb_target": 0.125,
+      "par4_cores_target": 0.32
+    }
+  ],
+  "singbox_server": {
+    "vless-reality-vision": {
+      "name": "sing-box/vless-reality-vision",
+      "single_mbs": 902.4092607043344,
+      "single_min_mbs": 847.5482627093255,
+      "single_max_mbs": 968.9940966155559,
+      "par4_mbs": 1434.790991306084,
+      "par4_min_mbs": 1327.701334912168,
+      "par4_max_mbs": 1543.8695725478947,
+      "p50_ms": 20.679083999993964,
+      "p95_ms": 1047.5968110000053,
+      "max_ms": 1077.308156000015,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.276,
+      "par4_cores_downloaders": 0.39,
+      "par4_cpu_ms_per_mb_client": 1.094,
+      "par4_cores_client": 1.56,
+      "par4_cpu_ms_per_mb_server": 0.906,
+      "par4_cores_server": 1.29,
+      "par4_cpu_ms_per_mb_harness": 0.062,
+      "par4_cores_harness": 0.09,
+      "par4_cpu_ms_per_mb_target": 0.094,
+      "par4_cores_target": 0.13
+    }
+  },
+  "shoes_server": {}
+}

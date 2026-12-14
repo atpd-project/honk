@@ -225,11 +225,6 @@ async fn handle_tcp(
         src_addr,
     };
     let upstream = router.open_tcp(&meta, &target).await?;
-    let (mut up_r, mut up_w) = tokio::io::split(upstream);
-    if consumed < first_plain.len() {
-        up_w.write_all(&first_plain[consumed..]).await?;
-    }
-
     let mut tx_salt = [0u8; 32];
     rand::rng().fill(&mut tx_salt[..key_len]);
     let mut tx_subkey = [0u8; 32];
@@ -237,8 +232,64 @@ async fn handle_tcp(
     let tx_ctx = kind.new_ctx(&tx_subkey[..key_len])?;
     let mut tx_nonce = [0u8; NONCE_LEN];
 
+    let initial_payload = &first_plain[consumed..];
+    if (*upstream).as_any().is::<TcpStream>() {
+        let tcp = *upstream
+            .into_any()
+            .downcast::<TcpStream>()
+            .expect("checked TcpStream");
+        let (up_r, up_w) = tcp.into_split();
+        relay_ss_tcp(
+            stream,
+            up_r,
+            up_w,
+            initial_payload,
+            rx_ctx,
+            rx_nonce,
+            tx_ctx,
+            tx_nonce,
+            &tx_salt[..key_len],
+        )
+        .await
+    } else {
+        let (up_r, up_w) = tokio::io::split(upstream);
+        relay_ss_tcp(
+            stream,
+            up_r,
+            up_w,
+            initial_payload,
+            rx_ctx,
+            rx_nonce,
+            tx_ctx,
+            tx_nonce,
+            &tx_salt[..key_len],
+        )
+        .await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn relay_ss_tcp<R, W>(
+    stream: TcpStream,
+    mut up_r: R,
+    mut up_w: W,
+    initial_payload: &[u8],
+    rx_ctx: AeadCtx,
+    mut rx_nonce: [u8; NONCE_LEN],
+    tx_ctx: AeadCtx,
+    mut tx_nonce: [u8; NONCE_LEN],
+    tx_salt: &[u8],
+) -> io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    if !initial_payload.is_empty() {
+        up_w.write_all(initial_payload).await?;
+    }
+
     let (mut c_r, mut c_w) = stream.into_split();
-    c_w.write_all(&tx_salt[..key_len]).await?;
+    c_w.write_all(tx_salt).await?;
 
     let c2u = async move {
         let mut buf = Vec::with_capacity(16 * 1024);
@@ -278,7 +329,7 @@ async fn handle_tcp(
         let _ = c_w.shutdown().await;
         Ok::<(), io::Error>(())
     };
-    let _ = tokio::try_join!(c2u, u2c);
+    let _ = tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await;
     Ok(())
 }
 

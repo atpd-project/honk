@@ -220,6 +220,8 @@ jobs:
 
       - name: Run stress comparison suite
         if: steps.cloud-gate.outputs.skip != 'true'
+        env:
+          BENCH_PROTOCOLS: ${{ inputs.protocols }}
         run: |
           set -euo pipefail
           gvisor_flag=""
@@ -234,8 +236,8 @@ jobs:
             fi
           fi
           proto_flags=()
-          if [[ -n "${{ inputs.protocols }}" ]]; then
-            proto_flags=(--protocols "${{ inputs.protocols }}")
+          if [[ -n "$BENCH_PROTOCOLS" ]]; then
+            proto_flags=(--protocols "$BENCH_PROTOCOLS")
           fi
           python3 ci/stress-compare.py \
             --honk-bin "$PWD/target/release/honk-core" \

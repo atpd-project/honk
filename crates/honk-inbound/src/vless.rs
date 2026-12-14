@@ -1,15 +1,17 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, ready};
 
 use anyhow::Context as _;
 use boring::ssl::{SslAcceptor, SslFiletype, SslMethod};
 use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -105,7 +107,14 @@ pub async fn spawn(
                 let res = if let Some(rcfg) = reality_cfg {
                     match reality::accept(stream, &rcfg).await {
                         Ok(RealityAcceptResult::Authenticated(tls_stream)) => {
-                            handle_client(tls_stream, peer, &users, &name, router).await
+                            handle_client(
+                                crate::CoalescedRead::new(tls_stream),
+                                peer,
+                                &users,
+                                &name,
+                                router,
+                            )
+                            .await
                         }
                         Ok(RealityAcceptResult::FallbackHandled) => Ok(()),
                         Err(err) => Err(err),
@@ -121,7 +130,14 @@ pub async fn spawn(
                             {
                                 Ok(mut tls_stream) => {
                                     tls_stream.get_mut().finish_handshake();
-                                    handle_client(tls_stream, peer, &users, &name, router).await
+                                    handle_client(
+                                        crate::CoalescedRead::new(tls_stream),
+                                        peer,
+                                        &users,
+                                        &name,
+                                        router,
+                                    )
+                                    .await
                                 }
                                 Err(err) => {
                                     debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
@@ -217,6 +233,7 @@ where
                     upstream.write_all(&leftover).await?;
                 }
                 stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+                stream.flush().await?;
                 relay_bidirectional(stream, upstream, inbound_name).await;
                 Ok(())
             }
@@ -224,6 +241,7 @@ where
         CMD_UDP => {
             let udp = router.open_udp(&meta, &target).await?;
             reader.write_all(&[VLESS_VERSION, 0x00]).await?;
+            reader.flush().await?;
             let (mut reader, mut writer) = tokio::io::split(reader);
             let udp_recv = Arc::clone(&udp);
             let recv_task = tokio::spawn(async move {
@@ -239,6 +257,9 @@ where
                         break;
                     }
                     if writer.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    if writer.flush().await.is_err() {
                         break;
                     }
                 }
@@ -359,147 +380,760 @@ fn parse_addons_flow(addons: &[u8]) -> Option<String> {
 /// - Upstream -> Client: sends VLESS response `[0, 0]` + 16-byte UUID + a single
 ///   `VISION_CMD_END` padded frame carrying the first upstream chunk, then relays
 ///   remaining upstream bytes raw.
-async fn relay_vision<S>(
-    client: S,
+///
+/// Runs setup concurrently on `&mut client` and `&mut upstream` without `tokio::io::split`
+/// locking, then hands off straight to `copy_bidirectional_with_sizes` once both
+/// sides enter raw passthrough.
+async fn relay_vision<S, U>(
+    mut client: S,
     leftover: Vec<u8>,
-    upstream: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+    mut upstream: U,
     uuid: [u8; 16],
     inbound_name: &str,
 ) -> io::Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: AsyncRead + AsyncWrite + Unpin,
+    U: AsyncRead + AsyncWrite + Unpin,
 {
-    if (*upstream).as_any().is::<TcpStream>() {
-        let tcp = *upstream
-            .into_any()
-            .downcast::<TcpStream>()
-            .expect("checked TcpStream");
-        let (u_read, u_write) = tcp.into_split();
-        relay_vision_parts(client, leftover, u_read, u_write, uuid, inbound_name).await
-    } else {
-        let (u_read, u_write) = tokio::io::split(upstream);
-        relay_vision_parts(client, leftover, u_read, u_write, uuid, inbound_name).await
+    const RAW_BUF_SIZE: usize = 256 * 1024;
+
+    enum C2uState {
+        NeedUuid {
+            buf: [u8; 16],
+            filled: usize,
+        },
+        NeedHdr {
+            buf: [u8; 5],
+            filled: usize,
+        },
+        ForwardContent {
+            buf: Vec<u8>,
+            filled: usize,
+            total: usize,
+            written: usize,
+            cmd: u8,
+            pad_len: usize,
+        },
+        SkipPad {
+            rem: usize,
+            cmd: u8,
+        },
+        ForwardRawPrefix {
+            buf: [u8; 16],
+            pos: usize,
+        },
+        FlushLeftover,
+        Raw {
+            buf: Vec<u8>,
+            pos: usize,
+            cap: usize,
+            need_flush: bool,
+        },
+        Shutdown,
+        Done,
     }
-}
 
-async fn relay_vision_parts<S, R, W>(
-    client: S,
-    leftover: Vec<u8>,
-    mut u_read: R,
-    mut u_write: W,
-    uuid: [u8; 16],
-    inbound_name: &str,
-) -> io::Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let (mut c_read, mut c_write) = tokio::io::split(client);
+    enum U2cState {
+        ReadFirst,
+        WriteFirst {
+            frame: Vec<u8>,
+            pos: usize,
+            eof_after: bool,
+        },
+        FlushFirst {
+            eof_after: bool,
+        },
+        Raw {
+            buf: Vec<u8>,
+            pos: usize,
+            cap: usize,
+            need_flush: bool,
+        },
+        ShutdownClient,
+        Done,
+    }
 
-    let c2u = async move {
-        let mut init_cursor = io::Cursor::new(leftover);
-        let eof_in_header = {
-            let mut init_reader = AsyncReadExt::chain(&mut init_cursor, &mut c_read);
-            let mut first_block = true;
-            let mut content_buf = Vec::new();
-            let mut pad_buf = Vec::new();
-            let mut hit_eof = false;
+    enum VisionHandoff {
+        Bidi,
+        U2cOnly,
+        C2uOnly,
+        Done,
+    }
+
+    fn poll_read_c2u<S: AsyncRead + Unpin>(
+        leftover: &[u8],
+        leftover_off: &mut usize,
+        client: &mut S,
+        cx: &mut Context<'_>,
+        dst: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        if *leftover_off < leftover.len() {
+            let n = (leftover.len() - *leftover_off).min(dst.len());
+            dst[..n].copy_from_slice(&leftover[*leftover_off..*leftover_off + n]);
+            *leftover_off += n;
+            return Poll::Ready(Ok(n));
+        }
+        let mut rb = ReadBuf::new(dst);
+        ready!(Pin::new(client).poll_read(cx, &mut rb))?;
+        Poll::Ready(Ok(rb.filled().len()))
+    }
+
+    let mut leftover_off = 0usize;
+    let mut c2u = C2uState::NeedUuid {
+        buf: [0u8; 16],
+        filled: 0,
+    };
+    let mut u2c = U2cState::ReadFirst;
+    let mut first_buf = [0u8; 8192];
+    let mut pad_scratch = [0u8; 4096];
+    let mut c2u_content_buf = Vec::new();
+    let mut c2u_raw_buf = Vec::new();
+    let mut u2c_raw_buf = Vec::new();
+
+    let handoff = tokio::task::coop::unconstrained(std::future::poll_fn(|cx| {
+        loop {
+            if matches!(c2u, C2uState::Raw { pos, cap, .. } if pos == cap)
+                && matches!(u2c, U2cState::Raw { pos, cap, .. } if pos == cap)
+            {
+                if let C2uState::Raw { need_flush, .. } = &mut c2u
+                    && *need_flush
+                {
+                    ready!(Pin::new(&mut upstream).poll_flush(cx))?;
+                    *need_flush = false;
+                }
+                if let U2cState::Raw { need_flush, .. } = &mut u2c
+                    && *need_flush
+                {
+                    ready!(Pin::new(&mut client).poll_flush(cx))?;
+                    *need_flush = false;
+                }
+                return Poll::Ready(Ok::<VisionHandoff, io::Error>(VisionHandoff::Bidi));
+            }
+            if matches!(c2u, C2uState::Done)
+                && matches!(u2c, U2cState::Raw { pos, cap, .. } if pos == cap)
+            {
+                if let U2cState::Raw { need_flush, .. } = &mut u2c
+                    && *need_flush
+                {
+                    ready!(Pin::new(&mut client).poll_flush(cx))?;
+                    *need_flush = false;
+                }
+                return Poll::Ready(Ok(VisionHandoff::U2cOnly));
+            }
+            if matches!(u2c, U2cState::Done)
+                && matches!(c2u, C2uState::Raw { pos, cap, .. } if pos == cap)
+            {
+                if let C2uState::Raw { need_flush, .. } = &mut c2u
+                    && *need_flush
+                {
+                    ready!(Pin::new(&mut upstream).poll_flush(cx))?;
+                    *need_flush = false;
+                }
+                return Poll::Ready(Ok(VisionHandoff::C2uOnly));
+            }
+            if matches!(c2u, C2uState::Done) && matches!(u2c, U2cState::Done) {
+                return Poll::Ready(Ok(VisionHandoff::Done));
+            }
+
+            // Step u2c until it waits on I/O or reaches handoff/Done.
+            let mut u2c_pending = false;
             loop {
-                if first_block {
-                    let mut client_uuid = [0u8; 16];
-                    match init_reader.read_exact(&mut client_uuid).await {
-                        Ok(_) => {}
-                        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                            hit_eof = true;
+                match &mut u2c {
+                    U2cState::ReadFirst => {
+                        let mut rb = ReadBuf::new(&mut first_buf);
+                        match Pin::new(&mut upstream).poll_read(cx, &mut rb) {
+                            Poll::Pending => {
+                                u2c_pending = true;
+                                break;
+                            }
+                            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                            Poll::Ready(Ok(())) => {
+                                let n = rb.filled().len();
+                                let pad_len: usize = if n < 900 {
+                                    rand::rng().random_range(16..=64)
+                                } else {
+                                    0
+                                };
+                                let mut frame = Vec::with_capacity(2 + 16 + 5 + n + pad_len);
+                                frame.extend_from_slice(&[VLESS_VERSION, 0x00]);
+                                frame.extend_from_slice(&uuid);
+                                frame.push(VISION_CMD_END);
+                                frame.extend_from_slice(&(n as u16).to_be_bytes());
+                                frame.extend_from_slice(&(pad_len as u16).to_be_bytes());
+                                frame.extend_from_slice(&first_buf[..n]);
+                                if pad_len > 0 {
+                                    let start = frame.len();
+                                    frame.resize(start + pad_len, 0);
+                                    rand::rng().fill(&mut frame[start..]);
+                                }
+                                u2c = U2cState::WriteFirst {
+                                    frame,
+                                    pos: 0,
+                                    eof_after: n == 0,
+                                };
+                            }
+                        }
+                    }
+                    U2cState::WriteFirst {
+                        frame,
+                        pos,
+                        eof_after,
+                    } => {
+                        while *pos < frame.len() {
+                            match Pin::new(&mut client).poll_write(cx, &frame[*pos..]) {
+                                Poll::Pending => {
+                                    u2c_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::WriteZero,
+                                        "vision first response write returned 0",
+                                    )));
+                                }
+                                Poll::Ready(Ok(w)) => *pos += w,
+                            }
+                        }
+                        if u2c_pending {
                             break;
                         }
-                        Err(e) => return Err(e),
+                        u2c = U2cState::FlushFirst {
+                            eof_after: *eof_after,
+                        };
                     }
-                    if !constant_time_eq(&client_uuid, &uuid) {
-                        // Fallback: if peer did not send Vision UUID prefix, forward raw bytes.
-                        u_write.write_all(&client_uuid).await?;
-                        break;
+                    U2cState::FlushFirst { eof_after } => {
+                        match Pin::new(&mut client).poll_flush(cx) {
+                            Poll::Pending => {
+                                u2c_pending = true;
+                                break;
+                            }
+                            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                            Poll::Ready(Ok(())) => {
+                                if *eof_after {
+                                    u2c = U2cState::ShutdownClient;
+                                } else {
+                                    let mut buf = std::mem::take(&mut u2c_raw_buf);
+                                    let can_handoff = matches!(
+                                        c2u,
+                                        C2uState::Raw { pos, cap, .. } if pos == cap
+                                    ) || matches!(c2u, C2uState::Done);
+                                    if !can_handoff && buf.len() < RAW_BUF_SIZE {
+                                        buf.resize(RAW_BUF_SIZE, 0);
+                                    }
+                                    u2c = U2cState::Raw {
+                                        buf,
+                                        pos: 0,
+                                        cap: 0,
+                                        need_flush: false,
+                                    };
+                                    if can_handoff {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
-                    first_block = false;
-                }
-                let mut hdr = [0u8; 5];
-                match init_reader.read_exact(&mut hdr).await {
-                    Ok(_) => {}
-                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                        hit_eof = true;
-                        break;
+                    U2cState::Raw {
+                        buf,
+                        pos,
+                        cap,
+                        need_flush,
+                    } => {
+                        while *pos < *cap {
+                            match Pin::new(&mut client).poll_write(cx, &buf[*pos..*cap]) {
+                                Poll::Pending => {
+                                    u2c_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::WriteZero,
+                                        "vision raw client write returned 0",
+                                    )));
+                                }
+                                Poll::Ready(Ok(w)) => {
+                                    *pos += w;
+                                    *need_flush = true;
+                                }
+                            }
+                        }
+                        if u2c_pending {
+                            break;
+                        }
+                        if matches!(c2u, C2uState::Raw { pos: cp, cap: cc, .. } if cp == cc)
+                            || matches!(c2u, C2uState::Done)
+                        {
+                            if *need_flush {
+                                match Pin::new(&mut client).poll_flush(cx) {
+                                    Poll::Pending => {
+                                        u2c_pending = true;
+                                        break;
+                                    }
+                                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                    Poll::Ready(Ok(())) => *need_flush = false,
+                                }
+                            }
+                            u2c_raw_buf = std::mem::take(buf);
+                            break;
+                        }
+                        if buf.len() < RAW_BUF_SIZE {
+                            buf.resize(RAW_BUF_SIZE, 0);
+                        }
+                        let mut rb = ReadBuf::new(buf);
+                        match Pin::new(&mut upstream).poll_read(cx, &mut rb) {
+                            Poll::Pending => {
+                                if *need_flush && Pin::new(&mut client).poll_flush(cx).is_ready() {
+                                    *need_flush = false;
+                                }
+                                u2c_pending = true;
+                                break;
+                            }
+                            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                            Poll::Ready(Ok(())) => {
+                                let n = rb.filled().len();
+                                if n == 0 {
+                                    u2c_raw_buf = std::mem::take(buf);
+                                    u2c = U2cState::ShutdownClient;
+                                } else {
+                                    *pos = 0;
+                                    *cap = n;
+                                }
+                            }
+                        }
                     }
-                    Err(e) => return Err(e),
-                }
-                let cmd = hdr[0];
-                let content_len = u16::from_be_bytes([hdr[1], hdr[2]]) as usize;
-                let pad_len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
-                if content_len > 0 {
-                    content_buf.resize(content_len, 0);
-                    init_reader.read_exact(&mut content_buf).await?;
-                    u_write.write_all(&content_buf).await?;
-                }
-                if pad_len > 0 {
-                    pad_buf.resize(pad_len, 0);
-                    init_reader.read_exact(&mut pad_buf).await?;
-                }
-                match cmd {
-                    VISION_CMD_CONTINUE => continue,
-                    VISION_CMD_END | VISION_CMD_DIRECT => break,
-                    _ => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("unknown VLESS Vision padding command {cmd}"),
-                        ));
-                    }
+                    U2cState::ShutdownClient => match Pin::new(&mut client).poll_shutdown(cx) {
+                        Poll::Pending => {
+                            u2c_pending = true;
+                            break;
+                        }
+                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Ready(Ok(())) => {
+                            u2c = U2cState::Done;
+                            break;
+                        }
+                    },
+                    U2cState::Done => break,
                 }
             }
-            hit_eof
-        };
-        if eof_in_header {
-            return Ok(());
-        }
-        let pos = init_cursor.position() as usize;
-        let rem = init_cursor.into_inner();
-        if pos < rem.len() {
-            u_write.write_all(&rem[pos..]).await?;
-        }
-        let _ = copy_one_way(&mut c_read, &mut u_write).await;
-        let _ = u_write.shutdown().await;
-        Ok::<(), io::Error>(())
-    };
 
-    let u2c = async move {
-        let mut first_buf = vec![0u8; 8192];
-        let n = u_read.read(&mut first_buf).await?;
-        let pad_len: usize = if n < 900 {
-            let mut rng = rand::rng();
-            rng.random_range(16..=64)
-        } else {
-            0
-        };
-        let mut out = Vec::with_capacity(2 + 16 + 5 + n + pad_len);
-        out.extend_from_slice(&[VLESS_VERSION, 0x00]);
-        out.extend_from_slice(&uuid);
-        out.push(VISION_CMD_END);
-        out.extend_from_slice(&(n as u16).to_be_bytes());
-        out.extend_from_slice(&(pad_len as u16).to_be_bytes());
-        out.extend_from_slice(&first_buf[..n]);
-        if pad_len > 0 {
-            let start = out.len();
-            out.resize(start + pad_len, 0);
-            rand::rng().fill(&mut out[start..]);
-        }
-        c_write.write_all(&out).await?;
-        if n > 0 {
-            let _ = copy_one_way(&mut u_read, &mut c_write).await;
-        }
-        let _ = c_write.shutdown().await;
-        Ok::<(), io::Error>(())
-    };
+            // Re-check handoff immediately if u2c just reached Raw/Done.
+            if matches!(c2u, C2uState::Raw { pos, cap, .. } if pos == cap)
+                && matches!(u2c, U2cState::Raw { pos, cap, .. } if pos == cap)
+            {
+                continue;
+            }
+            if matches!(c2u, C2uState::Done)
+                && (matches!(u2c, U2cState::Raw { pos, cap, .. } if pos == cap)
+                    || matches!(u2c, U2cState::Done))
+            {
+                continue;
+            }
 
-    if let Err(err) = tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await {
+            // Step c2u until it waits on I/O or triggers handoff.
+            let mut c2u_pending = false;
+            loop {
+                match &mut c2u {
+                    C2uState::NeedUuid { buf, filled } => {
+                        let mut eof = false;
+                        while *filled < 16 {
+                            match poll_read_c2u(
+                                &leftover,
+                                &mut leftover_off,
+                                &mut client,
+                                cx,
+                                &mut buf[*filled..],
+                            ) {
+                                Poll::Pending => {
+                                    c2u_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    eof = true;
+                                    break;
+                                }
+                                Poll::Ready(Ok(n)) => *filled += n,
+                            }
+                        }
+                        if c2u_pending {
+                            break;
+                        }
+                        if eof {
+                            c2u = C2uState::Done;
+                            break;
+                        }
+                        if constant_time_eq(buf, &uuid) {
+                            c2u = C2uState::NeedHdr {
+                                buf: [0u8; 5],
+                                filled: 0,
+                            };
+                        } else {
+                            c2u = C2uState::ForwardRawPrefix { buf: *buf, pos: 0 };
+                        }
+                    }
+                    C2uState::ForwardRawPrefix { buf, pos } => {
+                        while *pos < buf.len() {
+                            match Pin::new(&mut upstream).poll_write(cx, &buf[*pos..]) {
+                                Poll::Pending => {
+                                    c2u_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::WriteZero,
+                                        "vision fallback write returned 0",
+                                    )));
+                                }
+                                Poll::Ready(Ok(w)) => *pos += w,
+                            }
+                        }
+                        if c2u_pending {
+                            break;
+                        }
+                        c2u = C2uState::FlushLeftover;
+                    }
+                    C2uState::NeedHdr { buf, filled } => {
+                        let mut eof = false;
+                        while *filled < 5 {
+                            match poll_read_c2u(
+                                &leftover,
+                                &mut leftover_off,
+                                &mut client,
+                                cx,
+                                &mut buf[*filled..],
+                            ) {
+                                Poll::Pending => {
+                                    c2u_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    eof = true;
+                                    break;
+                                }
+                                Poll::Ready(Ok(n)) => *filled += n,
+                            }
+                        }
+                        if c2u_pending {
+                            break;
+                        }
+                        if eof {
+                            c2u = C2uState::Done;
+                            break;
+                        }
+                        let cmd = buf[0];
+                        let content_len = u16::from_be_bytes([buf[1], buf[2]]) as usize;
+                        let pad_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+                        if content_len > 0 {
+                            let mut content = std::mem::take(&mut c2u_content_buf);
+                            content.resize(content_len, 0);
+                            c2u = C2uState::ForwardContent {
+                                buf: content,
+                                filled: 0,
+                                total: content_len,
+                                written: 0,
+                                cmd,
+                                pad_len,
+                            };
+                        } else if pad_len > 0 {
+                            c2u = C2uState::SkipPad { rem: pad_len, cmd };
+                        } else {
+                            match cmd {
+                                VISION_CMD_CONTINUE => {
+                                    c2u = C2uState::NeedHdr {
+                                        buf: [0u8; 5],
+                                        filled: 0,
+                                    };
+                                }
+                                VISION_CMD_END | VISION_CMD_DIRECT => {
+                                    c2u = C2uState::FlushLeftover;
+                                }
+                                _ => {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        format!("unknown VLESS Vision padding command {cmd}"),
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    C2uState::ForwardContent {
+                        buf,
+                        filled,
+                        total,
+                        written,
+                        cmd,
+                        pad_len,
+                    } => {
+                        while *filled < *total {
+                            match poll_read_c2u(
+                                &leftover,
+                                &mut leftover_off,
+                                &mut client,
+                                cx,
+                                &mut buf[*filled..*total],
+                            ) {
+                                Poll::Pending => {
+                                    c2u_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    return Poll::Ready(Err(io::Error::from(
+                                        io::ErrorKind::UnexpectedEof,
+                                    )));
+                                }
+                                Poll::Ready(Ok(n)) => *filled += n,
+                            }
+                        }
+                        if c2u_pending {
+                            break;
+                        }
+                        while *written < *total {
+                            match Pin::new(&mut upstream).poll_write(cx, &buf[*written..*total]) {
+                                Poll::Pending => {
+                                    c2u_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::WriteZero,
+                                        "vision content write returned 0",
+                                    )));
+                                }
+                                Poll::Ready(Ok(w)) => *written += w,
+                            }
+                        }
+                        if c2u_pending {
+                            break;
+                        }
+                        let cmd = *cmd;
+                        let pad_len = *pad_len;
+                        c2u_content_buf = std::mem::take(buf);
+                        if pad_len > 0 {
+                            c2u = C2uState::SkipPad { rem: pad_len, cmd };
+                        } else {
+                            match cmd {
+                                VISION_CMD_CONTINUE => {
+                                    c2u = C2uState::NeedHdr {
+                                        buf: [0u8; 5],
+                                        filled: 0,
+                                    };
+                                }
+                                VISION_CMD_END | VISION_CMD_DIRECT => {
+                                    c2u = C2uState::FlushLeftover;
+                                }
+                                _ => {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        format!("unknown VLESS Vision padding command {cmd}"),
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    C2uState::SkipPad { rem, cmd } => {
+                        while *rem > 0 {
+                            let take = (*rem).min(pad_scratch.len());
+                            match poll_read_c2u(
+                                &leftover,
+                                &mut leftover_off,
+                                &mut client,
+                                cx,
+                                &mut pad_scratch[..take],
+                            ) {
+                                Poll::Pending => {
+                                    c2u_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    return Poll::Ready(Err(io::Error::from(
+                                        io::ErrorKind::UnexpectedEof,
+                                    )));
+                                }
+                                Poll::Ready(Ok(n)) => *rem -= n,
+                            }
+                        }
+                        if c2u_pending {
+                            break;
+                        }
+                        let cmd = *cmd;
+                        match cmd {
+                            VISION_CMD_CONTINUE => {
+                                c2u = C2uState::NeedHdr {
+                                    buf: [0u8; 5],
+                                    filled: 0,
+                                };
+                            }
+                            VISION_CMD_END | VISION_CMD_DIRECT => {
+                                c2u = C2uState::FlushLeftover;
+                            }
+                            _ => {
+                                return Poll::Ready(Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    format!("unknown VLESS Vision padding command {cmd}"),
+                                )));
+                            }
+                        }
+                    }
+                    C2uState::FlushLeftover => {
+                        let mut need_flush = false;
+                        while leftover_off < leftover.len() {
+                            match Pin::new(&mut upstream).poll_write(cx, &leftover[leftover_off..])
+                            {
+                                Poll::Pending => {
+                                    c2u_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::WriteZero,
+                                        "vision leftover write returned 0",
+                                    )));
+                                }
+                                Poll::Ready(Ok(w)) => {
+                                    leftover_off += w;
+                                    need_flush = true;
+                                }
+                            }
+                        }
+                        if c2u_pending {
+                            break;
+                        }
+                        let mut buf = std::mem::take(&mut c2u_raw_buf);
+                        let can_handoff = matches!(
+                            u2c,
+                            U2cState::Raw { pos, cap, .. } if pos == cap
+                        ) || matches!(u2c, U2cState::Done);
+                        if !can_handoff && buf.len() < RAW_BUF_SIZE {
+                            buf.resize(RAW_BUF_SIZE, 0);
+                        }
+                        c2u = C2uState::Raw {
+                            buf,
+                            pos: 0,
+                            cap: 0,
+                            need_flush,
+                        };
+                        if can_handoff {
+                            break;
+                        }
+                    }
+                    C2uState::Raw {
+                        buf,
+                        pos,
+                        cap,
+                        need_flush,
+                    } => {
+                        while *pos < *cap {
+                            match Pin::new(&mut upstream).poll_write(cx, &buf[*pos..*cap]) {
+                                Poll::Pending => {
+                                    c2u_pending = true;
+                                    break;
+                                }
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(0)) => {
+                                    return Poll::Ready(Err(io::Error::new(
+                                        io::ErrorKind::WriteZero,
+                                        "vision raw write returned 0",
+                                    )));
+                                }
+                                Poll::Ready(Ok(w)) => {
+                                    *pos += w;
+                                    *need_flush = true;
+                                }
+                            }
+                        }
+                        if c2u_pending {
+                            break;
+                        }
+                        if matches!(u2c, U2cState::Raw { pos: up, cap: uc, .. } if up == uc)
+                            || matches!(u2c, U2cState::Done)
+                        {
+                            c2u_raw_buf = std::mem::take(buf);
+                            break;
+                        }
+                        if buf.len() < RAW_BUF_SIZE {
+                            buf.resize(RAW_BUF_SIZE, 0);
+                        }
+                        let mut rb = ReadBuf::new(buf);
+                        match Pin::new(&mut client).poll_read(cx, &mut rb) {
+                            Poll::Pending => {
+                                if *need_flush && Pin::new(&mut upstream).poll_flush(cx).is_ready()
+                                {
+                                    *need_flush = false;
+                                }
+                                c2u_pending = true;
+                                break;
+                            }
+                            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                            Poll::Ready(Ok(())) => {
+                                let n = rb.filled().len();
+                                if n == 0 {
+                                    c2u_raw_buf = std::mem::take(buf);
+                                    c2u = C2uState::Shutdown;
+                                } else {
+                                    *pos = 0;
+                                    *cap = n;
+                                }
+                            }
+                        }
+                    }
+                    C2uState::Shutdown => match Pin::new(&mut upstream).poll_shutdown(cx) {
+                        Poll::Pending => {
+                            c2u_pending = true;
+                            break;
+                        }
+                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Ready(Ok(())) => {
+                            c2u = C2uState::Done;
+                            break;
+                        }
+                    },
+                    C2uState::Done => break,
+                }
+            }
+
+            let ready_for_handoff = (matches!(c2u, C2uState::Raw { pos, cap, .. } if pos == cap)
+                && (matches!(u2c, U2cState::Raw { pos, cap, .. } if pos == cap)
+                    || matches!(u2c, U2cState::Done)))
+                || (matches!(c2u, C2uState::Done)
+                    && (matches!(u2c, U2cState::Raw { pos, cap, .. } if pos == cap)
+                        || matches!(u2c, U2cState::Done)));
+            if ready_for_handoff {
+                continue;
+            }
+            let u2c_stalled = u2c_pending || matches!(u2c, U2cState::Done);
+            let c2u_stalled = c2u_pending || matches!(c2u, C2uState::Done);
+            if u2c_stalled && c2u_stalled {
+                return Poll::Pending;
+            }
+        }
+    }))
+    .await;
+
+    let res = match handoff {
+        Ok(VisionHandoff::Bidi) => {
+            tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
+                &mut client,
+                &mut upstream,
+                RAW_BUF_SIZE,
+                RAW_BUF_SIZE,
+            ))
+            .await
+            .map(|_| ())
+        }
+        Ok(VisionHandoff::U2cOnly) => copy_one_way(&mut upstream, &mut client).await,
+        Ok(VisionHandoff::C2uOnly) => copy_one_way(&mut client, &mut upstream).await,
+        Ok(VisionHandoff::Done) => Ok(()),
+        Err(e) => Err(e),
+    };
+    if let Err(err) = res {
         debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
     }
     Ok(())
@@ -532,6 +1166,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+    stream.flush().await?;
     let (mut reader, writer) = tokio::io::split(stream);
     let writer = Arc::new(Mutex::new(writer));
     let mut sessions: HashMap<u16, (Arc<dyn PacketTransport>, JoinHandle<()>)> = HashMap::new();
@@ -612,6 +1247,9 @@ where
                             if w.write_all(&frame).await.is_err() {
                                 break;
                             }
+                            if w.flush().await.is_err() {
+                                break;
+                            }
                         }
                     });
                     sessions.insert(id, (udp, reply_task));
@@ -689,5 +1327,110 @@ mod tests {
         assert_eq!(got, data);
         relay.await.unwrap().unwrap();
         drop(writer.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn vision_relay_handles_streaming_upload_before_server_reply() {
+        let (mut client, server_client) = tokio::io::duplex(256 * 1024);
+        let (server_upstream, mut upstream) = tokio::io::duplex(256 * 1024);
+        let uuid = [0x11u8; 16];
+
+        let relay = tokio::spawn(async move {
+            relay_vision(server_client, Vec::new(), server_upstream, uuid, "test")
+                .await
+                .unwrap();
+        });
+
+        let payload: Vec<u8> = (0..120_000u32).map(|i| (i % 251) as u8).collect();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&uuid);
+        frame.push(VISION_CMD_END);
+        frame.extend_from_slice(&4u16.to_be_bytes());
+        frame.extend_from_slice(&3u16.to_be_bytes());
+        frame.extend_from_slice(&payload[..4]);
+        frame.extend_from_slice(&[0xaa; 3]);
+        frame.extend_from_slice(&payload[4..]);
+        client.write_all(&frame).await.unwrap();
+        client.flush().await.unwrap();
+
+        let mut uploaded = vec![0u8; payload.len()];
+        upstream.read_exact(&mut uploaded).await.unwrap();
+        assert_eq!(uploaded, payload);
+
+        let reply = b"vision-response-bytes";
+        upstream.write_all(reply).await.unwrap();
+        upstream.shutdown().await.unwrap();
+        client.shutdown().await.unwrap();
+
+        let mut resp_hdr = [0u8; 2 + 16 + 5];
+        client.read_exact(&mut resp_hdr).await.unwrap();
+        assert_eq!(&resp_hdr[..2], &[VLESS_VERSION, 0x00]);
+        assert_eq!(&resp_hdr[2..18], &uuid);
+        assert_eq!(resp_hdr[18], VISION_CMD_END);
+        let content_len = u16::from_be_bytes([resp_hdr[19], resp_hdr[20]]) as usize;
+        let pad_len = u16::from_be_bytes([resp_hdr[21], resp_hdr[22]]) as usize;
+        assert_eq!(content_len, reply.len());
+        let mut got_reply = vec![0u8; content_len + pad_len];
+        client.read_exact(&mut got_reply).await.unwrap();
+        assert_eq!(&got_reply[..content_len], reply);
+
+        relay.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vision_relay_streams_download_while_client_stays_in_continue() {
+        let (mut client, server_client) = tokio::io::duplex(256 * 1024);
+        let (server_upstream, mut upstream) = tokio::io::duplex(256 * 1024);
+        let uuid = [0x22u8; 16];
+
+        let relay = tokio::spawn(async move {
+            relay_vision(server_client, Vec::new(), server_upstream, uuid, "test")
+                .await
+                .unwrap();
+        });
+
+        let req = b"GET /blob HTTP/1.1\r\n\r\n";
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&uuid);
+        frame.push(VISION_CMD_CONTINUE);
+        frame.extend_from_slice(&(req.len() as u16).to_be_bytes());
+        frame.extend_from_slice(&4u16.to_be_bytes());
+        frame.extend_from_slice(req);
+        frame.extend_from_slice(&[0xbb; 4]);
+        client.write_all(&frame).await.unwrap();
+        client.flush().await.unwrap();
+
+        let mut got_req = vec![0u8; req.len()];
+        upstream.read_exact(&mut got_req).await.unwrap();
+        assert_eq!(&got_req, req);
+
+        // Client keeps waiting in VISION_CMD_CONTINUE without closing or sending END
+        // while upstream streams a large download and closes.
+        let download: Vec<u8> = (0..120_000u32).map(|i| (i % 251) as u8).collect();
+        let writer = tokio::spawn({
+            let download = download.clone();
+            async move {
+                upstream.write_all(&download).await.unwrap();
+                upstream.shutdown().await.unwrap();
+            }
+        });
+
+        let mut resp_hdr = [0u8; 2 + 16 + 5];
+        client.read_exact(&mut resp_hdr).await.unwrap();
+        assert_eq!(&resp_hdr[..2], &[VLESS_VERSION, 0x00]);
+        assert_eq!(&resp_hdr[2..18], &uuid);
+        assert_eq!(resp_hdr[18], VISION_CMD_END);
+        let first_len = u16::from_be_bytes([resp_hdr[19], resp_hdr[20]]) as usize;
+        let pad_len = u16::from_be_bytes([resp_hdr[21], resp_hdr[22]]) as usize;
+
+        let mut first_body = vec![0u8; first_len + pad_len];
+        client.read_exact(&mut first_body).await.unwrap();
+        let mut got = first_body[..first_len].to_vec();
+        client.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, download);
+
+        writer.await.unwrap();
+        client.shutdown().await.unwrap();
+        relay.await.unwrap();
     }
 }

@@ -268,14 +268,113 @@ async fn handle_tcp(
     }
 }
 
+/// Read and decrypt Shadowsocks AEAD/2022 chunks from `c_r` using a 256 KiB
+/// read buffer and coalescing decrypted plaintext up to 256 KiB per `up_w.write_all`.
+pub(crate) async fn relay_aead_c2u<R, W>(
+    mut c_r: R,
+    mut up_w: W,
+    rx_ctx: AeadCtx,
+    mut rx_nonce: [u8; NONCE_LEN],
+    len_mask: usize,
+    stop_on_zero: bool,
+) -> io::Result<()>
+where
+    R: AsyncReadExt + Unpin,
+    W: AsyncWriteExt + Unpin,
+{
+    const RX_CAP: usize = 256 * 1024;
+    const WRITE_COALESCE_CAP: usize = 256 * 1024;
+    let mut rx_buf = Vec::with_capacity(RX_CAP);
+    let mut plain_batch = Vec::with_capacity(WRITE_COALESCE_CAP);
+    let mut rx_pos = 0usize;
+    let mut pending_len: Option<usize> = None;
+
+    loop {
+        let mut eof = false;
+        let mut hit_batch_cap = false;
+        loop {
+            let avail = rx_buf.len() - rx_pos;
+            if let Some(payload_len) = pending_len {
+                let need = payload_len + TAG_LEN;
+                if avail < need {
+                    break;
+                }
+                let (ct, tag) = rx_buf[rx_pos..rx_pos + need].split_at_mut(payload_len);
+                rx_ctx.open_in_place(&rx_nonce, ct, tag, b"").map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "SS payload auth failed")
+                })?;
+                inc_nonce(&mut rx_nonce);
+                if payload_len > 0 {
+                    plain_batch.extend_from_slice(ct);
+                }
+                rx_pos += need;
+                pending_len = None;
+                if plain_batch.len() >= WRITE_COALESCE_CAP {
+                    hit_batch_cap = true;
+                    break;
+                }
+            } else {
+                let need = 2 + TAG_LEN;
+                if avail < need {
+                    break;
+                }
+                let (len_ct, len_tag) = rx_buf[rx_pos..rx_pos + need].split_at_mut(2);
+                rx_ctx
+                    .open_in_place(&rx_nonce, len_ct, len_tag, b"")
+                    .map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "SS len auth failed")
+                    })?;
+                inc_nonce(&mut rx_nonce);
+                let payload_len = (u16::from_be_bytes([len_ct[0], len_ct[1]]) as usize) & len_mask;
+                rx_pos += need;
+                if stop_on_zero && payload_len == 0 {
+                    eof = true;
+                    break;
+                }
+                pending_len = Some(payload_len);
+            }
+        }
+
+        if !plain_batch.is_empty() {
+            up_w.write_all(&plain_batch).await?;
+            plain_batch.clear();
+        }
+        if eof {
+            break;
+        }
+        if hit_batch_cap {
+            continue;
+        }
+        if rx_pos > 0 {
+            let rem = rx_buf.len() - rx_pos;
+            if rem > 0 {
+                rx_buf.copy_within(rx_pos.., 0);
+            }
+            rx_buf.truncate(rem);
+            rx_pos = 0;
+        }
+        if rx_buf.capacity() - rx_buf.len() < 64 * 1024 {
+            rx_buf.reserve(len_mask + 2 + 2 * TAG_LEN);
+        }
+        if c_r.read_buf(&mut rx_buf).await? == 0 {
+            if rx_buf.is_empty() && pending_len.is_none() {
+                break;
+            }
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+    }
+    let _ = up_w.shutdown().await;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn relay_ss_tcp<R, W>(
     stream: TcpStream,
     mut up_r: R,
-    mut up_w: W,
+    up_w: W,
     initial_payload: &[u8],
     rx_ctx: AeadCtx,
-    mut rx_nonce: [u8; NONCE_LEN],
+    rx_nonce: [u8; NONCE_LEN],
     tx_ctx: AeadCtx,
     mut tx_nonce: [u8; NONCE_LEN],
     tx_salt: &[u8],
@@ -284,21 +383,15 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
+    let mut up_w = up_w;
     if !initial_payload.is_empty() {
         up_w.write_all(initial_payload).await?;
     }
 
-    let (mut c_r, mut c_w) = stream.into_split();
+    let (c_r, mut c_w) = stream.into_split();
     c_w.write_all(tx_salt).await?;
 
-    let c2u = async move {
-        let mut buf = Vec::with_capacity(16 * 1024);
-        while read_aead_chunk(&mut c_r, &rx_ctx, &mut rx_nonce, &mut buf).await? {
-            up_w.write_all(&buf).await?;
-        }
-        let _ = up_w.shutdown().await;
-        Ok::<(), io::Error>(())
-    };
+    let c2u = relay_aead_c2u(c_r, up_w, rx_ctx, rx_nonce, MAX_CHUNK, true);
     let u2c = async move {
         const MAX_BATCH_CHUNKS: usize = 16;
         let max_read = MAX_BATCH_CHUNKS * MAX_CHUNK;
@@ -452,5 +545,42 @@ async fn run_udp(
         };
 
         let _ = transport.send_packet(payload).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn relay_aead_c2u_coalesces_chunks_and_stops_on_zero_chunk() {
+        let key = [0x42u8; 16];
+        let tx_ctx = CipherKind::Aes128Gcm.new_ctx(&key).unwrap();
+        let rx_ctx = CipherKind::Aes128Gcm.new_ctx(&key).unwrap();
+        let mut tx_nonce = [0u8; NONCE_LEN];
+        let rx_nonce = [0u8; NONCE_LEN];
+
+        let (mut client, server) = tokio::io::duplex(256 * 1024);
+        let (sink_w, mut sink_r) = tokio::io::duplex(256 * 1024);
+
+        let payload: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
+        let mut scratch = vec![0u8; payload.len() + 3 * (2 + 2 * TAG_LEN)];
+        write_aead_chunk(&mut client, &tx_ctx, &mut tx_nonce, &payload, &mut scratch)
+            .await
+            .unwrap();
+        // Zero-length chunk terminates SS AEAD stream.
+        let mut zero_len = [0u8; 2 + TAG_LEN];
+        let (z_pt, z_tag) = zero_len.split_at_mut(2);
+        tx_ctx.seal_in_place(&tx_nonce, z_pt, z_tag, b"").unwrap();
+        client.write_all(&zero_len).await.unwrap();
+        drop(client);
+
+        relay_aead_c2u(server, sink_w, rx_ctx, rx_nonce, MAX_CHUNK, true)
+            .await
+            .unwrap();
+
+        let mut got = Vec::new();
+        sink_r.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, payload);
     }
 }

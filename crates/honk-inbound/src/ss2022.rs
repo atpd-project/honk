@@ -331,7 +331,7 @@ async fn relay_ss2022_tcp<R, W>(
     mut u_write: W,
     initial_payload: &[u8],
     req_aead: AeadCtx,
-    mut req_nonce: [u8; NONCE_LEN],
+    req_nonce: [u8; NONCE_LEN],
     resp_aead: AeadCtx,
     server_salt: Vec<u8>,
     client_salt: Vec<u8>,
@@ -345,45 +345,9 @@ where
         u_write.write_all(initial_payload).await?;
     }
 
-    let (mut c_read, mut c_write) = stream.into_split();
+    let (c_r, mut c_write) = stream.into_split();
 
-    let c2u = async move {
-        let mut len_buf = [0u8; 2 + TAG_LEN];
-        let mut enc_buf = Vec::new();
-        loop {
-            match c_read.read_exact(&mut len_buf).await {
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(e),
-            }
-            let (l_ct, l_tag) = len_buf.split_at_mut(2);
-            req_aead
-                .open_in_place(&req_nonce, l_ct, l_tag, b"")
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "AEAD decryption failed")
-                })?;
-            increment_nonce(&mut req_nonce);
-            let chunk_len = u16::from_be_bytes([l_ct[0], l_ct[1]]) as usize;
-            if enc_buf.len() < chunk_len + TAG_LEN {
-                enc_buf.resize(chunk_len + TAG_LEN, 0);
-            }
-            c_read
-                .read_exact(&mut enc_buf[..chunk_len + TAG_LEN])
-                .await?;
-            let (p_ct, p_tag) = enc_buf[..chunk_len + TAG_LEN].split_at_mut(chunk_len);
-            req_aead
-                .open_in_place(&req_nonce, p_ct, p_tag, b"")
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "AEAD decryption failed")
-                })?;
-            increment_nonce(&mut req_nonce);
-            if chunk_len > 0 {
-                u_write.write_all(p_ct).await?;
-            }
-        }
-        let _ = u_write.shutdown().await;
-        Ok::<(), io::Error>(())
-    };
+    let c2u = crate::ss::relay_aead_c2u(c_r, u_write, req_aead, req_nonce, MAX_CHUNK, false);
 
     let u2c = async move {
         let mut resp_nonce = [0u8; NONCE_LEN];

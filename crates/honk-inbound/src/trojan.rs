@@ -81,8 +81,14 @@ pub async fn spawn(
                 {
                     Ok(mut tls_stream) => {
                         tls_stream.get_mut().finish_handshake();
-                        if let Err(err) =
-                            handle_client(tls_stream, peer, &user_hashes, &name, router).await
+                        if let Err(err) = handle_client(
+                            crate::CoalescedRead::new(tls_stream),
+                            peer,
+                            &user_hashes,
+                            &name,
+                            router,
+                        )
+                        .await
                         {
                             debug!(inbound = %name, %peer, error = %err, "trojan client ended");
                         }
@@ -189,7 +195,7 @@ where
                     frame.extend_from_slice(&len.to_be_bytes());
                     frame.extend_from_slice(b"\r\n");
                     frame.extend_from_slice(&buf[..n]);
-                    if writer.write_all(&frame).await.is_err() {
+                    if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() {
                         break;
                     }
                 }

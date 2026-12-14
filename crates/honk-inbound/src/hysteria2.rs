@@ -453,6 +453,7 @@ async fn relay_quic_stream<R, W>(
 {
     const MIN_U2C_BUF: usize = 32 * 1024;
     const MAX_U2C_BUF: usize = 256 * 1024;
+    const SLAB_U2C_BUF: usize = 1024 * 1024;
     let c2u = async move {
         let mut chunks = [const { Bytes::new() }; 32];
         loop {
@@ -470,7 +471,12 @@ async fn relay_quic_stream<R, W>(
         let mut buf = BytesMut::new();
         loop {
             if buf.capacity() < cap {
-                buf = BytesMut::with_capacity(cap);
+                let alloc_cap = if cap == MAX_U2C_BUF {
+                    SLAB_U2C_BUF
+                } else {
+                    cap
+                };
+                buf = BytesMut::with_capacity(alloc_cap);
             }
             let read_cap = buf.capacity();
             let n = u_read.read_buf(&mut buf).await?;

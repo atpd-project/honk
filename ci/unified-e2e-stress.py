@@ -166,7 +166,8 @@ def gen_tls_and_x25519(workdir: str):
             "-subj",
             "/CN=localhost",
             "-addext",
-            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1,"
+            + ",".join(f"DNS:reality-pad-{i:02d}.localhost" for i in range(16)),
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -384,7 +385,7 @@ def run_singbox_control_group(
 ):
     """Run an identical server-side control group using `sing-box` on ports 22002..22012."""
     sb_cfg = {
-        "log": {"level": "error"},
+        "log": {"level": "warn"},
         "inbounds": [
             {
                 "type": "shadowsocks",
@@ -525,7 +526,7 @@ def run_singbox_control_group(
         ]
 
         sb_client_cfg = {
-            "log": {"level": "error"},
+            "log": {"level": "warn"},
             "inbounds": [
                 {
                     "type": "mixed",
@@ -672,6 +673,17 @@ def run_singbox_control_group(
                     )
             except Exception as exc:
                 print(f"[bench-singbox] WARN {name} failed: {exc}", flush=True)
+                sb_log.flush()
+                with open(os.path.join(workdir, "singbox_server.log")) as f:
+                    srv_tail = f.read()[-1500:]
+                if srv_tail.strip():
+                    print(f"--- singbox_server.log ({name}) ---\n{srv_tail}", flush=True)
+                if sb_client_log is not None:
+                    sb_client_log.flush()
+                    with open(os.path.join(workdir, "singbox_client.log")) as f:
+                        cli_tail = f.read()[-1500:]
+                    if cli_tail.strip():
+                        print(f"--- singbox_client.log ({name}) ---\n{cli_tail}", flush=True)
         return results
     except Exception as exc:
         sb_log.flush()

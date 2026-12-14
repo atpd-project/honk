@@ -319,6 +319,118 @@ where
     }
 }
 
+/// Multi-record read coalescer for framed transports such as `tokio_boring::SslStream`
+/// whose `poll_read` yields at most one TLS record (<=16 KiB) per call.
+///
+/// Only loops when a full 16 KiB record is returned so small HTTP keep-alive
+/// requests never pay an extra `WouldBlock` poll.
+pub(crate) struct CoalescedRead<S> {
+    inner: S,
+    pending_err: Option<io::Error>,
+    eof: bool,
+}
+
+impl<S> CoalescedRead<S> {
+    pub(crate) fn new(inner: S) -> Self {
+        Self {
+            inner,
+            pending_err: None,
+            eof: false,
+        }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CoalescedRead<S> {
+    #[inline]
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        use std::task::Poll;
+
+        let this = self.as_mut().get_mut();
+        if let Some(err) = this.pending_err.take() {
+            return Poll::Ready(Err(err));
+        }
+        if this.eof || buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let mut copied = false;
+        loop {
+            let before = buf.filled().len();
+            match std::pin::Pin::new(&mut this.inner).poll_read(cx, buf) {
+                Poll::Pending => {
+                    return if copied {
+                        Poll::Ready(Ok(()))
+                    } else {
+                        Poll::Pending
+                    };
+                }
+                Poll::Ready(Err(e)) => {
+                    if copied {
+                        this.pending_err = Some(e);
+                        return Poll::Ready(Ok(()));
+                    }
+                    return Poll::Ready(Err(e));
+                }
+                Poll::Ready(Ok(())) => {
+                    let n = buf.filled().len() - before;
+                    if n == 0 {
+                        this.eof = true;
+                        return Poll::Ready(Ok(()));
+                    }
+                    copied = true;
+                    if n < 16 * 1024 || buf.remaining() == 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for CoalescedRead<S> {
+    #[inline]
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    #[inline]
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    #[inline]
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+}
+
 /// Handshake-only 4 KiB read-ahead wrapper for `tokio_boring::accept`.
 ///
 /// BoringSSL ignores `SSL_CTX_set_read_ahead` (a stub returning 1) and reads
@@ -605,6 +717,52 @@ mod handshake_buffer_tests {
         let mut post = Vec::new();
         stream.read_to_end(&mut post).await.unwrap();
         assert_eq!(&post, b"after-handshake");
+    }
+
+    #[tokio::test]
+    async fn coalesced_read_merges_full_records_and_stops_on_short_reads() {
+        use tokio::io::AsyncReadExt;
+
+        struct ReadyThenErr {
+            step: usize,
+        }
+
+        impl AsyncRead for ReadyThenErr {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                self.step += 1;
+                match self.step {
+                    1 => {
+                        buf.put_slice(&vec![0xaa; 16 * 1024]);
+                        Poll::Ready(Ok(()))
+                    }
+                    2 => {
+                        buf.put_slice(&vec![0xbb; 16 * 1024]);
+                        Poll::Ready(Ok(()))
+                    }
+                    3 => Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, "boom"))),
+                    4 => {
+                        buf.put_slice(b"short");
+                        Poll::Ready(Ok(()))
+                    }
+                    _ => panic!("short read should not trigger an extra poll"),
+                }
+            }
+        }
+
+        let mut reader = CoalescedRead::new(ReadyThenErr { step: 0 });
+        let mut out = vec![0u8; 64 * 1024];
+        let n = reader.read(&mut out).await.unwrap();
+        assert_eq!(n, 32 * 1024);
+        assert!(out[..16 * 1024].iter().all(|&b| b == 0xaa));
+        assert!(out[16 * 1024..32 * 1024].iter().all(|&b| b == 0xbb));
+        let err = reader.read(&mut out).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let short = reader.read(&mut out).await.unwrap();
+        assert_eq!(&out[..short], b"short");
     }
 }
 

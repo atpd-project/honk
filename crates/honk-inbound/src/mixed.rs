@@ -9,7 +9,7 @@ use base64::Engine as _;
 use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -21,7 +21,7 @@ pub async fn spawn(
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let listener = TcpListener::bind(listen).await?;
+    let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
     let creds = cfg
         .username

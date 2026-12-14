@@ -144,6 +144,34 @@ impl Drop for InboundServer {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+pub(crate) async fn bind_tcp_listener(
+    listen: std::net::SocketAddr,
+) -> io::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind(listen).await
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn bind_tcp_listener(
+    listen: std::net::SocketAddr,
+) -> io::Result<tokio::net::TcpListener> {
+    let domain = if listen.is_ipv6() {
+        socket2::Domain::IPV6
+    } else {
+        socket2::Domain::IPV4
+    };
+    let sock = socket2::Socket::new(domain, socket2::Type::STREAM, None)?;
+    // Set SO_RCVBUF before listen() so accepted loopback sockets inherit a
+    // larger TCP receive window during the 3-way handshake, avoiding 64 KiB
+    // AFD stalls on single-stream bulk transfers without disabling dynamic send
+    // buffering (SO_SNDBUF stays untouched).
+    let _ = sock.set_recv_buffer_size(512 * 1024);
+    sock.set_nonblocking(true)?;
+    sock.bind(&listen.into())?;
+    sock.listen(1024)?;
+    tokio::net::TcpListener::from_std(sock.into())
+}
+
 #[cfg(target_os = "linux")]
 async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
     splice::relay_tcp_splice(a, b, label).await;

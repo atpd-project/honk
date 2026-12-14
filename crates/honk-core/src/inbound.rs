@@ -12,7 +12,7 @@ use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, UdpSocketTransport};
 use honk_outbound::runtime::EphemeralRuntimeGuard;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::UdpSocket;
 
 use crate::download_route::{Route, SharedOutbounds};
 
@@ -96,13 +96,39 @@ impl InboundRouter for CoreInboundRouter {
                 "blocked by routing rule",
             )),
             Route::Direct { .. } => {
+                #[cfg(not(target_os = "windows"))]
+                let stream = {
+                    let stream = match target {
+                        TargetAddr::Ip(addr) => tokio::net::TcpStream::connect(*addr).await?,
+                        TargetAddr::Domain(domain, p) => {
+                            tokio::net::TcpStream::connect((domain.as_str(), *p)).await?
+                        }
+                    };
+                    let _ = stream.set_nodelay(true);
+                    stream
+                };
+                #[cfg(target_os = "windows")]
                 let stream = match target {
-                    TargetAddr::Ip(addr) => TcpStream::connect(*addr).await?,
+                    TargetAddr::Ip(addr) => {
+                        honk_outbound::util::connect_marked_addr(
+                            *addr,
+                            None,
+                            Duration::from_secs(10),
+                        )
+                        .await?
+                    }
                     TargetAddr::Domain(domain, p) => {
-                        TcpStream::connect((domain.as_str(), *p)).await?
+                        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), *p))
+                            .await?
+                            .collect();
+                        honk_outbound::util::connect_marked_resolved(
+                            &addrs,
+                            None,
+                            Duration::from_secs(10),
+                        )
+                        .await?
                     }
                 };
-                let _ = stream.set_nodelay(true);
                 Ok(Box::new(stream))
             }
             Route::Proxy { proxy, .. } => {

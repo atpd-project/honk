@@ -17,6 +17,7 @@ import ctypes
 import hashlib
 import http.server
 import json
+import multiprocessing
 import os
 import platform
 import re
@@ -191,6 +192,20 @@ def download_blob_bytes(proxy_port: int, target_port: int, mb: int) -> int:
 STREAM_RUNS = 5
 
 
+def serve_target(port_queue) -> None:
+    """Target HTTP server in its own process, so it never shares a GIL with the clients."""
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    port_queue.put(srv.server_address[1])
+    srv.serve_forever()
+
+
+def par4_download(proxy_port: int, target_port: int, mb: int) -> tuple[int, float]:
+    """One 4-stream download in a pool worker; returns bytes and the worker's CPU ms."""
+    cpu0 = time.process_time()
+    n = download_blob_bytes(proxy_port, target_port, mb)
+    return n, (time.process_time() - cpu0) * 1000.0
+
+
 def rate_cell(res: dict[str, float], prefix: str) -> str:
     return f"{res[f'{prefix}_mbs']:.1f} MB/s ({res[f'{prefix}_min_mbs']:.0f}–{res[f'{prefix}_max_mbs']:.0f})"
 
@@ -280,6 +295,7 @@ def bench_protocol(
     mb: int,
     ping_iters: int = 24,
     cpu_pids: dict[str, int] | None = None,
+    pool=None,
 ) -> dict[str, float]:
     # Warm-up
     _ = http_get_via_socks5(proxy_port, target_port, "/ping")
@@ -303,19 +319,28 @@ def bench_protocol(
     par4s: list[float] = []
     par4_bytes = 0
     par4_wall_s = 0.0
+    downloader_cpu_ms = 0.0
     cpu0 = {role: process_cpu_ms(pid) for role, pid in (cpu_pids or {}).items()}
     for _ in range(STREAM_RUNS):
-        errors: list[BaseException] = []
-        totals = [0] * 4
-        t2 = time.perf_counter()
-        threads = [threading.Thread(target=par4_worker, args=(i, totals, errors)) for i in range(4)]
-        for th in threads:
-            th.start()
-        for th in threads:
-            th.join()
-        t3 = time.perf_counter()
-        if errors:
-            raise errors[0]
+        if pool is not None:
+            # One process per stream, so the clients do not share a GIL.
+            t2 = time.perf_counter()
+            done = pool.starmap(par4_download, [(proxy_port, target_port, mb)] * 4)
+            t3 = time.perf_counter()
+            totals = [n for n, _ in done]
+            downloader_cpu_ms += sum(cpu for _, cpu in done)
+        else:
+            errors: list[BaseException] = []
+            totals = [0] * 4
+            t2 = time.perf_counter()
+            threads = [threading.Thread(target=par4_worker, args=(i, totals, errors)) for i in range(4)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            t3 = time.perf_counter()
+            if errors:
+                raise errors[0]
         par4s.append((sum(totals) / (1024 * 1024)) / max(t3 - t2, 1e-6))
         par4_bytes += sum(totals)
         par4_wall_s += t3 - t2
@@ -327,6 +352,9 @@ def bench_protocol(
         if cpu0[role] is not None and cpu1 is not None and par4_bytes:
             par4_cpu[f"par4_cpu_ms_per_mb_{role}"] = round((cpu1 - cpu0[role]) / (par4_bytes / (1024 * 1024)), 3)
             par4_cpu[f"par4_cores_{role}"] = round((cpu1 - cpu0[role]) / (par4_wall_s * 1000.0), 2)
+    if pool is not None and par4_bytes:
+        par4_cpu["par4_cpu_ms_per_mb_downloaders"] = round(downloader_cpu_ms / (par4_bytes / (1024 * 1024)), 3)
+        par4_cpu["par4_cores_downloaders"] = round(downloader_cpu_ms / (par4_wall_s * 1000.0), 2)
 
     # p50 latency (ms), split at the SOCKS5 reply: both clients reply after the
     # outbound dial, so `connect` holds the client dial and server accept.
@@ -484,7 +512,7 @@ def process_cpu_ms(pid: int) -> float | None:
 
 
 def print_par4_cpu(impl: str, name: str, res: dict[str, float]) -> None:
-    roles = [r for r in ("client", "server", "harness") if f"par4_cpu_ms_per_mb_{r}" in res]
+    roles = [r for r in ("client", "server", "target", "downloaders", "harness") if f"par4_cpu_ms_per_mb_{r}" in res]
     if roles:
         cells = ", ".join(
             f"{r}={res[f'par4_cpu_ms_per_mb_{r}']:.3f} ms ({res[f'par4_cores_{r}']:.2f} cores)" for r in roles
@@ -525,6 +553,8 @@ def run_singbox_suite(
     http_port: int,
     mb: int,
     tls_diag: dict[str, dict[str, float]],
+    pool,
+    harness_pids: dict[str, int],
 ) -> dict[str, dict[str, float]]:
     sb_srv_cfg = os.path.join(td, "sb_server.json")
     with open(sb_srv_cfg, "w", encoding="utf-8") as f:
@@ -753,7 +783,8 @@ def run_singbox_suite(
             try:
                 wait_port(cport, timeout=15.0)
                 res = bench_protocol(
-                    cport, http_port, mb, cpu_pids={"client": cproc.pid, "server": procs[0].pid, "harness": os.getpid()}
+                    cport, http_port, mb, cpu_pids={"client": cproc.pid, "server": procs[0].pid, **harness_pids},
+                    pool=pool,
                 )
                 results[name] = res
                 print_par4_cpu("sing-box", name, res)
@@ -856,9 +887,12 @@ def main() -> int:
     ap.add_argument("--json-out", default="", help="Optional JSON report output path")
     args = ap.parse_args()
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
-    http_port = srv.server_address[1]
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port_queue = multiprocessing.Queue()
+    target_proc = multiprocessing.Process(target=serve_target, args=(port_queue,), daemon=True)
+    target_proc.start()
+    http_port = port_queue.get(timeout=30)
+    harness_pids = {"target": target_proc.pid, "harness": os.getpid()}
+    pool = multiprocessing.Pool(4)
 
     functional: list[dict[str, str]] = []
     honk_bench: dict[str, dict[str, float]] = {}
@@ -1036,7 +1070,8 @@ routing {{
                         cport,
                         http_port,
                         args.bytes_mb,
-                        cpu_pids={"client": cproc.pid, "server": srv_procs[0].pid, "harness": os.getpid()},
+                        cpu_pids={"client": cproc.pid, "server": srv_procs[0].pid, **harness_pids},
+                        pool=pool,
                     )
                     honk_bench[name] = res
                     print_par4_cpu("honk", name, res)
@@ -1056,9 +1091,14 @@ routing {{
             sb_size_mib = round(os.path.getsize(args.sing_box) / (1024 * 1024), 2)
             out = subprocess.run([args.sing_box, "version"], text=True, capture_output=True, check=False)
             sb_version = out.stdout.splitlines()[0].strip() if out.stdout else ""
-            sb_bench = run_singbox_suite(args.sing_box, td, cert_path, key_path, http_port, args.bytes_mb, tls_diag)
+            sb_bench = run_singbox_suite(
+                args.sing_box, td, cert_path, key_path, http_port, args.bytes_mb, tls_diag, pool, harness_pids
+            )
 
-        srv.shutdown()
+        pool.close()
+        pool.join()
+        target_proc.terminate()
+        target_proc.join(timeout=5)
 
     runner_info = collect_runner_info(sb_bench)
     print(

@@ -519,6 +519,7 @@ pub(crate) async fn maybe_tls_wrap_concrete(
     }
     let mut tcp = ObservedTcp::new(initial_tcp.await?);
     if tls.enabled {
+        tcp.enable_read_ahead();
         let connector = crate::tls::build_connector(node)?;
         let server_name = node.tls_server_name();
         let mut tls_stream = connector.connect(&server_name, tcp).await?;

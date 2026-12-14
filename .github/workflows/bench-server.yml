@@ -95,6 +95,16 @@ jobs:
           chmod +x ./sing-box
           ./sing-box version
 
+      - name: Fetch latest atpd-project/shoes release (Linux amd64)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download -R atpd-project/shoes -p 'shoes_*_amd64.deb' -D "$RUNNER_TEMP/shoes-deb"
+          dpkg-deb -x "$RUNNER_TEMP"/shoes-deb/shoes_*_amd64.deb "$RUNNER_TEMP/shoes-root"
+          cp "$RUNNER_TEMP/shoes-root/usr/bin/shoes" ./shoes
+          ls "$RUNNER_TEMP"/shoes-deb
+
       - name: Run server comparison benchmark (honk vs sing-box)
         env:
           HONK_SYSCALL_PROFILE: vless-plain,ss-2022
@@ -102,6 +112,7 @@ jobs:
           mkdir -p target/bench-server
           python3 ci/unified-e2e-stress.py ./target/release/honk \
             --sing-box ./sing-box \
+            --shoes ./shoes \
             --json-out target/bench-server/report.json \
             --md-out target/bench-server/summary.md
 

@@ -1005,10 +1005,105 @@ def run_singbox_control_group(
         sb_log.close()
 
 
+def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, priv_b64, client_protocols, env):
+    """Swap only the server: the same honk client per protocol against a shoes server on ports 240xx."""
+
+    def tls(protocol, vision=False):
+        return {"type": "tls", "default_target": {"cert": cert_path, "key": key_path, "vision": vision, "protocol": protocol}}
+
+    servers = {
+        "ss-aes256": {"type": "shadowsocks", "cipher": "aes-256-gcm", "password": SS_PASS},
+        "ss-chacha20": {"type": "shadowsocks", "cipher": "chacha20-ietf-poly1305", "password": SS_PASS},
+        "ss-2022": {"type": "shadowsocks", "cipher": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
+        "vless-plain": {"type": "vless", "user_id": UUID_STR},
+        "vless-tls-vision": tls({"type": "vless", "user_id": UUID_STR}, vision=True),
+        "vless-reality-vision": {
+            "type": "tls",
+            "reality_targets": {
+                "localhost": {
+                    "private_key": priv_b64,
+                    "short_ids": [SHORT_ID],
+                    "dest": f"127.0.0.1:{FALLBACK_TLS_PORT}",
+                    "vision": True,
+                    "protocol": {"type": "vless", "user_id": UUID_STR},
+                }
+            },
+        },
+        "trojan-tls": tls({"type": "trojan", "password": TROJAN_PASS}),
+        "snell-v6": {"type": "snell", "cipher": "aes-128-gcm", "password": SNELL_PSK, "version": "v6"},
+    }
+    cfg = []
+    legs = []
+    for name, cport, uri in client_protocols:
+        sport = int(re.search(r"@127\.0\.0\.1:(\d+)", uri).group(1)) + 4000
+        if name == "hysteria2":
+            entry = {
+                "address": f"127.0.0.1:{sport}",
+                "transport": "quic",
+                "quic_settings": {"cert": cert_path, "key": key_path, "alpn_protocols": ["h3"]},
+                "protocol": {"type": "hysteria2", "password": HY2_PASS},
+            }
+        elif name in servers:
+            entry = {"address": f"127.0.0.1:{sport}", "protocol": servers[name]}
+        else:
+            print(f"[bench-shoes] skip {name}: no shoes server equivalent", flush=True)
+            continue
+        cfg.append(entry)
+        legs.append((name, cport + 4000, sport, re.sub(r"@127\.0\.0\.1:\d+", f"@127.0.0.1:{sport}", uri)))
+
+    cfg_path = os.path.join(workdir, "shoes_server.yaml")
+    with open(cfg_path, "w") as f:
+        json.dump(cfg, f)  # JSON is valid YAML
+    log = open(os.path.join(workdir, "shoes_server.log"), "w")
+    server = subprocess.Popen([shoes_bin, "--no-reload", cfg_path], stdout=log, stderr=subprocess.STDOUT)
+    clients = []
+    results = {}
+    try:
+        for name, cport, sport, uri in legs:
+            if name != "hysteria2":
+                wait_port(sport, timeout=15.0)
+            cdae = os.path.join(workdir, f"shoes_client_{name}.dae")
+            with open(cdae, "w") as f:
+                f.write(
+                    f"global {{\n    log_level: warn\n}}\nnode {{\n    target_node: '{uri}'\n}}\n"
+                    f"inbound {{\n    local_in {{\n        type: 'mixed'\n        listen: '127.0.0.1:{cport}'\n    }}\n}}\n"
+                    f"routing {{\n    fallback: target_node\n}}\n"
+                )
+            clog = open(os.path.join(workdir, f"shoes_client_{name}.log"), "w")
+            clients.append(subprocess.Popen([honk_bin, "--config", cdae], stdout=clog, stderr=subprocess.STDOUT, env=env))
+            wait_port(cport, timeout=10.0)
+            print(f"[bench-shoes] running {name} (honk client <-> shoes server)...", flush=True)
+            try:
+                body = http_get_via_socks5(cport, "/verify64k")
+                assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, "SHA-256 mismatch"
+                results[name] = bench_protocol(
+                    f"shoes/{name}",
+                    cport,
+                    bulk_mb=32,
+                    parallel_mb=16,
+                    cpu_pids={"client": clients[-1].pid, "server": server.pid, "harness": os.getpid()},
+                )
+                print_par4_cpu(f"shoes/{name}", results[name])
+            except Exception as exc:
+                print(f"[bench-shoes] WARN {name} failed: {exc}", flush=True)
+    except Exception as exc:
+        print(f"[bench-shoes] WARN group error: {exc}", flush=True)
+    finally:
+        for proc in clients + [server]:
+            proc.terminate()
+        log.close()
+        with open(os.path.join(workdir, "shoes_server.log")) as f:
+            tail = f.read()[-4000:]
+        if tail.strip():
+            print(f"--- shoes_server.log ---\n{tail}", flush=True)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description="Unified honk E2E & stress benchmark")
     parser.add_argument("honk_bin", help="Path to unified honk binary")
     parser.add_argument("--sing-box", dest="singbox_bin", default=None, help="Optional path to sing-box binary for server control group")
+    parser.add_argument("--shoes", dest="shoes_bin", default=None, help="Optional path to shoes binary; benches the honk client against a shoes server")
     parser.add_argument("--json-out", dest="json_out", default=None, help="Optional path to write structured JSON report")
     parser.add_argument("--md-out", dest="md_out", default=None, help="Optional path to write Markdown summary report")
     args = parser.parse_args()
@@ -1320,6 +1415,13 @@ routing {{
                     pub_b64,
                 )
 
+            shoes_results = {}
+            if args.shoes_bin and os.path.exists(args.shoes_bin):
+                print("\n[server-swap] Starting shoes server group...", flush=True)
+                shoes_results = run_shoes_server_group(
+                    args.shoes_bin, honk_bin, workdir, cert_path, key_path, priv_b64, client_protocols, proc_env
+                )
+
             runner_info = collect_runner_info(sb_results)
             print(
                 f"[runner] cpu={runner_info['cpu']} cores={runner_info['cores']} "
@@ -1378,6 +1480,26 @@ routing {{
                         f"| {b['p50_ms']:.2f} ms | {b['p95_ms']:.2f} ms | {b['max_ms']:.2f} ms | 0/{b['reqs']} |"
                     )
 
+            if shoes_results:
+                lines += [
+                    "",
+                    "### 3. Server Swap (`honk` client → `honk` server vs → `shoes` server)",
+                    "",
+                    "| Protocol | `honk` server 1-Stream | `shoes` server 1-Stream | 1-Stream Δ | `honk` server 4-Stream | `shoes` server 4-Stream | 4-Stream Δ |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ]
+                for b in bench_results:
+                    sh = shoes_results.get(b["name"])
+                    if not sh:
+                        lines.append(f"| `{b['name']}` | {rate_cell(b, 'single')} | - | - | {rate_cell(b, 'par4')} | - | - |")
+                        continue
+                    lines.append(
+                        f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(sh, 'single')} "
+                        f"| {(b['single_mbs'] / sh['single_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {rate_cell(b, 'par4')} | {rate_cell(sh, 'par4')} "
+                        f"| {(b['par4_mbs'] / sh['par4_mbs'] - 1.0) * 100:+.1f}% |"
+                    )
+
             report = "\n".join(lines) + "\n"
             print("\n" + report, flush=True)
             if args.md_out:
@@ -1397,6 +1519,7 @@ routing {{
                             ],
                             "honk_server": bench_results,
                             "singbox_server": sb_results,
+                            "shoes_server": shoes_results,
                         },
                         jf,
                         indent=2,

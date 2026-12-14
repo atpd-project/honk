@@ -43,6 +43,7 @@ pub async fn spawn(
         .ok_or_else(|| anyhow::anyhow!("trojan inbound requires tls_key"))?;
 
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
+    builder.set_read_ahead(true);
     builder
         .set_certificate_chain_file(cert_path)
         .with_context(|| format!("failed to load trojan TLS cert '{cert_path}'"))?;

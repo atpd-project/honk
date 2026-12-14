@@ -133,6 +133,7 @@ pub async fn spawn(
 
 fn build_tls_acceptor(cert_path: &str, key_path: &str) -> anyhow::Result<SslAcceptor> {
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
+    builder.set_read_ahead(true);
     builder
         .set_certificate_chain_file(cert_path)
         .with_context(|| format!("failed to load TLS certificate chain '{cert_path}'"))?;
@@ -198,11 +199,11 @@ where
     match cmd {
         CMD_TCP => {
             let mut upstream = router.open_tcp(&meta, &target).await?;
+            let leftover = reader.buffer().to_vec();
+            let mut stream = reader.into_inner();
             if use_vision {
-                relay_vision(reader, upstream, expected_uuid, inbound_name).await
+                relay_vision(stream, leftover, upstream, expected_uuid, inbound_name).await
             } else {
-                let leftover = reader.buffer().to_vec();
-                let mut stream = reader.into_inner();
                 if !leftover.is_empty() {
                     upstream.write_all(&leftover).await?;
                 }
@@ -351,6 +352,7 @@ fn parse_addons_flow(addons: &[u8]) -> Option<String> {
 ///   remaining upstream bytes raw.
 async fn relay_vision<S>(
     client: S,
+    leftover: Vec<u8>,
     upstream: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
     uuid: [u8; 16],
     inbound_name: &str,
@@ -364,15 +366,16 @@ where
             .downcast::<TcpStream>()
             .expect("checked TcpStream");
         let (u_read, u_write) = tcp.into_split();
-        relay_vision_parts(client, u_read, u_write, uuid, inbound_name).await
+        relay_vision_parts(client, leftover, u_read, u_write, uuid, inbound_name).await
     } else {
         let (u_read, u_write) = tokio::io::split(upstream);
-        relay_vision_parts(client, u_read, u_write, uuid, inbound_name).await
+        relay_vision_parts(client, leftover, u_read, u_write, uuid, inbound_name).await
     }
 }
 
 async fn relay_vision_parts<S, R, W>(
     client: S,
+    leftover: Vec<u8>,
     mut u_read: R,
     mut u_write: W,
     uuid: [u8; 16],
@@ -386,52 +389,72 @@ where
     let (mut c_read, mut c_write) = tokio::io::split(client);
 
     let c2u = async move {
-        let mut first_block = true;
-        let mut content_buf = Vec::new();
-        let mut pad_buf = Vec::new();
-        loop {
-            if first_block {
-                let mut client_uuid = [0u8; 16];
-                match c_read.read_exact(&mut client_uuid).await {
+        let mut init_cursor = io::Cursor::new(leftover);
+        let eof_in_header = {
+            let mut init_reader = AsyncReadExt::chain(&mut init_cursor, &mut c_read);
+            let mut first_block = true;
+            let mut content_buf = Vec::new();
+            let mut pad_buf = Vec::new();
+            let mut hit_eof = false;
+            loop {
+                if first_block {
+                    let mut client_uuid = [0u8; 16];
+                    match init_reader.read_exact(&mut client_uuid).await {
+                        Ok(_) => {}
+                        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                            hit_eof = true;
+                            break;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                    if !constant_time_eq(&client_uuid, &uuid) {
+                        // Fallback: if peer did not send Vision UUID prefix, forward raw bytes.
+                        u_write.write_all(&client_uuid).await?;
+                        break;
+                    }
+                    first_block = false;
+                }
+                let mut hdr = [0u8; 5];
+                match init_reader.read_exact(&mut hdr).await {
                     Ok(_) => {}
-                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                        hit_eof = true;
+                        break;
+                    }
                     Err(e) => return Err(e),
                 }
-                if !constant_time_eq(&client_uuid, &uuid) {
-                    // Fallback: if peer did not send Vision UUID prefix, forward raw bytes.
-                    u_write.write_all(&client_uuid).await?;
-                    break;
+                let cmd = hdr[0];
+                let content_len = u16::from_be_bytes([hdr[1], hdr[2]]) as usize;
+                let pad_len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+                if content_len > 0 {
+                    content_buf.resize(content_len, 0);
+                    init_reader.read_exact(&mut content_buf).await?;
+                    u_write.write_all(&content_buf).await?;
                 }
-                first_block = false;
-            }
-            let mut hdr = [0u8; 5];
-            match c_read.read_exact(&mut hdr).await {
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                Err(e) => return Err(e),
-            }
-            let cmd = hdr[0];
-            let content_len = u16::from_be_bytes([hdr[1], hdr[2]]) as usize;
-            let pad_len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
-            if content_len > 0 {
-                content_buf.resize(content_len, 0);
-                c_read.read_exact(&mut content_buf).await?;
-                u_write.write_all(&content_buf).await?;
-            }
-            if pad_len > 0 {
-                pad_buf.resize(pad_len, 0);
-                c_read.read_exact(&mut pad_buf).await?;
-            }
-            match cmd {
-                VISION_CMD_CONTINUE => continue,
-                VISION_CMD_END | VISION_CMD_DIRECT => break,
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("unknown VLESS Vision padding command {cmd}"),
-                    ));
+                if pad_len > 0 {
+                    pad_buf.resize(pad_len, 0);
+                    init_reader.read_exact(&mut pad_buf).await?;
+                }
+                match cmd {
+                    VISION_CMD_CONTINUE => continue,
+                    VISION_CMD_END | VISION_CMD_DIRECT => break,
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("unknown VLESS Vision padding command {cmd}"),
+                        ));
+                    }
                 }
             }
+            hit_eof
+        };
+        if eof_in_header {
+            return Ok(());
+        }
+        let pos = init_cursor.position() as usize;
+        let rem = init_cursor.into_inner();
+        if pos < rem.len() {
+            u_write.write_all(&rem[pos..]).await?;
         }
         let _ = copy_adaptive(&mut c_read, &mut u_write).await;
         let _ = u_write.shutdown().await;
@@ -467,7 +490,7 @@ where
         Ok::<(), io::Error>(())
     };
 
-    if let Err(err) = tokio::try_join!(c2u, u2c) {
+    if let Err(err) = tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await {
         debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
     }
     Ok(())

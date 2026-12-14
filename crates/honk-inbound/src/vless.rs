@@ -359,6 +359,11 @@ fn parse_addons_flow(addons: &[u8]) -> Option<String> {
 /// - Upstream -> Client: sends VLESS response `[0, 0]` + 16-byte UUID + a single
 ///   `VISION_CMD_END` padded frame carrying the first upstream chunk, then relays
 ///   remaining upstream bytes raw.
+///
+/// Once both sides exit the initial Vision framing phase, both streams are
+/// reunited/unsplit back into unshared handles and passed to `relay_bidirectional`
+/// so bulk throughput matches `trojan-tls` without `tokio::io::split` locking or
+/// small sequential buffers.
 async fn relay_vision<S>(
     client: S,
     leftover: Vec<u8>,
@@ -375,27 +380,44 @@ where
             .downcast::<TcpStream>()
             .expect("checked TcpStream");
         let (u_read, u_write) = tcp.into_split();
-        relay_vision_parts(client, leftover, u_read, u_write, uuid, inbound_name).await
+        match relay_vision_phase1(client, leftover, u_read, u_write, uuid).await {
+            Ok((client, u_read, u_write, c2u_eof, u2c_eof)) => {
+                let upstream = u_read.reunite(u_write).expect("matching TcpStream halves");
+                finish_vision_relay(client, upstream, c2u_eof, u2c_eof, inbound_name).await;
+            }
+            Err(err) => {
+                debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
+            }
+        }
     } else {
         let (u_read, u_write) = tokio::io::split(upstream);
-        relay_vision_parts(client, leftover, u_read, u_write, uuid, inbound_name).await
+        match relay_vision_phase1(client, leftover, u_read, u_write, uuid).await {
+            Ok((client, u_read, u_write, c2u_eof, u2c_eof)) => {
+                let upstream = u_read.unsplit(u_write);
+                finish_vision_relay(client, upstream, c2u_eof, u2c_eof, inbound_name).await;
+            }
+            Err(err) => {
+                debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
+            }
+        }
     }
+    Ok(())
 }
 
-async fn relay_vision_parts<S, R, W>(
+async fn relay_vision_phase1<S, R, W>(
     client: S,
     leftover: Vec<u8>,
     mut u_read: R,
     mut u_write: W,
     uuid: [u8; 16],
-    inbound_name: &str,
-) -> io::Result<()>
+) -> io::Result<(S, R, W, bool, bool)>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let (mut c_read, mut c_write) = tokio::io::split(client);
+    let (c2u_done_tx, mut c2u_done_rx) = tokio::sync::oneshot::channel::<()>();
 
     let c2u = async move {
         let mut init_cursor = io::Cursor::new(leftover);
@@ -458,24 +480,23 @@ where
             hit_eof
         };
         if eof_in_header {
-            return Ok(());
+            let _ = u_write.shutdown().await;
+        } else {
+            let pos = init_cursor.position() as usize;
+            let rem = init_cursor.into_inner();
+            if pos < rem.len() {
+                u_write.write_all(&rem[pos..]).await?;
+            }
         }
-        let pos = init_cursor.position() as usize;
-        let rem = init_cursor.into_inner();
-        if pos < rem.len() {
-            u_write.write_all(&rem[pos..]).await?;
-        }
-        let _ = copy_adaptive(&mut c_read, &mut u_write).await;
-        let _ = u_write.shutdown().await;
-        Ok::<(), io::Error>(())
+        let _ = c2u_done_tx.send(());
+        Ok::<_, io::Error>((c_read, u_write, eof_in_header))
     };
 
     let u2c = async move {
-        let mut first_buf = vec![0u8; 8192];
-        let n = u_read.read(&mut first_buf).await?;
+        let mut buf = vec![0u8; usize::from(u16::MAX)];
+        let n = u_read.read(&mut buf).await?;
         let pad_len: usize = if n < 900 {
-            let mut rng = rand::rng();
-            rng.random_range(16..=64)
+            rand::rng().random_range(16..=64)
         } else {
             0
         };
@@ -485,45 +506,69 @@ where
         out.push(VISION_CMD_END);
         out.extend_from_slice(&(n as u16).to_be_bytes());
         out.extend_from_slice(&(pad_len as u16).to_be_bytes());
-        out.extend_from_slice(&first_buf[..n]);
+        out.extend_from_slice(&buf[..n]);
         if pad_len > 0 {
             let start = out.len();
             out.resize(start + pad_len, 0);
             rand::rng().fill(&mut out[start..]);
         }
         c_write.write_all(&out).await?;
-        if n > 0 {
-            let _ = copy_adaptive(&mut u_read, &mut c_write).await;
+        c_write.flush().await?;
+
+        let mut u2c_eof = n == 0;
+        if !u2c_eof && c2u_done_rx.try_recv().is_err() {
+            // While client is still sending Vision padding frames (e.g. inner TLS
+            // handshake), keep forwarding upstream flights without stalling.
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut c2u_done_rx => break,
+                    res = u_read.read(&mut buf) => {
+                        let k = res?;
+                        if k == 0 {
+                            u2c_eof = true;
+                            break;
+                        }
+                        c_write.write_all(&buf[..k]).await?;
+                    }
+                }
+            }
         }
-        let _ = c_write.shutdown().await;
-        Ok::<(), io::Error>(())
+        Ok::<_, io::Error>((u_read, c_write, u2c_eof))
     };
 
-    if let Err(err) = tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await {
-        debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
-    }
-    Ok(())
+    let ((c_read, u_write, c2u_eof), (u_read, c_write, u2c_eof)) =
+        tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await?;
+    Ok((c_read.unsplit(c_write), u_read, u_write, c2u_eof, u2c_eof))
 }
 
-/// Adaptive stream copy: starts at 16 KiB so short connections avoid 256 KiB
-/// page-fault overhead, then doubles up to 256 KiB once bulk reads saturate.
-async fn copy_adaptive<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+async fn finish_vision_relay<S, U>(
+    mut client: S,
+    mut upstream: U,
+    c2u_eof: bool,
+    u2c_eof: bool,
+    inbound_name: &str,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    U: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    const INIT_BUF: usize = 64 * 1024;
-    const MAX_BUF: usize = 256 * 1024;
-    let mut buf = vec![0u8; INIT_BUF];
-    loop {
-        let n = reader.read(&mut buf).await?;
-        if n == 0 {
-            return Ok(());
+    match (c2u_eof, u2c_eof) {
+        (false, false) => relay_bidirectional(client, upstream, inbound_name).await,
+        (true, false) => {
+            let _ = upstream.shutdown().await;
+            let mut reader = BufReader::with_capacity(256 * 1024, &mut upstream);
+            let _ = tokio::io::copy_buf(&mut reader, &mut client).await;
+            let _ = client.shutdown().await;
         }
-        writer.write_all(&buf[..n]).await?;
-        if n == buf.len() && buf.len() < MAX_BUF {
-            let next = (buf.len() * 2).min(MAX_BUF);
-            buf.resize(next, 0);
+        (false, true) => {
+            let _ = client.shutdown().await;
+            let mut reader = BufReader::with_capacity(256 * 1024, &mut client);
+            let _ = tokio::io::copy_buf(&mut reader, &mut upstream).await;
+            let _ = upstream.shutdown().await;
+        }
+        (true, true) => {
+            let _ = client.shutdown().await;
+            let _ = upstream.shutdown().await;
         }
     }
 }
@@ -669,5 +714,140 @@ fn parse_xudp_target(rest: &[u8]) -> Option<TargetAddr> {
             Some(TargetAddr::Domain(host, port))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_vision_frame(cmd: u8, payload: &[u8], pad_len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(5 + payload.len() + pad_len);
+        out.push(cmd);
+        out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        out.extend_from_slice(&(pad_len as u16).to_be_bytes());
+        out.extend_from_slice(payload);
+        out.resize(out.len() + pad_len, 0xaa);
+        out
+    }
+
+    #[tokio::test]
+    async fn relay_vision_reunites_streams_and_relays_bulk_bidirectionally() {
+        let uuid = [0x11u8; 16];
+        let (mut client_peer, client_stream) = tokio::io::duplex(256 * 1024);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (up_res, acc_res) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let up_stream = up_res.unwrap();
+        let (mut server_peer, _) = acc_res.unwrap();
+
+        // First Vision frame arrives in `leftover`, followed by END + bulk raw bytes.
+        let mut leftover = Vec::new();
+        leftover.extend_from_slice(&uuid);
+        leftover.extend_from_slice(&encode_vision_frame(VISION_CMD_CONTINUE, b"GET ", 7));
+
+        let relay = tokio::spawn(async move {
+            relay_vision(
+                client_stream,
+                leftover,
+                Box::new(up_stream),
+                uuid,
+                "test-vision",
+            )
+            .await
+            .unwrap();
+        });
+
+        let upstream_task = tokio::spawn(async move {
+            let mut req = [0u8; 9];
+            server_peer.read_exact(&mut req).await.unwrap();
+            assert_eq!(&req, b"GET /bulk");
+
+            // Send > 64 KiB + raw tail to exercise both Phase 1 first frame and Phase 2 relay_bidirectional.
+            let body: Vec<u8> = (0..(300 * 1024)).map(|i| (i % 251) as u8).collect();
+            server_peer.write_all(&body).await.unwrap();
+            server_peer.shutdown().await.unwrap();
+
+            let mut post_req = Vec::new();
+            server_peer.read_to_end(&mut post_req).await.unwrap();
+            assert_eq!(post_req, b"tail-after-end");
+            body
+        });
+
+        client_peer
+            .write_all(&encode_vision_frame(VISION_CMD_END, b"/bulk", 5))
+            .await
+            .unwrap();
+        client_peer.write_all(b"tail-after-end").await.unwrap();
+        client_peer.shutdown().await.unwrap();
+
+        let mut hdr = [0u8; 2 + 16 + 5];
+        client_peer.read_exact(&mut hdr).await.unwrap();
+        assert_eq!(&hdr[..2], &[VLESS_VERSION, 0x00]);
+        assert_eq!(&hdr[2..18], &uuid);
+        assert_eq!(hdr[18], VISION_CMD_END);
+        let first_len = u16::from_be_bytes([hdr[19], hdr[20]]) as usize;
+        let pad_len = u16::from_be_bytes([hdr[21], hdr[22]]) as usize;
+        assert!(first_len > 0);
+
+        let mut first_payload = vec![0u8; first_len];
+        client_peer.read_exact(&mut first_payload).await.unwrap();
+        let mut pad = vec![0u8; pad_len];
+        client_peer.read_exact(&mut pad).await.unwrap();
+
+        let mut rest = Vec::new();
+        client_peer.read_to_end(&mut rest).await.unwrap();
+        let mut got = first_payload;
+        got.extend_from_slice(&rest);
+
+        let expected = upstream_task.await.unwrap();
+        assert_eq!(got.len(), expected.len());
+        assert_eq!(got, expected);
+        relay.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_vision_early_client_eof_still_drains_upstream_reply() {
+        let uuid = [0x22u8; 16];
+        let (mut client_peer, client_stream) = tokio::io::duplex(4096);
+        let (up_stream, mut server_peer) = tokio::io::duplex(4096);
+
+        let relay = tokio::spawn(async move {
+            relay_vision(
+                client_stream,
+                Vec::new(),
+                Box::new(up_stream),
+                uuid,
+                "test-vision-eof",
+            )
+            .await
+            .unwrap();
+        });
+
+        client_peer.write_all(&uuid[..4]).await.unwrap();
+        client_peer.shutdown().await.unwrap();
+
+        let mut req = Vec::new();
+        server_peer.read_to_end(&mut req).await.unwrap();
+        assert!(req.is_empty());
+
+        server_peer.write_all(b"bye").await.unwrap();
+        server_peer.shutdown().await.unwrap();
+
+        let mut hdr = [0u8; 2 + 16 + 5];
+        client_peer.read_exact(&mut hdr).await.unwrap();
+        assert_eq!(hdr[18], VISION_CMD_END);
+        let len = u16::from_be_bytes([hdr[19], hdr[20]]) as usize;
+        let pad_len = u16::from_be_bytes([hdr[21], hdr[22]]) as usize;
+        let mut payload = vec![0u8; len];
+        client_peer.read_exact(&mut payload).await.unwrap();
+        let mut pad = vec![0u8; pad_len];
+        client_peer.read_exact(&mut pad).await.unwrap();
+        assert_eq!(&payload, b"bye");
+
+        let mut eof = [0u8; 1];
+        assert_eq!(client_peer.read(&mut eof).await.unwrap(), 0);
+        relay.await.unwrap();
     }
 }

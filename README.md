@@ -7,6 +7,7 @@ Archived GitHub Actions benchmark runs (`bench-server.yml`, `nfqueue-bench.yml`,
 <!-- BENCH_SERVER_TABLE -->
 | Run ID | Date (UTC+8) | Commit | Runner | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |
 |---|---|---|---|---:|---:|---:|---:|---|
+| `server-49378731607` | `2026-12-15 04:02` | `99a5c209` | `AMD EPYC 7763` 4c (fast) | 1691.5 (1467–1889) / 795.6 (760–812) | 1942.2 (1822–1989) / 1331.5 (1283–1365) | 1576.8 (1530–1653) / 838.8 (802–883) | 321.3 (316–324) / 271.4 (256–274) | [summary](runs/server-49378731607/summary.md) |
 | `server-49313803296` | `2026-12-14 22:54` | `ff5ce8c4` | `AMD EPYC 9V74` 4c (fast) | 2427.4 (2179–2457) / 1060.0 (1006–1130) | 2654.7 (2462–2698) / 1631.3 (1514–1824) | 2130.2 (2083–2190) / 1079.7 (919–1181) | 449.4 (382–465) / 364.5 (325–380) | [summary](runs/server-49313803296/summary.md) |
 | `server-49309021945` | `2026-12-14 22:30` | `a768250c` | `AMD EPYC 9V45` 4c (unknown) | - / - | - / - | - / - | - / - | [summary](runs/server-49309021945/summary.md) |
 | `server-49307234238` | `2026-12-14 22:22` | `a768250c` | `AMD EPYC 9V74` 4c (unknown) | - / - | - / - | - / - | 475.0 (454–491) / 387.0 (373–395) | [summary](runs/server-49307234238/summary.md) |

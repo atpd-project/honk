@@ -57,7 +57,7 @@ pub async fn spawn(
             tokio::spawn(async move {
                 let res = if version == 6 {
                     let codec = V6Codec::new(v6_mode, &psk);
-                    let conn = V6Conn::new(stream, psk, codec);
+                    let conn = V6Conn::new_stream(stream, psk, codec);
                     handle_snell_stream(conn, peer, &name, router).await
                 } else {
                     let conn = V4Conn::new(stream, psk);

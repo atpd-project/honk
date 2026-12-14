@@ -57,6 +57,9 @@ const NONCE_LEN: usize = 12;
 /// bodies bypass `BufReader` directly into `RecvHalf::buf` (saving 60 KiB per
 /// idle connection vs 64 KiB).
 const READ_BUFFER_SIZE: usize = 4 * 1024;
+/// Stream-mode read buffer matching `relay_bidirectional`'s 256 KiB copy chunk so
+/// consecutive records coalesce in userspace without per-record read syscalls.
+const STREAM_READ_BUFFER_SIZE: usize = 256 * 1024;
 
 /// Caller bytes taken per `poll_write`; matches `MAX_RECORD_PAYLOAD` so bulk
 /// transfers fill whole records before entering the staging buffer.
@@ -417,6 +420,7 @@ struct RecvHalf {
     seq: u32,
     buf: Vec<u8>,
     filled: usize,
+    pending_err: Option<io::Error>,
 }
 
 impl RecvHalf {
@@ -431,6 +435,7 @@ impl RecvHalf {
             seq: 0,
             buf: Vec::new(),
             filled: 0,
+            pending_err: None,
         }
     }
 
@@ -561,21 +566,38 @@ pub struct V6Conn<S> {
     framing: Framing,
     send: SendHalf,
     recv: RecvHalf,
+    coalesce_reads: bool,
 }
 
 impl<S: AsyncRead> V6Conn<S> {
     pub fn new(io: S, psk: Arc<[u8]>, codec: V6Codec) -> Self {
         let send = SendHalf::new(&psk, &codec.0);
-        Self::with_send_half(io, psk, codec, send)
+        Self::with_options(io, psk, codec, send, READ_BUFFER_SIZE, false)
     }
 
-    fn with_send_half(io: S, psk: Arc<[u8]>, codec: V6Codec, send: SendHalf) -> Self {
+    /// Stream-oriented constructor that buffers up to 256 KiB and coalesces
+    /// consecutive records into a single `poll_read`. Do not use for datagram
+    /// transports that rely on one record per `read`.
+    pub fn new_stream(io: S, psk: Arc<[u8]>, codec: V6Codec) -> Self {
+        let send = SendHalf::new(&psk, &codec.0);
+        Self::with_options(io, psk, codec, send, STREAM_READ_BUFFER_SIZE, true)
+    }
+
+    fn with_options(
+        io: S,
+        psk: Arc<[u8]>,
+        codec: V6Codec,
+        send: SendHalf,
+        read_buf_size: usize,
+        coalesce_reads: bool,
+    ) -> Self {
         Self {
-            io: BufReader::with_capacity(READ_BUFFER_SIZE, io),
+            io: BufReader::with_capacity(read_buf_size, io),
             psk,
             recv: RecvHalf::new(&codec.0),
             framing: codec.0,
             send,
+            coalesce_reads,
         }
     }
 }
@@ -659,9 +681,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for V6Conn<S> {
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
         ready!(this.poll_send_request(cx))?;
+        if let Some(err) = this.recv.pending_err.take() {
+            return Poll::Ready(Err(err));
+        }
         if out.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
+        let mut copied = false;
         loop {
             if let RecvState::Deliver { at, end } = this.recv.state {
                 let n = (end - at).min(out.remaining());
@@ -671,13 +697,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for V6Conn<S> {
                 } else {
                     RecvState::Deliver { at: at + n, end }
                 };
-                return Poll::Ready(Ok(()));
+                if n > 0 {
+                    copied = true;
+                }
+                if !this.coalesce_reads || out.remaining() == 0 {
+                    return Poll::Ready(Ok(()));
+                }
+                continue;
             }
-            if !ready!(
-                this.recv
-                    .poll_step(&mut this.io, cx, &this.framing, &this.psk)
-            )? {
-                return Poll::Ready(Ok(()));
+            match this
+                .recv
+                .poll_step(&mut this.io, cx, &this.framing, &this.psk)
+            {
+                Poll::Pending => {
+                    return if copied {
+                        Poll::Ready(Ok(()))
+                    } else {
+                        Poll::Pending
+                    };
+                }
+                Poll::Ready(Ok(false)) => return Poll::Ready(Ok(())),
+                Poll::Ready(Ok(true)) => {}
+                Poll::Ready(Err(e)) => {
+                    if copied {
+                        this.recv.pending_err = Some(e);
+                        return Poll::Ready(Ok(()));
+                    }
+                    return Poll::Ready(Err(e));
+                }
             }
         }
     }
@@ -1120,6 +1167,71 @@ mod tests {
                 within(async { tokio::join!(read_session(&mut server), write_fut) }).await;
             assert_eq!(received.len(), payload.len(), "{mode:?}");
             assert!(received == payload, "{mode:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_coalesces_consecutive_records_and_preserves_zero_chunk() {
+        let psk: Arc<[u8]> = Arc::from(b"v6-coalesce-psk-1234".as_slice());
+        for mode in MODES {
+            let (client_raw, server_raw) = tokio::io::duplex(256 * 1024);
+            let mut client = V6Conn::new(client_raw, Arc::clone(&psk), V6Codec::new(mode, &psk));
+            let mut server =
+                V6Conn::new_stream(server_raw, Arc::clone(&psk), V6Codec::new(mode, &psk));
+
+            let p1 = pattern(4096, 3, 5);
+            let p2 = pattern(8192, 9, 11);
+            let mut expected = Vec::with_capacity(p1.len() + p2.len());
+            expected.extend_from_slice(&p1);
+            expected.extend_from_slice(&p2);
+
+            client.write_all(&p1).await.unwrap();
+            client.write_all(&p2).await.unwrap();
+            send_zero_chunk(&mut client).await;
+
+            let mut buf = vec![0u8; 64 * 1024];
+            let first = within(server.read(&mut buf)).await.unwrap();
+            assert_eq!(first, expected.len(), "{mode:?}");
+            assert_eq!(&buf[..first], &expected[..], "{mode:?}");
+
+            let err = within(server.read(&mut buf)).await.unwrap_err();
+            assert!(is_zero_chunk(&err), "{mode:?}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_reads_reassemble_records_through_a_tiny_pipe_into_small_buffers() {
+        let psk: Arc<[u8]> = Arc::from(b"v6-coalesce-psk-1234".as_slice());
+        for mode in MODES {
+            // A 1-byte pipe makes records arrive mid-read, so Pending follows copied bytes,
+            // and 1000-byte reads are smaller than a record.
+            let (client_raw, server_raw) = tokio::io::duplex(1);
+            let mut client = V6Conn::new(client_raw, Arc::clone(&psk), V6Codec::new(mode, &psk));
+            let mut server =
+                V6Conn::new_stream(server_raw, Arc::clone(&psk), V6Codec::new(mode, &psk));
+
+            let payload = pattern(50_000, 7, 13);
+            let writer = tokio::spawn({
+                let payload = payload.clone();
+                async move {
+                    client.write_all(&payload).await.unwrap();
+                    send_zero_chunk(&mut client).await;
+                    client
+                }
+            });
+
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1000];
+            let err = loop {
+                match within(server.read(&mut buf)).await {
+                    Ok(0) => panic!("{mode:?}: EOF before the zero chunk"),
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                    Err(err) => break err,
+                }
+            };
+            assert!(is_zero_chunk(&err), "{mode:?}: {err}");
+            assert!(got == payload, "{mode:?}");
+            drop(writer.await.unwrap());
         }
     }
 }

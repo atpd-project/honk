@@ -12,6 +12,8 @@ import hashlib
 import http.client
 import json
 import os
+import shutil
+import signal
 import socket
 import struct
 import ssl
@@ -331,6 +333,46 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     }
 
 
+def profile_protocols() -> set[str]:
+    return {n for n in os.environ.get("HONK_SYSCALL_PROFILE", "").split(",") if n}
+
+
+def syscall_profile(label: str, procs: dict, proxy_port: int, parallel_mb: int = 16) -> None:
+    """Count syscalls per process during one extra 4-stream transfer.
+
+    Runs after the timed benchmark so tracing overhead never reaches the
+    reported numbers. Attaches to every thread: `-p` alone traces one TID.
+    """
+    if not shutil.which("strace"):
+        print(f"[syscalls] {label}: strace not installed, skipped", flush=True)
+        return
+    tracers = []
+    for role, pid in procs.items():
+        tids = sorted(os.listdir(f"/proc/{pid}/task"))
+        out = tempfile.NamedTemporaryFile(prefix=f"strace-{role}-", suffix=".txt", delete=False).name
+        cmd = ["sudo", "-n", "strace", "-c", "-qq", "-o", out]
+        for tid in tids:
+            cmd += ["-p", tid]
+        tracers.append((role, out, subprocess.Popen(cmd, stderr=subprocess.DEVNULL)))
+    time.sleep(1.0)
+    threads = [
+        threading.Thread(target=http_get_via_socks5, args=(proxy_port, f"/bulk?mb={parallel_mb}"))
+        for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for role, out, tracer in tracers:
+        tracer.send_signal(signal.SIGINT)
+        try:
+            tracer.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            tracer.kill()
+        with open(out) as f:
+            print(f"[syscalls] {label} {role} ({4 * parallel_mb} MiB, 4 streams):\n{f.read()}", flush=True)
+
+
 def run_singbox_control_group(
     singbox_bin: str,
     honk_bin: str,
@@ -622,6 +664,12 @@ def run_singbox_control_group(
             print(f"[bench-singbox] running {name} (sing-box client <-> sing-box server)...", flush=True)
             try:
                 results[name] = bench_protocol(f"sing-box/{name}", cport, bulk_mb=32, parallel_mb=16)
+                if name in profile_protocols():
+                    syscall_profile(
+                        f"sing-box/{name}",
+                        {"server": sb_proc.pid, "client": sb_client_proc.pid},
+                        cport,
+                    )
             except Exception as exc:
                 print(f"[bench-singbox] WARN {name} failed: {exc}", flush=True)
         return results
@@ -928,6 +976,9 @@ routing {{
             for name, cport in passing_bench_protocols:
                 print(f"[bench-honk] running {name}...", flush=True)
                 bench_results.append(bench_protocol(name, cport, bulk_mb=32, parallel_mb=16))
+                if name in profile_protocols():
+                    client_pid = next(proc.pid for cname, _, proc, _ in client_procs if cname == name)
+                    syscall_profile(name, {"server": server_proc.pid, "client": client_pid}, cport)
 
             # 6. Optional sing-box & meow-rs server control groups (same runner, same honk client, same certs/keys)
             sb_results = {}

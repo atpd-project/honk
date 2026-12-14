@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get update
-          sudo apt-get install -y cmake libclang-dev openssl
+          sudo apt-get install -y cmake libclang-dev openssl strace
 
       - name: Build unified honk binary (release)
         run: cargo build --release -p honk-wintun --bin honk
@@ -96,6 +96,8 @@ jobs:
           ./sing-box version
 
       - name: Run server comparison benchmark (honk vs sing-box)
+        env:
+          HONK_SYSCALL_PROFILE: vless-plain,ss-2022
         run: |
           mkdir -p target/bench-server
           python3 ci/unified-e2e-stress.py ./target/release/honk \

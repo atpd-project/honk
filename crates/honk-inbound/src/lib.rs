@@ -150,42 +150,15 @@ async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, lab
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn copy_lazy_ramping(
-    mut src: tokio::net::tcp::OwnedReadHalf,
-    mut dst: tokio::net::tcp::OwnedWriteHalf,
-) -> std::io::Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    const INIT_BUF: usize = 64 * 1024;
-    const MAX_BUF: usize = 512 * 1024;
-    let mut buf: Vec<u8> = Vec::new();
-    loop {
-        if buf.is_empty() {
-            src.readable().await?;
-            buf.resize(INIT_BUF, 0);
-        }
-        let n = src.read(&mut buf).await?;
-        if n == 0 {
-            let _ = dst.shutdown().await;
-            return Ok(());
-        }
-        dst.write_all(&buf[..n]).await?;
-        if n == buf.len() && buf.len() < MAX_BUF {
-            let next = (buf.len() * 2).min(MAX_BUF);
-            buf.resize(next, 0);
-        }
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
-    let (ar, aw) = a.into_split();
-    let (br, bw) = b.into_split();
-    let res = tokio::task::coop::unconstrained(async {
-        tokio::try_join!(copy_lazy_ramping(ar, bw), copy_lazy_ramping(br, aw))
-    })
-    .await;
-    if let Err(err) = res {
+async fn relay_plain_tcp(mut a: tokio::net::TcpStream, mut b: tokio::net::TcpStream, label: &str) {
+    if let Err(err) = tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
+        &mut a,
+        &mut b,
+        256 * 1024,
+        256 * 1024,
+    ))
+    .await
+    {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }
 }

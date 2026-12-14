@@ -94,6 +94,7 @@ pub async fn spawn(
                     continue;
                 }
             };
+            let accepted = std::time::Instant::now();
             let _ = stream.set_nodelay(true);
             let router = Arc::clone(&router);
             let name = name.clone();
@@ -114,7 +115,7 @@ pub async fn spawn(
                         Some(acceptor) => {
                             match tokio_boring::accept(
                                 &acceptor,
-                                crate::HandshakeBufferedStream::new(stream),
+                                crate::HandshakeBufferedStream::new(stream, accepted),
                             )
                             .await
                             {

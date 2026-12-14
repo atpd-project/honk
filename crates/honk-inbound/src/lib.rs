@@ -331,20 +331,78 @@ pub(crate) struct HandshakeBufferedStream<S> {
     rx_buf: Vec<u8>,
     rx_off: usize,
     handshake_active: bool,
+    trace: Option<Box<HandshakeTrace>>,
+}
+
+/// Server handshake timestamps, recorded only while the
+/// `honk_inbound::tls_trace` target logs at debug.
+struct HandshakeTrace {
+    accepted: std::time::Instant,
+    task_started: std::time::Instant,
+    first_read: Option<std::time::Instant>,
+    last_read: Option<std::time::Instant>,
+    first_write: Option<std::time::Instant>,
+}
+
+impl HandshakeTrace {
+    fn read(&mut self) {
+        if self.first_write.is_none() {
+            let now = std::time::Instant::now();
+            self.first_read.get_or_insert(now);
+            self.last_read = Some(now);
+        }
+    }
+
+    fn write(&mut self) {
+        self.first_write.get_or_insert_with(std::time::Instant::now);
+    }
+
+    fn log(&self) {
+        let us = |from: Option<std::time::Instant>, to: Option<std::time::Instant>| match (from, to)
+        {
+            (Some(from), Some(to)) => to.saturating_duration_since(from).as_micros() as u64,
+            _ => 0,
+        };
+        let accepted = Some(self.accepted);
+        let task = Some(self.task_started);
+        tracing::debug!(
+            target: "honk_inbound::tls_trace",
+            accept_to_task_us = us(accepted, task),
+            task_to_first_read_us = us(task, self.first_read),
+            first_to_last_read_us = us(self.first_read, self.last_read),
+            last_read_to_first_write_us = us(self.last_read, self.first_write),
+            first_write_to_done_us = us(self.first_write, Some(std::time::Instant::now())),
+            "TLS server handshake timeline"
+        );
+    }
 }
 
 impl<S> HandshakeBufferedStream<S> {
-    pub(crate) fn new(inner: S) -> Self {
+    pub(crate) fn new(inner: S, accepted: std::time::Instant) -> Self {
+        let trace = tracing::enabled!(target: "honk_inbound::tls_trace", tracing::Level::DEBUG)
+            .then(|| {
+                Box::new(HandshakeTrace {
+                    accepted,
+                    task_started: std::time::Instant::now(),
+                    first_read: None,
+                    last_read: None,
+                    first_write: None,
+                })
+            });
         Self {
             inner,
             rx_buf: Vec::new(),
             rx_off: 0,
             handshake_active: true,
+            trace,
         }
     }
 
     pub(crate) fn finish_handshake(&mut self) {
         self.handshake_active = false;
+        if let Some(trace) = self.trace.take() {
+            trace.log();
+        }
         if self.rx_off == self.rx_buf.len() {
             self.rx_buf = Vec::new();
             self.rx_off = 0;
@@ -379,8 +437,18 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HandshakeBuffered
             }
             return Poll::Ready(Ok(()));
         }
-        if !this.handshake_active || buf.remaining() >= 4096 {
+        if !this.handshake_active {
             return std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        }
+        if buf.remaining() >= 4096 {
+            let before = buf.filled().len();
+            let res = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+            if buf.filled().len() > before
+                && let Some(trace) = this.trace.as_mut()
+            {
+                trace.read();
+            }
+            return res;
         }
 
         this.rx_buf.resize(4096, 0);
@@ -402,6 +470,9 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HandshakeBuffered
             this.rx_buf.clear();
             return Poll::Ready(Ok(()));
         }
+        if let Some(trace) = this.trace.as_mut() {
+            trace.read();
+        }
         this.rx_buf.truncate(filled);
         let n = filled.min(buf.remaining());
         buf.put_slice(&this.rx_buf[..n]);
@@ -422,6 +493,9 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HandshakeBuffer
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<io::Result<usize>> {
+        if let Some(trace) = self.trace.as_mut() {
+            trace.write();
+        }
         std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
     }
 
@@ -447,6 +521,9 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HandshakeBuffer
         cx: &mut std::task::Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> std::task::Poll<io::Result<usize>> {
+        if let Some(trace) = self.trace.as_mut() {
+            trace.write();
+        }
         std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
     }
 
@@ -505,7 +582,7 @@ mod handshake_buffer_tests {
             idx: 0,
             poll_calls: 0,
         };
-        let mut stream = HandshakeBufferedStream::new(reader);
+        let mut stream = HandshakeBufferedStream::new(reader, std::time::Instant::now());
 
         let mut hdr = [0u8; 5];
         stream.read_exact(&mut hdr).await.unwrap();

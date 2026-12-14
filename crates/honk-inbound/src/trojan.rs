@@ -66,14 +66,18 @@ pub async fn spawn(
                     continue;
                 }
             };
+            let accepted = std::time::Instant::now();
             let _ = stream.set_nodelay(true);
             let acceptor = Arc::clone(&acceptor);
             let router = Arc::clone(&router);
             let user_hashes = Arc::clone(&user_hashes);
             let name = name.clone();
             tokio::spawn(async move {
-                match tokio_boring::accept(&acceptor, crate::HandshakeBufferedStream::new(stream))
-                    .await
+                match tokio_boring::accept(
+                    &acceptor,
+                    crate::HandshakeBufferedStream::new(stream, accepted),
+                )
+                .await
                 {
                     Ok(mut tls_stream) => {
                         tls_stream.get_mut().finish_handshake();

@@ -842,7 +842,9 @@ routing {{
 
         srv_procs: list[subprocess.Popen] = []
         try:
-            srv_procs.append(subprocess.Popen([args.honk_bin, "--config", server_cfg]))
+            # Logs each server TLS handshake timeline (honk_inbound::tls_trace).
+            srv_env = {**os.environ, "RUST_LOG": "info,honk_inbound::tls_trace=debug"}
+            srv_procs.append(subprocess.Popen([args.honk_bin, "--config", server_cfg], env=srv_env))
             for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
                 wait_port(p, timeout=15.0)
             time.sleep(0.3)

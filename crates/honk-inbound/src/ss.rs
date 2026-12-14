@@ -20,11 +20,16 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr};
+use crate::ss2022::{self, CHUNK_HDR, ChunkSource, increment_nonce};
 use crate::{InboundMeta, InboundRouter, TargetAddr};
 
 const MAX_CHUNK: usize = 0x3FFF;
-const TAG_LEN: usize = 16;
-const NONCE_LEN: usize = 12;
+const TAG_LEN: usize = ss2022::TAG_LEN;
+const NONCE_LEN: usize = ss2022::NONCE_LEN;
+#[cfg(not(windows))]
+const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
+#[cfg(not(windows))]
+const READ_SLOTS: usize = 16;
 
 #[derive(Clone, Copy)]
 enum CipherKind {
@@ -78,16 +83,6 @@ fn derive_subkey(master: &[u8], salt: &[u8], out: &mut [u8]) {
     let hk = Hkdf::<Sha1>::new(Some(salt), master);
     hk.expand(b"ss-subkey", out)
         .expect("valid HKDF-SHA1 length");
-}
-
-fn inc_nonce(nonce: &mut [u8; NONCE_LEN]) {
-    for b in nonce.iter_mut() {
-        let (v, carry) = b.overflowing_add(1);
-        *b = v;
-        if !carry {
-            break;
-        }
-    }
 }
 
 pub async fn spawn(
@@ -151,7 +146,7 @@ async fn read_aead_chunk<R: AsyncReadExt + Unpin>(
     let (len_ct, len_tag) = len_buf.split_at_mut(2);
     ctx.open_in_place(nonce, len_ct, len_tag, b"")
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SS len auth failed"))?;
-    inc_nonce(nonce);
+    increment_nonce(nonce);
     let payload_len = (u16::from_be_bytes([len_ct[0], len_ct[1]]) as usize) & MAX_CHUNK;
     if payload_len == 0 {
         return Ok(false);
@@ -162,40 +157,9 @@ async fn read_aead_chunk<R: AsyncReadExt + Unpin>(
     let (ct, tag) = out.split_at_mut(payload_len);
     ctx.open_in_place(nonce, ct, tag, b"")
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SS payload auth failed"))?;
-    inc_nonce(nonce);
+    increment_nonce(nonce);
     out.truncate(payload_len);
     Ok(true)
-}
-
-async fn write_aead_chunk<W: AsyncWriteExt + Unpin>(
-    writer: &mut W,
-    ctx: &AeadCtx,
-    nonce: &mut [u8; NONCE_LEN],
-    plain: &[u8],
-    scratch: &mut [u8],
-) -> io::Result<()> {
-    let mut pos = 0usize;
-    for slice in plain.chunks(MAX_CHUNK) {
-        let chunk_wire_len = 2 + TAG_LEN + slice.len() + TAG_LEN;
-        let seg = &mut scratch[pos..pos + chunk_wire_len];
-        seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
-        let (l_body, rest) = seg.split_at_mut(2);
-        let (l_tag, p_part) = rest.split_at_mut(TAG_LEN);
-        ctx.seal_in_place(nonce, l_body, l_tag, b"")
-            .map_err(io::Error::other)?;
-        inc_nonce(nonce);
-
-        p_part[..slice.len()].copy_from_slice(slice);
-        let (p_body, p_tag) = p_part.split_at_mut(slice.len());
-        ctx.seal_in_place(nonce, p_body, p_tag, b"")
-            .map_err(io::Error::other)?;
-        inc_nonce(nonce);
-        pos += chunk_wire_len;
-    }
-    if pos > 0 {
-        writer.write_all(&scratch[..pos]).await?;
-    }
-    Ok(())
 }
 
 async fn handle_tcp(
@@ -304,7 +268,7 @@ where
                 rx_ctx.open_in_place(&rx_nonce, ct, tag, b"").map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidData, "SS payload auth failed")
                 })?;
-                inc_nonce(&mut rx_nonce);
+                increment_nonce(&mut rx_nonce);
                 rx_buf.copy_within(rx_pos..rx_pos + payload_len, plain_end);
                 plain_end += payload_len;
                 rx_pos += need;
@@ -320,7 +284,7 @@ where
                     .map_err(|_| {
                         io::Error::new(io::ErrorKind::InvalidData, "SS len auth failed")
                     })?;
-                inc_nonce(&mut rx_nonce);
+                increment_nonce(&mut rx_nonce);
                 let payload_len = (u16::from_be_bytes([len_ct[0], len_ct[1]]) as usize) & len_mask;
                 rx_pos += need;
                 if stop_on_zero && payload_len == 0 {
@@ -370,7 +334,7 @@ async fn relay_ss_tcp<R, W>(
     tx_salt: &[u8],
 ) -> io::Result<()>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: tokio::io::AsyncRead + ChunkSource + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
     if !initial_payload.is_empty() {
@@ -382,30 +346,96 @@ where
 
     let c2u = relay_aead_c2u(c_r, up_w, rx_ctx, rx_nonce, MAX_CHUNK, true);
     let u2c = async move {
-        const MAX_BATCH_CHUNKS: usize = 16;
-        let max_read = MAX_BATCH_CHUNKS * MAX_CHUNK;
-        let mut read_buf = vec![0u8; MAX_CHUNK];
-        let mut scratch = vec![0u8; 2 + TAG_LEN + MAX_CHUNK + TAG_LEN];
-        loop {
-            let n = up_r.read(&mut read_buf).await?;
-            if n == 0 {
-                break;
+        #[cfg(not(windows))]
+        {
+            let mut slots = 1;
+            let mut slot_buf = vec![0u8; CHUNK_SLOT];
+            loop {
+                let n = if slots == 1 {
+                    let mut bufs = [io::IoSliceMut::new(
+                        &mut slot_buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK],
+                    )];
+                    up_r.read_slots(&mut bufs).await?
+                } else {
+                    let (chunks, _) = slot_buf.as_chunks_mut::<CHUNK_SLOT>();
+                    let mut chunks = chunks.iter_mut();
+                    let mut bufs: [io::IoSliceMut<'_>; READ_SLOTS] = std::array::from_fn(|_| {
+                        let slot = chunks.next().expect("slots == READ_SLOTS");
+                        io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
+                    });
+                    up_r.read_slots(&mut bufs).await?
+                };
+                if n == 0 {
+                    break;
+                }
+                let wire = ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut slot_buf, n, MAX_CHUNK)?;
+                c_w.write_all(&slot_buf[..wire]).await?;
+                if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < READ_SLOTS {
+                    slots = READ_SLOTS;
+                    slot_buf.resize(slots * CHUNK_SLOT, 0);
+                }
             }
-            let needed = n + n.div_ceil(MAX_CHUNK) * (2 + 2 * TAG_LEN);
-            if scratch.len() < needed {
-                scratch.resize(needed, 0);
-            }
-            write_aead_chunk(
-                &mut c_w,
-                &tx_ctx,
-                &mut tx_nonce,
-                &read_buf[..n],
-                &mut scratch,
-            )
-            .await?;
-            if n == read_buf.len() && read_buf.len() < max_read {
-                let next = (read_buf.len() * 2).min(max_read);
-                read_buf.resize(next, 0);
+        }
+        #[cfg(windows)]
+        {
+            const MAX_BATCH_CHUNKS: usize = 16;
+            const CHUNK_WIRE_OVERHEAD: usize = CHUNK_HDR + TAG_LEN;
+            let max_read = MAX_BATCH_CHUNKS * MAX_CHUNK;
+            let mut cur_read = MAX_CHUNK;
+            let mut buf = vec![0u8; CHUNK_HDR + MAX_CHUNK + TAG_LEN];
+            let mut batch_wire = Vec::new();
+            loop {
+                let n = if cur_read == MAX_CHUNK {
+                    up_r.read(&mut buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
+                        .await?
+                } else {
+                    up_r.read(&mut buf[..cur_read]).await?
+                };
+                if n == 0 {
+                    break;
+                }
+                if cur_read == MAX_CHUNK {
+                    buf[..2].copy_from_slice(&(n as u16).to_be_bytes());
+                    let (l_pt, rest) = buf.split_at_mut(2);
+                    let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                    tx_ctx
+                        .seal_in_place(&tx_nonce, l_pt, l_tag, b"")
+                        .map_err(io::Error::other)?;
+                    increment_nonce(&mut tx_nonce);
+                    let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
+                    tx_ctx
+                        .seal_in_place(&tx_nonce, b_pt, b_tag, b"")
+                        .map_err(io::Error::other)?;
+                    increment_nonce(&mut tx_nonce);
+                    c_w.write_all(&buf[..CHUNK_HDR + n + TAG_LEN]).await?;
+                    if n == MAX_CHUNK {
+                        cur_read = max_read;
+                        buf.resize(max_read, 0);
+                        batch_wire.resize(max_read + MAX_BATCH_CHUNKS * CHUNK_WIRE_OVERHEAD, 0);
+                    }
+                } else {
+                    let mut pos = 0usize;
+                    for slice in buf[..n].chunks(MAX_CHUNK) {
+                        let wire_len = CHUNK_WIRE_OVERHEAD + slice.len();
+                        let seg = &mut batch_wire[pos..pos + wire_len];
+                        seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
+                        let (l_pt, rest) = seg.split_at_mut(2);
+                        let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                        tx_ctx
+                            .seal_in_place(&tx_nonce, l_pt, l_tag, b"")
+                            .map_err(io::Error::other)?;
+                        increment_nonce(&mut tx_nonce);
+                        b_part[..slice.len()].copy_from_slice(slice);
+                        let (b_pt, b_tag) =
+                            b_part[..slice.len() + TAG_LEN].split_at_mut(slice.len());
+                        tx_ctx
+                            .seal_in_place(&tx_nonce, b_pt, b_tag, b"")
+                            .map_err(io::Error::other)?;
+                        increment_nonce(&mut tx_nonce);
+                        pos += wire_len;
+                    }
+                    c_w.write_all(&batch_wire[..pos]).await?;
+                }
             }
         }
         let _ = c_w.shutdown().await;
@@ -553,10 +583,11 @@ mod tests {
         let (sink_w, mut sink_r) = tokio::io::duplex(256 * 1024);
 
         let payload: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
-        let mut scratch = vec![0u8; payload.len() + 3 * (2 + 2 * TAG_LEN)];
-        write_aead_chunk(&mut client, &tx_ctx, &mut tx_nonce, &payload, &mut scratch)
-            .await
-            .unwrap();
+        let mut wire = Vec::new();
+        for chunk in payload.chunks(MAX_CHUNK) {
+            seal_chunk(&tx_ctx, &mut tx_nonce, chunk, &mut wire);
+        }
+        client.write_all(&wire).await.unwrap();
         // Zero-length chunk terminates SS AEAD stream.
         let mut zero_len = [0u8; 2 + TAG_LEN];
         let (z_pt, z_tag) = zero_len.split_at_mut(2);
@@ -578,13 +609,13 @@ mod tests {
         len.extend_from_slice(&[0u8; TAG_LEN]);
         let (l_body, l_tag) = len.split_at_mut(2);
         ctx.seal_in_place(nonce, l_body, l_tag, b"").unwrap();
-        inc_nonce(nonce);
+        increment_nonce(nonce);
         out.extend_from_slice(&len);
         let mut body = plain.to_vec();
         body.extend_from_slice(&[0u8; TAG_LEN]);
         let (p_body, p_tag) = body.split_at_mut(plain.len());
         ctx.seal_in_place(nonce, p_body, p_tag, b"").unwrap();
-        inc_nonce(nonce);
+        increment_nonce(nonce);
         out.extend_from_slice(&body);
     }
 
@@ -592,7 +623,7 @@ mod tests {
         let mut zero = [0u8; 2 + TAG_LEN];
         let (z_body, z_tag) = zero.split_at_mut(2);
         ctx.seal_in_place(nonce, z_body, z_tag, b"").unwrap();
-        inc_nonce(nonce);
+        increment_nonce(nonce);
         out.extend_from_slice(&zero);
     }
 
@@ -691,5 +722,39 @@ mod tests {
         let (res, got) = run_relay(wire, 1024, MAX_CHUNK, true).await;
         assert_eq!(res.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(got.is_empty());
+    }
+
+    #[tokio::test]
+    async fn chacha20_multi_chunk_roundtrips_through_read_aead_chunk() {
+        let key = [0x42u8; 32];
+        let payload: Vec<u8> = (0..(MAX_CHUNK * 3 + 777))
+            .map(|i| ((i * 17 + 5) % 251) as u8)
+            .collect();
+
+        let slot_size = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
+        let slots = payload.len().div_ceil(MAX_CHUNK);
+        let mut buf = vec![0u8; slots * slot_size];
+        for (slot, part) in buf.chunks_mut(slot_size).zip(payload.chunks(MAX_CHUNK)) {
+            slot[CHUNK_HDR..CHUNK_HDR + part.len()].copy_from_slice(part);
+        }
+
+        let tx_ctx = CipherKind::ChaCha20Poly1305.new_ctx(&key).unwrap();
+        let mut tx_nonce = [0u8; NONCE_LEN];
+        let wire =
+            ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut buf, payload.len(), MAX_CHUNK).unwrap();
+
+        let rx_ctx = CipherKind::ChaCha20Poly1305.new_ctx(&key).unwrap();
+        let mut rx_nonce = [0u8; NONCE_LEN];
+        let mut cursor = std::io::Cursor::new(&buf[..wire]);
+        let mut out = Vec::new();
+        let mut got = Vec::new();
+        while read_aead_chunk(&mut cursor, &rx_ctx, &mut rx_nonce, &mut out)
+            .await
+            .unwrap()
+        {
+            got.extend_from_slice(&out);
+        }
+        assert_eq!(got, payload);
+        assert_eq!(rx_nonce, tx_nonce);
     }
 }

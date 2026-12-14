@@ -27,6 +27,8 @@ use crate::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline
 const SEND_BUF_CAP: usize = RELAY_BATCH + 16_384;
 const RECV_BUF_CAP: usize = RELAY_BATCH + 16_384;
 const RECV_BATCH_READ_LIMIT: usize = RELAY_BATCH + 16 * (2 + 2 * 16);
+/// Minimum decrypted chunk size to keep polling for additional ready chunks in one read.
+const BULK_COALESCE_MIN: usize = 16_000;
 
 /// Legacy and 2022 response prologues run on the read path because servers may wait for payload.
 type PrologueFuture<R> = Pin<
@@ -100,6 +102,8 @@ pub(crate) struct SsStream<T: SsTransport> {
     plain_start: usize,
     plain_end: usize,
     carry: usize,
+    pending_error: Option<io::Error>,
+    recv_failed: bool,
     tx_pipeline: Option<TxPipeline>,
     tx_pipeline_tried: bool,
     bulk_tx_bytes: u64,
@@ -133,6 +137,8 @@ impl<T: SsTransport> SsStream<T> {
             plain_start: 0,
             plain_end: 0,
             carry: 0,
+            pending_error: None,
+            recv_failed: false,
             tx_pipeline: None,
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
@@ -167,6 +173,8 @@ impl<T: SsTransport> SsStream<T> {
             plain_start: 0,
             plain_end: 0,
             carry: 0,
+            pending_error: None,
+            recv_failed: false,
             tx_pipeline: None,
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
@@ -201,6 +209,8 @@ impl<T: SsTransport> SsStream<T> {
             plain_start: 0,
             plain_end: 0,
             carry: 0,
+            pending_error: None,
+            recv_failed: false,
             tx_pipeline: None,
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
@@ -241,6 +251,16 @@ impl<T: SsTransport> SsStream<T> {
             self.pressure.observe(socket);
         }
     }
+
+    fn fail_read(&mut self, has_progress: bool, err: io::Error) -> Poll<io::Result<()>> {
+        self.recv_failed = true;
+        if has_progress {
+            self.pending_error = Some(err);
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Ready(Err(err))
+        }
+    }
 }
 
 impl<T: SsTransport> std::fmt::Debug for SsStream<T> {
@@ -260,6 +280,19 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
         cx: &mut Context<'_>,
         out: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        {
+            let this = self.as_mut().get_mut();
+            if let Some(err) = this.pending_error.take() {
+                return Poll::Ready(Err(err));
+            }
+            if this.recv_failed {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "ss stream read failed",
+                )));
+            }
+        }
+
         // The response prologue supplies the cipher before payload decryption.
         if self.recv_prologue.is_some() {
             let this = self.as_mut().get_mut();
@@ -276,7 +309,10 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                         this.observe_pressure();
                     }
                 }
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Err(e)) => {
+                    this.recv_failed = true;
+                    return Poll::Ready(Err(e));
+                }
                 Poll::Pending => return Poll::Pending,
             }
         }
@@ -291,11 +327,12 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             // Zero-copy direct-decrypt fast path for SS-2022 on Unix (mirrors
             // sing-shadowsocks Reader): read the 18-byte length chunk into a
             // stack buffer, then read the exact payload+tag directly into the
-            // caller's buffer and decrypt in place at offset 0 — zero
-            // `copy_within`, zero carry save/restore, L2-resident 64 KiB set.
+            // caller's buffer and decrypt in place — zero `copy_within`, zero
+            // carry save/restore, coalescing consecutive bulk chunks into `out`.
             let this = self.as_mut().get_mut();
             let tag_len = this.tag_len();
             let len_field = 2 + tag_len;
+            let start_filled = out.filled().len();
             loop {
                 let mut len_buf = [0u8; 18];
                 let mut len_filled = 0usize;
@@ -307,38 +344,44 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                             let n = rb.filled().len();
                             if n == 0 {
                                 if len_filled > 0 {
-                                    return Poll::Ready(Err(io::Error::new(
+                                    let err = io::Error::new(
                                         io::ErrorKind::UnexpectedEof,
                                         "ss stream closed mid-chunk",
-                                    )));
+                                    );
+                                    return this.fail_read(out.filled().len() > start_filled, err);
                                 }
                                 return Poll::Ready(Ok(()));
                             }
                             len_filled += n;
                         }
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Ready(Err(e)) => {
+                            return this.fail_read(out.filled().len() > start_filled, e);
+                        }
                         Poll::Pending => {
                             if len_filled > 0 {
                                 this.ensure_recv_buf(len_filled);
                                 this.recv_buf[..len_filled].copy_from_slice(&len_buf[..len_filled]);
                                 this.carry = len_filled;
                             }
-                            return Poll::Pending;
+                            return if out.filled().len() > start_filled {
+                                Poll::Ready(Ok(()))
+                            } else {
+                                Poll::Pending
+                            };
                         }
                     }
                 }
                 let cipher = this.recv_cipher.as_ref().expect("prologue completed");
-                cipher
-                    .open_in_place(&this.recv_nonce, &mut len_buf[..len_field])
-                    .map_err(|e| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            crate::proxy::NodeFailure(anyhow::anyhow!(
-                                "decrypt length failed: {:?}",
-                                e
-                            )),
-                        )
-                    })?;
+                if let Err(e) = cipher.open_in_place(&this.recv_nonce, &mut len_buf[..len_field]) {
+                    let err = io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        crate::proxy::NodeFailure(anyhow::anyhow!(
+                            "decrypt length failed: {:?}",
+                            e
+                        )),
+                    );
+                    return this.fail_read(out.filled().len() > start_filled, err);
+                }
                 super::increment_nonce(&mut this.recv_nonce);
                 let len = u16::from_be_bytes([len_buf[0], len_buf[1]]) as usize;
                 let need = len + tag_len;
@@ -352,14 +395,17 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                         Poll::Ready(Ok(())) => {
                             let n = rb.filled().len();
                             if n == 0 {
-                                return Poll::Ready(Err(io::Error::new(
+                                let err = io::Error::new(
                                     io::ErrorKind::UnexpectedEof,
                                     "ss stream closed mid-chunk",
-                                )));
+                                );
+                                return this.fail_read(out.filled().len() > start_filled, err);
                             }
                             filled += n;
                         }
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Ready(Err(e)) => {
+                            return this.fail_read(out.filled().len() > start_filled, e);
+                        }
                         Poll::Pending => {
                             // Hand off to the staging path using the exact
                             // `decrypt_chunks_in_place` invariant: `recv_buf`
@@ -374,86 +420,139 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                             }
                             this.recv_pending_len = Some(len as u16);
                             this.carry = carry;
-                            return Poll::Pending;
+                            return if out.filled().len() > start_filled {
+                                Poll::Ready(Ok(()))
+                            } else {
+                                Poll::Pending
+                            };
                         }
                     }
                 }
                 let cipher = this.recv_cipher.as_ref().expect("prologue completed");
-                cipher
-                    .open_in_place(&this.recv_nonce, &mut dst[..need])
-                    .map_err(|e| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            crate::proxy::NodeFailure(anyhow::anyhow!(
-                                "decrypt payload failed: {:?}",
-                                e
-                            )),
-                        )
-                    })?;
+                if let Err(e) = cipher.open_in_place(&this.recv_nonce, &mut dst[..need]) {
+                    let err = io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        crate::proxy::NodeFailure(anyhow::anyhow!(
+                            "decrypt payload failed: {:?}",
+                            e
+                        )),
+                    );
+                    return this.fail_read(out.filled().len() > start_filled, err);
+                }
                 super::increment_nonce(&mut this.recv_nonce);
                 this.peer_authenticated = true;
                 this.observe_pressure();
                 if len > 0 {
                     out.advance(len);
-                    return Poll::Ready(Ok(()));
+                    if len < BULK_COALESCE_MIN || out.remaining() < 0xFFFF + tag_len {
+                        return Poll::Ready(Ok(()));
+                    }
                 }
             }
         }
 
         if self.plain_start == self.plain_end && self.carry < out.remaining() {
-            // Fast path (steady state): prepend any carried tail and read the
-            // next batch straight into the caller's buffer, decrypting in place
+            // Fast path (steady state): prepend any carried tail and read
+            // batches straight into the caller's buffer, decrypting in place
             // without a full staging-buffer copy.
             let this = self.as_mut().get_mut();
             let tag_len = this.tag_len();
-            let carry = this.carry;
-            let dst = out.initialize_unfilled();
-            let n = {
-                let read_half = this.read_half.as_mut().expect("prologue completed");
-                let mut read_buf = ReadBuf::new(&mut dst[carry..]);
-                match Pin::new(read_half).poll_read(cx, &mut read_buf) {
-                    Poll::Ready(Ok(())) => read_buf.filled().len(),
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => return Poll::Pending,
-                }
+            let min_full_chunk = if this.is_2022 {
+                0xFFFF + 2 + 2 * tag_len
+            } else {
+                CHUNK_MAX_LEN + 2 + 2 * tag_len
             };
-            if n == 0 {
-                if carry > 0 || this.recv_pending_len.is_some() {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "ss stream closed mid-chunk",
-                    )));
+            let dst = out.initialize_unfilled();
+            let mut total_plain = 0usize;
+            let mut rest = this.carry;
+            if rest > 0 {
+                dst[..rest].copy_from_slice(&this.recv_buf[..rest]);
+            }
+            loop {
+                let n = {
+                    let read_half = this.read_half.as_mut().expect("prologue completed");
+                    let mut read_buf = ReadBuf::new(&mut dst[total_plain + rest..]);
+                    match Pin::new(read_half).poll_read(cx, &mut read_buf) {
+                        Poll::Ready(Ok(())) => read_buf.filled().len(),
+                        Poll::Ready(Err(e)) => {
+                            this.recv_failed = true;
+                            if total_plain > 0 {
+                                this.pending_error = Some(e);
+                                break;
+                            }
+                            return Poll::Ready(Err(e));
+                        }
+                        Poll::Pending => {
+                            if total_plain > 0 {
+                                break;
+                            }
+                            return Poll::Pending;
+                        }
+                    }
+                };
+                if n == 0 {
+                    if rest > 0 || this.recv_pending_len.is_some() {
+                        this.recv_failed = true;
+                        let err = io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "ss stream closed mid-chunk",
+                        );
+                        if total_plain > 0 {
+                            this.pending_error = Some(err);
+                            break;
+                        }
+                        return Poll::Ready(Err(err));
+                    }
+                    break;
                 }
-                return Poll::Ready(Ok(()));
+                let total = rest + n;
+                let (out_len, next_rest) = match decrypt_chunks_in_place(
+                    this.recv_cipher.as_ref().expect("prologue completed"),
+                    &mut this.recv_nonce,
+                    &mut this.recv_pending_len,
+                    &mut dst[total_plain..total_plain + total],
+                    total,
+                    tag_len,
+                ) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        this.recv_failed = true;
+                        let err = io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            crate::proxy::NodeFailure(e),
+                        );
+                        if total_plain > 0 {
+                            this.pending_error = Some(err);
+                            rest = 0;
+                            break;
+                        }
+                        return Poll::Ready(Err(err));
+                    }
+                };
+                total_plain += out_len;
+                rest = next_rest;
+                if out_len == 0
+                    || out_len < BULK_COALESCE_MIN
+                    || dst.len() - (total_plain + rest) < min_full_chunk
+                {
+                    break;
+                }
             }
-            if carry > 0 {
-                dst[..carry].copy_from_slice(&this.recv_buf[..carry]);
-            }
-            let total = carry + n;
-            let (out_len, rest) = decrypt_chunks_in_place(
-                this.recv_cipher.as_ref().expect("prologue completed"),
-                &mut this.recv_nonce,
-                &mut this.recv_pending_len,
-                &mut dst[..total],
-                total,
-                tag_len,
-            )
-            .map_err(|e| {
-                io::Error::new(io::ErrorKind::InvalidData, crate::proxy::NodeFailure(e))
-            })?;
-            // Plaintext is compacted at the front of the caller's buffer
-            // and the incomplete tail sits right behind it
-            // (decrypt_chunks_in_place already moved it): hand only the tail
-            // back to the staging buffer as carry.
             if rest > 0 {
                 this.ensure_recv_buf(rest);
-                this.recv_buf[..rest].copy_from_slice(&dst[out_len..out_len + rest]);
+                this.recv_buf[..rest].copy_from_slice(&dst[total_plain..total_plain + rest]);
             }
             this.carry = rest;
-            if out_len > 0 {
+            if total_plain > 0 {
                 this.peer_authenticated = true;
                 this.observe_pressure();
-                out.advance(out_len);
+                out.advance(total_plain);
+                return Poll::Ready(Ok(()));
+            }
+            if let Some(err) = this.pending_error.take() {
+                return Poll::Ready(Err(err));
+            }
+            if rest == 0 {
                 return Poll::Ready(Ok(()));
             }
             // The caller's buffer was too small for even one chunk
@@ -515,7 +614,10 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                                 break;
                             }
                         }
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Ready(Err(e)) => {
+                            this.recv_failed = true;
+                            return Poll::Ready(Err(e));
+                        }
                         Poll::Pending => {
                             if filled == 0 {
                                 return Poll::Pending;
@@ -530,6 +632,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                     // length without its payload) is a stream error, not a
                     // clean close.
                     if this.carry > 0 || this.recv_pending_len.is_some() {
+                        this.recv_failed = true;
                         return Poll::Ready(Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
                             "ss stream closed mid-chunk",
@@ -547,6 +650,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                     tag_len,
                 )
                 .map_err(|e| {
+                    this.recv_failed = true;
                     io::Error::new(io::ErrorKind::InvalidData, crate::proxy::NodeFailure(e))
                 })?;
                 if out_len > 0 {
@@ -561,6 +665,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                 }
                 if eof {
                     if this.carry > 0 || this.recv_pending_len.is_some() {
+                        this.recv_failed = true;
                         return Poll::Ready(Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
                             "ss stream closed mid-chunk",

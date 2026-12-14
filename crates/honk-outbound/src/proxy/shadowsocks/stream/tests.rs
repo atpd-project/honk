@@ -393,6 +393,8 @@ async fn poll_write_pipelines_partial_flushes_without_reordering() {
         plain_start: 0,
         plain_end: 0,
         carry: 0,
+        pending_error: None,
+        recv_failed: false,
         tx_pipeline: None,
         tx_pipeline_tried: false,
         bulk_tx_bytes: 0,
@@ -590,6 +592,8 @@ async fn poll_write_pipelines_when_flush_pends_at_zero_offset() {
         plain_start: 0,
         plain_end: 0,
         carry: 0,
+        pending_error: None,
+        recv_failed: false,
         tx_pipeline: None,
         tx_pipeline_tried: false,
         bulk_tx_bytes: 0,
@@ -889,4 +893,235 @@ async fn ss2022_direct_decrypt_handles_fragmentation_zero_len_and_truncated_eof(
         );
         server2.await.unwrap();
     }
+}
+
+#[test]
+fn poll_read_coalesces_bulk_chunks_and_preserves_trailing_errors() {
+    use std::collections::VecDeque;
+    use std::task::{Context, Poll};
+
+    struct ScriptedRead {
+        reads: VecDeque<Poll<io::Result<Vec<u8>>>>,
+    }
+
+    impl AsyncRead for ScriptedRead {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            match self.reads.pop_front() {
+                None => Poll::Ready(Ok(())),
+                Some(Poll::Pending) => Poll::Pending,
+                Some(Poll::Ready(Err(e))) => Poll::Ready(Err(e)),
+                Some(Poll::Ready(Ok(mut chunk))) => {
+                    let take = chunk.len().min(buf.remaining());
+                    buf.put_slice(&chunk[..take]);
+                    if take < chunk.len() {
+                        self.reads
+                            .push_front(Poll::Ready(Ok(chunk.split_off(take))));
+                    }
+                    Poll::Ready(Ok(()))
+                }
+            }
+        }
+    }
+
+    impl AsyncWrite for ScriptedRead {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl SsTransport for ScriptedRead {
+        type Read = Self;
+        type Write = tokio::io::Sink;
+
+        fn into_parts(
+            self,
+        ) -> (
+            Self::Read,
+            Self::Write,
+            crate::transport_quality::tcp::TcpPressure,
+        ) {
+            (
+                self,
+                tokio::io::sink(),
+                crate::transport_quality::tcp::TcpPressure::default(),
+            )
+        }
+
+        fn socket(_: &Self::Write) -> Option<&TcpStream> {
+            None
+        }
+    }
+
+    let seal_seq = |cipher: &AeadCipher, parts: &[&[u8]]| -> Vec<Vec<u8>> {
+        let mut nonce = vec![0u8; 12];
+        parts
+            .iter()
+            .map(|p| {
+                let mut wire = Vec::new();
+                cipher
+                    .seal_into(&nonce, &(p.len() as u16).to_be_bytes(), &mut wire)
+                    .unwrap();
+                increment_nonce(&mut nonce);
+                cipher.seal_into(&nonce, p, &mut wire).unwrap();
+                increment_nonce(&mut nonce);
+                wire
+            })
+            .collect()
+    };
+
+    let conf = CipherConf::for_method(METHOD).unwrap();
+    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+
+    // 1. Legacy copy_direct coalesces two 16,383-byte chunks and surfaces a trailing error after progress.
+    let (send1, recv1) = ciphers(&master, &[1; 16], &[2; 16]);
+    let (_, peer1) = ciphers(&master, &[1; 16], &[2; 16]);
+    let p1 = vec![0x11u8; CHUNK_MAX_LEN];
+    let p2 = vec![0x22u8; CHUNK_MAX_LEN];
+    let p3 = vec![0x33u8; 500];
+    let wires = seal_seq(&peer1, &[&p1, &p2, &p3]);
+    let mut s1 = SsStream::new(
+        ScriptedRead {
+            reads: VecDeque::from([
+                Poll::Ready(Ok(wires[0].clone())),
+                Poll::Ready(Ok(wires[1].clone())),
+                Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset))),
+            ]),
+        },
+        send1,
+        vec![0u8; 12],
+        recv1,
+        vec![0u8; 12],
+    );
+    let mut out1 = vec![0u8; 256 * 1024];
+    let mut rb1 = tokio::io::ReadBuf::new(&mut out1);
+    assert!(matches!(
+        Pin::new(&mut s1).poll_read(&mut cx, &mut rb1),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(rb1.filled().len(), p1.len() + p2.len());
+    assert_eq!(&rb1.filled()[..p1.len()], p1.as_slice());
+    assert_eq!(&rb1.filled()[p1.len()..], p2.as_slice());
+    let mut rb_err = tokio::io::ReadBuf::new(&mut out1);
+    assert!(matches!(
+        Pin::new(&mut s1).poll_read(&mut cx, &mut rb_err),
+        Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::ConnectionReset
+    ));
+
+    // Short (<16 KiB) payload returns immediately without polling further reads.
+    let (send_short, recv_short) = ciphers(&master, &[3; 16], &[4; 16]);
+    let (_, peer_short) = ciphers(&master, &[3; 16], &[4; 16]);
+    let short_wire = seal_seq(&peer_short, &[&p3]);
+    let mut s_short = SsStream::new(
+        ScriptedRead {
+            reads: VecDeque::from([
+                Poll::Ready(Ok(short_wire[0].clone())),
+                Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe))),
+            ]),
+        },
+        send_short,
+        vec![0u8; 12],
+        recv_short,
+        vec![0u8; 12],
+    );
+    let mut out_short = vec![0u8; 256 * 1024];
+    let mut rb_short = tokio::io::ReadBuf::new(&mut out_short);
+    assert!(matches!(
+        Pin::new(&mut s_short).poll_read(&mut cx, &mut rb_short),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(rb_short.filled(), p3.as_slice());
+
+    // 2. SS-2022 direct path coalesces two 65,535-byte chunks and retains a truncated tail error.
+    let (send2, recv2) = ciphers(&master, &[5; 16], &[6; 16]);
+    let (_, peer2) = ciphers(&master, &[5; 16], &[6; 16]);
+    let c1 = vec![0x44u8; u16::MAX as usize];
+    let c2 = vec![0x55u8; u16::MAX as usize];
+    let c3 = vec![0x66u8; 100];
+    let mut wires2 = seal_seq(&peer2, &[&c1, &c2, &c3]);
+    let truncated = wires2[2][..10].to_vec();
+    let mut s2 = SsStream::new(
+        ScriptedRead {
+            reads: VecDeque::from([
+                Poll::Ready(Ok(wires2.remove(0))),
+                Poll::Ready(Ok(wires2.remove(0))),
+                Poll::Ready(Ok(truncated)),
+            ]),
+        },
+        send2,
+        vec![0u8; 12],
+        recv2,
+        vec![0u8; 12],
+    );
+    s2.is_2022 = true;
+    let mut out2 = vec![0u8; 256 * 1024];
+    let mut rb2 = tokio::io::ReadBuf::new(&mut out2);
+    assert!(matches!(
+        Pin::new(&mut s2).poll_read(&mut cx, &mut rb2),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(rb2.filled().len(), c1.len() + c2.len());
+    let mut rb2_err = tokio::io::ReadBuf::new(&mut out2);
+    assert!(matches!(
+        Pin::new(&mut s2).poll_read(&mut cx, &mut rb2_err),
+        Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof
+    ));
+    let mut rb2_after = tokio::io::ReadBuf::new(&mut out2);
+    assert!(matches!(
+        Pin::new(&mut s2).poll_read(&mut cx, &mut rb2_after),
+        Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::BrokenPipe
+    ));
+
+    // 3. Deferred decryption failure leaves the stream permanently failed.
+    let (send3, recv3) = ciphers(&master, &[7; 16], &[8; 16]);
+    let (_, peer3) = ciphers(&master, &[7; 16], &[8; 16]);
+    let mut corrupt = seal_seq(&peer3, &[&p1, &p2]);
+    let last_idx = corrupt[1].len() - 1;
+    corrupt[1][last_idx] ^= 0xff;
+    let mut s3 = SsStream::new(
+        ScriptedRead {
+            reads: VecDeque::from([
+                Poll::Ready(Ok(corrupt[0].clone())),
+                Poll::Ready(Ok(corrupt[1].clone())),
+                Poll::Ready(Ok(wires[2].clone())),
+            ]),
+        },
+        send3,
+        vec![0u8; 12],
+        recv3,
+        vec![0u8; 12],
+    );
+    let mut out3 = vec![0u8; 256 * 1024];
+    let mut rb3 = tokio::io::ReadBuf::new(&mut out3);
+    assert!(matches!(
+        Pin::new(&mut s3).poll_read(&mut cx, &mut rb3),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(rb3.filled(), p1.as_slice());
+    let mut rb3_err = tokio::io::ReadBuf::new(&mut out3);
+    assert!(matches!(
+        Pin::new(&mut s3).poll_read(&mut cx, &mut rb3_err),
+        Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+    let mut rb3_after = tokio::io::ReadBuf::new(&mut out3);
+    assert!(matches!(
+        Pin::new(&mut s3).poll_read(&mut cx, &mut rb3_after),
+        Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::BrokenPipe
+    ));
 }

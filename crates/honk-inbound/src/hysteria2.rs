@@ -65,9 +65,9 @@ pub async fn spawn(
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.datagram_send_buffer_size(2 * 1024 * 1024);
-    let mut bbr = quinn::congestion::Bbr3Config::default();
-    bbr.initial_window(256 * 1024);
-    transport.congestion_controller_factory(Arc::new(bbr));
+    let mut cubic = quinn::congestion::CubicConfig::default();
+    cubic.initial_window(256 * 1024);
+    transport.congestion_controller_factory(Arc::new(cubic));
 
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::new(transport));

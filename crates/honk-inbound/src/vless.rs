@@ -684,7 +684,7 @@ where
                         let mut rb = ReadBuf::new(buf);
                         match Pin::new(&mut upstream).poll_read(cx, &mut rb) {
                             Poll::Pending => {
-                                if *need_flush && Pin::new(&mut client).poll_flush(cx).is_ready() {
+                                if *need_flush && Pin::new(&mut client).poll_flush(cx)?.is_ready() {
                                     *need_flush = false;
                                 }
                                 u2c_pending = true;
@@ -1064,7 +1064,7 @@ where
                         let mut rb = ReadBuf::new(buf);
                         match Pin::new(&mut client).poll_read(cx, &mut rb) {
                             Poll::Pending => {
-                                if *need_flush && Pin::new(&mut upstream).poll_flush(cx).is_ready()
+                                if *need_flush && Pin::new(&mut upstream).poll_flush(cx)?.is_ready()
                                 {
                                     *need_flush = false;
                                 }
@@ -1116,6 +1116,8 @@ where
         }
     }))
     .await;
+    // The handoff copies allocate their own buffers; free the Vision ones for the connection's remaining life.
+    drop((c2u, u2c, c2u_content_buf, c2u_raw_buf, u2c_raw_buf));
 
     let res = match handoff {
         Ok(VisionHandoff::Bidi) => {
@@ -1329,10 +1331,9 @@ mod tests {
         drop(writer.await.unwrap());
     }
 
-    #[tokio::test]
-    async fn vision_relay_handles_streaming_upload_before_server_reply() {
-        let (mut client, server_client) = tokio::io::duplex(256 * 1024);
-        let (server_upstream, mut upstream) = tokio::io::duplex(256 * 1024);
+    async fn upload_before_server_reply(pipe: usize) {
+        let (client, server_client) = tokio::io::duplex(pipe);
+        let (server_upstream, mut upstream) = tokio::io::duplex(pipe);
         let uuid = [0x11u8; 16];
 
         let relay = tokio::spawn(async move {
@@ -1350,8 +1351,12 @@ mod tests {
         frame.extend_from_slice(&payload[..4]);
         frame.extend_from_slice(&[0xaa; 3]);
         frame.extend_from_slice(&payload[4..]);
-        client.write_all(&frame).await.unwrap();
-        client.flush().await.unwrap();
+        let (mut client_r, mut client_w) = tokio::io::split(client);
+        let upload = tokio::spawn(async move {
+            client_w.write_all(&frame).await.unwrap();
+            client_w.flush().await.unwrap();
+            client_w
+        });
 
         let mut uploaded = vec![0u8; payload.len()];
         upstream.read_exact(&mut uploaded).await.unwrap();
@@ -1360,10 +1365,10 @@ mod tests {
         let reply = b"vision-response-bytes";
         upstream.write_all(reply).await.unwrap();
         upstream.shutdown().await.unwrap();
-        client.shutdown().await.unwrap();
+        upload.await.unwrap().shutdown().await.unwrap();
 
         let mut resp_hdr = [0u8; 2 + 16 + 5];
-        client.read_exact(&mut resp_hdr).await.unwrap();
+        client_r.read_exact(&mut resp_hdr).await.unwrap();
         assert_eq!(&resp_hdr[..2], &[VLESS_VERSION, 0x00]);
         assert_eq!(&resp_hdr[2..18], &uuid);
         assert_eq!(resp_hdr[18], VISION_CMD_END);
@@ -1371,16 +1376,25 @@ mod tests {
         let pad_len = u16::from_be_bytes([resp_hdr[21], resp_hdr[22]]) as usize;
         assert_eq!(content_len, reply.len());
         let mut got_reply = vec![0u8; content_len + pad_len];
-        client.read_exact(&mut got_reply).await.unwrap();
+        client_r.read_exact(&mut got_reply).await.unwrap();
         assert_eq!(&got_reply[..content_len], reply);
 
         relay.await.unwrap();
     }
 
     #[tokio::test]
-    async fn vision_relay_streams_download_while_client_stays_in_continue() {
-        let (mut client, server_client) = tokio::io::duplex(256 * 1024);
-        let (server_upstream, mut upstream) = tokio::io::duplex(256 * 1024);
+    async fn vision_relay_handles_streaming_upload_before_server_reply() {
+        upload_before_server_reply(256 * 1024).await;
+    }
+
+    #[tokio::test]
+    async fn vision_relay_handles_streaming_upload_through_small_pipes() {
+        upload_before_server_reply(1024).await;
+    }
+
+    async fn download_while_client_stays_in_continue(pipe: usize) {
+        let (mut client, server_client) = tokio::io::duplex(pipe);
+        let (server_upstream, mut upstream) = tokio::io::duplex(pipe);
         let uuid = [0x22u8; 16];
 
         let relay = tokio::spawn(async move {
@@ -1432,5 +1446,15 @@ mod tests {
         writer.await.unwrap();
         client.shutdown().await.unwrap();
         relay.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vision_relay_streams_download_while_client_stays_in_continue() {
+        download_while_client_stays_in_continue(256 * 1024).await;
+    }
+
+    #[tokio::test]
+    async fn vision_relay_streams_download_through_small_pipes() {
+        download_while_client_stays_in_continue(1024).await;
     }
 }

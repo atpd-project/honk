@@ -268,8 +268,9 @@ async fn handle_tcp(
     }
 }
 
-/// Read and decrypt Shadowsocks AEAD/2022 chunks from `c_r` using a 256 KiB
-/// read buffer and coalescing decrypted plaintext up to 256 KiB per `up_w.write_all`.
+/// Read and decrypt Shadowsocks AEAD/2022 chunks from `c_r`, writing each read's
+/// plaintext to `up_w` in one `write_all`. The read buffer starts at one chunk and
+/// doubles up to 256 KiB only while reads fill it, so idle connections stay small.
 pub(crate) async fn relay_aead_c2u<R, W>(
     mut c_r: R,
     mut up_w: W,
@@ -282,16 +283,16 @@ where
     R: AsyncReadExt + Unpin,
     W: AsyncWriteExt + Unpin,
 {
-    const RX_CAP: usize = 256 * 1024;
-    const WRITE_COALESCE_CAP: usize = 256 * 1024;
-    let mut rx_buf = Vec::with_capacity(RX_CAP);
-    let mut plain_batch = Vec::with_capacity(WRITE_COALESCE_CAP);
-    let mut rx_pos = 0usize;
+    const RX_MAX: usize = 256 * 1024;
+    let chunk_max = 2 + TAG_LEN + len_mask + TAG_LEN;
+    let mut rx_buf = Vec::with_capacity(chunk_max);
     let mut pending_len: Option<usize> = None;
 
     loop {
         let mut eof = false;
-        let mut hit_batch_cap = false;
+        let mut rx_pos = 0usize;
+        // Plaintext is compacted to the front: each chunk yields fewer bytes than it consumes.
+        let mut plain_end = 0usize;
         loop {
             let avail = rx_buf.len() - rx_pos;
             if let Some(payload_len) = pending_len {
@@ -304,15 +305,10 @@ where
                     io::Error::new(io::ErrorKind::InvalidData, "SS payload auth failed")
                 })?;
                 inc_nonce(&mut rx_nonce);
-                if payload_len > 0 {
-                    plain_batch.extend_from_slice(ct);
-                }
+                rx_buf.copy_within(rx_pos..rx_pos + payload_len, plain_end);
+                plain_end += payload_len;
                 rx_pos += need;
                 pending_len = None;
-                if plain_batch.len() >= WRITE_COALESCE_CAP {
-                    hit_batch_cap = true;
-                    break;
-                }
             } else {
                 let need = 2 + TAG_LEN;
                 if avail < need {
@@ -335,32 +331,26 @@ where
             }
         }
 
-        if !plain_batch.is_empty() {
-            up_w.write_all(&plain_batch).await?;
-            plain_batch.clear();
+        if plain_end > 0 {
+            up_w.write_all(&rx_buf[..plain_end]).await?;
         }
         if eof {
             break;
         }
-        if hit_batch_cap {
-            continue;
+        rx_buf.drain(..rx_pos);
+        if rx_buf.capacity() - rx_buf.len() < chunk_max {
+            rx_buf.reserve(chunk_max);
         }
-        if rx_pos > 0 {
-            let rem = rx_buf.len() - rx_pos;
-            if rem > 0 {
-                rx_buf.copy_within(rx_pos.., 0);
-            }
-            rx_buf.truncate(rem);
-            rx_pos = 0;
-        }
-        if rx_buf.capacity() - rx_buf.len() < 64 * 1024 {
-            rx_buf.reserve(len_mask + 2 + 2 * TAG_LEN);
-        }
-        if c_r.read_buf(&mut rx_buf).await? == 0 {
+        let spare = rx_buf.capacity() - rx_buf.len();
+        let n = c_r.read_buf(&mut rx_buf).await?;
+        if n == 0 {
             if rx_buf.is_empty() && pending_len.is_none() {
                 break;
             }
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        if n == spare && rx_buf.capacity() < RX_MAX {
+            rx_buf.reserve(rx_buf.capacity());
         }
     }
     let _ = up_w.shutdown().await;
@@ -371,7 +361,7 @@ where
 async fn relay_ss_tcp<R, W>(
     stream: TcpStream,
     mut up_r: R,
-    up_w: W,
+    mut up_w: W,
     initial_payload: &[u8],
     rx_ctx: AeadCtx,
     rx_nonce: [u8; NONCE_LEN],
@@ -383,7 +373,6 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let mut up_w = up_w;
     if !initial_payload.is_empty() {
         up_w.write_all(initial_payload).await?;
     }
@@ -582,5 +571,125 @@ mod tests {
         let mut got = Vec::new();
         sink_r.read_to_end(&mut got).await.unwrap();
         assert_eq!(got, payload);
+    }
+
+    fn seal_chunk(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], plain: &[u8], out: &mut Vec<u8>) {
+        let mut len = (plain.len() as u16).to_be_bytes().to_vec();
+        len.extend_from_slice(&[0u8; TAG_LEN]);
+        let (l_body, l_tag) = len.split_at_mut(2);
+        ctx.seal_in_place(nonce, l_body, l_tag, b"").unwrap();
+        inc_nonce(nonce);
+        out.extend_from_slice(&len);
+        let mut body = plain.to_vec();
+        body.extend_from_slice(&[0u8; TAG_LEN]);
+        let (p_body, p_tag) = body.split_at_mut(plain.len());
+        ctx.seal_in_place(nonce, p_body, p_tag, b"").unwrap();
+        inc_nonce(nonce);
+        out.extend_from_slice(&body);
+    }
+
+    fn legacy_terminator(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], out: &mut Vec<u8>) {
+        let mut zero = [0u8; 2 + TAG_LEN];
+        let (z_body, z_tag) = zero.split_at_mut(2);
+        ctx.seal_in_place(nonce, z_body, z_tag, b"").unwrap();
+        inc_nonce(nonce);
+        out.extend_from_slice(&zero);
+    }
+
+    /// Feeds `wire` through a `pipe`-byte duplex while the relay runs.
+    async fn run_relay(
+        wire: Vec<u8>,
+        pipe: usize,
+        len_mask: usize,
+        stop_on_zero: bool,
+    ) -> (io::Result<()>, Vec<u8>) {
+        let key = [0x42u8; 16];
+        let rx_ctx = CipherKind::Aes128Gcm.new_ctx(&key).unwrap();
+        let (mut client, server) = tokio::io::duplex(pipe);
+        let (sink_w, mut sink_r) = tokio::io::duplex(64 * 1024);
+        let writer = tokio::spawn(async move {
+            let _ = client.write_all(&wire).await;
+        });
+        let mut got = Vec::new();
+        let (res, _) = tokio::join!(
+            relay_aead_c2u(
+                server,
+                sink_w,
+                rx_ctx,
+                [0u8; NONCE_LEN],
+                len_mask,
+                stop_on_zero
+            ),
+            sink_r.read_to_end(&mut got)
+        );
+        writer.await.unwrap();
+        (res, got)
+    }
+
+    fn test_ctx() -> AeadCtx {
+        CipherKind::Aes128Gcm.new_ctx(&[0x42u8; 16]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn relay_aead_c2u_reassembles_chunks_from_one_byte_reads() {
+        let ctx = test_ctx();
+        let mut nonce = [0u8; NONCE_LEN];
+        let payload: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
+        let mut wire = Vec::new();
+        for chunk in payload.chunks(MAX_CHUNK) {
+            seal_chunk(&ctx, &mut nonce, chunk, &mut wire);
+        }
+        legacy_terminator(&ctx, &mut nonce, &mut wire);
+
+        let (res, got) = run_relay(wire, 1, MAX_CHUNK, true).await;
+        res.unwrap();
+        assert_eq!(got, payload);
+    }
+
+    #[tokio::test]
+    async fn relay_aead_c2u_ss2022_skips_empty_chunks_and_grows_past_256k() {
+        let ctx = test_ctx();
+        let mut nonce = [0u8; NONCE_LEN];
+        let payload: Vec<u8> = (0..700_000u32).map(|i| (i % 253) as u8).collect();
+        let mut wire = Vec::new();
+        for (i, chunk) in payload.chunks(0xFFFF).enumerate() {
+            seal_chunk(&ctx, &mut nonce, chunk, &mut wire);
+            if i == 1 {
+                // SS2022 empty chunks carry a payload tag and do not end the stream.
+                seal_chunk(&ctx, &mut nonce, &[], &mut wire);
+            }
+        }
+
+        let (res, got) = run_relay(wire, 64 * 1024, 0xFFFF, false).await;
+        res.unwrap();
+        assert_eq!(got.len(), payload.len());
+        assert_eq!(got, payload);
+    }
+
+    #[tokio::test]
+    async fn relay_aead_c2u_rejects_a_stream_cut_mid_chunk() {
+        let ctx = test_ctx();
+        let mut nonce = [0u8; NONCE_LEN];
+        let mut wire = Vec::new();
+        seal_chunk(&ctx, &mut nonce, b"complete", &mut wire);
+        seal_chunk(&ctx, &mut nonce, &[7u8; 1000], &mut wire);
+        wire.truncate(wire.len() - 5);
+
+        let (res, got) = run_relay(wire, 16, MAX_CHUNK, true).await;
+        assert_eq!(res.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(got, b"complete");
+    }
+
+    #[tokio::test]
+    async fn relay_aead_c2u_rejects_a_tampered_payload() {
+        let ctx = test_ctx();
+        let mut nonce = [0u8; NONCE_LEN];
+        let mut wire = Vec::new();
+        seal_chunk(&ctx, &mut nonce, &[9u8; 100], &mut wire);
+        wire[2 + TAG_LEN + 10] ^= 1;
+
+        let (res, got) = run_relay(wire, 1024, MAX_CHUNK, true).await;
+        assert_eq!(res.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(got.is_empty());
     }
 }

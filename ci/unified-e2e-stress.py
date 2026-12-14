@@ -95,12 +95,18 @@ class TargetHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
 
+class BackloggedHTTPServer(ThreadingHTTPServer):
+    # The default backlog of 5 drops some of 32 simultaneous REALITY dials to
+    # the fallback target, which then retry about a second later.
+    request_queue_size = 128
+
+
 def start_servers(cert_path: str, key_path: str):
     http_srv = ThreadingHTTPServer(("127.0.0.1", TARGET_HTTP_PORT), TargetHandler)
     t_http = threading.Thread(target=http_srv.serve_forever, daemon=True)
     t_http.start()
 
-    tls_srv = ThreadingHTTPServer(("127.0.0.1", FALLBACK_TLS_PORT), TargetHandler)
+    tls_srv = BackloggedHTTPServer(("127.0.0.1", FALLBACK_TLS_PORT), TargetHandler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
     # OpenSSL acknowledges SNI only with a callback installed; without that empty

@@ -302,6 +302,7 @@ def bench_protocol(
 
     par4s: list[float] = []
     par4_bytes = 0
+    par4_wall_s = 0.0
     cpu0 = {role: process_cpu_ms(pid) for role, pid in (cpu_pids or {}).items()}
     for _ in range(STREAM_RUNS):
         errors: list[BaseException] = []
@@ -317,13 +318,15 @@ def bench_protocol(
             raise errors[0]
         par4s.append((sum(totals) / (1024 * 1024)) / max(t3 - t2, 1e-6))
         par4_bytes += sum(totals)
+        par4_wall_s += t3 - t2
     par4_mbs = statistics.median(par4s)
-    # Proxy CPU per MB over every 4-stream run; the harness's own CPU is not counted.
+    # CPU per MB and average busy cores over every 4-stream run.
     par4_cpu: dict[str, float] = {}
     for role, pid in (cpu_pids or {}).items():
         cpu1 = process_cpu_ms(pid)
         if cpu0[role] is not None and cpu1 is not None and par4_bytes:
             par4_cpu[f"par4_cpu_ms_per_mb_{role}"] = round((cpu1 - cpu0[role]) / (par4_bytes / (1024 * 1024)), 3)
+            par4_cpu[f"par4_cores_{role}"] = round((cpu1 - cpu0[role]) / (par4_wall_s * 1000.0), 2)
 
     # p50 latency (ms), split at the SOCKS5 reply: both clients reply after the
     # outbound dial, so `connect` holds the client dial and server accept.
@@ -481,12 +484,12 @@ def process_cpu_ms(pid: int) -> float | None:
 
 
 def print_par4_cpu(impl: str, name: str, res: dict[str, float]) -> None:
-    if "par4_cpu_ms_per_mb_client" in res and "par4_cpu_ms_per_mb_server" in res:
-        print(
-            f"[win-diag][{impl}] {name} 4-stream CPU per MB: "
-            f"client={res['par4_cpu_ms_per_mb_client']:.3f} ms, server={res['par4_cpu_ms_per_mb_server']:.3f} ms",
-            flush=True,
+    roles = [r for r in ("client", "server", "harness") if f"par4_cpu_ms_per_mb_{r}" in res]
+    if roles:
+        cells = ", ".join(
+            f"{r}={res[f'par4_cpu_ms_per_mb_{r}']:.3f} ms ({res[f'par4_cores_{r}']:.2f} cores)" for r in roles
         )
+        print(f"[win-diag][{impl}] {name} 4-stream CPU per MB: {cells}", flush=True)
 
 
 def print_tls_accept(impl: str, ports: dict[str, int], server_pid: int | None = None) -> dict[str, float]:
@@ -750,7 +753,7 @@ def run_singbox_suite(
             try:
                 wait_port(cport, timeout=15.0)
                 res = bench_protocol(
-                    cport, http_port, mb, cpu_pids={"client": cproc.pid, "server": procs[0].pid}
+                    cport, http_port, mb, cpu_pids={"client": cproc.pid, "server": procs[0].pid, "harness": os.getpid()}
                 )
                 results[name] = res
                 print_par4_cpu("sing-box", name, res)
@@ -1033,7 +1036,7 @@ routing {{
                         cport,
                         http_port,
                         args.bytes_mb,
-                        cpu_pids={"client": cproc.pid, "server": srv_procs[0].pid},
+                        cpu_pids={"client": cproc.pid, "server": srv_procs[0].pid, "harness": os.getpid()},
                     )
                     honk_bench[name] = res
                     print_par4_cpu("honk", name, res)

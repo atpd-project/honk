@@ -138,7 +138,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Archive server benchmark report to bench branch
-        if: success()
+        # Filtered runs carry partial tables; only full runs are archived.
+        if: success() && inputs.protocols == ''
         run: |
           set -euo pipefail
           bench_dir="$RUNNER_TEMP/bench-branch"
@@ -356,7 +357,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Archive Windows benchmark report to bench branch
-        if: success()
+        # Filtered runs carry partial tables; only full runs are archived.
+        if: success() && inputs.protocols == ''
         shell: bash
         run: |
           set -euo pipefail

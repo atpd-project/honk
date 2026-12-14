@@ -413,6 +413,31 @@ def process_cpu_ms(pid: int):
     return (int(fields[11]) + int(fields[12])) * 1000.0 / os.sysconf("SC_CLK_TCK")
 
 
+def thread_cpu_ms(pid: int) -> dict:
+    """CPU ms of each thread of a process, keyed by (tid, thread name)."""
+    out = {}
+    try:
+        tids = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return out
+    for tid in tids:
+        try:
+            with open(f"/proc/{pid}/task/{tid}/stat") as f:
+                head, _, tail = f.read().rpartition(")")
+        except OSError:
+            continue
+        fields = tail.split()
+        comm = head.partition("(")[2]
+        out[(tid, comm)] = (int(fields[11]) + int(fields[12])) * 1000.0 / os.sysconf("SC_CLK_TCK")
+    return out
+
+
+def print_busiest_threads(name: str, role: str, before: dict, after: dict, wall_s: float) -> None:
+    busy = sorted(((after[k] - before.get(k, 0.0), k) for k in after), reverse=True)[:4]
+    cells = ", ".join(f"{comm}/{tid}={ms / (wall_s * 1000.0):.2f}" for ms, (tid, comm) in busy)
+    print(f"[threads] {name} {role} busiest threads (cores): {cells}", flush=True)
+
+
 def print_par4_cpu(name: str, res: dict) -> None:
     roles = [r for r in ("client", "server", "target", "downloaders", "harness") if f"par4_cpu_ms_per_mb_{r}" in res]
     if roles:
@@ -449,6 +474,9 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     downloader_cpu_ms = 0.0
     cpu_pids = {**(cpu_pids or {}), **({"target": TARGET_PROC.pid} if TARGET_PROC else {})}
     cpu0 = {role: process_cpu_ms(pid) for role, pid in cpu_pids.items()}
+    # Hysteria2 multiplexes all streams over one QUIC connection; show whether one thread saturates.
+    thread_roles = [r for r in ("client", "server") if r in cpu_pids] if "hysteria2" in name else []
+    threads0 = {r: thread_cpu_ms(cpu_pids[r]) for r in thread_roles}
     for _ in range(STREAM_RUNS):
         errs = []
         t0 = time.perf_counter()
@@ -475,6 +503,8 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     # CPU per MB and average busy cores over every 4-stream run.
     par4_cpu = {}
     par4_mb = parallel_mb * 4 * STREAM_RUNS
+    for r in thread_roles:
+        print_busiest_threads(name, r, threads0[r], thread_cpu_ms(cpu_pids[r]), par4_wall_s)
     if BENCH_POOL is not None:
         par4_cpu["par4_cpu_ms_per_mb_downloaders"] = round(downloader_cpu_ms / par4_mb, 3)
         par4_cpu["par4_cores_downloaders"] = round(downloader_cpu_ms / (par4_wall_s * 1000.0), 2)

@@ -700,7 +700,11 @@ impl Hysteria2Handler {
                     Arc::clone(&config) as _;
                 (bps / 8, Some(config), factory)
             }
-            _ => (0, None, crate::quic::congestion_factory(Some("bbr"))),
+            _ => (
+                0,
+                None,
+                crate::quic::congestion_factory_with_initial_window(Some("bbr"), Some(256 * 1024)),
+            ),
         };
         let config = crate::quic::client_config(
             node,
@@ -708,6 +712,7 @@ impl Hysteria2Handler {
             crate::quic::QuicClientOptions {
                 congestion: Some(factory),
                 keep_alive: Some(KEEP_ALIVE_INTERVAL),
+                initial_rtt: Some(Duration::from_millis(20)),
                 // Download throughput is capped by our advertised receive
                 // windows (window/RTT): quinn's 1.25 MiB stream default
                 // tops out around 2 Gbps on a LAN. Stream window keeps the

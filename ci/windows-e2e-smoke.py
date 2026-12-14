@@ -354,11 +354,40 @@ def connect_only_p50(port: int, iters: int = 24) -> str:
     return f"{statistics.median(lats):.2f} ms ({min(lats):.2f}-{max(lats):.2f})"
 
 
-def print_tls_accept(impl: str, ports: dict[str, int]) -> dict[str, float]:
+def process_cpu_ms(pid: int) -> float | None:
+    """User + kernel CPU time of a Windows process, or None elsewhere."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            return None
+        ticks = sum((t.dwHighDateTime << 32 | t.dwLowDateTime) for t in times[2:])
+        return ticks / 10_000.0  # 100 ns units
+    finally:
+        k32.CloseHandle(handle)
+
+
+def print_tls_accept(impl: str, ports: dict[str, int], server_pid: int | None = None) -> dict[str, float]:
     out = {name: tls_accept_p50(port) for name, port in ports.items()}
     for name, ms in out.items():
         print(f"[win-diag][{impl}] {name} server TLS accept p50={ms:.2f} ms", flush=True)
+        cpu0 = process_cpu_ms(server_pid) if server_pid else None
         print(f"[win-diag][{impl}] {name} TLS timeline p50: {tls_accept_timeline(ports[name])}", flush=True)
+        cpu1 = process_cpu_ms(server_pid) if server_pid else None
+        if cpu0 is not None and cpu1 is not None:
+            # tls_accept_timeline runs its default 24 timed handshakes plus one warm-up.
+            print(f"[win-diag][{impl}] {name} server CPU per TLS connection: {(cpu1 - cpu0) / 25:.2f} ms", flush=True)
         print(f"[win-diag][{impl}] {name} TCP connect without TLS p50: {connect_only_p50(ports[name])}", flush=True)
     return out
 
@@ -581,7 +610,9 @@ def run_singbox_suite(
         for p in [38002, 38003, 38004, 38005, 38006, 38007, 38009]:
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
-        tls_diag["sing-box"] = print_tls_accept("sing-box", {"vless-tls-vision": 38006, "trojan-tls": 38007})
+        tls_diag["sing-box"] = print_tls_accept(
+            "sing-box", {"vless-tls-vision": 38006, "trojan-tls": 38007}, procs[0].pid
+        )
         tls_diag["sing-box"]["vless-plain-eager"] = vless_plain_eager_p50(38005, http_port)
         print(f"[win-diag][sing-box] vless-plain eager request p50={tls_diag['sing-box']['vless-plain-eager']:.2f} ms", flush=True)
 
@@ -815,7 +846,9 @@ routing {{
             for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
                 wait_port(p, timeout=15.0)
             time.sleep(0.3)
-            tls_diag["honk"] = print_tls_accept("honk", {"vless-tls-vision": 28006, "trojan-tls": 28007})
+            tls_diag["honk"] = print_tls_accept(
+                "honk", {"vless-tls-vision": 28006, "trojan-tls": 28007}, srv_procs[0].pid
+            )
             tls_diag["honk"]["vless-plain-eager"] = vless_plain_eager_p50(28005, http_port)
             print(f"[win-diag][honk] vless-plain eager request p50={tls_diag['honk']['vless-plain-eager']:.2f} ms", flush=True)
 

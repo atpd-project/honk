@@ -274,7 +274,13 @@ def collect_runner_info(sb_bench: dict) -> dict[str, object]:
     return info
 
 
-def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int = 24) -> dict[str, float]:
+def bench_protocol(
+    proxy_port: int,
+    target_port: int,
+    mb: int,
+    ping_iters: int = 24,
+    cpu_pids: dict[str, int] | None = None,
+) -> dict[str, float]:
     # Warm-up
     _ = http_get_via_socks5(proxy_port, target_port, "/ping")
 
@@ -295,6 +301,8 @@ def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int =
             errors.append(exc)
 
     par4s: list[float] = []
+    par4_bytes = 0
+    cpu0 = {role: process_cpu_ms(pid) for role, pid in (cpu_pids or {}).items()}
     for _ in range(STREAM_RUNS):
         errors: list[BaseException] = []
         totals = [0] * 4
@@ -308,7 +316,14 @@ def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int =
         if errors:
             raise errors[0]
         par4s.append((sum(totals) / (1024 * 1024)) / max(t3 - t2, 1e-6))
+        par4_bytes += sum(totals)
     par4_mbs = statistics.median(par4s)
+    # Proxy CPU per MB over every 4-stream run; the harness's own CPU is not counted.
+    par4_cpu: dict[str, float] = {}
+    for role, pid in (cpu_pids or {}).items():
+        cpu1 = process_cpu_ms(pid)
+        if cpu0[role] is not None and cpu1 is not None and par4_bytes:
+            par4_cpu[f"par4_cpu_ms_per_mb_{role}"] = round((cpu1 - cpu0[role]) / (par4_bytes / (1024 * 1024)), 3)
 
     # p50 latency (ms), split at the SOCKS5 reply: both clients reply after the
     # outbound dial, so `connect` holds the client dial and server accept.
@@ -340,6 +355,7 @@ def bench_protocol(proxy_port: int, target_port: int, mb: int, ping_iters: int =
         "par4_max_mbs": round(max(par4s), 2),
         "p50_ms": round(statistics.median(lats), 2),
         "connect_p50_ms": round(statistics.median(connect_lats), 2),
+        **par4_cpu,
     }
 
 
@@ -462,6 +478,15 @@ def process_cpu_ms(pid: int) -> float | None:
         return ticks / 10_000.0  # 100 ns units
     finally:
         k32.CloseHandle(handle)
+
+
+def print_par4_cpu(impl: str, name: str, res: dict[str, float]) -> None:
+    if "par4_cpu_ms_per_mb_client" in res and "par4_cpu_ms_per_mb_server" in res:
+        print(
+            f"[win-diag][{impl}] {name} 4-stream CPU per MB: "
+            f"client={res['par4_cpu_ms_per_mb_client']:.3f} ms, server={res['par4_cpu_ms_per_mb_server']:.3f} ms",
+            flush=True,
+        )
 
 
 def print_tls_accept(impl: str, ports: dict[str, int], server_pid: int | None = None) -> dict[str, float]:
@@ -724,8 +749,11 @@ def run_singbox_suite(
             cproc = subprocess.Popen([singbox_bin, "run", "--disable-color", "-c", ccfg])
             try:
                 wait_port(cport, timeout=15.0)
-                res = bench_protocol(cport, http_port, mb)
+                res = bench_protocol(
+                    cport, http_port, mb, cpu_pids={"client": cproc.pid, "server": procs[0].pid}
+                )
                 results[name] = res
+                print_par4_cpu("sing-box", name, res)
                 print(
                     f"[win-bench][sing-box] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms, connect p50={res['connect_p50_ms']:.2f} ms",
                     flush=True,
@@ -1001,8 +1029,14 @@ routing {{
                         print("[win-e2e] PASS routing-block", flush=True)
                         block_checked = True
 
-                    res = bench_protocol(cport, http_port, args.bytes_mb)
+                    res = bench_protocol(
+                        cport,
+                        http_port,
+                        args.bytes_mb,
+                        cpu_pids={"client": cproc.pid, "server": srv_procs[0].pid},
+                    )
                     honk_bench[name] = res
+                    print_par4_cpu("honk", name, res)
                     print(
                         f"[win-bench][honk] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms, connect p50={res['connect_p50_ms']:.2f} ms",
                         flush=True,

@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -362,6 +363,28 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
         "max_ms": pmax,
         "reqs": len(latencies),
     }
+
+
+TLS_TRACE_TARGET = "honk_inbound::tls_trace"
+
+
+def print_tls_trace_summary(log_path: str) -> None:
+    """Median and p10/p90 of each stage the honk server's TLS handshake trace logged."""
+    rows = []
+    with open(log_path) as f:
+        for line in f:
+            if TLS_TRACE_TARGET in line:
+                plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+                rows.append({k: int(v) for k, v in re.findall(r"(\w+_us)=(\d+)", plain)})
+    rows = [r for r in rows if r]
+    print(f"[tls-trace] honk server TLS handshakes traced: {len(rows)}", flush=True)
+    for key in rows[0] if rows else []:
+        vals = sorted(r[key] for r in rows if key in r)
+        print(
+            f"[tls-trace] {key}: p50={statistics.median(vals):.0f} "
+            f"p10={vals[len(vals) // 10]} p90={vals[9 * len(vals) // 10]} max={vals[-1]}",
+            flush=True,
+        )
 
 
 def profile_protocols() -> set[str]:
@@ -938,11 +961,13 @@ routing {{
         proc_env = os.environ.copy()
         proc_env["RUST_LOG"] = "warn"
         server_log = open(os.path.join(workdir, "server.log"), "w")
+        # Also logs each server TLS handshake timeline (honk_inbound::tls_trace).
+        server_env = {**proc_env, "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug"}
         server_proc = subprocess.Popen(
             [honk_bin, "--config", server_dae],
             stdout=server_log,
             stderr=subprocess.STDOUT,
-            env=proc_env,
+            env=server_env,
         )
         client_procs = []
         try:
@@ -1162,7 +1187,7 @@ routing {{
             print("=== SERVER LOG ===", file=sys.stderr)
             server_log.flush()
             with open(os.path.join(workdir, "server.log")) as f:
-                print(f.read()[-4000:], file=sys.stderr)
+                print("".join(l for l in f if TLS_TRACE_TARGET not in l)[-4000:], file=sys.stderr)
             for name, _, _, clog in client_procs:
                 clog.flush()
                 with open(os.path.join(workdir, f"client_{name}.log")) as f:
@@ -1177,6 +1202,7 @@ routing {{
                 proc.terminate()
                 clog.close()
             server_log.close()
+            print_tls_trace_summary(os.path.join(workdir, "server.log"))
             http_srv.shutdown()
             tls_srv.shutdown()
 

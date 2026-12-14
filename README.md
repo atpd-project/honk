@@ -2,7 +2,7 @@
 
 Archived GitHub Actions benchmark runs (`bench-server.yml`, `nfqueue-bench.yml`, `stress-compare.yml`) comparing `honk` against `sing-box`.
 
-## End-to-End Comparison (`honk↔honk` vs `sing-box↔sing-box`, 4-Stream MB/s)
+## End-to-End Comparison (`honk↔honk` vs `sing-box↔sing-box`, 4-Stream MB/s; new runs report 5-run median (min–max))
 
 <!-- BENCH_SERVER_TABLE -->
 | Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |

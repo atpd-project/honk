@@ -15,7 +15,7 @@ use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
-const PIPE_SIZE: usize = 1024 * 1024;
+const PIPE_SIZE: usize = 512 * 1024;
 const DEFAULT_PIPE_SIZE: usize = 64 * 1024;
 const PIPE_POOL_MAX: usize = 16;
 
@@ -110,14 +110,9 @@ async fn pump_lazy(
         None => (None, 0),
     };
 
-    let mut eof = false;
     let res: io::Result<()> = async {
         loop {
             if staged == 0 {
-                if eof {
-                    shutdown_write(dst);
-                    return Ok(());
-                }
                 let pipe = match pipe_opt.as_ref() {
                     Some(p) => p,
                     None => {
@@ -126,35 +121,18 @@ async fn pump_lazy(
                     }
                 };
                 match src.try_io(Interest::READABLE, || {
-                    while staged < pipe.capacity {
-                        match raw_splice(
-                            src,
-                            &pipe.write,
-                            pipe.capacity - staged,
-                            SpliceFFlags::SPLICE_F_NONBLOCK,
-                        ) {
-                            Ok(0) => {
-                                eof = true;
-                                break;
-                            }
-                            Ok(n) => staged += n,
-                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                                if staged > 0 {
-                                    break;
-                                }
-                                return Err(e);
-                            }
-                            Err(e) => return Err(e),
-                        }
-                    }
-                    Ok(())
+                    raw_splice(
+                        src,
+                        &pipe.write,
+                        pipe.capacity,
+                        SpliceFFlags::SPLICE_F_NONBLOCK,
+                    )
                 }) {
-                    Ok(()) => {
-                        if staged == 0 && eof {
-                            shutdown_write(dst);
-                            return Ok(());
-                        }
+                    Ok(0) => {
+                        shutdown_write(dst);
+                        return Ok(());
                     }
+                    Ok(n) => staged = n,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         src.readable().await?;
                         continue;
@@ -165,18 +143,16 @@ async fn pump_lazy(
             let pipe = pipe_opt.as_ref().expect("pipe acquired when staged > 0");
             while staged > 0 {
                 match dst.try_io(Interest::WRITABLE, || {
-                    while staged > 0 {
-                        let n = raw_splice(
-                            &pipe.read,
-                            dst,
-                            staged,
-                            SpliceFFlags::SPLICE_F_NONBLOCK | SpliceFFlags::SPLICE_F_MOVE,
-                        )?;
+                    raw_splice(
+                        &pipe.read,
+                        dst,
+                        staged,
+                        SpliceFFlags::SPLICE_F_NONBLOCK | SpliceFFlags::SPLICE_F_MOVE,
+                    )
+                }) {
+                    Ok(n) => {
                         staged -= n;
                     }
-                    Ok(())
-                }) {
-                    Ok(()) => break,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         dst.writable().await?;
                     }

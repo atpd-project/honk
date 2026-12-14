@@ -135,6 +135,8 @@ fn new_tcp_socket(addr: &SocketAddr, mark: Option<u32>) -> io::Result<socket2::S
     socket.set_nonblocking(true)?;
     socket.set_tcp_nodelay(true)?;
     socket.set_keepalive(true)?;
+    #[cfg(target_os = "windows")]
+    let _ = socket.set_recv_buffer_size(512 * 1024);
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if let Some(mark) = mark {

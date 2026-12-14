@@ -680,9 +680,28 @@ impl<S: AsyncRead + DirectIo + Unpin> AsyncRead for VisionStream<S> {
         let this = self.get_mut();
         if matches!(this.state, VisionState::Raw)
             && this.inbox.is_empty()
+            && this.pending_error.is_none()
             && !this.tls.needs_downlink()
         {
-            return Pin::new(&mut this.inner).poll_read(cx, buf);
+            let start = buf.filled().len();
+            ready!(Pin::new(&mut this.inner).poll_read(cx, buf))?;
+            // One TLS read yields one record; drain records already buffered
+            // above the socket so the relay writes them in one piece.
+            while buf.filled().len() > start
+                && buf.remaining() > 0
+                && this.inner.has_buffered_input()
+            {
+                let before = buf.filled().len();
+                match Pin::new(&mut this.inner).poll_read(cx, buf) {
+                    Poll::Ready(Ok(())) if buf.filled().len() > before => {}
+                    Poll::Ready(Err(err)) => {
+                        this.pending_error = Some(err);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            return Poll::Ready(Ok(()));
         }
         let start = buf.filled().len();
         let poll = Pin::new(&mut *this).poll_unpadded(cx, buf);

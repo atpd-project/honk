@@ -1096,3 +1096,93 @@ async fn response_strip_rejects_nonzero_version() {
         crate::group::ScoreOutcome::NodeFailure
     );
 }
+
+/// Reads one segment per poll; `has_buffered_input` reports whether the next
+/// segment is already buffered above the socket.
+struct BufferedSegments {
+    segments: std::collections::VecDeque<(bool, Result<Vec<u8>, std::io::ErrorKind>)>,
+}
+
+impl tokio::io::AsyncRead for BufferedSegments {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.segments.pop_front() {
+            None => std::task::Poll::Ready(Ok(())),
+            Some((_, Err(kind))) => std::task::Poll::Ready(Err(kind.into())),
+            Some((buffered, Ok(mut data))) => {
+                let count = data.len().min(buf.remaining());
+                buf.put_slice(&data[..count]);
+                if count < data.len() {
+                    self.segments
+                        .push_front((buffered, Ok(data.split_off(count))));
+                }
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+    }
+}
+
+impl DirectIo for BufferedSegments {
+    fn has_buffered_input(&self) -> bool {
+        self.segments.front().is_some_and(|(buffered, _)| *buffered)
+    }
+}
+
+fn after_end(uuid: [u8; 16]) -> Vec<u8> {
+    let mut data = uuid.to_vec();
+    data.extend(vision_frame(VISION_COMMAND_END, b"hello", 2));
+    data
+}
+
+#[tokio::test]
+async fn vision_raw_read_drains_buffered_records_and_stops_at_the_socket() {
+    let uuid = [5_u8; 16];
+    let mut stream = VisionStream::new(
+        BufferedSegments {
+            segments: [
+                (false, Ok(after_end(uuid))),
+                (false, Ok(vec![b'a'; 16384])),
+                (true, Ok(vec![b'b'; 16384])),
+                (false, Ok(vec![b'c'; 100])),
+            ]
+            .into(),
+        },
+        uuid,
+    );
+    let mut buf = vec![0_u8; 256 * 1024];
+    let n = stream.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"hello");
+    let n = stream.read(&mut buf).await.unwrap();
+    assert_eq!(n, 2 * 16384, "both buffered records in one read");
+    assert!(buf[..16384].iter().all(|&b| b == b'a'));
+    assert!(buf[16384..n].iter().all(|&b| b == b'b'));
+    let n = stream.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], [b'c'; 100]);
+    assert_eq!(stream.read(&mut buf).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn vision_raw_read_returns_drained_bytes_before_a_buffered_error() {
+    let uuid = [6_u8; 16];
+    let mut stream = VisionStream::new(
+        BufferedSegments {
+            segments: [
+                (false, Ok(after_end(uuid))),
+                (false, Ok(b"data".to_vec())),
+                (true, Err(std::io::ErrorKind::ConnectionReset)),
+            ]
+            .into(),
+        },
+        uuid,
+    );
+    let mut buf = [0_u8; 64];
+    let n = stream.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"hello");
+    let n = stream.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"data");
+    let err = stream.read(&mut buf).await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
+}

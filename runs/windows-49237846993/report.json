@@ -1,0 +1,284 @@
+{
+  "honk_size_mib": 13.56,
+  "singbox_size_mib": 81.65,
+  "singbox_version": "sing-box version reF1nd-testing-6b91b2e4",
+  "runner": {
+    "cpu": "AMD EPYC 9V45 96-Core Processor",
+    "cpu_short": "AMD EPYC 9V45",
+    "cores": 4,
+    "ram_gib": 16.0,
+    "os": "Windows",
+    "arch": "AMD64",
+    "tier": "fast",
+    "image": "win25-vs2026",
+    "runner_name": "GitHub Actions 1000011527",
+    "sb_ss2022_4s": 1894.0,
+    "sb_vless_plain_1s": 2414.1
+  },
+  "bytes_mb": 32,
+  "functional": [
+    {
+      "case": "mixed-http",
+      "status": "PASS",
+      "detail": "HTTP proxy verified"
+    },
+    {
+      "case": "mixed-socks5",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-aes256",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "routing-block",
+      "status": "PASS",
+      "detail": "blocked.invalid rejected"
+    },
+    {
+      "case": "ss-chacha20",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-2022",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-plain",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-tls-vision",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "trojan-tls",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "hysteria2",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "snell-v6",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    }
+  ],
+  "honk": {
+    "ss-aes256": {
+      "single_mbs": 859.89,
+      "single_min_mbs": 571.44,
+      "single_max_mbs": 1072.17,
+      "par4_mbs": 2299.66,
+      "par4_min_mbs": 2170.37,
+      "par4_max_mbs": 2609.97,
+      "p50_ms": 14.26,
+      "connect_p50_ms": 13.0,
+      "par4_cpu_ms_per_mb_client": 0.537,
+      "par4_cpu_ms_per_mb_server": 0.659
+    },
+    "ss-chacha20": {
+      "single_mbs": 658.98,
+      "single_min_mbs": 540.65,
+      "single_max_mbs": 1166.38,
+      "par4_mbs": 1500.83,
+      "par4_min_mbs": 1408.64,
+      "par4_max_mbs": 1551.14,
+      "p50_ms": 0.9,
+      "connect_p50_ms": 0.39,
+      "par4_cpu_ms_per_mb_client": 0.928,
+      "par4_cpu_ms_per_mb_server": 1.001
+    },
+    "ss-2022": {
+      "single_mbs": 1011.68,
+      "single_min_mbs": 946.35,
+      "single_max_mbs": 1436.31,
+      "par4_mbs": 2681.2,
+      "par4_min_mbs": 1934.96,
+      "par4_max_mbs": 3143.73,
+      "p50_ms": 0.93,
+      "connect_p50_ms": 0.4,
+      "par4_cpu_ms_per_mb_client": 0.562,
+      "par4_cpu_ms_per_mb_server": 0.415
+    },
+    "vless-plain": {
+      "single_mbs": 1005.74,
+      "single_min_mbs": 728.93,
+      "single_max_mbs": 2760.57,
+      "par4_mbs": 3453.17,
+      "par4_min_mbs": 2778.41,
+      "par4_max_mbs": 3703.81,
+      "p50_ms": 13.62,
+      "connect_p50_ms": 13.0,
+      "par4_cpu_ms_per_mb_client": 0.464,
+      "par4_cpu_ms_per_mb_server": 0.195
+    },
+    "vless-tls-vision": {
+      "single_mbs": 1297.28,
+      "single_min_mbs": 792.56,
+      "single_max_mbs": 1542.28,
+      "par4_mbs": 1797.12,
+      "par4_min_mbs": 1624.86,
+      "par4_max_mbs": 1859.17,
+      "p50_ms": 3.55,
+      "connect_p50_ms": 2.89,
+      "par4_cpu_ms_per_mb_client": 0.732,
+      "par4_cpu_ms_per_mb_server": 0.879
+    },
+    "trojan-tls": {
+      "single_mbs": 930.84,
+      "single_min_mbs": 685.83,
+      "single_max_mbs": 1607.99,
+      "par4_mbs": 1964.77,
+      "par4_min_mbs": 1705.62,
+      "par4_max_mbs": 2091.22,
+      "p50_ms": 3.47,
+      "connect_p50_ms": 2.86,
+      "par4_cpu_ms_per_mb_client": 0.684,
+      "par4_cpu_ms_per_mb_server": 0.854
+    },
+    "hysteria2": {
+      "single_mbs": 273.61,
+      "single_min_mbs": 205.5,
+      "single_max_mbs": 312.94,
+      "par4_mbs": 329.39,
+      "par4_min_mbs": 324.53,
+      "par4_max_mbs": 338.43,
+      "p50_ms": 1.01,
+      "connect_p50_ms": 0.26,
+      "par4_cpu_ms_per_mb_client": 5.029,
+      "par4_cpu_ms_per_mb_server": 4.199
+    },
+    "snell-v6": {
+      "single_mbs": 676.03,
+      "single_min_mbs": 553.65,
+      "single_max_mbs": 885.9,
+      "par4_mbs": 1166.6,
+      "par4_min_mbs": 1011.87,
+      "par4_max_mbs": 1221.8,
+      "p50_ms": 1.09,
+      "connect_p50_ms": 0.4,
+      "par4_cpu_ms_per_mb_client": 1.538,
+      "par4_cpu_ms_per_mb_server": 0.513
+    }
+  },
+  "singbox": {
+    "ss-aes256": {
+      "single_mbs": 531.43,
+      "single_min_mbs": 476.96,
+      "single_max_mbs": 699.48,
+      "par4_mbs": 1004.01,
+      "par4_min_mbs": 936.1,
+      "par4_max_mbs": 1137.83,
+      "p50_ms": 1.11,
+      "connect_p50_ms": 0.44,
+      "par4_cpu_ms_per_mb_client": 1.904,
+      "par4_cpu_ms_per_mb_server": 1.172
+    },
+    "ss-chacha20": {
+      "single_mbs": 461.49,
+      "single_min_mbs": 290.39,
+      "single_max_mbs": 635.01,
+      "par4_mbs": 1012.85,
+      "par4_min_mbs": 971.65,
+      "par4_max_mbs": 1043.76,
+      "p50_ms": 1.14,
+      "connect_p50_ms": 0.48,
+      "par4_cpu_ms_per_mb_client": 2.124,
+      "par4_cpu_ms_per_mb_server": 0.952
+    },
+    "ss-2022": {
+      "single_mbs": 994.13,
+      "single_min_mbs": 406.66,
+      "single_max_mbs": 1172.61,
+      "par4_mbs": 1893.99,
+      "par4_min_mbs": 1480.34,
+      "par4_max_mbs": 2100.82,
+      "p50_ms": 6.7,
+      "connect_p50_ms": 6.04,
+      "par4_cpu_ms_per_mb_client": 0.879,
+      "par4_cpu_ms_per_mb_server": 0.732
+    },
+    "vless-plain": {
+      "single_mbs": 2414.11,
+      "single_min_mbs": 890.7,
+      "single_max_mbs": 4004.81,
+      "par4_mbs": 3565.78,
+      "par4_min_mbs": 2666.94,
+      "par4_max_mbs": 4020.42,
+      "p50_ms": 1.16,
+      "connect_p50_ms": 0.48,
+      "par4_cpu_ms_per_mb_client": 0.195,
+      "par4_cpu_ms_per_mb_server": 0.269
+    },
+    "vless-tls-vision": {
+      "single_mbs": 420.54,
+      "single_min_mbs": 413.1,
+      "single_max_mbs": 767.21,
+      "par4_mbs": 1155.52,
+      "par4_min_mbs": 1124.96,
+      "par4_max_mbs": 1239.6,
+      "p50_ms": 1.79,
+      "connect_p50_ms": 1.09,
+      "par4_cpu_ms_per_mb_client": 1.611,
+      "par4_cpu_ms_per_mb_server": 1.001
+    },
+    "trojan-tls": {
+      "single_mbs": 738.14,
+      "single_min_mbs": 463.46,
+      "single_max_mbs": 782.19,
+      "par4_mbs": 1179.05,
+      "par4_min_mbs": 1114.47,
+      "par4_max_mbs": 1217.17,
+      "p50_ms": 1.69,
+      "connect_p50_ms": 1.05,
+      "par4_cpu_ms_per_mb_client": 1.245,
+      "par4_cpu_ms_per_mb_server": 1.074
+    },
+    "hysteria2": {
+      "single_mbs": 35.53,
+      "single_min_mbs": 30.95,
+      "single_max_mbs": 49.47,
+      "par4_mbs": 133.48,
+      "par4_min_mbs": 126.89,
+      "par4_max_mbs": 139.08,
+      "p50_ms": 1.13,
+      "connect_p50_ms": 0.3,
+      "par4_cpu_ms_per_mb_client": 9.595,
+      "par4_cpu_ms_per_mb_server": 6.763
+    },
+    "snell-v6": {
+      "single_mbs": 500.4,
+      "single_min_mbs": 348.09,
+      "single_max_mbs": 670.58,
+      "par4_mbs": 946.74,
+      "par4_min_mbs": 928.5,
+      "par4_max_mbs": 969.02,
+      "p50_ms": 1.48,
+      "connect_p50_ms": 0.49,
+      "par4_cpu_ms_per_mb_client": 1.904,
+      "par4_cpu_ms_per_mb_server": 1.196
+    }
+  },
+  "tls_accept_p50_ms": {
+    "honk": {
+      "vless-tls-vision": 1.65,
+      "trojan-tls": 1.65,
+      "vless-plain-eager": 0.68
+    },
+    "sing-box": {
+      "vless-tls-vision": 0.95,
+      "trojan-tls": 0.96,
+      "vless-plain-eager": 0.8
+    }
+  }
+}

@@ -1,0 +1,87 @@
+{
+  "honk_size_mib": 13.54,
+  "singbox_size_mib": 81.65,
+  "singbox_version": "sing-box version reF1nd-testing-6b91b2e4",
+  "runner": {
+    "cpu": "AMD EPYC 9V45 96-Core Processor",
+    "cpu_short": "AMD EPYC 9V45",
+    "cores": 4,
+    "ram_gib": 16.0,
+    "os": "Windows",
+    "arch": "AMD64",
+    "tier": "unknown",
+    "image": "win25-vs2026",
+    "runner_name": "GitHub Actions 1000011864"
+  },
+  "bytes_mb": 32,
+  "functional": [
+    {
+      "case": "mixed-http",
+      "status": "PASS",
+      "detail": "HTTP proxy verified"
+    },
+    {
+      "case": "mixed-socks5",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "hysteria2",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "routing-block",
+      "status": "PASS",
+      "detail": "blocked.invalid rejected"
+    }
+  ],
+  "honk": {
+    "hysteria2": {
+      "single_mbs": 295.83,
+      "single_min_mbs": 260.65,
+      "single_max_mbs": 329.28,
+      "par4_mbs": 295.05,
+      "par4_min_mbs": 283.12,
+      "par4_max_mbs": 313.03,
+      "p50_ms": 0.93,
+      "connect_p50_ms": 0.23,
+      "par4_cpu_ms_per_mb_client": 5.225,
+      "par4_cores_client": 1.55,
+      "par4_cpu_ms_per_mb_server": 4.565,
+      "par4_cores_server": 1.36,
+      "par4_cpu_ms_per_mb_target": 0.073,
+      "par4_cores_target": 0.02,
+      "par4_cpu_ms_per_mb_harness": 0.0,
+      "par4_cores_harness": 0.0,
+      "par4_cpu_ms_per_mb_downloaders": 1.025,
+      "par4_cores_downloaders": 0.3
+    }
+  },
+  "singbox": {
+    "hysteria2": {
+      "single_mbs": 36.38,
+      "single_min_mbs": 31.68,
+      "single_max_mbs": 36.93,
+      "par4_mbs": 135.25,
+      "par4_min_mbs": 125.61,
+      "par4_max_mbs": 149.91,
+      "p50_ms": 1.25,
+      "connect_p50_ms": 0.34,
+      "par4_cpu_ms_per_mb_client": 9.937,
+      "par4_cores_client": 1.34,
+      "par4_cpu_ms_per_mb_server": 7.422,
+      "par4_cores_server": 1.0,
+      "par4_cpu_ms_per_mb_target": 0.269,
+      "par4_cores_target": 0.04,
+      "par4_cpu_ms_per_mb_harness": 0.0,
+      "par4_cores_harness": 0.0,
+      "par4_cpu_ms_per_mb_downloaders": 1.807,
+      "par4_cores_downloaders": 0.24
+    }
+  },
+  "tls_accept_p50_ms": {
+    "honk": {},
+    "sing-box": {}
+  }
+}

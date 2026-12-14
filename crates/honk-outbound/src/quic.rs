@@ -55,14 +55,39 @@ pub(crate) use stream::{
 pub fn congestion_factory(
     name: Option<&str>,
 ) -> Arc<dyn congestion::ControllerFactory + Send + Sync> {
+    congestion_factory_with_initial_window(name, None)
+}
+
+pub(crate) fn congestion_factory_with_initial_window(
+    name: Option<&str>,
+    initial_window: Option<u64>,
+) -> Arc<dyn congestion::ControllerFactory + Send + Sync> {
     match name.unwrap_or("cubic") {
-        "cubic" => Arc::new(congestion::CubicConfig::default()),
-        "new_reno" => Arc::new(congestion::NewRenoConfig::default()),
+        "cubic" => {
+            let mut cfg = congestion::CubicConfig::default();
+            if let Some(window) = initial_window {
+                cfg.initial_window(window);
+            }
+            Arc::new(cfg)
+        }
+        "new_reno" => {
+            let mut cfg = congestion::NewRenoConfig::default();
+            if let Some(window) = initial_window {
+                cfg.initial_window(window);
+            }
+            Arc::new(cfg)
+        }
         "bbr" => match *BBR_VARIANT {
-            BbrVariant::V1 => Arc::new(congestion::BbrConfig::default()),
+            BbrVariant::V1 => {
+                let mut cfg = congestion::BbrConfig::default();
+                if let Some(window) = initial_window {
+                    cfg.initial_window(window);
+                }
+                Arc::new(cfg)
+            }
             BbrVariant::V3 => {
                 let mut cfg = congestion::Bbr3Config::default();
-                cfg.initial_window(64 * 1024);
+                cfg.initial_window(initial_window.unwrap_or(64 * 1024));
                 Arc::new(cfg)
             }
         },
@@ -453,6 +478,8 @@ pub struct QuicClientOptions {
     /// `max_udp_payload_size` (receive advertisement) is set separately by
     /// the protocol handler from the same node field.
     pub max_udp_payload_size: Option<u16>,
+    /// Optional initial RTT estimate before the first ACK arrives.
+    pub initial_rtt: Option<Duration>,
     /// Optional SubjectPublicKeyInfo (SPKI) SHA-256 pin (Cloudflare WARP MASQUE).
     pub pin_spki_sha256: Option<[u8; 32]>,
     /// Optional mTLS client certificate PEM.
@@ -560,7 +587,11 @@ pub async fn client_config(
                 .congestion
                 .unwrap_or_else(|| congestion_factory(None)),
         )
-        .initial_rtt(Duration::from_millis(50))
+        .initial_rtt(
+            options
+                .initial_rtt
+                .unwrap_or_else(|| Duration::from_millis(50)),
+        )
         .send_window(32 * 1024 * 1024)
         .max_concurrent_uni_streams(VarInt::from_u32(4096));
     if let Some(w) = options.stream_receive_window {

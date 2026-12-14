@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use crate::reality::{self, RealityAcceptResult, RealityServerConfig};
-use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+use crate::{InboundMeta, InboundRouter, TargetAddr};
 
 const VLESS_VERSION: u8 = 0;
 const CMD_TCP: u8 = 1;
@@ -216,7 +216,12 @@ where
                     upstream.write_all(&leftover).await?;
                 }
                 stream.write_all(&[VLESS_VERSION, 0x00]).await?;
-                relay_bidirectional(stream, upstream, inbound_name).await;
+                // Splicing both proxy hops on Linux trails sing-box, which
+                // copies this server hop in userspace and splices only the client.
+                #[cfg(target_os = "linux")]
+                crate::relay_bidirectional_buffered(stream, upstream, inbound_name).await;
+                #[cfg(not(target_os = "linux"))]
+                crate::relay_bidirectional(stream, upstream, inbound_name).await;
                 Ok(())
             }
         }

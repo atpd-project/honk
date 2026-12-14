@@ -307,6 +307,15 @@ where
         }
     };
 
+    relay_bidirectional_buffered(a, b, label).await;
+}
+
+/// Userspace relay with 256 KiB buffers, never `splice(2)`.
+pub(crate) async fn relay_bidirectional_buffered<A, B>(mut a: A, mut b: B, label: &str)
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     if let Err(err) = tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
         &mut a,
         &mut b,

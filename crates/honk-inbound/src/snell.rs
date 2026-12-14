@@ -5,13 +5,16 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use honk_config::inbound::InboundConfig;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 use honk_outbound::proxy::snell::protocol::{
     COMMAND_CONNECT, COMMAND_CONNECT_V2, HEADER_VERSION, RESPONSE_ERROR, RESPONSE_PONG,
-    RESPONSE_TUNNEL,
+    RESPONSE_TUNNEL, is_zero_chunk,
 };
 use honk_outbound::proxy::snell::v4::V4Conn;
 use honk_outbound::proxy::snell::v6::{SnellV6Mode, V6Codec, V6Conn};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -124,7 +127,7 @@ where
                 Ok(upstream) => {
                     conn.write_all(&[RESPONSE_TUNNEL]).await?;
                     conn.flush().await?;
-                    relay_bidirectional(conn, upstream, inbound_name).await;
+                    relay_bidirectional(ZeroChunkEof::new(conn), upstream, inbound_name).await;
                     Ok(())
                 }
                 Err(err) => {
@@ -145,5 +148,97 @@ where
             io::ErrorKind::Unsupported,
             "unsupported snell command",
         )),
+    }
+}
+
+/// Surfaces the client's zero-chunk half-close as EOF, so the relay forwards
+/// the shutdown upstream and keeps the download direction open.
+struct ZeroChunkEof<S> {
+    inner: S,
+    eof: bool,
+}
+
+impl<S> ZeroChunkEof<S> {
+    fn new(inner: S) -> Self {
+        Self { inner, eof: false }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for ZeroChunkEof<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.eof {
+            return Poll::Ready(Ok(()));
+        }
+        match Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Ready(Err(e)) if is_zero_chunk(&e) => {
+                self.eof = true;
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for ZeroChunkEof<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn zero_chunk_half_close_reads_as_eof_and_keeps_writes_open() {
+        let (a, b) = tokio::io::duplex(8192);
+        let psk: Arc<[u8]> = Arc::from(b"k".as_slice());
+        let mut client = V4Conn::new(a, Arc::clone(&psk));
+        let mut server = ZeroChunkEof::new(V4Conn::new(b, psk));
+
+        client.write_all(b"abc").await.unwrap();
+        std::future::poll_fn(|cx| Pin::new(&mut client).poll_write(cx, &[]))
+            .await
+            .unwrap();
+        client.flush().await.unwrap();
+
+        let mut got = Vec::new();
+        server.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"abc");
+        assert_eq!(server.read(&mut [0u8; 1]).await.unwrap(), 0);
+
+        server.write_all(b"reply").await.unwrap();
+        server.flush().await.unwrap();
+        let mut reply = [0u8; 5];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"reply");
     }
 }

@@ -5,3 +5,4 @@ Changed
 - Trojan and VLESS over TLS 1.3 cache the server's session tickets, so later handshakes to the same server resume instead of running in full.
 - On non-Linux hosts the plain TCP relay uses 256 KiB buffers and allocates them only once a connection carries data.
 - The honk_inbound::tls_trace log target, at debug, records each VLESS and Trojan server TLS handshake timeline.
+- A Snell inbound client that half-closes its upload no longer ends the relay with a "zero chunk" warning; the download direction stays open.

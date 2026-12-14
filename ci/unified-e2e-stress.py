@@ -8,6 +8,7 @@ Trojan, Hysteria2, plus REALITY & ShadowTLS v3 fallback verification).
 import argparse
 import asyncio
 import base64
+import copy
 import hashlib
 import http.client
 import json
@@ -374,6 +375,52 @@ def syscall_profile(label: str, procs: dict, proxy_port: int, parallel_mb: int =
             print(f"[syscalls] {label} {role} ({4 * parallel_mb} MiB, 4 streams):\n{f.read()}", flush=True)
 
 
+REALITY_TRACE_PORT_OFFSET = 10000
+
+
+def trace_singbox_reality_once(singbox_bin: str, workdir: str, sb_cfg: dict, sb_client_cfg: dict, name: str) -> None:
+    """Replay one failed sing-box exchange with a trace-level pair on spare ports.
+
+    Runs only after a failure, so passing and timed runs pay nothing."""
+    srv_in = copy.deepcopy(next(i for i in sb_cfg["inbounds"] if i["tag"] == f"sb-{name}"))
+    cli_in = copy.deepcopy(next(i for i in sb_client_cfg["inbounds"] if i["tag"] == f"in-{name}"))
+    cli_out = copy.deepcopy(next(o for o in sb_client_cfg["outbounds"] if o["tag"] == f"out-{name}"))
+    srv_in["listen_port"] += REALITY_TRACE_PORT_OFFSET
+    cli_in["listen_port"] += REALITY_TRACE_PORT_OFFSET
+    cli_out["server_port"] = srv_in["listen_port"]
+    pairs = [
+        ("server", {"log": {"level": "trace"}, "inbounds": [srv_in], "outbounds": [{"type": "direct", "tag": "direct"}]}),
+        ("client", {"log": {"level": "trace"}, "inbounds": [cli_in], "outbounds": [cli_out]}),
+    ]
+    procs = []
+    try:
+        for role, cfg in pairs:
+            cfg_path = os.path.join(workdir, f"singbox_trace_{role}.json")
+            with open(cfg_path, "w") as f:
+                json.dump(cfg, f)
+            log = open(os.path.join(workdir, f"singbox_trace_{role}.log"), "w")
+            procs.append((role, log, subprocess.Popen([singbox_bin, "run", "-c", cfg_path], stdout=log, stderr=subprocess.STDOUT)))
+        wait_port(srv_in["listen_port"], timeout=10.0)
+        wait_port(cli_in["listen_port"], timeout=10.0)
+        try:
+            http_get_via_socks5(cli_in["listen_port"], "/ping")
+            print(f"[bench-singbox] trace replay of {name} succeeded", flush=True)
+        except Exception as exc:
+            print(f"[bench-singbox] trace replay of {name} failed: {exc}", flush=True)
+    except Exception as exc:
+        print(f"[bench-singbox] trace replay of {name} could not run: {exc}", flush=True)
+    finally:
+        for role, log, proc in procs:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            log.close()
+            with open(os.path.join(workdir, f"singbox_trace_{role}.log")) as f:
+                print(f"--- sing-box trace {role} ({name}) ---\n{f.read()[-6000:]}", flush=True)
+
+
 def run_singbox_control_group(
     singbox_bin: str,
     honk_bin: str,
@@ -684,6 +731,8 @@ def run_singbox_control_group(
                         cli_tail = f.read()[-1500:]
                     if cli_tail.strip():
                         print(f"--- singbox_client.log ({name}) ---\n{cli_tail}", flush=True)
+                if name == "vless-reality-vision":
+                    trace_singbox_reality_once(singbox_bin, workdir, sb_cfg, sb_client_cfg, name)
         return results
     except Exception as exc:
         sb_log.flush()

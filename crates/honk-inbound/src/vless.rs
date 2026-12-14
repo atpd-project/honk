@@ -130,7 +130,7 @@ pub async fn spawn(
                                 Ok(mut tls_stream) => {
                                     tls_stream.get_mut().finish_handshake();
                                     handle_client(
-                                        crate::CoalescedRead::new(tls_stream),
+                                        crate::TlsCoalescedStream::new(tls_stream),
                                         peer,
                                         &users,
                                         &name,

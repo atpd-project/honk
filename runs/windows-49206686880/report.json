@@ -1,0 +1,207 @@
+{
+  "honk_size_mib": 13.53,
+  "singbox_size_mib": 81.65,
+  "singbox_version": "sing-box version reF1nd-testing-6b91b2e4",
+  "bytes_mb": 32,
+  "functional": [
+    {
+      "case": "mixed-http",
+      "status": "PASS",
+      "detail": "HTTP proxy verified"
+    },
+    {
+      "case": "mixed-socks5",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-aes256",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "routing-block",
+      "status": "PASS",
+      "detail": "blocked.invalid rejected"
+    },
+    {
+      "case": "ss-chacha20",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "ss-2022",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-plain",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-tls-vision",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "trojan-tls",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "hysteria2",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "snell-v6",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    }
+  ],
+  "honk": {
+    "ss-aes256": {
+      "single_mbs": 1221.67,
+      "single_min_mbs": 403.07,
+      "single_max_mbs": 1297.13,
+      "par4_mbs": 1379.44,
+      "p50_ms": 1.36,
+      "connect_p50_ms": 0.62
+    },
+    "ss-chacha20": {
+      "single_mbs": 676.35,
+      "single_min_mbs": 435.09,
+      "single_max_mbs": 869.77,
+      "par4_mbs": 1169.3,
+      "p50_ms": 1.31,
+      "connect_p50_ms": 0.55
+    },
+    "ss-2022": {
+      "single_mbs": 891.42,
+      "single_min_mbs": 577.86,
+      "single_max_mbs": 1253.73,
+      "par4_mbs": 1963.37,
+      "p50_ms": 14.28,
+      "connect_p50_ms": 6.93
+    },
+    "vless-plain": {
+      "single_mbs": 2297.78,
+      "single_min_mbs": 904.48,
+      "single_max_mbs": 2445.47,
+      "par4_mbs": 2912.1,
+      "p50_ms": 1.25,
+      "connect_p50_ms": 0.5
+    },
+    "vless-tls-vision": {
+      "single_mbs": 529.06,
+      "single_min_mbs": 377.65,
+      "single_max_mbs": 579.57,
+      "par4_mbs": 849.58,
+      "p50_ms": 5.22,
+      "connect_p50_ms": 4.24
+    },
+    "trojan-tls": {
+      "single_mbs": 940.94,
+      "single_min_mbs": 471.03,
+      "single_max_mbs": 962.0,
+      "par4_mbs": 1089.3,
+      "p50_ms": 5.18,
+      "connect_p50_ms": 4.21
+    },
+    "hysteria2": {
+      "single_mbs": 215.97,
+      "single_min_mbs": 194.91,
+      "single_max_mbs": 225.74,
+      "par4_mbs": 198.94,
+      "p50_ms": 1.26,
+      "connect_p50_ms": 0.31
+    },
+    "snell-v6": {
+      "single_mbs": 625.27,
+      "single_min_mbs": 464.47,
+      "single_max_mbs": 628.78,
+      "par4_mbs": 832.93,
+      "p50_ms": 1.59,
+      "connect_p50_ms": 0.63
+    }
+  },
+  "singbox": {
+    "ss-aes256": {
+      "single_mbs": 448.12,
+      "single_min_mbs": 359.39,
+      "single_max_mbs": 564.35,
+      "par4_mbs": 768.71,
+      "p50_ms": 1.75,
+      "connect_p50_ms": 0.72
+    },
+    "ss-chacha20": {
+      "single_mbs": 400.72,
+      "single_min_mbs": 283.92,
+      "single_max_mbs": 493.13,
+      "par4_mbs": 630.14,
+      "p50_ms": 2.0,
+      "connect_p50_ms": 0.78
+    },
+    "ss-2022": {
+      "single_mbs": 471.0,
+      "single_min_mbs": 444.85,
+      "single_max_mbs": 489.8,
+      "par4_mbs": 1191.98,
+      "p50_ms": 1.73,
+      "connect_p50_ms": 0.75
+    },
+    "vless-plain": {
+      "single_mbs": 984.18,
+      "single_min_mbs": 269.02,
+      "single_max_mbs": 2016.0,
+      "par4_mbs": 3056.11,
+      "p50_ms": 1.64,
+      "connect_p50_ms": 0.68
+    },
+    "vless-tls-vision": {
+      "single_mbs": 549.32,
+      "single_min_mbs": 411.13,
+      "single_max_mbs": 562.49,
+      "par4_mbs": 871.71,
+      "p50_ms": 2.41,
+      "connect_p50_ms": 1.45
+    },
+    "trojan-tls": {
+      "single_mbs": 548.71,
+      "single_min_mbs": 382.23,
+      "single_max_mbs": 565.88,
+      "par4_mbs": 930.21,
+      "p50_ms": 2.34,
+      "connect_p50_ms": 1.43
+    },
+    "hysteria2": {
+      "single_mbs": 67.54,
+      "single_min_mbs": 60.79,
+      "single_max_mbs": 79.27,
+      "par4_mbs": 128.0,
+      "p50_ms": 1.48,
+      "connect_p50_ms": 0.39
+    },
+    "snell-v6": {
+      "single_mbs": 391.25,
+      "single_min_mbs": 361.27,
+      "single_max_mbs": 468.82,
+      "par4_mbs": 649.85,
+      "p50_ms": 1.83,
+      "connect_p50_ms": 0.61
+    }
+  },
+  "tls_accept_p50_ms": {
+    "honk": {
+      "vless-tls-vision": 15.63,
+      "trojan-tls": 15.58,
+      "vless-plain-eager": 0.87
+    },
+    "sing-box": {
+      "vless-tls-vision": 1.22,
+      "trojan-tls": 1.37,
+      "vless-plain-eager": 1.01
+    }
+  }
+}

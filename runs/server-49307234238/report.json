@@ -1,0 +1,182 @@
+{
+  "commit": "a768250ca08a12aa57bcff4e45f632e22f5c5e2c",
+  "runner": {
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "cpu_short": "AMD EPYC 9V74",
+    "cores": 4,
+    "ram_gib": 15.6,
+    "os": "Linux",
+    "arch": "x86_64",
+    "tier": "unknown",
+    "image": "ubuntu26",
+    "runner_name": "GitHub Actions 1000011863"
+  },
+  "functional": [
+    {
+      "case": "mixed-http",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-socks5",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "vless-reality-vision",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "hysteria2",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "hysteria2-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "routing-block",
+      "status": "PASS",
+      "detail": "domain(suffix: blocked.invalid) rejected"
+    },
+    {
+      "case": "vless-reality-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to fallback_dest"
+    },
+    {
+      "case": "shadowtls-v3-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to handshake_dest"
+    }
+  ],
+  "honk_server": [
+    {
+      "name": "vless-reality-vision",
+      "single_mbs": 1038.4375383222794,
+      "single_min_mbs": 895.4966592379712,
+      "single_max_mbs": 1247.705343154438,
+      "par4_mbs": 1900.436714418731,
+      "par4_min_mbs": 1692.6086267292765,
+      "par4_max_mbs": 2108.114243718492,
+      "p50_ms": 10.969595999995363,
+      "p95_ms": 1455.4139169999871,
+      "max_ms": 1472.4143850000075,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.182,
+      "par4_cores_downloaders": 0.34,
+      "par4_cpu_ms_per_mb_client": 0.656,
+      "par4_cores_client": 1.24,
+      "par4_cpu_ms_per_mb_server": 0.688,
+      "par4_cores_server": 1.29,
+      "par4_cpu_ms_per_mb_harness": 0.031,
+      "par4_cores_harness": 0.06,
+      "par4_cpu_ms_per_mb_target": 0.188,
+      "par4_cores_target": 0.35
+    },
+    {
+      "name": "hysteria2",
+      "single_mbs": 461.7310522242639,
+      "single_min_mbs": 425.70370218808085,
+      "single_max_mbs": 481.00251988199034,
+      "par4_mbs": 475.0034729062168,
+      "par4_min_mbs": 454.3116679552658,
+      "par4_max_mbs": 490.6069467183685,
+      "p50_ms": 4.6659175000058895,
+      "p95_ms": 1453.025746999998,
+      "max_ms": 1463.2721250000031,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.632,
+      "par4_cores_downloaders": 0.3,
+      "par4_cpu_ms_per_mb_client": 2.688,
+      "par4_cores_client": 1.28,
+      "par4_cpu_ms_per_mb_server": 2.688,
+      "par4_cores_server": 1.28,
+      "par4_cpu_ms_per_mb_harness": 0.031,
+      "par4_cores_harness": 0.01,
+      "par4_cpu_ms_per_mb_target": 0.156,
+      "par4_cores_target": 0.07
+    }
+  ],
+  "singbox_server": {
+    "vless-reality-vision": {
+      "name": "sing-box/vless-reality-vision",
+      "single_mbs": 660.174401572438,
+      "single_min_mbs": 634.6619472146336,
+      "single_max_mbs": 703.6984609873222,
+      "par4_mbs": 1118.380799889825,
+      "par4_min_mbs": 1077.130468555692,
+      "par4_max_mbs": 1148.0416579834339,
+      "p50_ms": 28.79989799998839,
+      "p95_ms": 46.778840000001765,
+      "max_ms": 1080.268502999985,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.375,
+      "par4_cores_downloaders": 0.42,
+      "par4_cpu_ms_per_mb_client": 1.531,
+      "par4_cores_client": 1.71,
+      "par4_cpu_ms_per_mb_server": 1.156,
+      "par4_cores_server": 1.29,
+      "par4_cpu_ms_per_mb_harness": 0.094,
+      "par4_cores_harness": 0.1,
+      "par4_cpu_ms_per_mb_target": 0.156,
+      "par4_cores_target": 0.17
+    },
+    "hysteria2": {
+      "name": "sing-box/hysteria2",
+      "single_mbs": 403.9475063147507,
+      "single_min_mbs": 386.31611810924886,
+      "single_max_mbs": 415.2212372065675,
+      "par4_mbs": 386.9608229979717,
+      "par4_min_mbs": 373.05857693492305,
+      "par4_max_mbs": 395.1267877279774,
+      "p50_ms": 3.996676500008789,
+      "p95_ms": 1482.1736030000068,
+      "max_ms": 1883.9942030000145,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.594,
+      "par4_cores_downloaders": 0.23,
+      "par4_cpu_ms_per_mb_client": 4.125,
+      "par4_cores_client": 1.59,
+      "par4_cpu_ms_per_mb_server": 3.688,
+      "par4_cores_server": 1.42,
+      "par4_cpu_ms_per_mb_harness": 0.031,
+      "par4_cores_harness": 0.01,
+      "par4_cpu_ms_per_mb_target": 0.219,
+      "par4_cores_target": 0.08
+    }
+  },
+  "shoes_server": {
+    "hysteria2": {
+      "name": "shoes/hysteria2",
+      "single_mbs": 398.48101031263707,
+      "single_min_mbs": 375.88201007321493,
+      "single_max_mbs": 433.51773235878164,
+      "par4_mbs": 482.5971290252355,
+      "par4_min_mbs": 477.3392264242487,
+      "par4_max_mbs": 499.8431507812743,
+      "p50_ms": 3.591228000004776,
+      "p95_ms": 1454.0246370000034,
+      "max_ms": 2059.1118019999894,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.525,
+      "par4_cores_downloaders": 0.26,
+      "par4_cpu_ms_per_mb_client": 2.562,
+      "par4_cores_client": 1.25,
+      "par4_cpu_ms_per_mb_server": 2.406,
+      "par4_cores_server": 1.17,
+      "par4_cpu_ms_per_mb_harness": 0.031,
+      "par4_cores_harness": 0.02,
+      "par4_cpu_ms_per_mb_target": 0.188,
+      "par4_cores_target": 0.09
+    }
+  }
+}

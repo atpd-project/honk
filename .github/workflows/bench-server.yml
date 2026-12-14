@@ -150,8 +150,15 @@ jobs:
           rid = os.environ["RUN_ID"]
           sha = os.environ["SHORT_SHA"]
           dt = os.environ["TEST_DATE"]
+          runner = r.get("runner", {})
+          if isinstance(runner, dict) and runner.get("cpu_short"):
+              tier = runner.get("tier", "unknown")
+              cores = runner.get("cores", 0)
+              runner_cell = f"`{runner['cpu_short']}` {cores}c ({tier})" if cores else f"`{runner['cpu_short']}` ({tier})"
+          else:
+              runner_cell = "-"
           row = (
-              f"| `server-{rid}` | `{dt}` | `{sha}` "
+              f"| `server-{rid}` | `{dt}` | `{sha}` | {runner_cell} "
               f"| {fmt(honk,'ss-aes256')} / {fmt(sb,'ss-aes256')} "
               f"| {fmt(honk,'ss-2022')} / {fmt(sb,'ss-2022')} "
               f"| {fmt(honk,'vless-tls-vision')} / {fmt(sb,'vless-tls-vision')} "
@@ -162,19 +169,36 @@ jobs:
           with open(readme_path) as f:
               text = f.read()
           marker = "<!-- BENCH_SERVER_TABLE -->\n"
-          header = (
-              "\n## Server Comparison (`honk` vs `sing-box`, 4-Stream MB/s, 5-run median)\n\n"
-              "<!-- BENCH_SERVER_TABLE -->\n"
-              "| Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
-              "|---|---|---|---:|---:|---:|---:|---|\n"
-          )
-          sep = "|---|---|---|---:|---:|---:|---:|---|\n"
+          old_hdr = "| Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
+          old_sep = "|---|---|---|---:|---:|---:|---:|---|\n"
+          new_hdr = "| Run ID | Date (UTC+8) | Commit | Runner | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
+          new_sep = "|---|---|---|---|---:|---:|---:|---:|---|\n"
           if marker not in text:
-              text += header
-          if f"`server-{rid}`" not in text and sep in text:
-              text = text.replace(sep, sep + row + "\n", 1)
-              with open(readme_path, "w") as f:
-                  f.write(text)
+              text += (
+                  "\n## Server Comparison (`honk` vs `sing-box`, 4-Stream MB/s, 5-run median)\n\n"
+                  + marker
+                  + new_hdr
+                  + new_sep
+              )
+          elif old_hdr + old_sep in text:
+              before, rest = text.split(old_hdr + old_sep, 1)
+              out_rows = []
+              tail_lines = []
+              in_table = True
+              for line in rest.splitlines(keepends=True):
+                  if in_table and line.startswith("| `server-"):
+                      parts = line.split("|")
+                      if len(parts) >= 9:
+                          line = "|".join(parts[:4] + [" - "] + parts[4:])
+                      out_rows.append(line)
+                  else:
+                      in_table = False
+                      tail_lines.append(line)
+              text = before + new_hdr + new_sep + "".join(out_rows) + "".join(tail_lines)
+          if f"`server-{rid}`" not in text and new_sep in text:
+              text = text.replace(new_sep, new_sep + row + "\n", 1)
+          with open(readme_path, "w") as f:
+              f.write(text)
           PYEOF
           cd "$bench_dir"
           git config user.name "github-actions[bot]"

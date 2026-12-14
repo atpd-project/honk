@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -284,6 +285,73 @@ STREAM_RUNS = 5
 
 def rate_cell(res: dict, prefix: str) -> str:
     return f"{res[f'{prefix}_mbs']:.1f} MB/s ({res[f'{prefix}_min_mbs']:.0f}–{res[f'{prefix}_max_mbs']:.0f})"
+
+
+def shorten_cpu_name(cpu: str) -> str:
+    s = re.sub(r"\((?:R|TM)\)", "", cpu)
+    s = re.sub(r"\b\d+-Core Processor\b|\bProcessor\b|\bCPU\b", "", s)
+    s = re.sub(r"\s*@\s*\S+", "", s)
+    return " ".join(s.split())
+
+
+def classify_linux_tier(sb_results: dict) -> str:
+    vp = sb_results.get("vless-plain")
+    if isinstance(vp, dict) and "single_mbs" in vp:
+        s1 = float(vp["single_mbs"])
+        if s1 >= 750.0:
+            return "fast"
+        if s1 >= 640.0:
+            return "mid"
+        return "slow"
+    return "unknown"
+
+
+def collect_runner_info(sb_results: dict) -> dict:
+    cpu = ""
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.lower().startswith("model name"):
+                    cpu = " ".join(line.split(":", 1)[1].split())
+                    break
+    except OSError:
+        pass
+    if not cpu:
+        cpu = " ".join((platform.processor() or platform.machine()).split())
+
+    ram_gib = 0.0
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    kb = int(line.split()[1])
+                    ram_gib = round(kb / (1024 * 1024), 1)
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+
+    cores = os.cpu_count() or 0
+    tier = classify_linux_tier(sb_results)
+    info = {
+        "cpu": cpu,
+        "cpu_short": shorten_cpu_name(cpu),
+        "cores": cores,
+        "ram_gib": ram_gib,
+        "os": platform.system(),
+        "arch": platform.machine(),
+        "tier": tier,
+    }
+    if os.environ.get("ImageOS"):
+        info["image"] = os.environ["ImageOS"]
+    if os.environ.get("RUNNER_NAME"):
+        info["runner_name"] = os.environ["RUNNER_NAME"]
+    vp = sb_results.get("vless-plain")
+    if isinstance(vp, dict) and "single_mbs" in vp:
+        info["sb_vless_plain_1s"] = round(float(vp["single_mbs"]), 1)
+    ss22 = sb_results.get("ss-2022")
+    if isinstance(ss22, dict) and "par4_mbs" in ss22:
+        info["sb_ss2022_4s"] = round(float(ss22["par4_mbs"]), 1)
+    return info
 
 
 def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: int = 16):
@@ -1109,9 +1177,19 @@ routing {{
                     pub_b64,
                 )
 
+            runner_info = collect_runner_info(sb_results)
+            print(
+                f"[runner] cpu={runner_info['cpu']} cores={runner_info['cores']} "
+                f"ram={runner_info['ram_gib']}GiB tier={runner_info['tier']}",
+                flush=True,
+            )
+
             # Print and write Markdown summary
+            tier_suffix = f" | **Tier**: `{runner_info['tier']}`" if runner_info["tier"] != "unknown" else ""
             lines = [
                 "## Unified `honk` Functional E2E & Stress Benchmark",
+                "",
+                f"- **Runner**: `{runner_info['cpu']}` ({runner_info['cores']} vCPU, {runner_info['ram_gib']} GiB RAM, {runner_info['os']}/{runner_info['arch']}){tier_suffix}",
                 "",
                 "### 1. Functional Interop & Fallback Matrix",
                 "",
@@ -1169,6 +1247,7 @@ routing {{
                     json.dump(
                         {
                             "commit": os.environ.get("GITHUB_SHA", ""),
+                            "runner": runner_info,
                             "functional": [
                                 {"case": n, "status": s, "detail": d}
                                 for n, s, d in func_results

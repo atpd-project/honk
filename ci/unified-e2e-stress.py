@@ -278,14 +278,25 @@ def test_tls_fallback(port: int) -> bool:
     return b"FALLBACK-OK" in data
 
 
+SINGLE_STREAM_RUNS = 5
+
+
+def single_cell(res: dict) -> str:
+    return f"{res['single_mbs']:.1f} MB/s ({res['single_min_mbs']:.0f}–{res['single_max_mbs']:.0f})"
+
+
 def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: int = 16):
-    # 1. Single-stream throughput
-    t0 = time.perf_counter()
-    data = http_get_via_socks5(proxy_port, f"/bulk?mb={bulk_mb}")
-    dt = time.perf_counter() - t0
+    # 1. Single-stream throughput: one download swings widely between runs on
+    # unchanged code, so report the median and range of several.
     expected_len = bulk_mb * 1024 * 1024
-    assert len(data) == expected_len, f"{name}: short read {len(data)} != {expected_len}"
-    single_mbs = bulk_mb / dt
+    singles = []
+    for _ in range(SINGLE_STREAM_RUNS):
+        t0 = time.perf_counter()
+        data = http_get_via_socks5(proxy_port, f"/bulk?mb={bulk_mb}")
+        dt = time.perf_counter() - t0
+        assert len(data) == expected_len, f"{name}: short read {len(data)} != {expected_len}"
+        singles.append(bulk_mb / dt)
+    single_mbs = statistics.median(singles)
 
     # 2. 4-stream parallel throughput
     errs = []
@@ -338,6 +349,8 @@ def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: i
     return {
         "name": name,
         "single_mbs": single_mbs,
+        "single_min_mbs": min(singles),
+        "single_max_mbs": max(singles),
         "par4_mbs": par_mbs,
         "p50_ms": p50,
         "p95_ms": p95,
@@ -1082,6 +1095,8 @@ routing {{
                 "",
                 "### 2. End-to-End Speed Comparison (`honk↔honk` vs `sing-box↔sing-box`)",
                 "",
+                f"1-Stream is the median of {SINGLE_STREAM_RUNS} downloads, with their min–max in parentheses.",
+                "",
             ]
             if sb_results:
                 lines += [
@@ -1090,13 +1105,13 @@ routing {{
                 ]
                 for b in bench_results:
                     sb = sb_results.get(b["name"])
-                    sb_s1 = f"{sb['single_mbs']:.1f} MB/s" if sb else "-"
+                    sb_s1 = single_cell(sb) if sb else "-"
                     sb_s4 = f"{sb['par4_mbs']:.1f} MB/s" if sb else "-"
                     d1 = f"{(b['single_mbs'] / sb['single_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
                     d4 = f"{(b['par4_mbs'] / sb['par4_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
                     sb_p50 = f"{sb['p50_ms']:.2f}" if sb else "-"
                     lines.append(
-                        f"| `{b['name']}` | **{b['single_mbs']:.1f} MB/s** | {sb_s1} | {d1} "
+                        f"| `{b['name']}` | **{single_cell(b)}** | {sb_s1} | {d1} "
                         f"| **{b['par4_mbs']:.1f} MB/s** | {sb_s4} | {d4} "
                         f"| {b['p50_ms']:.2f} / {sb_p50} ms |"
                     )

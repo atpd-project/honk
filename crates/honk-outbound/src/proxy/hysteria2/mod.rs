@@ -252,7 +252,7 @@ struct Hy2TcpStream {
 /// loopback `send`, which is expensive on Windows; yielding past the I/O
 /// driver first lets the QUIC endpoint queue more packets per read.
 #[cfg(any(windows, test))]
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct ReadDefer {
     last_read: usize,
     deferred: bool,

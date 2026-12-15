@@ -1,6 +1,6 @@
 //! Build typed nodes from the shared Clash-shaped import vocabulary.
 
-mod fields;
+pub(super) mod fields;
 pub(super) mod options;
 mod xhttp;
 
@@ -1385,12 +1385,18 @@ pub(super) fn parse_clash_proxy(
     apply_stream(mapping, &mut node, udp).map_err(entry_error)?;
     apply_tls(mapping, &mut node, protocol, tls_explicit, tls_enabled).map_err(entry_error)?;
     apply_quic(mapping, &mut node, tuic_default_alpn).map_err(entry_error)?;
+    finalize_imported_node(node)
+}
+
+pub(in crate::subscription) fn finalize_imported_node(
+    mut node: Node,
+) -> Result<Node, (Option<&'static str>, &'static str)> {
     node.normalize_stream_transport()
         .map_err(|(field, message)| (Some(field), message))?;
     if let Some(config) = node.vless_mut() {
         config.normalize();
     }
-    validate_imported_node(&node).map_err(entry_error)?;
+    validate_imported_node(&node).map_err(|message| (None, message))?;
     node.validate()
         .map_err(|_| (None, "invalid imported node protocol settings"))?;
     node.id = node.derive_id();

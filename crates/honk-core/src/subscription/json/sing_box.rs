@@ -1,21 +1,43 @@
-//! Normalize sing-box outbounds into the shared Clash-shaped vocabulary.
+//! Parse sing-box outbounds and MASQUE endpoints directly into canonical [`Node`] values.
 
-use honk_config::options::vocab::{optional_text, packet_network, stream_transport};
+use std::collections::BTreeMap;
+
+use honk_config::node::{
+    AnyTlsConfig, HttpConfig, Hysteria2Config, MasqueConfig, MultiplexOptions, MultiplexProtocol,
+    NaiveConfig, Node, OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig,
+    SnellConfig, Socks5Config, SocksVersion, StreamTransportOptions, TlsOptions, TrojanConfig,
+    TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
+};
+use honk_config::options::vocab::{
+    http_version, optional_flow, optional_text, packet_network, snell_cipher, stream_transport,
+    vmess_cipher, vmess_packet_encoding,
+};
 use honk_config::types::NodeProtocol;
-use serde_yaml::{Mapping, Value};
+use serde_json::{Map, Value};
 
+use super::super::clash::fields::{
+    parse_duration_range_secs_str, parse_duration_secs_str, parse_rate_mbps_str,
+};
+use super::super::clash::finalize_imported_node;
 use super::{
-    NodeResult, NormalizedEntry, move_credential_strings, move_strings, put, take_optional_string,
+    NodeResult, NormalizedEntry, parse_json_headers, take_nonempty_string,
+    take_optional_credential, take_optional_string, validate_ss_plugin,
 };
 
 mod ech;
 
-pub(super) fn normalize(value: Value) -> NodeResult {
-    let Value::Mapping(mut source) = value else {
-        return Err("sing-box outbound must be an object");
+#[cfg(test)]
+pub(super) fn normalize(value: Value) -> Result<NormalizedEntry, &'static str> {
+    normalize_with(value, None).map_err(|(_, message)| message)
+}
+
+pub(super) fn normalize_with(value: Value, subscription_id: Option<uuid::Uuid>) -> NodeResult {
+    let entry_error = |message| (None, message);
+    let Value::Object(mut source) = value else {
+        return Err(entry_error("sing-box outbound must be an object"));
     };
     let Some(Value::String(kind)) = source.remove("type") else {
-        return Err("sing-box outbound type is missing or invalid");
+        return Err(entry_error("sing-box outbound type is missing or invalid"));
     };
     let protocol = match kind.as_str() {
         "shadowsocks" | "ss" => NodeProtocol::SS,
@@ -44,80 +66,132 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         }
     };
     if protocol == NodeProtocol::VLess && source.contains_key("vless_mode") {
-        return Err("VLESS vless_mode was removed");
+        return Err(entry_error("VLESS vless_mode was removed"));
     }
     if source.remove("detour").is_some_and(|value| active(&value)) {
-        return Err("sing-box detour chaining is unsupported");
+        return Err(entry_error("sing-box detour chaining is unsupported"));
     }
 
-    let mut proxy = Mapping::new();
-    put(&mut proxy, "type", Value::String(protocol.as_str().into()));
-    move_strings(
-        &mut source,
-        &mut proxy,
-        &[("tag", "name"), ("server", "server")],
-    )?;
-    let hopping_port = if protocol == NodeProtocol::Hysteria2 {
-        normalize_server_ports(&mut source, &mut proxy)?
-    } else {
-        None
+    let tag = take_nonempty_string(&mut source, "tag").map_err(entry_error)?;
+    let mut server = take_nonempty_string(&mut source, "server").map_err(entry_error)?;
+    let mut port = parse_server_port(&mut source).map_err(entry_error)?;
+    let mut node = Node {
+        outbound: OutboundConfig::from_protocol(protocol),
+        subscription_id,
+        ..Default::default()
     };
-    match (source.remove("server_port"), hopping_port) {
-        (Some(port), _) if matches!(port.as_u64(), Some(1..=65535)) => {
-            put(&mut proxy, "port", port);
-        }
-        (Some(Value::Null) | None, Some(port)) => {
-            put(&mut proxy, "port", Value::Number(port.into()));
-        }
-        (Some(Value::Null) | None, None) => {}
-        _ => return Err("sing-box outbound port must be an integer"),
-    }
 
-    match protocol {
-        NodeProtocol::SS => normalize_shadowsocks(source, proxy),
-        NodeProtocol::Socks5 => normalize_socks5(source, proxy),
-        NodeProtocol::VMess => normalize_vmess(source, proxy),
-        NodeProtocol::VLess => normalize_vless(source, proxy),
-        NodeProtocol::Trojan => normalize_trojan(source, proxy),
-        NodeProtocol::Hysteria2 => normalize_hysteria2(source, proxy),
-        NodeProtocol::Tuic => normalize_tuic(source, proxy),
-        NodeProtocol::AnyTLS => normalize_anytls(source, proxy),
-        NodeProtocol::Snell => normalize_snell(source, proxy),
-        NodeProtocol::Http => normalize_http(source, proxy),
-        NodeProtocol::Naive => normalize_naive(source, proxy),
-        NodeProtocol::ShadowTls => normalize_shadowtls(source, proxy),
-        NodeProtocol::WireGuard => normalize_wireguard(source, proxy),
-        NodeProtocol::Masque => normalize_masque(source, proxy),
-        NodeProtocol::Direct
-        | NodeProtocol::Block
-        | NodeProtocol::Chain
-        | NodeProtocol::Tailscale => {
-            unreachable!()
-        }
-    }
-    .map(NormalizedEntry::Node)
-}
-
-fn normalize_shadowsocks(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_strings(
+    parse_protocol(
+        protocol,
         &mut source,
-        &mut proxy,
-        &[
-            ("method", "cipher"),
-            ("plugin", "plugin"),
-            ("plugin_opts", "plugin-opts"),
-        ],
-    )?;
-    move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
-    normalize_packet_network(&mut source, &mut proxy)?;
-    normalize_uot(&mut source, &mut proxy, NodeProtocol::SS)?;
-    normalize_multiplex(&mut source, &mut proxy, true)?;
-    normalize_transport(&mut source, &mut proxy)?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+        &mut server,
+        &mut port,
+        &mut node.outbound,
+    )
+    .map_err(entry_error)?;
+
+    let server = server.ok_or_else(|| entry_error("proxy server is missing"))?;
+    let port = port.ok_or_else(|| entry_error("proxy port is invalid"))?;
+    node.name = tag.unwrap_or_else(|| format!("{kind}-{server}:{port}"));
+    node.host = server.clone();
+    node.port = port;
+    node.address = format!("{server}:{port}");
+
+    finalize_imported_node(node).map(|node| NormalizedEntry::Node(Box::new(node)))
 }
 
-fn normalize_socks5(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
+fn parse_server_port(source: &mut Map<String, Value>) -> Result<Option<u16>, &'static str> {
+    match source.remove("server_port") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|&port| port > 0)
+            .map(Some)
+            .ok_or("sing-box outbound port must be an integer"),
+    }
+}
+
+fn parse_protocol(
+    protocol: NodeProtocol,
+    source: &mut Map<String, Value>,
+    server: &mut Option<String>,
+    port: &mut Option<u16>,
+    outbound: &mut OutboundConfig,
+) -> Result<(), &'static str> {
+    let mut tuic_alpn = None;
+    match outbound {
+        OutboundConfig::Shadowsocks(config) => parse_shadowsocks(source, config)?,
+        OutboundConfig::Socks5(config) => parse_socks5(source, config)?,
+        OutboundConfig::Http(config) => parse_http(source, config)?,
+        OutboundConfig::Naive(config) => parse_naive(source, config)?,
+        OutboundConfig::ShadowTls(config) => parse_shadowtls(source, config)?,
+        OutboundConfig::WireGuard(config) => parse_wireguard(source, server, port, config)?,
+        OutboundConfig::Masque(config) => parse_masque(source, server, port, config)?,
+        OutboundConfig::Vmess(config) => parse_vmess(source, config)?,
+        OutboundConfig::Vless(config) => parse_vless(source, config)?,
+        OutboundConfig::Trojan(config) => parse_trojan(source, config)?,
+        OutboundConfig::Hysteria2(config) => parse_hysteria2(source, port, config)?,
+        OutboundConfig::Tuic(config) => tuic_alpn = parse_tuic(source, config)?,
+        OutboundConfig::AnyTls(config) => parse_anytls(source, config)?,
+        OutboundConfig::Snell(config) => parse_snell(source, config)?,
+        OutboundConfig::Direct
+        | OutboundConfig::Block
+        | OutboundConfig::Chain(_)
+        | OutboundConfig::Tailscale => unreachable!(),
+    }
+
+    if let Some(alpn) = tuic_alpn
+        && let OutboundConfig::Tuic(config) = outbound
+    {
+        config.alpn = Some(alpn);
+    }
+
+    let mandatory_tls = matches!(
+        protocol,
+        NodeProtocol::Trojan
+            | NodeProtocol::Hysteria2
+            | NodeProtocol::Tuic
+            | NodeProtocol::AnyTLS
+            | NodeProtocol::Naive
+            | NodeProtocol::ShadowTls
+    );
+    if mandatory_tls && !outbound.tls().is_some_and(|tls| tls.enabled) {
+        return Err("this imported protocol requires TLS");
+    }
+    Ok(())
+}
+
+fn parse_shadowsocks(
+    source: &mut Map<String, Value>,
+    config: &mut ShadowsocksConfig,
+) -> Result<(), &'static str> {
+    config.encryption = take_nonempty_string(source, "method")?;
+    config.password = take_optional_credential(source, "password")?;
+    config.plugin = take_nonempty_string(source, "plugin")?;
+    config.plugin_opts = take_nonempty_string(source, "plugin_opts")?;
+    validate_ss_plugin(config)?;
+    if config.plugin.is_none() {
+        config.plugin_opts = None;
+    }
+
+    if let Some(enabled) = parse_packet_network(source)? {
+        config.network = Some(if enabled { "tcp,udp" } else { "tcp" }.into());
+    }
+    config.udp_over_tcp = parse_uot(source, NodeProtocol::SS)?;
+    config.multiplex = parse_multiplex(source, true)?;
+    if config.udp_over_tcp && config.multiplex.enabled {
+        return Err("Shadowsocks multiplex and udp-over-tcp cannot both be enabled");
+    }
+    parse_transport(source, NodeProtocol::SS, &mut config.transport)?;
+    parse_tls(source, &mut config.tls, NodeProtocol::SS, false)?;
+    Ok(())
+}
+
+fn parse_socks5(
+    source: &mut Map<String, Value>,
+    config: &mut Socks5Config,
+) -> Result<(), &'static str> {
     if let Some(version) = source.remove("version") {
         let is_v5 =
             matches!(&version, Value::String(value) if value == "5") || version.as_u64() == Some(5);
@@ -125,55 +199,62 @@ fn normalize_socks5(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, 
             return Err("only SOCKS5 sing-box outbounds are supported");
         }
     }
-    move_credential_strings(
-        &mut source,
-        &mut proxy,
-        &[("username", "username"), ("password", "password")],
+    config.version = SocksVersion::V5;
+    config.username = take_optional_credential(source, "username")?;
+    config.password = take_optional_credential(source, "password")?;
+    reject_packet_network(source)?;
+    config.udp_over_tcp = parse_uot(source, NodeProtocol::Socks5)?;
+    reject_active_key(
+        source,
+        "tls",
+        "TLS settings are unsupported for this protocol",
     )?;
-    reject_packet_network(&mut source)?;
-    normalize_uot(&mut source, &mut proxy, NodeProtocol::Socks5)?;
-    Ok(proxy)
+    Ok(())
 }
 
-fn normalize_http(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(
-        &mut source,
-        &mut proxy,
-        &[("username", "username"), ("password", "password")],
-    )?;
-    if let Some(headers) = source.remove("headers").filter(active) {
-        put(&mut proxy, "headers", headers);
-    }
+fn parse_http(
+    source: &mut Map<String, Value>,
+    config: &mut HttpConfig,
+) -> Result<(), &'static str> {
+    config.username = take_optional_credential(source, "username")?;
+    config.password = take_optional_credential(source, "password")?;
+    parse_json_headers(source.remove("headers").filter(active), &mut config.headers)?;
     if let Some(version) = source.remove("version")
-        && !matches!(version, Value::Null)
+        && !version.is_null()
     {
-        match version.as_u64() {
-            Some(0) => {}
-            Some(1) => put(&mut proxy, "http-version", Value::String("http/1.1".into())),
-            Some(2) => put(&mut proxy, "http-version", Value::String("h2".into())),
+        let raw = match version.as_u64() {
+            Some(0) => None,
+            Some(1) => Some("http/1.1"),
+            Some(2) => Some("h2"),
             _ => return Err("unsupported sing-box HTTP proxy version"),
+        };
+        if let Some(raw) = raw {
+            config.http_version = http_version(raw)
+                .map_err(|_| "unsupported sing-box HTTP proxy version")?
+                .map(str::to_owned);
         }
     }
-    if let Some(path) = take_optional_string(&mut source, "path")?
+    if let Some(path) = take_optional_string(source, "path")?
         && !path.is_empty()
     {
         return Err("sing-box HTTP proxy path is unsupported");
     }
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+    parse_tls(source, &mut config.tls, NodeProtocol::Http, false)?;
+    Ok(())
 }
 
-fn normalize_naive(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(
-        &mut source,
-        &mut proxy,
-        &[("username", "username"), ("password", "password")],
+fn parse_naive(
+    source: &mut Map<String, Value>,
+    config: &mut NaiveConfig,
+) -> Result<(), &'static str> {
+    config.username = take_optional_credential(source, "username")?;
+    config.password = take_optional_credential(source, "password")?;
+    parse_json_headers(
+        source.remove("extra_headers").filter(active),
+        &mut config.headers,
     )?;
-    if let Some(headers) = source.remove("extra_headers").filter(active) {
-        put(&mut proxy, "extra-headers", headers);
-    }
     if let Some(concurrency) = source.remove("insecure_concurrency")
-        && !matches!(concurrency, Value::Null)
+        && !concurrency.is_null()
     {
         let Some(n) = concurrency.as_u64() else {
             return Err("sing-box NaiveProxy insecure_concurrency must be an integer");
@@ -181,23 +262,26 @@ fn normalize_naive(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
         if !(1..=255).contains(&n) {
             return Err("sing-box NaiveProxy insecure_concurrency must be 1..=255");
         }
-        put(&mut proxy, "insecure-concurrency", Value::Number(n.into()));
+        config.insecure_concurrency = Some(n as u8);
     }
-    if take_bool(&mut source, "quic")? == Some(true) {
+    if take_bool(source, "quic")? == Some(true) {
         return Err("sing-box NaiveProxy QUIC mode is unsupported");
     }
-    normalize_uot(&mut source, &mut proxy, NodeProtocol::Naive)?;
+    config.udp_over_tcp = parse_uot(source, NodeProtocol::Naive)?;
     source.remove("quic_congestion_control");
     source.remove("quic_session_receive_window");
     source.remove("stream_receive_window");
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+    parse_tls(source, &mut config.tls, NodeProtocol::Naive, false)?;
+    Ok(())
 }
 
-fn normalize_shadowtls(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
+fn parse_shadowtls(
+    source: &mut Map<String, Value>,
+    config: &mut ShadowTlsConfig,
+) -> Result<(), &'static str> {
+    config.password = take_optional_credential(source, "password")?;
     if let Some(version) = source.remove("version")
-        && !matches!(version, Value::Null)
+        && !version.is_null()
     {
         let Some(n) = version.as_u64() else {
             return Err("sing-box ShadowTLS version must be an integer");
@@ -205,208 +289,215 @@ fn normalize_shadowtls(mut source: Mapping, mut proxy: Mapping) -> Result<Mappin
         if n != 3 {
             return Err("only ShadowTLS version 3 is supported");
         }
-        put(&mut proxy, "version", Value::Number(n.into()));
+        config.version = Some(3);
     }
-    if take_bool(&mut source, "strict_mode")? == Some(true) {
-        put(&mut proxy, "strict-mode", Value::Bool(true));
-    }
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+    config.strict_mode = take_bool(source, "strict_mode")?.unwrap_or(false);
+    parse_tls(source, &mut config.tls, NodeProtocol::ShadowTls, false)?;
+    Ok(())
 }
 
-fn normalize_wireguard(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(
-        &mut source,
-        &mut proxy,
-        &[
-            ("private_key", "private-key"),
-            ("peer_public_key", "public-key"),
-            ("public_key", "public-key"),
-            ("pre_shared_key", "pre-shared-key"),
-        ],
-    )?;
+fn parse_wireguard(
+    source: &mut Map<String, Value>,
+    server: &mut Option<String>,
+    port: &mut Option<u16>,
+    config: &mut WireGuardConfig,
+) -> Result<(), &'static str> {
+    config.private_key = take_optional_credential(source, "private_key")?;
+    let peer_public_key = take_optional_credential(source, "peer_public_key")?;
+    let public_key = take_optional_credential(source, "public_key")?;
+    config.public_key = public_key.or(peer_public_key);
+    config.preshared_key = take_optional_credential(source, "pre_shared_key")?;
     if let Some(addrs) = source
         .remove("local_address")
         .or_else(|| source.remove("address"))
-        && !matches!(addrs, Value::Null)
+        && !addrs.is_null()
     {
-        put(&mut proxy, "local-address", addrs);
+        parse_address_list(
+            addrs,
+            &mut config.local_address,
+            "WireGuard local-address must contain strings",
+            "WireGuard local-address must be a string or list",
+        )?;
     }
     if let Some(mtu) = source.remove("mtu")
-        && !matches!(mtu, Value::Null)
+        && !mtu.is_null()
     {
-        put(&mut proxy, "mtu", mtu);
+        config.mtu = Some(
+            mtu.as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or("WireGuard mtu is invalid")?,
+        );
     }
     if let Some(keepalive) = source.remove("persistent_keepalive_interval")
-        && !matches!(keepalive, Value::Null)
+        && !keepalive.is_null()
     {
-        put(&mut proxy, "persistent-keepalive", keepalive);
+        config.persistent_keepalive = Some(
+            keepalive
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or("WireGuard persistent-keepalive is invalid")?,
+        );
     }
     if let Some(reserved) = source.remove("reserved")
-        && !matches!(reserved, Value::Null)
+        && !reserved.is_null()
     {
-        put_wg_reserved(&mut proxy, reserved)?;
+        config.reserved = Some(parse_wg_reserved(reserved)?);
     }
     if let Some(peers) = source.remove("peers")
-        && !matches!(peers, Value::Null)
+        && !peers.is_null()
     {
-        let Value::Sequence(mut seq) = peers else {
+        let Value::Array(mut seq) = peers else {
             return Err("sing-box WireGuard peers must be an array");
         };
         if seq.len() > 1 {
             return Err("multiple WireGuard peers are unsupported");
         }
         if let Some(first) = seq.drain(..).next() {
-            let Value::Mapping(mut peer) = first else {
+            let Value::Object(mut peer) = first else {
                 return Err("sing-box WireGuard peer must be an object");
             };
-            if !proxy.contains_key("server")
-                && let Some(server) = peer
-                    .remove("address")
-                    .or_else(|| peer.remove("server"))
-                    .filter(|v| !matches!(v, Value::Null))
-            {
-                put(&mut proxy, "server", server);
+            if server.is_none() {
+                *server = take_nonempty_string(&mut peer, "address")?
+                    .or(take_nonempty_string(&mut peer, "server")?);
             }
-            if !proxy.contains_key("port")
-                && let Some(port) = peer
+            if port.is_none()
+                && let Some(raw_port) = peer
                     .remove("port")
                     .or_else(|| peer.remove("server_port"))
-                    .filter(|v| !matches!(v, Value::Null))
+                    .filter(|v| !v.is_null())
             {
-                put(&mut proxy, "port", port);
+                *port = raw_port
+                    .as_u64()
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|&p| p > 0)
+                    .ok_or("proxy port is invalid")
+                    .map(Some)?;
             }
-            move_credential_strings(
-                &mut peer,
-                &mut proxy,
-                &[
-                    ("public_key", "public-key"),
-                    ("pre_shared_key", "pre-shared-key"),
-                ],
-            )?;
+            if let Some(pk) = take_optional_credential(&mut peer, "public_key")? {
+                config.public_key = Some(pk);
+            }
+            if let Some(psk) = take_optional_credential(&mut peer, "pre_shared_key")? {
+                config.preshared_key = Some(psk);
+            }
             if let Some(reserved) = peer.remove("reserved")
-                && !matches!(reserved, Value::Null)
+                && !reserved.is_null()
             {
-                put_wg_reserved(&mut proxy, reserved)?;
+                config.reserved = Some(parse_wg_reserved(reserved)?);
             }
             if let Some(keepalive) = peer.remove("persistent_keepalive_interval")
-                && !matches!(keepalive, Value::Null)
+                && !keepalive.is_null()
             {
-                put(&mut proxy, "persistent-keepalive", keepalive);
+                config.persistent_keepalive = Some(
+                    keepalive
+                        .as_u64()
+                        .and_then(|v| u16::try_from(v).ok())
+                        .ok_or("WireGuard persistent-keepalive is invalid")?,
+                );
             }
         }
     }
-    normalize_packet_network(&mut source, &mut proxy)?;
-    Ok(proxy)
+    if let Some(enabled) = parse_packet_network(source)? {
+        config.network = Some(if enabled { "tcp,udp" } else { "tcp" }.into());
+    }
+    reject_active_key(
+        source,
+        "tls",
+        "TLS settings are unsupported for this protocol",
+    )?;
+    Ok(())
 }
 
-fn normalize_masque(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(
-        &mut source,
-        &mut proxy,
-        &[("username", "username"), ("password", "password")],
-    )?;
-    let has_tls_field = source.contains_key("tls");
-    if let Some(uri) = take_optional_string(&mut source, "uri")?
+fn parse_masque(
+    source: &mut Map<String, Value>,
+    server: &mut Option<String>,
+    port: &mut Option<u16>,
+    config: &mut MasqueConfig,
+) -> Result<(), &'static str> {
+    config.username = take_optional_credential(source, "username")?;
+    config.password = take_optional_credential(source, "password")?;
+    let explicit_path = take_nonempty_string(source, "path")?;
+    if let Some(uri) = take_optional_string(source, "uri")?
         && !uri.trim().is_empty()
     {
         let parsed = url::Url::parse(uri.trim()).map_err(|_| "sing-box MASQUE uri is invalid")?;
-        if !proxy.contains_key("server")
+        if server.is_none()
             && let Some(host) = parsed.host_str().filter(|h| !h.is_empty())
         {
-            put(&mut proxy, "server", Value::String(host.to_owned()));
+            *server = Some(host.to_owned());
         }
-        if !proxy.contains_key("port")
-            && let Some(port) = parsed.port_or_known_default()
+        if port.is_none()
+            && let Some(default_port) = parsed.port_or_known_default()
         {
-            put(&mut proxy, "port", Value::Number(port.into()));
+            *port = Some(default_port);
         }
         let uri_path = match parsed.query() {
             Some(q) => format!("{}?{q}", parsed.path()),
             None => parsed.path().to_owned(),
         };
-        if !uri_path.is_empty() && !source.contains_key("path") {
-            put(&mut proxy, "path", Value::String(uri_path));
-        }
-        if !has_tls_field && parsed.scheme() == "http" {
-            put(&mut proxy, "tls", Value::Bool(false));
+        if !uri_path.is_empty() && explicit_path.is_none() {
+            config.path = Some(uri_path);
         }
     }
-    if let Some(path) = take_optional_string(&mut source, "path")?
-        && !path.trim().is_empty()
-    {
-        put(&mut proxy, "path", Value::String(path));
+    if let Some(path) = explicit_path {
+        config.path = Some(path);
     }
     if let Some(addrs) = source
         .remove("local_address")
         .or_else(|| source.remove("address"))
-        && !matches!(addrs, Value::Null)
+        && !addrs.is_null()
     {
-        put(&mut proxy, "local-address", addrs);
+        parse_address_list(
+            addrs,
+            &mut config.local_address,
+            "MASQUE local-address must contain strings",
+            "MASQUE local-address must be a string or list",
+        )?;
     }
     if let Some(mtu) = source.remove("mtu")
-        && !matches!(mtu, Value::Null)
+        && !mtu.is_null()
     {
-        put(&mut proxy, "mtu", mtu);
+        config.mtu = Some(
+            mtu.as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or("MASQUE mtu is invalid")?,
+        );
     }
     if let Some(version) = source
         .remove("version")
         .or_else(|| source.remove("http_version"))
-        && !matches!(version, Value::Null)
+        && !version.is_null()
     {
-        put(&mut proxy, "version", version);
+        config.version = Some(
+            version
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or("MASQUE version is invalid")?,
+        );
     }
-    if take_bool(&mut source, "disable_version_fallback")? == Some(true) {
-        put(&mut proxy, "disable-version-fallback", Value::Bool(true));
+    config.disable_version_fallback =
+        take_bool(source, "disable_version_fallback")?.unwrap_or(false);
+    parse_json_headers(source.remove("headers").filter(active), &mut config.headers)?;
+    config.congestion = take_nonempty_string(source, "congestion_control")?;
+    if let Some(enabled) = parse_packet_network(source)? {
+        config.network = Some(if enabled { "tcp,udp" } else { "tcp" }.into());
     }
-    if let Some(headers) = source.remove("headers").filter(active) {
-        put(&mut proxy, "headers", headers);
-    }
-    move_strings(
-        &mut source,
-        &mut proxy,
-        &[("congestion_control", "congestion-control")],
-    )?;
-    normalize_packet_network(&mut source, &mut proxy)?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+    parse_tls(source, &mut config.tls, NodeProtocol::Masque, false)?;
+    Ok(())
 }
 
-fn put_wg_reserved(proxy: &mut Mapping, reserved: Value) -> Result<(), &'static str> {
-    use base64::Engine as _;
-    match reserved {
-        Value::Sequence(_) => {
-            put(proxy, "reserved", reserved);
-            Ok(())
-        }
-        Value::String(encoded) => {
-            let raw = base64::engine::general_purpose::STANDARD
-                .decode(encoded.trim())
-                .map_err(|_| "sing-box WireGuard reserved string must be base64")?;
-            if raw.len() != 3 {
-                return Err("sing-box WireGuard reserved must decode to 3 bytes");
-            }
-            put(
-                proxy,
-                "reserved",
-                Value::Sequence(raw.into_iter().map(|b| Value::Number(b.into())).collect()),
-            );
-            Ok(())
-        }
-        _ => Err("sing-box WireGuard reserved must be a 3-byte array or base64 string"),
-    }
-}
-
-fn normalize_vmess(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(&mut source, &mut proxy, &[("uuid", "uuid")])?;
-    if let Some(value) = take_optional_string(&mut source, "security")?
-        && let Some(cipher) = honk_config::options::vocab::vmess_cipher([value.as_str()])?
+fn parse_vmess(
+    source: &mut Map<String, Value>,
+    config: &mut VmessConfig,
+) -> Result<(), &'static str> {
+    config.uuid = take_optional_credential(source, "uuid")?;
+    if let Some(value) = take_optional_string(source, "security")?
+        && let Some(cipher) = vmess_cipher([value.as_str()])?
     {
-        put(&mut proxy, "cipher", Value::String(cipher.into()));
+        config.encryption = Some(cipher.to_owned());
     }
     if source
         .remove("alter_id")
-        .is_some_and(|value| !matches!(value, Value::Null) && value.as_u64() != Some(0))
+        .is_some_and(|value| !value.is_null() && value.as_u64() != Some(0))
     {
         return Err("legacy sing-box VMess alter IDs are unsupported");
     }
@@ -426,111 +517,136 @@ fn normalize_vmess(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &
     }
     let packet_encoding = match source.remove("packet_encoding") {
         None | Some(Value::Null) => None,
-        Some(Value::String(value)) => {
-            honk_config::options::vocab::vmess_packet_encoding([value.as_str()])?
-        }
+        Some(Value::String(value)) => vmess_packet_encoding([value.as_str()])?,
         Some(_) => return Err("sing-box VMess packet encoding must be a string"),
     };
-    normalize_packet_network(&mut source, &mut proxy)?;
-    let multiplex = normalize_multiplex(&mut source, &mut proxy, true)?;
-    let uot = normalize_uot(&mut source, &mut proxy, NodeProtocol::VMess)?;
+    if let Some(false) = parse_packet_network(source)? {
+        config.network = Some("tcp".into());
+    }
+    let multiplex = parse_multiplex(source, true)?;
+    let uot = parse_uot(source, NodeProtocol::VMess)?;
     if let Some(packet_encoding) = packet_encoding {
         if uot {
             return Err("sing-box VMess packet encoding conflicts with udp_over_tcp");
         }
-        if multiplex && packet_encoding == "xudp" {
+        if multiplex.enabled && packet_encoding == "xudp" {
             return Err("VMess XUDP cannot combine with multiplex");
         }
-        put(
-            &mut proxy,
-            "packet-encoding",
-            Value::String(packet_encoding.into()),
-        );
+        config.packet_encoding = Some(packet_encoding.to_owned());
     }
-    normalize_transport(&mut source, &mut proxy)?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+    if multiplex.enabled && uot {
+        return Err("VMess multiplex and udp-over-tcp cannot both be enabled");
+    }
+    config.multiplex = multiplex;
+    config.udp_over_tcp = uot;
+    parse_transport(source, NodeProtocol::VMess, &mut config.transport)?;
+    parse_tls(source, &mut config.tls, NodeProtocol::VMess, false)?;
+    Ok(())
 }
 
-fn normalize_vless(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(&mut source, &mut proxy, &[("uuid", "uuid")])?;
-    move_strings(&mut source, &mut proxy, &[("flow", "flow")])?;
-    normalize_packet_network(&mut source, &mut proxy)?;
+fn parse_vless(
+    source: &mut Map<String, Value>,
+    config: &mut VlessConfig,
+) -> Result<(), &'static str> {
+    config.uuid = take_optional_credential(source, "uuid")?;
+    let flow = take_optional_string(source, "flow")?;
+    config.flow = optional_flow(flow.as_deref())
+        .map_err(|_| "VLESS flow is unsupported")?
+        .map(str::to_owned);
+    if let Some(enabled) = parse_packet_network(source)? {
+        config.network = Some(if enabled { "tcp,udp" } else { "tcp" }.into());
+    }
     let packet_encoding = source.remove("packet_encoding");
-    let multiplex = normalize_multiplex(&mut source, &mut proxy, false)?;
-    let uot = normalize_uot(&mut source, &mut proxy, NodeProtocol::VLess)?;
-    let packet_encoding = match packet_encoding {
-        None | Some(Value::Null) if !multiplex && !uot => Some("xudp"),
+    let multiplex = parse_multiplex(source, false)?;
+    let uot = parse_uot(source, NodeProtocol::VLess)?;
+
+    let parsed_packet_encoding = match packet_encoding {
         None | Some(Value::Null) => None,
-        Some(Value::String(value)) => {
-            let encoding = match value.as_str() {
-                "" => "none",
-                "xudp" => "xudp",
-                _ => return Err("unsupported sing-box VLESS packet encoding"),
-            };
-            (!multiplex && !uot).then_some(encoding)
-        }
+        Some(Value::String(value)) => match value.as_str() {
+            "" => Some(VlessUdpEncoding::Native),
+            "xudp" => Some(VlessUdpEncoding::Xudp),
+            _ => return Err("unsupported sing-box VLESS packet encoding"),
+        },
         Some(_) => return Err("sing-box VLESS packet encoding must be a string"),
     };
-    if let Some(packet_encoding) = packet_encoding {
-        put(
-            &mut proxy,
-            "packet-encoding",
-            Value::String(packet_encoding.into()),
-        );
+
+    if uot {
+        config.udp_encoding = VlessUdpEncoding::UotV2;
+    } else if multiplex.enabled {
+        config.multiplex = VlessMultiplex::H2 {
+            padding: multiplex.padding,
+        };
+    } else {
+        config.udp_encoding = parsed_packet_encoding.unwrap_or(VlessUdpEncoding::Xudp);
     }
-    normalize_transport(&mut source, &mut proxy)?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+
+    parse_transport(source, NodeProtocol::VLess, &mut config.transport)?;
+    parse_tls(source, &mut config.tls, NodeProtocol::VLess, false)?;
+    Ok(())
 }
 
-fn normalize_trojan(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
-    normalize_packet_network(&mut source, &mut proxy)?;
-    normalize_multiplex(&mut source, &mut proxy, true)?;
-    reject_enabled(
-        &mut source,
-        "udp_over_tcp",
-        "sing-box Trojan UoT is unsupported",
-    )?;
-    normalize_transport(&mut source, &mut proxy)?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+fn parse_trojan(
+    source: &mut Map<String, Value>,
+    config: &mut TrojanConfig,
+) -> Result<(), &'static str> {
+    config.password = take_optional_credential(source, "password")?;
+    if let Some(enabled) = parse_packet_network(source)? {
+        config.network = Some(if enabled { "tcp,udp" } else { "tcp" }.into());
+    }
+    config.multiplex = parse_multiplex(source, true)?;
+    reject_enabled(source, "udp_over_tcp", "sing-box Trojan UoT is unsupported")?;
+    parse_transport(source, NodeProtocol::Trojan, &mut config.transport)?;
+    parse_tls(source, &mut config.tls, NodeProtocol::Trojan, false)?;
+    Ok(())
 }
 
-fn normalize_hysteria2(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
-    reject_packet_network(&mut source)?;
+fn parse_hysteria2(
+    source: &mut Map<String, Value>,
+    port: &mut Option<u16>,
+    config: &mut Hysteria2Config,
+) -> Result<(), &'static str> {
+    let hopping_port = parse_server_ports(source, config)?;
+    if port.is_none() {
+        *port = hopping_port;
+    }
+    config.auth = take_optional_credential(source, "password")?;
+    reject_packet_network(source)?;
     if source.remove("realm").is_some_and(|value| active(&value)) {
         return Err("sing-box Hysteria2 realm routing is unsupported");
     }
-    for (source_key, target_key) in [("up_mbps", "up"), ("down_mbps", "down")] {
-        if let Some(value) = source.remove(source_key).filter(active) {
-            put(&mut proxy, target_key, value);
-        }
+    config.up_mbps = parse_mbps_field(source, "up_mbps")?;
+    config.down_mbps = parse_mbps_field(source, "down_mbps")?;
+    let hop_range = parse_hop_interval_field(source)?;
+    let explicit_max = parse_duration_secs_value(source.remove("hop_interval_max"))?;
+    let (hop_min, range_max) = match hop_range {
+        Some((min, max)) => (Some(min), max),
+        None => (None, None),
+    };
+    if let (Some(rm), Some(em)) = (range_max, explicit_max)
+        && rm != em
+    {
+        return Err("conflicting Hysteria2 hop interval max aliases");
     }
-    if let Some(value) = source.remove("hop_interval") {
-        put(&mut proxy, "hop-interval", value);
-    }
-    if let Some(value) = source.remove("hop_interval_max").filter(active) {
-        put(&mut proxy, "hop-interval-max", value);
-    }
-    normalize_hysteria2_obfs(&mut source, &mut proxy)?;
-    normalize_quic_fields(&mut source, &mut proxy)?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+    config.hop_interval = hop_min;
+    config.hop_interval_max = explicit_max.or(range_max);
+    parse_hysteria2_obfs(source, config)?;
+    let (stream_win, conn_win) = parse_quic_fields(source, &mut config.quic)?;
+    config.init_stream_recv_window = stream_win;
+    config.init_conn_recv_window = conn_win;
+    parse_tls(source, &mut config.quic.tls, NodeProtocol::Hysteria2, true)?;
+    Ok(())
 }
 
-fn normalize_tuic(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
+fn parse_tuic(
+    source: &mut Map<String, Value>,
+    config: &mut TuicConfig,
+) -> Result<Option<String>, &'static str> {
     if source.remove("token").is_some_and(|value| active(&value)) {
         return Err("legacy TUIC tokens are unsupported");
     }
-    move_credential_strings(
-        &mut source,
-        &mut proxy,
-        &[("uuid", "uuid"), ("password", "password")],
-    )?;
-    let relay_mode = take_optional_string(&mut source, "udp_relay_mode")?;
+    config.uuid = take_optional_credential(source, "uuid")?;
+    config.password = take_optional_credential(source, "password")?;
+    let relay_mode = take_optional_string(source, "udp_relay_mode")?;
     let udp_over_stream = source
         .remove("udp_over_stream")
         .is_some_and(|value| active(&value));
@@ -538,63 +654,69 @@ fn normalize_tuic(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'
         return Err("conflicting sing-box TUIC UDP relay options");
     }
     if udp_over_stream {
-        put(&mut proxy, "udp-relay-mode", Value::String("quic".into()));
+        config.udp_relay_mode = Some("quic".into());
     } else if let Some(mode) = relay_mode {
         match mode.trim() {
             "" | "native" => {}
-            "quic" => put(&mut proxy, "udp-relay-mode", Value::String("quic".into())),
+            "quic" => config.udp_relay_mode = Some("quic".into()),
             _ => return Err("unsupported sing-box TUIC UDP relay mode"),
         }
     }
-    if source
+    config.zero_rtt = source
         .remove("zero_rtt_handshake")
-        .is_some_and(|value| active(&value))
-    {
-        put(&mut proxy, "zero-rtt-handshake", Value::Bool(true));
-    }
+        .is_some_and(|value| active(&value));
     if let Some(value) = source.remove("heartbeat").filter(active) {
-        put(&mut proxy, "heartbeat", value);
+        config.heartbeat_interval =
+            parse_duration_secs_value(Some(value))?.filter(|&secs| secs > 0);
     }
-    reject_packet_network(&mut source)?;
-    if let Some(congestion) = take_optional_string(&mut source, "congestion_control")? {
+    reject_packet_network(source)?;
+    if let Some(congestion) = take_optional_string(source, "congestion_control")? {
         if !matches!(congestion.as_str(), "" | "cubic" | "new_reno" | "bbr") {
             return Err("unsupported sing-box TUIC congestion control");
         }
         if !congestion.trim().is_empty() {
-            put(&mut proxy, "congestion-control", Value::String(congestion));
+            config.congestion = Some(congestion);
         }
     }
-    normalize_quic_fields(&mut source, &mut proxy)?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+    let (stream_win, conn_win) = parse_quic_fields(source, &mut config.quic)?;
+    config.init_stream_recv_window = stream_win;
+    config.init_conn_recv_window = conn_win;
+    let tuic_alpn = parse_tls(source, &mut config.quic.tls, NodeProtocol::Tuic, true)?;
+    Ok(tuic_alpn)
 }
 
-fn normalize_anytls(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(&mut source, &mut proxy, &[("password", "password")])?;
+fn parse_anytls(
+    source: &mut Map<String, Value>,
+    config: &mut AnyTlsConfig,
+) -> Result<(), &'static str> {
+    config.password = take_optional_credential(source, "password")?;
     if let Some(network) = source.remove("network") {
         match network {
             Value::Null => {}
             Value::String(network) => {
                 if packet_network(&network)?.is_some() {
-                    put(&mut proxy, "anytls-network", Value::String(network));
+                    config.network = Some(network);
                 }
             }
             _ => return Err("sing-box packet network must be a string"),
         }
     }
     if let Some(value) = source.remove("min_idle_session").filter(active) {
-        put(&mut proxy, "min-idle-session", value);
+        let count = value
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or("AnyTLS session count is too large")?;
+        config.min_idle_session = Some(count);
     }
-    for (source_key, target_key) in [
-        ("idle_session_check_interval", "idle-session-check-interval"),
-        ("idle_session_timeout", "idle-session-timeout"),
-        ("padding_scheme", "padding-scheme"),
-        ("disable_reuse", "disable-reuse"),
-    ] {
-        if let Some(value) = source.remove(source_key) {
-            put(&mut proxy, target_key, value);
-        }
+    config.idle_session_check_interval =
+        parse_duration_secs_value(source.remove("idle_session_check_interval"))?;
+    config.idle_session_timeout = parse_duration_secs_value(source.remove("idle_session_timeout"))?;
+    if let Some(scheme) = source.remove("padding_scheme")
+        && !scheme.is_null()
+    {
+        config.padding_scheme = parse_padding_scheme(scheme)?;
     }
+    config.disable_reuse = take_bool(source, "disable_reuse")?.unwrap_or(false);
     if source
         .remove("client_metadata")
         .is_some_and(|value| active(&value))
@@ -602,67 +724,214 @@ fn normalize_anytls(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, 
         return Err("sing-box AnyTLS client metadata is unsupported");
     }
     reject_enabled(
-        &mut source,
+        source,
         "multiplex",
         "sing-box AnyTLS multiplex settings are unsupported",
     )?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
+    parse_tls(source, &mut config.tls, NodeProtocol::AnyTLS, false)?;
+    Ok(())
 }
 
-fn normalize_snell(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(&mut source, &mut proxy, &[("psk", "psk")])?;
+fn parse_snell(
+    source: &mut Map<String, Value>,
+    config: &mut SnellConfig,
+) -> Result<(), &'static str> {
+    config.psk = take_optional_credential(source, "psk")?;
     if let Some(version) = source.remove("version")
-        && !matches!(version, Value::Null)
+        && !version.is_null()
     {
-        put(&mut proxy, "version", version);
+        config.version = Some(
+            version
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or("Snell version must be 3, 4, 5, or 6")?,
+        );
     }
-    if let Some(reuse) = source.remove("reuse")
-        && !matches!(reuse, Value::Null)
+    config.reuse = take_bool(source, "reuse")?;
+    if let Some(cipher) = take_optional_string(source, "cipher")?
+        && let Some(cipher) = snell_cipher([cipher.as_str()])?
     {
-        put(&mut proxy, "reuse", reuse);
+        config.cipher = Some(cipher.to_owned());
     }
-    if let Some(cipher) = take_optional_string(&mut source, "cipher")?
-        && let Some(cipher) = honk_config::options::vocab::snell_cipher([cipher.as_str()])?
-    {
-        put(&mut proxy, "cipher", Value::String(cipher.into()));
-    }
-    if let Some(userkey) = take_optional_string(&mut source, "userkey")?
+    if let Some(userkey) = take_optional_string(source, "userkey")?
         && !userkey.is_empty()
     {
-        put(&mut proxy, "userkey", Value::String(userkey));
+        config.userkey = Some(userkey);
     }
-    if let Some(mode) = take_optional_string(&mut source, "mode")?
+    if let Some(mode) = take_optional_string(source, "mode")?
         && !mode.trim().is_empty()
     {
-        put(&mut proxy, "mode", Value::String(mode));
+        config.mode = Some(mode);
     }
     if let Some(obfs_opts) = source
         .remove("obfs_opts")
         .or_else(|| source.remove("obfs-opts"))
-        && !matches!(obfs_opts, Value::Null)
+        && !obfs_opts.is_null()
     {
-        put(&mut proxy, "obfs-opts", obfs_opts);
+        let Value::Object(mut opts) = obfs_opts else {
+            return Err("Snell obfs-opts must be a mapping");
+        };
+        let mode = match opts.remove("mode") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(mode)) => match mode.trim().to_ascii_lowercase().as_str() {
+                "" | "off" | "none" => None,
+                "http" => Some("http".to_owned()),
+                "tls" => Some("tls".to_owned()),
+                _ => return Err("Snell obfs mode must be off, http or tls"),
+            },
+            Some(_) => return Err("Snell obfs mode must be off, http or tls"),
+        };
+        if let Some(mode) = mode {
+            config.obfs = Some(mode);
+            config.obfs_host = take_nonempty_string(&mut opts, "host")?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            config.obfs_uri = take_nonempty_string(&mut opts, "uri")?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+        }
     }
-    normalize_packet_network(&mut source, &mut proxy)?;
-    Ok(proxy)
+    if let Some(enabled) = parse_packet_network(source)? {
+        config.network = Some(if enabled { "tcp,udp" } else { "tcp" }.into());
+    }
+    reject_active_key(
+        source,
+        "tls",
+        "TLS settings are unsupported for this protocol",
+    )?;
+    Ok(())
 }
 
-fn normalize_packet_network(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), &'static str> {
+fn parse_address_list(
+    value: Value,
+    out: &mut Vec<String>,
+    elem_err: &'static str,
+    type_err: &'static str,
+) -> Result<(), &'static str> {
+    match value {
+        Value::String(s) => {
+            for item in s.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+                out.push(item.to_owned());
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                let Some(s) = item.as_str().map(str::trim).filter(|item| !item.is_empty()) else {
+                    return Err(elem_err);
+                };
+                out.push(s.to_owned());
+            }
+            Ok(())
+        }
+        _ => Err(type_err),
+    }
+}
+
+fn parse_wg_reserved(reserved: Value) -> Result<[u8; 3], &'static str> {
+    use base64::Engine as _;
+    match reserved {
+        Value::Array(bytes) => {
+            if bytes.len() != 3 {
+                return Err("WireGuard reserved must contain 3 integers");
+            }
+            let mut out = [0u8; 3];
+            for (slot, item) in out.iter_mut().zip(bytes) {
+                *slot = item
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .ok_or("WireGuard reserved bytes must be 0..=255")?;
+            }
+            Ok(out)
+        }
+        Value::String(encoded) => {
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(encoded.trim())
+                .map_err(|_| "sing-box WireGuard reserved string must be base64")?;
+            raw.try_into()
+                .map_err(|_| "sing-box WireGuard reserved must decode to 3 bytes")
+        }
+        _ => Err("sing-box WireGuard reserved must be a 3-byte array or base64 string"),
+    }
+}
+
+fn parse_padding_scheme(value: Value) -> Result<Option<String>, &'static str> {
+    match value {
+        Value::String(s) => Ok((!s.trim().is_empty()).then_some(s)),
+        Value::Array(items) => {
+            let lines = items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .ok_or("AnyTLS padding_scheme list must contain strings")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let joined = lines.join("\n");
+            Ok((!joined.trim().is_empty()).then_some(joined))
+        }
+        _ => Err("AnyTLS padding_scheme must be a string or list"),
+    }
+}
+
+fn parse_mbps_field(
+    source: &mut Map<String, Value>,
+    key: &str,
+) -> Result<Option<u32>, &'static str> {
+    let Some(value) = source.remove(key).filter(active) else {
+        return Ok(None);
+    };
+    match value {
+        Value::Number(n) => {
+            let mbps = n
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v > 0)
+                .ok_or("Hysteria2 bandwidth is invalid")?;
+            Ok(Some(mbps))
+        }
+        Value::String(s) => parse_rate_mbps_str(&s).map(Some),
+        _ => Err("Hysteria2 bandwidth must be a number or string"),
+    }
+}
+
+fn parse_duration_secs_value(value: Option<Value>) -> Result<Option<u64>, &'static str> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or("duration setting must be a non-negative integer")
+            .map(Some),
+        Some(Value::String(s)) => parse_duration_secs_str(&s).map(Some),
+        Some(_) => Err("duration setting must be an integer or string"),
+    }
+}
+
+fn parse_hop_interval_field(
+    source: &mut Map<String, Value>,
+) -> Result<Option<(u64, Option<u64>)>, &'static str> {
+    match source.remove("hop_interval") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .map(|min| Some((min, None)))
+            .ok_or("Hysteria2 hop_interval must be a non-negative integer"),
+        Some(Value::String(s)) => parse_duration_range_secs_str(&s).map(Some),
+        Some(_) => Err("Hysteria2 hop_interval must be an integer or string"),
+    }
+}
+
+fn parse_packet_network(source: &mut Map<String, Value>) -> Result<Option<bool>, &'static str> {
     let network = match source.remove("network") {
-        None | Some(Value::Null) => return Ok(()),
+        None | Some(Value::Null) => return Ok(None),
         Some(network) => network,
     };
     let Value::String(network) = network else {
         return Err("sing-box packet network must be a string");
     };
-    if let Some(enabled) = packet_network(&network)? {
-        put(proxy, "udp", Value::Bool(enabled));
-    }
-    Ok(())
+    packet_network(&network)
 }
 
-fn reject_packet_network(source: &mut Mapping) -> Result<(), &'static str> {
+fn reject_packet_network(source: &mut Map<String, Value>) -> Result<(), &'static str> {
     let Some(network) = source.remove("network") else {
         return Ok(());
     };
@@ -672,40 +941,41 @@ fn reject_packet_network(source: &mut Mapping) -> Result<(), &'static str> {
     Err("sing-box packet network restriction is unsupported for this protocol")
 }
 
-fn normalize_multiplex(
-    source: &mut Mapping,
-    proxy: &mut Mapping,
+fn parse_multiplex(
+    source: &mut Map<String, Value>,
     allow_all_protocols: bool,
-) -> Result<bool, &'static str> {
+) -> Result<MultiplexOptions, &'static str> {
     let Some(value) = source.remove("multiplex") else {
-        return Ok(false);
+        return Ok(MultiplexOptions::default());
     };
-    if matches!(value, Value::Null) {
-        return Ok(false);
+    if value.is_null() {
+        return Ok(MultiplexOptions::default());
     }
-    let Value::Mapping(mut multiplex) = value else {
+    let Value::Object(mut multiplex) = value else {
         return Err("sing-box multiplex settings must be an object");
     };
     if !take_bool(&mut multiplex, "enabled")?.unwrap_or(false) {
-        return Ok(false);
+        return Ok(MultiplexOptions::default());
     }
-    match multiplex.remove("protocol") {
-        None => put(&mut multiplex, "protocol", Value::String("h2mux".into())),
+    let protocol = match multiplex.remove("protocol") {
+        None => MultiplexProtocol::H2Mux,
         Some(Value::String(protocol)) if protocol.is_empty() || protocol == "h2mux" => {
-            put(&mut multiplex, "protocol", Value::String("h2mux".into()))
+            MultiplexProtocol::H2Mux
         }
         Some(Value::String(protocol))
             if allow_all_protocols && matches!(protocol.as_str(), "smux" | "yamux") =>
         {
-            put(&mut multiplex, "protocol", Value::String(protocol))
+            match protocol.as_str() {
+                "smux" => MultiplexProtocol::Smux,
+                _ => MultiplexProtocol::Yamux,
+            }
         }
         Some(Value::String(_)) => return Err("unsupported sing-box multiplex protocol"),
         Some(_) => return Err("sing-box multiplex protocol must be a string"),
-    }
+    };
     reject_unknown_active(
         &multiplex,
         &[
-            "protocol",
             "padding",
             "brutal",
             "max_connections",
@@ -714,23 +984,50 @@ fn normalize_multiplex(
         ],
         "unsupported sing-box multiplex setting",
     )?;
-    put(&mut multiplex, "enabled", Value::Bool(true));
-    put(proxy, "multiplex", Value::Mapping(multiplex));
-    Ok(true)
+    if let Some(value) = multiplex.remove("brutal") {
+        let disabled = match value {
+            Value::Null | Value::Bool(false) => true,
+            Value::Object(brutal) if brutal.is_empty() => true,
+            Value::Object(mut brutal) => !take_bool(&mut brutal, "enabled")?.unwrap_or(false),
+            _ => false,
+        };
+        if !disabled {
+            return Err("multiplex Brutal is unsupported");
+        }
+    }
+    let parse_u16 = |map: &mut Map<String, Value>, key: &str| -> Result<u16, &'static str> {
+        match map.remove(key) {
+            None | Some(Value::Null) => Ok(0),
+            Some(value) => value
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or("multiplex limit out of range"),
+        }
+    };
+    let mut parsed = MultiplexOptions {
+        enabled: true,
+        protocol,
+        max_connections: parse_u16(&mut multiplex, "max_connections")?,
+        min_streams: parse_u16(&mut multiplex, "min_streams")?,
+        max_streams: parse_u16(&mut multiplex, "max_streams")?,
+        padding: take_bool(&mut multiplex, "padding")?.unwrap_or(false),
+    };
+    parsed.normalize();
+    parsed.validate()?;
+    Ok(parsed)
 }
 
-fn normalize_uot(
-    source: &mut Mapping,
-    proxy: &mut Mapping,
+fn parse_uot(
+    source: &mut Map<String, Value>,
     protocol: NodeProtocol,
 ) -> Result<bool, &'static str> {
     let Some(value) = source.remove("udp_over_tcp") else {
         return Ok(false);
     };
     match value {
-        Value::Bool(false) | Value::Null => return Ok(false),
-        Value::Bool(true) => {}
-        Value::Mapping(mut options) => {
+        Value::Bool(false) | Value::Null => Ok(false),
+        Value::Bool(true) => Ok(true),
+        Value::Object(mut options) => {
             if !take_bool(&mut options, "enabled")?.unwrap_or(false) {
                 return Ok(false);
             }
@@ -745,20 +1042,24 @@ fn normalize_uot(
             {
                 return Err("unsupported sing-box UoT setting");
             }
+            Ok(true)
         }
-        _ => return Err("sing-box UoT settings must be boolean or an object"),
+        _ => Err("sing-box UoT settings must be boolean or an object"),
     }
-    put(proxy, "udp-over-tcp", Value::Bool(true));
-    Ok(true)
 }
-fn normalize_transport(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), &'static str> {
+
+fn parse_transport(
+    source: &mut Map<String, Value>,
+    protocol: NodeProtocol,
+    out: &mut StreamTransportOptions,
+) -> Result<(), &'static str> {
     let Some(value) = source.remove("transport") else {
         return Ok(());
     };
-    if matches!(value, Value::Null) {
+    if value.is_null() {
         return Ok(());
     }
-    let Value::Mapping(mut transport) = value else {
+    let Value::Object(mut transport) = value else {
         return Err("sing-box transport settings must be an object");
     };
     let kind = match transport.remove("type") {
@@ -775,88 +1076,76 @@ fn normalize_transport(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), 
             Ok(())
         };
     }
+    if normalized == "xhttp" && protocol == NodeProtocol::SS {
+        return Err("Shadowsocks does not support XHTTP transport");
+    }
     match normalized {
         "tcp" => {
             reject_active_remainder(
                 &transport,
                 "sing-box raw TCP transport has unsupported settings",
             )?;
-            put(proxy, "network", Value::String(kind));
+            out.transport = kind;
             Ok(())
         }
-        "ws" => normalize_ws_transport(transport, proxy),
-        "httpupgrade" => normalize_httpupgrade_transport(transport, proxy),
-        "grpc" => normalize_grpc_transport(transport, proxy),
+        "ws" => parse_ws_transport(transport, out),
+        "httpupgrade" => parse_httpupgrade_transport(transport, out),
+        "grpc" => parse_grpc_transport(transport, out),
         _ => unreachable!("stream_transport returned an unknown transport"),
     }
 }
 
-fn normalize_ws_transport(mut transport: Mapping, proxy: &mut Mapping) -> Result<(), &'static str> {
-    let mut options = Mapping::new();
-    move_strings(&mut transport, &mut options, &[("path", "path")])?;
-    let headers = normalize_ws_headers(transport.remove("headers"), None, "WebSocket")?;
-    if !headers.is_empty() {
-        put(&mut options, "headers", Value::Mapping(headers));
-    }
+fn parse_ws_transport(
+    mut transport: Map<String, Value>,
+    out: &mut StreamTransportOptions,
+) -> Result<(), &'static str> {
+    out.transport = "ws".into();
+    out.ws_path = take_nonempty_string(&mut transport, "path")?;
+    let (host, headers) = parse_ws_headers(transport.remove("headers"), None, "WebSocket")?;
+    out.ws_host = host;
+    out.ws_headers = headers;
     if let Some(max_early_data) = transport.remove("max_early_data")
         && !max_early_data.is_null()
     {
         let Some(value) = max_early_data.as_u64().and_then(|n| u32::try_from(n).ok()) else {
             return Err("sing-box WebSocket max_early_data must be an unsigned 32-bit integer");
         };
-        if value > 0 {
-            put(&mut options, "max-early-data", Value::Number(value.into()));
-        }
+        out.ws_max_early_data = value;
     }
-    move_strings(
-        &mut transport,
-        &mut options,
-        &[("early_data_header_name", "early-data-header-name")],
-    )?;
+    out.ws_early_data_header = take_nonempty_string(&mut transport, "early_data_header_name")?;
     reject_active_remainder(&transport, "unsupported sing-box WebSocket settings")?;
-    put(proxy, "network", Value::String("ws".into()));
-    if !options.is_empty() {
-        put(proxy, "ws-opts", Value::Mapping(options));
-    }
     Ok(())
 }
 
-fn normalize_httpupgrade_transport(
-    mut transport: Mapping,
-    proxy: &mut Mapping,
+fn parse_httpupgrade_transport(
+    mut transport: Map<String, Value>,
+    out: &mut StreamTransportOptions,
 ) -> Result<(), &'static str> {
-    let mut options = Mapping::new();
-    move_strings(&mut transport, &mut options, &[("path", "path")])?;
+    out.transport = "httpupgrade".into();
+    out.ws_path = take_nonempty_string(&mut transport, "path")?;
     let host = take_optional_string(&mut transport, "host")?;
-    let headers =
-        normalize_ws_headers(transport.remove("headers"), host.as_deref(), "HTTPUpgrade")?;
-    if !headers.is_empty() {
-        put(&mut options, "headers", Value::Mapping(headers));
-    }
+    let (ws_host, headers) =
+        parse_ws_headers(transport.remove("headers"), host.as_deref(), "HTTPUpgrade")?;
+    out.ws_host = ws_host;
+    out.ws_headers = headers;
     reject_active_remainder(&transport, "unsupported sing-box HTTPUpgrade settings")?;
-    put(proxy, "network", Value::String("httpupgrade".into()));
-    if !options.is_empty() {
-        put(proxy, "ws-opts", Value::Mapping(options));
-    }
     Ok(())
 }
 
-fn normalize_ws_headers(
+fn parse_ws_headers(
     headers: Option<Value>,
     host: Option<&str>,
     label: &str,
-) -> Result<Mapping, &'static str> {
-    let mut normalized = Mapping::new();
-    if let Some(host) = host.filter(|h| !h.trim().is_empty()) {
-        put(&mut normalized, "Host", Value::String(host.to_owned()));
-    }
-    let Some(headers) = headers else {
-        return Ok(normalized);
+) -> Result<(Option<String>, BTreeMap<String, String>), &'static str> {
+    let mut ws_host = host
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned);
+    let mut normalized = BTreeMap::new();
+    let Some(headers) = headers.filter(|v| !v.is_null()) else {
+        return Ok((ws_host, normalized));
     };
-    if matches!(headers, Value::Null) {
-        return Ok(normalized);
-    }
-    let Value::Mapping(headers) = headers else {
+    let Value::Object(headers) = headers else {
         return Err(if label == "HTTPUpgrade" {
             "sing-box HTTPUpgrade headers must be an object"
         } else {
@@ -864,48 +1153,45 @@ fn normalize_ws_headers(
         });
     };
     for (key, value) in headers {
-        let Some(key) = key.as_str() else {
-            return Err("sing-box WebSocket header names must be strings");
-        };
         if key.eq_ignore_ascii_case("host") {
-            if !value.is_string() {
+            let Some(host_val) = value.as_str() else {
                 return Err("sing-box WebSocket Host header must be a string");
-            }
-            if normalized
-                .insert(Value::String("Host".into()), value)
-                .is_some()
-            {
+            };
+            if ws_host.replace(host_val.to_owned()).is_some() {
                 return Err("duplicate sing-box WebSocket Host headers");
             }
         } else if !value.is_null() {
-            if !value.is_string() {
+            let Some(val) = value.as_str() else {
                 return Err("sing-box WebSocket header values must be strings");
-            }
-            normalized.insert(Value::String(key.into()), value);
+            };
+            normalized.insert(key, val.to_owned());
         }
     }
-    Ok(normalized)
+    Ok((ws_host, normalized))
 }
 
-fn normalize_grpc_transport(
-    mut transport: Mapping,
-    proxy: &mut Mapping,
+fn parse_grpc_transport(
+    mut transport: Map<String, Value>,
+    out: &mut StreamTransportOptions,
 ) -> Result<(), &'static str> {
-    let mut options = Mapping::new();
-    let service = take_optional_string(&mut transport, "service_name")?.unwrap_or_default();
-    put(&mut options, "grpc-service-name", Value::String(service));
+    out.transport = "grpc".into();
+    out.grpc_service =
+        Some(take_optional_string(&mut transport, "service_name")?.unwrap_or_default());
     reject_active_remainder(&transport, "unsupported sing-box gRPC settings")?;
-    put(proxy, "network", Value::String("grpc".into()));
-    put(proxy, "grpc-opts", Value::Mapping(options));
     Ok(())
 }
 
-fn normalize_tls(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), &'static str> {
+fn parse_tls(
+    source: &mut Map<String, Value>,
+    out: &mut TlsOptions,
+    protocol: NodeProtocol,
+    is_quic: bool,
+) -> Result<Option<String>, &'static str> {
     let Some(value) = source.remove("tls") else {
-        put(proxy, "tls", Value::Bool(false));
-        return Ok(());
+        out.enabled = false;
+        return Ok(None);
     };
-    let Value::Mapping(mut tls) = value else {
+    let Value::Object(mut tls) = value else {
         return Err("sing-box TLS settings must be an object");
     };
     let enabled = take_bool(&mut tls, "enabled")?.unwrap_or(false);
@@ -930,41 +1216,64 @@ fn normalize_tls(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), &'stat
             || insecure
             || reality.as_ref().is_some_and(active)
             || alpn.as_ref().is_some_and(active)
-            || ech.as_ref().is_some_and(ech::active))
+            || ech.as_ref().is_some_and(ech::active_ech))
     {
         return Err("disabled sing-box TLS has active TLS-only settings");
     }
     reject_active_remainder(&tls, "unsupported sing-box TLS settings")?;
 
-    put(proxy, "tls", Value::Bool(enabled));
-    if let Some(server_name) = server_name {
-        put(proxy, "servername", Value::String(server_name));
-    }
-    if insecure {
-        put(proxy, "skip-cert-verify", Value::Bool(true));
-    }
+    out.enabled = enabled;
+    out.sni = server_name;
+    out.skip_cert_verify = insecure;
     if let Some(reality) = reality {
-        normalize_reality(reality, proxy)?;
+        parse_reality(reality, protocol, enabled, out)?;
     }
+    let mut tuic_alpn = None;
     if let Some(alpn) = alpn.filter(|value| !value.is_null()) {
-        validate_alpn(&alpn)?;
-        put(proxy, "alpn", alpn);
+        let items =
+            parse_string_or_list(&alpn, "sing-box TLS ALPN must be a string or string array")?;
+        if protocol == NodeProtocol::Hysteria2 {
+            if !items.is_empty() && !items.iter().all(|v| v == "h3") {
+                return Err("unsupported fixed QUIC ALPN");
+            }
+        } else if protocol == NodeProtocol::Tuic {
+            let joined = items.join(",");
+            if !joined.trim().is_empty() {
+                tuic_alpn = Some(joined);
+            }
+        } else if !is_quic {
+            out.alpn = items;
+        }
     }
     if enabled && let Some(ech) = ech {
-        ech::normalize(ech, proxy)?;
+        ech::apply(ech, out)?;
     }
-    Ok(())
+    Ok(tuic_alpn)
 }
 
-fn normalize_reality(value: Value, proxy: &mut Mapping) -> Result<(), &'static str> {
-    if matches!(value, Value::Null) {
+fn parse_reality(
+    value: Value,
+    protocol: NodeProtocol,
+    tls_enabled: bool,
+    out: &mut TlsOptions,
+) -> Result<(), &'static str> {
+    if value.is_null() {
         return Ok(());
     }
-    let Value::Mapping(mut reality) = value else {
+    let Value::Object(mut reality) = value else {
         return Err("sing-box REALITY settings must be an object");
     };
     if !take_bool(&mut reality, "enabled")?.unwrap_or(false) {
         return Ok(());
+    }
+    if !matches!(
+        protocol,
+        NodeProtocol::VMess | NodeProtocol::VLess | NodeProtocol::Trojan
+    ) {
+        return Err("REALITY is unsupported for this protocol");
+    }
+    if !tls_enabled {
+        return Err("REALITY conflicts with tls=false");
     }
     let Some(public_key) =
         take_optional_string(&mut reality, "public_key")?.filter(|value| !value.trim().is_empty())
@@ -973,48 +1282,42 @@ fn normalize_reality(value: Value, proxy: &mut Mapping) -> Result<(), &'static s
     };
     let short_id = take_optional_string(&mut reality, "short_id")?;
     let mldsa65_verify = take_optional_string(&mut reality, "mldsa65_verify")?;
-    let cipher_suites = reality.remove("cipher_suites");
-    if let Some(ref suites) = cipher_suites
-        && !matches!(suites, Value::Null)
-    {
-        validate_alpn(suites)?;
-    }
+    let cipher_suites = match reality.remove("cipher_suites") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => {
+            parse_string_or_list(&value, "sing-box TLS ALPN must be a string or string array")?
+        }
+    };
     reject_active_remainder(&reality, "unsupported sing-box REALITY settings")?;
-    let mut options = Mapping::new();
-    put(&mut options, "public-key", Value::String(public_key));
-    if let Some(short_id) = short_id {
-        put(&mut options, "short-id", Value::String(short_id));
-    }
-    if let Some(mldsa65_verify) = mldsa65_verify {
-        put(
-            &mut options,
-            "mldsa65-verify",
-            Value::String(mldsa65_verify),
-        );
-    }
-    if let Some(suites) = cipher_suites.filter(|value| !value.is_null()) {
-        put(&mut options, "cipher-suites", suites);
-    }
-    put(proxy, "reality-opts", Value::Mapping(options));
+    out.reality_public_key = Some(public_key);
+    out.reality_short_id = short_id;
+    out.reality_mldsa65_verify = mldsa65_verify;
+    out.reality_cipher_suites = cipher_suites;
     Ok(())
 }
 
-fn validate_alpn(value: &Value) -> Result<(), &'static str> {
+fn parse_string_or_list(value: &Value, err: &'static str) -> Result<Vec<String>, &'static str> {
     match value {
-        Value::String(_) => Ok(()),
-        Value::Sequence(values) if values.iter().all(Value::is_string) => Ok(()),
-        _ => Err("sing-box TLS ALPN must be a string or string array"),
+        Value::String(s) => Ok(s.split(',').map(|item| item.trim().to_owned()).collect()),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(|s| s.trim().to_owned()).ok_or(err))
+            .collect(),
+        _ => Err(err),
     }
 }
 
-fn normalize_hysteria2_obfs(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), &'static str> {
+fn parse_hysteria2_obfs(
+    source: &mut Map<String, Value>,
+    config: &mut Hysteria2Config,
+) -> Result<(), &'static str> {
     let Some(value) = source.remove("obfs") else {
         return Ok(());
     };
-    if matches!(value, Value::Null) {
+    if value.is_null() {
         return Ok(());
     }
-    let Value::Mapping(mut obfs) = value else {
+    let Value::Object(mut obfs) = value else {
         return Err("sing-box Hysteria2 obfs settings must be an object");
     };
     let Some(obfs_type) =
@@ -1034,14 +1337,13 @@ fn normalize_hysteria2_obfs(source: &mut Mapping, proxy: &mut Mapping) -> Result
         return Err("sing-box Hysteria2 obfs password is missing");
     };
     reject_active_remainder(&obfs, "unsupported sing-box Hysteria2 obfs settings")?;
-    put(proxy, "obfs", Value::String("salamander".into()));
-    put(proxy, "obfs-password", Value::String(password));
+    config.obfs = Some(password);
     Ok(())
 }
 
-fn normalize_server_ports(
-    source: &mut Mapping,
-    proxy: &mut Mapping,
+fn parse_server_ports(
+    source: &mut Map<String, Value>,
+    config: &mut Hysteria2Config,
 ) -> Result<Option<u16>, &'static str> {
     let Some(value) = source.remove("server_ports") else {
         return Ok(None);
@@ -1049,7 +1351,7 @@ fn normalize_server_ports(
     let values = match value {
         Value::Null => return Ok(None),
         Value::String(value) => vec![value],
-        Value::Sequence(values) => values
+        Value::Array(values) => values
             .into_iter()
             .map(|value| match value {
                 Value::String(value) => Ok(value),
@@ -1084,35 +1386,51 @@ fn normalize_server_ports(
         }
         first_port.get_or_insert(start);
     }
-    put(proxy, "ports", Value::String(ports));
+    config.port_hopping = Some(ports);
     Ok(first_port)
 }
 
-fn normalize_quic_fields(source: &mut Mapping, proxy: &mut Mapping) -> Result<(), &'static str> {
-    for (keys, target_key, conflict) in [
-        (
-            [
-                "initial_stream_receive_window",
-                "init_stream_receive_window",
-            ],
-            "initial-stream-receive-window",
-            "conflicting sing-box QUIC stream window fields",
-        ),
-        (
-            [
-                "initial_connection_receive_window",
-                "initial_conn_receive_window",
-            ],
-            "initial-conn-receive-window",
-            "conflicting sing-box QUIC connection window fields",
-        ),
-    ] {
-        if let Some(value) = take_alias(source, &keys, conflict)?.filter(active) {
-            put(proxy, target_key, value);
-        }
-    }
+fn parse_quic_fields(
+    source: &mut Map<String, Value>,
+    quic: &mut QuicOptions,
+) -> Result<(Option<u64>, Option<u64>), &'static str> {
+    let stream_window = take_alias(
+        source,
+        &[
+            "initial_stream_receive_window",
+            "init_stream_receive_window",
+        ],
+        "conflicting sing-box QUIC stream window fields",
+    )?
+    .filter(active)
+    .map(|v| {
+        v.as_u64()
+            .filter(|&w| w > 0)
+            .ok_or("QUIC stream window is invalid")
+    })
+    .transpose()?;
+    let conn_window = take_alias(
+        source,
+        &[
+            "initial_connection_receive_window",
+            "initial_conn_receive_window",
+        ],
+        "conflicting sing-box QUIC connection window fields",
+    )?
+    .filter(active)
+    .map(|v| {
+        v.as_u64()
+            .filter(|&w| w > 0)
+            .ok_or("QUIC connection window is invalid")
+    })
+    .transpose()?;
     if let Some(mtu) = source.remove("initial_packet_size").filter(active) {
-        put(proxy, "mtu", mtu);
+        let mtu = mtu
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .filter(|&m| (1200..=65527).contains(&m))
+            .ok_or("QUIC MTU is invalid")?;
+        quic.mtu = Some(mtu);
     }
     if let Some(disable_mtu) = take_alias(
         source,
@@ -1122,9 +1440,7 @@ fn normalize_quic_fields(source: &mut Mapping, proxy: &mut Mapping) -> Result<()
         let Value::Bool(disabled) = disable_mtu else {
             return Err("sing-box QUIC MTU discovery setting must be boolean");
         };
-        if disabled {
-            put(proxy, "disable-mtu-discovery", Value::Bool(true));
-        }
+        quic.disable_mtu_discovery = disabled;
     }
     for key in [
         "stream_receive_window",
@@ -1137,11 +1453,11 @@ fn normalize_quic_fields(source: &mut Mapping, proxy: &mut Mapping) -> Result<()
             "unsupported sing-box QUIC flow-control setting",
         )?;
     }
-    Ok(())
+    Ok((stream_window, conn_window))
 }
 
 fn reject_enabled(
-    source: &mut Mapping,
+    source: &mut Map<String, Value>,
     key: &str,
     error: &'static str,
 ) -> Result<(), &'static str> {
@@ -1151,26 +1467,29 @@ fn reject_enabled(
     let enabled = match value {
         Value::Null | Value::Bool(false) => false,
         Value::Bool(true) => true,
-        Value::Mapping(mut options) => take_bool(&mut options, "enabled")?.unwrap_or(false),
+        Value::Object(mut options) => take_bool(&mut options, "enabled")?.unwrap_or(false),
         _ => return Err("sing-box feature settings must be boolean or an object"),
     };
     if enabled { Err(error) } else { Ok(()) }
 }
 
 fn reject_active_key(
-    mapping: &mut Mapping,
+    map: &mut Map<String, Value>,
     key: &str,
     error: &'static str,
 ) -> Result<(), &'static str> {
-    if mapping.remove(key).is_some_and(|value| active(&value)) {
+    if map.remove(key).is_some_and(|value| active(&value)) {
         Err(error)
     } else {
         Ok(())
     }
 }
 
-fn reject_active_remainder(mapping: &Mapping, error: &'static str) -> Result<(), &'static str> {
-    if mapping.values().any(active) {
+fn reject_active_remainder(
+    map: &Map<String, Value>,
+    error: &'static str,
+) -> Result<(), &'static str> {
+    if map.values().any(active) {
         Err(error)
     } else {
         Ok(())
@@ -1178,13 +1497,13 @@ fn reject_active_remainder(mapping: &Mapping, error: &'static str) -> Result<(),
 }
 
 fn reject_unknown_active(
-    mapping: &Mapping,
+    map: &Map<String, Value>,
     allowed: &[&str],
     error: &'static str,
 ) -> Result<(), &'static str> {
-    if mapping
+    if map
         .iter()
-        .any(|(key, value)| active(value) && key.as_str().is_none_or(|key| !allowed.contains(&key)))
+        .any(|(key, value)| active(value) && !allowed.contains(&key.as_str()))
     {
         Err(error)
     } else {
@@ -1192,29 +1511,30 @@ fn reject_unknown_active(
     }
 }
 
-fn active(value: &Value) -> bool {
+pub(super) fn active(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,
         Value::Number(value) => value.as_f64() != Some(0.0),
         Value::String(value) => !value.trim().is_empty(),
-        Value::Sequence(value) => !value.is_empty(),
-        Value::Mapping(value) => value.values().any(active),
-        Value::Tagged(value) => active(&value.value),
+        Value::Array(value) => !value.is_empty(),
+        Value::Object(value) => value.values().any(active),
     }
 }
 
-fn take_bool(mapping: &mut Mapping, key: &str) -> Result<Option<bool>, &'static str> {
-    match mapping.remove(key) {
+pub(super) fn take_bool(
+    map: &mut Map<String, Value>,
+    key: &str,
+) -> Result<Option<bool>, &'static str> {
+    match map.remove(key) {
         Some(Value::Bool(value)) => Ok(Some(value)),
-        Some(Value::Null) => Ok(None),
+        Some(Value::Null) | None => Ok(None),
         Some(_) => Err("sing-box boolean setting has an invalid type"),
-        None => Ok(None),
     }
 }
 
 fn take_alias(
-    source: &mut Mapping,
+    source: &mut Map<String, Value>,
     keys: &[&str],
     conflict: &'static str,
 ) -> Result<Option<Value>, &'static str> {

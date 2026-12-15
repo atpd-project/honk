@@ -720,15 +720,14 @@ fn parse_sip008_subscription(
     subscription_id: Option<uuid::Uuid>,
     emit: impl FnMut(IndexedOutcome),
 ) -> anyhow::Result<()> {
-    let value = parse_structured_value(content)?;
+    let content = content.trim_start().trim_start_matches('\u{feff}');
+    let value: serde_json::Value = serde_json::from_str(content)?;
     match &value {
-        serde_yaml::Value::Sequence(_) => {
-            json::emit_json_subscription(value, subscription_id, emit)
-        }
-        serde_yaml::Value::Mapping(root)
-            if yaml_value(root, "servers").is_some()
-                && yaml_value(root, "outbounds").is_none()
-                && yaml_value(root, "proxies").is_none() =>
+        serde_json::Value::Array(_) => json::emit_json_subscription(value, subscription_id, emit),
+        serde_json::Value::Object(root)
+            if root.contains_key("servers")
+                && !root.contains_key("outbounds")
+                && !root.contains_key("proxies") =>
         {
             json::emit_json_subscription(value, subscription_id, emit)
         }
@@ -738,8 +737,7 @@ fn parse_sip008_subscription(
 
 fn parse_structured_value(content: &str) -> Result<serde_yaml::Value, serde_yaml::Error> {
     let content = content.trim_start().trim_start_matches('\u{feff}');
-    // YAML's quoted-scalar decoder does not accept JSON UTF-16 surrogate pairs.
-    serde_json::from_str(content).or_else(|_| serde_yaml::from_str(content))
+    serde_yaml::from_str(content)
 }
 
 fn parse_auto_subscription(
@@ -773,6 +771,26 @@ fn parse_structured_subscription(
     subscription_id: Option<uuid::Uuid>,
     emit: &mut impl FnMut(IndexedOutcome),
 ) -> anyhow::Result<bool> {
+    let trimmed = text.trim_start().trim_start_matches('\u{feff}');
+    if let Ok(json_value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let serde_json::Value::Object(ref root) = json_value
+            && root.contains_key("proxies")
+            && let Ok(serde_yaml::Value::Mapping(yaml_root)) = serde_yaml::from_str(trimmed)
+            && let Some(proxies) =
+                yaml_value(&yaml_root, "proxies").and_then(serde_yaml::Value::as_sequence)
+        {
+            emit_clash_proxies(proxies, subscription_id, &mut *emit);
+            return Ok(true);
+        }
+        return match json_value {
+            serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                json::emit_json_subscription(json_value, subscription_id, &mut *emit)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        };
+    }
+
     let Ok(value) = parse_structured_value(text) else {
         let first = text
             .lines()
@@ -808,7 +826,8 @@ fn parse_structured_subscription(
     }
     match value {
         serde_yaml::Value::Mapping(_) | serde_yaml::Value::Sequence(_) => {
-            json::emit_json_subscription(value, subscription_id, &mut *emit)?;
+            let json_value: serde_json::Value = serde_json::to_value(&value)?;
+            json::emit_json_subscription(json_value, subscription_id, &mut *emit)?;
             Ok(true)
         }
         _ => Ok(false),

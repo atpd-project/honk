@@ -326,6 +326,7 @@ async fn ws_and_endpoint_ipv6_verify_ip_san_certificate() {
             ech_config_list: None,
             ech_discovery: false,
             custom_curves: false,
+            fragment: super::fragment::NodeFragmentPolicy::default(),
         };
 
         for (endpoint, ws_host, expect_ok) in [

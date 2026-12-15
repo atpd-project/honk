@@ -19,7 +19,7 @@ honk 的 eBPF 数据面和配置语法参考 dae 的设计，出站组与 Clash 
 ## 功能概览
 
 - 透明 TCP/UDP：通过 TC eBPF、`dae0`/`daens` 和编译路由处理 LAN 转发及本机发起的流量。
-- 出站：SOCKS5、Shadowsocks/2022、Trojan、AnyTLS、Hysteria2、TUIC、Juicity、VMess、VLESS、`direct` 和 `block`，以及纯 Rust、无需 TUN 的 [Tailscale / Headscale](doc/zh/reference/tailscale.md) 客户端（`exit_node`、`advertise_exit_node`、`advertise_routes`、`detour` 和 MagicDNS `tailscale://<name>`）。Trojan/VMess/VLESS 支持 H2 XHTTP（`packet-up`、`stream-up`、`stream-one`），对端支持 UoT v2 时，可显式开启 VMess 的 UDP 转发。[链式节点](doc/zh/reference/nodes.md#链式节点)（`front -> land`）让 TCP 依次经过两到四个符合各跳限制的代理节点。用于 UDP 时，每跳（包括入口）都必须支持隧道 TCP，出口必须是合格的 Trojan、VMess UoT v2 或原生 UDP VLESS 节点。详见[协议限制](doc/zh/reference/nodes.md)。
+- 出站：SOCKS5、Shadowsocks/2022、Trojan、AnyTLS、Hysteria2、TUIC、VMess、VLESS、`direct` 和 `block`，以及纯 Rust、无需 TUN 的 [Tailscale / Headscale](doc/zh/reference/tailscale.md) 客户端（`exit_node`、`advertise_exit_node`、`advertise_routes`、`detour` 和 MagicDNS `tailscale://<name>`）。Trojan/VMess/VLESS 支持 H2 XHTTP（`packet-up`、`stream-up`、`stream-one`），对端支持 UoT v2 时，可显式开启 VMess 的 UDP 转发。[链式节点](doc/zh/reference/nodes.md#链式节点)（`front -> land`）让 TCP 依次经过两到四个符合各跳限制的代理节点。用于 UDP 时，每跳（包括入口）都必须支持隧道 TCP，出口必须是合格的 Trojan、VMess UoT v2 或原生 UDP VLESS 节点。详见[协议限制](doc/zh/reference/nodes.md)。
 - 组策略：Selector（默认）、URLTest、LoadBalance、Fallback 和 Score。Score 使用业务观测与有界验证，详见[组策略参考](doc/zh/reference/groups.md#score-策略)。组的 [`exit`](doc/zh/reference/groups.md#出口) 把固定出口附加到选中的路径。多跳 UDP 的各跳要求与链式节点相同。
 - DNS：支持 UDP、TCP、DoT、DoH、DoQ、DoH3 上游，可经节点或组出站，并提供路由和缓存。
 - 配置与控制：标准 `honk` JSON 与 `sing-box` JSON 配置、订阅、重载、Clash 兼容 REST/WebSocket API，以及 `honk-tool` CLI 工具箱。
@@ -87,7 +87,6 @@ honk 可配合以下两类网页界面使用：
 - [dae](https://github.com/daeuniverse/dae) / daed-rs：eBPF 透明代理谱系
 - [sing-box](https://github.com/SagerNet/sing-box)：出站组与 Clash API 模式
 - [daeuniverse/outbound](https://github.com/daeuniverse/outbound)：协议参考
-- [juicity-rs](https://github.com/juicity/juicity-rs)（Markson Pigeonzilla Plus）：Juicity 协议参考、wire 格式对齐及真实互通测试
 - [meow-rs](https://github.com/meow-rs/meow-rs)（MIT）：Snell 编解码与 simple-obfs 客户端移植至 `honk-outbound/src/proxy/snell/`（见[第三方声明](#第三方声明)）
 - [aya-rs](https://github.com/aya-rs/aya)：Rust eBPF
 

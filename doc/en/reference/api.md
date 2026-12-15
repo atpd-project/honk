@@ -1595,7 +1595,7 @@ Each subscriber's level filter runs after the shared queue. Lagged clients skip 
 
 `GET /proxies` returns `{"proxies":{"<name>":<document>}}`; `GET /proxies/{name}` returns one document. A node document has `name`, `type`, `udp: true`, `alive` and `history`. A group document has `name`, `type`, member names in `all`, its TCP choice in `now` and `history`; Score adds `scoreVerification`. `GLOBAL` has `type: "selector"`, `all` and `now` but no `history`.
 
-Node `type` is `Shadowsocks`, `Trojan`, `Vmess`, `Vless`, `Socks5`, `Hysteria2`, `Tuic`, `Juicity`, `AnyTLS`, `Chain`, `Direct` or `Reject` (for `block`). Group `type` is `selector`, `url_test`, `load_balance` or `fallback`; Score reports `url_test`. A `history` entry is `{time,delay}` from the latest real TCP IPv4 measurement. Node `alive` is the TCP health state of the address families that have a result from qualified health checks or real traffic: `true` when any of them is alive or none has a result yet, `false` when all of them are dead; `history` keeps the last successful sample, so a node with `alive: false` can still show a delay.
+Node `type` is `Shadowsocks`, `Trojan`, `Vmess`, `Vless`, `Socks5`, `Hysteria2`, `Tuic`, `AnyTLS`, `Chain`, `Direct` or `Reject` (for `block`). Group `type` is `selector`, `url_test`, `load_balance` or `fallback`; Score reports `url_test`. A `history` entry is `{time,delay}` from the latest real TCP IPv4 measurement. Node `alive` is the TCP health state of the address families that have a result from qualified health checks or real traffic: `true` when any of them is alive or none has a result yet, `false` when all of them are dead; `history` keeps the last successful sample, so a node with `alive: false` can still show a delay.
 
 `GET /rules` returns `{"rules":[{"type","payload","proxy"}]}`, built from the configured routing rules, without native rule IDs or a fallback row.
 
@@ -1765,7 +1765,7 @@ Download or extraction failures are logged and do not stop the engine.
   },
   warm: {
     nodes: { preconnect, health, udp, selector, traffic },
-    sessions: { anytls, vless, tuic, juicity, hysteria2 }
+    sessions: { anytls, vless, tuic, hysteria2 }
   },
   tcp: {
     activeFlows, limit, capacity: { rejected }
@@ -1850,7 +1850,7 @@ All `dns` fields are process-lifetime `u64` event counters shared across active 
 
 The byte counters include completed pooled connections, as do the packet, UDP-byte, I/O, loss, black-hole and congestion counters.
 
-Pooled TUIC, Juicity and Hysteria2 connections sample flow-control state once per second.
+Pooled TUIC and Hysteria2 connections sample flow-control state once per second.
 
 | Window-growth input | Effect |
 | --- | --- |
@@ -2094,7 +2094,6 @@ A one-second sampler reads the owned kernel queue independently of packet dispat
 | `warm.sessions.anytls` | Retained AnyTLS pool sessions. |
 | `warm.sessions.vless` | Retained VLESS pool sessions. |
 | `warm.sessions.tuic` | Occupied TUIC client slots. |
-| `warm.sessions.juicity` | Occupied Juicity client slots. |
 | `warm.sessions.hysteria2` | Occupied Hysteria2 client slots. |
 
 A node may count under several explicit reasons. The gauges follow the current runtime generation, so drained resources disappear from the next snapshot.

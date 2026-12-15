@@ -59,14 +59,13 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `hy2_port_hopping` / `hy2_hop_interval` / `hy2_hop_interval_max` | string? / u64? / u64? | `null` | Hysteria2 `mport` 端口列表与 `mhop` 跳跃秒数区间（`[hop_interval, hop_interval_max]`）。见 [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval)。 |
 | `hy2_init_stream_recv_window` / `hy2_init_conn_recv_window` | u64? | `null` | Hysteria2 QUIC 接收窗口。见 [`hy2_init_stream_recv_window` / `hy2_init_conn_recv_window`](#hy2_init_stream_recv_window--hy2_init_conn_recv_window)。 |
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 专用的 `quic_disable_mtu_discovery` 兼容别名。两个布尔值冲突时，honk 拒绝该节点。值为 `true` 时输出两个键。值为 `false` 时，JSON 和 YAML 只输出值为 `null` 的旧键，TOML 省略两个键。 |
-| `quic_disable_mtu_discovery` | bool | `false`（输出时省略） | 关闭 Hysteria2、TUIC 和 Juicity 的 QUIC 路径 MTU 发现。 |
+| `quic_disable_mtu_discovery` | bool | `false`（输出时省略） | 关闭 Hysteria2 和 TUIC 的 QUIC 路径 MTU 发现。 |
 | `quic_mtu` | u16? | `null` | 来自 `mtu` 的 QUIC UDP 载荷大小。见 [`quic_mtu`](#quic_mtu)。 |
 | `tls_pin_sha256` | string? | `null` | 来自 `pinSHA256` 或 `pin_sha256` 的叶证书 SHA-256 pin。见 [`tls_pin_sha256`](#tls_pin_sha256)。 |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC 凭据；扁平字段须与 `username` / `password` 一致。 |
-| `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` 与逗号分隔的 `alpn`；见 [TUIC 与 Juicity](#tuic-与-juicity)。 |
+| `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` 与逗号分隔的 `alpn`；见 [TUIC](#tuic)。 |
 | `tuic_udp_relay_mode` / `tuic_zero_rtt` / `tuic_heartbeat_interval` | string? / bool / u64? | 省略 | TUIC UDP 中继模式（`native` 或 `quic` UDP-over-stream）、QUIC 0-RTT early-data 建连与心跳间隔（秒，默认 10 秒）。 |
 | `tuic_init_stream_recv_window` / `tuic_init_conn_recv_window` | u64? | `null` | TUIC QUIC 接收窗口；有效默认值为 8 MiB / 8 MiB，conn 窗口自动增长至最多 32 MiB。 |
-| `juicity_uuid` / `juicity_password` | string? | `null` | Juicity 凭据；扁平字段须与 `username` / `password` 一致。 |
 | `anytls_password` | string? | `null` | 从链接 userinfo 复制的 AnyTLS secret。 |
 | `anytls_min_idle_session` | usize? | `null` | 来自 `min_idle_session` 的空闲 session 目标下限；有效默认值 `0`，受八条 session 的池上限约束。 |
 | `anytls_idle_session_check_interval` | u64? | `null` | 解析后的 `idle_session_check_interval` 秒数；当前运行时 janitor 周期仍固定为 30 秒。 |
@@ -92,7 +91,7 @@ Snell 没有分享链接 scheme，因此无法在 dae `node {}` 块中写为分�
 
 普通代理节点必须有非空名称、有效主机和显式非零 `port`。`address` 不会补充缺失的端口。仅提供 IPv6 地址时须显式设置 `host`。身份与注入规则完全一致的 `direct`/`block` 内置节点可省略服务器端点。[链式节点](#链式节点)必须留空 `host` 和 `address`，并将 `port` 设为 `0`。
 
-URL userinfo 中，Trojan、AnyTLS、VLESS 和 VMess 取 `user:pass` 的密码部分，没有冒号时取整个 userinfo。Hysteria2 保留完整的 `user:pass`，TUIC 和 Juicity 读取 `uuid:password`，SOCKS5 分别保留两部分。凭据会进行百分号解码，结果必须是有效 UTF-8。secret 中的字面 `:` 或 `@` 须写成 `%3A` 或 `%40`。
+URL userinfo 中，Trojan、AnyTLS、VLESS 和 VMess 取 `user:pass` 的密码部分，没有冒号时取整个 userinfo。Hysteria2 保留完整的 `user:pass`，TUIC 读取 `uuid:password`，SOCKS5 分别保留两部分。凭据会进行百分号解码，结果必须是有效 UTF-8。secret 中的字面 `:` 或 `@` 须写成 `%3A` 或 `%40`。
 
 ### `tls_alpn`
 
@@ -170,7 +169,7 @@ conn 窗口同时是每连接内存预算，因此慢消费者最多缓冲约 3 
 
 分享链接里格式错误或超出范围的 `mtu` 会被忽略，不会使链接被拒绝。
 
-Hysteria2、TUIC 和 Juicity 分享链接依次查找 `disablePathMTUDiscovery`、`disable_mtu_discovery` 和 `disable-mtu-discovery`。优先使用第一个存在的参数名，同名参数取最后一次出现的值。值为 `1` 或 `true` 时关闭发现，`true` 忽略 ASCII 大小写。其他值均按 `false` 接受，包括空字符串和带首尾空白的 `true`。
+Hysteria2 和 TUIC 分享链接依次查找 `disablePathMTUDiscovery`、`disable_mtu_discovery` 和 `disable-mtu-discovery`。优先使用第一个存在的参数名，同名参数取最后一次出现的值。值为 `1` 或 `true` 时关闭发现，`true` 忽略 ASCII 大小写。其他值均按 `false` 接受，包括空字符串和带首尾空白的 `true`。
 
 ```dae
 node {
@@ -210,13 +209,12 @@ honk 在移除不兼容字段前比较以下扁平字段别名。
 | --- | --- |
 | Hysteria2 | `hy2_auth` / `password`，`hy2_disable_mtu_discovery` / `quic_disable_mtu_discovery` |
 | TUIC | `tuic_uuid` / `username`；`tuic_password` / `password` |
-| Juicity | `juicity_uuid` / `username`；`juicity_password` / `password` |
 | AnyTLS | `password` / `anytls_password` |
 | Snell | `password` / `snell_psk` |
 
 缺失或 null 表示未提供。已提供的字符串须逐字节一致，空字符串和首尾空格也参与比较。空凭据仍须满足对应协议的要求。扁平凭据字段仍须使用字符串；数字转换仅适用于订阅导入。
 
-TUIC 和 Juicity 会移除 `hy2_disable_mtu_discovery`。非 QUIC 协议会移除两个 MTU 发现字段。即使字段值为 `false`，`incompatible-node-fields` 警告也会列出被移除的布尔字段。
+TUIC 会移除 `hy2_disable_mtu_discovery`。非 QUIC 协议会移除两个 MTU 发现字段。即使字段值为 `false`，`incompatible-node-fields` 警告也会列出被移除的布尔字段。
 
 新增 `tls_alpn` 字段不沿用旧字段剥离规则；见 [`tls_alpn`](#tls_alpn)。
 
@@ -346,7 +344,6 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `socks5` | — | 是 | 是 | CONNECT 与 UDP ASSOCIATE |
 | `hysteria2` | — | 是 | 是 | QUIC/H3、salamander、brutal/BBR 与端口跳跃 |
 | `tuic` | — | 是 | 是 | QUIC 上的 TUIC v5 |
-| `juicity` | — | 是 | 是 | QUIC 上的 Juicity |
 | `anytls` | — | 是 | 是* | 多路复用 TLS session 与 UoT v2 |
 | `http` | `https` | 是 | 否 | HTTP/1.1 与 HTTP/2 CONNECT |
 | `naive` | `naive+https` | 是 | 可配置 | 复用 H2 CONNECT、Chrome TLS、Variant 1 填充与可选 UoT v2 |
@@ -369,7 +366,7 @@ SOCKS5 UDP ASSOCIATE 为每个客户端源保持一条控制 TCP 连接和一个
 
 以下支持 UDP 的代理协议实现 UDP 全锥形：一个客户端源的全部目的地共用一个 association，每个回复都带上真实的远端地址。
 
-- Hysteria2、TUIC、Juicity、SOCKS5，以及 AEAD 与 2022 两种 Shadowsocks；
+- Hysteria2、TUIC、SOCKS5，以及 AEAD 与 2022 两种 Shadowsocks；
 - Trojan、AnyTLS，以及开启 UoT v2 的 VMess；
 - VLESS XUDP/Mux.Cool、UoT v2、H2MUX。
 
@@ -382,7 +379,7 @@ VLESS 原生 UDP 是例外，其流只指定一个目标。这包括显式 `nati
 - 协议回退路径不由 H2MUX 或 Xray UDP 池承载。未启用 Vision 的节点里，`packetEncoding=auto` 在 53 和 443 端口使用已连接的原生 UDP。这类流只指定一个目标，所以这两个端口无法实现全锥形。Vision 节点和其他端口使用 Single XUDP。设置 `packetEncoding=xudp`，可以在原本走原生路径的地方显式启用 Single XUDP。
 - Single XUDP 未设为默认值，原因是测得的性能成本。在 loopback 环境中对 sing-box 1.12.4 使用不限速的 1200 字节数据报时，吞吐约为原生路径的一半。每 MB 客户端 CPU 消耗是原生路径的 1.9–3.3 倍，p99.9 尾延迟也更高。中位数与冷启动延迟没有可测量差异。XUDP 还会拒绝超过 7,526 字节的数据报。
 - 当 VLESS 源在不同端口上选了不同路径时，即使在同一节点上，也会按所选路径各有一条 association。例如 Xray UDP 池加上 UDP/443 的 `skip`，443 就走协议回退，而不是池。
-- Trojan、Juicity、AnyTLS 和 VMess UoT v2 把一个源的全部目的地放在一条可靠流上。某个目的地停滞会拖慢同流的其他目的地，写失败会终止所有目的地。数据报 carrier 没有这个问题，例如 Hysteria2、TUIC、Shadowsocks 和 SOCKS5。
+- Trojan、AnyTLS 和 VMess UoT v2 把一个源的全部目的地放在一条可靠流上。某个目的地停滞会拖慢同流的其他目的地，写失败会终止所有目的地。数据报 carrier 没有这个问题，例如 Hysteria2、TUIC、Shadowsocks 和 SOCKS5。
 - 53 端口的流不会在数据路径里发布客户端回复的 framing，因此针对 53 端口流的主动回复要靠宿主机转发。
 - 所有客户端源共用一个进程级的外来回复 socket 池，每个对端地址一个 socket。上限按 endpoint 容量算，每个 endpoint 对应七个 socket。达到上限后，新的外来对端会淘汰最久未使用的 socket。清理任务会关闭超过一个 NAT 超时时间未使用的 socket。
 - 一个源最近关闭的 64 个目的地，其回复会被丢弃，honk 不会把它们当作外来回复投递。连接关闭和不可用节点清理都算在内。重新绑定会把目的地移出列表；第 65 次关闭会移除最早的记录。空闲超时和传输错误不加入记录，因此只要源仍存在，这些对端仍可发送外来回复。仍绑定的流不受影响。
@@ -630,24 +627,20 @@ node {
 }
 ```
 
-### TUIC 与 Juicity
+### TUIC
 
-| 协议 | 链接输入 | 节点字段 / 行为 |
-| --- | --- | --- |
-| TUIC | `uuid:password` userinfo | 通用 `username` / `password`；供 `tuic_uuid` / `tuic_password` 的 handler 回退使用 |
-| TUIC | `congestion_control` | `cubic`、`new_reno` 或 `bbr`；`bbr` 即 quinn 原有的 BBR 或 BBRv3，由 `HONK_QUIC_BBR` 选择。省略时为 `cubic`；未知值产生 warning 并回退到 cubic |
-| TUIC | `alpn` | 逗号分隔的 ALPN 覆盖值；分享链接默认 `tuic`；原始 Clash/Mihomo 导入使用下述来源默认值 |
-| TUIC | `initStreamReceiveWindow` / `initConnReceiveWindow` | 接收窗口覆盖值 |
-| Juicity | `uuid:password` userinfo | 通用 `username` / `password`；供 `juicity_uuid` / `juicity_password` 的 handler 回退使用 |
-| Juicity | 协议默认值 | ALPN `h3`、BBR，以及 8 MiB / 8 MiB 的初始接收窗口（共享自适应流控可使其增长） |
-| Juicity | UDP | 每个客户端源一条 QUIC bi 流承载所有目的地；回复返回真实的远端对端，取决于服务端自身的 UDP socket 与出口策略 |
-| 两者 | `mtu`、`sni`、insecure 别名、pin、ECH | 共用 QUIC/TLS 参数 |
-| 两者 | `disablePathMTUDiscovery`（及别名） | 设置 `quic_disable_mtu_discovery`；见 [`quic_mtu`](#quic_mtu)。 |
+| 链接输入 | 节点字段 / 行为 |
+| --- | --- |
+| `uuid:password` userinfo | 通用 `username` / `password`；供 `tuic_uuid` / `tuic_password` 的 handler 回退使用 |
+| `congestion_control` | `cubic`、`new_reno` 或 `bbr`；`bbr` 即 quinn 原有的 BBR 或 BBRv3，由 `HONK_QUIC_BBR` 选择。省略时为 `cubic`；未知值产生 warning 并回退到 cubic |
+| `alpn` | 逗号分隔的 ALPN 覆盖值；分享链接默认 `tuic`；原始 Clash/Mihomo 导入使用下述来源默认值 |
+| `initStreamReceiveWindow` / `initConnReceiveWindow` | 接收窗口覆盖值 |
+| `mtu`、`sni`、insecure 别名、pin、ECH | 共用 QUIC/TLS 参数 |
+| `disablePathMTUDiscovery`（及别名） | 设置 `quic_disable_mtu_discovery`；见 [`quic_mtu`](#quic_mtu)。 |
 
 ```dae
 node {
     tuic: 'tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?congestion_control=bbr&alpn=h3#tuic'
-    juicity: 'juicity://00000000-0000-4000-8000-000000000001:secret@edge.example:443?sni=edge.example#juicity'
 }
 ```
 
@@ -925,7 +918,7 @@ honk 像连接其他节点一样连接入口的服务器。之后每一跳都在
 | 入口 | 任意代理节点，按原方式拨号 |
 | 之后各跳，包括出口 | SOCKS5；Shadowsocks；不使用 XHTTP 的 Trojan 与 VMess；不使用 Vision、Encryption、XHTTP 或 TCP 多路复用（`mux=h2mux` 或 Mux.Cool）的 VLESS |
 
-对于 TCP 链，Hysteria2、TUIC、Juicity 与 AnyTLS 只能作入口。VMess 与 VLESS 各跳需要启用 `rprx` 才能拨号。入口之后，普通 TLS 拒绝需要本地 DNS 查询的 ECH 自动发现。静态 ECH 配置和有效 TLS 服务器名为 IP 字面量的情况不需要该查询，REALITY 则走自身握手路径。各跳仍须满足上表的协议条件。
+对于 TCP 链，Hysteria2、TUIC 与 AnyTLS 只能作入口。VMess 与 VLESS 各跳需要启用 `rprx` 才能拨号。入口之后，普通 TLS 拒绝需要本地 DNS 查询的 ECH 自动发现。静态 ECH 配置和有效 TLS 服务器名为 IP 字面量的情况不需要该查询，REALITY 则走自身握手路径。各跳仍须满足上表的协议条件。
 
 链式节点没有自己的服务器地址、端口、凭据或分享链接。dae 声明和扁平 JSON、YAML、TOML 的 `hops` 列表都按入口到出口的顺序引用 2–4 个节点名。配置组装后，从协议 `chain` 和按顺序解析出的各实体节点 ID 派生链 ID。只改链名，或只改某一跳的名称并同步更新引用，都会保留链 ID。替换任一跳且改变该跳的实体节点 ID（例如更新地址、凭据或协议），或改变各跳 ID 的顺序、数量，都会生成新的链 ID。两条链的各跳 ID 及顺序相同时，配置会以 `duplicate-node-id` 被拒绝。
 
@@ -958,7 +951,6 @@ XHTTP 以外，未知查询 key 会被忽略，因此拼错 key 名不会报错�
 | `anytls://` | URL userinfo secret，加 TLS 与池查询参数 |
 | `hysteria2://` | 上述 Hysteria2 查询参数映射；也接受 `hysteria://` |
 | `tuic://` | 上述 TUIC userinfo 与 QUIC 调优 |
-| `juicity://` | Juicity userinfo 与共用 QUIC/TLS 查询参数 |
 | `socks5://` | SOCKS5 userinfo；也接受 `socks4://` 和 `socks4a://`，但仍使用 SOCKS5 协议，因此不能连接仅支持 SOCKS4 的服务端 |
 | `http://` / `https://` | HTTP/HTTPS CONNECT 代理（`https://` 默认启用 TLS），支持 userinfo 与 TLS 参数 |
 | `naive://` / `naive+https://` | NaiveProxy HTTPS/H2 CONNECT 代理，支持 userinfo 与 `insecure_concurrency` 参数 |

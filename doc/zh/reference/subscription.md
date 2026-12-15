@@ -262,7 +262,7 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 
 完整配置或 provider 正文必须包含顶层 `proxies` 序列。缺少受支持的 `type`、服务器地址、有效非零端口或必需凭据的条目，honk 会跳过。端口可以是整数，也可以是数字字符串。JSON 用原生解码，支持显示名称里的 UTF-16 代理对转义。
 
-可接受的 `type` 有 `socks5`、`ss`/`shadowsocks`、`trojan`、`vmess`、`vless`、`hysteria2`/`hysteria`、`tuic`、`juicity`、`anytls` 和 `snell`。无关的客户端元信息，honk 会忽略；不支持的线协议传输、代理插件，以及相互矛盾的安全设置，也不会被悄悄替换。
+可接受的 `type` 有 `socks5`、`ss`/`shadowsocks`、`trojan`、`vmess`、`vless`、`hysteria2`/`hysteria`、`tuic`、`anytls` 和 `snell`。无关的客户端元信息，honk 会忽略；不支持的线协议传输、代理插件，以及相互矛盾的安全设置，也不会被悄悄替换。
 
 #### 通用代理字段
 
@@ -275,7 +275,7 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | `cipher` | `encryption` | 可选加密算法；VLESS 的字段优先级见下文。 |
 | `plugin`, `plugin-opts`, `plugin_opts` | `plugin`, `plugin_opts` | 仅 Shadowsocks 支持导入 `simple-obfs`（`obfs` / `obfs-local` / `simple-obfs`，字符串或映射形式，含 `http`/`tls` 模式及可选 `host`）；其他插件或格式错误的选项会在发布节点前跳过。 |
 | `network` | `transport` 或数据包网络 capability | Trojan/VMess/VLESS 用流传输，可取 `tcp`、`ws`、`grpc`、`xhttp`；AnyTLS 用数据包网络 capability。 |
-| `tls` | `tls` | 可选 bool。Trojan、AnyTLS、Hysteria2、TUIC 和 Juicity 默认启用 TLS，显式关闭会被拒绝。 |
+| `tls` | `tls` | 可选 bool。Trojan、AnyTLS、Hysteria2 和 TUIC 默认启用 TLS，显式关闭会被拒绝。 |
 | `servername`、`server-name`、`sni` | `sni` | 空值或纯空白名称视为未指定；非空别名必须逐字节一致。 |
 | `skip-cert-verify`、`skip_cert_verify`、`insecure` | `skip_cert_verify` | 须使用原生布尔值；已提供的别名必须一致。 |
 | `fingerprint`、`pin-sha256`、`pin_sha256` | `tls_pin_sha256` | 叶证书 SHA-256 固定值，十六进制，忽略冒号和空白；它取代 PKI 与主机名校验。所有 TLS 协议都会导入 Clash 的 `fingerprint`，不带 TLS 的协议则跳过该条目。已提供的别名必须一致。 |
@@ -291,22 +291,19 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | --- | --- |
 | Hysteria2 | `password`/`auth`，以及 `obfs: salamander` 与 `obfs-password`。支持上传/下载带宽、`ports`/`mport`/`port-hopping`/`port_hopping` 跳跃端口范围、`hop-interval`/`mhop`、接收窗口、MTU 与 MTU 发现设置。 |
 | TUIC | UUID 和密码、拥塞控制、ALPN、接收窗口、MTU 和路径 MTU 发现。 |
-| Juicity | UUID 和密码、MTU 和路径 MTU 发现。 |
 | AnyTLS | `idle-session-check-interval`、`idle-session-timeout`、`min-idle-session`。 |
 | VMess | `udp-over-tcp` 和 `udp_over_tcp` 均接受布尔值或对象。`true` 或 `{enabled: true, version: 2}` 开启 UoT v2，版本可省略或设为 `0`、`2`。启用其他数据包编码、逐包地址封装或多路复用会导致条目被拒绝。 |
 | Snell | `psk`、整数 `version`（3–6，默认 4）、v6 `mode`、`reuse`（映射为 `snell_reuse`）、`obfs-opts` 的 `mode` http/tls 与 `host`（映射为 `snell_obfs`/`snell_obfs_host`；v6 上拒绝）；`udp` 映射为数据包转发能力（true -> tcp,udp，false -> tcp）。 |
 
-Hysteria2、TUIC 和 Juicity 接受 `disable-mtu-discovery`、`disable_mtu_discovery`、`disable-path-mtu-discovery`、`disable_path_mtu_discovery` 和 `disablePathMTUDiscovery`。设为 `true` 即可关闭路径 MTU 发现。Clash 忽略 `null`，其余已设置的别名必须使用相同的布尔值。对于其他协议，活跃值会使条目以 `unsupported-subscription-entry` 被拒绝。`false`、`null`、`0` 和 `""` 等非活跃值会被忽略。
+Hysteria2 和 TUIC 接受 `disable-mtu-discovery`、`disable_mtu_discovery`、`disable-path-mtu-discovery`、`disable_path_mtu_discovery` 和 `disablePathMTUDiscovery`。设为 `true` 即可关闭路径 MTU 发现。Clash 忽略 `null`，其余已设置的别名必须使用相同的布尔值。对于其他协议，活跃值会使条目以 `unsupported-subscription-entry` 被拒绝。`false`、`null`、`0` 和 `""` 等非活跃值会被忽略。
 
 显式关闭的 feature block 按禁用处理，honk 不会把它当成已启用的不支持的 feature。VMess 单独设置 `udp: true` 时仍仅启用 TCP。`udp: false` 即使在开启 UoT v2 时也会禁用 UDP。节点模型保留不了显式 UDP 限制时，honk 拒绝导入。
 
 启用 VMess UoT 时，非零 `alterId`（别名为 `alter_id`、`alter-id`）或 UoT 对象中生效的未知选项会使条目以 `unsupported-subscription-entry` 跳过。非整数 `version`（包括字符串 `"2"`）会得到 `malformed-subscription-entry`。关闭 UoT 时，带旧版 `alterId` 的 Clash 条目仍可作为纯 TCP 节点导入。v2rayN JSON 导入器仍忽略 `aid`。
 
-TUIC 允许省略密码或使用空密码。Hysteria2 和 Juicity 接受与运行时固定选择一致的 `h3` ALPN。
+TUIC 允许省略密码或使用空密码。Hysteria2 接受与运行时固定选择一致的 `h3` ALPN。
 
 Hysteria2 端口跳跃别名按 `ports`、`mport`、`port-hopping`、`port_hopping` 的顺序解析。null、空字符串或纯空白文本，以及空数组不提供声明。已提供的字符串、有限数字或数组会把范围分隔符 `:` 规范化为 `-`，再按规范的非零端口集合比较，因此 `["4000:5000", 6000]` 与 `6000,4000-5000` 或相邻区间这类等价写法会视为一致，并保留第一个非空别名的规范化拼写。范围冲突，或者任意别名无效、规范化后为空或包含重复端口时，即使同时存在有效别名，条目也会被拒绝。
-
-Juicity 的流接收窗口和连接接收窗口初始都是 8 MiB，自适应流控可以分别把它们调高到最多 32 MiB。导入时的初始窗口字段接受缺失、`0` 或 `8388608`，其他覆盖值拒绝。
 
 AnyTLS 按 `anytls-network`、适用的 `network`、`udp` 的顺序，一次性解析数据包 capability 声明。空文本或 null 不提供网络声明。网络字符串用逗号分隔 `tcp` 和 `udp`。别名按是否允许 UDP 比较，所以 `udp` 与 `tcp,udp` 一致，`tcp` 与 `udp: true` 冲突。即使已有有效别名，`quic` 这类未知值仍会让条目被拒绝。等价的声明保留第一个显式网络字段的写法；只给布尔值时，才生成 `tcp` 或 `tcp,udp`。
 
@@ -394,12 +391,12 @@ SIP008 和 sing-box 正文可以是 JSON，也可以是等价的 YAML。SIP008 �
 
 sing-box 配置从 `outbounds` 导入受支持的条目：
 
-- 代理节点：Shadowsocks、SOCKS5、VMess、VLESS、Trojan、Hysteria2、TUIC、Juicity、AnyTLS、Snell。
+- 代理节点：Shadowsocks、SOCKS5、VMess、VLESS、Trojan、Hysteria2、TUIC、AnyTLS、Snell。
 - 结构性条目，不属于代理节点：`selector`、`urltest`、`direct`、`block`、`dns`。
 
 TLS/SNI、REALITY、WebSocket/gRPC 升级 header、VLESS 数据包选项，以及受支持的协议调优，都会经过共用的节点构建器规范化。`Host` 以外的升级 header 同样包括在内。
 
-没设置 `tls` 或 `tls.enabled` 时，sing-box 的 TLS 处于关闭状态，所以没有 `tls.enabled: true` 的 Trojan、Hysteria2、TUIC、Juicity 和 AnyTLS 条目，honk 会跳过。
+没设置 `tls` 或 `tls.enabled` 时，sing-box 的 TLS 处于关闭状态，所以没有 `tls.enabled: true` 的 Trojan、Hysteria2、TUIC 和 AnyTLS 条目，honk 会跳过。
 
 | 来源特有情况 | 导入行为 |
 | --- | --- |
@@ -408,7 +405,7 @@ TLS/SNI、REALITY、WebSocket/gRPC 升级 header、VLESS 数据包选项，以�
 | VLESS 未启用 H2MUX/UoT 封装，且没有显式 `packet_encoding` 选择其他路径 | 使用 Single XUDP 并允许 UDP。这是 sing-box 导入的默认值，不是 Auto 的全局含义。 |
 | gRPC 服务名为空或省略 | 保留 sing-box 的空服务名，不使用 honk 的 `GunService` 默认值。 |
 | Hysteria2 提供 `server_ports`，未提供 `server_port` | 以第一个跳跃端口作为名义 endpoint。 |
-| Hysteria2、TUIC 或 Juicity 的 `disable_path_mtu_discovery` / `disable_mtu_discovery` | 可选；提供时任选一个键并填写布尔值。`true` 关闭路径 MTU 发现。同时提供两个键（即使值相同），或填写 `null` 等非布尔值时，honk 会跳过该条目。 |
+| Hysteria2 或 TUIC 的 `disable_path_mtu_discovery` / `disable_mtu_discovery` | 可选；提供时任选一个键并填写布尔值。`true` 关闭路径 MTU 发现。同时提供两个键（即使值相同），或填写 `null` 等非布尔值时，honk 会跳过该条目。 |
 | `tls.ech` | 包含布尔值 `enabled`、可选 `config`（单个 `-----BEGIN ECH CONFIGS-----` PEM 字符串或行数组；省略或为空时开启 DNS 发现）、`config_path` 与 `query_server_name` 的对象。非活跃块（`enabled` 缺失、`null` 或 `false`）会被忽略。`tls.enabled: false` 与活跃 `ech.enabled: true` 的组合、活跃的 `config_path`、仅用于发现的 `query_server_name`（静态 `config` 优先）、非 `ECH CONFIGS`／多块／带头行／尾部多余内容的 PEM、无效的 Base64/RFC 9849 载荷以及未知的活跃 ECH 子字段都会以 `malformed-subscription-entry` 跳过该条目。 |
 | 节点级 uTLS 指纹提示 | 不覆盖 honk 的进程级 TLS 选择。 |
 
@@ -430,7 +427,7 @@ TLS/SNI、REALITY、WebSocket/gRPC 升级 header、VLESS 数据包选项，以�
 
 允许为空的可选记录凭据会逐字节保留空字符串和带引号的空白，包括 SOCKS 用户名和密码、Hysteria2 认证值、TUIC 密码。显式空值仍优先于位置参数；要求非空凭据的协议仍然拒绝空值。
 
-`hysteria2`、`tuic` 和 `juicity` 文本记录接受 [Clash 的五个 MTU 发现别名](#协议专属选项)，参数名和值均不区分大小写。`1`、`true`、`yes`、`on` 关闭发现，`0`、`false`、`no`、`off` 保持开启。任一值为空或无效，或重复设置的值转换后不一致时，honk 会跳过该条记录。
+`hysteria2` 和 `tuic` 文本记录接受 [Clash 的五个 MTU 发现别名](#协议专属选项)，参数名和值均不区分大小写。`1`、`true`、`yes`、`on` 关闭发现，`0`、`false`、`no`、`off` 保持开启。任一值为空或无效，或重复设置的值转换后不一致时，honk 会跳过该条记录。
 
 honk 在赋值前比较记录里的 `transport`/`network` 流传输声明，重复 key 也比。空文本和 `tcp` 都表示裸 TCP。声明冲突或含不支持的传输方式时，honk 拒绝该条目。
 

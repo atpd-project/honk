@@ -255,7 +255,7 @@ Blank lines, comments, and Shadowrocket `REMARKS=` / `STATUS=` metadata lines ar
 
 A full profile or provider payload must contain a top-level `proxies` sequence. Entries without a supported `type`, server address, valid nonzero port, or required credentials are skipped. Ports may be integers or numeric strings. JSON is decoded natively, including UTF-16 surrogate-pair escapes in display names.
 
-Accepted `type` values are `socks5`, `ss`/`shadowsocks`, `trojan`, `vmess`, `vless`, `hysteria2`/`hysteria`, `tuic`, `juicity`, `anytls`, and `snell`. Unrelated client metadata is ignored. Unsupported wire transports, proxy plugins, and contradictory security settings are not silently reinterpreted.
+Accepted `type` values are `socks5`, `ss`/`shadowsocks`, `trojan`, `vmess`, `vless`, `hysteria2`/`hysteria`, `tuic`, `anytls`, and `snell`. Unrelated client metadata is ignored. Unsupported wire transports, proxy plugins, and contradictory security settings are not silently reinterpreted.
 
 #### Common proxy fields
 
@@ -268,7 +268,7 @@ Accepted `type` values are `socks5`, `ss`/`shadowsocks`, `trojan`, `vmess`, `vle
 | `cipher` | `encryption` | Optional string; VLESS applies the precedence below. |
 | `plugin`, `plugin-opts`, `plugin_opts` | `plugin`, `plugin_opts` | Shadowsocks only: `simple-obfs` (`obfs` / `obfs-local` / `simple-obfs` with string or mapping `mode: http|tls` and optional `host`) is imported. Other plugins or malformed options are skipped before node publication. |
 | `network` | `transport` or packet capability | Trojan/VMess/VLESS use a stream transport (`tcp`, `ws`, `grpc`, or `xhttp`); AnyTLS uses packet capability. |
-| `tls` | `tls` | Optional boolean. Trojan, AnyTLS, Hysteria2, TUIC, and Juicity default to TLS and reject explicit disabling. |
+| `tls` | `tls` | Optional boolean. Trojan, AnyTLS, Hysteria2, and TUIC default to TLS and reject explicit disabling. |
 | `servername`, `server-name`, `sni` | `sni` | Empty or whitespace-only names are absent; nonempty aliases must agree byte for byte. |
 | `skip-cert-verify`, `skip_cert_verify`, `insecure` | `skip_cert_verify` | Native booleans; supplied aliases must agree. |
 | `fingerprint`, `pin-sha256`, `pin_sha256` | `tls_pin_sha256` | Leaf-certificate SHA-256 pin in hex, with colons and whitespace ignored. It replaces PKI and hostname verification. All TLS protocols import Clash's `fingerprint`; a protocol without TLS skips the entry. Supplied aliases must agree. |
@@ -284,22 +284,19 @@ Supported spelling aliases normalize before node identity is derived.
 | --- | --- |
 | Hysteria2 | `password`/`auth`; `obfs: salamander` with `obfs-password`; upload/download bandwidth; `ports`/`mport`/`port-hopping`/`port_hopping` hopping ranges; `hop-interval`/`mhop`; receive windows; MTU and MTU-discovery settings. |
 | TUIC | UUID/password, congestion control, ALPN, receive windows, MTU, and path MTU discovery. |
-| Juicity | UUID/password, MTU, and path MTU discovery. |
 | AnyTLS | `idle-session-check-interval`, `idle-session-timeout`, `min-idle-session`. |
 | VMess | `udp-over-tcp` or `udp_over_tcp`: `true` or `{enabled: true, version: 2}` enables UoT v2. The version may be omitted or set to `0` or `2`. Active packet-encoding, packet-address and multiplex wrappers reject the entry. |
 | Snell | `psk`, integer `version` (3–6, default 4), v6 `mode`, `reuse` (maps to `snell_reuse`), `obfs-opts` `mode` http/tls and `host` (map to `snell_obfs`/`snell_obfs_host`; rejected on v6); `udp` maps to packet capability (true -> tcp,udp, false -> tcp). |
 
-Hysteria2, TUIC, and Juicity accept `disable-mtu-discovery`, `disable_mtu_discovery`, `disable-path-mtu-discovery`, `disable_path_mtu_discovery`, and `disablePathMTUDiscovery`. Set the option to `true` to disable path MTU discovery. Clash ignores `null` and requires all other supplied aliases to have matching boolean values. For other protocols, an active value rejects the entry with `unsupported-subscription-entry`. Inactive values such as `false`, `null`, `0`, and `""` are ignored.
+Hysteria2 and TUIC accept `disable-mtu-discovery`, `disable_mtu_discovery`, `disable-path-mtu-discovery`, `disable_path_mtu_discovery`, and `disablePathMTUDiscovery`. Set the option to `true` to disable path MTU discovery. Clash ignores `null` and requires all other supplied aliases to have matching boolean values. For other protocols, an active value rejects the entry with `unsupported-subscription-entry`. Inactive values such as `false`, `null`, `0`, and `""` are ignored.
 
 Explicit disabled feature blocks are treated as disabled, not as unsupported active features. On VMess, `udp: true` alone keeps the TCP-only default. `udp: false` disables UDP even when UoT v2 is enabled. An explicit UDP restriction is rejected where the node model cannot preserve it.
 
 With VMess UoT enabled, a nonzero `alterId` (`alter_id` or `alter-id`) or an active unknown UoT option skips the entry with `unsupported-subscription-entry`. A noninteger `version`, including `"2"`, yields `malformed-subscription-entry`. With UoT off, Clash keeps TCP-only entries with a legacy `alterId`. The v2rayN JSON importer continues to ignore `aid`.
 
-TUIC permits an absent or empty password. Hysteria2 and Juicity accept an explicit `h3` ALPN matching their fixed runtime selection.
+TUIC permits an absent or empty password. Hysteria2 accepts an explicit `h3` ALPN matching its fixed runtime selection.
 
 Hysteria2 port-hopping aliases are resolved in this order: `ports`, `mport`, `port-hopping`, then `port_hopping`. Null, empty or whitespace-only text, and empty arrays supply no claim. Supplied strings, finite numbers, or arrays normalize `:` range separators to `-` and compare by their canonical nonzero port set, so equivalent spellings such as `["4000:5000", 6000]` and `6000,4000-5000` or adjacent ranges agree and retain the first non-absent alias's normalized spelling. Conflicting ranges or any invalid, empty-after-normalization, or duplicate-port alias reject the entry even beside a valid alias.
-
-Juicity starts with 8 MiB stream and connection receive windows. Adaptive flow control can raise each of them up to 32 MiB. Imported initial-window fields accept absent values, `0`, or `8388608`. Other overrides are rejected.
 
 AnyTLS packet claims are resolved once in this order: `anytls-network`, applicable `network`, then `udp`. Empty or null network text supplies no claim. Network strings use comma-separated `tcp`/`udp` tokens; aliases are compared by UDP allowance, so `udp` and `tcp,udp` agree, while `tcp` with `udp: true` conflicts. Unknown tokens such as `quic` reject the entry even beside a valid alias. Equivalent claims retain the first explicit network spelling; only a boolean-only input synthesizes `tcp` or `tcp,udp`.
 
@@ -387,12 +384,12 @@ SIP008 and sing-box bodies may be JSON or the equivalent YAML. SIP008 `{"servers
 
 sing-box profiles import supported entries from `outbounds`:
 
-- Proxy nodes: Shadowsocks, SOCKS5, VMess, VLESS, Trojan, Hysteria2, TUIC, Juicity, AnyTLS, and Snell.
+- Proxy nodes: Shadowsocks, SOCKS5, VMess, VLESS, Trojan, Hysteria2, TUIC, AnyTLS, and Snell.
 - Structural entries, not proxy nodes: `selector`, `urltest`, `direct`, `block`, and `dns`.
 
 TLS/SNI, REALITY, WebSocket/gRPC (including non-`Host` upgrade headers), VLESS packet choices, and supported protocol tuning normalize through the common node builder.
 
-sing-box TLS is off when `tls` or `tls.enabled` is absent, so Trojan, Hysteria2, TUIC, Juicity and AnyTLS entries without `tls.enabled: true` are skipped.
+sing-box TLS is off when `tls` or `tls.enabled` is absent, so Trojan, Hysteria2, TUIC and AnyTLS entries without `tls.enabled: true` are skipped.
 
 | Source-specific case | Import behavior |
 | --- | --- |
@@ -401,7 +398,7 @@ sing-box TLS is off when `tls` or `tls.enabled` is absent, so Trojan, Hysteria2,
 | VLESS without an enabled H2MUX/UoT wrapper or explicit `packet_encoding` selecting another path | Single XUDP with UDP permitted. This is a sing-box import default, not the global meaning of Auto. |
 | Empty or omitted gRPC service name | Retain sing-box's empty service, not honk's `GunService` default. |
 | Hysteria2 `server_ports` without `server_port` | Use the first hopping port as the nominal endpoint. |
-| Hysteria2, TUIC, or Juicity `disable_path_mtu_discovery` / `disable_mtu_discovery` | Optional; when present, supply one boolean key. `true` disables path MTU discovery. Supplying both keys, even with equal values, or a non-boolean value such as `null` skips the entry. |
+| Hysteria2 or TUIC `disable_path_mtu_discovery` / `disable_mtu_discovery` | Optional; when present, supply one boolean key. `true` disables path MTU discovery. Supplying both keys, even with equal values, or a non-boolean value such as `null` skips the entry. |
 | `tls.ech` | Object with boolean `enabled`, optional `config` (single `-----BEGIN ECH CONFIGS-----` PEM string or line array; omitted or empty enables DNS discovery), `config_path`, and `query_server_name`. Inactive blocks (`enabled` absent, `null`, or `false`) are ignored. `tls.enabled: false` with active `ech.enabled: true`, active `config_path`, discovery-only `query_server_name` (static `config` takes precedence), non-`ECH CONFIGS` / multi-block / header-bearing / trailing-garbage PEM, invalid Base64/RFC 9849 payloads, and unknown active ECH subfields skip the entry with `malformed-subscription-entry`. |
 | Per-node uTLS fingerprint hint | Does not override honk's process-wide TLS selection. |
 
@@ -423,7 +420,7 @@ Explicit credential and cipher aliases must agree before conversion. In named re
 
 Permitted optional record credentials retain empty strings and quoted whitespace byte for byte: SOCKS username/password, Hysteria2 authentication, and TUIC password. An explicit empty value still overrides a positional fallback. Protocols requiring nonempty credentials continue to reject it.
 
-Records for `hysteria2`, `tuic`, and `juicity` accept the [five Clash MTU discovery aliases](#protocol-specific-options). Names and values are case-insensitive. `1`, `true`, `yes`, and `on` disable discovery. `0`, `false`, `no`, and `off` leave it enabled. honk skips the record if any value is empty or invalid, or if repeated values disagree after conversion.
+Records for `hysteria2` and `tuic` accept the [five Clash MTU discovery aliases](#protocol-specific-options). Names and values are case-insensitive. `1`, `true`, `yes`, and `on` disable discovery. `0`, `false`, `no`, and `off` leave it enabled. honk skips the record if any value is empty or invalid, or if repeated values disagree after conversion.
 
 Record `transport`/`network` stream claims are compared before assignment, including repeated keys. Empty text and `tcp` have the same raw-TCP meaning. Conflicting or unsupported stream claims reject the entry.
 

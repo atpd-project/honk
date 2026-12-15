@@ -1,15 +1,17 @@
-# honk (`dev`) 对齐 sing-box 协议族规划
+# honk (`sing-box-alignment`) 对齐 sing-box 协议族规划
 
 Status date: 2026-12-15
-Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-ebpf`)
+Baseline: `honk` `dev` (`d2b80a66`) -> `sing-box-alignment` vs `sing-box` (`v1.15.0-beta.1` / `testing-ebpf`)
 
 ## 定位与已锁定架构决策
 
-1. **综合性代理与网络内核**：基于 `dev` 已落地的 `honk-inbound`、`EndpointServer` 与 `honk-wintun`，统一支持出站（Outbound）、入站（Inbound）、双向 L3 Endpoint、透明代理与系统服务；模块分层全面参考 `sing-box` 实现模式。
-2. **彻底切换为纯 JSON 配置（一刀切移除 `.dae`）**：
-   - 以 `sing-box` 兼容 JSON 作为**唯一原生配置格式**（`inbounds` / `endpoints` / `outbounds` / `route` / `dns` / `experimental` / `services` / `certificate_providers`），`honk` 独有能力（`ebpf`、`Score`、`xhttp`、`juicity`、`sudoku_mask` 等）作为 JSON 扩展字段保留。
-   - **直接移除** `crates/honk-config/src/parser/`、`source_edit`、`tools/dae-parse/` 及 `.dae` 夹具；将 [native_api/config.rs](crates/honk-core/src/native_api/config.rs)（`doona` 在线编辑与修订存储）、`honk-tool` 及 `ci/` 烟雾/压测脚本全量迁移为 JSON。
-3. **剔除过时淘汰协议（Won't-Do）**：明确不做 `shadowsocksr`、Shadowsocks 遗留流加密（`rc4-md5`、`aes-*-cfb`、`aes-*-ctr`、`chacha20-ietf`、`xchacha20`）、VMess 非 AEAD（`alterId > 0`）、`hysteria` v1、`shadowtls` v1/v2、`snell` v1/v2；配置导入遇到时直接报错拒绝。
+1. **综合性代理与网络内核**：基于 `honk-inbound`、`EndpointServer` 与 `honk-wintun`，统一支持出站（Outbound）、入站（Inbound）、双向 L3 Endpoint、透明代理与系统服务；模块分层全面参考 `sing-box` 实现模式。
+2. **彻底切换为纯 JSON 配置（PR 0A 已落地，一刀切移除 `.dae`）**：
+   - 以 `sing-box` 兼容 JSON 与 `honk` 规范 JSON 作为**唯一原生配置格式**（`inbounds` / `endpoints` / `outbounds` / `route` / `dns` / `experimental` / `services` / `certificate_providers`），保留 `honk` 独有核心能力（`ebpf`、`Score`、`xhttp`、`snell`、`masque` WARP 等）。
+   - 已移除 `.dae` DSL 解析器、`tools/dae-parse/` 与 `.dae` 夹具，并将 [native_api/config.rs](crates/honk-core/src/native_api/config.rs)、`honk-tool` 与 `ci/` 烟雾/压测脚本全量迁移为 JSON。
+3. **保留 `Snell` 为主力协议，剔除过时淘汰与冷门非标协议（Won't-Do / Removed）**：
+   - **主力协议重点保留**：完整保留并持续强化 `snell` v3–v6 出站、`quic_proxy`、Clash/sing-box 导入以及 v4/v6 入站（Phase 2 补齐 v5 与 v6 `quic_proxy` 入站）。
+   - **已从代码与规划中移除/不做**：`juicity`、`sudoku_mask`、`shadowsocksr`、Shadowsocks 遗留流加密（`rc4-md5`、`aes-*-cfb`、`aes-*-ctr`、`chacha20-ietf`、`xchacha20`）、VMess 非 AEAD（`alterId > 0`）、`hysteria` v1、`shadowtls` v1/v2、`snell` v1/v2；配置导入遇到时直接报错拒绝。
 4. **重型 VPN 与外部生态协议放入远期（Phase 5）**：`ikev2`、`openconnect`、`openvpn`、`tor`、`ssh`、`tailcat`、`bridge`、`usbip`、`ccm`/`ocm`/`hysteria-realm` 独立 feature 隔离，远期按需实现。
 5. **Phase 1 一步到位全对齐路由与 FakeIP**：
    - 完整实现 `sing-box` `rule_set`（本地/远程 `.srs` 二进制与 `.json`）及 `rule_action` 管线（`sniff`、`resolve`、`hijack-dns`、`route-options`、`reject`）。
@@ -20,17 +22,17 @@ Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-e
 
 ---
 
-## 1. `dev` 分支现状与真实缺口
+## 1. 当前状态与真实缺口
 
-### 1.1 `dev` 已有基础
-- **出站（`honk-outbound`）**：`direct`、`block`、`socks5`、`http` (H1/H2)、`shadowsocks` (AEAD + SS2022 + `simple-obfs` + `shadow-tls` v3)、`trojan`、`vmess` (AEAD + UoT v2/XUDP)、`vless` (Vision + Encryption + Mux.Cool + H2 + XUDP/UoT)、`hysteria2`、`tuic` (v5)、`juicity`、`anytls`、`snell` (v3–v6 + QUIC proxy)、`naive` (H2)、`shadowtls` (v3)、`wireguard`、`masque` (RFC 9484 CONNECT-IP + Cloudflare WARP [warp_tls.rs](crates/honk-outbound/src/proxy/masque/warp_tls.rs))、`tailscale`、`chain`。
-- **入站（[honk-inbound/src/lib.rs](crates/honk-inbound/src/lib.rs)）**：`mixed`（单端口 SOCKS5 + HTTP）、`ss`（AEAD + SS2022 TCP/UDP 多用户）、`hysteria2`（QUIC/H3 多用户）、`vless`（TCP/UDP + TLS + [REALITY Server](crates/honk-inbound/src/reality.rs) + Vision + XUDP `CMD_MUX 0x03`）、`trojan`（TLS TCP/UDP）、`snell`（v4 & v6 TCP）、`shadowtls`（v3）、Linux `splice(2)` 零拷贝泵。
+### 1.1 已有基础
+- **出站（`honk-outbound`）**：`direct`、`block`、`socks5`、`http` (H1/H2)、`shadowsocks` (AEAD + SS2022 + `simple-obfs` + `shadow-tls` v3)、`trojan`、`vmess` (AEAD + UoT v2/XUDP)、`vless` (Vision + Encryption + Mux.Cool + H2 + XUDP/UoT)、`hysteria2`、`tuic` (v5)、`anytls`、**`snell` (v3–v6 + QUIC proxy)**、`naive` (H2)、`shadowtls` (v3)、`wireguard`、`masque` (RFC 9484 CONNECT-IP + Cloudflare WARP [warp_tls.rs](crates/honk-outbound/src/proxy/masque/warp_tls.rs))、`tailscale`、`chain`。
+- **入站（[honk-inbound/src/lib.rs](crates/honk-inbound/src/lib.rs)）**：`mixed`（单端口 SOCKS5 + HTTP）、`ss`（AEAD + SS2022 TCP/UDP 多用户）、`hysteria2`（QUIC/H3 多用户）、`vless`（TCP/UDP + TLS + [REALITY Server](crates/honk-inbound/src/reality.rs) + Vision + XUDP `CMD_MUX 0x03`）、`trojan`（TLS TCP/UDP）、**`snell`（v4 & v6 TCP）**、`shadowtls`（v3）、Linux `splice(2)` 零拷贝泵。
 - **双向 Endpoint（[honk-inbound/src/endpoint.rs](crates/honk-inbound/src/endpoint.rs)）**：`wireguard`（多 peer `gotatun` + `ShardedNetstack`）、`masque`（RFC 9484 `CONNECT-IP` HTTP/3 server）。
 - **Windows TUN（[honk-wintun/src/lib.rs](crates/honk-wintun/src/lib.rs)）**：`wintun.dll` L3 TUN 桥接 `ShardedNetstack` + `InboundRouter`。
 
 ### 1.2 相对于 `sing-box` 的真实缺口
-- **配置与路由架构**：当前仍以 `.dae` 为主配置，`honk-config` 缺少原生 `sing-box` JSON 顶层 schema、`.srs` `rule_set` 与 `rule_action`；[inbound.rs](crates/honk-core/src/inbound.rs) 尚未接入 `connection_tracker`/`stats`/Sniffing/`Score`；缺统一 `Dialer` trait（per-outbound `detour`/`bind_interface`/`routing_mark`/`domain_resolver`）。
-- **入站传输层与功能盲区**：[honk-config/src/inbound.rs](crates/honk-config/src/inbound.rs) 缺少通用 `transport` / `multiplex` / `tls` 嵌套字段；`vless`/`trojan`/`ss` 入站仅支持裸 TCP/TLS/REALITY，缺 `ws`/`grpc`/`httpupgrade`/`http`/`xhttp` 与服务端 Multiplex 解复用；`hysteria2` 入站缺 `salamander`/`gecko`/`masquerade`；`shadowtls` 入站缺多 SNI `handshake_for_server_name`/`strict_mode`/`wildcard_sni`；`snell` 入站缺 v5 与 v6 QUIC proxy UDP；`mixed` 缺 SOCKS4/4a 与独立 `socks`/`http` 区分。
+- **配置与路由架构**：[inbound.rs](crates/honk-core/src/inbound.rs) 尚未接入 `connection_tracker`/`stats`/Sniffing/`Score`；缺 `sing-box` `.srs` `rule_set` 与 `rule_action`；缺统一 `Dialer` trait（per-outbound `detour`/`bind_interface`/`routing_mark`/`domain_resolver`）。
+- **入站传输层与功能盲区**：[honk-config/src/inbound.rs](crates/honk-config/src/inbound.rs) 缺少通用 `transport` / `multiplex` / `tls` 嵌套字段；`vless`/`trojan`/`ss` 入站仅支持裸 TCP/TLS/REALITY，缺 `ws`/`grpc`/`httpupgrade`/`http`/`xhttp` 与服务端 Multiplex 解复用；`hysteria2` 入站缺 `salamander`/`gecko`/`masquerade`；`shadowtls` 入站缺多 SNI `handshake_for_server_name`/`strict_mode`/`wildcard_sni`；**`snell` 入站缺 v5 与 v6 QUIC proxy UDP**；`mixed` 缺 SOCKS4/4a 与独立 `socks`/`http` 区分。
 - **缺失的现代入站类型**：`vmess`、`tuic` (v5)、`anytls`、`naive` (H2/H3)、跨平台统一 **`tun`**、`redirect`、独立 `tproxy`、`direct`。
 - **出站与安全子特性**：`global.tls_fragment` 只解析未接线；`socks4://`/`socks4a://` 只解析未拨号；NaiveProxy/HTTP 出站缺 HTTP/3；缺 V2Ray `http` 传输、Multiplex `brutal`、VMess/VLESS `packetaddr`、VMess `global_padding`/`authenticated_length`、TUIC `udp_over_stream`、MASQUE `plain` H2/`address_mode`/`advertise_routes`、TLS mTLS/自定义 CA/`disable_sni`/min-max version/`cipher_suites`/多浏览器 uTLS、SS `aes-192-gcm`/`xchacha20-ietf-poly1305` 与内建 `v2ray-plugin`、Hy2 `gecko`/`bbr_profile`。
 - **DNS 缺口**：缺 `fakeip`、`local`、`resolved`、`dhcp`、`mdns`、`group`、DoH `GET` 与自定义 headers。
@@ -39,9 +41,8 @@ Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-e
 
 ## 2. 关键技术设计模式（参考 `sing-box`）
 
-### 2.1 纯 JSON 配置体系与 `native_api` 改造（`honk-config` + `native_api`）
-- `honk-config` 顶层对齐 `sing-box` JSON Schema（`log`、`dns`、`ntp`、`certificate_providers`、`endpoints`、`inbounds`、`outbounds`、`route`、`experimental`、`services`），为 `honk` 特色能力保留兼容扩展字段（如 `route` / `inbounds` 中的 `ebpf` 配置、outbound 中的 `score` 策略 / `xhttp` / `juicity` / `sudoku_mask`）。
-- 删除 `parser/`、`source_edit.rs`、`tools/dae-parse/` 与 `.dae` 夹具；`native_api/config.rs` 切换为基于 JSON Schema 校验 + 结构化 JSON 段编辑 + `.json` revision 持久化（`honk.db`）。
+### 2.1 纯 JSON 配置体系与 `native_api` 改造（已落地）
+- `honk-config` 对齐 `sing-box` 兼容 JSON 与 `honk` 规范 JSON，同时移除 `.dae` DSL 与夹具；`native_api/config.rs` 切换为基于 JSON Schema 校验 + 结构化 JSON 段编辑 + `.json` revision 持久化（`honk.db`）。
 
 ### 2.2 统一 `Dialer`、`RoutePipeline` 与 `InboundRouter`
 - **统一 `Dialer` trait**（参考 `sing-box` `common/dialer`）：下沉 `detour`、`bind_interface`、`inet4/6_bind_address`、`routing_mark`、`domain_resolver`、`tcp_fast_open`、`mptcp`、`udp_fragment` 到公共拨号层；`sing-box` `detour` 通过 `DetourDialer` 递归拨号并与既有 `chain` / 组 `exit` 共用 `tunneled_dial` 机制。
@@ -66,8 +67,8 @@ Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-e
 
 ## 3. 分阶段实施路线图
 
-### Phase 0：纯 JSON 切轨 & 内核公共底座
-1. **配置全面切 JSON**：定义 `sing-box` 兼容 JSON schema，删除 `parser/`、`source_edit`、`tools/dae-parse/` 与 `.dae` 夹具；迁移 `native_api`、`honk-tool` 与 `ci/` 脚本至 JSON。
+### Phase 0：纯 JSON 切轨、轻量裁剪 & 内核公共底座
+1. **已完成（PR 0A + `Juicity`/`SudokuMask` 移除）**：配置全面切换 JSON；移除无活跃生态的 `juicity` 与 `sudoku_mask`，并完整保留 `Snell` 主力协议。
 2. **统一 `Dialer` & 入站观测底座**：实现公共 `Dialer` trait（支持 `detour`）；[honk-core/src/inbound.rs](crates/honk-core/src/inbound.rs) 补齐 `auth_user` 与 `connection_tracker` / `stats` / `Score` 接入；建立 `ServerTlsAcceptor` 与 `Listener` 抽象。
 3. **既有“半成品”接线**：
    - 接线 `tls_fragment` 到 [tls.rs](crates/honk-outbound/src/tls.rs) 握手前 TCP 分片；
@@ -85,7 +86,7 @@ Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-e
    - `vless` / `trojan` / `ss` 入站接入 `ws`、`httpupgrade`、`grpc`、`http`、`xhttp` 与服务端 `h2mux`/`smux`/`yamux`（含 `brutal`）解复用。
    - `hysteria2` 入站接入 `salamander`（复用 [salamander.rs](crates/honk-outbound/src/proxy/hysteria2/salamander.rs)）、`gecko` 与 `masquerade`。
    - `shadowtls` v3 入站补齐 `handshake_for_server_name`、`strict_mode`、`wildcard_sni`。
-   - `snell` 入站补齐 **v5** 与 **v6 QUIC proxy UDP**（复用 [quic_proxy.rs](crates/honk-outbound/src/proxy/snell/quic_proxy.rs)）。
+   - **`snell` 入站补齐 v5 与 v6 QUIC proxy UDP**（复用 [quic_proxy.rs](crates/honk-outbound/src/proxy/snell/quic_proxy.rs)）。
 2. **出站 HTTP/3 与传输对齐（`honk-outbound`）**：
    - NaiveProxy over QUIC (HTTP/3)、HTTP 出站 HTTP/3、V2Ray `http` 传输。
    - MASQUE 出站补齐 `http2_connect_mode`（`plain`/`extended`）、`capsule_include_context_id`、`address_mode`、`advertise_routes`。
@@ -95,7 +96,7 @@ Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-e
    - TLS 客户端：`client_certificate`/`client_key`（mTLS）、`certificate`/`certificate_path`（自定义 CA）、`disable_sni`、`min_version`/`max_version`、`cipher_suites`、多浏览器 `utls_imitate`。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输
-1. **新增 4 类现代代理 Inbound（`server-inbounds` feature）**：
+1. **新增现代代理 Inbound（`server-inbounds` feature）**：
    - `vmess`（AEAD `alterId=0`、多用户、XUDP / PacketAddr / UoT v2 + 全套传输层）
    - `anytls`（多用户、`padding_scheme`、`fallback` / `fallback_for_alpn`、UoT）
    - `tuic` v5（多用户、`native` / `quic` UDP、0-RTT、`heartbeat`）
@@ -116,6 +117,5 @@ Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-e
 
 ## 4. 工程保障
 
-- **双向互通门禁**：利用 `sing-box` 作为标准测试对端，覆盖 `honk Outbound ↔ sing-box Inbound` 与 `honk Inbound ↔ sing-box Outbound`（TCP/UDP、`.srs`/`rule_action`、FakeIP、XUDP/UoT/PacketAddr、REALITY/ECH/mTLS、Mux/Brutal）。
+- **双向互通门禁**：利用 `sing-box`（及 Snell / Xray）作为标准测试对端，覆盖 `honk Outbound ↔ 对端 Inbound` 与 `honk Inbound ↔ 对端 Outbound`（TCP/UDP、`.srs`/`rule_action`、FakeIP、Snell v4–v6、XUDP/UoT/PacketAddr、REALITY/ECH/mTLS、Mux/Brutal）。
 - **Feature Gate 与体积守卫**：`default`（客户端核心）与 `server-inbounds` / `services` / `ebpf` / `vpn-endpoints` 分层隔离，保障静态 musl、Android NDK 与 Windows 产物构建。
-- **配置与文档同步**：切换纯 JSON 后，同步清理过时 `.dae` 参考文档并更新 `doc/{en,zh}/reference/` 至统一 JSON 契约。

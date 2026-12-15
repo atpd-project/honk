@@ -285,7 +285,7 @@ Without an override, GSO is enabled by default with batches capped at 16 segment
 HONK_QUIC_BBR=v1 honk-core
 ```
 
-Selects the controller behind the `bbr` congestion setting: TUIC `congestion_control: bbr`, Juicity, and Hysteria2 without an upload rate.
+Selects the controller behind the `bbr` congestion setting: TUIC `congestion_control: bbr` and Hysteria2 without an upload rate.
 
 `v3` is BBRv3. `v1` is quinn's original BBR, which ignores loss; quinn-proto 0.11.16+ receivers can abort its uploads on high-BDP paths with `too many gaps in stream buffer`.
 

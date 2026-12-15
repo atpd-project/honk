@@ -133,7 +133,7 @@ routing {
   - `stress-compare` 新增 `honk server` 对比 `shoes`，验证吞吐不低于 `shoes`。
 
 ### Phase 2：主力全覆盖 + Cloudflare WARP MASQUE 落地（目标：完全替代 `shoes`）
-- **Snell v4 / v6 服务端（含 `sudoku_mask`）**：抽共享 codec，补齐服务端握手与 UDP 转发。
+- **Snell v4 / v6 服务端**：抽共享 codec，补齐服务端握手与 UDP 转发。
 - **VLESS REALITY 服务端 & ShadowTLS 服务端（纯 BoringSSL 路线）**：
   - 参考 `meow-rs` 的 `reality_hello.rs` + `reality_server.rs`，纯 Rust 解析 ClientHello、校验 X25519 + short_id + auth tag；
   - 合法客户端切入 BoringSSL 服务端握手，非法探测零拷贝透传回落到 `reality_dest` 伪装网站（不引入 `rustls`）。

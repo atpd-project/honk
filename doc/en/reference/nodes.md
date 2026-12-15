@@ -59,10 +59,9 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `hy2_port_hopping` / `hy2_hop_interval` / `hy2_hop_interval_max` | string? / u64? / u64? | `null` | Hysteria2 `mport` port list and `mhop` hop interval bounds in seconds (`[hop_interval, hop_interval_max]`). See [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). |
 | `hy2_init_stream_recv_window` / `hy2_init_conn_recv_window` | u64? | `null` | Hysteria2 QUIC receive windows. See [`hy2_init_stream_recv_window` / `hy2_init_conn_recv_window`](#hy2_init_stream_recv_window--hy2_init_conn_recv_window). |
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 compatibility alias for `quic_disable_mtu_discovery`. Conflicting booleans reject the node. Hysteria2 writes both keys when `true`. When `false`, JSON and YAML write only the old key as `null`, and TOML omits both keys. |
-| `quic_disable_mtu_discovery` | bool | `false` (omitted on output) | Disables QUIC path MTU discovery for Hysteria2, TUIC, and Juicity. |
+| `quic_disable_mtu_discovery` | bool | `false` (omitted on output) | Disables QUIC path MTU discovery for Hysteria2 and TUIC. |
 | `quic_mtu` | u16? | `null` | QUIC UDP payload size from `mtu`. See [`quic_mtu`](#quic_mtu). |
 | `tls_key_exchange_groups` | string[] | `[]` | Ordered TLS / QUIC key exchange group names (`X25519MLKEM768`, `SecP256r1MLKEM768`, `X25519`, `SecP256r1`/`P-256`, `SecP384r1`/`P-384`); hybrid-only lists reject VLESS Vision. |
-| `sudoku_mask` | object? | omitted | Outermost Sudoku TCP byte-masking wrapper (`password`, `ascii`, `custom_table`, `custom_tables`, `padding_min`, `padding_max`) for Shadowsocks, Trojan, VMess, VLESS, SOCKS5, HTTP, and Snell TCP streams. |
 | `snell_quic_proxy` | bool | `false` (omitted on output) | Enables Snell v5/v6 QUIC proxy transport (`version` 5 or 6 only). |
 | `wg_private_key` / `wg_public_key` / `wg_preshared_key` | string? | `null` | Base64 32-byte local private key, peer public key, and optional preshared key for standalone `wireguard` outbounds. |
 | `wg_local_address` / `wg_mtu` / `wg_reserved` / `wg_persistent_keepalive` | string[] / u16? / `[u8; 3]?` / u16? | `[]` / `null` | WireGuard tunnel interface IP/CIDR list, interface MTU (`>= 576`), optional 3-byte client-ID header field, and keepalive seconds. |
@@ -70,10 +69,9 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `masque_version` / `masque_disable_version_fallback` / `masque_mtu` / `masque_congestion` | u8? / bool / u16? / string? | `null` (`3`) / `false` / `null` (`1280`) / `null` | MASQUE preferred HTTP version (`1`, `2`, `3`), H3 -> H2 -> H1 fallback toggle, tunnel MTU (`1280..=9000`), and H3 QUIC congestion controller (`cubic`, `bbr`, `new_reno`). |
 | `tls_pin_sha256` | string? | `null` | Leaf-certificate SHA-256 pin from `pinSHA256` or `pin_sha256`. See [`tls_pin_sha256`](#tls_pin_sha256). |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC credentials; flat aliases must agree with `username` / `password`. |
-| `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` and comma-separated `alpn`; see [TUIC and Juicity](#tuic-and-juicity). |
+| `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` and comma-separated `alpn`; see [TUIC](#tuic). |
 | `tuic_udp_relay_mode` / `tuic_zero_rtt` / `tuic_heartbeat_interval` | string? / bool / u64? | omitted | TUIC UDP relay mode (`native` or `quic` UDP-over-stream), QUIC 0-RTT early-data dialing, and heartbeat/keepalive interval in seconds (default 10 s). |
 | `tuic_init_stream_recv_window` / `tuic_init_conn_recv_window` | u64? | `null` | TUIC QUIC receive windows; effective defaults are 8 MiB / 8 MiB, with the conn window auto-tuned up to 32 MiB. |
-| `juicity_uuid` / `juicity_password` | string? | `null` | Juicity credentials; flat aliases must agree with `username` / `password`. |
 | `anytls_password` | string? | `null` | AnyTLS secret copied from the link userinfo. |
 | `anytls_min_idle_session` | usize? | `null` | Requested idle-session floor from `min_idle_session`; effective default `0`, bounded by the eight-session pool cap. |
 | `anytls_idle_session_check_interval` | u64? | `null` | Parsed `idle_session_check_interval` seconds; current runtime janitor cadence remains fixed at 30 s. |
@@ -88,7 +86,7 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 
 All nodes require a nonempty name. Physical proxies require an effective host and an explicit nonzero `port`. `address` does not supply a missing port, and address-only IPv6 requires an explicit `host`. The injected `direct` and `block` nodes are endpoint-exempt. A [chain](#proxy-chains) requires an empty host and address and port `0`.
 
-In URL userinfo, Trojan, AnyTLS, VLESS and VMess use the password part of `user:pass`, or the whole userinfo when it has no colon. Hysteria2 keeps `user:pass` whole, TUIC and Juicity read `uuid:password`, and SOCKS5 keeps both parts. Credentials are percent-decoded and must be valid UTF-8. Write a literal `:` or `@` inside a secret as `%3A` or `%40`.
+In URL userinfo, Trojan, AnyTLS, VLESS and VMess use the password part of `user:pass`, or the whole userinfo when it has no colon. Hysteria2 keeps `user:pass` whole, TUIC reads `uuid:password`, and SOCKS5 keeps both parts. Credentials are percent-decoded and must be valid UTF-8. Write a literal `:` or `@` inside a secret as `%3A` or `%40`.
 
 ### `tls_alpn`
 
@@ -166,7 +164,7 @@ UDP GSO is enabled by default on regular sockets, and on Linux also on Hysteria2
 
 In a share link, a malformed or out-of-range `mtu` is ignored rather than rejecting the link.
 
-Hysteria2, TUIC, and Juicity share links check `disablePathMTUDiscovery`, `disable_mtu_discovery`, then `disable-mtu-discovery`. The first spelling present wins, using its last occurrence. `1` or ASCII case-insensitive `true` disables discovery. All other values, including an empty string or `true` with surrounding whitespace, are accepted as `false`.
+Hysteria2 and TUIC share links check `disablePathMTUDiscovery`, `disable_mtu_discovery`, then `disable-mtu-discovery`. The first spelling present wins, using its last occurrence. `1` or ASCII case-insensitive `true` disables discovery. All other values, including an empty string or `true` with surrounding whitespace, are accepted as `false`.
 
 ```dae
 node {
@@ -206,12 +204,11 @@ honk compares these flat aliases before stripping incompatible fields.
 | --- | --- |
 | Hysteria2 | `hy2_auth` / `password`, `hy2_disable_mtu_discovery` / `quic_disable_mtu_discovery` |
 | TUIC | `tuic_uuid` / `username`; `tuic_password` / `password` |
-| Juicity | `juicity_uuid` / `username`; `juicity_password` / `password` |
 | AnyTLS | `password` / `anytls_password` |
 
 Missing or null claims are absent. Supplied strings must agree byte for byte, including empty strings and surrounding spaces. An empty credential remains subject to its protocol's requirements. Flat credential fields remain strings; numeric coercion applies only to subscription feeds.
 
-TUIC and Juicity strip `hy2_disable_mtu_discovery`. Non-QUIC protocols strip both MTU discovery keys. The `incompatible-node-fields` warning lists discarded boolean fields even when set to `false`.
+TUIC strips `hy2_disable_mtu_discovery`. Non-QUIC protocols strip both MTU discovery keys. The `incompatible-node-fields` warning lists discarded boolean fields even when set to `false`.
 
 `tls_alpn` is deliberately excluded from legacy stripping; see [`tls_alpn`](#tls_alpn).
 
@@ -341,7 +338,6 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `socks5` | — | Yes | Yes | CONNECT and UDP ASSOCIATE |
 | `hysteria2` | — | Yes | Yes | QUIC/H3, salamander, brutal/BBR, and port hopping |
 | `tuic` | — | Yes | Yes | TUIC v5 over QUIC |
-| `juicity` | — | Yes | Yes | Juicity over QUIC |
 | `anytls` | — | Yes | Yes* | Multiplexed TLS sessions and UoT v2 |
 | `http` | `https` | Yes | No | HTTP/1.1 and HTTP/2 CONNECT |
 | `naive` | `naive+https` | Yes | Configurable | Pooled H2 CONNECT with Chrome TLS, Variant 1 padding, and opt-in UoT v2 |
@@ -364,7 +360,7 @@ SOCKS5 UDP ASSOCIATE keeps one control TCP connection and one relay socket per c
 
 **UDP full-cone.** These UDP-capable proxy protocols share one association across all destinations of a client source and return each reply's real remote peer:
 
-- Hysteria2, TUIC, Shadowsocks (AEAD and 2022), Juicity, and SOCKS5;
+- Hysteria2, TUIC, Shadowsocks (AEAD and 2022), and SOCKS5;
 - Trojan, AnyTLS, and VMess with UoT v2 enabled;
 - VLESS XUDP/Mux.Cool, UoT v2, and H2MUX.
 
@@ -377,7 +373,7 @@ A reply from a previously uncontacted peer is delivered with that peer's source 
 - With protocol fallback, neither H2MUX nor an Xray UDP pool owns the path. For non-Vision nodes, `packetEncoding=auto` uses connected native UDP on ports 53 and 443. Its stream names one target, so those ports cannot be full-cone. Vision nodes and other ports use Single XUDP. Set `packetEncoding=xudp` to opt in on the native paths.
 - Single XUDP is not the default because of its measured cost. Against sing-box 1.12.4 on loopback with unpaced 1200-byte datagrams, it delivered about half of native's goodput and used 1.9–3.3 times the client CPU per MB. Its p99.9 latency tail was heavier; median and cold-start latency showed no measurable difference. XUDP also rejects datagrams above 7,526 bytes.
 - A VLESS source whose selected paths differ per port gets one association per selected path, even on one node. An example is an Xray UDP pool with UDP/443 `skip`, where 443 takes the protocol fallback instead of the pool.
-- Trojan, Juicity, AnyTLS and VMess UoT v2 carry all destinations of a source on one reliable stream. A stalled destination therefore delays its siblings, and a failed write ends all of them. Datagram carriers (Hysteria2, TUIC, Shadowsocks, SOCKS5) do not.
+- Trojan, AnyTLS and VMess UoT v2 carry all destinations of a source on one reliable stream. A stalled destination therefore delays its siblings, and a failed write ends all of them. Datagram carriers (Hysteria2, TUIC, Shadowsocks, SOCKS5) do not.
 - Port-53 flows do not publish client reply framing in the datapath, so an unsolicited reply to a port-53 flow depends on host forwarding.
 - All client sources share one process-wide foreign-reply socket pool, with one socket per peer address and a cap of seven sockets per endpoint of capacity. A new foreign peer above the cap evicts the least recently used socket. The janitor closes a socket unused for one NAT timeout.
 - Replies from a source's 64 most recently closed destinations are dropped instead of delivered as foreign replies. This covers connection closure and dead-node purges. Rebinding removes a destination from the list; the 65th closure removes the oldest entry. Idle expiry and transport errors do not add entries, so those peers can still send foreign replies while the source lives. Bound flows are unaffected.
@@ -639,24 +635,22 @@ node {
 }
 ```
 
-### TUIC and Juicity
+### TUIC
 
-| Protocol | Link input | Node field / behavior |
+| Field | Link input | Node field / behavior |
 | --- | --- | --- |
-| TUIC | `uuid:password` userinfo | Generic `username` / `password`; handler fallback for `tuic_uuid` / `tuic_password` |
-| TUIC | `congestion_control` | `cubic`, `new_reno`, or `bbr` (quinn's original BBR or BBRv3, selected by `HONK_QUIC_BBR`); `cubic` when omitted; unknown values warn and fall back to cubic |
-| TUIC | `alpn` | Comma-separated ALPN override; share links default to `tuic`; original Clash/Mihomo imports use the source default described below |
-| TUIC | `initStreamReceiveWindow` / `initConnReceiveWindow` | Receive-window overrides |
-| Juicity | `uuid:password` userinfo | Generic `username` / `password`; handler fallback for `juicity_uuid` / `juicity_password` |
-| Juicity | protocol defaults | ALPN `h3`, BBR, and 8 MiB / 8 MiB initial receive windows that the shared adaptive flow control can grow |
-| Juicity | UDP | One QUIC bi stream per client source carries every destination; replies return the real remote peer, subject to the server's own UDP socket and egress policy |
-| Both | `mtu`, `sni`, insecure aliases, pin, ECH | Shared QUIC/TLS parameters |
-| Both | `disablePathMTUDiscovery` (and aliases) | Sets `quic_disable_mtu_discovery`; see [`quic_mtu`](#quic_mtu). |
+| Credentials | `uuid:password` userinfo | Generic `username` / `password`; handler fallback for `tuic_uuid` / `tuic_password` |
+| Congestion control | `congestion_control` | `cubic`, `new_reno`, or `bbr` (quinn's original BBR or BBRv3, selected by `HONK_QUIC_BBR`); `cubic` when omitted; unknown values warn and fall back to cubic |
+| ALPN | `alpn` | Comma-separated ALPN override; share links default to `tuic`; original Clash/Mihomo imports use the source default described below |
+| Receive windows | `initStreamReceiveWindow` / `initConnReceiveWindow` | Receive-window overrides |
+| QUIC / TLS | `mtu`, `sni`, insecure aliases, pin, ECH | Shared QUIC/TLS parameters |
+| Path MTU discovery | `disablePathMTUDiscovery` (and aliases) | Sets `quic_disable_mtu_discovery`; see [`quic_mtu`](#quic_mtu). |
 
-```dae
-node {
-    tuic: 'tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?congestion_control=bbr&alpn=h3#tuic'
-    juicity: 'juicity://00000000-0000-4000-8000-000000000001:secret@edge.example:443?sni=edge.example#juicity'
+```json
+{
+  "nodes": [
+    "tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?congestion_control=bbr&alpn=h3#tuic"
+  ]
 }
 ```
 
@@ -934,7 +928,7 @@ Each hop must name a node. A subscription refresh is rejected if it removes a re
 | Entry | Any supported physical proxy, dialed as usual |
 | Later hops, including the exit | SOCKS5, Shadowsocks, Trojan or VMess without XHTTP, and VLESS without Vision, Encryption, XHTTP, or active TCP multiplexing (H2MUX or Mux.Cool) |
 
-For TCP chains, Hysteria2, TUIC, Juicity and AnyTLS are entry-only protocols. VMess and VLESS require a build with `rprx` at any position.
+For TCP chains, Hysteria2, TUIC, and AnyTLS are entry-only protocols. VMess and VLESS require a build with `rprx` at any position.
 
 honk resolves the entry server as usual. For a later hop it passes a server hostname to the preceding proxy for resolution. For an ordinary TLS hop after the entry, both configuration admission and dial time refuse ECH discovery when the effective TLS server name is a hostname. An otherwise supported hop can use a static ECH configuration. An IP-literal TLS server name needs no ECH DNS query, and REALITY uses its own handshake.
 
@@ -967,7 +961,6 @@ Outside XHTTP, unknown query keys are ignored, so a misspelled key produces no e
 | `anytls://` | URL userinfo secret plus TLS and pool queries |
 | `hysteria2://` | Hysteria2 query mapping above; `hysteria://` is also accepted |
 | `tuic://` | TUIC userinfo and QUIC tuning above |
-| `juicity://` | Juicity userinfo and shared QUIC/TLS queries |
 | `socks5://` | SOCKS5 userinfo; `socks4://` and `socks4a://` are accepted aliases that still speak SOCKS5, so a SOCKS4-only server does not work |
 | `http://` / `https://` | HTTP/HTTPS CONNECT proxy (`https://` implies TLS) with optional userinfo and TLS queries |
 | `naive://` / `naive+https://` | NaiveProxy HTTPS/H2 CONNECT proxy with userinfo and `insecure_concurrency` queries |

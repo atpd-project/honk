@@ -22,9 +22,9 @@ Linux TCP keepalive 在面向用戶端的透明 socket 上採閒置 3600 s、間
 
 H2/gRPC 不發週期性 HTTP/2 PING，包括 VLESS H2MUX、XHTTP 和 DNS-over-HTTPS H2，只依賴實際流量和 TCP keepalive。TCP 連線健康，並不代表遠端應用的 session 可用。
 
-QUIC keepalive 間隔：Hysteria2/TUIC 為 10 s，Juicity 為 5 s，DNS-over-QUIC/HTTP3 為 15 s。TUIC datagram 模式按同一間隔傳送 heartbeat；UDP-over-stream 只用 QUIC keepalive。
+QUIC keepalive 間隔：Hysteria2/TUIC 為 10 s，DNS-over-QUIC/HTTP3 為 15 s。TUIC datagram 模式按同一間隔傳送 heartbeat；UDP-over-stream 只用 QUIC keepalive。
 
-Hysteria2/TUIC/Juicity 在連線本地閒置 120 s 後回收，仍有作用中邏輯使用者的連線不會被切斷。對端協商的 QUIC 閒置逾時和遠端應用策略各自獨立。QUIC PING 和 TUIC heartbeat 都不算對封裝 UDP 流的回覆。
+Hysteria2/TUIC 在連線本地閒置 120 s 後回收，仍有作用中邏輯使用者的連線不會被切斷。對端協商的 QUIC 閒置逾時和遠端應用策略各自獨立。QUIC PING 和 TUIC heartbeat 都不算對封裝 UDP 流的回覆。
 
 ## 檢查項
 

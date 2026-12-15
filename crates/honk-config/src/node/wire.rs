@@ -530,6 +530,36 @@ impl TransportWire {
     }
 }
 
+pub(crate) fn deser_transport_wire_opt<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<StreamTransportOptions>, D::Error> {
+    let Some(wire) = Option::<TransportWire>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let sources = crate::diagnostic::DiagnosticSources::new(None);
+    let source = sources.root();
+    let setting = SettingPath::new("transport");
+    let mut opts = wire
+        .into_options(NodeProtocol::VLess, &source, &setting)
+        .map_err(serde::de::Error::custom)?;
+    opts.normalize()
+        .map_err(|(_, msg)| serde::de::Error::custom(msg))?;
+    Ok(Some(opts))
+}
+
+pub(crate) fn ser_transport_wire_opt<S: serde::Serializer>(
+    transport: &Option<StreamTransportOptions>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let Some(t) = transport else {
+        return serializer.serialize_none();
+    };
+    match TransportWireSer::from_options(t) {
+        Some(wire) => serializer.serialize_some(&wire),
+        None => serializer.serialize_none(),
+    }
+}
+
 impl WsTransportWire {
     fn into_options(
         self,

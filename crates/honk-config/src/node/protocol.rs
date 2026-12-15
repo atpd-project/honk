@@ -447,6 +447,10 @@ impl StreamTransportOptions {
         self.transport == "xhttp"
     }
 
+    pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        self.check()
+    }
+
     /// Extract Xray-style `?ed=<N>` early data parameter from [`Self::ws_path`].
     pub fn extract_ws_ed_query(&mut self) -> Result<(), &'static str> {
         let Some(path) = self.ws_path.as_deref() else {

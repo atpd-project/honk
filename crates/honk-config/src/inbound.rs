@@ -1,5 +1,6 @@
 //! Server inbound listener configuration (`inbound { ... }` section).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -467,6 +468,169 @@ pub struct InboundConfig {
     pub override_port: Option<u16>,
     /// TUN device options (`tun` inbound).
     pub tun: Option<TunInboundConfig>,
+    /// Hysteria2 bandwidth caps (Mbps) & client bandwidth policy.
+    pub up_mbps: Option<u32>,
+    pub down_mbps: Option<u32>,
+    pub ignore_client_bandwidth: bool,
+    /// Hysteria2 UDP obfuscation (`salamander`).
+    pub obfs: Option<Hysteria2ObfsConfig>,
+    /// Hysteria2 HTTP/3 masquerade response behavior.
+    pub masquerade: Option<Hysteria2MasqueradeConfig>,
+    /// ShadowTLS per-SNI handshake targets.
+    pub handshake_for_server_name: BTreeMap<String, ShadowTlsHandshakeConfig>,
+    /// ShadowTLS strict TLS 1.3 handshake mode.
+    pub strict_mode: bool,
+    /// ShadowTLS wildcard SNI forwarding mode.
+    pub wildcard_sni: WildcardSni,
+    /// Snell v5/v6 raw QUIC UDP proxy listener enablement.
+    pub quic_proxy: bool,
+}
+
+/// Hysteria2 QUIC UDP obfuscation settings.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hysteria2ObfsConfig {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for Hysteria2ObfsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hysteria2ObfsConfig")
+            .field("kind", &self.kind)
+            .field("has_password", &self.password.is_some())
+            .finish()
+    }
+}
+
+/// Hysteria2 HTTP/3 masquerade response configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Hysteria2MasqueradeConfig {
+    File {
+        directory: String,
+    },
+    Proxy {
+        url: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        rewrite_host: bool,
+    },
+    String {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_code: Option<u16>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        headers: BTreeMap<String, String>,
+        content: String,
+    },
+}
+
+impl<'de> Deserialize<'de> for Hysteria2MasqueradeConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+        enum Helper {
+            File {
+                directory: String,
+            },
+            Proxy {
+                url: String,
+                #[serde(default)]
+                rewrite_host: bool,
+            },
+            String {
+                #[serde(default)]
+                status_code: Option<u16>,
+                #[serde(default)]
+                headers: BTreeMap<String, String>,
+                content: String,
+            },
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Input {
+            Url(String),
+            Object(Helper),
+        }
+
+        match Input::deserialize(deserializer)? {
+            Input::Url(raw) => {
+                let parsed = url::Url::parse(raw.trim()).map_err(|e| {
+                    serde::de::Error::custom(format!("invalid masquerade URL '{raw}': {e}"))
+                })?;
+                match parsed.scheme() {
+                    "file" => Ok(Self::File {
+                        directory: parsed.path().to_owned(),
+                    }),
+                    "http" | "https" => Ok(Self::Proxy {
+                        url: raw.trim().to_owned(),
+                        rewrite_host: false,
+                    }),
+                    other => Err(serde::de::Error::custom(format!(
+                        "unsupported masquerade URL scheme '{other}' (expected file/http/https)"
+                    ))),
+                }
+            }
+            Input::Object(Helper::File { directory }) => Ok(Self::File { directory }),
+            Input::Object(Helper::Proxy { url, rewrite_host }) => {
+                Ok(Self::Proxy { url, rewrite_host })
+            }
+            Input::Object(Helper::String {
+                status_code,
+                headers,
+                content,
+            }) => Ok(Self::String {
+                status_code,
+                headers,
+                content,
+            }),
+        }
+    }
+}
+
+/// ShadowTLS upstream TLS handshake target (`handshake` / `handshake_for_server_name`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShadowTlsHandshakeConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_port: Option<u16>,
+}
+
+impl ShadowTlsHandshakeConfig {
+    /// Formats `server` and `server_port` (default 443) as `host:port`.
+    pub fn to_host_port(&self) -> Option<String> {
+        let host = self
+            .server
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let port = self.server_port.unwrap_or(443);
+        Some(if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        })
+    }
+}
+
+/// ShadowTLS wildcard SNI matching mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WildcardSni {
+    #[default]
+    Off,
+    Authed,
+    All,
+}
+
+impl WildcardSni {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
 }
 
 impl Default for InboundConfig {
@@ -493,6 +657,15 @@ impl Default for InboundConfig {
             override_address: None,
             override_port: None,
             tun: None,
+            up_mbps: None,
+            down_mbps: None,
+            ignore_client_bandwidth: false,
+            obfs: None,
+            masquerade: None,
+            handshake_for_server_name: BTreeMap::new(),
+            strict_mode: false,
+            wildcard_sni: WildcardSni::Off,
+            quic_proxy: false,
         }
     }
 }
@@ -684,6 +857,16 @@ define_inbound_wire! {
         users: Vec<InboundUser>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tls: Option<WireInboundTls>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        up_mbps: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        down_mbps: Option<u32>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        ignore_client_bandwidth: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        obfs: Option<Hysteria2ObfsConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        masquerade: Option<Hysteria2MasqueradeConfig>,
     }
 }
 
@@ -737,12 +920,16 @@ define_inbound_wire! {
     struct SnellInboundWire {
         #[serde(default, alias = "psk", skip_serializing_if = "Option::is_none")]
         password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snell_mode: Option<String>,
         #[serde(default = "default_udp", skip_serializing_if = "is_true")]
         udp: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        quic_proxy: bool,
     }
 }
 
@@ -753,7 +940,15 @@ define_inbound_wire! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         users: Vec<InboundUser>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        handshake: Option<ShadowTlsHandshakeConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         handshake_dest: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        handshake_for_server_name: BTreeMap<String, ShadowTlsHandshakeConfig>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        strict_mode: bool,
+        #[serde(default, skip_serializing_if = "WildcardSni::is_off")]
+        wildcard_sni: WildcardSni,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inner_dest: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -972,6 +1167,11 @@ impl Serialize for InboundConfig {
                 password: self.password.clone(),
                 users: self.users.clone(),
                 tls,
+                up_mbps: self.up_mbps,
+                down_mbps: self.down_mbps,
+                ignore_client_bandwidth: self.ignore_client_bandwidth,
+                obfs: self.obfs.clone(),
+                masquerade: self.masquerade.clone(),
             }),
             InboundType::VLess => InboundWire::Vless(VlessInboundWire {
                 tag: self.name.clone(),
@@ -1001,9 +1201,11 @@ impl Serialize for InboundConfig {
                 listen: Some(self.listen.clone()),
                 listen_port: None,
                 password: self.password.clone(),
+                users: self.users.clone(),
                 version: self.version,
                 snell_mode: self.snell_mode.clone(),
                 udp: self.udp,
+                quic_proxy: self.quic_proxy,
             }),
             InboundType::ShadowTls => InboundWire::ShadowTls(ShadowTlsInboundWire {
                 tag: self.name.clone(),
@@ -1011,7 +1213,11 @@ impl Serialize for InboundConfig {
                 listen_port: None,
                 password: self.password.clone(),
                 users: self.users.clone(),
+                handshake: None,
                 handshake_dest: self.handshake_dest.clone(),
+                handshake_for_server_name: self.handshake_for_server_name.clone(),
+                strict_mode: self.strict_mode,
+                wildcard_sni: self.wildcard_sni,
                 inner_dest: self.inner_dest.clone(),
                 version: self.version,
             }),
@@ -1077,6 +1283,11 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.listen = resolve_listen(w.listen, w.listen_port)?;
                 cfg.password = w.password;
                 cfg.users = w.users;
+                cfg.up_mbps = w.up_mbps;
+                cfg.down_mbps = w.down_mbps;
+                cfg.ignore_client_bandwidth = w.ignore_client_bandwidth;
+                cfg.obfs = w.obfs;
+                cfg.masquerade = w.masquerade;
                 w.tls
             }
             InboundWire::Vless(w) => {
@@ -1107,9 +1318,11 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.kind = InboundType::Snell;
                 cfg.listen = resolve_listen(w.listen, w.listen_port)?;
                 cfg.password = w.password;
+                cfg.users = w.users;
                 cfg.version = w.version;
                 cfg.snell_mode = w.snell_mode;
                 cfg.udp = w.udp;
+                cfg.quic_proxy = w.quic_proxy;
                 None
             }
             InboundWire::ShadowTls(w) => {
@@ -1118,7 +1331,12 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.listen = resolve_listen(w.listen, w.listen_port)?;
                 cfg.password = w.password;
                 cfg.users = w.users;
-                cfg.handshake_dest = w.handshake_dest;
+                cfg.handshake_dest = w
+                    .handshake_dest
+                    .or_else(|| w.handshake.and_then(|h| h.to_host_port()));
+                cfg.handshake_for_server_name = w.handshake_for_server_name;
+                cfg.strict_mode = w.strict_mode;
+                cfg.wildcard_sni = w.wildcard_sni;
                 cfg.inner_dest = w.inner_dest;
                 cfg.version = w.version;
                 None
@@ -1189,6 +1407,15 @@ impl fmt::Debug for InboundConfig {
             .field("override_address", &self.override_address)
             .field("override_port", &self.override_port)
             .field("tun", &self.tun)
+            .field("up_mbps", &self.up_mbps)
+            .field("down_mbps", &self.down_mbps)
+            .field("ignore_client_bandwidth", &self.ignore_client_bandwidth)
+            .field("obfs", &self.obfs)
+            .field("masquerade", &self.masquerade)
+            .field("handshake_for_server_name", &self.handshake_for_server_name)
+            .field("strict_mode", &self.strict_mode)
+            .field("wildcard_sni", &self.wildcard_sni)
+            .field("quic_proxy", &self.quic_proxy)
             .finish()
     }
 }
@@ -1314,6 +1541,61 @@ impl InboundConfig {
                         self.name
                     ));
                 }
+                if let Some(obfs) = &self.obfs {
+                    if !obfs.kind.eq_ignore_ascii_case("salamander") {
+                        return Err(format!(
+                            "inbound '{}': hysteria2 obfs.type '{}' is unsupported (expected salamander)",
+                            self.name, obfs.kind
+                        ));
+                    }
+                    if obfs
+                        .password
+                        .as_deref()
+                        .map(str::len)
+                        .is_none_or(|len| len < 4)
+                    {
+                        return Err(format!(
+                            "inbound '{}': hysteria2 salamander password must be at least 4 bytes",
+                            self.name
+                        ));
+                    }
+                }
+                match &self.masquerade {
+                    Some(Hysteria2MasqueradeConfig::File { directory }) => {
+                        if directory.trim().is_empty() {
+                            return Err(format!(
+                                "inbound '{}': hysteria2 masquerade file directory must not be empty",
+                                self.name
+                            ));
+                        }
+                    }
+                    Some(Hysteria2MasqueradeConfig::Proxy { url, .. }) => {
+                        let parsed = url::Url::parse(url.trim()).map_err(|e| {
+                            format!(
+                                "inbound '{}': invalid hysteria2 masquerade proxy url '{}': {e}",
+                                self.name, url
+                            )
+                        })?;
+                        if !matches!(parsed.scheme(), "http" | "https")
+                            || parsed.host_str().is_none()
+                        {
+                            return Err(format!(
+                                "inbound '{}': hysteria2 masquerade proxy url must be http(s) with host",
+                                self.name
+                            ));
+                        }
+                    }
+                    Some(Hysteria2MasqueradeConfig::String {
+                        status_code: Some(code),
+                        ..
+                    }) if !(100..=599).contains(code) => {
+                        return Err(format!(
+                            "inbound '{}': invalid hysteria2 masquerade status_code {code}",
+                            self.name
+                        ));
+                    }
+                    _ => {}
+                }
                 Ok(())
             }
             InboundType::VLess => {
@@ -1358,11 +1640,35 @@ impl InboundConfig {
                         self.name
                     ));
                 }
-                if let Some(ver) = self.version
-                    && !matches!(ver, 4 | 6)
-                {
+                let ver = self.version.unwrap_or(4);
+                if !matches!(ver, 4..=6) {
                     return Err(format!(
-                        "inbound '{}': snell version must be 4 or 6",
+                        "inbound '{}': snell version must be 4, 5, or 6",
+                        self.name
+                    ));
+                }
+                if let Some(mode) = self
+                    .snell_mode
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                {
+                    if ver != 6 {
+                        return Err(format!(
+                            "inbound '{}': snell_mode is only supported with version 6",
+                            self.name
+                        ));
+                    }
+                    if !matches!(mode, "default" | "unshaped" | "unsafe-raw") {
+                        return Err(format!(
+                            "inbound '{}': unsupported snell_mode '{}'",
+                            self.name, mode
+                        ));
+                    }
+                }
+                if self.quic_proxy && ver < 5 {
+                    return Err(format!(
+                        "inbound '{}': quic_proxy requires snell version 5 or 6",
                         self.name
                     ));
                 }
@@ -1375,15 +1681,35 @@ impl InboundConfig {
                         self.name
                     ));
                 }
-                if self
-                    .handshake_dest
-                    .as_deref()
-                    .is_none_or(|d| d.trim().is_empty())
+                if let Some(ver) = self.version
+                    && ver != 3
                 {
                     return Err(format!(
-                        "inbound '{}': shadowtls requires handshake_dest",
+                        "inbound '{}': shadowtls only supports version 3",
                         self.name
                     ));
+                }
+                if self.wildcard_sni != WildcardSni::All
+                    && self
+                        .handshake_dest
+                        .as_deref()
+                        .is_none_or(|d| d.trim().is_empty())
+                {
+                    return Err(format!(
+                        "inbound '{}': shadowtls requires handshake/handshake_dest unless wildcard_sni is 'all'",
+                        self.name
+                    ));
+                }
+                for (sni, hs) in &self.handshake_for_server_name {
+                    if sni.trim().is_empty()
+                        || hs.to_host_port().is_none()
+                        || hs.server_port == Some(0)
+                    {
+                        return Err(format!(
+                            "inbound '{}': shadowtls handshake_for_server_name entry '{}' requires server and nonzero server_port",
+                            self.name, sni
+                        ));
+                    }
                 }
                 if self
                     .inner_dest
@@ -1763,5 +2089,104 @@ mod tests {
         let mut bad_direct = cfg.inbounds[3].clone();
         bad_direct.override_port = Some(0);
         assert!(bad_direct.validate().is_err());
+    }
+
+    #[test]
+    fn phase_2_1b_hysteria2_shadowtls_and_snell_roundtrip_and_validation() {
+        let json = r#"{
+            "inbounds": [
+                {
+                    "tag": "hy2-in",
+                    "type": "hysteria2",
+                    "listen": "0.0.0.0:443",
+                    "up_mbps": 50,
+                    "down_mbps": 100,
+                    "ignore_client_bandwidth": false,
+                    "obfs": { "type": "salamander", "password": "secret-salt-pw" },
+                    "masquerade": {
+                        "type": "string",
+                        "status_code": 418,
+                        "headers": { "X-Tea": "pot" },
+                        "content": "teapot"
+                    },
+                    "users": [{ "name": "alice", "password": "pw1" }],
+                    "tls": { "enabled": true, "certificate": ["CERT"], "key": ["KEY"] }
+                },
+                {
+                    "tag": "hy2-url-masq",
+                    "type": "hysteria2",
+                    "listen": "0.0.0.0:8443",
+                    "password": "pw",
+                    "masquerade": "https://www.example.com",
+                    "tls": { "enabled": true, "certificate": ["CERT"], "key": ["KEY"] }
+                },
+                {
+                    "tag": "st-in",
+                    "type": "shadowtls",
+                    "listen": "0.0.0.0:8444",
+                    "version": 3,
+                    "users": [{ "name": "bob", "password": "st-pw" }],
+                    "handshake": { "server": "cloudflare.com", "server_port": 443 },
+                    "handshake_for_server_name": {
+                        "example.org": { "server": "93.184.216.34", "server_port": 8443 }
+                    },
+                    "strict_mode": true,
+                    "wildcard_sni": "authed",
+                    "inner_dest": "127.0.0.1:8388"
+                },
+                {
+                    "tag": "snell-v5",
+                    "type": "snell",
+                    "listen": "0.0.0.0:9000",
+                    "version": 5,
+                    "psk": "snell-psk",
+                    "users": [{ "name": "u1", "password": "key1" }],
+                    "quic_proxy": true
+                }
+            ]
+        }"#;
+        let cfg = crate::Config::from_json_str(json).expect("parse phase 2.1b inbounds");
+        assert_eq!(cfg.inbounds[0].up_mbps, Some(50));
+        assert_eq!(cfg.inbounds[0].down_mbps, Some(100));
+        assert!(!format!("{:?}", cfg.inbounds[0]).contains("secret-salt-pw"));
+        assert_eq!(
+            cfg.inbounds[1].masquerade,
+            Some(Hysteria2MasqueradeConfig::Proxy {
+                url: "https://www.example.com".into(),
+                rewrite_host: false
+            })
+        );
+        assert_eq!(
+            cfg.inbounds[2].handshake_dest.as_deref(),
+            Some("cloudflare.com:443")
+        );
+        assert!(cfg.inbounds[2].strict_mode);
+        assert_eq!(cfg.inbounds[2].wildcard_sni, WildcardSni::Authed);
+        assert_eq!(cfg.inbounds[3].version, Some(5));
+        assert!(cfg.inbounds[3].quic_proxy);
+
+        for ib in &cfg.inbounds {
+            ib.validate().expect("valid phase 2.1b inbound");
+            let reparsed: InboundConfig =
+                serde_json::from_value(serde_json::to_value(ib).expect("serialize"))
+                    .expect("reparse");
+            assert_eq!(&reparsed, ib);
+        }
+
+        let mut bad_obfs = cfg.inbounds[0].clone();
+        bad_obfs.obfs = Some(Hysteria2ObfsConfig {
+            kind: "gecko".into(),
+            password: Some("abcd".into()),
+        });
+        assert!(bad_obfs.validate().is_err());
+
+        let mut bad_qp = cfg.inbounds[3].clone();
+        bad_qp.version = Some(4);
+        assert!(bad_qp.validate().is_err());
+
+        let mut wild_all = cfg.inbounds[2].clone();
+        wild_all.handshake_dest = None;
+        wild_all.wildcard_sni = WildcardSni::All;
+        assert!(wild_all.validate().is_ok());
     }
 }

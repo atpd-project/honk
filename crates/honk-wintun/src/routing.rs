@@ -628,16 +628,16 @@ mod tests {
     #[test]
     fn routes_by_pname_domain_and_cidr() {
         let json = r#"{
-            "nodes": [
-                { "name": "proxy_a", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }
+            "outbounds": [
+                { "tag": "proxy_a", "type": "socks", "server": "127.0.0.1", "server_port": 1080 }
             ],
-            "routing": {
+            "route": {
                 "rules": [
                     { "name": "r1", "process_name": ["curl"], "outbound": "block" },
                     { "name": "r2", "domain_suffix": ["openai.com"], "outbound": "proxy_a" },
-                    { "name": "r3", "ip": ["10.0.0.0/8"], "outbound": "direct" }
+                    { "name": "r3", "ip_cidr": ["10.0.0.0/8"], "outbound": "direct" }
                 ],
-                "default_outbound": "direct"
+                "final": "direct"
             }
         }"#;
         let cfg = Config::from_json_str(json).expect("parse json");

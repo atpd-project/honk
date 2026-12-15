@@ -1859,6 +1859,7 @@ dependencies = [
  "honk-config",
  "honk-outbound",
  "honk-tailscale",
+ "ipnet",
  "libc",
  "md-5",
  "nix 0.32.0",
@@ -1871,6 +1872,7 @@ dependencies = [
  "tokio",
  "tokio-boring",
  "tracing",
+ "wintun",
 ]
 
 [[package]]

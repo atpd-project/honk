@@ -1,10 +1,12 @@
 //! `honk-inbound`: Multi-protocol proxy server listeners built on the same
 //! BoringSSL 5.2 + `quinn` stack as `honk-outbound`.
 
+mod direct;
 pub mod endpoint;
 mod hysteria2;
 mod mixed;
 mod reality;
+mod redirect;
 mod shadow_tls;
 mod snell;
 mod socks_addr;
@@ -13,7 +15,9 @@ mod splice;
 mod ss;
 mod ss2022;
 mod tls;
+mod tproxy;
 mod trojan;
+pub mod tun;
 mod vless;
 
 use std::io;
@@ -75,6 +79,11 @@ pub trait InboundRouter: Send + Sync + 'static {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>>;
+
+    /// Optionally reply directly to L3 ICMP/ICMPv6 Echo packets (e.g. FakeIP ping).
+    fn handle_l3_icmp(&self, _packet: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Manages active inbound server listeners and aborts them cleanly on drop.
@@ -90,9 +99,13 @@ impl InboundServer {
         let mut tasks = Vec::new();
         for cfg in inbounds {
             cfg.validate().map_err(anyhow::Error::msg)?;
-            let listen = cfg.listen_addr().map_err(anyhow::Error::msg)?;
             let cfg = cfg.clone();
             let router = Arc::clone(&router);
+            if matches!(cfg.kind, InboundType::Tun) {
+                tasks.push(tun::spawn(cfg, router).await?);
+                continue;
+            }
+            let listen = cfg.listen_addr().map_err(anyhow::Error::msg)?;
             info!(
                 inbound = %cfg.name,
                 kind = cfg.kind.as_str(),
@@ -126,6 +139,16 @@ impl InboundServer {
                 }
                 InboundType::ShadowTls => {
                     tasks.push(shadow_tls::spawn(cfg, listen).await?);
+                }
+                InboundType::Tun => unreachable!("handled before listen_addr"),
+                InboundType::Redirect => {
+                    tasks.push(redirect::spawn(cfg, listen, router).await?);
+                }
+                InboundType::TProxy => {
+                    tasks.extend(tproxy::spawn(cfg, listen, router).await?);
+                }
+                InboundType::Direct => {
+                    tasks.extend(direct::spawn(cfg, listen, router).await?);
                 }
             }
         }

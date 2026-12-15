@@ -23,6 +23,14 @@ pub enum InboundType {
     Snell,
     /// ShadowTLS v3 handshake-relay wrapper server.
     ShadowTls,
+    /// Cross-platform L3 TUN device inbound.
+    Tun,
+    /// Linux iptables/nftables REDIRECT transparent TCP inbound.
+    Redirect,
+    /// Linux TPROXY transparent TCP/UDP inbound.
+    TProxy,
+    /// Fixed-port direct TCP/UDP forwarder inbound.
+    Direct,
 }
 
 impl InboundType {
@@ -35,6 +43,10 @@ impl InboundType {
             "trojan" => Some(Self::Trojan),
             "snell" => Some(Self::Snell),
             "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
+            "tun" => Some(Self::Tun),
+            "redirect" => Some(Self::Redirect),
+            "tproxy" => Some(Self::TProxy),
+            "direct" => Some(Self::Direct),
             _ => None,
         }
     }
@@ -48,6 +60,10 @@ impl InboundType {
             Self::Trojan => "trojan",
             Self::Snell => "snell",
             Self::ShadowTls => "shadowtls",
+            Self::Tun => "tun",
+            Self::Redirect => "redirect",
+            Self::TProxy => "tproxy",
+            Self::Direct => "direct",
         }
     }
 }
@@ -358,6 +374,70 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Unified L3 TUN inbound options (aligned with sing-box `TunInboundOptions`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TunInboundConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub mtu: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub address: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub dns_address: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_route: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strict_route: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub route_address: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub route_exclude_address: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub include_interface: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub exclude_interface: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_uid: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_uid: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fd: Option<i32>,
+}
+
 /// Configuration for one server inbound listener in `"inbounds"`.
 #[derive(Clone, PartialEq)]
 pub struct InboundConfig {
@@ -379,6 +459,14 @@ pub struct InboundConfig {
     pub inner_dest: Option<String>,
     /// Multi-user credentials (`users`).
     pub users: Vec<InboundUser>,
+    /// Enabled L4 networks (`"tcp"`, `"udp"`), empty = default for the inbound type.
+    pub network: Vec<String>,
+    /// Destination host/IP override (`direct` inbound).
+    pub override_address: Option<String>,
+    /// Destination port override (`direct` inbound).
+    pub override_port: Option<u16>,
+    /// TUN device options (`tun` inbound).
+    pub tun: Option<TunInboundConfig>,
 }
 
 impl Default for InboundConfig {
@@ -401,6 +489,10 @@ impl Default for InboundConfig {
             handshake_dest: None,
             inner_dest: None,
             users: Vec::new(),
+            network: Vec::new(),
+            override_address: None,
+            override_port: None,
+            tun: None,
         }
     }
 }
@@ -663,6 +755,48 @@ define_inbound_wire! {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TunInboundWire {
+    tag: String,
+    #[serde(flatten)]
+    tun: TunInboundConfig,
+    #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
+    inet4_address: Vec<String>,
+    #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
+    inet6_address: Vec<String>,
+}
+
+define_inbound_wire! {
+    struct RedirectInboundWire {}
+}
+
+define_inbound_wire! {
+    struct TProxyInboundWire {
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deser_listable_strings"
+        )]
+        network: Vec<String>,
+    }
+}
+
+define_inbound_wire! {
+    struct DirectInboundWire {
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deser_listable_strings"
+        )]
+        network: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_address: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_port: Option<u16>,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum InboundWire {
     #[serde(rename = "mixed", alias = "socks", alias = "socks5", alias = "http")]
@@ -679,6 +813,14 @@ enum InboundWire {
     Snell(SnellInboundWire),
     #[serde(rename = "shadowtls", alias = "shadow-tls")]
     ShadowTls(ShadowTlsInboundWire),
+    #[serde(rename = "tun")]
+    Tun(Box<TunInboundWire>),
+    #[serde(rename = "redirect")]
+    Redirect(RedirectInboundWire),
+    #[serde(rename = "tproxy")]
+    TProxy(TProxyInboundWire),
+    #[serde(rename = "direct")]
+    Direct(DirectInboundWire),
 }
 
 fn is_true(v: &bool) -> bool {
@@ -865,6 +1007,31 @@ impl Serialize for InboundConfig {
                 inner_dest: self.inner_dest.clone(),
                 version: self.version,
             }),
+            InboundType::Tun => InboundWire::Tun(Box::new(TunInboundWire {
+                tag: self.name.clone(),
+                tun: self.tun.clone().unwrap_or_default(),
+                inet4_address: Vec::new(),
+                inet6_address: Vec::new(),
+            })),
+            InboundType::Redirect => InboundWire::Redirect(RedirectInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+            }),
+            InboundType::TProxy => InboundWire::TProxy(TProxyInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                network: self.network.clone(),
+            }),
+            InboundType::Direct => InboundWire::Direct(DirectInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                network: self.network.clone(),
+                override_address: self.override_address.clone(),
+                override_port: self.override_port,
+            }),
         };
         wire.serialize(serializer)
     }
@@ -947,6 +1114,38 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.version = w.version;
                 None
             }
+            InboundWire::Tun(mut w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Tun;
+                if w.tun.address.is_empty() {
+                    w.tun.address.extend(w.inet4_address);
+                    w.tun.address.extend(w.inet6_address);
+                }
+                cfg.tun = Some(w.tun);
+                None
+            }
+            InboundWire::Redirect(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Redirect;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                None
+            }
+            InboundWire::TProxy(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::TProxy;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.network = w.network;
+                None
+            }
+            InboundWire::Direct(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Direct;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.network = w.network;
+                cfg.override_address = w.override_address;
+                cfg.override_port = w.override_port;
+                None
+            }
         };
         cfg.tls = unpack_inbound_tls(tls);
         Ok(cfg)
@@ -977,6 +1176,10 @@ impl fmt::Debug for InboundConfig {
             .field("handshake_dest", &self.handshake_dest)
             .field("inner_dest", &self.inner_dest)
             .field("users", &self.users)
+            .field("network", &self.network)
+            .field("override_address", &self.override_address)
+            .field("override_port", &self.override_port)
+            .field("tun", &self.tun)
             .finish()
     }
 }
@@ -987,6 +1190,14 @@ impl InboundConfig {
             .trim()
             .parse::<SocketAddr>()
             .map_err(|_| format!("invalid listen address '{}'", self.listen))
+    }
+
+    pub fn allows_tcp(&self) -> bool {
+        self.network.is_empty() || self.network.iter().any(|n| n.eq_ignore_ascii_case("tcp"))
+    }
+
+    pub fn allows_udp(&self) -> bool {
+        self.network.is_empty() || self.network.iter().any(|n| n.eq_ignore_ascii_case("udp"))
     }
 
     /// Returns the effective user list: `self.users` if non-empty, otherwise a
@@ -1017,7 +1228,9 @@ impl InboundConfig {
         if self.name.trim().is_empty() {
             return Err("inbound name must not be empty".to_owned());
         }
-        self.listen_addr()?;
+        if self.kind != InboundType::Tun {
+            self.listen_addr()?;
+        }
 
         if let Some(transport) = &self.transport {
             if !matches!(self.kind, InboundType::VLess | InboundType::Trojan) {
@@ -1171,8 +1384,131 @@ impl InboundConfig {
                 }
                 Ok(())
             }
+            InboundType::Tun => {
+                let tun = self
+                    .tun
+                    .as_ref()
+                    .ok_or_else(|| format!("inbound '{}': tun requires tun options", self.name))?;
+                if let Some(ifname) = &tun.interface_name {
+                    let trimmed = ifname.trim();
+                    if trimmed.is_empty()
+                        || trimmed.len() > 15
+                        || !trimmed
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    {
+                        return Err(format!(
+                            "inbound '{}': invalid tun.interface_name '{}'",
+                            self.name, ifname
+                        ));
+                    }
+                }
+                if tun.mtu != 0 && !(68..=65535).contains(&tun.mtu) {
+                    return Err(format!(
+                        "inbound '{}': tun.mtu {} out of range 68..=65535",
+                        self.name, tun.mtu
+                    ));
+                }
+                if tun.address.is_empty() && tun.fd.is_none() {
+                    return Err(format!(
+                        "inbound '{}': tun requires at least one address or pre-opened fd",
+                        self.name
+                    ));
+                }
+                if let Some(fd) = tun.fd
+                    && fd < 0
+                {
+                    return Err(format!(
+                        "inbound '{}': tun.fd must be non-negative",
+                        self.name
+                    ));
+                }
+                for cidr in &tun.address {
+                    cidr.parse::<ipnet::IpNet>().map_err(|err| {
+                        format!(
+                            "inbound '{}': invalid tun.address '{}': {err}",
+                            self.name, cidr
+                        )
+                    })?;
+                }
+                for cidr in tun
+                    .route_address
+                    .iter()
+                    .chain(tun.route_exclude_address.iter())
+                {
+                    cidr.parse::<ipnet::IpNet>().map_err(|err| {
+                        format!(
+                            "inbound '{}': invalid tun route CIDR '{}': {err}",
+                            self.name, cidr
+                        )
+                    })?;
+                }
+                for dns in &tun.dns_address {
+                    dns.parse::<std::net::IpAddr>().map_err(|err| {
+                        format!(
+                            "inbound '{}': invalid tun.dns_address '{}': {err}",
+                            self.name, dns
+                        )
+                    })?;
+                }
+                if let Some(raw) = &tun.udp_timeout
+                    && crate::types::parse_duration_secs(raw)
+                        .filter(|&v| v > 0)
+                        .is_none()
+                {
+                    return Err(format!(
+                        "inbound '{}': tun.udp_timeout must be a positive duration",
+                        self.name
+                    ));
+                }
+                if let Some(stack) = &tun.stack
+                    && !matches!(
+                        stack.trim().to_ascii_lowercase().as_str(),
+                        "system" | "gvisor" | "mixed"
+                    )
+                {
+                    return Err(format!(
+                        "inbound '{}': unsupported tun.stack '{}'",
+                        self.name, stack
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::Redirect => Ok(()),
+            InboundType::TProxy => validate_inbound_network(&self.name, &self.network),
+            InboundType::Direct => {
+                validate_inbound_network(&self.name, &self.network)?;
+                if self.override_port == Some(0) {
+                    return Err(format!(
+                        "inbound '{}': direct override_port must be 1..=65535",
+                        self.name
+                    ));
+                }
+                if let Some(addr) = &self.override_address {
+                    let trimmed = addr.trim();
+                    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+                        return Err(format!(
+                            "inbound '{}': invalid direct override_address '{}'",
+                            self.name, addr
+                        ));
+                    }
+                }
+                Ok(())
+            }
         }
     }
+}
+
+fn validate_inbound_network(inbound_name: &str, network: &[String]) -> Result<(), String> {
+    for item in network {
+        if !matches!(item.trim().to_ascii_lowercase().as_str(), "tcp" | "udp") {
+            return Err(format!(
+                "inbound '{}': invalid network '{}'",
+                inbound_name, item
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn is_valid_uuid_str(raw: &str) -> bool {
@@ -1350,5 +1686,69 @@ mod tests {
         bad_ver.tls.min_version = Some("1.3".into());
         bad_ver.tls.max_version = Some("1.2".into());
         assert!(bad_ver.validate().is_err());
+    }
+
+    #[test]
+    fn tun_redirect_tproxy_direct_roundtrip_and_validation() {
+        let json = r#"{
+            "inbounds": [
+                {
+                    "tag": "tun-in",
+                    "type": "tun",
+                    "interface_name": "honk0",
+                    "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+                    "mtu": 1500,
+                    "auto_route": true,
+                    "udp_timeout": "5m"
+                },
+                {
+                    "tag": "redir-in",
+                    "type": "redirect",
+                    "listen": "127.0.0.1",
+                    "listen_port": 7892
+                },
+                {
+                    "tag": "tproxy-in",
+                    "type": "tproxy",
+                    "listen": "::",
+                    "listen_port": 7893,
+                    "network": "udp"
+                },
+                {
+                    "tag": "direct-in",
+                    "type": "direct",
+                    "listen": "127.0.0.1:5353",
+                    "network": ["tcp", "udp"],
+                    "override_address": "1.1.1.1",
+                    "override_port": 53
+                }
+            ]
+        }"#;
+        let cfg = crate::Config::from_json_str(json).expect("parse tun/transparent inbounds");
+        assert_eq!(cfg.inbounds.len(), 4);
+        assert_eq!(cfg.inbounds[0].kind, InboundType::Tun);
+        assert_eq!(cfg.inbounds[1].kind, InboundType::Redirect);
+        assert_eq!(cfg.inbounds[2].kind, InboundType::TProxy);
+        assert!(!cfg.inbounds[2].allows_tcp());
+        assert!(cfg.inbounds[2].allows_udp());
+        assert_eq!(cfg.inbounds[3].kind, InboundType::Direct);
+        assert_eq!(cfg.inbounds[3].override_address.as_deref(), Some("1.1.1.1"));
+        assert_eq!(cfg.inbounds[3].override_port, Some(53));
+        for ib in &cfg.inbounds {
+            ib.validate().expect("valid inbound");
+            let reparsed: InboundConfig =
+                serde_json::from_value(serde_json::to_value(ib).expect("serialize"))
+                    .expect("deserialize");
+            assert_eq!(&reparsed, ib);
+        }
+
+        // Reject invalid TUN CIDR & port-0 direct override.
+        let mut bad_tun = cfg.inbounds[0].clone();
+        bad_tun.tun.as_mut().unwrap().address = vec!["not-a-cidr".into()];
+        assert!(bad_tun.validate().is_err());
+
+        let mut bad_direct = cfg.inbounds[3].clone();
+        bad_direct.override_port = Some(0);
+        assert!(bad_direct.validate().is_err());
     }
 }

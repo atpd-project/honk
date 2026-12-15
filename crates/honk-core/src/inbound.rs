@@ -268,4 +268,12 @@ impl InboundRouter for CoreInboundRouter {
             }
         }
     }
+
+    fn handle_l3_icmp(&self, packet: &[u8]) -> Option<Vec<u8>> {
+        self.dns_service
+            .as_ref()?
+            .forwarder()
+            .fakeip_store()?
+            .build_icmp_echo_reply(packet)
+    }
 }

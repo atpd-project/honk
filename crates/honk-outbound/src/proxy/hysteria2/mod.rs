@@ -92,9 +92,13 @@ pub mod codec {
     pub use super::h3::{
         h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
     };
+    pub use super::salamander::Hy2UdpSocket;
     pub use super::wire::{
-        encode_udp_message, random_padding, read_varint_stream, skip_bytes, write_varint,
+        MAX_UDP_SIZE, RawUdpDatagram, encode_udp_message, plan_udp_message, random_padding,
+        read_varint_stream, skip_bytes, write_varint,
     };
+    pub use crate::quic::BrutalConfig;
+    pub use crate::quic::defrag::{Defragmenter, PacketPayload};
 }
 
 use h3::*;

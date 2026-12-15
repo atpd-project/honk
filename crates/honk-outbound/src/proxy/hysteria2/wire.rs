@@ -27,7 +27,7 @@ pub(super) const FRAME_TYPE_TCP_REQUEST: u64 = 0x401;
 pub(super) const MAX_ADDRESS_LENGTH: u64 = 2048;
 pub(super) const MAX_MESSAGE_LENGTH: u64 = 2048;
 pub(super) const MAX_PADDING_LENGTH: u64 = 4096;
-pub(super) const MAX_UDP_SIZE: usize = 4096;
+pub const MAX_UDP_SIZE: usize = 4096;
 
 /// Padding ranges (`protocol/padding.go:26-31`).
 pub(super) const AUTH_PADDING_MIN: usize = 256;
@@ -147,19 +147,53 @@ impl UdpInbound {
     }
 }
 
-/// Decode a UDP message datagram (`protocol/proxy.go:195-221`).
-pub(super) fn decode_udp_message(data: Bytes) -> Option<UdpInbound> {
+/// Parsed Hysteria2 UDP datagram with raw address text preserved for inbound dispatch.
+#[derive(Debug)]
+pub struct RawUdpDatagram {
+    pub session_id: u32,
+    pub packet_id: u16,
+    pub frag_id: u8,
+    pub frag_total: u8,
+    addr_range: Range<usize>,
+    payload_offset: usize,
+    data: Bytes,
+}
+
+impl RawUdpDatagram {
+    pub fn decode(data: Bytes) -> Option<Self> {
+        let (session_id, packet_id, frag_id, frag_total, start, end) = parse_udp_header(&data)?;
+        Some(Self {
+            session_id,
+            packet_id,
+            frag_id,
+            frag_total,
+            addr_range: start..end,
+            payload_offset: end,
+            data,
+        })
+    }
+
+    pub fn addr_str(&self) -> &str {
+        std::str::from_utf8(&self.data[self.addr_range.clone()]).unwrap_or("")
+    }
+
+    pub fn into_payload(mut self) -> Bytes {
+        bytes::Buf::advance(&mut self.data, self.payload_offset);
+        self.data
+    }
+}
+
+fn parse_udp_header(data: &[u8]) -> Option<(u32, u16, u8, u8, usize, usize)> {
     if data.len() < 9 {
         return None;
     }
-    let session_id = u32::from_be_bytes(data[0..4].try_into().expect("len checked"));
-    let packet_id = u16::from_be_bytes(data[4..6].try_into().expect("len checked"));
+    let session_id = u32::from_be_bytes(data[0..4].try_into().ok()?);
+    let packet_id = u16::from_be_bytes(data[4..6].try_into().ok()?);
     let frag_id = data[6];
     let frag_total = data[7];
     if frag_total == 0 || frag_id >= frag_total {
         return None;
     }
-    // Address vstring: QUIC varint length + bytes.
     let first = data[8];
     let len_len = 1usize << (first >> 6);
     if data.len() < 8 + len_len {
@@ -175,10 +209,16 @@ pub(super) fn decode_udp_message(data: Bytes) -> Option<UdpInbound> {
     let start = 8 + len_len;
     let addr_len = usize::try_from(addr_len).ok()?;
     let end = start.checked_add(addr_len)?;
-    // The upstream parser requires at least one payload byte after the address.
     if data.len() <= end {
         return None;
     }
+    std::str::from_utf8(&data[start..end]).ok()?;
+    Some((session_id, packet_id, frag_id, frag_total, start, end))
+}
+
+/// Decode a UDP message datagram (`protocol/proxy.go:195-221`).
+pub(super) fn decode_udp_message(data: Bytes) -> Option<UdpInbound> {
+    let (session_id, packet_id, frag_id, frag_total, start, end) = parse_udp_header(&data)?;
     let addr = std::str::from_utf8(&data[start..end]).ok()?;
     let peer = match addr.parse::<SocketAddr>() {
         Ok(peer) => UdpPeer::Ip(peer),
@@ -225,7 +265,7 @@ pub fn encode_udp_message(
 }
 
 /// Every fragment repeats the full header, including the address (`packet.go:87-116`).
-pub(super) fn plan_udp_message<'a>(
+pub fn plan_udp_message<'a>(
     session_id: u32,
     packet_id: u16,
     addr: &'a str,

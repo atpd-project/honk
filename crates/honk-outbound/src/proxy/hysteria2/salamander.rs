@@ -46,7 +46,7 @@ struct Obfuscation {
 /// Quinn socket with optional Salamander obfuscation and port hopping.
 /// Receive buffers still carry one datagram each; GSO changes only the send path.
 #[derive(Debug)]
-pub(super) struct Hy2UdpSocket {
+pub struct Hy2UdpSocket {
     socket: Arc<tokio::net::UdpSocket>,
     obfs: Option<Obfuscation>,
     hop: Option<Mutex<HopState>>,
@@ -91,6 +91,35 @@ impl Hy2UdpSocket {
             #[cfg(target_os = "linux")]
             batch,
         ))
+    }
+
+    /// Wrap a bound UDP socket for server-side QUIC with optional Salamander obfuscation.
+    pub fn wrap_bound(
+        socket: tokio::net::UdpSocket,
+        password: Option<&[u8]>,
+        mtu: u16,
+    ) -> io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
+        let ipv6 = socket.local_addr()?.is_ipv6();
+        #[cfg(target_os = "linux")]
+        let batch = match BatchIo::new(ipv6, false, mtu, password.is_some()) {
+            Ok(batch) => Some(batch),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "Hysteria2 server UDP batch I/O init failed; falling back to single-packet socket"
+                );
+                None
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = (ipv6, mtu);
+        Ok(Arc::new(Self::with_socket(
+            socket,
+            password.map(|p| Arc::new(Cipher::new(p))),
+            None,
+            #[cfg(target_os = "linux")]
+            batch,
+        )))
     }
 
     #[cfg(test)]

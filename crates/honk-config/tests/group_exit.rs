@@ -20,22 +20,27 @@ fn node_from_link(name: &str, link: &str) -> serde_json::Value {
 
 fn chain_node(name: &str, hops: &[&str]) -> serde_json::Value {
     serde_json::json!({
-        "name": name,
-        "protocol": "chain",
-        "address": "",
-        "port": 0,
+        "tag": name,
+        "type": "chain",
         "hops": hops
     })
 }
 
-fn config(nodes: Vec<serde_json::Value>, exit: &str) -> Config {
+fn config(mut nodes: Vec<serde_json::Value>, exit: &str) -> Config {
+    nodes.push(serde_json::json!({
+        "tag": "other",
+        "type": "selector",
+        "filters": ["name(front)"]
+    }));
+    nodes.push(serde_json::json!({
+        "tag": "proxy",
+        "type": "selector",
+        "filters": ["name(front)"],
+        "exit": exit
+    }));
     let raw = serde_json::json!({
-        "nodes": nodes,
-        "groups": [
-            { "name": "other", "filters": ["name(front)"], "policy": "selector" },
-            { "name": "proxy", "filters": ["name(front)"], "policy": "selector", "exit": exit }
-        ],
-        "routing": { "default_outbound": "proxy" }
+        "outbounds": nodes,
+        "route": { "final": "proxy" }
     })
     .to_string();
     let mut cfg = Config::from_json_str(&raw).unwrap();
@@ -108,7 +113,7 @@ fn structured_formats_carry_exit_only_when_set() {
     assert!(other.get("exit").is_none());
     let decoded: Group = serde_json::from_value(proxy).unwrap();
     assert_eq!(decoded.exit.as_deref(), Some("land"));
-    let decoded: Group = serde_json::from_str(r#"{"name":"proxy","exit":"land"}"#).unwrap();
+    let decoded: Group = serde_json::from_str(r#"{"tag":"proxy","exit":"land"}"#).unwrap();
     assert_eq!(decoded.exit.as_deref(), Some("land"));
 }
 
@@ -174,22 +179,22 @@ fn chain_member_plus_exit_is_capped_at_four_hops() {
 fn a_final_behind_an_exit_counts_toward_the_four_hops() {
     let check = |long_hops: &[&str]| {
         let raw = serde_json::json!({
-            "nodes": [
+            "outbounds": [
                 node_from_link("a", SOCKS),
                 node_from_link("b", SS),
                 node_from_link("c", "socks5://127.0.0.1:1081"),
                 node_from_link("d", "socks5://127.0.0.1:1082"),
                 node_from_link("land", TROJAN),
                 chain_node("long", long_hops),
+                {
+                    "tag": "proxy",
+                    "type": "selector",
+                    "filters": ["name(a)"],
+                    "final": "long",
+                    "exit": "land"
+                }
             ],
-            "groups": [{
-                "name": "proxy",
-                "filters": ["name(a)"],
-                "policy": "selector",
-                "final_outbound": "long",
-                "exit": "land"
-            }],
-            "routing": { "default_outbound": "proxy" }
+            "route": { "final": "proxy" }
         })
         .to_string();
         let partial = Config::from_json_str(&raw).unwrap();
@@ -215,28 +220,26 @@ fn a_hop_the_next_exit_repeats_counts_once() {
 
     let nested = |inner_exit: &str| {
         let raw = serde_json::json!({
-            "nodes": [
+            "outbounds": [
                 node_from_link("a", SOCKS),
                 node_from_link("b", SS),
                 node_from_link("c", "socks5://127.0.0.1:1081"),
                 node_from_link("land", TROJAN),
                 chain_node("front", &["a", "b", "c"]),
-            ],
-            "groups": [
                 {
-                    "name": "inner",
+                    "tag": "inner",
+                    "type": "selector",
                     "filters": ["name(front)"],
-                    "policy": "selector",
                     "exit": inner_exit
                 },
                 {
-                    "name": "proxy",
+                    "tag": "proxy",
+                    "type": "selector",
                     "groups": ["inner"],
-                    "policy": "selector",
                     "exit": "land"
                 }
             ],
-            "routing": { "default_outbound": "proxy" }
+            "route": { "final": "proxy" }
         })
         .to_string();
         let partial = Config::from_json_str(&raw).unwrap();

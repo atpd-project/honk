@@ -9,40 +9,34 @@ const BASE: &str = r#"{
         }
     },
     "dns": {
-        "upstream": [
-            { "name": "ads", "address": "1.1.1.1:53", "protocol": "udp" }
+        "servers": [
+            { "tag": "ads", "type": "udp", "server": "1.1.1.1", "server_port": 53 }
         ],
-        "routing": {
-            "request": {
-                "rules": [
-                    {
-                        "conditions": [
-                            { "type": "clash_mode", "not": true, "names": ["AllowAds"] },
-                            { "type": "qname", "matchers": [{ "suffix": "ads.example" }] }
-                        ],
-                        "action": "reject"
-                    },
-                    {
-                        "conditions": [
-                            { "type": "clash_mode", "names": ["Rule", "Google VPN"] }
-                        ],
-                        "action": { "upstream": "ads" }
-                    }
+        "rules": [
+            {
+                "conditions": [
+                    { "type": "clash_mode", "not": true, "names": ["AllowAds"] },
+                    { "type": "qname", "matchers": [{ "suffix": "ads.example" }] }
                 ],
-                "fallback": "as_is"
+                "action": "reject"
             },
-            "response": {
-                "rules": [],
-                "fallback": "accept"
+            {
+                "clash_mode": ["Rule", "Google VPN"],
+                "server": "ads"
             }
+        ],
+        "final": "as_is",
+        "response": {
+            "rules": [],
+            "fallback": "accept"
         }
     },
-    "routing": {
+    "route": {
         "rules": [
             { "name": "r1", "port": ["5228"], "clash_mode": ["Rule"], "outbound": "direct" },
             { "name": "r2", "clash_mode": ["GOOGLE VPN"], "not": { "clash_mode": ["AllowAds"] }, "outbound": "block" }
         ],
-        "default_outbound": "direct"
+        "final": "direct"
     }
 }"#;
 
@@ -103,8 +97,8 @@ fn clash_mode_references_and_declarations_are_validated() {
             "routing.rules[2]",
         ),
         (
-            r#""names": ["Rule", "Google VPN"]"#,
-            r#""names": ["Rule", "Work"]"#,
+            r#""clash_mode": ["Rule", "Google VPN"]"#,
+            r#""clash_mode": ["Rule", "Work"]"#,
             "unknown-clash-mode",
             "dns.routing.request.rules[2]",
         ),

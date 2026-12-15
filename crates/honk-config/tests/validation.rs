@@ -4,7 +4,7 @@ mod empty_subgroups {
     #[test]
     fn structured_configs_keep_the_assets_block() {
         let json = serde_json::json!({
-            "groups": [{ "name": "proxy", "policy": "urltest" }],
+            "outbounds": [{ "tag": "proxy", "type": "urltest" }],
             "assets": {
                 "route": "proxy",
                 "geodata": { "auto_update": true, "cron": "0 4 * * *", "checksum": false },
@@ -28,15 +28,15 @@ mod empty_subgroups {
         node.name = "edge".into();
         node.id = node.derive_id();
         let json = serde_json::json!({
-            "nodes": [serde_json::to_value(&node).unwrap()],
-            "subscriptions": [{ "name": "paid", "url": "https://example.test/sub" }],
-            "groups": [
-                { "name": "empty", "filters": ["group()"] },
-                { "name": "blank", "filters": [""] },
-                { "name": "nested", "groups": ["empty"] },
-                { "name": "late", "filters": ["subtag(paid)"] },
-                { "name": "sibling", "filters": ["group()", "name(edge)"], "final_outbound": "direct" }
-            ]
+            "outbounds": [
+                serde_json::to_value(&node).unwrap(),
+                { "tag": "empty", "type": "selector", "filters": ["group()"] },
+                { "tag": "blank", "type": "selector", "filters": [""] },
+                { "tag": "nested", "type": "selector", "groups": ["empty"] },
+                { "tag": "late", "type": "selector", "filters": ["subtag(paid)"] },
+                { "tag": "sibling", "type": "selector", "filters": ["group()", "name(edge)"], "final": "direct" }
+            ],
+            "subscriptions": [{ "name": "paid", "url": "https://example.test/sub" }]
         })
         .to_string();
         let config =
@@ -248,7 +248,7 @@ mod node_collection_admission {
     }
 
     #[test]
-    fn incompatible_vless_fields_report_once_without_changing_node_identity() {
+    fn incompatible_vless_fields_are_rejected_on_non_vless_nodes() {
         use honk_config::diagnostic::{DiagnosticSources, SettingPath};
         use honk_config::node::NodeSeed;
         use serde::de::DeserializeSeed as _;
@@ -256,17 +256,23 @@ mod node_collection_admission {
 
         let canonical = canonical_socks5_node();
         let base = serde_json::to_value(&canonical).unwrap();
-        for (fields, expected) in [
-            (json!({}), vec![]),
-            (json!({"packet_encoding": null, "multiplex": null}), vec![]),
-            (
-                json!({"packet_encoding": "auto", "multiplex": {"protocol": "off"}}),
-                vec![],
-            ),
-            (
-                json!({"packet_encoding": "xudp", "multiplex": {"protocol": "xray", "tcp": 8}, "tls": true}),
-                vec!["multiplex", "packet_encoding", "tls"],
-            ),
+
+        let mut diagnostics = Vec::new();
+        let node = NodeSeed {
+            diagnostics: &mut diagnostics,
+            source: DiagnosticSources::new(None).root(),
+            setting: SettingPath::new("outbounds").index(1),
+        }
+        .deserialize(base.clone())
+        .unwrap();
+        assert_eq!(node.id, canonical.id);
+        assert_eq!(node.outbound, canonical.outbound);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        for fields in [
+            json!({"packet_encoding": null, "multiplex": null}),
+            json!({"packet_encoding": "auto", "multiplex": {"protocol": "off"}}),
+            json!({"packet_encoding": "xudp", "multiplex": {"protocol": "xray", "tcp": 8}, "flow": "xtls-rprx-vision"}),
         ] {
             let mut input = base.clone();
             input
@@ -274,71 +280,44 @@ mod node_collection_admission {
                 .unwrap()
                 .extend(fields.as_object().unwrap().clone());
             let mut diagnostics = Vec::new();
-            let node = NodeSeed {
+            let result = NodeSeed {
                 diagnostics: &mut diagnostics,
                 source: DiagnosticSources::new(None).root(),
-                setting: SettingPath::new("nodes").index(1),
+                setting: SettingPath::new("outbounds").index(1),
             }
-            .deserialize(input)
-            .unwrap();
-            assert_eq!(node.id, canonical.id);
-            assert_eq!(node.outbound, canonical.outbound);
-            if expected.is_empty() {
-                assert!(diagnostics.is_empty(), "{diagnostics:?}");
-            } else {
-                assert_eq!(diagnostics.len(), 1);
-                let diagnostic = &diagnostics[0];
-                assert_eq!(diagnostic.code, "incompatible-node-fields");
-                assert_eq!(diagnostic.setting.to_string(), "nodes[1]");
-                assert!(!diagnostic.terminal);
-                let SafeValue::Fields(mut fields) = diagnostic.value.clone() else {
-                    panic!("discarded fields must be safe schema names");
-                };
-                fields.sort_unstable();
-                assert_eq!(fields, expected);
-            }
+            .deserialize(input);
+            assert!(result.is_err(), "{fields}");
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
         }
     }
 
     #[test]
-    fn incompatible_quic_mtu_discovery_fields_warn_only_for_present_claims() {
+    fn incompatible_quic_mtu_discovery_fields_are_rejected() {
         use honk_config::diagnostic::{DiagnosticSources, SettingPath};
         use honk_config::node::NodeSeed;
         use serde::de::DeserializeSeed as _;
         use serde_json::json;
 
-        let old = "hy2_disable_mtu_discovery";
-        let shared = "quic_disable_mtu_discovery";
-        for (link, fields) in [
-            (
-                "tuic://00000000-0000-4000-8000-000000000001:p@h:443",
-                vec![old],
-            ),
-            ("socks5://h:1080", vec![old, shared]),
+        let hy2_only = "hop_interval";
+        let quic_shared = "disable_mtu_discovery";
+        for link in [
+            "tuic://00000000-0000-4000-8000-000000000001:p@h:443",
+            "socks5://h:1080",
         ] {
             let node = Node::from_share_link(link).unwrap();
-            for claim in [Some(false), None] {
+            for claim in [Some(json!(false)), None] {
                 let mut input = serde_json::to_value(&node).unwrap();
-                input[old] = json!(claim);
-                input[shared] = json!(claim);
+                input[hy2_only] = claim.as_ref().map(|_| json!(10)).unwrap_or(json!(null));
+                input[quic_shared] = claim.clone().unwrap_or(json!(null));
                 let mut diagnostics = Vec::new();
-                let restored = NodeSeed {
+                let result = NodeSeed {
                     diagnostics: &mut diagnostics,
                     source: DiagnosticSources::new(None).root(),
-                    setting: SettingPath::new("nodes").index(1),
+                    setting: SettingPath::new("outbounds").index(1),
                 }
-                .deserialize(input)
-                .unwrap();
-                assert_eq!(restored, node);
-                if claim.is_some() {
-                    let [warning] = diagnostics.as_slice() else {
-                        panic!("{diagnostics:?}")
-                    };
-                    assert_eq!(warning.code, "incompatible-node-fields");
-                    assert_eq!(warning.value, SafeValue::Fields(fields.clone()));
-                } else {
-                    assert!(diagnostics.is_empty());
-                }
+                .deserialize(input);
+                assert!(result.is_err(), "{link} claim={claim:?}");
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
             }
         }
     }
@@ -386,7 +365,10 @@ mod node_collection_admission {
                 )
                 .unwrap_err();
                 assert_eq!(error.diagnostic.code, "invalid-config-value");
-                assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].multiplex");
+                assert_eq!(
+                    error.diagnostic.setting.to_string(),
+                    "outbounds[1].multiplex"
+                );
                 assert_eq!(error.diagnostic.entry_index, Some(1));
                 assert_eq!(error.diagnostic.severity, Severity::Error);
                 assert!(error.diagnostic.terminal);
@@ -403,13 +385,12 @@ mod node_collection_admission {
         for protocol in ["trojan", "vmess"] {
             for enabled in [false, true] {
                 let base: Node = serde_json::from_value(json!({
-                    "name": "endpoint",
-                    "protocol": protocol,
-                    "address": "192.0.2.10:443",
-                    "host": "192.0.2.10",
-                    "port": 443,
+                    "tag": "endpoint",
+                    "type": protocol,
+                    "server": "192.0.2.10",
+                    "server_port": 443,
                     "password": "00000000-0000-0000-0000-000000000001",
-                    "tls": enabled,
+                    "tls": { "enabled": enabled },
                 }))
                 .unwrap();
                 for (key, short_id, spider_x, valid) in [
@@ -430,23 +411,32 @@ mod node_collection_admission {
                     tls.reality_spider_x = spider_x.map(str::to_owned);
                     node.id = node.derive_id();
                     let config = config_with_node(node);
+                    let mut wire = serde_json::to_value(&config).unwrap();
+                    if !valid
+                        && let Some(reality) =
+                            wire["outbounds"][0]["tls"]["reality"].as_object_mut()
+                    {
+                        reality.insert("enabled".into(), json!(true));
+                    }
                     let mut diagnostics = Vec::new();
                     let loaded = Config::from_json_str_with_detailed_diagnostics(
-                        &serde_json::to_string(&config).unwrap(),
+                        &wire.to_string(),
                         &mut diagnostics,
                     );
                     if valid {
                         config.validate().unwrap();
                         loaded.unwrap().validate().unwrap();
                     } else {
-                        for error in [config.validate_detailed().unwrap_err(), loaded.unwrap_err()]
-                        {
+                        for (error, expected_setting) in [
+                            (
+                                config.validate_detailed().unwrap_err(),
+                                "nodes[1].reality_public_key",
+                            ),
+                            (loaded.unwrap_err(), "outbounds[1].reality_public_key"),
+                        ] {
                             assert_eq!(error.category, ErrorCategory::Validation);
                             assert_eq!(error.diagnostic.code, "invalid-config-value");
-                            assert_eq!(
-                                error.diagnostic.setting.to_string(),
-                                "nodes[1].reality_public_key"
-                            );
+                            assert_eq!(error.diagnostic.setting.to_string(), expected_setting);
                             assert_eq!(error.diagnostic.entry_index, Some(1));
                             assert!(error.diagnostic.terminal);
                         }
@@ -730,7 +720,7 @@ mod native_api {
             ("missing", false),
         ] {
             let config: Config = serde_json::from_value(serde_json::json!({
-                "groups": [{"name": "proxy"}],
+                "outbounds": [{"tag": "proxy", "type": "selector"}],
                 "experimental": {"native_api": {"geodata_download_detour": detour}},
             }))
             .unwrap();
@@ -780,7 +770,7 @@ mod routing_marks {
     fn reserved_marks_remain_invalid_after_structured_loading() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::from_json_str_with_detailed_diagnostics(
-            r#"{"routing":{"rules":[{"name":"r1","port":["443"],"outbound":"direct","mark":512}]}}"#,
+            r#"{"route":{"rules":[{"name":"r1","port":["443"],"outbound":"direct","mark":512}]}}"#,
             &mut Vec::new(),
         )
         .unwrap();
@@ -831,7 +821,7 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
         ("missing", false),
     ] {
         let config: Config = serde_json::from_value(serde_json::json!({
-            "groups": [{"name": "proxy"}],
+            "outbounds": [{"tag": "proxy", "type": "selector"}],
             "subscriptions": [{"name": "sub", "url": "https://example.test/sub", "download_detour": detour}],
         }))
         .unwrap();
@@ -866,7 +856,7 @@ fn subscription_entry_route_is_validated_as_download_detour() {
     let parse = |route: &str| {
         Config::from_json_str_with_detailed_diagnostics(
             &serde_json::json!({
-                "groups": [{ "name": "proxy", "policy": "urltest" }],
+                "outbounds": [{ "tag": "proxy", "type": "urltest" }],
                 "subscriptions": [{ "name": "own", "url": "https://example.test/sub", "download_detour": route }]
             })
             .to_string(),

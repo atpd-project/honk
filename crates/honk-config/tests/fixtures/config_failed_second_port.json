@@ -1,19 +1,16 @@
 {
-  "nodes": [
+  "outbounds": [
     {
-      "name": "first",
-      "protocol": "socks5",
-      "address": "example.test:1080",
-      "host": "example.test",
-      "port": 1080,
-      "sni": "ignored.example"
+      "tag": "first",
+      "type": "socks",
+      "server": "example.test",
+      "server_port": 1080
     },
     {
-      "name": "second",
-      "protocol": "socks5",
-      "address": "example.test:1080",
-      "host": "example.test",
-      "port": "private-port"
+      "tag": "second",
+      "type": "socks",
+      "server": "example.test",
+      "server_port": "private-port"
     }
   ]
 }

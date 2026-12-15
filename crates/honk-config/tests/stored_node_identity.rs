@@ -14,8 +14,10 @@ fn group_members_follow_a_node_to_its_rederived_id() {
     let mut value = serde_json::to_value(&node).unwrap();
     value["id"] = serde_json::json!(stale);
     let source = serde_json::json!({
-        "nodes": [value],
-        "groups": [{"name": "pool", "nodes": [stale]}],
+        "outbounds": [
+            value,
+            {"tag": "pool", "type": "selector", "outbounds": [stale]},
+        ],
     })
     .to_string();
 
@@ -41,8 +43,11 @@ fn group_member_is_not_redirected_by_a_stale_duplicate_of_a_live_id() {
     let mut stale_value = serde_json::to_value(&stale).unwrap();
     stale_value["id"] = serde_json::json!(holder.id);
     let source = serde_json::json!({
-        "nodes": [serde_json::to_value(&holder).unwrap(), stale_value],
-        "groups": [{"name": "pool", "nodes": [holder.id]}],
+        "outbounds": [
+            serde_json::to_value(&holder).unwrap(),
+            stale_value,
+            {"tag": "pool", "type": "selector", "outbounds": [holder.id]},
+        ],
     })
     .to_string();
 

@@ -35,12 +35,12 @@ fn standalone_serde_reports_once_and_redacts_success_and_failure() {
             output.0.lock().clear();
             let mut input = fixture.clone();
             if valid {
-                input.as_object_mut().unwrap().remove("tls_alpn");
+                input.as_object_mut().unwrap().remove("tls");
             }
             let result = serde_json::from_value::<honk_config::node::Node>(input.clone());
             assert_eq!(result.is_ok(), valid);
             let log = String::from_utf8(output.0.lock().clone()).unwrap();
-            assert_eq!(log.lines().count(), 1, "{log}");
+            assert!(log.is_empty(), "{log}");
             assert!(!log.contains("secret"), "{log}");
             if let Err(error) = result {
                 assert!(!error.to_string().contains("secret"));
@@ -50,16 +50,12 @@ fn standalone_serde_reports_once_and_redacts_success_and_failure() {
             let result = honk_config::node::NodeSeed {
                 diagnostics: &mut diagnostics,
                 source: honk_config::diagnostic::DiagnosticSources::new(None).root(),
-                setting: honk_config::diagnostic::SettingPath::new("nodes").index(1),
+                setting: honk_config::diagnostic::SettingPath::new("outbounds").index(1),
             }
             .deserialize(input);
             assert_eq!(result.is_ok(), valid);
             assert!(output.0.lock().is_empty());
-            assert_eq!(diagnostics.len(), 1);
-            assert_eq!(
-                diagnostics[0].value,
-                honk_config::diagnostic::SafeValue::Fields(vec!["sni"])
-            );
+            assert!(diagnostics.is_empty());
             assert!(!format!("{diagnostics:?}").contains("secret"));
         }
     });

@@ -35,30 +35,97 @@ pub const BLOCK_NODE_ID: uuid::Uuid = uuid::Uuid::from_u128(0x00000000_0000_4000
 pub const PRECONNECT_NODE_COUNT_AUTO: usize = usize::MAX;
 
 /// Main honk configuration.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Config {
-    #[serde(default)]
     pub global: GlobalConfig,
-    #[serde(default)]
     pub dns: DnsConfig,
-    #[serde(default)]
     pub routing: RoutingConfig,
-    #[serde(default)]
     pub nodes: Vec<Node>,
-    #[serde(default)]
     pub groups: Vec<Group>,
-    #[serde(default)]
     pub subscriptions: Vec<Subscription>,
-    #[serde(default)]
     pub experimental: ExperimentalConfig,
-    #[serde(default)]
     pub assets: crate::assets::AssetsConfig,
-    #[serde(default)]
     pub tailscales: Vec<TailscaleConfig>,
-    #[serde(default)]
     pub inbounds: Vec<crate::inbound::InboundConfig>,
-    #[serde(default)]
     pub endpoints: Vec<crate::endpoint::EndpointConfig>,
+}
+
+#[derive(Serialize)]
+struct WireLog<'a> {
+    level: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    output: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireOutboundItem<'a> {
+    Node(&'a Node),
+    Group(&'a Group),
+}
+
+#[derive(Serialize)]
+struct WireTailscaleEndpoint<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    tailscale: &'a TailscaleConfig,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireEndpointItem<'a> {
+    Endpoint(&'a crate::endpoint::EndpointConfig),
+    Tailscale(WireTailscaleEndpoint<'a>),
+}
+
+impl Serialize for Config {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct WireConfig<'a> {
+            log: WireLog<'a>,
+            global: &'a GlobalConfig,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            inbounds: &'a Vec<crate::inbound::InboundConfig>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            outbounds: Vec<WireOutboundItem<'a>>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            endpoints: Vec<WireEndpointItem<'a>>,
+            route: &'a RoutingConfig,
+            dns: &'a DnsConfig,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            subscriptions: &'a Vec<Subscription>,
+            assets: &'a crate::assets::AssetsConfig,
+            experimental: &'a ExperimentalConfig,
+        }
+        let mut outbounds = Vec::with_capacity(self.nodes.len() + self.groups.len());
+        outbounds.extend(self.nodes.iter().map(WireOutboundItem::Node));
+        outbounds.extend(self.groups.iter().map(WireOutboundItem::Group));
+        let mut endpoints = Vec::with_capacity(self.endpoints.len() + self.tailscales.len());
+        endpoints.extend(self.endpoints.iter().map(WireEndpointItem::Endpoint));
+        endpoints.extend(self.tailscales.iter().map(|ts| {
+            WireEndpointItem::Tailscale(WireTailscaleEndpoint {
+                kind: "tailscale",
+                tailscale: ts,
+            })
+        }));
+        WireConfig {
+            log: WireLog {
+                level: &self.global.log_level,
+                output: &self.global.log_file,
+            },
+            global: &self.global,
+            inbounds: &self.inbounds,
+            outbounds,
+            endpoints,
+            route: &self.routing,
+            dns: &self.dns,
+            subscriptions: &self.subscriptions,
+            assets: &self.assets,
+            experimental: &self.experimental,
+        }
+        .serialize(serializer)
+    }
 }
 
 /// Global configuration matching dae `global { ... }` section.
@@ -1831,11 +1898,6 @@ pub(crate) fn parse_json_str_detailed(
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: SourceRef,
 ) -> Result<Config, DetailedConfigError> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(content)
-        && crate::sing_box_json::is_sing_box_root(&value)
-    {
-        return parse_json_value_detailed(value, diagnostics, source);
-    }
     parse_json_str_direct(content, diagnostics, source)
 }
 
@@ -1844,19 +1906,6 @@ pub(crate) fn parse_json_value_detailed(
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: SourceRef,
 ) -> Result<Config, DetailedConfigError> {
-    let value = if crate::sing_box_json::is_sing_box_root(&value) {
-        crate::sing_box_json::translate_root(value).map_err(|msg| {
-            DetailedConfigError::new(
-                ErrorCategory::Parse,
-                "invalid-sing-box-json",
-                source.clone(),
-                SettingPath::new("config"),
-                msg,
-            )
-        })?
-    } else {
-        value
-    };
     let canonical_present = value
         .get("global")
         .and_then(|g| g.as_object())
@@ -1969,34 +2018,19 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
     let mut field_seen = false;
     for segment in segments {
         match segment {
-            Segment::Seq { index } if matches!(root, "nodes" | "groups" | "subscriptions") => {
+            Segment::Seq { index }
+                if matches!(
+                    root,
+                    "outbounds" | "inbounds" | "endpoints" | "subscriptions"
+                ) =>
+            {
                 let index = index + 1;
                 setting = setting.index(index);
                 entry_index.get_or_insert(index);
             }
             Segment::Map { key } if !field_seen => {
                 let field = match root {
-                    "nodes" if entry_index.is_some() => node_schema_field(key),
-                    "groups" if entry_index.is_some() => [
-                        "id",
-                        "name",
-                        "icon",
-                        "policy",
-                        "nodes",
-                        "filters",
-                        "groups",
-                        "default",
-                        "final_outbound",
-                        "exit",
-                        "check_url",
-                        "check_interval",
-                        "tolerance",
-                        "idle_timeout",
-                        "interrupt_connections",
-                        "created_at",
-                    ]
-                    .into_iter()
-                    .find(|field| field == key),
+                    "outbounds" if entry_index.is_some() => outbound_schema_field(key),
                     "subscriptions" if entry_index.is_some() => [
                         "id",
                         "name",
@@ -2014,6 +2048,9 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
                     ]
                     .into_iter()
                     .find(|field| field == key),
+                    "log" => ["level", "output", "disabled"]
+                        .into_iter()
+                        .find(|field| field == key),
                     "global" => [
                         "tproxy_port",
                         "tproxy_mark",
@@ -2081,91 +2118,97 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
     (setting, entry_index)
 }
 
-fn node_schema_field(field: &str) -> Option<&'static str> {
+fn outbound_schema_field(field: &str) -> Option<&'static str> {
     Some(match field {
         "id" => "id",
-        "name" => "name",
-        "address" => "address",
-        "host" => "host",
-        "port" => "port",
-        "protocol" => "protocol",
-        "username" => "username",
+        "type" => "type",
+        "tag" => "tag",
+        "server" => "server",
+        "server_port" => "server_port",
+        "method" => "method",
         "password" => "password",
-        "socks_version" => "socks_version",
+        "username" => "username",
+        "version" => "version",
+        "plugin" => "plugin",
+        "plugin_opts" => "plugin_opts",
+        "uuid" => "uuid",
+        "security" => "security",
         "encryption" => "encryption",
+        "flow" => "flow",
         "vless_mode" => "vless_mode",
         "packet_encoding" => "packet_encoding",
         "udp_over_tcp" => "udp_over_tcp",
         "multiplex" => "multiplex",
-        "trojan_ss_method" => "trojan_ss_method",
-        "trojan_ss_password" => "trojan_ss_password",
-        "plugin" => "plugin",
-        "plugin_opts" => "plugin_opts",
+        "network" => "network",
+        "ss_opts" => "ss_opts",
         "transport" => "transport",
         "tls" => "tls",
-        "sni" => "sni",
-        "tls_alpn" => "tls_alpn",
-        "skip_cert_verify" => "skip_cert_verify",
-        "ech_enabled" => "ech_enabled",
-        "ech_config" => "ech_config",
-        "ech_config_path" => "ech_config_path",
-        "reality_public_key" => "reality_public_key",
-        "reality_short_id" => "reality_short_id",
-        "reality_spider_x" => "reality_spider_x",
-        "reality_mldsa65_verify" => "reality_mldsa65_verify",
-        "reality_cipher_suites" => "reality_cipher_suites",
-        "flow" => "flow",
-        "network" => "network",
-        "ws_path" => "ws_path",
-        "ws_host" => "ws_host",
-        "ws_headers" => "ws_headers",
-        "ws_max_early_data" => "ws_max_early_data",
-        "ws_early_data_header" => "ws_early_data_header",
-        "grpc_service" => "grpc_service",
-        "hy2_auth" => "hy2_auth",
-        "hy2_obfs" => "hy2_obfs",
-        "hy2_up_mbps" => "hy2_up_mbps",
-        "hy2_down_mbps" => "hy2_down_mbps",
-        "hy2_port_hopping" => "hy2_port_hopping",
-        "hy2_hop_interval" => "hy2_hop_interval",
-        "hy2_hop_interval_max" => "hy2_hop_interval_max",
-        "tls_pin_sha256" => "tls_pin_sha256",
-        "hy2_init_stream_recv_window" => "hy2_init_stream_recv_window",
-        "hy2_init_conn_recv_window" => "hy2_init_conn_recv_window",
-        "hy2_disable_mtu_discovery" => "hy2_disable_mtu_discovery",
-        "quic_disable_mtu_discovery" => "quic_disable_mtu_discovery",
-        "quic_mtu" => "quic_mtu",
-        "tuic_uuid" => "tuic_uuid",
-        "tuic_password" => "tuic_password",
-        "tuic_congestion" => "tuic_congestion",
-        "tuic_alpn" => "tuic_alpn",
-        "tuic_udp_relay_mode" => "tuic_udp_relay_mode",
-        "tuic_zero_rtt" => "tuic_zero_rtt",
-        "tuic_heartbeat_interval" => "tuic_heartbeat_interval",
-        "tuic_init_stream_recv_window" => "tuic_init_stream_recv_window",
-        "tuic_init_conn_recv_window" => "tuic_init_conn_recv_window",
-        "anytls_password" => "anytls_password",
-        "anytls_min_idle_session" => "anytls_min_idle_session",
-        "anytls_idle_session_check_interval" => "anytls_idle_session_check_interval",
-        "anytls_idle_session_timeout" => "anytls_idle_session_timeout",
-        "anytls_padding_scheme" => "anytls_padding_scheme",
-        "anytls_disable_reuse" => "anytls_disable_reuse",
-        "masque_local_address" => "masque_local_address",
-        "masque_path" => "masque_path",
-        "masque_headers" => "masque_headers",
-        "masque_version" => "masque_version",
-        "masque_disable_version_fallback" => "masque_disable_version_fallback",
-        "masque_mtu" => "masque_mtu",
-        "masque_congestion" => "masque_congestion",
-        "masque_warp" => "masque_warp",
-        "masque_private_key" => "masque_private_key",
-        "masque_peer_public_key" => "masque_peer_public_key",
+        "obfs" => "obfs",
+        "up_mbps" => "up_mbps",
+        "down_mbps" => "down_mbps",
+        "server_ports" => "server_ports",
+        "hop_interval" => "hop_interval",
+        "hop_interval_max" => "hop_interval_max",
+        "congestion_control" => "congestion_control",
+        "udp_relay_mode" => "udp_relay_mode",
+        "udp_over_stream" => "udp_over_stream",
+        "zero_rtt_handshake" => "zero_rtt_handshake",
+        "heartbeat" => "heartbeat",
+        "initial_stream_receive_window" => "initial_stream_receive_window",
+        "initial_connection_receive_window" => "initial_connection_receive_window",
+        "initial_packet_size" => "initial_packet_size",
+        "disable_mtu_discovery" => "disable_mtu_discovery",
+        "min_idle_session" => "min_idle_session",
+        "idle_session_check_interval" => "idle_session_check_interval",
+        "idle_session_timeout" => "idle_session_timeout",
+        "padding_scheme" => "padding_scheme",
+        "disable_reuse" => "disable_reuse",
+        "psk" => "psk",
+        "cipher" => "cipher",
+        "userkey" => "userkey",
+        "mode" => "mode",
+        "reuse" => "reuse",
+        "obfs_opts" => "obfs_opts",
+        "quic_proxy" => "quic_proxy",
+        "headers" => "headers",
+        "extra_headers" => "extra_headers",
+        "http_version" => "http_version",
+        "resolve_hostname" => "resolve_hostname",
+        "insecure_concurrency" => "insecure_concurrency",
+        "padding" => "padding",
+        "strict_mode" => "strict_mode",
+        "private_key" => "private_key",
+        "public_key" => "public_key",
+        "peer_public_key" => "peer_public_key",
+        "pre_shared_key" => "pre_shared_key",
+        "local_address" => "local_address",
+        "address" => "address",
+        "reserved" => "reserved",
+        "persistent_keepalive_interval" => "persistent_keepalive_interval",
+        "peers" => "peers",
+        "uri" => "uri",
+        "path" => "path",
+        "disable_version_fallback" => "disable_version_fallback",
+        "warp" => "warp",
+        "hops" => "hops",
         "mark" => "mark",
         "tags" => "tags",
         "subscription_id" => "subscription_id",
         "group_id" => "group_id",
         "created_at" => "created_at",
         "updated_at" => "updated_at",
+        "outbounds" => "outbounds",
+        "filters" => "filters",
+        "groups" => "groups",
+        "default" => "default",
+        "final" => "final",
+        "exit" => "exit",
+        "url" => "url",
+        "interval" => "interval",
+        "tolerance" => "tolerance",
+        "idle_timeout" => "idle_timeout",
+        "interrupt_exist_connections" => "interrupt_exist_connections",
+        "icon" => "icon",
         _ => return None,
     })
 }
@@ -2272,12 +2315,12 @@ mod builtin_nodes_tests {
         let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
         std::fs::write(
             file.path(),
-            r#"{"groups":[{"name":"proxy","policy":"honk"}]}"#,
+            r#"{"outbounds":[{"type":"honk","tag":"proxy"}]}"#,
         )
         .unwrap();
         let error = Config::from_file(file.path().to_str().unwrap()).unwrap_err();
         assert!(matches!(error, crate::ConfigError::Parse(_)));
-        assert!(error.to_string().contains("groups[1].policy"), "{error}");
+        assert!(error.to_string().contains("outbounds"), "{error}");
     }
 
     #[test]

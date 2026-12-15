@@ -12,32 +12,37 @@ pub fn default_control_url() -> String {
     DEFAULT_TAILSCALE_CONTROL_URL.to_owned()
 }
 
-/// A single configured pure-Rust Tailscale instance (`tailscale { <name> { ... } }`).
+/// A single configured pure-Rust Tailscale instance (`"endpoints"` entry with `"type": "tailscale"`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TailscaleConfig {
+    #[serde(rename = "tag")]
     pub name: String,
     #[serde(default = "default_control_url")]
     pub control_url: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_key: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub ephemeral: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detour: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub accept_routes: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_node: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub advertise_exit_node: bool,
-    #[serde(default, with = "serde_ipnets")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "serde_ipnets")]
     pub advertise_routes: Vec<ipnet::IpNet>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advertise_tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "uuid::Uuid::is_nil")]
     pub id: uuid::Uuid,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl std::fmt::Debug for TailscaleConfig {
@@ -215,18 +220,20 @@ mod tests {
 
     #[test]
     fn debug_output_redacts_auth_key() {
-        let cfg =
-            Config::from_json_str(r#"{"tailscales":[{"name":"ts0","auth_key":"tskey-secret"}]}"#)
-                .expect("parse tailscale config");
+        let cfg = Config::from_json_str(
+            r#"{"endpoints":[{"type":"tailscale","tag":"ts0","auth_key":"tskey-secret"}]}"#,
+        )
+        .expect("parse tailscale config");
         let shown = format!("{:?}", cfg.tailscales[0]);
         assert!(!shown.contains("tskey-secret"), "{shown}");
     }
 
     #[test]
     fn builtin_tailscale_node_passes_runtime_admission() {
-        let mut cfg =
-            Config::from_json_str(r#"{"tailscales":[{"name":"ts0","auth_key":"tskey-x"}]}"#)
-                .expect("parse tailscale config");
+        let mut cfg = Config::from_json_str(
+            r#"{"endpoints":[{"type":"tailscale","tag":"ts0","auth_key":"tskey-x"}]}"#,
+        )
+        .expect("parse tailscale config");
         cfg.ensure_builtin_nodes();
         crate::node::validate_node_collection(&cfg.nodes)
             .expect("the runtime registry admits configured tailscale instances");
@@ -235,8 +242,9 @@ mod tests {
     #[test]
     fn parses_tailscale_section_and_dns_scheme() {
         let input = r#"{
-            "tailscales": [{
-                "name": "ts-home",
+            "endpoints": [{
+                "type": "tailscale",
+                "tag": "ts-home",
                 "control_url": "https://controlplane.tailscale.com",
                 "auth_key": "tskey-auth-123",
                 "hostname": "honk-router",
@@ -245,17 +253,12 @@ mod tests {
                 "detour": "direct"
             }],
             "dns": {
-                "upstream": [{
-                    "name": "ts",
-                    "address": "ts-home",
-                    "protocol": "tailscale"
+                "servers": [{
+                    "tag": "ts",
+                    "type": "tailscale",
+                    "server": "ts-home"
                 }],
-                "routing": {
-                    "request": {
-                        "rules": [],
-                        "fallback": { "upstream": "ts" }
-                    }
-                }
+                "final": "ts"
             }
         }"#;
         let cfg = Config::from_json_str(input).expect("parse tailscale config");
@@ -278,21 +281,16 @@ mod tests {
     #[test]
     fn rejects_tailscale_name_collision_and_unknown_dns_target() {
         let collision = r#"{
-            "nodes": [{ "name": "ts-home", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }],
-            "tailscales": [{ "name": "ts-home", "auth_key": "tskey-auth-123" }]
+            "outbounds": [{ "tag": "ts-home", "type": "socks", "server": "127.0.0.1", "server_port": 1080 }],
+            "endpoints": [{ "type": "tailscale", "tag": "ts-home", "auth_key": "tskey-auth-123" }]
         }"#;
         let cfg = Config::from_json_str(collision).unwrap();
         assert!(cfg.validate().is_err());
 
         let unknown_dns = r#"{
             "dns": {
-                "upstream": [{ "name": "ts", "address": "missing", "protocol": "tailscale" }],
-                "routing": {
-                    "request": {
-                        "rules": [],
-                        "fallback": { "upstream": "ts" }
-                    }
-                }
+                "servers": [{ "tag": "ts", "type": "tailscale", "server": "missing" }],
+                "final": "ts"
             }
         }"#;
         let cfg2 = Config::from_json_str(unknown_dns).unwrap();
@@ -302,8 +300,9 @@ mod tests {
     #[test]
     fn parses_and_validates_exit_node_and_advertised_routes() {
         let input = r#"{
-            "tailscales": [{
-                "name": "ts-home",
+            "endpoints": [{
+                "type": "tailscale",
+                "tag": "ts-home",
                 "exit_node": "exit-jp",
                 "advertise_routes": ["192.168.10.0/24", "fd00:10::/64"]
             }]
@@ -321,8 +320,9 @@ mod tests {
         );
 
         let both = r#"{
-            "tailscales": [{
-                "name": "ts-home",
+            "endpoints": [{
+                "type": "tailscale",
+                "tag": "ts-home",
                 "exit_node": "exit-jp",
                 "advertise_exit_node": true
             }]
@@ -331,8 +331,9 @@ mod tests {
         assert!(err.to_string().contains("advertise_exit_node"), "{err}");
 
         let bad_default = r#"{
-            "tailscales": [{
-                "name": "ts-home",
+            "endpoints": [{
+                "type": "tailscale",
+                "tag": "ts-home",
                 "advertise_routes": ["0.0.0.0/0"]
             }]
         }"#;
@@ -344,8 +345,9 @@ mod tests {
         );
 
         let bad_cidr = r#"{
-            "tailscales": [{
-                "name": "ts-home",
+            "endpoints": [{
+                "type": "tailscale",
+                "tag": "ts-home",
                 "advertise_routes": ["not-a-cidr"]
             }]
         }"#;
@@ -355,8 +357,9 @@ mod tests {
     #[test]
     fn parses_and_validates_advertise_tags() {
         let input = r#"{
-            "tailscales": [{
-                "name": "ts-home",
+            "endpoints": [{
+                "type": "tailscale",
+                "tag": "ts-home",
                 "advertise_tags": ["tag:router", "tag:exit-jp"]
             }]
         }"#;
@@ -369,7 +372,7 @@ mod tests {
 
         for invalid in ["missing-prefix", "tag:", "tag:bad/slash", "tag:has space"] {
             let bad = format!(
-                r#"{{"tailscales":[{{"name":"ts-home","advertise_tags":["{invalid}"]}}]}}"#
+                r#"{{"endpoints":[{{"type":"tailscale","tag":"ts-home","advertise_tags":["{invalid}"]}}]}}"#
             );
             assert!(
                 Config::from_json_str(&bad).unwrap().validate().is_err(),
@@ -380,9 +383,10 @@ mod tests {
 
     #[test]
     fn structured_configs_derive_distinct_tailscale_ids() {
-        let mut cfg =
-            crate::Config::from_json_str(r#"{"tailscales":[{"name":"ts0"},{"name":"ts1"}]}"#)
-                .expect("parse json config");
+        let mut cfg = crate::Config::from_json_str(
+            r#"{"endpoints":[{"type":"tailscale","tag":"ts0"},{"type":"tailscale","tag":"ts1"}]}"#,
+        )
+        .expect("parse json config");
         let [ts0, ts1] = &cfg.tailscales[..] else {
             panic!("two instances");
         };

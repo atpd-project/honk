@@ -107,7 +107,7 @@ fn api_warning_survives_later_structured_node_failure() {
             "external_controller": "0.0.0.0:9090"
         }
     },
-    "nodes": [{}]
+    "outbounds": [{}]
 }"#;
     let mut diagnostics = Vec::new();
     assert!(Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics).is_err());

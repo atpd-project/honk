@@ -591,7 +591,7 @@ impl MultiplexOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TrojanShadowsocksConfig {
     pub method: String,
     pub password: String,

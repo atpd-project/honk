@@ -1,167 +1,133 @@
 use honk_config::Config;
 
+fn legacy_dns_validation_fixture(name: &str) -> Config {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/dns-validation")
+        .join(name);
+    let source = std::fs::read_to_string(&path).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&source).unwrap();
+    let dns = value.get("dns").unwrap();
+    let mut config = Config::default();
+    config.dns.upstream = serde_json::from_value(dns.get("upstream").cloned().unwrap()).unwrap();
+    config.dns.routing = serde_json::from_value(dns.get("routing").cloned().unwrap()).unwrap();
+    config
+}
+
 fn dns_validation_fixture(name: &str) -> Config {
     let json = match name {
         "request-rule-missing.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "default", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": {
-                        "rules": [{
-                            "conditions": [{ "type": "qname", "matchers": [{ "full": "example.com" }] }],
-                            "action": { "upstream": "missing" }
-                        }],
-                        "fallback": { "upstream": "default" }
-                    }
-                }
+                "servers": [{ "tag": "default", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [{ "domain": ["example.com"], "server": "missing" }],
+                "final": "default"
             }
         })
         .to_string(),
         "request-fallback-missing.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "default", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": {
-                        "rules": [{
-                            "conditions": [{ "type": "qname", "matchers": [{ "full": "example.com" }] }],
-                            "action": { "upstream": "default" }
-                        }],
-                        "fallback": { "upstream": "missing" }
-                    }
-                }
+                "servers": [{ "tag": "default", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [{ "domain": ["example.com"], "server": "default" }],
+                "final": "missing"
             }
         })
         .to_string(),
         "explicit-only-alidns-catchall.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "alidns", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": {
-                        "rules": [{
-                            "conditions": [{ "type": "qname", "matchers": [{ "suffix": "." }] }],
-                            "action": { "upstream": "alidns" }
-                        }],
-                        "fallback": { "upstream": "default" }
-                    }
-                }
+                "servers": [{ "tag": "alidns", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [{ "domain_suffix": ["."], "server": "alidns" }],
+                "final": "default"
             }
         })
         .to_string(),
         "explicit-only-alidns.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "alidns", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": {
-                        "rules": [],
-                        "fallback": { "upstream": "default" }
-                    }
-                }
+                "servers": [{ "tag": "alidns", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [],
+                "final": "default"
             }
         })
         .to_string(),
         "response-rule-missing.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "default", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": { "rules": [], "fallback": { "upstream": "default" } },
-                    "response": {
-                        "rules": [{
-                            "conditions": [{ "type": "ip", "cidrs": ["192.0.2.0/24"] }],
-                            "action": { "upstream": "missing" }
-                        }],
-                        "fallback": "accept"
-                    }
+                "servers": [{ "tag": "default", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [],
+                "final": "default",
+                "response": {
+                    "rules": [{
+                        "conditions": [{ "type": "ip", "cidrs": ["192.0.2.0/24"] }],
+                        "action": { "upstream": "missing" }
+                    }],
+                    "fallback": "accept"
                 }
             }
         })
         .to_string(),
         "response-fallback-missing.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "default", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": { "rules": [], "fallback": { "upstream": "default" } },
-                    "response": { "rules": [], "fallback": { "upstream": "missing" } }
-                }
+                "servers": [{ "tag": "default", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [],
+                "final": "default",
+                "response": { "rules": [], "fallback": { "upstream": "missing" } }
             }
         })
         .to_string(),
         "dae-uppercase-request-mismatch.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "AliDNS", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": {
-                        "rules": [{
-                            "conditions": [{ "type": "qname", "matchers": [{ "full": "example.com" }] }],
-                            "action": { "upstream": "alidns" }
-                        }],
-                        "fallback": { "upstream": "AliDNS" }
-                    }
-                }
+                "servers": [{ "tag": "AliDNS", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [{ "domain": ["example.com"], "server": "alidns" }],
+                "final": "AliDNS"
             }
         })
         .to_string(),
         "dae-uppercase-response-mismatch.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "AliDNS", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": { "rules": [], "fallback": { "upstream": "AliDNS" } },
-                    "response": {
-                        "rules": [{
-                            "conditions": [{ "type": "ip", "cidrs": ["192.0.2.0/24"] }],
-                            "action": { "upstream": "alidns" }
-                        }],
-                        "fallback": "accept"
-                    }
+                "servers": [{ "tag": "AliDNS", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [],
+                "final": "AliDNS",
+                "response": {
+                    "rules": [{
+                        "conditions": [{ "type": "ip", "cidrs": ["192.0.2.0/24"] }],
+                        "action": { "upstream": "alidns" }
+                    }],
+                    "fallback": "accept"
                 }
             }
         })
         .to_string(),
         "dae-lowercase-declaration.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "alidns", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": {
-                        "rules": [{
-                            "conditions": [{ "type": "qname", "matchers": [{ "full": "example.com" }] }],
-                            "action": { "upstream": "alidns" }
-                        }],
-                        "fallback": { "upstream": "alidns" }
-                    }
-                }
+                "servers": [{ "tag": "alidns", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [{ "domain": ["example.com"], "server": "alidns" }],
+                "final": "alidns"
             }
         })
         .to_string(),
         "empty-terminal-fallback.dae" => serde_json::json!({
             "dns": {
-                "upstream": [],
-                "routing": { "request": { "rules": [], "fallback": "reject" } }
+                "servers": [],
+                "rules": [],
+                "final": "reject"
             }
         })
         .to_string(),
         "empty-asis-fallback.dae" => serde_json::json!({
             "dns": {
-                "upstream": [],
-                "routing": { "request": { "rules": [], "fallback": "as_is" } }
+                "servers": [],
+                "rules": [],
+                "final": "as_is"
             }
         })
         .to_string(),
         "response-named-fallback.dae" => serde_json::json!({
             "dns": {
-                "upstream": [{ "name": "default", "address": "1.1.1.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": { "rules": [], "fallback": { "upstream": "default" } },
-                    "response": { "rules": [], "fallback": { "upstream": "default" } }
-                }
+                "servers": [{ "tag": "default", "type": "udp", "server": "1.1.1.1", "server_port": 53 }],
+                "rules": [],
+                "final": "default",
+                "response": { "rules": [], "fallback": { "upstream": "default" } }
             }
         })
         .to_string(),
-        _ => {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/dns-validation")
-                .join(name);
-            let source = std::fs::read_to_string(&path).unwrap();
-            return Config::from_json_str(&source).unwrap();
-        }
+        _ => return legacy_dns_validation_fixture(name),
     };
     Config::from_json_str(&json).unwrap()
 }
@@ -365,30 +331,26 @@ fn test_validate_typed_api_legacy_rules_precede_new_request_fallback() {
 fn quoted_upstream_config(declared: &str, target: &str) -> Config {
     let raw = serde_json::json!({
         "dns": {
-            "upstream": [{
-                "name": declared,
-                "address": "192.0.2.1:53",
-                "protocol": "udp"
+            "servers": [{
+                "tag": declared,
+                "type": "udp",
+                "server": "192.0.2.1",
+                "server_port": 53
             }],
-            "routing": {
-                "fallback": target,
-                "request": {
-                    "rules": [{
-                        "conditions": [{ "type": "qname", "matchers": [{ "full": "quoted.example" }] }],
-                        "action": { "upstream": target }
-                    }],
-                    "fallback": { "upstream": target }
-                },
-                "response": {
-                    "rules": [{
-                        "conditions": [
-                            { "type": "upstream", "names": [target] },
-                            { "type": "ip", "cidrs": ["192.0.2.0/24"] }
-                        ],
-                        "action": { "upstream": target }
-                    }],
-                    "fallback": { "upstream": target }
-                }
+            "rules": [{
+                "domain": ["quoted.example"],
+                "server": target
+            }],
+            "final": target,
+            "response": {
+                "rules": [{
+                    "conditions": [
+                        { "type": "upstream", "names": [target] },
+                        { "type": "ip", "cidrs": ["192.0.2.0/24"] }
+                    ],
+                    "action": { "upstream": target }
+                }],
+                "fallback": { "upstream": target }
             }
         }
     })
@@ -409,7 +371,6 @@ fn test_validate_resolves_dns_upstream_names_across_values() {
         let upstream = DnsRequestAction::Upstream(name.into());
         assert_eq!(dns.routing.request.rules[0].action, upstream);
         assert_eq!(dns.routing.request.fallback, upstream);
-        assert_eq!(dns.routing.fallback, name);
         let requery = DnsResponseAction::Upstream(name.into());
         assert_eq!(dns.routing.response.rules[0].action, requery);
         assert_eq!(dns.routing.response.fallback, requery);
@@ -436,17 +397,13 @@ fn test_validate_rejects_unknown_quoted_dns_upstream_name() {
 
 #[test]
 fn subtag_rules_need_a_direct_upstream_and_only_qname() {
-    let mk = |upstreams: serde_json::Value, rules: serde_json::Value| {
+    let mk = |servers: serde_json::Value, rules: serde_json::Value| {
         Config::from_json_str(
             &serde_json::json!({
                 "dns": {
-                    "upstream": upstreams,
-                    "routing": {
-                        "request": {
-                            "rules": rules,
-                            "fallback": { "upstream": "providerdoh" }
-                        }
-                    }
+                    "servers": servers,
+                    "rules": rules,
+                    "final": "providerdoh"
                 }
             })
             .to_string(),
@@ -458,37 +415,37 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
             { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
             { "type": "qname", "matchers": [{ "suffix": "private.example" }] }
         ],
-        "action": { "upstream": "providerdoh" }
+        "server": "providerdoh"
     }]);
     mk(
         serde_json::json!([{
-            "name": "providerdoh",
-            "address": "https://203.0.113.1/dns-query",
-            "protocol": "https",
-            "outbound": "direct"
+            "tag": "providerdoh",
+            "type": "https",
+            "server": "203.0.113.1",
+            "detour": "direct"
         }]),
         subtag_qname.clone(),
     )
     .validate()
     .unwrap();
 
-    for (upstreams, rules, code, setting) in [
+    for (servers, rules, code, setting) in [
         (
-            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https" }]),
+            serde_json::json!([{ "tag": "providerdoh", "type": "https", "server": "203.0.113.1" }]),
             subtag_qname.clone(),
             "subtag-dns-upstream-route",
             "dns.routing.request.rules[1].action",
         ),
         (
-            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "proxy" }]),
+            serde_json::json!([{ "tag": "providerdoh", "type": "https", "server": "203.0.113.1", "detour": "proxy" }]),
             subtag_qname.clone(),
             "subtag-dns-upstream-route",
             "dns.routing.request.rules[1].action",
         ),
         (
             serde_json::json!([
-                { "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "direct" },
-                { "name": "providerdoh", "address": "https://203.0.113.2/dns-query", "protocol": "https", "outbound": "proxy" }
+                { "tag": "providerdoh", "type": "https", "server": "203.0.113.1", "detour": "direct" },
+                { "tag": "providerdoh", "type": "https", "server": "203.0.113.2", "detour": "proxy" }
             ]),
             subtag_qname.clone(),
             "subtag-dns-upstream-route",
@@ -496,15 +453,15 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
         ),
         (
             serde_json::json!([
-                { "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "proxy" },
-                { "name": "providerdoh", "address": "https://203.0.113.2/dns-query", "protocol": "https", "outbound": "direct" }
+                { "tag": "providerdoh", "type": "https", "server": "203.0.113.1", "detour": "proxy" },
+                { "tag": "providerdoh", "type": "https", "server": "203.0.113.2", "detour": "direct" }
             ]),
             subtag_qname,
             "subtag-dns-upstream-route",
             "dns.routing.request.rules[1].action",
         ),
         (
-            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "direct" }]),
+            serde_json::json!([{ "tag": "providerdoh", "type": "https", "server": "203.0.113.1", "detour": "direct" }]),
             serde_json::json!([{
                 "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }],
                 "action": "as_is"
@@ -513,19 +470,19 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
             "dns.routing.request.rules[1].action",
         ),
         (
-            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "direct" }]),
+            serde_json::json!([{ "tag": "providerdoh", "type": "https", "server": "203.0.113.1", "detour": "direct" }]),
             serde_json::json!([{
                 "conditions": [
                     { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
                     { "type": "qtype", "types": [28] }
                 ],
-                "action": { "upstream": "providerdoh" }
+                "server": "providerdoh"
             }]),
             "subtag-dns-condition",
             "dns.routing.request.rules[1].conditions",
         ),
     ] {
-        let error = mk(upstreams, rules)
+        let error = mk(servers, rules)
             .validate_detailed()
             .expect_err("unsafe subtag rule must fail");
         assert_eq!(error.diagnostic.code, code);
@@ -540,14 +497,14 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
     let valid = Config::from_json_str(
         &serde_json::json!({
             "dns": {
-                "upstream": [{
-                    "name": "cf",
-                    "address": "https://1.1.1.1/dns-query",
-                    "protocol": "https",
+                "servers": [{
+                    "tag": "cf",
+                    "type": "https",
+                    "server": "1.1.1.1",
                     "method": "get",
                     "headers": { "User-Agent": "honk-test", "user-agent": "honk-test" }
                 }],
-                "routing": { "request": { "fallback": { "upstream": "cf" } } }
+                "final": "cf"
             }
         })
         .to_string(),
@@ -591,13 +548,13 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
 
     for bad_json in [
         serde_json::json!({
-            "dns": { "upstream": [{ "name": "u", "address": "8.8.8.8:53", "protocol": "udp", "method": "GET" }], "routing": { "request": { "fallback": { "upstream": "u" } } } }
+            "dns": { "servers": [{ "tag": "u", "type": "udp", "server": "8.8.8.8", "server_port": 53, "method": "GET" }], "final": "u" }
         }),
         serde_json::json!({
-            "dns": { "upstream": [{ "name": "u", "address": "1.1.1.1:853", "protocol": "tls", "headers": { "x-a": "1" } }], "routing": { "request": { "fallback": { "upstream": "u" } } } }
+            "dns": { "servers": [{ "tag": "u", "type": "tls", "server": "1.1.1.1", "server_port": 853, "headers": { "x-a": "1" } }], "final": "u" }
         }),
         serde_json::json!({
-            "dns": { "upstream": [{ "name": "u", "address": "https://1.1.1.1/dns-query", "protocol": "https", "headers": { "Content-Type": "text/plain" } }], "routing": { "request": { "fallback": { "upstream": "u" } } } }
+            "dns": { "servers": [{ "tag": "u", "type": "https", "server": "1.1.1.1", "headers": { "Content-Type": "text/plain" } }], "final": "u" }
         }),
     ] {
         let cfg = Config::from_json_str(&bad_json.to_string()).unwrap();

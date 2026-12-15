@@ -101,7 +101,7 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
     parsed["nodes"] = serde_json::json!([{
         "name": "edge",
         "protocol": "socks5",
-        "address": "127.0.0.1",
+        "address": "127.0.0.1:1080",
         "port": 1080
     }]);
     parsed["subscriptions"] = serde_json::json!([{

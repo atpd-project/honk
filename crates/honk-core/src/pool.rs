@@ -130,11 +130,28 @@ struct PoolState {
     total: u64,
     ready_targets: HashMap<String, u32>,
     warm_dials: HashSet<String>,
+    replenish_inflight: HashMap<String, usize>,
+    replenish_inflight_total: u64,
     hot: HashMap<String, (u32, Instant)>,
     retired: HashSet<u64>,
 }
 
 impl PoolState {
+    fn reserve_replenish(&mut self, key: &str) {
+        *self.replenish_inflight.entry(key.to_owned()).or_insert(0) += 1;
+        self.replenish_inflight_total += 1;
+    }
+
+    fn release_replenish(&mut self, key: &str) {
+        if let Some(count) = self.replenish_inflight.get_mut(key) {
+            *count -= 1;
+            self.replenish_inflight_total -= 1;
+            if *count == 0 {
+                self.replenish_inflight.remove(key);
+            }
+        }
+    }
+
     fn decrement_ready_target(targets: &mut HashMap<String, u32>, key: &str) {
         if key.starts_with("ready|") {
             let node = ConnectionPool::ready_node(key);
@@ -174,6 +191,19 @@ pub(crate) struct WarmDialGuard<'a> {
 impl Drop for WarmDialGuard<'_> {
     fn drop(&mut self) {
         self.pool.state.lock().warm_dials.remove(&self.key);
+    }
+}
+
+/// Owned capacity reservation for one background pool replenish dial.
+/// Dropping the slot before deposit releases its reserved capacity.
+pub(crate) struct ReplenishSlot {
+    pool: Arc<ConnectionPool>,
+    key: String,
+}
+
+impl Drop for ReplenishSlot {
+    fn drop(&mut self) {
+        self.pool.state.lock().release_replenish(&self.key);
     }
 }
 
@@ -254,13 +284,8 @@ impl ConnectionPool {
         }
     }
 
-    /// Record one flow to `key` (a `ready|…` key) for `generation` and report
-    /// whether the target is hot enough to justify a speculative ready deposit
-    /// ([`HOT_THRESHOLD`] flows within [`HOT_WINDOW`]). Retired generations
-    /// cannot acquire new hotness.
-    pub(crate) fn note_target(&self, generation: u64, key: &str) -> bool {
+    fn record_hot_hit(state: &mut PoolState, generation: u64, key: &str) -> bool {
         const MAX_HOT_TARGETS: u64 = 4096;
-        let mut state = self.state.lock();
         if state.retired.contains(&generation) {
             return false;
         }
@@ -276,6 +301,75 @@ impl ConnectionPool {
             }
             false
         }
+    }
+
+    /// Record one flow to `key` (a `ready|…` key) for `generation` and report
+    /// whether the target is hot enough to justify a speculative ready deposit
+    /// ([`HOT_THRESHOLD`] flows within [`HOT_WINDOW`]). Retired generations
+    /// cannot acquire new hotness.
+    #[cfg(test)]
+    pub(crate) fn note_target(&self, generation: u64, key: &str) -> bool {
+        let mut state = self.state.lock();
+        Self::record_hot_hit(&mut state, generation, key)
+    }
+
+    fn try_begin_replenish(
+        self: &Arc<Self>,
+        key: &str,
+        generation: Option<u64>,
+    ) -> Option<ReplenishSlot> {
+        let mut state = self.state.lock();
+        if let Some(generation) = generation {
+            if !Self::record_hot_hit(&mut state, generation, key) {
+                return None;
+            }
+            let node = Self::ready_node(key);
+            if !state.entries.contains_key(key) && !state.replenish_inflight.contains_key(key) {
+                let live_targets = state.ready_targets.get(node).copied().unwrap_or(0) as usize;
+                if live_targets >= MAX_READY_TARGETS_PER_NODE {
+                    return None;
+                }
+                let inflight_new_targets = state
+                    .replenish_inflight
+                    .keys()
+                    .filter(|inflight_key| {
+                        inflight_key.starts_with("ready|")
+                            && Self::ready_node(inflight_key) == node
+                            && !state.entries.contains_key(inflight_key.as_str())
+                    })
+                    .count();
+                if live_targets + inflight_new_targets >= MAX_READY_TARGETS_PER_NODE {
+                    return None;
+                }
+            }
+        }
+        if state.total.saturating_add(state.replenish_inflight_total) >= self.capacity_limit {
+            return None;
+        }
+        let live = state.entries.get(key).map_or(0, Vec::len);
+        let inflight = state.replenish_inflight.get(key).copied().unwrap_or(0);
+        if live + inflight >= MAX_PER_HOST {
+            return None;
+        }
+        state.reserve_replenish(key);
+        Some(ReplenishSlot {
+            pool: Arc::clone(self),
+            key: key.to_owned(),
+        })
+    }
+
+    /// Record a flow hit and reserve a ready replenish slot if hot and below caps.
+    pub(crate) fn try_begin_ready_replenish(
+        self: &Arc<Self>,
+        generation: u64,
+        key: &str,
+    ) -> Option<ReplenishSlot> {
+        self.try_begin_replenish(key, Some(generation))
+    }
+
+    /// Reserve a bare TCP replenish slot when live + in-flight entries are below [`MAX_PER_HOST`].
+    pub(crate) fn try_begin_bare_replenish(self: &Arc<Self>, addr: &str) -> Option<ReplenishSlot> {
+        self.try_begin_replenish(addr, None)
     }
 
     /// Claim one background warming dial for this ready key. The returned
@@ -392,7 +486,23 @@ impl ConnectionPool {
         if !is_bare_tcp_stream_usable(&stream) {
             return false;
         }
-        self.deposit_entry(addr, PooledStream::Bare(stream), None)
+        self.deposit_entry(addr, PooledStream::Bare(stream), None, None)
+            .await;
+        true
+    }
+
+    /// Atomically exchange a reserved bare replenish slot for `stream`.
+    pub(crate) async fn deposit_tcp_with_slot(
+        &self,
+        addr: &str,
+        stream: TcpStream,
+        slot: ReplenishSlot,
+    ) -> bool {
+        if !is_bare_tcp_stream_usable(&stream) {
+            drop(slot);
+            return false;
+        }
+        self.deposit_entry(addr, PooledStream::Bare(stream), None, Some(slot))
             .await;
         true
     }
@@ -427,14 +537,41 @@ impl ConnectionPool {
     /// application reads performed, so its userspace TLS buffer (if any)
     /// is empty and the fd-level liveness probe stays accurate.
     pub(crate) async fn deposit_ready(&self, generation: u64, key: &str, stream: ProxyStream) {
-        self.deposit_entry(key, PooledStream::Ready(stream), Some(generation))
+        self.deposit_entry(key, PooledStream::Ready(stream), Some(generation), None)
             .await;
     }
 
-    async fn deposit_entry(&self, addr: &str, stream: PooledStream, generation: Option<u64>) {
+    /// Atomically exchange a reserved ready replenish slot for `stream`.
+    pub(crate) async fn deposit_ready_with_slot(
+        &self,
+        generation: u64,
+        key: &str,
+        stream: ProxyStream,
+        slot: ReplenishSlot,
+    ) {
+        self.deposit_entry(
+            key,
+            PooledStream::Ready(stream),
+            Some(generation),
+            Some(slot),
+        )
+        .await;
+    }
+
+    async fn deposit_entry(
+        &self,
+        addr: &str,
+        stream: PooledStream,
+        generation: Option<u64>,
+        slot: Option<ReplenishSlot>,
+    ) {
         #[cfg(test)]
         self.pause_at("deposit_before_lock");
         let mut state = self.state.lock();
+        if let Some(slot) = slot {
+            state.release_replenish(&slot.key);
+            std::mem::forget(slot);
+        }
         if let Some(generation) = generation
             && state.retired.contains(&generation)
         {
@@ -681,6 +818,11 @@ impl ConnectionPool {
             }
         }
         assert_eq!(state.total, sum, "pool total disagrees with entry vectors");
+        assert_eq!(
+            state.replenish_inflight_total,
+            state.replenish_inflight.values().sum::<usize>() as u64,
+            "replenish inflight total disagrees with key counts"
+        );
         assert_eq!(state.ready_targets, targets);
         assert!(
             targets
@@ -2192,5 +2334,62 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn bare_replenish_slot_caps_inflight_and_releases_on_drop() {
+        let pool = Arc::new(ConnectionPool::new());
+        let addr = "127.0.0.1:8388";
+        let mut slots = Vec::new();
+        for _ in 0..MAX_PER_HOST {
+            slots.push(
+                pool.try_begin_bare_replenish(addr)
+                    .expect("slot below MAX_PER_HOST"),
+            );
+        }
+        assert!(
+            pool.try_begin_bare_replenish(addr).is_none(),
+            "excess bare replenish must be rejected before spawning dial work"
+        );
+        pool.check_invariants();
+
+        drop(slots.pop());
+        let replacement = pool
+            .try_begin_bare_replenish(addr)
+            .expect("dropping a slot frees its reservation");
+
+        let upstream = spawn_hold_open_listener().await;
+        let tcp = TcpStream::connect(upstream).await.unwrap();
+        assert!(pool.deposit_tcp_with_slot(addr, tcp, replacement).await);
+        pool.check_invariants();
+
+        drop(slots);
+        assert!(pool.acquire_tcp(addr).await.is_some());
+        pool.check_invariants();
+    }
+
+    #[tokio::test]
+    async fn ready_replenish_slot_requires_hot_target_and_caps_per_host() {
+        let pool = Arc::new(ConnectionPool::new());
+        let key = ConnectionPool::ready_key(
+            1,
+            Uuid::new_v4(),
+            "127.0.0.1:80".parse().unwrap(),
+            Some("example.com"),
+        );
+        assert!(
+            pool.try_begin_ready_replenish(1, &key).is_none(),
+            "first flow must warm hotness without spawning a ready dial"
+        );
+        let mut slots = Vec::new();
+        for _ in 0..MAX_PER_HOST {
+            slots.push(
+                pool.try_begin_ready_replenish(1, &key)
+                    .expect("hot target reserves up to MAX_PER_HOST"),
+            );
+        }
+        assert!(pool.try_begin_ready_replenish(1, &key).is_none());
+        drop(slots);
+        pool.check_invariants();
     }
 }

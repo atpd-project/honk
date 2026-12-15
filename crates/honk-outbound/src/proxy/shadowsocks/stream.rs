@@ -11,13 +11,17 @@ use std::task::{Context, Poll};
 
 use crate::proxy::AsyncReadWrite;
 use crate::transport_quality::tcp::TcpPressure;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
+#[cfg(test)]
+use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
+#[cfg(test)]
+use super::seal_chunks_into;
 use super::{
     AeadCipher, CHUNK_MAX_LEN, CipherConf, RELAY_BATCH, decrypt_chunks_in_place, hkdf_sha1_derive,
-    seal_chunks_append, seal_chunks_into,
+    seal_chunks_append,
 };
 use crate::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
@@ -785,6 +789,7 @@ impl Ss2022Prologue {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn write_all_sealed<W: AsyncWrite + Unpin + ?Sized>(
     inner: &mut W,
     cipher: &AeadCipher,

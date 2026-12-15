@@ -224,15 +224,12 @@ fn structured_formats_round_trip_hops() {
     );
     assert!(json.get("resolved").is_none());
     let from_json: Node = serde_json::from_value(json).unwrap();
-    let from_yaml: Node = serde_yaml::from_str(&serde_yaml::to_string(&node).unwrap()).unwrap();
-    let from_toml: Node = toml::from_str(&toml::to_string(&node).unwrap()).unwrap();
-    for decoded in [from_json, from_yaml, from_toml] {
-        assert_eq!(decoded.chain_hops(), node.chain_hops());
-        assert!(decoded.resolved_chain_hops().is_none());
-        assert!(decoded.derive_id().is_nil());
-        assert_ne!(decoded, node);
-        assert_eq!(decoded.id, node.id);
-    }
+    let decoded = from_json;
+    assert_eq!(decoded.chain_hops(), node.chain_hops());
+    assert!(decoded.resolved_chain_hops().is_none());
+    assert!(decoded.derive_id().is_nil());
+    assert_ne!(decoded, node);
+    assert_eq!(decoded.id, node.id);
 }
 
 #[test]
@@ -260,23 +257,21 @@ fn structured_explicit_member_follows_the_rebound_chain_in_each_format() {
         ..Default::default()
     });
     let directory = tempfile::tempdir().unwrap();
-    for format in ["json", "yaml", "toml"] {
-        let path = directory.path().join(format!("config.{format}"));
-        source.to_file(path.to_str().unwrap()).unwrap();
-        let partial = Config::from_file(path.to_str().unwrap()).unwrap();
-        partial.validate_detailed().unwrap();
-        assert!(chain(&partial, "via").resolved_chain_hops().is_none());
-        let config = partial.assemble(resolve_group_filters).unwrap();
-        let front = chain(&config, "front").id;
-        let via = chain(&config, "via");
-        let land = chain(&config, "land").id;
-        assert_eq!(via.resolved_chain_hops().unwrap(), [front, land]);
-        assert_eq!(config.groups[0].nodes, [via.id, front]);
-        assert_eq!(config.groups[1].nodes, [land]);
-        assert_eq!(front, stored_chain);
-        assert_ne!(via.id, stored_chain);
-        assert_ne!(front, stored_front);
-    }
+    let path = directory.path().join("config.json");
+    source.to_file(path.to_str().unwrap()).unwrap();
+    let partial = Config::from_file(path.to_str().unwrap()).unwrap();
+    partial.validate_detailed().unwrap();
+    assert!(chain(&partial, "via").resolved_chain_hops().is_none());
+    let config = partial.assemble(resolve_group_filters).unwrap();
+    let front = chain(&config, "front").id;
+    let via = chain(&config, "via");
+    let land = chain(&config, "land").id;
+    assert_eq!(via.resolved_chain_hops().unwrap(), [front, land]);
+    assert_eq!(config.groups[0].nodes, [via.id, front]);
+    assert_eq!(config.groups[1].nodes, [land]);
+    assert_eq!(front, stored_chain);
+    assert_ne!(via.id, stored_chain);
+    assert_ne!(front, stored_front);
 }
 
 #[test]

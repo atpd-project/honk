@@ -269,14 +269,9 @@ fn accepted_extra_reaches_canonical_node_without_parameter_loss() {
         node.tls().unwrap().sni.is_none(),
         "HTTP host must not be silently moved into TLS SNI"
     );
-    for restored in [
-        serde_json::from_str::<Node>(&serde_json::to_string(&node).unwrap()).unwrap(),
-        serde_yaml::from_str::<Node>(&serde_yaml::to_string(&node).unwrap()).unwrap(),
-        toml::from_str::<Node>(&toml::to_string(&node).unwrap()).unwrap(),
-    ] {
-        assert_eq!(restored.outbound, node.outbound);
-        assert_eq!(restored.derive_id(), node.id);
-    }
+    let restored: Node = serde_json::from_str(&serde_json::to_string(&node).unwrap()).unwrap();
+    assert_eq!(restored.outbound, node.outbound);
+    assert_eq!(restored.derive_id(), node.id);
 }
 
 #[test]

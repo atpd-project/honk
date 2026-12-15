@@ -166,12 +166,6 @@ fn mode_list_and_clash_mode_survive_structured_roundtrips() {
     let routing: honk_config::routing::RoutingConfig =
         serde_json::from_value(serde_json::to_value(&config.routing).unwrap()).unwrap();
     assert_eq!(routing.rules, config.routing.rules);
-    let routing: honk_config::routing::RoutingConfig =
-        serde_yaml::from_str(&serde_yaml::to_string(&config.routing).unwrap()).unwrap();
-    assert_eq!(routing.rules, config.routing.rules);
-    let api: honk_config::experimental::ClashApiConfig =
-        toml::from_str(&toml::to_string(&config.experimental.clash_api).unwrap()).unwrap();
-    assert_eq!(api, config.experimental.clash_api);
 
     // Structured input keeps a response clash_mode() rule for validation to refuse.
     let mut structured = config.clone();

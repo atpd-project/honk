@@ -270,15 +270,11 @@ fn captured_feedback_requires_current_authority_at_start() {
 fn parsed_score_policy_learns_without_a_feature_flag() {
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "nodes": [
-                { "name": "a", "protocol": "socks5", "address": "127.0.0.1", "port": 10001 },
-                { "name": "b", "protocol": "socks5", "address": "127.0.0.1", "port": 10002 }
-            ],
-            "groups": [{
-                "name": "scored",
-                "policy": "score",
-                "filters": ["name('a', 'b')"]
-            }]
+            "outbounds": [
+                { "tag": "a", "type": "socks", "server": "127.0.0.1", "server_port": 10001 },
+                { "tag": "b", "type": "socks", "server": "127.0.0.1", "server_port": 10002 },
+                { "tag": "scored", "type": "score", "filters": ["name('a', 'b')"] }
+            ]
         }"#,
     )
     .unwrap();

@@ -311,18 +311,7 @@ impl Worker {
                         {
                             details.insert("committed".into(), json!(false));
                         }
-                        // Every warning of the files rides along; when they overflow the
-                        // operation's details, keep the rows that explain the failure.
-                        if let Some(rows) = details
-                            .as_mut()
-                            .filter(|details| {
-                                !crate::native_api::operations::error_details_fit(details)
-                            })
-                            .and_then(|details| details.get_mut("diagnostics"))
-                            .and_then(Value::as_array_mut)
-                        {
-                            rows.retain(|row| row["level"] == "error");
-                        }
+                        keep_error_rows_when_details_overflow(details.as_mut());
                         self.failed(&id, code, message, details);
                     }
                 }
@@ -857,5 +846,17 @@ fn write_error(error: WriteError) -> ApiError {
         WriteError::ChangedButNotDurable => {
             unavailable().with_details(json!({"stage":"durability","written":true,"durability_confirmed":false,"committed":false})).without_retry_after()
         }
+    }
+}
+
+/// Every warning of the files rides along; when they overflow the operation's
+/// details, keep the rows that explain the failure.
+fn keep_error_rows_when_details_overflow(details: Option<&mut Value>) {
+    if let Some(rows) = details
+        .filter(|details| !crate::native_api::operations::error_details_fit(details))
+        .and_then(|details| details.get_mut("diagnostics"))
+        .and_then(Value::as_array_mut)
+    {
+        rows.retain(|row| row["level"] == "error");
     }
 }

@@ -213,3 +213,27 @@ fn db_import_secret_copy_keeps_its_status_details_and_reason() {
     );
     assert_eq!(startup.store.head(), Ok(Some(1)));
 }
+
+#[test]
+fn overflowing_details_keep_only_the_error_rows() {
+    let warning =
+        json!({"level": "warning", "code": "legacy-config-warning", "message": "w".repeat(256)});
+    let error = json!({"level": "error", "code": "invalid-structured-config"});
+    let mut rows = vec![warning; 32];
+    rows.insert(7, error.clone());
+    let mut details = json!({"committed": false, "diagnostics": rows});
+    keep_error_rows_when_details_overflow(Some(&mut details));
+    assert_eq!(details["diagnostics"], json!([error]));
+    assert_eq!(details["committed"], false);
+}
+
+#[test]
+fn details_that_fit_keep_their_warnings() {
+    let rows = json!([
+        {"level": "warning", "code": "legacy-config-warning"},
+        {"level": "error", "code": "invalid-structured-config"}
+    ]);
+    let mut details = json!({"diagnostics": rows.clone()});
+    keep_error_rows_when_details_overflow(Some(&mut details));
+    assert_eq!(details["diagnostics"], rows);
+}

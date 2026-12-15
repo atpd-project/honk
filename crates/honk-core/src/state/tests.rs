@@ -50,7 +50,7 @@ fn pragmas_read_back_on_a_fresh_and_a_reopened_file() {
         ("page_size", "Integer(4096)"),
         ("auto_vacuum", "Integer(2)"),
         ("application_id", "Integer(1752133227)"),
-        ("user_version", "Integer(4)"),
+        ("user_version", "Integer(5)"),
     ]
     .into_iter()
     .map(|(name, value)| (name, value.to_owned()))
@@ -624,4 +624,34 @@ fn migrates_v3_database_to_v4_and_persists_tailscale_state() {
             .as_deref(),
         Some(payload.as_slice())
     );
+}
+
+#[test]
+fn migrates_v4_database_to_v5_and_persists_fakeip_state() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(StateDb::open(directory.path()).unwrap());
+    let connection = Connection::open(db_path(directory.path())).unwrap();
+    connection
+        .execute_batch(
+            "DROP INDEX IF EXISTS fakeip_entry_domain; DROP TABLE IF EXISTS fakeip_entry; DROP TABLE IF EXISTS fakeip_meta; PRAGMA user_version = 4;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let state = StateDb::open(directory.path()).unwrap();
+    assert_eq!(pragma(&state.strict(), "user_version"), Ok(SCHEMA_VERSION));
+    state
+        .strict()
+        .execute(
+            "INSERT INTO fakeip_meta (id, inet4_range, inet6_range, inet4_current, inet6_current) VALUES (1, '198.18.0.0/24', '', '198.18.0.1', '')",
+            [],
+        )
+        .unwrap();
+    state
+        .strict()
+        .execute(
+            "INSERT INTO fakeip_entry (ip, domain, is_v6, updated_at) VALUES ('198.18.0.1', 'example.com', 0, 1)",
+            [],
+        )
+        .unwrap();
 }

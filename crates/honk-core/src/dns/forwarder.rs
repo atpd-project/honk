@@ -168,6 +168,7 @@ pub struct DnsForwarder {
     prefetch_tasks: Arc<prefetch::PrefetchTasks>,
     #[cfg(feature = "native-api")]
     configured_upstreams: Arc<[String]>,
+    fakeip: Arc<parking_lot::RwLock<Option<Arc<super::fakeip::FakeIpStore>>>>,
 }
 
 impl DnsForwarder {
@@ -200,6 +201,7 @@ impl DnsForwarder {
             prefetch_tasks: prefetch::PrefetchTasks::new(),
             #[cfg(feature = "native-api")]
             configured_upstreams: Arc::from([]),
+            fakeip: Arc::new(parking_lot::RwLock::new(None)),
         }
     }
 
@@ -339,6 +341,35 @@ impl DnsForwarder {
         Arc::clone(&self.routing)
     }
 
+    pub fn with_fakeip_store(self, store: Option<Arc<super::fakeip::FakeIpStore>>) -> Self {
+        *self.fakeip.write() = store;
+        self
+    }
+
+    pub fn with_fakeip_config(
+        self,
+        config: Option<&honk_config::dns::DnsFakeIpConfig>,
+        cache_db: Option<Arc<crate::state::cache::CacheDb>>,
+    ) -> Self {
+        let store = config.map(|cfg| super::fakeip::FakeIpStore::open(cfg.clone(), cache_db));
+        self.with_fakeip_store(store)
+    }
+
+    pub fn set_fakeip_store(&self, store: Option<Arc<super::fakeip::FakeIpStore>>) {
+        *self.fakeip.write() = store;
+    }
+
+    pub fn fakeip_store(&self) -> Option<Arc<super::fakeip::FakeIpStore>> {
+        self.fakeip.read().clone()
+    }
+
+    pub fn lookup_fakeip(&self, ip: std::net::IpAddr) -> Option<String> {
+        self.fakeip
+            .read()
+            .as_ref()
+            .and_then(|store| store.lookup_domain(ip))
+    }
+
     /// Cache identity for this forwarder's effective config and loaded artifacts.
     pub fn policy_id(&self) -> Option<PolicyId> {
         self.policy_id.clone()
@@ -404,6 +435,7 @@ impl DnsForwarder {
             prefetch_tasks: prefetch::PrefetchTasks::closed(),
             #[cfg(feature = "native-api")]
             configured_upstreams: Arc::clone(&self.configured_upstreams),
+            fakeip: Arc::clone(&self.fakeip),
         }
     }
 
@@ -747,6 +779,7 @@ mod ttl;
 #[cfg(test)]
 use message::new_asis_socket_with_mark;
 pub use message::{build_dns_query, extract_answer_ips, parse_dns_question};
+pub(in crate::dns) use response::make_address_response;
 pub(crate) use response::{is_filtered_qtype, make_empty_response};
 pub(crate) use ttl::{
     extract_min_ttl, extract_min_ttl_including_zero, extract_soa_negative_ttl, rewrite_answer_ttls,

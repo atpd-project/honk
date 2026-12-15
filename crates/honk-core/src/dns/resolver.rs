@@ -52,6 +52,10 @@ impl DnsResolver {
         self.service.forwarder()
     }
 
+    pub fn lookup_fakeip(&self, ip: std::net::IpAddr) -> Option<String> {
+        self.forwarder().lookup_fakeip(ip)
+    }
+
     pub async fn resolve(&self, domain: &str) -> anyhow::Result<ResolvedAddr> {
         self.service.resolve_name(domain).await
     }
@@ -88,6 +92,7 @@ fn build_forwarder_from_config(config: &DnsConfig) -> anyhow::Result<Arc<DnsForw
             .with_cache_enabled(config.cache.enabled)
             .with_cache_ttl(config.cache.ttl.min(u64::from(u32::MAX)) as u32)
             .with_stale_reply_ttl(config.cache.stale_reply_ttl)
+            .with_fakeip_config(config.fakeip.as_ref(), None)
             .with_policy_from_config(config)?,
     ))
 }

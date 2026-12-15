@@ -18,6 +18,48 @@ use super::ttl::{patch_txid, rewrite_answer_ttls};
 use super::{CacheAccess, DnsForwardError, DnsForwarder, ResolveMode, ResolveOptions};
 
 impl DnsForwarder {
+    pub(in crate::dns) fn resolve_fakeip_outcome(
+        &self,
+        engine: &DnsEngine,
+        prepared: &PreparedQuery,
+        raw_query: &[u8],
+        mode: ResolveMode,
+    ) -> Result<DnsOutcome, DnsForwardError> {
+        let qtype = prepared.qtype();
+        let response = match qtype {
+            1 | 28 => {
+                let is_v6 = qtype == 28;
+                if let Some(ip) = self
+                    .fakeip_store()
+                    .and_then(|store| store.allocate(prepared.domain(), is_v6))
+                {
+                    super::make_address_response(
+                        raw_query,
+                        prepared.query(),
+                        &[ip],
+                        crate::dns::fakeip::FakeIpStore::default_ttl_secs(),
+                    )
+                } else {
+                    super::make_empty_response(raw_query, prepared.query())
+                }
+            }
+            _ => super::make_empty_response(raw_query, prepared.query()),
+        };
+        self.outcome_from_wire(
+            engine,
+            prepared,
+            response,
+            None,
+            OutcomeStatus::Accepted,
+            Provenance::Fresh,
+            EffectiveExpiry::do_not_cache(),
+            Some("fakeip".to_string()),
+            Some("fakeip".to_string()),
+            Vec::new(),
+            mode,
+        )
+    }
+
     pub(crate) async fn exchange(
         &self,
         scope: &RequestScope,

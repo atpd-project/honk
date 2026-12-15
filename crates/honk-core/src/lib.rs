@@ -1161,6 +1161,7 @@ async fn prepare_control_plane_inputs(
             .with_cache_enabled(config.dns.cache.enabled)
             .with_cache_ttl(config.dns.cache.ttl.min(u64::from(u32::MAX)) as u32)
             .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
+            .with_fakeip_config(config.dns.fakeip.as_ref(), None)
             .with_policy_id(dns_policy)
             .with_hosts_snapshot(hosts_snapshot)
             .with_node_hosts(dns::node_host::index(&config)),
@@ -1857,7 +1858,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 proxy_registry: control_plane.proxy_registry(),
                 runtime_registry: control_plane.runtime_registry(),
             };
-            let router = Arc::new(inbound::CoreInboundRouter::new(shared_outbounds));
+            let router = Arc::new(
+                inbound::CoreInboundRouter::new(shared_outbounds)
+                    .with_dns_service(control_plane.dns_service()),
+            );
             let inb = if inbounds.is_empty() {
                 None
             } else {

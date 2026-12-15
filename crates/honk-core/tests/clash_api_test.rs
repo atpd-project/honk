@@ -1999,19 +1999,32 @@ async fn test_cache_flush_endpoints() {
 
     let db = app.state.cache_db.as_ref().unwrap();
     db.save_clash_global("node-a");
+    let sqlite = rusqlite::Connection::open(app.data_dir.join("state/honk.db")).unwrap();
+    sqlite
+        .execute(
+            "INSERT INTO fakeip_entry (ip, domain, is_v6, updated_at) VALUES ('198.18.0.1', 'example.com', 0, 1)",
+            [],
+        )
+        .unwrap();
 
-    // Nothing persists FakeIP mappings; the flush is accepted and touches nothing.
+    // FakeIP flush clears persisted fakeip entries without disturbing clash state.
     let resp = client
         .post(app.url("/cache/fakeip/flush"))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 204);
+    assert_eq!(
+        sqlite
+            .query_row("SELECT count(*) FROM fakeip_entry", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     assert_eq!(db.load_clash_global().as_deref(), Some("node-a"));
 
     // DNS cache flush clears both the in-memory cache and persisted answers.
     let now = honk_core::dns::persist::unix_now();
-    let sqlite = rusqlite::Connection::open(app.data_dir.join("state/honk.db")).unwrap();
     sqlite
         .execute(
             "INSERT INTO dns_answer (key, expire_at, entry) VALUES ('k', ?1, x'00')",

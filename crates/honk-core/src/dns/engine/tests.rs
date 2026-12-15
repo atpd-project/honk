@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
 use honk_config::dns::{
-    DnsCond, DnsConfig, DnsRequestAction, DnsRequestRouting, DnsResponseAction, DnsResponseRouting,
-    DnsResponseRule, DnsRouting,
+    DnsCond, DnsConfig, DnsDomainMatcher, DnsRequestAction, DnsRequestRouting, DnsRequestRule,
+    DnsResponseAction, DnsResponseRouting, DnsResponseRule, DnsRouting,
 };
 use tokio::sync::{Barrier, Mutex, mpsc};
 
@@ -788,4 +788,55 @@ async fn config_backed_forwarder_populates_typed_policy_identity() {
         outcome.policy_id().map(ToString::to_string),
         Some(expected.to_string())
     );
+}
+
+#[tokio::test]
+async fn fakeip_rule_allocates_persistent_addresses_without_upstream_or_cache() {
+    let pool = exchange(Vec::new(), None);
+    let routing = DnsRouting {
+        request: DnsRequestRouting {
+            rules: vec![DnsRequestRule {
+                conditions: vec![DnsCond::Qname {
+                    not: false,
+                    matchers: vec![DnsDomainMatcher::Suffix("example.com".into())],
+                }],
+                action: DnsRequestAction::FakeIp,
+            }],
+            fallback: DnsRequestAction::Reject,
+        },
+        ..Default::default()
+    };
+    let fakeip_cfg = honk_config::dns::DnsFakeIpConfig {
+        tag: "fakeip".into(),
+        inet4_range: Some("198.18.0.0/24".parse().unwrap()),
+        inet6_range: None,
+    };
+    let forwarder = DnsForwarder::new(
+        pool.clone(),
+        Arc::new(Mutex::new(DnsCache::new(8))),
+        Arc::new(DnsRouter::new(&routing).expect("router")),
+    )
+    .with_fakeip_config(Some(&fakeip_cfg), None);
+
+    let q_v4 = build_dns_query("app.example.com", 1);
+    let out1 = forwarder.resolve_outcome(&q_v4).await.expect("v4 outcome");
+    assert_eq!(out1.status(), OutcomeStatus::Accepted);
+    assert_eq!(out1.answer_ips().len(), 1);
+    let assigned = out1.answer_ips()[0];
+    assert!(assigned.is_ipv4());
+    assert_eq!(
+        forwarder.lookup_fakeip(assigned).as_deref(),
+        Some("app.example.com")
+    );
+
+    // Same domain returns the exact same FakeIP without touching cache or upstream.
+    let out2 = forwarder.resolve_outcome(&q_v4).await.expect("v4 repeat");
+    assert_eq!(out2.answer_ips(), &[assigned]);
+
+    // Unconfigured IPv6 range returns NODATA rather than erroring or hitting upstream.
+    let q_v6 = build_dns_query("app.example.com", 28);
+    let out_v6 = forwarder.resolve_outcome(&q_v6).await.expect("v6 nodata");
+    assert_eq!(out_v6.status(), OutcomeStatus::Accepted);
+    assert!(out_v6.answer_ips().is_empty());
+    assert_eq!(pool.calls.load(Ordering::SeqCst), 0);
 }

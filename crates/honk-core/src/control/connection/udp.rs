@@ -234,7 +234,15 @@ impl ControlPlaneHandle {
             handoff
         });
         observation.handoff(handoff.as_ref(), raw_dns_route.is_none());
-        let skip_sniff = matches!(dial_mode, DialMode::Ip)
+        let fakeip_domain = self.dns_resolver.lookup_fakeip(original_dst.ip());
+        let is_fakeip = fakeip_domain.is_some();
+        let routing_dial_mode = if is_fakeip {
+            DialMode::Domain
+        } else {
+            dial_mode
+        };
+        let skip_sniff = is_fakeip
+            || matches!(dial_mode, DialMode::Ip)
             || handoff.as_ref().is_some_and(|ho| {
                 ho.must != 0
                     || matches!(
@@ -279,9 +287,14 @@ impl ControlPlaneHandle {
             outcome.into_domain()
         };
         observation.udp_sniffed(quic_domain.as_deref(), handoff.as_ref());
-        let (quic_domain, domain_verified, domain_verification) = self
-            .apply_domain_reality_check(dial_mode, quic_domain, original_dst.ip(), client_addr)
-            .await;
+        let (quic_domain, domain_verified, domain_verification) = if let Some(fake_domain) =
+            fakeip_domain
+        {
+            (Some(fake_domain), true, "fakeip")
+        } else {
+            self.apply_domain_reality_check(dial_mode, quic_domain, original_dst.ip(), client_addr)
+                .await
+        };
 
         let route_started_at = std::time::Instant::now();
         observation.routing_started();
@@ -319,7 +332,7 @@ impl ControlPlaneHandle {
                 mode.as_ref().map_or(0, |mode| mode.mode_id),
             );
             self.prepare_routing(
-                dial_mode,
+                routing_dial_mode,
                 &conn_info,
                 domain_verified,
                 handoff.as_ref(),
@@ -353,7 +366,12 @@ impl ControlPlaneHandle {
         };
         let target_is_domain = target_domain.is_some();
         observation.mode_applied(&outbound_name);
-        observation.udp_dial_mode(dial_mode, quic_domain.as_deref(), domain_verification, None);
+        observation.udp_dial_mode(
+            routing_dial_mode,
+            quic_domain.as_deref(),
+            domain_verification,
+            None,
+        );
         let mark = route.mark;
         self.stats
             .record_udp_route_latency(route_started_at.elapsed());
@@ -381,7 +399,8 @@ impl ControlPlaneHandle {
                         })?;
                     #[cfg(feature = "native-api")]
                     kernel_enforcement(observation, "activate_direct", None);
-                    if let Some(domain) = &quic_domain
+                    if !is_fakeip
+                        && let Some(domain) = &quic_domain
                         && Self::should_write_sniffed_domain_bitmap(
                             handoff.as_ref(),
                             reroute_by_sniffed_domain,

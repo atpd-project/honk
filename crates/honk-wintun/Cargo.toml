@@ -36,4 +36,7 @@ tracing-subscriber.workspace = true
 [target.'cfg(windows)'.dependencies]
 wintun = "0.5"
 
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+tikv-jemallocator = "0.7"
+
 [lints]

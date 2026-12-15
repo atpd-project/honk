@@ -22,6 +22,12 @@ use honk_wintun::{
 use tokio::net::{TcpStream, UdpSocket};
 use tracing::info;
 
+/// musl's stock malloc is slow under contention, and QUIC servers allocate per
+/// packet; match the honk-core client's allocator.
+#[cfg(all(unix, not(target_os = "android")))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Parser)]
 #[command(
     name = "honk",

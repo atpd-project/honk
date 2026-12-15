@@ -175,8 +175,14 @@ impl Fixture {
                 }))
                 .unwrap(),
             ),
-            ("editable.json", "{}\n".into()),
-            ("locked.json", "{}\n".into()),
+            (
+                "editable.json",
+                serde_json::to_string_pretty(&json!({"_note": "editable"})).unwrap(),
+            ),
+            (
+                "locked.json",
+                serde_json::to_string_pretty(&json!({"_note": "locked"})).unwrap(),
+            ),
         ]);
         setup(directory.path(), &mut originals);
         // The db fixture keeps its tree apart from `state` so a test can delete all of it.

@@ -634,7 +634,7 @@ mod tests {
             "routing": {
                 "rules": [
                     { "name": "r1", "process_name": ["curl"], "outbound": "block" },
-                    { "name": "r2", "domain": ["suffix:openai.com"], "outbound": "proxy_a" },
+                    { "name": "r2", "domain_suffix": ["openai.com"], "outbound": "proxy_a" },
                     { "name": "r3", "ip": ["10.0.0.0/8"], "outbound": "direct" }
                 ],
                 "default_outbound": "direct"

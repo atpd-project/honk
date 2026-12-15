@@ -159,13 +159,14 @@ async fn every_masked_listener_secret_is_refused_in_written_content() {
         *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
-    let escaped = serde_json::to_string(QUOTED).unwrap();
-    let escaped = &escaped[1..escaped.len() - 1];
     let config = fixture.get(CONFIG).await;
     let locked = source(&config, &fixture.originals["locked.json"]);
     assert_eq!(locked["writable"], true);
-    for value in [SECRET, CLASH, "overridden-listener-token", QUOTED, escaped] {
-        let copied = format!("{{\"_note\":\"{value} copied here\"}}\n");
+    for value in [SECRET, CLASH, "overridden-listener-token", QUOTED] {
+        let copied = format!(
+            "{}\n",
+            serde_json::to_string(&json!({"_note": format!("{value} copied here")})).unwrap()
+        );
         refused(&fixture, fixture.replace(locked, &copied)).await;
         refused(&fixture, create(&fixture, "config.d/copy.json", &copied)).await;
     }

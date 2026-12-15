@@ -412,7 +412,7 @@ async fn repeated_update_with_hosts_and_split_dns_assets_retains_available_metad
                         "conditions": [{"type": "qname", "matchers": [{"geosite": "test"}]}],
                         "action": "reject"
                     }],
-                    "fallback": "asis"
+                    "fallback": "as_is"
                 },
                 "response": {
                     "rules": [{

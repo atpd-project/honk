@@ -819,10 +819,10 @@ fn equal_ip_networks_share_one_matcher_across_routing_and_dns() {
             },
             "routing": {
                 "rules": [
-                    { "name": "r1", "ip": ["geoip:private"], "port": ["443"], "outbound": "block" },
-                    { "name": "r2", "ip": ["geoip:private"], "outbound": "direct" },
-                    { "name": "r3", "ip": ["198.18.0.0/15", "geoip:private"], "outbound": "proxy" },
-                    { "name": "r4", "port": ["53"], "not": { "ip": ["geoip:private"] }, "outbound": "alt" }
+                    { "name": "r1", "geo_ip": ["private"], "port": ["443"], "outbound": "block" },
+                    { "name": "r2", "geo_ip": ["private"], "outbound": "direct" },
+                    { "name": "r3", "ip": ["198.18.0.0/15"], "geo_ip": ["private"], "outbound": "proxy" },
+                    { "name": "r4", "port": ["53"], "not": { "geo_ip": ["private"] }, "outbound": "alt" }
                 ],
                 "default_outbound": "fb"
             }
@@ -951,9 +951,9 @@ fn geosite_selectors_share_one_matcher_across_routing_and_dns() {
             },
             "routing": {
                 "rules": [
-                    { "name": "r1", "domain": ["geosite:cn", "geosite:category-games@cn"], "outbound": "direct" },
-                    { "name": "r2", "domain": ["geosite:category-games"], "outbound": "games" },
-                    { "name": "r3", "port": ["53"], "not": { "domain": ["geosite:private"] }, "outbound": "alt" }
+                    { "name": "r1", "geosite": ["cn", "category-games@cn"], "outbound": "direct" },
+                    { "name": "r2", "geosite": ["category-games"], "outbound": "games" },
+                    { "name": "r3", "port": ["53"], "not": { "geosite": ["private"] }, "outbound": "alt" }
                 ],
                 "default_outbound": "fb"
             }
@@ -1042,7 +1042,7 @@ fn dns_router_sharing_skips_cached_geosite_selectors_without_changing_identity()
                 }
             },
             "routing": {
-                "rules": [{ "name": "r1", "domain": ["geosite:lab"], "outbound": "direct" }],
+                "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "direct" }],
                 "default_outbound": "fb"
             }
         }"#,

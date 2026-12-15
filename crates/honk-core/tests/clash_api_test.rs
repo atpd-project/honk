@@ -743,7 +743,7 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
             (
                 "private-node-alpha",
                 NodeProtocol::Socks5,
-                "private-node-alpha.invalid:16543",
+                "private-node-alpha.invalid",
                 16543,
                 Some("private-user"),
                 Some("private-pass"),
@@ -751,7 +751,7 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
             (
                 "private-node-beta",
                 NodeProtocol::Socks5,
-                "203.0.113.88:26543",
+                "203.0.113.88",
                 26543,
                 Some("private-user-2"),
                 Some("private-pass-2"),

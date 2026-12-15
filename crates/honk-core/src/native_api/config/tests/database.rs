@@ -97,8 +97,9 @@ async fn restart_only_changes_are_refused_before_recording() {
     let store = Arc::clone(fixture.database.as_ref().unwrap());
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate =
-        fixture.originals["main.json"].replace("dial_mode: ip", "dial_mode: ip\n log_level: debug");
+    let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    candidate_val["global"]["log_level"] = json!("debug");
+    let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let failure = error(
         fixture.replace(main, &candidate).send().await.unwrap(),
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -162,18 +163,21 @@ async fn listener_settings_data_dir_and_secrets_stay_read_only() {
         .unwrap()
         .content;
     assert!(!stored_auth.contains(SECRET));
-    let moved = fixture.originals["main.json"].replace("/state'", "/moved'");
+    let mut moved_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    moved_val["global"]["data_dir"] = json!(fixture.path("moved").display().to_string());
+    let moved = serde_json::to_string_pretty(&moved_val).unwrap();
     assert_ne!(moved, fixture.originals["main.json"]);
+    let mut auth_record_logs: Value = serde_json::from_str(&stored_auth).unwrap();
+    auth_record_logs["experimental"]["native_api"]["record_logs"] = json!(false);
+    let mut auth_secret: Value = serde_json::from_str(&stored_auth).unwrap();
+    auth_secret["experimental"]["native_api"]["secret"] = json!("another-token");
     for (target, content) in [
         (main, moved),
         (
             auth,
-            stored_auth.replace("enabled: true", "enabled: true\n record_logs: false"),
+            serde_json::to_string_pretty(&auth_record_logs).unwrap(),
         ),
-        (
-            auth,
-            stored_auth.replace("enabled: true", "enabled: true\n secret: 'another-token'"),
-        ),
+        (auth, serde_json::to_string_pretty(&auth_secret).unwrap()),
     ] {
         let response = fixture.replace(target, &content).send().await.unwrap();
         error(response, StatusCode::FORBIDDEN, "permission_denied").await;
@@ -263,7 +267,12 @@ async fn file_mode_has_export_but_no_import_or_revisions() {
         "attachment; filename=\"honk.json\""
     );
     let body = response.text().await.unwrap();
-    assert!(body.starts_with("# listener secrets omitted\n"));
+    let exported: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        exported["experimental"]["native_api"]
+            .get("secret")
+            .is_none()
+    );
     assert!(!body.contains(SECRET));
     let config = fixture.get(CONFIG).await;
     assert_eq!(config["x-honk"]["store"]["kind"], "file");
@@ -283,10 +292,9 @@ async fn file_mode_has_export_but_no_import_or_revisions() {
 #[tokio::test]
 async fn import_preserves_subscription_declarations() {
     let fixture = Fixture::new_db(Access::Admin).await;
-    let edited = format!(
-        "{}\nsubscription {{ feed: 'http://127.0.0.1:9/feed' }}\n",
-        fixture.originals["main.json"]
-    );
+    let mut edited_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    edited_val["subscriptions"] = json!([{"name": "feed", "url": "http://127.0.0.1:9/feed"}]);
+    let edited = serde_json::to_string_pretty(&edited_val).unwrap();
     std::fs::write(fixture.path("etc/main.json"), &edited).unwrap();
     let terminal = operation(
         &fixture,
@@ -505,13 +513,14 @@ async fn pending_record_keeps_http_responsive_and_serializes_the_next_work() {
         export.headers()["content-disposition"],
         "attachment; filename=\"honk.json\""
     );
-    assert!(export.text().await.unwrap().contains("fallback: block"));
+    let exported: Value = serde_json::from_str(&export.text().await.unwrap()).unwrap();
+    assert_eq!(exported["routing"]["default_outbound"], "block");
     assert_eq!(
         fixture.get(admitted["href"].as_str().unwrap()).await["status"],
         "running"
     );
 
-    let request = fixture.validate("syntax", "routing { fallback: direct }");
+    let request = fixture.validate("syntax", r#"{"routing":{"default_outbound":"direct"}}"#);
     let mut queued = tokio::spawn(request.send());
     assert!(
         timeout(Duration::from_millis(50), &mut queued)
@@ -752,14 +761,28 @@ const CLASH: &str = "clash-listener-token";
 #[tokio::test]
 async fn db_mode_never_returns_or_keeps_listener_secret_values() {
     let fixture = Fixture::new_db_custom(Access::Admin, |_, files| {
-        let auth = files.get_mut("auth.json").unwrap();
-        *auth = auth.replace(
-            &format!("secret: '{SECRET}'"),
-            &format!("secret: 'overridden-listener-token'\n secret: '{SECRET}'"),
+        files.insert(
+            "auth-prev.json",
+            serde_json::to_string_pretty(&json!({
+                "experimental": {
+                    "native_api": {"secret": "overridden-listener-token"}
+                }
+            }))
+            .unwrap(),
         );
-        auth.push_str(&format!(
-            "experimental {{ clash_api {{ secret: '{CLASH}' }} }}\n"
-        ));
+        let auth = files.get_mut("auth.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(auth).unwrap();
+        parsed["experimental"]["clash_api"] = json!({"secret": CLASH});
+        *auth = serde_json::to_string_pretty(&parsed).unwrap();
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["include"] = json!([
+            "auth-prev.json",
+            "auth.json",
+            "editable.json",
+            "locked.json"
+        ]);
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let store = Arc::clone(fixture.database.as_ref().unwrap());
@@ -783,10 +806,9 @@ async fn db_mode_never_returns_or_keeps_listener_secret_values() {
     assert!(!leaked(&std::fs::read_to_string(&bare).unwrap()));
 
     // A copy survives stripping, so import refuses rather than store it.
-    let copied = format!(
-        "{}# old {CLASH} copied here\n",
-        fixture.originals["main.json"]
-    );
+    let mut copied_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    copied_val["_note"] = json!(format!("old {CLASH} copied here"));
+    let copied = serde_json::to_string_pretty(&copied_val).unwrap();
     std::fs::write(fixture.path("etc/main.json"), &copied).unwrap();
     let response = fixture
         .request(Method::POST, "/api/v1/x-honk/config/import")

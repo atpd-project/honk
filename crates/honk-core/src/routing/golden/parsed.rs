@@ -74,38 +74,71 @@ fn parse_rule_expression(name: &str, expression: &str) -> honk_config::routing::
                 }
             })
             .collect::<Vec<_>>();
-        let target = if negated {
-            match func {
-                "domain" => &mut condition.not.domain,
-                "dip" => &mut condition.not.ip,
-                "sip" => &mut condition.not.source_ip,
-                "dport" => &mut condition.not.port,
-                "sport" => &mut condition.not.source_port,
-                "l4proto" => &mut condition.not.protocol,
-                "pname" => &mut condition.not.process_name,
-                "mac" => &mut condition.not.mac,
-                "ipversion" => &mut condition.not.ip_version,
-                "dscp" => &mut condition.not.dscp,
-                "clash_mode" => &mut condition.not.clash_mode,
-                other => panic!("unsupported rule predicate: {other}"),
+        for arg in args {
+            let push_domain = |dst: &mut Vec<String>,
+                               dst_suffix: &mut Vec<String>,
+                               dst_kw: &mut Vec<String>,
+                               dst_re: &mut Vec<String>,
+                               dst_geo: &mut Vec<String>| {
+                if let Some(v) = arg.strip_prefix("full:") {
+                    dst.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("keyword:") {
+                    dst_kw.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("regex:") {
+                    dst_re.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("geosite:") {
+                    dst_geo.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("suffix:") {
+                    dst_suffix.push(v.to_owned());
+                } else {
+                    dst_suffix.push(arg.clone());
+                }
+            };
+            let push_dip = |dst_ip: &mut Vec<String>, dst_geo: &mut Vec<String>| {
+                if let Some(v) = arg.strip_prefix("geoip:") {
+                    dst_geo.push(v.to_owned());
+                } else {
+                    dst_ip.push(arg.clone());
+                }
+            };
+            match (negated, func) {
+                (false, "domain") => push_domain(
+                    &mut condition.domain,
+                    &mut condition.domain_suffix,
+                    &mut condition.domain_keyword,
+                    &mut condition.domain_regex,
+                    &mut condition.geosite,
+                ),
+                (true, "domain") => push_domain(
+                    &mut condition.not.domain,
+                    &mut condition.not.domain_suffix,
+                    &mut condition.not.domain_keyword,
+                    &mut condition.not.domain_regex,
+                    &mut condition.not.geosite,
+                ),
+                (false, "dip") => push_dip(&mut condition.ip, &mut condition.geo_ip),
+                (true, "dip") => push_dip(&mut condition.not.ip, &mut condition.not.geo_ip),
+                (true, "sip") => condition.not.source_ip.push(arg),
+                (false, "sip") => condition.source_ip.push(arg),
+                (true, "dport") => condition.not.port.push(arg),
+                (false, "dport") => condition.port.push(arg),
+                (true, "sport") => condition.not.source_port.push(arg),
+                (false, "sport") => condition.source_port.push(arg),
+                (true, "l4proto") => condition.not.protocol.push(arg),
+                (false, "l4proto") => condition.protocol.push(arg),
+                (true, "pname") => condition.not.process_name.push(arg),
+                (false, "pname") => condition.process_name.push(arg),
+                (true, "mac") => condition.not.mac.push(arg),
+                (false, "mac") => condition.mac.push(arg),
+                (true, "ipversion") => condition.not.ip_version.push(arg),
+                (false, "ipversion") => condition.ip_version.push(arg),
+                (true, "dscp") => condition.not.dscp.push(arg),
+                (false, "dscp") => condition.dscp.push(arg),
+                (true, "clash_mode") => condition.not.clash_mode.push(arg),
+                (false, "clash_mode") => condition.clash_mode.push(arg),
+                (_, other) => panic!("unsupported rule predicate: {other}"),
             }
-        } else {
-            match func {
-                "domain" => &mut condition.domain,
-                "dip" => &mut condition.ip,
-                "sip" => &mut condition.source_ip,
-                "dport" => &mut condition.port,
-                "sport" => &mut condition.source_port,
-                "l4proto" => &mut condition.protocol,
-                "pname" => &mut condition.process_name,
-                "mac" => &mut condition.mac,
-                "ipversion" => &mut condition.ip_version,
-                "dscp" => &mut condition.dscp,
-                "clash_mode" => &mut condition.clash_mode,
-                other => panic!("unsupported rule predicate: {other}"),
-            }
-        };
-        target.extend(args);
+        }
     }
     honk_config::routing::RoutingRule {
         name: name.to_owned(),

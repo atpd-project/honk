@@ -18,9 +18,8 @@ use base64::{Engine as _, engine::general_purpose};
 #[cfg(feature = "tailscale")]
 use honk_config::node::MasqueConfig;
 use honk_config::node::{
-    AnyTlsConfig, HttpConfig, Hysteria2Config, NaiveConfig, Node, OutboundConfig, QuicOptions,
-    ShadowTlsConfig, ShadowsocksConfig, TlsOptions, TrojanConfig, TuicConfig, VlessConfig,
-    VmessConfig,
+    AnyTlsConfig, Hysteria2Config, NaiveConfig, Node, OutboundConfig, QuicOptions, ShadowTlsConfig,
+    ShadowsocksConfig, TlsOptions, TrojanConfig, TuicConfig, VlessConfig, VmessConfig,
 };
 use honk_outbound::proxy::{PacketTransport, ProxyRegistry};
 use honk_outbound::runtime::OutboundRuntimeRegistry;

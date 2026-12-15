@@ -653,7 +653,7 @@ pub(crate) fn export(data_dir: &Path, with_secrets: bool) -> Result<String, Stor
         Ok(text)
     } else {
         let (text, _) = ListenerSecrets::empty().with_all(&secrets).mask(&text);
-        Ok(format!("# listener secrets omitted\n{text}"))
+        Ok(text)
     }
 }
 

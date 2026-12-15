@@ -298,11 +298,24 @@ where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
+    relay_bidirectional_with_reply_prefix(a, b, &[], label).await;
+}
+
+pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
+    a: A,
+    b: B,
+    reply_prefix: &[u8],
+    label: &str,
+) where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+{
     let (mut a, mut b) = {
         use std::any::{Any, TypeId};
         use tokio::net::TcpStream;
 
-        if TypeId::of::<A>() == TypeId::of::<TcpStream>()
+        if reply_prefix.is_empty()
+            && TypeId::of::<A>() == TypeId::of::<TcpStream>()
             && TypeId::of::<B>() == TypeId::of::<Box<dyn AsyncReadWrite>>()
         {
             let boxed_b = *(Box::new(b) as Box<dyn Any>)
@@ -335,16 +348,307 @@ where
         }
     };
 
-    if let Err(err) = tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
-        &mut a,
-        &mut b,
-        256 * 1024,
-        256 * 1024,
-    ))
-    .await
+    if let Err(err) =
+        tokio::task::coop::unconstrained(adaptive_copy_bidirectional(&mut a, &mut b, reply_prefix))
+            .await
     {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }
+}
+
+pub(crate) async fn copy_one_way_adaptive<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut dir = CopyDir::new(&[]);
+    tokio::task::coop::unconstrained(std::future::poll_fn(|cx| dir.poll_step(cx, reader, writer)))
+        .await
+}
+
+/// Inline stack/future head pre-reader avoiding a `512 B` heap `BufReader` and
+/// `Vec` copy on every accepted VLESS/Trojan connection.
+pub(crate) struct HeadBuf<S> {
+    inner: S,
+    buf: [u8; 512],
+    pos: usize,
+    len: usize,
+    bypass: bool,
+}
+
+impl<S> HeadBuf<S> {
+    pub(crate) fn new(inner: S) -> Self {
+        Self {
+            inner,
+            buf: [0u8; 512],
+            pos: 0,
+            len: 0,
+            bypass: false,
+        }
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut S {
+        &mut self.inner
+    }
+
+    pub(crate) fn finish_head(&mut self) {
+        self.bypass = true;
+    }
+
+    pub(crate) fn into_parts(self) -> (S, [u8; 512], usize, usize) {
+        (self.inner, self.buf, self.pos, self.len)
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HeadBuf<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        dst: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        use std::task::{Poll, ready};
+
+        let this = self.as_mut().get_mut();
+        if this.pos < this.len {
+            let n = dst.remaining().min(this.len - this.pos);
+            dst.put_slice(&this.buf[this.pos..this.pos + n]);
+            this.pos += n;
+            return Poll::Ready(Ok(()));
+        }
+        if this.bypass || dst.remaining() >= this.buf.len() {
+            return std::pin::Pin::new(&mut this.inner).poll_read(cx, dst);
+        }
+        let mut rb = tokio::io::ReadBuf::new(&mut this.buf);
+        ready!(std::pin::Pin::new(&mut this.inner).poll_read(cx, &mut rb))?;
+        let filled = rb.filled().len();
+        if filled == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let n = dst.remaining().min(filled);
+        dst.put_slice(&this.buf[..n]);
+        this.pos = n;
+        this.len = filled;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HeadBuf<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+const RELAY_BUF_MIN: usize = 4 * 1024;
+const RELAY_BUF_MAX: usize = 256 * 1024;
+const RELAY_POLL_BUDGET: usize = 1024 * 1024;
+
+#[allow(clippy::large_enum_variant)]
+enum RelayBuf {
+    Inline([std::mem::MaybeUninit<u8>; RELAY_BUF_MIN]),
+    Bulk(Box<[std::mem::MaybeUninit<u8>]>),
+}
+
+impl RelayBuf {
+    fn inline() -> Self {
+        Self::Inline([std::mem::MaybeUninit::uninit(); RELAY_BUF_MIN])
+    }
+
+    fn as_slice(&self) -> &[std::mem::MaybeUninit<u8>] {
+        match self {
+            Self::Inline(buf) => buf,
+            Self::Bulk(buf) => buf,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [std::mem::MaybeUninit<u8>] {
+        match self {
+            Self::Inline(buf) => buf,
+            Self::Bulk(buf) => buf,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    fn promote_bulk(&mut self) {
+        if matches!(self, Self::Inline(_)) {
+            *self = Self::Bulk(Box::new_uninit_slice(RELAY_BUF_MAX));
+        }
+    }
+}
+
+struct CopyDir {
+    buf: RelayBuf,
+    pos: usize,
+    len: usize,
+    reserved_prefix: usize,
+    need_flush: bool,
+    promote_bulk: bool,
+    shutting_down: bool,
+    done: bool,
+}
+
+impl CopyDir {
+    fn new(prefix: &[u8]) -> Self {
+        debug_assert!(prefix.len() <= RELAY_BUF_MIN / 2);
+        let mut buf = RelayBuf::inline();
+        if !prefix.is_empty() {
+            for (dst, &b) in buf.as_mut_slice()[..prefix.len()].iter_mut().zip(prefix) {
+                dst.write(b);
+            }
+        }
+        Self {
+            buf,
+            pos: 0,
+            len: 0,
+            reserved_prefix: prefix.len(),
+            need_flush: false,
+            promote_bulk: false,
+            shutting_down: false,
+            done: false,
+        }
+    }
+
+    fn poll_step<R, W>(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        rd: &mut R,
+        wr: &mut W,
+    ) -> std::task::Poll<io::Result<()>>
+    where
+        R: tokio::io::AsyncRead + Unpin,
+        W: tokio::io::AsyncWrite + Unpin,
+    {
+        use std::pin::Pin;
+        use std::task::{Poll, ready};
+
+        if self.done {
+            return Poll::Ready(Ok(()));
+        }
+
+        let mut poll_bytes = 0usize;
+        loop {
+            while self.pos < self.len {
+                // SAFETY: `reserved_prefix` and `poll_read` initialized `buf[..self.len]`.
+                let pending = unsafe {
+                    std::slice::from_raw_parts(
+                        self.buf.as_slice().as_ptr().add(self.pos).cast::<u8>(),
+                        self.len - self.pos,
+                    )
+                };
+                match Pin::new(&mut *wr).poll_write(cx, pending) {
+                    Poll::Ready(Ok(0)) => {
+                        return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero)));
+                    }
+                    Poll::Ready(Ok(written)) => {
+                        self.need_flush = true;
+                        self.pos += written;
+                        poll_bytes += written;
+                    }
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+            self.pos = 0;
+            self.len = 0;
+
+            if self.shutting_down {
+                if self.need_flush {
+                    ready!(Pin::new(&mut *wr).poll_flush(cx))?;
+                    self.need_flush = false;
+                }
+                ready!(Pin::new(&mut *wr).poll_shutdown(cx))?;
+                self.done = true;
+                return Poll::Ready(Ok(()));
+            }
+
+            if poll_bytes >= RELAY_POLL_BUDGET {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+
+            if self.promote_bulk {
+                self.buf.promote_bulk();
+                self.promote_bulk = false;
+            }
+
+            let reserved = self.reserved_prefix;
+            let mut rb = tokio::io::ReadBuf::uninit(&mut self.buf.as_mut_slice()[reserved..]);
+            match Pin::new(&mut *rd).poll_read(cx, &mut rb) {
+                Poll::Ready(Ok(())) => {
+                    let n = rb.filled().len();
+                    if n == 0 {
+                        if reserved > 0 {
+                            self.len = reserved;
+                            self.reserved_prefix = 0;
+                        }
+                        self.shutting_down = true;
+                        continue;
+                    }
+                    self.len = reserved + n;
+                    self.reserved_prefix = 0;
+                    if self.len == self.buf.len() && self.buf.len() < RELAY_BUF_MAX {
+                        self.promote_bulk = true;
+                    }
+                }
+                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                Poll::Pending => {
+                    if self.need_flush {
+                        match Pin::new(&mut *wr).poll_flush(cx) {
+                            Poll::Ready(Ok(())) => self.need_flush = false,
+                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                            Poll::Pending => {}
+                        }
+                    }
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
+}
+
+async fn adaptive_copy_bidirectional<A, B>(
+    a: &mut A,
+    b: &mut B,
+    b_to_a_prefix: &[u8],
+) -> io::Result<()>
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use std::task::Poll;
+
+    let mut a2b = CopyDir::new(&[]);
+    let mut b2a = CopyDir::new(b_to_a_prefix);
+    std::future::poll_fn(|cx| {
+        let a_res = a2b.poll_step(cx, a, b)?;
+        let b_res = b2a.poll_step(cx, b, a)?;
+        if a_res.is_ready() && b_res.is_ready() {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 pub(crate) fn build_tls_acceptor(
@@ -533,6 +837,78 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         let short = reader.read(&mut out).await.unwrap();
         assert_eq!(&out[..short], b"short");
+    }
+}
+
+#[cfg(test)]
+mod adaptive_relay_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn adaptive_relay_coalesces_reply_prefix_with_first_upstream_chunk() {
+        let (mut cli_end, srv_end) = tokio::io::duplex(4096);
+        let (up_srv, mut up_end) = tokio::io::duplex(4096);
+
+        let relay = tokio::spawn(async move {
+            relay_bidirectional_with_reply_prefix(srv_end, up_srv, &[0x00, 0x00], "test").await;
+        });
+
+        cli_end.write_all(b"ping").await.unwrap();
+        let mut req = [0u8; 4];
+        up_end.read_exact(&mut req).await.unwrap();
+        assert_eq!(&req, b"ping");
+
+        up_end.write_all(b"pong").await.unwrap();
+        up_end.shutdown().await.unwrap();
+        cli_end.shutdown().await.unwrap();
+
+        let mut resp = Vec::new();
+        cli_end.read_to_end(&mut resp).await.unwrap();
+        assert_eq!(&resp, b"\x00\x00pong");
+        relay.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn adaptive_relay_promotes_to_bulk_across_large_payload() {
+        let (cli_end, srv_end) = tokio::io::duplex(64 * 1024);
+        let (up_srv, mut up_end) = tokio::io::duplex(64 * 1024);
+        let (mut cli_rd, mut cli_wr) = tokio::io::split(cli_end);
+
+        let relay = tokio::spawn(async move {
+            relay_bidirectional_with_reply_prefix(srv_end, up_srv, &[0x00, 0x00], "bulk").await;
+        });
+
+        let payload: Vec<u8> = (0..512 * 1024).map(|i| (i % 251) as u8).collect();
+        let send_p = payload.clone();
+        let writer = tokio::spawn(async move {
+            up_end.write_all(&send_p).await.unwrap();
+            up_end.shutdown().await.unwrap();
+            let _ = cli_wr.shutdown().await;
+            up_end
+        });
+
+        let mut got = Vec::new();
+        cli_rd.read_to_end(&mut got).await.unwrap();
+        assert_eq!(&got[..2], &[0x00, 0x00]);
+        assert_eq!(&got[2..], &payload);
+        let _ = writer.await.unwrap();
+        relay.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn head_buf_pre_reads_and_exposes_leftover_zero_alloc() {
+        let (mut cli, srv) = tokio::io::duplex(1024);
+        cli.write_all(b"HEADBODY").await.unwrap();
+        cli.shutdown().await.unwrap();
+
+        let mut hb = HeadBuf::new(srv);
+        let mut head = [0u8; 4];
+        hb.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HEAD");
+
+        let (_inner, buf, pos, len) = hb.into_parts();
+        assert_eq!(&buf[pos..len], b"BODY");
     }
 }
 

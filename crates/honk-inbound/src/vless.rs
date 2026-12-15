@@ -8,7 +8,7 @@ use std::task::{Context, Poll, ready};
 use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -155,7 +155,7 @@ where
     {
         tls.set_one_record_per_read(true);
     }
-    let mut reader = BufReader::with_capacity(512, stream);
+    let mut reader = crate::HeadBuf::new(stream);
     let mut header = [0u8; 18];
     reader.read_exact(&mut header).await?;
     if header[0] != VLESS_VERSION {
@@ -190,6 +190,7 @@ where
         if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
             tls.set_one_record_per_read(false);
         }
+        reader.finish_head();
         return handle_xudp(reader, meta, router).await;
     }
 
@@ -201,20 +202,35 @@ where
     match cmd {
         CMD_TCP => {
             let mut upstream = router.open_tcp(&meta, &target).await?;
-            let leftover = reader.buffer().to_vec();
-            let mut stream = reader.into_inner();
+            let (mut stream, head_buf, pos, len) = reader.into_parts();
+            let leftover = &head_buf[pos..len];
             if use_vision {
-                relay_vision(stream, leftover, upstream, expected_uuid, inbound_name).await
+                relay_vision(
+                    stream,
+                    leftover.to_vec(),
+                    upstream,
+                    expected_uuid,
+                    inbound_name,
+                )
+                .await
             } else {
                 if let Some(tls) = as_fast_tls_mut(&mut stream) {
                     tls.set_one_record_per_read(false);
                 }
                 if !leftover.is_empty() {
-                    upstream.write_all(&leftover).await?;
+                    upstream.write_all(leftover).await?;
+                    crate::relay_bidirectional_with_reply_prefix(
+                        stream,
+                        upstream,
+                        &[VLESS_VERSION, 0x00],
+                        inbound_name,
+                    )
+                    .await;
+                } else {
+                    stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+                    stream.flush().await?;
+                    relay_bidirectional(stream, upstream, inbound_name).await;
                 }
-                stream.write_all(&[VLESS_VERSION, 0x00]).await?;
-                stream.flush().await?;
-                relay_bidirectional(stream, upstream, inbound_name).await;
                 Ok(())
             }
         }
@@ -222,6 +238,7 @@ where
             if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
                 tls.set_one_record_per_read(false);
             }
+            reader.finish_head();
             let udp = router.open_udp(&meta, &target).await?;
             reader.write_all(&[VLESS_VERSION, 0x00]).await?;
             reader.flush().await?;
@@ -1536,21 +1553,14 @@ where
     }
 }
 
-/// One-way copy on tokio's copy loop, which keeps reading while a write is
-/// pending, with the same 256 KiB buffer as `relay_bidirectional`. tokio only
-/// exposes the sized loop bidirectionally, so the reverse leg is an empty
-/// reader into a sink that ends at once. Shuts `writer` down at EOF.
+/// One-way adaptive copy (`4 KiB` inline stack buffer promoting to `256 KiB`
+/// on full reads), shutting `writer` down at EOF.
 async fn copy_one_way<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut src = tokio::io::join(reader, tokio::io::sink());
-    let mut dst = tokio::io::join(tokio::io::empty(), writer);
-    // tokio::io::copy_bidirectional_with_sizes asserts both buffer sizes are > 0.
-    tokio::io::copy_bidirectional_with_sizes(&mut src, &mut dst, 256 * 1024, 1)
-        .await
-        .map(|_| ())
+    crate::copy_one_way_adaptive(reader, writer).await
 }
 
 /// XUDP (`CMD_MUX = 0x03`) server-side framing (xray-core / sing-box / honk-outbound).

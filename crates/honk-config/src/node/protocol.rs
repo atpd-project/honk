@@ -261,76 +261,6 @@ impl TlsOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SudokuMaskOptions {
-    #[serde(default)]
-    pub password: String,
-    #[serde(default)]
-    pub ascii: String,
-    #[serde(default, alias = "customTable")]
-    pub custom_table: Option<String>,
-    #[serde(default, alias = "customTables")]
-    pub custom_tables: Vec<String>,
-    #[serde(default, alias = "paddingMin")]
-    pub padding_min: u32,
-    #[serde(default, alias = "paddingMax")]
-    pub padding_max: u32,
-}
-
-impl SudokuMaskOptions {
-    fn validate_pattern(pattern: &str) -> Result<(), &'static str> {
-        let normalized = pattern.trim().to_ascii_lowercase().replace(' ', "");
-        if normalized.is_empty() {
-            return Ok(());
-        }
-        if normalized.len() != 8 || normalized.bytes().any(|b| !b"xpv".contains(&b)) {
-            return Err("sudoku custom table requires eight x/p/v characters");
-        }
-        let x = normalized.bytes().filter(|&b| b == b'x').count();
-        let p = normalized.bytes().filter(|&b| b == b'p').count();
-        let v = normalized.bytes().filter(|&b| b == b'v').count();
-        if x != 2 || p != 2 || v != 4 {
-            return Err("sudoku custom table requires two x, two p and four v");
-        }
-        Ok(())
-    }
-
-    pub fn normalize(&mut self) {
-        self.ascii = self.ascii.trim().to_ascii_lowercase();
-        self.custom_table = self
-            .custom_table
-            .take()
-            .map(|table| table.trim().to_ascii_lowercase().replace(' ', ""))
-            .filter(|table| !table.is_empty());
-        self.custom_tables = self
-            .custom_tables
-            .drain(..)
-            .map(|table| table.trim().to_ascii_lowercase().replace(' ', ""))
-            .filter(|table| !table.is_empty())
-            .collect();
-    }
-
-    pub fn check(&self) -> Result<(), (&'static str, &'static str)> {
-        if !matches!(
-            self.ascii.trim().to_ascii_lowercase().as_str(),
-            "" | "ascii" | "prefer_ascii" | "entropy" | "prefer_entropy"
-        ) {
-            return Err(("sudoku_mask", "invalid sudoku ascii mode"));
-        }
-        if self.padding_min > 100 || self.padding_max > 100 || self.padding_min > self.padding_max {
-            return Err((
-                "sudoku_mask",
-                "sudoku padding_min/padding_max must satisfy 0 <= min <= max <= 100",
-            ));
-        }
-        for pattern in self.custom_table.iter().chain(self.custom_tables.iter()) {
-            Self::validate_pattern(pattern).map_err(|msg| ("sudoku_mask", msg))?;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamTransportOptions {
     pub transport: String,
@@ -344,7 +274,6 @@ pub struct StreamTransportOptions {
     pub ws_early_data_header: Option<String>,
     pub grpc_service: Option<String>,
     pub xhttp: Option<super::XhttpOptions>,
-    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 impl Default for StreamTransportOptions {
@@ -358,7 +287,6 @@ impl Default for StreamTransportOptions {
             ws_early_data_header: None,
             grpc_service: None,
             xhttp: None,
-            sudoku_mask: None,
         }
     }
 }
@@ -428,9 +356,6 @@ impl StreamTransportOptions {
             .map(|value| value.trim().to_ascii_lowercase())
             .filter(|value| !value.is_empty());
         headers::normalize(&mut self.ws_headers).map_err(|message| ("ws_headers", message))?;
-        if let Some(sudoku) = &mut self.sudoku_mask {
-            sudoku.normalize();
-        }
         self.check()
     }
 
@@ -497,12 +422,11 @@ impl StreamTransportOptions {
                 || !self.ws_headers.is_empty()
                 || self.ws_max_early_data > 0
                 || self.ws_early_data_header.is_some()
-                || self.grpc_service.is_some()
-                || self.sudoku_mask.is_some())
+                || self.grpc_service.is_some())
         {
             return Err((
                 "transport",
-                "QUIC transport cannot use WebSocket, gRPC, XHTTP or sudoku_mask options",
+                "QUIC transport cannot use WebSocket, gRPC or XHTTP options",
             ));
         }
         if !self.ws_headers.is_empty() {
@@ -549,9 +473,6 @@ impl StreamTransportOptions {
                     ));
                 }
             }
-        }
-        if let Some(sudoku) = &self.sudoku_mask {
-            sudoku.check()?;
         }
         Ok(())
     }
@@ -877,7 +798,6 @@ pub struct Socks5Config {
     pub username: Option<String>,
     pub password: Option<String>,
     pub udp_over_tcp: bool,
-    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -943,13 +863,6 @@ pub struct TuicConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct JuicityConfig {
-    pub uuid: Option<String>,
-    pub password: Option<String>,
-    pub quic: QuicOptions,
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AnyTlsConfig {
     pub password: Option<String>,
     pub network: Option<String>,
@@ -969,7 +882,6 @@ pub struct HttpConfig {
     pub headers: BTreeMap<String, String>,
     pub http_version: Option<String>,
     pub resolve_hostname: bool,
-    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 impl HttpConfig {
@@ -1295,7 +1207,6 @@ pub struct SnellConfig {
     pub obfs_host: Option<String>,
     pub obfs_uri: Option<String>,
     pub quic_proxy: bool,
-    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 /// Rejects empty hostnames, values exceeding the RFC 1034 253-byte FQDN ceiling,
@@ -1318,7 +1229,6 @@ pub enum OutboundConfig {
     Socks5(Socks5Config),
     Hysteria2(Hysteria2Config),
     Tuic(TuicConfig),
-    Juicity(JuicityConfig),
     AnyTls(AnyTlsConfig),
     Snell(SnellConfig),
     Http(HttpConfig),
@@ -1348,7 +1258,6 @@ impl OutboundConfig {
             NodeProtocol::Socks5 => Self::Socks5(Socks5Config::default()),
             NodeProtocol::Hysteria2 => Self::Hysteria2(Hysteria2Config::default()),
             NodeProtocol::Tuic => Self::Tuic(TuicConfig::default()),
-            NodeProtocol::Juicity => Self::Juicity(JuicityConfig::default()),
             NodeProtocol::AnyTLS => Self::AnyTls(AnyTlsConfig::default()),
             NodeProtocol::Snell => Self::Snell(SnellConfig::default()),
             NodeProtocol::Http => Self::Http(HttpConfig::default()),
@@ -1372,7 +1281,6 @@ impl OutboundConfig {
             Self::Socks5(_) => NodeProtocol::Socks5,
             Self::Hysteria2(_) => NodeProtocol::Hysteria2,
             Self::Tuic(_) => NodeProtocol::Tuic,
-            Self::Juicity(_) => NodeProtocol::Juicity,
             Self::AnyTls(_) => NodeProtocol::AnyTLS,
             Self::Snell(_) => NodeProtocol::Snell,
             Self::Http(_) => NodeProtocol::Http,
@@ -1395,7 +1303,6 @@ impl OutboundConfig {
             Self::Vless(config) => Some(&config.tls),
             Self::Hysteria2(config) => Some(&config.quic.tls),
             Self::Tuic(config) => Some(&config.quic.tls),
-            Self::Juicity(config) => Some(&config.quic.tls),
             Self::AnyTls(config) => Some(&config.tls),
             Self::Http(config) => Some(&config.tls),
             Self::Naive(config) => Some(&config.tls),
@@ -1419,7 +1326,6 @@ impl OutboundConfig {
             Self::Vless(config) => Some(&mut config.tls),
             Self::Hysteria2(config) => Some(&mut config.quic.tls),
             Self::Tuic(config) => Some(&mut config.quic.tls),
-            Self::Juicity(config) => Some(&mut config.quic.tls),
             Self::AnyTls(config) => Some(&mut config.tls),
             Self::Http(config) => Some(&mut config.tls),
             Self::Naive(config) => Some(&mut config.tls),
@@ -1439,7 +1345,6 @@ impl OutboundConfig {
         match self {
             Self::Hysteria2(config) => Some(&config.quic),
             Self::Tuic(config) => Some(&config.quic),
-            Self::Juicity(config) => Some(&config.quic),
             _ => None,
         }
     }
@@ -1448,7 +1353,6 @@ impl OutboundConfig {
         match self {
             Self::Hysteria2(config) => Some(&mut config.quic),
             Self::Tuic(config) => Some(&mut config.quic),
-            Self::Juicity(config) => Some(&mut config.quic),
             _ => None,
         }
     }
@@ -1568,10 +1472,6 @@ impl OutboundConfig {
             ]),
             Self::Hysteria2(config) => identity_join(&[config.auth.as_deref().unwrap_or("")]),
             Self::Tuic(config) => identity_join(&[
-                config.uuid.as_deref().unwrap_or(""),
-                config.password.as_deref().unwrap_or(""),
-            ]),
-            Self::Juicity(config) => identity_join(&[
                 config.uuid.as_deref().unwrap_or(""),
                 config.password.as_deref().unwrap_or(""),
             ]),

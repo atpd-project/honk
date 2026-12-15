@@ -277,7 +277,7 @@ impl DetailedConfigError {
                 setting = SettingPath::new("nodes").field("protocol");
                 (
                     "unknown-protocol",
-                    "unknown node protocol; expected ss, trojan, vmess, vless, socks5, hysteria2, tuic, juicity, anytls, direct or block",
+                    "unknown node protocol; expected ss, trojan, vmess, vless, socks5, hysteria2, tuic, anytls, direct or block",
                 )
             }
             ErrorCategory::UnsupportedPolicy => {

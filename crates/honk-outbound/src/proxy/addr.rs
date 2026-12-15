@@ -8,7 +8,7 @@
 //! IPv6:   ATYP(0x04) | 16 octets | port(2)
 //! ```
 //!
-//! The trojan, shadowsocks (+2022), AnyTLS, Juicity, and TUIC handlers use
+//! The trojan, shadowsocks (+2022), AnyTLS, and TUIC handlers use
 //! this address-then-port layout; TUIC selects different ATYP bytes through
 //! [`AtypScheme`]. VMess also reuses that numbering table but writes the port
 //! first. VLESS keeps its own encoding and is deliberately not unified here.
@@ -32,7 +32,7 @@ pub(crate) struct AtypScheme {
     pub(crate) ipv6: u8,
 }
 
-/// RFC 1928 / SOCKS5 numbering (trojan, shadowsocks, anytls, juicity, ...).
+/// RFC 1928 / SOCKS5 numbering (trojan, shadowsocks, anytls, ...).
 pub(crate) const ATYP_SOCKS5: AtypScheme = AtypScheme {
     ipv4: ATYP_IPV4,
     domain: ATYP_DOMAIN,

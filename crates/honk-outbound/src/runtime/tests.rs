@@ -13,8 +13,7 @@ fn node(name: &str, protocol: NodeProtocol) -> Node {
     match &mut outbound {
         honk_config::node::OutboundConfig::Vmess(config) => config.uuid = Some(credential.clone()),
         honk_config::node::OutboundConfig::Vless(config) => config.uuid = Some(credential.clone()),
-        honk_config::node::OutboundConfig::Tuic(config) => config.uuid = Some(credential.clone()),
-        honk_config::node::OutboundConfig::Juicity(config) => config.uuid = Some(credential),
+        honk_config::node::OutboundConfig::Tuic(config) => config.uuid = Some(credential),
         _ => {}
     }
     let mut node = Node {
@@ -832,11 +831,6 @@ fn registry_build_validates_uri_parsed_quic_nodes() {
             "tuic",
             "tuic://00000000-0000-4000-8000-000000000001:pw@example.com:443#tuic",
             "tuic://00000000-0000-4000-8000-000000000001:pw@example.com:443?pinSHA256=not-a-pin#tuic-bad-pin",
-        ),
-        (
-            "juicity",
-            "juicity://00000000-0000-4000-8000-000000000001:pw@example.com:443#juicity",
-            "juicity://00000000-0000-4000-8000-000000000001:pw@example.com:443?pinSHA256=not-a-pin#juicity-bad-pin",
         ),
     ] {
         check(

@@ -695,10 +695,6 @@ fn nonstream_uri_protocols_reject_xhttp_claims_instead_of_discarding_them() {
             "tuic://b831381d-6324-4d53-ad4f-8cda48b30811:password@example.com:443",
             "nodes.xhttp",
         ),
-        (
-            "juicity://b831381d-6324-4d53-ad4f-8cda48b30811:password@example.com:443",
-            "nodes.xhttp",
-        ),
     ] {
         Node::from_share_link(base).unwrap();
         for query in ["type=xhttp", "network=splithttp", "type=xhttp&extra=%7B%7D"] {

@@ -833,7 +833,7 @@ mod tests {
                 }
             })
             .to_string();
-            let config = Config::from_json_str(&raw).unwrap();
+            let config = honk_config::Config::from_json_str(&raw).unwrap();
             let router = Router::from_config(&config.routing).unwrap();
             RoutingPushPlan::compile(&router, &ids, DialMode::Ip).unwrap()
         };

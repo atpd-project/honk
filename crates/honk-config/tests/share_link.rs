@@ -43,14 +43,8 @@ fn flat_credential_fixture(protocol: &str) -> serde_json::Value {
         "port": 443,
     });
     let object = fixture.as_object_mut().expect("object fixture");
-    match protocol {
-        "tuic" => {
-            object.insert("tuic_uuid".into(), serde_json::json!(UUID_A));
-        }
-        "juicity" => {
-            object.insert("juicity_uuid".into(), serde_json::json!(UUID_A));
-        }
-        _ => {}
+    if protocol == "tuic" {
+        object.insert("tuic_uuid".into(), serde_json::json!(UUID_A));
     }
     fixture
 }
@@ -1260,7 +1254,7 @@ fn test_tuic_alpn_and_congestion_params() {
 
 #[test]
 fn quic_mtu_discovery_share_link_aliases() {
-    for protocol in ["tuic", "juicity", "hysteria2"] {
+    for protocol in ["tuic", "hysteria2"] {
         for (query, expected) in [
             ("disable-mtu-discovery=1", true),
             ("disable_mtu_discovery=TrUe", true),
@@ -1291,7 +1285,7 @@ fn quic_mtu_discovery_flat_round_trip() {
     const OLD: &str = "hy2_disable_mtu_discovery";
     const SHARED: &str = "quic_disable_mtu_discovery";
 
-    for protocol in ["hysteria2", "tuic", "juicity"] {
+    for protocol in ["hysteria2", "tuic"] {
         for (legacy, shared) in [
             (None, None),
             (None, Some(false)),
@@ -2485,22 +2479,6 @@ fn c09_flat_credential_aliases_preserve_equal_conflicts_and_empty() {
         "generic",
     );
     assert_flat_credential_alias(
-        "juicity",
-        "juicity_uuid",
-        "username",
-        UUID_A,
-        UUID_A,
-        UUID_B,
-    );
-    assert_flat_credential_alias(
-        "juicity",
-        "juicity_password",
-        "password",
-        "same",
-        "dedicated",
-        "generic",
-    );
-    assert_flat_credential_alias(
         "anytls",
         "anytls_password",
         "password",
@@ -2779,7 +2757,6 @@ fn c15_hopping_sets_reject_duplicates_and_keep_valid_spelling() {
 fn c16_all_share_link_completions_reject_intrinsic_errors() {
     for link in [
         "tuic://invalid:password@example.com:443",
-        "juicity://invalid:password@example.com:443",
         "socks5://example.com:0",
     ] {
         assert!(Node::from_share_link(link).is_err(), "{link}");

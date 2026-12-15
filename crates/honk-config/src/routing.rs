@@ -107,62 +107,6 @@ pub struct RoutingNotCondition {
     pub clash_mode: Vec<String>,
 }
 
-/// Mutable view over one matcher field set. The dae parser dispatches each
-/// `&&` part into either the positive or the negated set through this view.
-pub(crate) struct ConditionFields<'a> {
-    pub domain: &'a mut Vec<String>,
-    pub domain_suffix: &'a mut Vec<String>,
-    pub domain_keyword: &'a mut Vec<String>,
-    pub domain_regex: &'a mut Vec<String>,
-    pub ip: &'a mut Vec<String>,
-    pub source_ip: &'a mut Vec<String>,
-    pub port: &'a mut Vec<String>,
-    pub source_port: &'a mut Vec<String>,
-    pub protocol: &'a mut Vec<String>,
-    pub process_name: &'a mut Vec<String>,
-    pub mac: &'a mut Vec<String>,
-    pub geo_ip: &'a mut Vec<String>,
-    pub geosite: &'a mut Vec<String>,
-    pub ip_version: &'a mut Vec<String>,
-    pub dscp: &'a mut Vec<String>,
-    pub clash_mode: &'a mut Vec<String>,
-}
-
-macro_rules! fields_mut {
-    ($self:ident) => {
-        ConditionFields {
-            domain: &mut $self.domain,
-            domain_suffix: &mut $self.domain_suffix,
-            domain_keyword: &mut $self.domain_keyword,
-            domain_regex: &mut $self.domain_regex,
-            ip: &mut $self.ip,
-            source_ip: &mut $self.source_ip,
-            port: &mut $self.port,
-            source_port: &mut $self.source_port,
-            protocol: &mut $self.protocol,
-            process_name: &mut $self.process_name,
-            mac: &mut $self.mac,
-            geo_ip: &mut $self.geo_ip,
-            geosite: &mut $self.geosite,
-            ip_version: &mut $self.ip_version,
-            dscp: &mut $self.dscp,
-            clash_mode: &mut $self.clash_mode,
-        }
-    };
-}
-
-impl RoutingCondition {
-    pub(crate) fn fields_mut(&mut self) -> ConditionFields<'_> {
-        fields_mut!(self)
-    }
-}
-
-impl RoutingNotCondition {
-    pub(crate) fn fields_mut(&mut self) -> ConditionFields<'_> {
-        fields_mut!(self)
-    }
-}
-
 impl RoutingCondition {
     fn matchers(&self) -> impl Iterator<Item = (&'static str, &[String])> {
         [
@@ -192,35 +136,6 @@ impl RoutingCondition {
         self.matchers()
             .next()
             .map(|(kind, values)| (kind, values.join(",")))
-    }
-
-    pub(crate) fn needs_complex_display(&self) -> bool {
-        !self.not.is_empty() || self.matchers().nth(1).is_some()
-    }
-}
-
-impl RoutingNotCondition {
-    fn is_empty(&self) -> bool {
-        [
-            self.domain.as_slice(),
-            self.domain_suffix.as_slice(),
-            self.domain_keyword.as_slice(),
-            self.domain_regex.as_slice(),
-            self.ip.as_slice(),
-            self.source_ip.as_slice(),
-            self.port.as_slice(),
-            self.source_port.as_slice(),
-            self.protocol.as_slice(),
-            self.process_name.as_slice(),
-            self.mac.as_slice(),
-            self.geo_ip.as_slice(),
-            self.geosite.as_slice(),
-            self.ip_version.as_slice(),
-            self.dscp.as_slice(),
-            self.clash_mode.as_slice(),
-        ]
-        .into_iter()
-        .all(|values| values.is_empty())
     }
 }
 
@@ -323,10 +238,6 @@ impl Default for RoutingConfig {
 }
 
 impl RoutingConfig {
-    pub(crate) fn record_complex_rule_source(&mut self, name: String, source: String) {
-        self.complex_rule_sources.insert(name, source);
-    }
-
     pub fn clash_rule_display<'a>(&'a self, rule: &'a RoutingRule) -> ClashRuleDisplay<'a> {
         self.complex_rule_sources
             .get(&rule.name)

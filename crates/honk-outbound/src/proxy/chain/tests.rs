@@ -1799,7 +1799,6 @@ fn unsupported_tunneled_nodes() -> Vec<Node> {
         }),
         link("hysteria2://auth@127.0.0.1:443"),
         link(&format!("tuic://{UUID}:pass@127.0.0.1:443")),
-        link(&format!("juicity://{UUID}:pass@127.0.0.1:443")),
         link("anytls://secret@127.0.0.1:443"),
     ]
 }
@@ -1930,7 +1929,6 @@ async fn tunneled_udp_support_matches_the_config_table() {
         }),
         link("hysteria2://auth@127.0.0.1:443"),
         link(&format!("tuic://{UUID}:pass@127.0.0.1:443")),
-        link(&format!("juicity://{UUID}:pass@127.0.0.1:443")),
         link("anytls://secret@127.0.0.1:443"),
     ];
     let registry = ProxyRegistry::default_resolver().unwrap();

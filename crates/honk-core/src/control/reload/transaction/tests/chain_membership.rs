@@ -186,7 +186,7 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let target = listener.local_addr()?;
     let deadline = Duration::from_secs(5);
-    let candidate = |entry: &str, exit| {
+    let candidate = |entry: &str, exit: std::net::SocketAddr| {
         let raw = serde_json::json!({
             "global": { "nfqueue_enable": false },
             "nodes": [

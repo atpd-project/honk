@@ -6,7 +6,15 @@ fn ech_is_bounded_and_inline_material_wins_without_opening_a_file() {
     let temp = tempfile::tempdir().unwrap();
     let mut loaded = fixture(
         temp.path(),
-        "node { tls: 'trojan://credential@127.0.0.1:443#tls' }",
+        serde_json::json!({
+            "nodes": [
+                serde_json::to_value(
+                    honk_config::node::Node::from_share_link("trojan://credential@127.0.0.1:443#tls")
+                        .unwrap()
+                )
+                .unwrap()
+            ]
+        }),
     );
     let ech = temp.path().join("private.ech");
     let tls = loaded.config.nodes[0].tls_mut().unwrap();
@@ -71,7 +79,7 @@ fn quic_node_with_tls_false_enforces_ech_path_authorization_and_recapture() {
     let body = format!("{}\n", crate::test_support::VALID_ECH_CONFIG_B64);
     fs::write(&ech, &body).unwrap();
 
-    let mut loaded = fixture(temp.path(), "");
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
     let mut active = loaded.config.clone();
     let mut quic_node = honk_config::node::Node {
         name: "hy2-flat".into(),
@@ -123,7 +131,7 @@ fn reality_nodes_skip_unused_ech_path_capture_regardless_of_tls_flag() {
     fs::write(&ech, "not base64!!").unwrap();
 
     for tls_enabled in [false, true] {
-        let mut loaded = fixture(temp.path(), "");
+        let mut loaded = fixture(temp.path(), serde_json::json!({}));
         let active = loaded.config.clone();
         let mut reality_node = honk_config::node::Node {
             name: format!("reality-{tls_enabled}"),
@@ -179,7 +187,17 @@ fn unused_active_ech_paths_do_not_authorize_external_reads() {
     let tls_candidate = || {
         let mut loaded = fixture(
             temp.path(),
-            "node { tls: 'trojan://credential@127.0.0.1:443#tls' }",
+            serde_json::json!({
+                "nodes": [
+                    serde_json::to_value(
+                        honk_config::node::Node::from_share_link(
+                            "trojan://credential@127.0.0.1:443#tls",
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap()
+                ]
+            }),
         );
         loaded.config.nodes[0].tls_mut().unwrap().ech_config_path = Some(secret_path.clone());
         loaded.config.nodes[0].id = loaded.config.nodes[0].derive_id();
@@ -188,12 +206,12 @@ fn unused_active_ech_paths_do_not_authorize_external_reads() {
     let hosts_candidate = || {
         fixture(
             temp.path(),
-            &format!("dns {{ use_host: '{}' }}", secret_ech.display()),
+            serde_json::json!({ "dns": { "use_host": [secret_ech.to_string_lossy()] } }),
         )
     };
 
     for tls_enabled in [false, true] {
-        let mut active = fixture(temp.path(), "").config;
+        let mut active = fixture(temp.path(), serde_json::json!({})).config;
         let mut reality = honk_config::node::Node {
             name: format!("active-reality-{tls_enabled}"),
             address: "127.0.0.1:443".into(),

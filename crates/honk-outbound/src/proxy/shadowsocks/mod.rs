@@ -389,9 +389,7 @@ impl ShadowsocksHandler {
 
     fn uses_transport_wrap(node: &Node) -> bool {
         let config = node.shadowsocks().unwrap();
-        config.tls.enabled
-            || config.transport.sudoku_mask.is_some()
-            || !matches!(config.transport.transport.as_str(), "" | "tcp")
+        config.tls.enabled || !matches!(config.transport.transport.as_str(), "" | "tcp")
     }
 
     fn validate_dial_config(config: &ShadowsocksConfig) -> anyhow::Result<()> {

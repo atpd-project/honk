@@ -411,7 +411,7 @@ impl ChainHandler {
         let quic_entry = hops.first().is_some_and(|hop| {
             matches!(
                 hop.node.protocol(),
-                NodeProtocol::Hysteria2 | NodeProtocol::Tuic | NodeProtocol::Juicity
+                NodeProtocol::Hysteria2 | NodeProtocol::Tuic
             )
         });
         let mut result = self

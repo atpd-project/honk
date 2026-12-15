@@ -47,7 +47,7 @@ lru.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 percent-encoding.workspace = true
-# QUIC transport (TUIC / Hysteria2 / Juicity outbounds)
+# QUIC transport (TUIC / Hysteria2 outbounds)
 quinn.workspace = true
 quinn-proto.workspace = true
 # HTTP/2 and HTTP/1+HTTP/3 client transports (urltest + XHTTP)

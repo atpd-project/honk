@@ -12,7 +12,6 @@ pub enum NodeProtocol {
     Socks5,
     Hysteria2,
     Tuic,
-    Juicity,
     AnyTLS,
     Snell,
     Http,
@@ -40,7 +39,6 @@ impl NodeProtocol {
             NodeProtocol::Socks5 => "socks5",
             NodeProtocol::Hysteria2 => "hysteria2",
             NodeProtocol::Tuic => "tuic",
-            NodeProtocol::Juicity => "juicity",
             NodeProtocol::AnyTLS => "anytls",
             NodeProtocol::Snell => "snell",
             NodeProtocol::Http => "http",
@@ -68,7 +66,6 @@ impl std::str::FromStr for NodeProtocol {
             "socks5" => Ok(NodeProtocol::Socks5),
             "hysteria2" => Ok(NodeProtocol::Hysteria2),
             "tuic" => Ok(NodeProtocol::Tuic),
-            "juicity" => Ok(NodeProtocol::Juicity),
             "anytls" => Ok(NodeProtocol::AnyTLS),
             "snell" => Ok(NodeProtocol::Snell),
             "http" | "https" => Ok(NodeProtocol::Http),
@@ -259,10 +256,6 @@ mod tests {
             NodeProtocol::Hysteria2
         );
         assert_eq!(NodeProtocol::from_str("tuic").unwrap(), NodeProtocol::Tuic);
-        assert_eq!(
-            NodeProtocol::from_str("juicity").unwrap(),
-            NodeProtocol::Juicity
-        );
         assert_eq!(
             NodeProtocol::from_str("anytls").unwrap(),
             NodeProtocol::AnyTLS

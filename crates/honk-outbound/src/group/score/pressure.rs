@@ -42,7 +42,6 @@ impl GroupManager {
                                 | honk_config::types::NodeProtocol::AnyTLS
                                 | honk_config::types::NodeProtocol::Hysteria2
                                 | honk_config::types::NodeProtocol::Tuic
-                                | honk_config::types::NodeProtocol::Juicity
                         ),
                     quality: Arc::downgrade(&quality),
                 })

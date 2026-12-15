@@ -597,12 +597,11 @@ fn translate_node(kind: String, obj: &mut Map<String, Value>) -> Result<Value, &
                 if let Some(path) = transport.remove("path") {
                     node.insert("ws_path".to_owned(), path);
                 }
-                if let Some(host) = transport.remove("host") {
-                    if let Some(first) = host.as_array().and_then(|a| a.first()).or(Some(&host))
-                        && let Some(s) = first.as_str()
-                    {
-                        node.insert("ws_host".to_owned(), Value::String(s.to_owned()));
-                    }
+                if let Some(host) = transport.remove("host")
+                    && let Some(first) = host.as_array().and_then(|a| a.first()).or(Some(&host))
+                    && let Some(s) = first.as_str()
+                {
+                    node.insert("ws_host".to_owned(), Value::String(s.to_owned()));
                 }
                 if let Some(headers) = transport.remove("headers") {
                     node.insert("http_headers".to_owned(), headers);
@@ -780,14 +779,6 @@ fn translate_node(kind: String, obj: &mut Map<String, Value>) -> Result<Value, &
                 );
             }
         }
-        "juicity" => {
-            if let Some(u) = obj.remove("uuid") {
-                node.insert("juicity_uuid".to_owned(), u);
-            }
-            if let Some(p) = obj.remove("password") {
-                node.insert("juicity_password".to_owned(), p);
-            }
-        }
         "anytls" => {
             if let Some(p) = obj.remove("password") {
                 node.insert("anytls_password".to_owned(), p);
@@ -898,10 +889,6 @@ fn translate_node(kind: String, obj: &mut Map<String, Value>) -> Result<Value, &
             }
         }
         _ => {}
-    }
-
-    if let Some(sudoku) = obj.remove("sudoku_mask") {
-        node.insert("sudoku_mask".to_owned(), sudoku);
     }
 
     Ok(Value::Object(node))

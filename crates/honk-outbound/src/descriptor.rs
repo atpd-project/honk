@@ -161,7 +161,7 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         generation_runtime: GenerationRuntime::None,
         share_link_schemes: &["socks5", "socks4", "socks4a"],
     },
-    // QUIC-based (hy2/tuic/juicity): a pooled bare TCP is unusable — their
+    // QUIC-based (hy2/tuic): a pooled bare TCP is unusable — their
     // `dial_with_tcp` fails — so preconnect warmup must not deposit one (it
     // would poison the first flow).
     ProtocolDescriptor {
@@ -181,15 +181,6 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         supports_warm: pooled_supports_warm,
         generation_runtime: GenerationRuntime::Quic,
         share_link_schemes: &["tuic"],
-    },
-    ProtocolDescriptor {
-        protocol: NodeProtocol::Juicity,
-        supports_udp: always,
-        pool_ready_streams: never,
-        pool_bare_tcp: never,
-        supports_warm: pooled_supports_warm,
-        generation_runtime: GenerationRuntime::Quic,
-        share_link_schemes: &["juicity"],
     },
     // Multiplexed: the node-owned session pool already keeps reusable
     // connections. Bare-TCP or ready-stream pooling would bypass that owner,
@@ -396,7 +387,6 @@ mod tests {
             NodeProtocol::Socks5,
             NodeProtocol::Hysteria2,
             NodeProtocol::Tuic,
-            NodeProtocol::Juicity,
             NodeProtocol::AnyTLS,
             NodeProtocol::Snell,
             NodeProtocol::Http,

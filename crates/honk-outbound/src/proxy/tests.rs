@@ -11,8 +11,7 @@ fn registry_test_node(name: &str, protocol: NodeProtocol) -> Node {
     match &mut outbound {
         honk_config::node::OutboundConfig::Vmess(config) => config.uuid = Some(credential.clone()),
         honk_config::node::OutboundConfig::Vless(config) => config.uuid = Some(credential.clone()),
-        honk_config::node::OutboundConfig::Tuic(config) => config.uuid = Some(credential.clone()),
-        honk_config::node::OutboundConfig::Juicity(config) => config.uuid = Some(credential),
+        honk_config::node::OutboundConfig::Tuic(config) => config.uuid = Some(credential),
         _ => {}
     }
     let mut node = Node {
@@ -96,7 +95,6 @@ fn test_registry_default_handlers() {
     #[cfg(feature = "rprx")]
     assert!(registry.find(NodeProtocol::VMess).is_some());
     assert!(registry.find(NodeProtocol::Tuic).is_some());
-    assert!(registry.find(NodeProtocol::Juicity).is_some());
 }
 #[test]
 fn packet_error_class_separates_backpressure_from_dead_tunnel() {

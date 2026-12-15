@@ -2208,8 +2208,6 @@ fn node_schema_field(field: &str) -> Option<&'static str> {
         "tuic_heartbeat_interval" => "tuic_heartbeat_interval",
         "tuic_init_stream_recv_window" => "tuic_init_stream_recv_window",
         "tuic_init_conn_recv_window" => "tuic_init_conn_recv_window",
-        "juicity_uuid" => "juicity_uuid",
-        "juicity_password" => "juicity_password",
         "anytls_password" => "anytls_password",
         "anytls_min_idle_session" => "anytls_min_idle_session",
         "anytls_idle_session_check_interval" => "anytls_idle_session_check_interval",

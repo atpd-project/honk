@@ -19,8 +19,8 @@ use base64::{Engine as _, engine::general_purpose};
 use honk_config::node::MasqueConfig;
 use honk_config::node::{
     AnyTlsConfig, HttpConfig, Hysteria2Config, NaiveConfig, Node, OutboundConfig, QuicOptions,
-    ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config, SudokuMaskOptions, TlsOptions,
-    TrojanConfig, TuicConfig, VlessConfig, VmessConfig,
+    ShadowTlsConfig, ShadowsocksConfig, TlsOptions, TrojanConfig, TuicConfig, VlessConfig,
+    VmessConfig,
 };
 use honk_outbound::proxy::{PacketTransport, ProxyRegistry};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
@@ -34,7 +34,6 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const UUID: &str = "b5bc10a6-5c72-4fd0-9f62-15c2b9f8a7d3";
 const PASSWORD: &str = "honk-shoes-interop-pw";
 const OBFS_PW: &str = "salamander-secret";
-const SUDOKU_PW: &str = "sudoku-secret";
 const SHADOWTLS_PW: &str = "shadowtls-secret";
 const SS2022_KEY: &str = "AAECAwQFBgcICQoLDA0ODw==";
 
@@ -277,16 +276,6 @@ fn tls_opts() -> TlsOptions {
     }
 }
 
-fn sudoku_opts() -> SudokuMaskOptions {
-    SudokuMaskOptions {
-        password: SUDOKU_PW.into(),
-        ascii: "prefer_ascii".into(),
-        padding_min: 5,
-        padding_max: 15,
-        ..Default::default()
-    }
-}
-
 fn make_node(name: &str, port: u16, outbound: OutboundConfig) -> Result<Node> {
     let mut node = Node {
         name: name.into(),
@@ -378,9 +367,6 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
     let hy2_port = free_udp_port();
     let tuic_port = free_udp_port();
     let naive_port = free_tcp_port();
-    let sudoku_snell_port = free_tcp_port();
-    let sudoku_socks_port = free_tcp_port();
-    let sudoku_http_port = free_tcp_port();
     let shadowtls_port = free_tcp_port();
     let anytls_port = free_tcp_port();
     let reality_port = free_tcp_port();
@@ -424,50 +410,6 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
                         }
                     }
                 }
-            }
-        },
-        {
-            "address": format!("127.0.0.1:{sudoku_snell_port}"),
-            "protocol": {
-                "type": "sudoku_mask",
-                "password": SUDOKU_PW,
-                "ascii": "prefer_ascii",
-                "padding_min": 5,
-                "padding_max": 15,
-                "protocol": {
-                    "type": "snell",
-                    "cipher": "aes-128-gcm",
-                    "password": PASSWORD,
-                    "version": "v4",
-                    "udp_enabled": true
-                }
-            }
-        },
-        {
-            "address": format!("127.0.0.1:{sudoku_socks_port}"),
-            "protocol": {
-                "type": "sudoku_mask",
-                "password": SUDOKU_PW,
-                "ascii": "prefer_ascii",
-                "padding_min": 5,
-                "padding_max": 15,
-                "protocol": {
-                    "type": "socks",
-                    "username": "alice",
-                    "password": PASSWORD,
-                    "udp_enabled": true
-                }
-            }
-        },
-        {
-            "address": format!("127.0.0.1:{sudoku_http_port}"),
-            "protocol": {
-                "type": "sudoku_mask",
-                "password": SUDOKU_PW,
-                "ascii": "prefer_ascii",
-                "padding_min": 5,
-                "padding_max": 15,
-                "protocol": { "type": "http", "username": "alice", "password": PASSWORD }
             }
         },
         {
@@ -600,9 +542,6 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
         .wait_ready(
             &[
                 naive_port,
-                sudoku_snell_port,
-                sudoku_socks_port,
-                sudoku_http_port,
                 shadowtls_port,
                 anytls_port,
                 reality_port,
@@ -677,49 +616,6 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
             )?,
             test_udp: true,
             reuse_tcp: true,
-        },
-        Case {
-            node: make_node(
-                "sudoku-snell-v4",
-                sudoku_snell_port,
-                OutboundConfig::Snell(SnellConfig {
-                    psk: Some(PASSWORD.into()),
-                    version: Some(4),
-                    reuse: Some(true),
-                    sudoku_mask: Some(sudoku_opts()),
-                    ..Default::default()
-                }),
-            )?,
-            test_udp: true,
-            reuse_tcp: true,
-        },
-        Case {
-            node: make_node(
-                "sudoku-socks5-uot",
-                sudoku_socks_port,
-                OutboundConfig::Socks5(Socks5Config {
-                    username: Some("alice".into()),
-                    password: Some(PASSWORD.into()),
-                    udp_over_tcp: true,
-                    sudoku_mask: Some(sudoku_opts()),
-                }),
-            )?,
-            test_udp: true,
-            reuse_tcp: false,
-        },
-        Case {
-            node: make_node(
-                "sudoku-http",
-                sudoku_http_port,
-                OutboundConfig::Http(HttpConfig {
-                    username: Some("alice".into()),
-                    password: Some(PASSWORD.into()),
-                    sudoku_mask: Some(sudoku_opts()),
-                    ..Default::default()
-                }),
-            )?,
-            test_udp: false,
-            reuse_tcp: false,
         },
         Case {
             node: st_chain,

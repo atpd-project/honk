@@ -108,6 +108,7 @@ impl QuicBiStream {
     /// Split into the raw quinn halves plus the drop guard (open-stream
     /// accounting) — for users that drive the halves separately, e.g. UDP
     /// session bridges.
+    #[cfg(test)]
     pub(crate) fn into_parts(self) -> (SendStream, RecvStream, StreamDropGuard) {
         (self.send, self.recv, self.guard)
     }
@@ -154,7 +155,7 @@ impl AsyncWrite for QuicBiStream {
 }
 
 // ---------------------------------------------------------------------------
-// Shared skeletons for the TUIC / Juicity / Hysteria2 protocol handlers
+// Shared skeletons for the TUIC / Hysteria2 protocol handlers
 // ---------------------------------------------------------------------------
 
 /// Per-connection state shared by the QUIC proxy handlers: the activity
@@ -172,8 +173,6 @@ pub(crate) trait QuicConnState: Send + Sync + 'static {
 /// `client.go:197-214`): one uni stream carrying
 /// `[version, 0x00, uuid(16), token(32)]` where
 /// `token = TLS ExportKeyingMaterial(label = uuid, context = password, 32)`.
-/// Juicity reuses the same frame with version 0x00 and keeps the stream
-/// open (`finish = false`); TUIC finishes it right after the write.
 ///
 /// There is no positive auth acknowledgement: a server that rejects the
 /// credentials closes the connection, so the call waits a brief `grace`
@@ -258,7 +257,7 @@ pub(crate) fn spawn_conn_reaper(
     });
 }
 
-/// Shared TCP-over-QUIC dial skeleton (TUIC/Juicity/Hysteria2). The returned
+/// Shared TCP-over-QUIC dial skeleton (TUIC/Hysteria2). The returned
 /// stream decrements the connection's open counter on drop.
 pub(crate) async fn dial_quic_stream<S, Connect, Fut, Make, MakeFut>(
     client: &QuicClient<S>,

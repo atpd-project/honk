@@ -181,11 +181,6 @@ fn test_protocol_identity_goldens() {
             "e8751061-7db8-5d0d-b2e9-04af9ce55d02",
         ),
         (
-            "juicity",
-            "juicity://00000000-0000-0000-0000-000000000001:pass@example.com:443#juicity",
-            "26d8181d-9c09-580d-86bc-1bdc22f1d113",
-        ),
-        (
             "anytls",
             "anytls://secret@example.com:443#anytls",
             "743d15b1-586a-5095-9e49-58c6f444f738",
@@ -195,10 +190,8 @@ fn test_protocol_identity_goldens() {
     for (name, link, expected) in cases {
         let mut node = Node::from_share_link(link).unwrap();
         // Admission changed; the historical identity material and hashes did not.
-        match &mut node.outbound {
-            OutboundConfig::Tuic(config) => config.uuid = Some("uuid".into()),
-            OutboundConfig::Juicity(config) => config.uuid = Some("uuid".into()),
-            _ => {}
+        if let OutboundConfig::Tuic(config) = &mut node.outbound {
+            config.uuid = Some("uuid".into());
         }
         assert_eq!(node.derive_id().to_string(), expected, "{name}");
         if let Some(quic) = node.quic_mut() {
@@ -210,7 +203,7 @@ fn test_protocol_identity_goldens() {
 
 #[test]
 fn test_identity_credential_split() {
-    for p in ["socks5", "ss", "tuic", "juicity"] {
+    for p in ["socks5", "ss", "tuic"] {
         let base =
             Node::from_share_link(&format!("{p}://00000000-0000-0000-0000-000000000001:c@h"))
                 .unwrap();
@@ -222,7 +215,6 @@ fn test_identity_credential_split() {
                     (&mut config.encryption, &mut config.password)
                 }
                 OutboundConfig::Tuic(config) => (&mut config.uuid, &mut config.password),
-                OutboundConfig::Juicity(config) => (&mut config.uuid, &mut config.password),
                 _ => unreachable!(),
             };
             *credential = Some(first.into());
@@ -719,7 +711,6 @@ fn uses_tls_covers_quic_tls_reality_plaintext_and_non_tls() {
     for uri in [
         "hysteria2://secret@example.com:443",
         "tuic://00000000-0000-0000-0000-000000000001:pass@example.com:443",
-        "juicity://00000000-0000-0000-0000-000000000001:pass@example.com:443",
         "trojan://secret@example.com:443",
         "anytls://secret@example.com:443",
         "vless://00000000-0000-0000-0000-000000000001@example.com:443",
@@ -1189,57 +1180,6 @@ fn test_shadowtls_and_ss_plugin_validation_and_wire_roundtrip() {
 }
 
 #[test]
-fn test_sudoku_mask_validation_normalization_wire_roundtrip_and_derive_id() {
-    let mut node = Node {
-        name: "ss-sudoku".into(),
-        address: "example.com:443".into(),
-        host: "example.com".into(),
-        port: 443,
-        outbound: OutboundConfig::Shadowsocks(crate::node::ShadowsocksConfig {
-            encryption: Some("aes-128-gcm".into()),
-            password: Some("pw".into()),
-            transport: crate::node::StreamTransportOptions {
-                transport: "tcp".into(),
-                sudoku_mask: Some(crate::node::SudokuMaskOptions {
-                    password: "mask-secret".into(),
-                    ascii: " Prefer_ASCII ".into(),
-                    custom_table: Some(" X P X V V P V V ".into()),
-                    padding_min: 10,
-                    padding_max: 30,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    node.normalize_stream_transport().unwrap();
-    node.validate().unwrap();
-    let sudoku = node.transport().unwrap().sudoku_mask.as_ref().unwrap();
-    assert_eq!(sudoku.ascii, "prefer_ascii");
-    assert_eq!(sudoku.custom_table.as_deref(), Some("xpxvvpvv"));
-
-    let masked_id = node.derive_id();
-    let wire = serde_json::to_string(&node).unwrap();
-    assert!(wire.contains("\"sudoku_mask\""));
-    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
-    assert_eq!(roundtrip.derive_id(), masked_id);
-
-    let mut plain = node.clone();
-    plain.transport_mut().unwrap().sudoku_mask = None;
-    assert_ne!(plain.derive_id(), masked_id);
-
-    node.transport_mut()
-        .unwrap()
-        .sudoku_mask
-        .as_mut()
-        .unwrap()
-        .padding_max = 5;
-    assert!(node.validate().is_err());
-}
-
-#[test]
 fn test_naive_udp_over_tcp_wire_roundtrip_share_link_and_derive_id() {
     let mut node = Node {
         name: "naive-uot".into(),
@@ -1283,96 +1223,6 @@ fn test_naive_udp_over_tcp_wire_roundtrip_share_link_and_derive_id() {
     )
     .unwrap();
     assert!(parsed.naive().unwrap().udp_over_tcp);
-}
-
-#[test]
-fn test_sudoku_mask_on_socks5_http_and_snell_roundtrip_and_validation() {
-    let mask = || crate::node::SudokuMaskOptions {
-        password: "mask-secret".into(),
-        ascii: " Prefer_ASCII ".into(),
-        ..Default::default()
-    };
-    let mut nodes = [
-        Node {
-            name: "s5-sudoku".into(),
-            address: "example.com:1080".into(),
-            host: "example.com".into(),
-            port: 1080,
-            outbound: OutboundConfig::Socks5(crate::node::Socks5Config {
-                sudoku_mask: Some(mask()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        Node {
-            name: "http-sudoku".into(),
-            address: "example.com:8080".into(),
-            host: "example.com".into(),
-            port: 8080,
-            outbound: OutboundConfig::Http(crate::node::HttpConfig {
-                sudoku_mask: Some(mask()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        Node {
-            name: "snell-sudoku".into(),
-            address: "example.com:443".into(),
-            host: "example.com".into(),
-            port: 443,
-            outbound: OutboundConfig::Snell(crate::node::SnellConfig {
-                psk: Some("secret".into()),
-                version: Some(4),
-                sudoku_mask: Some(mask()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-    ];
-    for node in &mut nodes {
-        node.normalize_stream_transport().unwrap();
-        node.validate().unwrap();
-        assert_eq!(node.sudoku_mask().unwrap().ascii, "prefer_ascii");
-        let masked_id = node.derive_id();
-        let wire = serde_json::to_string(node).unwrap();
-        assert!(wire.contains("\"sudoku_mask\""));
-        let roundtrip: Node = serde_json::from_str(&wire).unwrap();
-        assert_eq!(roundtrip.derive_id(), masked_id);
-
-        let mut plain = node.clone();
-        plain.outbound = match &node.outbound {
-            OutboundConfig::Socks5(c) => OutboundConfig::Socks5(crate::node::Socks5Config {
-                sudoku_mask: None,
-                ..c.clone()
-            }),
-            OutboundConfig::Http(c) => OutboundConfig::Http(crate::node::HttpConfig {
-                sudoku_mask: None,
-                ..c.clone()
-            }),
-            OutboundConfig::Snell(c) => OutboundConfig::Snell(crate::node::SnellConfig {
-                sudoku_mask: None,
-                ..c.clone()
-            }),
-            _ => unreachable!(),
-        };
-        assert_ne!(plain.derive_id(), masked_id);
-    }
-
-    let snell_quic_conflict = Node {
-        name: "snell-qp-sudoku".into(),
-        address: "example.com:443".into(),
-        host: "example.com".into(),
-        port: 443,
-        outbound: OutboundConfig::Snell(crate::node::SnellConfig {
-            psk: Some("secret".into()),
-            version: Some(5),
-            quic_proxy: true,
-            sudoku_mask: Some(mask()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    assert!(snell_quic_conflict.validate().is_err());
 }
 
 #[test]

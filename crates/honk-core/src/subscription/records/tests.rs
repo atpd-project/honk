@@ -177,14 +177,11 @@ fn qx_legacy_vmess_and_active_session_controls_are_rejected() {
 fn tuic_empty_password_and_h3_alpn_are_returned() {
     let uuid = "22222222-2222-4222-8222-222222222222";
     let nodes = parse_records_subscription(
-        &format!(
-            "tuic=example.com:443,uuid={uuid},password=,alpn=h3,tag=tuic\n\
-                 juicity=example.com:443,uuid={uuid},password=pwd,alpn=h3,tag=juicity"
-        ),
+        &format!("tuic=example.com:443,uuid={uuid},password=,alpn=h3,tag=tuic"),
         None,
     )
     .unwrap();
-    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes.len(), 1);
     assert!(
         nodes
             .iter()
@@ -193,22 +190,11 @@ fn tuic_empty_password_and_h3_alpn_are_returned() {
             .tuic()
             .is_some()
     );
-    assert_eq!(
-        nodes
-            .iter()
-            .find(|node| node.name == "juicity")
-            .unwrap()
-            .juicity()
-            .unwrap()
-            .password
-            .as_deref(),
-        Some("pwd")
-    );
 }
 
 #[test]
 fn record_mtu_discovery_folds_all_boolean_claims() {
-    for protocol in ["hysteria2", "tuic", "juicity"] {
+    for protocol in ["hysteria2", "tuic"] {
         let credentials = if protocol == "hysteria2" {
             "password=p"
         } else {

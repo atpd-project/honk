@@ -308,13 +308,15 @@ pub fn append_subscription_source(
         return Err(SourceEditError::default());
     }
 
-    let mut sub = Subscription::default();
-    sub.name = name.to_owned();
-    sub.url = url.to_owned();
+    let mut sub = Subscription {
+        name: name.to_owned(),
+        url: url.to_owned(),
+        user_agent: options.user_agent.map(str::to_owned),
+        ..Default::default()
+    };
     if let Some(interval) = options.update_interval {
         sub.update_interval = interval;
     }
-    sub.user_agent = options.user_agent.map(str::to_owned);
     if let Some(cache) = options.cache {
         sub.cache = cache;
     }

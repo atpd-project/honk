@@ -274,7 +274,7 @@ fn positional_options(
 ) -> RecordResult<(Vec<String>, RecordOptions)> {
     let mut positions = Vec::new();
     let mut options = RecordOptions::default();
-    let quic = matches!(protocol, "hysteria2" | "tuic" | "juicity");
+    let quic = matches!(protocol, "hysteria2" | "tuic");
     for field in fields.iter().skip(start) {
         if field.value.trim().is_empty() {
             continue;
@@ -559,21 +559,6 @@ fn apply_protocol(
             );
             apply_quic_common(map, options)?;
         }
-        "juicity" => {
-            let uuid = take_credential_alias(options, &["uuid", "username"])?.or_else(|| {
-                (dialect == Dialect::Named)
-                    .then(|| positions.first().cloned())
-                    .flatten()
-            });
-            let password = take_credential_alias(options, &["password"])?.or_else(|| {
-                (dialect == Dialect::Named)
-                    .then(|| positions.get(1).cloned())
-                    .flatten()
-            });
-            set_required(map, "uuid", uuid)?;
-            set_required(map, "password", password)?;
-            apply_quic_common(map, options)?;
-        }
         "anytls" => {
             let password = take_credential_alias(options, &["password"])?.or_else(|| {
                 (dialect == Dialect::Named)
@@ -838,7 +823,7 @@ fn apply_security(
 fn tls_capable(protocol: &str) -> bool {
     matches!(
         protocol,
-        "trojan" | "vmess" | "vless" | "hysteria2" | "tuic" | "juicity" | "anytls"
+        "trojan" | "vmess" | "vless" | "hysteria2" | "tuic" | "anytls"
     )
 }
 
@@ -935,7 +920,6 @@ fn canonical_type(value: &str) -> Option<&'static str> {
         "vless" => Some("vless"),
         "hysteria2" | "hy2" => Some("hysteria2"),
         "tuic" => Some("tuic"),
-        "juicity" => Some("juicity"),
         "anytls" => Some("anytls"),
         _ => None,
     }

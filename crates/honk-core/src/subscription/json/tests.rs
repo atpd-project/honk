@@ -47,8 +47,7 @@ fn sing_box_outbounds_preserve_supported_protocol_configuration() {
                     {"type":"trojan","tag":"trojan","server":"trojan.example","server_port":443,"password":"trojan-password","tls":{"enabled":true,"server_name":"trojan-sni.example"}},
                     {"type":"hysteria2","tag":"hy2","server":"hy2.example","server_ports":["20000:20002","8443"],"hop_interval":"15s","up_mbps":100,"down_mbps":200,"password":"hy2-password","obfs":{"type":"salamander","password":"obfs-password"},"initial_stream_receive_window":1048576,"initial_connection_receive_window":2097152,"disable_path_mtu_discovery":true,"tls":{"enabled":true,"server_name":"hy2-sni.example","insecure":true,"alpn":["h3"]}},
                     {"type":"tuic","tag":"tuic","server":"tuic.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000004","password":"tuic-password","congestion_control":"bbr","udp_relay_mode":"native","initial_packet_size":1252,"tls":{"enabled":true,"server_name":"tuic-sni.example","alpn":["h3","tuic"]}},
-                    {"type":"anytls","tag":"anytls","server":"anytls.example","server_port":443,"password":"anytls-password","network":"tcp","min_idle_session":4,"idle_session_check_interval":"30s","idle_session_timeout":"1m","tls":{"enabled":true,"server_name":"anytls-sni.example","alpn":["h2"]}},
-                    {"type":"juicity","tag":"juicity","server":"juicity.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000005","password":"juicity-password","initial_stream_receive_window":8388608,"initial_connection_receive_window":8388608,"tls":{"enabled":true,"server_name":"juicity-sni.example","alpn":["h3"]}}
+                    {"type":"anytls","tag":"anytls","server":"anytls.example","server_port":443,"password":"anytls-password","network":"tcp","min_idle_session":4,"idle_session_check_interval":"30s","idle_session_timeout":"1m","tls":{"enabled":true,"server_name":"anytls-sni.example","alpn":["h2"]}}
                   ]
                 }"#,
         ),
@@ -56,7 +55,7 @@ fn sing_box_outbounds_preserve_supported_protocol_configuration() {
     )
     .unwrap();
 
-    assert_eq!(nodes.len(), 9);
+    assert_eq!(nodes.len(), 8);
     assert_eq!(
         nodes.iter().map(Node::protocol).collect::<Vec<_>>(),
         vec![
@@ -68,7 +67,6 @@ fn sing_box_outbounds_preserve_supported_protocol_configuration() {
             NodeProtocol::Hysteria2,
             NodeProtocol::Tuic,
             NodeProtocol::AnyTLS,
-            NodeProtocol::Juicity,
         ]
     );
 
@@ -125,9 +123,9 @@ fn sing_box_outbounds_preserve_supported_protocol_configuration() {
 }
 
 #[test]
-fn sing_box_imports_tuic_mtu_discovery_and_juicity_aliases() {
+fn sing_box_imports_tuic_mtu_discovery_aliases() {
     use serde_json::json;
-    for protocol in ["tuic", "juicity"] {
+    for protocol in ["tuic"] {
         let short = "disable_mtu_discovery";
         let path = "disable_path_mtu_discovery";
         let peer = |port: u16, key: &str, value: serde_json::Value| {
@@ -483,9 +481,7 @@ fn malformed_nodes_do_not_poison_valid_siblings() {
                   {"type":"vless","tag":"bad-packet-mode","server":"bad.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000021","packet_encoding":"packetaddr"},
                   {"type":"hysteria2","tag":"bad-hop-range","server":"bad-hop.example","server_ports":["9000:8000"],"password":"password","tls":{"enabled":true}},
                   {"type":"hysteria2","tag":"bad-hy2-alpn","server":"bad-hy2.example","server_port":443,"password":"password","tls":{"enabled":true,"alpn":["hq-29"]}},
-                  {"type":"juicity","tag":"bad-juicity-alpn","server":"bad-juicity.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000022","password":"password","tls":{"enabled":true,"alpn":["hq-29"]}},
                   {"type":"anytls","tag":"bad-anytls-alpn","server":"bad-anytls.example","server_port":443,"password":"password","tls":{"enabled":true,"alpn":["h2",42]}},
-                  {"type":"juicity","tag":"bad-window","server":"bad-window.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000023","password":"password","initial_stream_receive_window":1048576,"tls":{"enabled":true,"alpn":["h3"]}},
                   {"type":"tuic","tag":"missing-tuic-uuid","server":"missing-tuic.example","server_port":443,"password":"password","tls":{"enabled":true}},
                   {"type":"shadowsocks","tag":"plugin","server":"plugin.example","server_port":8388,"method":"aes-256-gcm","password":"password","plugin":"v2ray-plugin"},
                   {"type":"shadowsocks","tag":"good","server":"good.example","server_port":8388,"method":"aes-256-gcm","password":"password"}

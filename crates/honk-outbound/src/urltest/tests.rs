@@ -127,8 +127,7 @@ fn reusable_node(name: &str, protocol: NodeProtocol) -> Node {
             config.uuid = Some(credential.clone());
             config.multiplex = honk_config::node::VlessMultiplex::H2 { padding: false };
         }
-        honk_config::node::OutboundConfig::Tuic(config) => config.uuid = Some(credential.clone()),
-        honk_config::node::OutboundConfig::Juicity(config) => config.uuid = Some(credential),
+        honk_config::node::OutboundConfig::Tuic(config) => config.uuid = Some(credential),
         _ => {}
     }
     node.id = node.derive_id();
@@ -242,7 +241,6 @@ async fn cold_quic_protocols_warm_before_measurement() {
     for (name, protocol) in [
         ("hysteria2", NodeProtocol::Hysteria2),
         ("tuic", NodeProtocol::Tuic),
-        ("juicity", NodeProtocol::Juicity),
     ] {
         assert_cold_reusable_transport_warms_before_measurement(reusable_node(name, protocol))
             .await;
@@ -255,7 +253,6 @@ async fn cold_quic_warm_time_is_not_reported() {
     for (name, protocol) in [
         ("hysteria2", NodeProtocol::Hysteria2),
         ("tuic", NodeProtocol::Tuic),
-        ("juicity", NodeProtocol::Juicity),
     ] {
         let node = reusable_node(name, protocol);
         let generation = Arc::new(

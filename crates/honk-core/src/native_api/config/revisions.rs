@@ -27,13 +27,9 @@ pub(in crate::native_api) async fn export(
             id,
         )
     })?;
-    let mut omitted = matches!(*service.store.read(), Some(SourceStore::Db(_)))
-        && !(config.experimental.native_api.secret.is_empty()
-            && config.experimental.clash_api.secret.is_empty());
     let mut sources = accepted.update.sources.clone();
     for source in &mut sources {
         let stripped = strip_listener_secrets(&source.content).map_err(|_| unavailable())?;
-        omitted |= stripped != source.content.as_ref();
         source.content = Arc::from(stripped);
     }
     let inlined = inline_sources(&sources).map_err(|_| unavailable())?;

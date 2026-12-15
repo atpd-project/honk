@@ -42,7 +42,7 @@ async fn group_patch_keeps_source_bytes_and_separates_group_revision_from_disk_h
     let group = &groups[0];
     let before = fixture.get(CONFIG).await;
     let revision = before["revision"].as_str().unwrap();
-    let source = source(&before, source_text);
+    let source = source(&before, &source_text);
     let body = json!([{ "op":"replace", "path":"/policy", "value":{"kind":"fallback","native":"fallback"} }]);
     let original = disk(fixture.directory.path());
     error(

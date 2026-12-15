@@ -173,18 +173,6 @@ pub(crate) async fn maybe_tls_wrap_with_alpn(
     tcp: Option<TcpStream>,
     connect_timeout: std::time::Duration,
 ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<Vec<u8>>)> {
-    if let Some(sudoku) = node.sudoku_mask() {
-        let tls = node.tls().unwrap();
-        validate_stream_options(node)?;
-        let mut observed = connect_observed_tcp(node, tcp, connect_timeout).await?;
-        observed.activate();
-        crate::runtime::flow_observation::milestone(
-            crate::runtime::flow_observation::Milestone::TransportReady,
-        );
-        let masked = super::sudoku_mask::wrap_client_stream(sudoku, Box::new(observed))?;
-        return wrap_carrier_security_with_alpn(node, masked, tls, true, connect_timeout, true)
-            .await;
-    }
     match maybe_tls_wrap_fast(node, tcp, connect_timeout).await? {
         (MaybeFastTls::Fast(stream), alpn) => Ok((Box::new(stream), alpn)),
         (MaybeFastTls::Tls(stream), alpn) => {
@@ -243,7 +231,6 @@ fn validate_stream_options(node: &Node) -> anyhow::Result<()> {
     if node
         .tls()
         .is_some_and(|tls| !tls.alpn.is_empty() || !tls.key_exchange_groups.is_empty())
-        || node.sudoku_mask().is_some()
         || node.transport().is_some_and(|transport| {
             !transport.ws_headers.is_empty()
                 || transport.ws_max_early_data > 0
@@ -562,11 +549,6 @@ pub(crate) async fn wrap_tunnel(
         return Err(crate::proxy::TunnelUnsupported(node.protocol().as_str()).into());
     };
     validate_stream_options(node)?;
-    let carrier = if let Some(sudoku) = transport.sudoku_mask.as_ref() {
-        super::sudoku_mask::wrap_client_stream(sudoku, carrier)?
-    } else {
-        carrier
-    };
     let stream = wrap_carrier_security(
         node,
         carrier,

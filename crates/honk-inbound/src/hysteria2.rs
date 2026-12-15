@@ -60,12 +60,12 @@ pub async fn spawn(
     let mut mtud = quinn::MtuDiscoveryConfig::default();
     mtud.upper_bound(1452);
     transport.mtu_discovery_config(Some(mtud));
-    transport.stream_receive_window((8 * 1024 * 1024u32).into());
-    transport.receive_window((20 * 1024 * 1024u32).into());
+    transport.stream_receive_window((6 * 1024 * 1024u32).into());
+    transport.receive_window((12 * 1024 * 1024u32).into());
     transport.send_window(12 * 1024 * 1024);
     transport.max_concurrent_bidi_streams(256u32.into());
-    transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
-    transport.datagram_send_buffer_size(2 * 1024 * 1024);
+    transport.datagram_receive_buffer_size(Some(1024 * 1024));
+    transport.datagram_send_buffer_size(1024 * 1024);
     let mut cubic = quinn::congestion::CubicConfig::default();
     cubic.initial_window(256 * 1024);
     transport.congestion_controller_factory(Arc::new(cubic));
@@ -79,7 +79,7 @@ pub async fn spawn(
         Domain::IPV4
     };
     let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    let _ = sock.set_recv_buffer_size(8 * 1024 * 1024);
+    let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
     let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
     sock.set_nonblocking(true)?;
     sock.bind(&listen.into())?;
@@ -453,7 +453,7 @@ async fn relay_quic_stream<R, W>(
 {
     const MIN_U2C_BUF: usize = 32 * 1024;
     const MAX_U2C_BUF: usize = 256 * 1024;
-    const SLAB_U2C_BUF: usize = 1024 * 1024;
+    const SLAB_U2C_BUF: usize = 512 * 1024;
     let c2u = async move {
         let mut chunks = [const { Bytes::new() }; 32];
         loop {

@@ -30,8 +30,8 @@
 //!   as a custom quinn `AsyncUdpSocket` (`Hy2UdpSocket`) that also applies
 //!   per-batch port hopping and Linux GSO `sendmsg`/`recvmmsg` batching with
 //!   automatic single-packet fallback.
-//! - **Congestion control**: without bandwidth hints the connection runs BBR
-//!   and sends `Hysteria-CC-RX: 0`. `hy2_up_mbps` selects the fixed-rate
+//! - **Congestion control**: without bandwidth hints the connection runs CUBIC
+//!   (`256 KiB` initial window) and sends `Hysteria-CC-RX: 0`. `hy2_up_mbps` selects the fixed-rate
 //!   Brutal sender. `hy2_down_mbps` is serialized as bytes/s in
 //!   `Hysteria-CC-RX` so the server can pace its sender.
 //!
@@ -687,7 +687,9 @@ impl Hysteria2Handler {
             .clone()
             .unwrap_or_else(|| node.host().to_string());
         // A positive upload hint selects the Brutal sender (adjustable after
-        // auth via `Hysteria-CC-RX`); no hint uses BBR.
+        // auth via `Hysteria-CC-RX`); no hint uses CUBIC (256 KiB IW) instead
+        // of BBRv3, whose pacer caps high-bandwidth uplinks, while retaining
+        // loss response unlike quinn BBRv1.
         let (tx_bytes_per_second, cc, factory): (
             u64,
             Option<Arc<crate::quic::Hy2CongestionConfig>>,
@@ -703,7 +705,10 @@ impl Hysteria2Handler {
             _ => (
                 0,
                 None,
-                crate::quic::congestion_factory_with_initial_window(Some("bbr"), Some(256 * 1024)),
+                crate::quic::congestion_factory_with_initial_window(
+                    Some("cubic"),
+                    Some(256 * 1024),
+                ),
             ),
         };
         let config = crate::quic::client_config(

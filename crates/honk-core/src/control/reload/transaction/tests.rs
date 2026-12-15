@@ -104,17 +104,13 @@ async fn supplied_geo_bytes_drive_reload_and_rejection_retains_live_metadata() {
     cp.initialize_datapath_flags(false, false).await.unwrap();
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "routing": {
+            "route": {
                 "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "block" }],
-                "default_outbound": "direct"
+                "final": "direct"
             },
             "dns": {
-                "routing": {
-                    "request": {
-                        "rules": [{ "conditions": [{ "type": "qname", "matchers": [{ "geosite": "lab" }] }], "action": "reject" }],
-                        "fallback": "as_is"
-                    }
-                }
+                "rules": [{ "geosite": ["lab"], "action": "reject" }],
+                "final": "as_is"
             }
         }"#,
     )
@@ -251,16 +247,14 @@ async fn shared_geoip_matchers_follow_reload_ownership() {
     cp.initialize_datapath_flags(false, false).await.unwrap();
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "routing": {
-                "rules": [{ "name": "r1", "geo_ip": ["lab"], "outbound": "block" }],
-                "default_outbound": "direct"
+            "route": {
+                "rules": [{ "name": "r1", "geoip": ["lab"], "outbound": "block" }],
+                "final": "direct"
             },
             "dns": {
-                "routing": {
-                    "response": {
-                        "rules": [{ "conditions": [{ "type": "ip", "geoip": ["lab"] }], "action": "reject" }],
-                        "fallback": "accept"
-                    }
+                "response": {
+                    "rules": [{ "conditions": [{ "type": "ip", "geoip": ["lab"] }], "action": "reject" }],
+                    "fallback": "accept"
                 }
             }
         }"#,
@@ -418,16 +412,14 @@ async fn shared_geosite_matchers_follow_reload_ownership() {
     cp.initialize_datapath_flags(false, false).await.unwrap();
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "routing": {
+            "route": {
                 "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "block" }],
-                "default_outbound": "direct"
+                "final": "direct"
             },
             "dns": {
-                "routing": {
-                    "response": {
-                        "rules": [{ "conditions": [{ "type": "qname", "matchers": [{ "geosite": "lab" }] }], "action": "reject" }],
-                        "fallback": "accept"
-                    }
+                "response": {
+                    "rules": [{ "conditions": [{ "type": "qname", "matchers": [{ "geosite": "lab" }] }], "action": "reject" }],
+                    "fallback": "accept"
                 }
             }
         }"#,

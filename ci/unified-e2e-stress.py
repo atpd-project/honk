@@ -1067,27 +1067,27 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
                 wait_port(sport, timeout=15.0)
             ccfg = os.path.join(workdir, f"shoes_client_{name}.json")
             node = dict(node_for_protocol(name, sport, pub_b64))
-            node["name"] = "target_node"
+            node["tag"] = "target_node"
             with open(ccfg, "w") as f:
                 json.dump(
                     {
-                        "global": {"log_level": "warn"},
-                        "nodes": [node],
-                        "groups": [
-                            {
-                                "name": "proxy",
-                                "policy": "selector",
-                                "filters": ["name('target_node')"],
-                            }
-                        ],
+                        "log": {"level": "warn"},
                         "inbounds": [
                             {
-                                "name": "local_in",
+                                "tag": "local_in",
                                 "type": "mixed",
                                 "listen": f"127.0.0.1:{cport}",
                             }
                         ],
-                        "routing": {"default_outbound": "proxy"},
+                        "outbounds": [
+                            node,
+                            {
+                                "tag": "proxy",
+                                "type": "selector",
+                                "filters": ["name('target_node')"],
+                            },
+                        ],
+                        "route": {"final": "proxy"},
                     },
                     f,
                     indent=2,
@@ -1123,27 +1123,26 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
 
 
 def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
-    addr = f"127.0.0.1:{sport}"
     if name == "ss-aes256":
-        return {"name": name, "protocol": "ss", "address": addr, "host": "127.0.0.1", "port": sport, "encryption": "aes-256-gcm", "password": SS_PASS}
+        return {"tag": name, "type": "shadowsocks", "server": "127.0.0.1", "server_port": sport, "method": "aes-256-gcm", "password": SS_PASS}
     if name == "ss-chacha20":
-        return {"name": name, "protocol": "ss", "address": addr, "host": "127.0.0.1", "port": sport, "encryption": "chacha20-ietf-poly1305", "password": SS_PASS}
+        return {"tag": name, "type": "shadowsocks", "server": "127.0.0.1", "server_port": sport, "method": "chacha20-ietf-poly1305", "password": SS_PASS}
     if name == "ss-2022":
-        return {"name": name, "protocol": "ss", "address": addr, "host": "127.0.0.1", "port": sport, "encryption": "2022-blake3-aes-128-gcm", "password": SS2022_PSK}
+        return {"tag": name, "type": "shadowsocks", "server": "127.0.0.1", "server_port": sport, "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK}
     if name == "ss-2022-multi":
-        return {"name": name, "protocol": "ss", "address": addr, "host": "127.0.0.1", "port": sport, "encryption": "2022-blake3-aes-128-gcm", "password": f"{SS2022_IPSK}:{SS2022_UPSK}"}
+        return {"tag": name, "type": "shadowsocks", "server": "127.0.0.1", "server_port": sport, "method": "2022-blake3-aes-128-gcm", "password": f"{SS2022_IPSK}:{SS2022_UPSK}"}
     if name == "vless-plain":
-        return {"name": name, "protocol": "vless", "address": addr, "host": "127.0.0.1", "port": sport, "password": UUID_STR, "tls": False}
+        return {"tag": name, "type": "vless", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR}
     if name == "vless-tls-vision":
-        return {"name": name, "protocol": "vless", "address": addr, "host": "127.0.0.1", "port": sport, "password": UUID_STR, "tls": True, "sni": "localhost", "skip_cert_verify": True, "flow": "xtls-rprx-vision"}
+        return {"tag": name, "type": "vless", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "vless-reality-vision":
-        return {"name": name, "protocol": "vless", "address": addr, "host": "127.0.0.1", "port": sport, "password": UUID_STR, "tls": True, "sni": "localhost", "reality_public_key": pub_b64, "reality_short_id": SHORT_ID, "flow": "xtls-rprx-vision"}
+        return {"tag": name, "type": "vless", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "server_name": "localhost", "reality": {"enabled": True, "public_key": pub_b64, "short_id": SHORT_ID}}}
     if name == "trojan-tls":
-        return {"name": name, "protocol": "trojan", "address": addr, "host": "127.0.0.1", "port": sport, "password": TROJAN_PASS, "tls": True, "sni": "localhost", "skip_cert_verify": True}
+        return {"tag": name, "type": "trojan", "server": "127.0.0.1", "server_port": sport, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "hysteria2":
-        return {"name": name, "protocol": "hysteria2", "address": addr, "host": "127.0.0.1", "port": sport, "hy2_auth": HY2_PASS, "sni": "localhost", "skip_cert_verify": True}
+        return {"tag": name, "type": "hysteria2", "server": "127.0.0.1", "server_port": sport, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "snell-v6":
-        return {"name": name, "protocol": "snell", "address": addr, "host": "127.0.0.1", "port": sport, "snell_psk": SNELL_PSK, "snell_version": 6, "snell_mode": "default"}
+        return {"tag": name, "type": "snell", "server": "127.0.0.1", "server_port": sport, "psk": SNELL_PSK, "version": 6, "mode": "default"}
     raise ValueError(name)
 
 
@@ -1204,23 +1203,23 @@ def main():
         with open(server_cfg, "w") as f:
             json.dump(
                 {
-                    "global": {"log_level": "warn"},
+                    "log": {"level": "warn"},
                     "inbounds": [
-                        {"name": "in_mixed", "type": "mixed", "listen": "127.0.0.1:20001"},
-                        {"name": "in_ss_aead", "type": "ss", "listen": "127.0.0.1:20002", "method": "aes-256-gcm", "password": SS_PASS},
-                        {"name": "in_ss_chacha", "type": "ss", "listen": "127.0.0.1:20003", "method": "chacha20-ietf-poly1305", "password": SS_PASS},
-                        {"name": "in_vless_plain", "type": "vless", "listen": "127.0.0.1:20004", "uuid": UUID_STR},
-                        {"name": "in_vless_vision", "type": "vless", "listen": "127.0.0.1:20005", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls_cert": cert_path, "tls_key": key_path},
-                        {"name": "in_vless_reality", "type": "vless", "listen": "127.0.0.1:20006", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "reality_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "reality_private_key": priv_b64, "reality_short_ids": [SHORT_ID], "reality_server_names": ["localhost"]},
-                        {"name": "in_trojan", "type": "trojan", "listen": "127.0.0.1:20007", "password": TROJAN_PASS, "tls_cert": cert_path, "tls_key": key_path},
-                        {"name": "in_hy2", "type": "hysteria2", "listen": "127.0.0.1:20008", "password": HY2_PASS, "tls_cert": cert_path, "tls_key": key_path},
-                        {"name": "in_snell_v4", "type": "snell", "listen": "127.0.0.1:20009", "password": SNELL_PSK, "version": 4},
-                        {"name": "in_snell_v6", "type": "snell", "listen": "127.0.0.1:20010", "password": SNELL_PSK, "version": 6},
-                        {"name": "in_shadowtls", "type": "shadowtls", "listen": "127.0.0.1:20011", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20002"},
-                        {"name": "in_ss2022", "type": "ss", "listen": "127.0.0.1:20012", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
-                        {"name": "in_ss2022_multi", "type": "ss", "listen": "127.0.0.1:20013", "method": "2022-blake3-aes-128-gcm", "password": SS2022_IPSK, "users": [{"name": "alice", "credential": SS2022_UPSK}]},
+                        {"tag": "in_mixed", "type": "mixed", "listen": "127.0.0.1:20001"},
+                        {"tag": "in_ss_aead", "type": "ss", "listen": "127.0.0.1:20002", "method": "aes-256-gcm", "password": SS_PASS},
+                        {"tag": "in_ss_chacha", "type": "ss", "listen": "127.0.0.1:20003", "method": "chacha20-ietf-poly1305", "password": SS_PASS},
+                        {"tag": "in_vless_plain", "type": "vless", "listen": "127.0.0.1:20004", "uuid": UUID_STR},
+                        {"tag": "in_vless_vision", "type": "vless", "listen": "127.0.0.1:20005", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_vless_reality", "type": "vless", "listen": "127.0.0.1:20006", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "server_name": ["localhost"], "reality": {"enabled": True, "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT}, "private_key": priv_b64, "short_id": [SHORT_ID]}}},
+                        {"tag": "in_trojan", "type": "trojan", "listen": "127.0.0.1:20007", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_hy2", "type": "hysteria2", "listen": "127.0.0.1:20008", "password": HY2_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_snell_v4", "type": "snell", "listen": "127.0.0.1:20009", "password": SNELL_PSK, "version": 4},
+                        {"tag": "in_snell_v6", "type": "snell", "listen": "127.0.0.1:20010", "password": SNELL_PSK, "version": 6},
+                        {"tag": "in_shadowtls", "type": "shadowtls", "listen": "127.0.0.1:20011", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20002"},
+                        {"tag": "in_ss2022", "type": "ss", "listen": "127.0.0.1:20012", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
+                        {"tag": "in_ss2022_multi", "type": "ss", "listen": "127.0.0.1:20013", "method": "2022-blake3-aes-128-gcm", "password": SS2022_IPSK, "users": [{"name": "alice", "credential": SS2022_UPSK}]},
                     ],
-                    "routing": {"default_outbound": "direct"},
+                    "route": {"final": "direct"},
                 },
                 f,
                 indent=2,
@@ -1291,31 +1290,31 @@ def main():
                 sport = int(re.search(r"@127\.0\.0\.1:(\d+)", uri).group(1))
                 ccfg = os.path.join(workdir, f"client_{name}.json")
                 node = dict(node_for_protocol(name, sport, pub_b64))
-                node["name"] = "target_node"
+                node["tag"] = "target_node"
                 with open(ccfg, "w") as f:
                     json.dump(
                         {
-                            "global": {"log_level": "warn"},
-                            "nodes": [node],
-                            "groups": [
-                                {
-                                    "name": "proxy",
-                                    "policy": "selector",
-                                    "filters": ["name('target_node')"],
-                                }
-                            ],
+                            "log": {"level": "warn"},
                             "inbounds": [
                                 {
-                                    "name": "local_in",
+                                    "tag": "local_in",
                                     "type": "mixed",
                                     "listen": f"127.0.0.1:{cport}",
                                 }
                             ],
-                            "routing": {
+                            "outbounds": [
+                                node,
+                                {
+                                    "tag": "proxy",
+                                    "type": "selector",
+                                    "filters": ["name('target_node')"],
+                                },
+                            ],
+                            "route": {
                                 "rules": [
                                     {"domain_suffix": ["blocked.invalid"], "outbound": "block"}
                                 ],
-                                "default_outbound": "proxy",
+                                "final": "proxy",
                             },
                         },
                         f,

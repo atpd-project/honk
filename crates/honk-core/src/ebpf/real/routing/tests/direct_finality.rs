@@ -9,22 +9,22 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
     };
 
     let independent = r#"{
-        "routing": {
+        "route": {
             "rules": [
-                { "name": "r1", "domain": ["full:folded.test"], "protocol": ["icmp"], "outbound": "block" },
-                { "name": "r2", "ip": ["203.0.113.0/24"], "outbound": "block" },
-                { "name": "r3", "ip": ["192.0.2.0/24"], "outbound": "direct", "mark": 641 },
+                { "name": "r1", "domain": ["full:folded.test"], "network": ["icmp"], "outbound": "block" },
+                { "name": "r2", "ip_cidr": ["203.0.113.0/24"], "outbound": "block" },
+                { "name": "r3", "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 641 },
                 { "name": "r4", "domain": ["full:late.test"], "outbound": "proxy" }
             ],
-            "default_outbound": "block"
+            "final": "block"
         }
     }"#;
     let negated = r#"{
-        "routing": {
+        "route": {
             "rules": [
-                { "name": "r1", "not": { "domain": ["full:late.test"] }, "ip": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
+                { "name": "r1", "not": { "domain": ["full:late.test"] }, "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
             ],
-            "default_outbound": "block"
+            "final": "block"
         }
     }"#;
     let cases = [
@@ -51,12 +51,12 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
         ),
         (
             r#"{
-                "routing": {
+                "route": {
                     "rules": [
                         { "name": "r1", "domain": ["full:late.test"], "outbound": "proxy" },
-                        { "name": "r2", "ip": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
+                        { "name": "r2", "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
                     ],
-                    "default_outbound": "block"
+                    "final": "block"
                 }
             }"#,
             true,
@@ -68,11 +68,11 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
         (negated, true, true, 8443, decision(0, 0x285, false, 1, 0)),
         (
             r#"{
-                "routing": {
+                "route": {
                     "rules": [
-                        { "name": "r1", "domain": ["full:late.test"], "protocol": ["icmp"], "outbound": "block" }
+                        { "name": "r1", "domain": ["full:late.test"], "network": ["icmp"], "outbound": "block" }
                     ],
-                    "default_outbound": "direct",
+                    "final": "direct",
                     "default_mark": 655
                 }
             }"#,

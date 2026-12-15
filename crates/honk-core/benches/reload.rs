@@ -270,11 +270,10 @@ fn contract_counter_suffix(_: Observation, _: Observation) -> String {
 }
 
 fn large_config(hosts_path: String) -> Config {
-    // CI copies this harness into main, so use the wire shape shared by both revisions.
-    // The template must be a valid node: deserialization now validates it before
+    // The template must be a valid node: deserialization validates it before
     // the per-node fields below overwrite the name and address.
     let node_template: Node = serde_json::from_str(
-        r#"{"name":"template","protocol":"socks5","address":"192.0.2.1:10000","port":10000}"#,
+        r#"{"tag":"template","type":"socks","server":"192.0.2.1","server_port":10000}"#,
     )
     .expect("reload benchmark node template must deserialize");
     let nodes = (0..512)

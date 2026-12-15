@@ -1,4 +1,8 @@
 {
+  "log": {
+    "level": "info",
+    "output": "honk.log"
+  },
   "global": {
     "syslog_addr": "",
     "syslog_dns_enabled": false,
@@ -7,12 +11,10 @@
     "syslog_app_name": "honk",
     "wan_interface": ["bond0"],
     "lan_interface": ["podman0"],
-    "log_level": "info",
     "dial_mode": "domain++",
     "allow_insecure": false,
     "auto_config_kernel_parameter": true,
     "data_dir": "/var/lib/honk",
-    "log_file": "honk.log",
     "tcp_check_url": ["https://www.gstatic.com/generate_204"],
     "tcp_check_http_method": "HEAD",
     "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
@@ -23,13 +25,69 @@
     "udp_warm_node_count": 0,
     "preconnect_node_count": 0
   },
-  "nodes": [
+  "outbounds": [
     {
-      "name": "iris-1",
-      "protocol": "socks5",
-      "address": "10.10.10.1:2077",
-      "host": "10.10.10.1",
-      "port": 2077
+      "tag": "iris-1",
+      "type": "socks",
+      "server": "10.10.10.1",
+      "server_port": 2077
+    },
+    {
+      "tag": "iris",
+      "type": "selector",
+      "filters": ["name('iris-1')"]
+    },
+    {
+      "tag": "hk",
+      "type": "score",
+      "filters": ["name(keyword: '🇭🇰')"],
+      "final": "iris"
+    },
+    {
+      "tag": "jp",
+      "type": "score",
+      "filters": ["name(keyword: '🇯🇵')", "name('tokyo')"],
+      "final": "iris"
+    },
+    {
+      "tag": "kr",
+      "type": "score",
+      "filters": ["name(keyword: '🇰🇷')"],
+      "final": "iris"
+    },
+    {
+      "tag": "tw",
+      "type": "score",
+      "filters": ["name(keyword: '🇹🇼')"],
+      "final": "iris"
+    },
+    {
+      "tag": "sgp",
+      "type": "score",
+      "filters": ["name(keyword: '🇸🇬')"],
+      "final": "iris"
+    },
+    {
+      "tag": "us",
+      "type": "score",
+      "filters": ["name(keyword: '🇺🇸')"],
+      "final": "iris"
+    },
+    {
+      "tag": "omg",
+      "type": "score",
+      "filters": ["name(regex: '.*')"],
+      "final": "iris"
+    },
+    {
+      "tag": "asia",
+      "type": "score",
+      "groups": ["hk", "jp", "kr", "tw", "sgp"],
+      "final": "iris"
+    },
+    {
+      "tag": "direct",
+      "type": "direct"
     }
   ],
   "subscriptions": [
@@ -41,121 +99,60 @@
   ],
   "dns": {
     "client_subnet": "auto",
-    "upstream": [
+    "servers": [
       {
-        "name": "local",
-        "address": "127.0.0.1:53",
-        "protocol": "udp"
+        "tag": "local",
+        "type": "udp",
+        "server": "127.0.0.1",
+        "server_port": 53
       },
       {
-        "name": "remote",
-        "address": "dns.google:53",
-        "protocol": "tcp"
+        "tag": "remote",
+        "type": "tcp",
+        "server": "dns.google",
+        "server_port": 53
       }
     ],
-    "routing": {
-      "request": {
-        "rules": [
-          {
-            "conditions": [
-              { "type": "qtype", "types": [65] }
-            ],
-            "action": "reject"
-          },
-          {
-            "conditions": [
-              { "type": "qname", "matchers": [{ "geosite": "gfw" }] }
-            ],
-            "action": { "upstream": "remote" }
-          }
-        ],
-        "fallback": { "upstream": "local" }
+    "rules": [
+      {
+        "query_type": [65],
+        "action": "reject"
       },
-      "response": {
-        "rules": [
-          {
-            "conditions": [
-              { "type": "upstream", "names": ["remote"] }
-            ],
-            "action": "accept"
-          },
-          {
-            "conditions": [
-              { "type": "qname", "matchers": [{ "geosite": "private" }] }
-            ],
-            "action": "accept"
-          },
-          {
-            "conditions": [
-              { "type": "ip", "geoip": ["cn"] }
-            ],
-            "action": "accept"
-          }
-        ],
-        "fallback": { "upstream": "remote" }
+      {
+        "geosite": ["gfw"],
+        "server": "remote"
       }
+    ],
+    "final": "local",
+    "response": {
+      "rules": [
+        {
+          "conditions": [
+            { "type": "upstream", "names": ["remote"] }
+          ],
+          "action": "accept"
+        },
+        {
+          "conditions": [
+            { "type": "qname", "matchers": [{ "geosite": "private" }] }
+          ],
+          "action": "accept"
+        },
+        {
+          "conditions": [
+            { "type": "ip", "geoip": ["cn"] }
+          ],
+          "action": "accept"
+        }
+      ],
+      "fallback": { "upstream": "remote" }
     }
   },
-  "groups": [
-    {
-      "name": "iris",
-      "policy": "selector",
-      "filters": ["name('iris-1')"]
-    },
-    {
-      "name": "hk",
-      "policy": "score",
-      "filters": ["name(keyword: '🇭🇰')"],
-      "final_outbound": "iris"
-    },
-    {
-      "name": "jp",
-      "policy": "score",
-      "filters": ["name(keyword: '🇯🇵')", "name('tokyo')"],
-      "final_outbound": "iris"
-    },
-    {
-      "name": "kr",
-      "policy": "score",
-      "filters": ["name(keyword: '🇰🇷')"],
-      "final_outbound": "iris"
-    },
-    {
-      "name": "tw",
-      "policy": "score",
-      "filters": ["name(keyword: '🇹🇼')"],
-      "final_outbound": "iris"
-    },
-    {
-      "name": "sgp",
-      "policy": "score",
-      "filters": ["name(keyword: '🇸🇬')"],
-      "final_outbound": "iris"
-    },
-    {
-      "name": "us",
-      "policy": "score",
-      "filters": ["name(keyword: '🇺🇸')"],
-      "final_outbound": "iris"
-    },
-    {
-      "name": "omg",
-      "policy": "score",
-      "filters": ["name(regex: '.*')"],
-      "final_outbound": "iris"
-    },
-    {
-      "name": "asia",
-      "policy": "score",
-      "groups": ["hk", "jp", "kr", "tw", "sgp"],
-      "final_outbound": "iris"
-    }
-  ],
-  "routing": {
+  "route": {
     "rules": [
       {
         "process_name": ["dnsmasq", "systemd-resolved"],
-        "protocol": ["udp"],
+        "network": ["udp"],
         "port": ["53"],
         "outbound": "direct",
         "must": true
@@ -239,16 +236,16 @@
         "outbound": "direct"
       },
       {
-        "source_ip": ["10.10.10.24/32"],
+        "source_ip_cidr": ["10.10.10.24/32"],
         "outbound": "direct"
       },
       {
-        "geo_ip": ["private"],
+        "geoip": ["private"],
         "outbound": "direct",
         "must": true
       },
       {
-        "geo_ip": ["cn"],
+        "geoip": ["cn"],
         "outbound": "direct",
         "must": true
       },
@@ -333,11 +330,11 @@
         "outbound": "hk"
       },
       {
-        "geo_ip": ["jp"],
+        "geoip": ["jp"],
         "outbound": "jp"
       },
       {
-        "geo_ip": ["telegram"],
+        "geoip": ["telegram"],
         "outbound": "sgp"
       },
       {
@@ -349,7 +346,7 @@
         "outbound": "omg"
       }
     ],
-    "default_outbound": "direct"
+    "final": "direct"
   },
   "experimental": {
     "clash_api": {

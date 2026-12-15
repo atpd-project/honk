@@ -159,8 +159,8 @@ impl Fixture {
                 "dial_mode": "ip",
                 "data_dir": directory.path().join("state").display().to_string()
             },
-            "routing": {
-                "default_outbound": "direct"
+            "route": {
+                "final": "direct"
             }
         }))
         .unwrap();
@@ -407,7 +407,7 @@ impl Fixture {
 
     async fn barrier(&self) {
         let result = ok(self
-            .validate("syntax", r#"{"routing":{"default_outbound":"direct"}}"#)
+            .validate("syntax", r#"{"route":{"final":"direct"}}"#)
             .send()
             .await
             .unwrap())
@@ -623,12 +623,12 @@ fn setup_rules(root: &Path, files: &mut HashMap<&'static str, String>) {
     std::fs::write(directory.join("geoip.dat"), geoip(198)).unwrap();
     let main = files.get_mut("main.json").unwrap();
     let mut parsed: Value = serde_json::from_str(main).unwrap();
-    parsed["routing"] = json!({
+    parsed["route"] = json!({
         "rules": [
             {"geosite": ["test"], "outbound": "block"},
-            {"geo_ip": ["test"], "outbound": "block"}
+            {"geoip": ["test"], "outbound": "block"}
         ],
-        "default_outbound": "direct"
+        "final": "direct"
     });
     *main = serde_json::to_string_pretty(&parsed).unwrap();
 }

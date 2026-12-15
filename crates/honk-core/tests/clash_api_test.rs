@@ -283,17 +283,17 @@ async fn test_auth_secret_enforced() {
 async fn test_rules_aggregate_simple_and_preserve_complex() {
     let config = honk_config::Config::from_json_str(
         r#"{
-            "groups": [{ "name": "proxy" }],
-            "routing": {
+            "outbounds": [{ "type": "selector", "tag": "proxy" }],
+            "route": {
                 "rules": [
-                    { "source_ip": ["10.10.10.24/32", "10.10.10.25/32"], "outbound": "direct" },
+                    { "source_ip_cidr": ["10.10.10.24/32", "10.10.10.25/32"], "outbound": "direct" },
                     { "process_name": ["curl", "wget"], "protocol": ["tcp"], "outbound": "proxy" },
                     { "port": ["80", "443"], "outbound": "proxy" },
                     { "domain_suffix": ["example.com"], "domain_keyword": ["tracker"], "outbound": "proxy" },
                     { "not": { "port": ["53"] }, "outbound": "block" },
-                    { "geo_ip": ["private"], "outbound": "direct", "must": true }
+                    { "geoip": ["private"], "outbound": "direct", "must": true }
                 ],
-                "default_outbound": "direct"
+                "final": "direct"
             }
         }"#,
     )
@@ -648,46 +648,46 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
 
     let data_dir = tempfile::tempdir().unwrap();
     let fixture = serde_json::json!({
+        "log": {
+            "level": "info"
+        },
         "global": {
             "wan_interface": ["lo"],
             "lan_interface": ["lo"],
-            "log_level": "info",
             "auto_config_kernel_parameter": false,
             "nfqueue_enable": false,
             "data_dir": data_dir.path().to_str().unwrap()
         },
-        "nodes": [
+        "outbounds": [
             {
-                "name": "private-node-alpha",
-                "protocol": "socks5",
-                "address": "private-node-alpha.invalid",
-                "port": 16543,
+                "tag": "private-node-alpha",
+                "type": "socks",
+                "server": "private-node-alpha.invalid",
+                "server_port": 16543,
                 "username": "private-user",
                 "password": "private-pass"
             },
             {
-                "name": "private-node-beta",
-                "protocol": "socks5",
-                "address": "203.0.113.88",
-                "port": 26543,
+                "tag": "private-node-beta",
+                "type": "socks",
+                "server": "203.0.113.88",
+                "server_port": 26543,
                 "username": "private-user-2",
                 "password": "private-pass-2"
-            }
-        ],
-        "groups": [
-            {
-                "name": "z-score",
-                "filters": ["name('private-node-alpha','private-node-beta')"],
-                "policy": "score"
             },
             {
-                "name": "a-score",
-                "filters": ["name('private-node-alpha','private-node-beta')"],
-                "policy": "score"
+                "tag": "z-score",
+                "type": "score",
+                "filters": ["name('private-node-alpha','private-node-beta')"]
+            },
+            {
+                "tag": "a-score",
+                "type": "score",
+                "filters": ["name('private-node-alpha','private-node-beta')"]
             }
         ],
-        "routing": {
-            "default_outbound": "direct"
+        "route": {
+            "final": "direct"
         },
         "experimental": {
             "clash_api": {

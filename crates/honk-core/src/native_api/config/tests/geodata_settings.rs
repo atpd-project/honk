@@ -302,7 +302,7 @@ async fn an_unrelated_activation_keeps_patched_urls() {
     .await["geodata"]
         .clone();
     let mut main_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    main_val["routing"]["rules"][0]["outbound"] = json!("direct");
+    main_val["route"]["rules"][0]["outbound"] = json!("direct");
     let main = serde_json::to_string_pretty(&main_val).unwrap();
     assert_ne!(main, fixture.originals["main.json"]);
     std::fs::write(fixture.path("main.json"), main).unwrap();

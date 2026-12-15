@@ -53,7 +53,7 @@ fn source_tree() -> (tempfile::TempDir, PathBuf, LoadedConfig) {
         serde_json::to_string_pretty(&json!({
             "include": ["auth.json"],
             "global": {"nfqueue_enable": false},
-            "routing": {"default_outbound": "direct"}
+            "route": {"final": "direct"}
         }))
         .unwrap(),
     )

@@ -65,13 +65,17 @@ async fn raw_health_only_skips_virtual_chains() {
     let mut config = Config::from_json_str(
         r#"{
             "global": { "tcp_check_url": [] },
-            "nodes": [
-                { "name": "front", "protocol": "socks5", "address": "", "host": "127.0.0.1", "port": 1080 },
-                { "name": "land", "protocol": "socks5", "address": "", "host": "::1", "port": 1080 }
+            "outbounds": [
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "land", "type": "socks", "server": "::1", "server_port": 1080 }
             ]
         }"#,
     )
     .unwrap();
+    for node in &mut config.nodes[..2] {
+        node.address.clear();
+        node.id = node.derive_id();
+    }
     let via = Node::chain_from_nodes("via", &[&config.nodes[0], &config.nodes[1]]).unwrap();
     let chain_id = via.id;
     config.nodes.push(via);
@@ -596,12 +600,10 @@ async fn udp_dns_resolution_and_transport_share_one_deadline() {
 fn dae_urltest_config(tolerance_ms: u64) -> Config {
     let raw = serde_json::json!({
         "global": { "nfqueue_enable": false, "check_tolerance_ms": tolerance_ms },
-        "nodes": [
-            { "name": "a", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 },
-            { "name": "b", "protocol": "socks5", "address": "127.0.0.1", "port": 1081 }
-        ],
-        "groups": [
-            { "name": "url", "filters": ["name('a')", "name('b')"], "policy": "urltest" }
+        "outbounds": [
+            { "tag": "a", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+            { "tag": "b", "type": "socks", "server": "127.0.0.1", "server_port": 1081 },
+            { "tag": "url", "type": "urltest", "outbounds": ["a", "b"] }
         ]
     })
     .to_string();

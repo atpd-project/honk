@@ -959,19 +959,19 @@ def main() -> int:
         with open(server_cfg, "w", encoding="utf-8") as f:
             json.dump(
                 {
-                    "global": {"log_level": "warn"},
+                    "log": {"level": "warn"},
                     "inbounds": [
-                        {"name": "in_mixed", "type": "mixed", "listen": "127.0.0.1:28001"},
-                        {"name": "in_ss", "type": "ss", "listen": "127.0.0.1:28002", "method": "aes-256-gcm", "password": SS_PASS},
-                        {"name": "in_ss_chacha", "type": "ss", "listen": "127.0.0.1:28003", "method": "chacha20-ietf-poly1305", "password": SS_PASS},
-                        {"name": "in_ss2022", "type": "ss", "listen": "127.0.0.1:28004", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
-                        {"name": "in_vless_plain", "type": "vless", "listen": "127.0.0.1:28005", "uuid": UUID_STR},
-                        {"name": "in_vless_vision", "type": "vless", "listen": "127.0.0.1:28006", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls_cert": cert_path, "tls_key": key_path},
-                        {"name": "in_trojan", "type": "trojan", "listen": "127.0.0.1:28007", "password": TROJAN_PASS, "tls_cert": cert_path, "tls_key": key_path},
-                        {"name": "in_hy2", "type": "hysteria2", "listen": "127.0.0.1:28008", "password": HY2_PASS, "tls_cert": cert_path, "tls_key": key_path},
-                        {"name": "in_snell_v6", "type": "snell", "listen": "127.0.0.1:28009", "password": SNELL_PSK, "version": 6, "snell_mode": "default"},
+                        {"tag": "in_mixed", "type": "mixed", "listen": "127.0.0.1:28001"},
+                        {"tag": "in_ss", "type": "ss", "listen": "127.0.0.1:28002", "method": "aes-256-gcm", "password": SS_PASS},
+                        {"tag": "in_ss_chacha", "type": "ss", "listen": "127.0.0.1:28003", "method": "chacha20-ietf-poly1305", "password": SS_PASS},
+                        {"tag": "in_ss2022", "type": "ss", "listen": "127.0.0.1:28004", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
+                        {"tag": "in_vless_plain", "type": "vless", "listen": "127.0.0.1:28005", "uuid": UUID_STR},
+                        {"tag": "in_vless_vision", "type": "vless", "listen": "127.0.0.1:28006", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_trojan", "type": "trojan", "listen": "127.0.0.1:28007", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_hy2", "type": "hysteria2", "listen": "127.0.0.1:28008", "password": HY2_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_snell_v6", "type": "snell", "listen": "127.0.0.1:28009", "password": SNELL_PSK, "version": 6, "snell_mode": "default"},
                     ],
-                    "routing": {"default_outbound": "direct"},
+                    "route": {"final": "direct"},
                 },
                 f,
                 indent=2,
@@ -1046,21 +1046,21 @@ def main() -> int:
             # 2. Multi-protocol Windows client -> server E2E + throughput bench
             def win_node_for_protocol(name: str) -> dict[str, object]:
                 if name == "ss-aes256":
-                    return {"name": "target_node", "protocol": "ss", "address": "127.0.0.1:28002", "host": "127.0.0.1", "port": 28002, "encryption": "aes-256-gcm", "password": SS_PASS}
+                    return {"tag": "target_node", "type": "shadowsocks", "server": "127.0.0.1", "server_port": 28002, "method": "aes-256-gcm", "password": SS_PASS}
                 if name == "ss-chacha20":
-                    return {"name": "target_node", "protocol": "ss", "address": "127.0.0.1:28003", "host": "127.0.0.1", "port": 28003, "encryption": "chacha20-ietf-poly1305", "password": SS_PASS}
+                    return {"tag": "target_node", "type": "shadowsocks", "server": "127.0.0.1", "server_port": 28003, "method": "chacha20-ietf-poly1305", "password": SS_PASS}
                 if name == "ss-2022":
-                    return {"name": "target_node", "protocol": "ss", "address": "127.0.0.1:28004", "host": "127.0.0.1", "port": 28004, "encryption": "2022-blake3-aes-128-gcm", "password": SS2022_PSK}
+                    return {"tag": "target_node", "type": "shadowsocks", "server": "127.0.0.1", "server_port": 28004, "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK}
                 if name == "vless-plain":
-                    return {"name": "target_node", "protocol": "vless", "address": "127.0.0.1:28005", "host": "127.0.0.1", "port": 28005, "password": UUID_STR, "tls": False}
+                    return {"tag": "target_node", "type": "vless", "server": "127.0.0.1", "server_port": 28005, "uuid": UUID_STR}
                 if name == "vless-tls-vision":
-                    return {"name": "target_node", "protocol": "vless", "address": "127.0.0.1:28006", "host": "127.0.0.1", "port": 28006, "password": UUID_STR, "tls": True, "sni": "localhost", "skip_cert_verify": True, "flow": "xtls-rprx-vision"}
+                    return {"tag": "target_node", "type": "vless", "server": "127.0.0.1", "server_port": 28006, "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
                 if name == "trojan-tls":
-                    return {"name": "target_node", "protocol": "trojan", "address": "127.0.0.1:28007", "host": "127.0.0.1", "port": 28007, "password": TROJAN_PASS, "tls": True, "sni": "localhost", "skip_cert_verify": True}
+                    return {"tag": "target_node", "type": "trojan", "server": "127.0.0.1", "server_port": 28007, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
                 if name == "hysteria2":
-                    return {"name": "target_node", "protocol": "hysteria2", "address": "127.0.0.1:28008", "host": "127.0.0.1", "port": 28008, "hy2_auth": HY2_PASS, "sni": "localhost", "skip_cert_verify": True}
+                    return {"tag": "target_node", "type": "hysteria2", "server": "127.0.0.1", "server_port": 28008, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
                 if name == "snell-v6":
-                    return {"name": "target_node", "protocol": "snell", "address": "127.0.0.1:28009", "host": "127.0.0.1", "port": 28009, "snell_psk": SNELL_PSK, "snell_version": 6, "snell_mode": "default"}
+                    return {"tag": "target_node", "type": "snell", "server": "127.0.0.1", "server_port": 28009, "psk": SNELL_PSK, "version": 6, "mode": "default"}
                 raise ValueError(name)
 
             block_checked = False
@@ -1069,27 +1069,27 @@ def main() -> int:
                 with open(ccfg, "w", encoding="utf-8") as f:
                     json.dump(
                         {
-                            "global": {"log_level": "warn"},
-                            "nodes": [win_node_for_protocol(name)],
-                            "groups": [
-                                {
-                                    "name": "proxy",
-                                    "policy": "selector",
-                                    "filters": ["name('target_node')"],
-                                }
-                            ],
+                            "log": {"level": "warn"},
                             "inbounds": [
                                 {
-                                    "name": "local_in",
+                                    "tag": "local_in",
                                     "type": "mixed",
                                     "listen": f"127.0.0.1:{cport}",
                                 }
                             ],
-                            "routing": {
+                            "outbounds": [
+                                win_node_for_protocol(name),
+                                {
+                                    "tag": "proxy",
+                                    "type": "selector",
+                                    "filters": ["name('target_node')"],
+                                },
+                            ],
+                            "route": {
                                 "rules": [
                                     {"domain_suffix": ["blocked.invalid"], "outbound": "block"}
                                 ],
-                                "default_outbound": "proxy",
+                                "final": "proxy",
                             },
                         },
                         f,

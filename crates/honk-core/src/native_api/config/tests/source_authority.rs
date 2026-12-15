@@ -67,7 +67,7 @@ async fn metadata_defaults_and_anonymous_never_grant_source_authority() {
         let before = disk(fixture.directory.path());
         let refused = error(
             fixture
-                .replace(main, r#"{"routing":{"default_outbound":"block"}}"#)
+                .replace(main, r#"{"route":{"final":"block"}}"#)
                 .send()
                 .await
                 .unwrap(),
@@ -504,7 +504,7 @@ async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
             "locked.json",
             serde_json::to_string_pretty(&json!({
                 "_note_locked": "overridden-listener-token copied across sources",
-                "nodes": [ordinary]
+                "outbounds": [ordinary]
             }))
             .unwrap(),
         );
@@ -595,9 +595,9 @@ async fn redaction_flag_is_unknown_in_config_write_bodies() {
     assert_eq!(fixture.terminal(&admission).await["status"], "succeeded");
     for body in [
         json!({"mode":"syntax", "secrets_redacted":true,
-            "sources":[{"content":r#"{"routing":{"default_outbound":"direct"}}"#}]}),
+            "sources":[{"content":r#"{"route":{"final":"direct"}}"#}]}),
         json!({"mode":"syntax",
-            "sources":[{"content":r#"{"routing":{"default_outbound":"direct"}}"#, "secrets_redacted":false}]}),
+            "sources":[{"content":r#"{"route":{"final":"direct"}}"#, "secrets_redacted":false}]}),
     ] {
         let response = fixture
             .request(Method::POST, "/api/v1/config/validate")

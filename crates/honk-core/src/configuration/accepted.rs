@@ -251,10 +251,10 @@ mod tests {
                 geo_sources: None,
             }
         };
-        let original = load(r#"{"routing":{"default_outbound":"direct"}}"#);
+        let original = load(r#"{"route":{"final":"direct"}}"#);
         assert!(service.accept(service.prepare_accept(&original), 7));
         service.generation_committed("old-runtime", 7);
-        let candidate = load(r#"{ "routing": { "default_outbound": "direct" } }"#);
+        let candidate = load(r#"{ "route": { "final": "direct" } }"#);
         let prepared = service.prepare_accept(&candidate);
         service.generation_committed("new-runtime", 8);
         let current = service.accepted.read().clone().unwrap();

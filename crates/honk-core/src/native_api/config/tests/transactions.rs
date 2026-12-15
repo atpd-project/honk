@@ -5,7 +5,7 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
     let fixture = Fixture::new_custom(Access::Metadata, false, |_, files| {
         let auth = files.get_mut("auth.json").unwrap();
         let mut parsed: Value = serde_json::from_str(auth).unwrap();
-        parsed["routing"] = json!({
+        parsed["route"] = json!({
             "rules": [{"process_name": ["credential-source-process"], "outbound": "direct"}]
         });
         *auth = serde_json::to_string_pretty(&parsed).unwrap();
@@ -13,7 +13,7 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
             "locked.json",
             serde_json::to_string_pretty(&json!({
                 "_comment": "private-comment",
-                "routing": {
+                "route": {
                     "rules": [
                         {
                             "domain_regex": ["a->b#c"],
@@ -95,7 +95,7 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
         assert!(!traced.to_string().contains(withheld));
     }
 
-    std::fs::write(fixture.path("locked.json"), "{\"routing\": ").unwrap();
+    std::fs::write(fixture.path("locked.json"), "{\"route\": ").unwrap();
     let rejected = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     let rejected = fixture.terminal(&rejected).await;
     assert_eq!(rejected["status"], "failed");
@@ -452,7 +452,7 @@ async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
                     .remove("nfqueue_enable");
             }
         }
-        candidate_val["routing"]["default_outbound"] = json!("block");
+        candidate_val["route"]["final"] = json!("block");
         let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
         let checked = ok(fixture.validate("full", &candidate).send().await.unwrap()).await;
         assert_eq!(checked["valid"], true, "{checked}");
@@ -712,7 +712,7 @@ async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
     for (condition, status, code) in conditions {
         let request = fixture
             .request(Method::PUT, &source_path(main))
-            .json(&json!({"content":r#"{"routing":{"default_outbound":"block"}}"#}));
+            .json(&json!({"content":r#"{"route":{"final":"block"}}"#}));
         let request = if let Some(condition) = condition {
             request.header("if-match", condition)
         } else {
@@ -768,7 +768,7 @@ async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
         fixture
             .request(Method::PUT, &source_path(main))
             .header("if-match", "\"PRIVATE")
-            .json(&json!({"content":r#"{"routing":{"default_outbound":"block"}}"#}))
+            .json(&json!({"content":r#"{"route":{"final":"block"}}"#}))
             .send()
             .await
             .unwrap(),
@@ -859,7 +859,7 @@ async fn source_replacement_preserves_text_mode_and_independent_revision_generat
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
     let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    candidate_val["routing"]["default_outbound"] = json!("block");
+    candidate_val["route"]["final"] = json!("block");
     candidate_val["_note"] = json!("café: unchanged UTF-8 comments");
     let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let operation = accepted(fixture.replace(main, &candidate).send().await.unwrap()).await;

@@ -465,61 +465,72 @@ http {{
     log_paths: list[Path] = []
 
     if honk_server_bin:
-        honk_srv_cfg = workdir / "honk_upstream_server.dae"
-        honk_srv_cfg.write_text(
-            f"global {{\n"
-            f"    log_level: warn\n"
-            f"}}\n"
-            f"inbound {{\n"
-            f"    in_vless_tls {{\n"
-            f"        type: 'vless'\n"
-            f"        listen: '{UPSTREAM_IP}:{VLESS_PORT}'\n"
-            f"        uuid: '{VLESS_UUID}'\n"
-            f"        tls_cert: '{cert}'\n"
-            f"        tls_key: '{key}'\n"
-            f"    }}\n"
-            f"    in_ss {{\n"
-            f"        type: 'ss'\n"
-            f"        listen: '{UPSTREAM_IP}:{SS_PORT}'\n"
-            f"        cipher: '{SS_METHOD}'\n"
-            f"        password: '{SS_PASSWORD}'\n"
-            f"        udp: true\n"
-            f"    }}\n"
-            f"    in_ss2022 {{\n"
-            f"        type: 'ss'\n"
-            f"        listen: '{UPSTREAM_IP}:{SS2022_PORT}'\n"
-            f"        cipher: '{SS2022_METHOD}'\n"
-            f"        password: '{SS2022_PSK}'\n"
-            f"        udp: true\n"
-            f"    }}\n"
-            f"    in_snell_v6 {{\n"
-            f"        type: 'snell'\n"
-            f"        listen: '{UPSTREAM_IP}:{SNELL_PORT}'\n"
-            f"        password: '{SNELL_PSK}'\n"
-            f"        version: 6\n"
-            f"        snell_mode: 'default'\n"
-            f"        udp: true\n"
-            f"    }}\n"
-            f"    in_vless_vision {{\n"
-            f"        type: 'vless'\n"
-            f"        listen: '{UPSTREAM_IP}:{VLESS_VISION_PORT}'\n"
-            f"        uuid: '{VLESS_UUID}'\n"
-            f"        flow: 'xtls-rprx-vision'\n"
-            f"        tls_cert: '{cert}'\n"
-            f"        tls_key: '{key}'\n"
-            f"    }}\n"
-            f"    in_hy2 {{\n"
-            f"        type: 'hysteria2'\n"
-            f"        listen: '{UPSTREAM_IP}:{HY2_PORT}'\n"
-            f"        password: '{HY2_PASSWORD}'\n"
-            f"        tls_cert: '{cert}'\n"
-            f"        tls_key: '{key}'\n"
-            f"    }}\n"
-            f"}}\n"
-            f"routing {{\n"
-            f"    fallback: direct\n"
-            f"}}\n"
-        )
+        honk_srv_cfg = workdir / "honk_upstream_server.json"
+        honk_srv_cfg.write_text(json.dumps({
+            "log": {"level": "warn"},
+            "inbounds": [
+                {
+                    "tag": "in_vless_tls",
+                    "type": "vless",
+                    "listen": f"{UPSTREAM_IP}:{VLESS_PORT}",
+                    "uuid": VLESS_UUID,
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+                {
+                    "tag": "in_ss",
+                    "type": "ss",
+                    "listen": f"{UPSTREAM_IP}:{SS_PORT}",
+                    "method": SS_METHOD,
+                    "password": SS_PASSWORD,
+                    "udp": True,
+                },
+                {
+                    "tag": "in_ss2022",
+                    "type": "ss",
+                    "listen": f"{UPSTREAM_IP}:{SS2022_PORT}",
+                    "method": SS2022_METHOD,
+                    "password": SS2022_PSK,
+                    "udp": True,
+                },
+                {
+                    "tag": "in_snell_v6",
+                    "type": "snell",
+                    "listen": f"{UPSTREAM_IP}:{SNELL_PORT}",
+                    "password": SNELL_PSK,
+                    "version": 6,
+                    "snell_mode": "default",
+                    "udp": True,
+                },
+                {
+                    "tag": "in_vless_vision",
+                    "type": "vless",
+                    "listen": f"{UPSTREAM_IP}:{VLESS_VISION_PORT}",
+                    "uuid": VLESS_UUID,
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+                {
+                    "tag": "in_hy2",
+                    "type": "hysteria2",
+                    "listen": f"{UPSTREAM_IP}:{HY2_PORT}",
+                    "password": HY2_PASSWORD,
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+            ],
+            "route": {"final": "direct"},
+        }, indent=2))
         honk_log_path = workdir / "upstream_honk.log"
         log_paths.append(honk_log_path)
         honk_srv_log = open(honk_log_path, "w")
@@ -2379,7 +2390,7 @@ def main() -> int:
                     f"nft add rule inet stress_guard forward iifname p_lan0 oifname p_wan0 ip daddr {TARGET_IP} counter drop"
                 )]))
             if engine == "honk":
-                cfg_path = workdir / f"{sc_name}.dae"
+                cfg_path = workdir / f"{sc_name}.json"
                 data_dir = workdir / f"data_{sc_name}"
                 pin_dir = Path("/sys/fs/bpf") / f"stress_{sc_name}"
                 data_dir.mkdir(parents=True, exist_ok=True)
@@ -2479,7 +2490,7 @@ def main() -> int:
                 "rm -rf /sys/fs/bpf/stress_profile && mkdir -p /sys/fs/bpf/stress_profile; "
                 "export RUST_LOG=info,honk_core::ebpf::real::bindings=debug; "
                 f"exec strace -f --seccomp-bpf -ttt -T -e trace=bpf -o '{workdir / 'honk_bpf_profile_strace.log'}' "
-                f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                f"'{args.honk_bin}' -c '{workdir / 'honk_direct.json'}' --data-dir '{workdir / 'data_honk_direct'}' "
                 "--bpf-pin-root /sys/fs/bpf/stress_profile",
             ]
             try:
@@ -2501,7 +2512,7 @@ def main() -> int:
                     "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
                     "rm -rf /sys/fs/bpf/stress_verifier && mkdir -p /sys/fs/bpf/stress_verifier; "
                     f"exec env LD_PRELOAD='{shim}' HONK_VERIFIER_LOG_DIR='{verifier_log_dir}' "
-                    f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                    f"'{args.honk_bin}' -c '{workdir / 'honk_direct.json'}' --data-dir '{workdir / 'data_honk_direct'}' "
                     "--bpf-pin-root /sys/fs/bpf/stress_verifier",
                 ]
                 profile_honk_verifier(honk_verifier_cmd, workdir, verifier_log_dir, repo_root)
@@ -2514,7 +2525,7 @@ def main() -> int:
                     "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
                     "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
                     "rm -rf /sys/fs/bpf/stress_bpf_check && mkdir -p /sys/fs/bpf/stress_bpf_check; "
-                    f"exec '{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                    f"exec '{args.honk_bin}' -c '{workdir / 'honk_direct.json'}' --data-dir '{workdir / 'data_honk_direct'}' "
                     "--bpf-pin-root /sys/fs/bpf/stress_bpf_check",
                 ], workdir)
             except Exception as exc:  # diagnostic only; keep the benchmark report

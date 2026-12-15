@@ -712,7 +712,7 @@ fn checksum_verification_is_on_until_a_patch_turns_it_off() {
 fn the_assets_block_seeds_the_stored_sources_at_startup() {
     let config = honk_config::Config::from_json_str(
         &serde_json::json!({
-            "groups": [{"name": "proxy", "policy": "urltest"}],
+            "outbounds": [{"tag": "proxy", "type": "urltest"}],
             "experimental": {
                 "native_api": {
                     "geosite_download_url": "https://assets.example/geosite.dat",

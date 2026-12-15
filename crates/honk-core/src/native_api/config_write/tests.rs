@@ -4,8 +4,8 @@ use std::os::unix::fs::symlink;
 use super::*;
 
 const ORIGINAL: &str =
-    "{\"_note\":\"Keep this source comment: π\",\"routing\":{\"default_outbound\":\"direct\"}}\n";
-const REPLACEMENT: &str = "{\r\n  \"_note\": \"Edited comment, unchanged policy: λ\",\r\n  \"routing\": {\r\n    \"default_outbound\": \"direct\"\r\n  }\r\n}\r\n";
+    "{\"_note\":\"Keep this source comment: π\",\"route\":{\"final\":\"direct\"}}\n";
+const REPLACEMENT: &str = "{\r\n  \"_note\": \"Edited comment, unchanged policy: λ\",\r\n  \"route\": {\r\n    \"final\": \"direct\"\r\n  }\r\n}\r\n";
 const LIMIT: usize = 4096;
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {

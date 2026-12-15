@@ -11,7 +11,7 @@ fn tree(data_dir: &Path) -> (tempfile::TempDir, PathBuf) {
         serde_json::to_string_pretty(&serde_json::json!({
             "include": ["auth.json"],
             "global": { "data_dir": data_dir.display().to_string() },
-            "routing": { "default_outbound": "direct" }
+            "route": { "final": "direct" }
         }))
         .unwrap(),
     )
@@ -98,20 +98,22 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
     let (directory, entry) = tree(&data_dir);
     let mut parsed: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
-    parsed["nodes"] = serde_json::json!([{
-        "name": "edge",
-        "protocol": "socks5",
-        "address": "127.0.0.1:1080",
-        "port": 1080
-    }]);
+    parsed["outbounds"] = serde_json::json!([
+        {
+            "tag": "edge",
+            "type": "socks",
+            "server": "127.0.0.1",
+            "server_port": 1080
+        },
+        {
+            "tag": "proxy",
+            "type": "selector",
+            "filters": ["name(edge)"]
+        }
+    ]);
     parsed["subscriptions"] = serde_json::json!([{
         "name": "feed",
         "url": "http://127.0.0.1:9/feed"
-    }]);
-    parsed["groups"] = serde_json::json!([{
-        "name": "proxy",
-        "filters": ["name(edge)"],
-        "policy": "selector"
     }]);
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
     let mut startup = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
@@ -150,9 +152,11 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
 #[test]
 fn stripped_roundtrip_keeps_declared_values_and_derived_node_identity() {
     let text = r#"{
-        "nodes": [{ "name": "edge", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }],
-        "subscriptions": [{ "name": "feed", "url": "http://127.0.0.1:9/feed" }],
-        "groups": [{ "name": "proxy", "filters": ["name(edge)"], "policy": "selector" }]
+        "outbounds": [
+            { "tag": "edge", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+            { "tag": "proxy", "type": "selector", "filters": ["name(edge)"] }
+        ],
+        "subscriptions": [{ "name": "feed", "url": "http://127.0.0.1:9/feed" }]
     }"#;
     let original = honk_config::Config::from_json_str(text).unwrap();
     let mut reparsed = honk_config::Config::from_json_str(text).unwrap();

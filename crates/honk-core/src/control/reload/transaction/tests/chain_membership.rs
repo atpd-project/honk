@@ -15,9 +15,9 @@ fn explicit_block_config() -> Config {
     let mut config = honk_config::Config::from_json_str(
         r#"{
             "global": { "nfqueue_enable": false },
-            "nodes": [
-                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 },
-                { "name": "land", "protocol": "socks5", "address": "127.0.0.1", "port": 1081 }
+            "outbounds": [
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 }
             ]
         }"#,
     )
@@ -65,13 +65,11 @@ async fn parsed_dae_implicit_group_keeps_all_eligible_nodes_after_chain_binding(
     let mut parsed = honk_config::Config::from_json_str(
         r#"{
             "global": { "nfqueue_enable": false },
-            "nodes": [
-                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 },
-                { "name": "land", "protocol": "socks5", "address": "127.0.0.1", "port": 1081 },
-                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"] }
-            ],
-            "groups": [
-                { "name": "pool", "policy": "fallback", "final_outbound": "block" }
+            "outbounds": [
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 },
+                { "tag": "via", "type": "chain", "hops": ["front", "land"] },
+                { "tag": "pool", "type": "fallback", "final": "block" }
             ]
         }"#,
     )
@@ -108,7 +106,7 @@ async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapsh
     let mut config = honk_config::Config::from_json_str(
         r#"{
             "global": { "nfqueue_enable": false },
-            "groups": [{ "name": "source", "policy": "selector" }]
+            "outbounds": [{ "tag": "source", "type": "selector" }]
         }"#,
     )
     .unwrap();
@@ -189,12 +187,12 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     let candidate = |entry: &str, exit: std::net::SocketAddr| {
         let raw = serde_json::json!({
             "global": { "nfqueue_enable": false },
-            "nodes": [
-                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": [entry, "land"] },
-                { "name": entry, "protocol": "socks5", "address": front.addr.ip().to_string(), "port": front.addr.port() },
-                { "name": "land", "protocol": "socks5", "address": format!("{exit}").split(':').next().unwrap(), "port": exit.port() }
-            ],
-            "groups": [{ "name": "pool", "filters": ["name(via)"] }]
+            "outbounds": [
+                { "tag": "via", "type": "chain", "hops": [entry, "land"] },
+                { "tag": entry, "type": "socks", "server": front.addr.ip().to_string(), "server_port": front.addr.port() },
+                { "tag": "land", "type": "socks", "server": format!("{exit}").split(':').next().unwrap(), "server_port": exit.port() },
+                { "tag": "pool", "type": "selector", "outbounds": ["via"] }
+            ]
         })
         .to_string();
         let mut cfg = honk_config::Config::from_json_str(&raw).unwrap();
@@ -306,13 +304,9 @@ async fn provider_chain_indexes_only_physical_hostnames_for_subtag() {
             "global": { "nfqueue_enable": false },
             "subscriptions": [{ "name": "P", "url": "https://sub.invalid/" }],
             "dns": {
-                "upstream": [{ "name": "via", "address": "192.0.2.53:53", "protocol": "udp", "outbound": "direct" }],
-                "routing": {
-                    "request": {
-                        "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "P" }] }], "action": { "upstream": "via" } }],
-                        "fallback": { "upstream": "via" }
-                    }
-                }
+                "servers": [{ "tag": "via", "type": "udp", "server": "192.0.2.53", "server_port": 53, "detour": "direct" }],
+                "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "P" }] }], "server": "via" }],
+                "final": "via"
             }
         }"#,
     )
@@ -365,11 +359,11 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
     let mut config = honk_config::Config::from_json_str(
         r#"{
             "global": { "nfqueue_enable": false },
-            "nodes": [
-                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"] },
-                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }
-            ],
-            "groups": [{ "name": "pool", "filters": ["name(via)"] }]
+            "outbounds": [
+                { "tag": "via", "type": "chain", "hops": ["front", "land"] },
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "pool", "type": "selector", "outbounds": ["via"] }
+            ]
         }"#,
     )
     .unwrap();
@@ -646,11 +640,11 @@ async fn public_provider_refresh_ignores_foreign_and_physical_membership_aliases
     let mut config = honk_config::Config::from_json_str(
         r#"{
             "global": { "nfqueue_enable": false },
-            "nodes": [
-                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 },
-                { "name": "land", "protocol": "socks5", "address": "127.0.0.1", "port": 1081 },
-                { "name": "stale", "protocol": "socks5", "address": "127.0.0.1", "port": 1083 },
-                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"] }
+            "outbounds": [
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 },
+                { "tag": "stale", "type": "socks", "server": "127.0.0.1", "server_port": 1083 },
+                { "tag": "via", "type": "chain", "hops": ["front", "land"] }
             ]
         }"#,
     )

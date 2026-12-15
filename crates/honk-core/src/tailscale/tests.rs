@@ -14,13 +14,14 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     let state = Arc::new(StateDb::open(dir.path()).unwrap());
 
     let cfg_v1_str = r#"{
-        "tailscales": [{
-            "name": "ts-home",
+        "endpoints": [{
+            "type": "tailscale",
+            "tag": "ts-home",
             "control_url": "http://127.0.0.1:9",
             "hostname": "honk-test",
             "advertise_tags": ["tag:honk", "tag:exit"]
         }],
-        "routing": { "default_outbound": "ts-home" }
+        "route": { "final": "ts-home" }
     }"#;
     let mut cfg_v1 = Config::from_json_str(cfg_v1_str).unwrap();
     cfg_v1.ensure_builtin_nodes();
@@ -70,18 +71,19 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
         "tailscale outbound must fail closed while unready"
     );
 
-    // Simulate a routing-only reload: `tailscales` is unchanged so restart_required_changes is empty,
+    // Simulate a routing-only reload: `endpoints` is unchanged so restart_required_changes is empty,
     // and the process-owned TailscaleManager keeps the exact same instance handle and NodeIdentity.
     let cfg_v2_str = r#"{
-        "tailscales": [{
-            "name": "ts-home",
+        "endpoints": [{
+            "type": "tailscale",
+            "tag": "ts-home",
             "control_url": "http://127.0.0.1:9",
             "hostname": "honk-test",
             "advertise_tags": ["tag:honk", "tag:exit"]
         }],
-        "routing": {
+        "route": {
             "rules": [{ "domain_suffix": ["ts.net"], "outbound": "ts-home" }],
-            "default_outbound": "direct"
+            "final": "direct"
         }
     }"#;
     let mut cfg_v2 = Config::from_json_str(cfg_v2_str).unwrap();
@@ -175,9 +177,9 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
 
     let cfg_str = format!(
         r#"{{
-            "nodes": [{{ "name": "upstream", "protocol": "socks5", "address": "127.0.0.1:{socks_port}", "host": "127.0.0.1", "port": {socks_port} }}],
-            "tailscales": [{{ "name": "ts-home", "control_url": "http://127.0.0.1:9", "detour": "upstream", "accept_routes": true }}],
-            "routing": {{ "default_outbound": "direct" }}
+            "outbounds": [{{ "type": "socks", "tag": "upstream", "server": "127.0.0.1", "server_port": {socks_port} }}],
+            "endpoints": [{{ "type": "tailscale", "tag": "ts-home", "control_url": "http://127.0.0.1:9", "detour": "upstream", "accept_routes": true }}],
+            "route": {{ "final": "direct" }}
         }}"#
     );
     let cfg = Config::from_json_str(&cfg_str).unwrap();
@@ -310,10 +312,10 @@ async fn core_inbound_forwarder_follows_routing_rules() {
 
     let cfg = Config::from_json_str(&format!(
         r#"{{
-            "nodes": [{{ "name": "upstream", "protocol": "socks5", "address": "127.0.0.1:{socks_port}", "host": "127.0.0.1", "port": {socks_port} }}],
-            "routing": {{
-                "rules": [{{ "ip": ["192.0.2.66"], "outbound": "block" }}],
-                "default_outbound": "upstream"
+            "outbounds": [{{ "type": "socks", "tag": "upstream", "server": "127.0.0.1", "server_port": {socks_port} }}],
+            "route": {{
+                "rules": [{{ "ip_cidr": ["192.0.2.66"], "outbound": "block" }}],
+                "final": "upstream"
             }}
         }}"#
     ))
@@ -409,8 +411,8 @@ async fn core_inbound_forwarder_follows_routing_rules() {
 async fn detour_never_rides_a_tailscale_outbound() {
     let mut cfg = Config::from_json_str(
         r#"{
-            "tailscales": [{ "name": "ts0", "auth_key": "tskey-a" }],
-            "routing": { "default_outbound": "direct" }
+            "endpoints": [{ "type": "tailscale", "tag": "ts0", "auth_key": "tskey-a" }],
+            "route": { "final": "direct" }
         }"#,
     )
     .unwrap();
@@ -428,20 +430,22 @@ async fn detour_never_rides_a_tailscale_outbound() {
 async fn tailscale_manager_runtime_exit_node_and_missing_instance_errors() {
     let mut cfg = Config::from_json_str(
         r#"{
-            "tailscales": [
+            "endpoints": [
                 {
-                    "name": "ts-work",
+                    "type": "tailscale",
+                    "tag": "ts-work",
                     "control_url": "http://127.0.0.1:9",
                     "advertise_tags": ["tag:laptop", "tag:dns"],
                     "advertise_exit_node": true
                 },
                 {
-                    "name": "ts-client",
+                    "type": "tailscale",
+                    "tag": "ts-client",
                     "control_url": "http://127.0.0.1:9",
                     "exit_node": "old-exit"
                 }
             ],
-            "routing": { "default_outbound": "direct" }
+            "route": { "final": "direct" }
         }"#,
     )
     .unwrap();
@@ -485,10 +489,10 @@ async fn tailscale_manager_runtime_exit_node_and_missing_instance_errors() {
 fn routing_rules_naming_a_tailscale_instance_compile() {
     let mut cfg = Config::from_json_str(
         r#"{
-            "tailscales": [{ "name": "ts-home", "control_url": "http://127.0.0.1:9" }],
-            "routing": {
+            "endpoints": [{ "type": "tailscale", "tag": "ts-home", "control_url": "http://127.0.0.1:9" }],
+            "route": {
                 "rules": [{ "domain_suffix": ["ts.net"], "outbound": "ts-home" }],
-                "default_outbound": "ts-home"
+                "final": "ts-home"
             }
         }"#,
     )

@@ -19,7 +19,7 @@ async fn validation_is_offline_readonly_and_distinguishes_syntax_from_full_admis
         // warning and, above all, without fetching it.
         ("full", candidate.as_str(), true),
         ("full", fixture.originals["main.json"].as_str(), true),
-        ("syntax", "{\"routing\": ", false),
+        ("syntax", "{\"route\": ", false),
     ] {
         let result = ok(fixture.validate(mode, content).send().await.unwrap()).await;
         assert_eq!(result["valid"], valid);
@@ -128,7 +128,7 @@ async fn full_validation_counts_unused_sources_with_every_host_materialization()
             .collect();
         json!({
             "global": {"nfqueue_enable": false},
-            "routing": {"default_outbound": "direct"},
+            "route": {"final": "direct"},
             "dns": {"use_host": hosts}
         })
         .to_string()
@@ -201,7 +201,7 @@ async fn validation_ids_and_display_paths_cannot_expand_file_authority() {
         .await;
     }
     let syntax = ok(fixture.request(Method::POST, VALIDATE).json(&json!({
-        "mode":"syntax","sources":[{"id":"label","path":"../not-opened.json","content":r#"{"routing":{"default_outbound":"direct"}}"#}]
+        "mode":"syntax","sources":[{"id":"label","path":"../not-opened.json","content":r#"{"route":{"final":"direct"}}"#}]
     })).send().await.unwrap()).await;
     assert_eq!(syntax["valid"], true);
     // Returned entry-relative paths can be echoed without expanding file authority.
@@ -225,7 +225,7 @@ async fn validation_ids_and_display_paths_cannot_expand_file_authority() {
     assert_eq!(echoed["valid"], true);
     let outside = tempfile::tempdir().unwrap();
     let outside_path = outside.path().join("outside.json");
-    std::fs::write(&outside_path, r#"{"routing":{"default_outbound":"block"}}"#).unwrap();
+    std::fs::write(&outside_path, r#"{"route":{"final":"block"}}"#).unwrap();
     let escaping =
         fixture.originals["main.json"].replace("locked.json", outside_path.to_str().unwrap());
     let result = ok(fixture.validate("full", &escaping).send().await.unwrap()).await;
@@ -288,7 +288,7 @@ async fn failed_reload_reports_the_diagnostics_of_the_file_on_disk() {
     let before = fixture.get(CONFIG).await;
     std::fs::write(
         fixture.path("locked.json"),
-        "{\n  \"groups\": [\n    broken\n  ]\n}\n",
+        "{\n  \"outbounds\": [\n    broken\n  ]\n}\n",
     )
     .unwrap();
     let operation = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
@@ -316,23 +316,17 @@ async fn failed_reload_reports_the_diagnostics_of_the_file_on_disk() {
 #[tokio::test]
 async fn failed_reload_keeps_the_error_rows_when_warnings_overflow_details() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let nodes: Vec<_> = (0..20)
-        .map(|index| {
-            json!({
-                "name": format!("warn-{index}"),
-                "protocol": "socks5",
-                "address": "127.0.0.1:1080",
-                "host": "127.0.0.1",
-                "port": 1080,
-                "sni": "example.com"
-            })
-        })
-        .collect();
     std::fs::write(
         fixture.path("locked.json"),
         serde_json::to_string_pretty(&json!({
-            "nodes": nodes,
-            "groups": [{"name": "broken", "policy": "honk"}]
+            "experimental": {
+                "udp_nfqueue": { "enabled": true },
+                "native_api": {
+                    "probe_allowed_cidrs": [],
+                    "probe_allowed_ports": []
+                }
+            },
+            "outbounds": [{"tag": "broken", "type": "honk"}]
         }))
         .unwrap(),
     )

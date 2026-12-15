@@ -253,11 +253,11 @@ async fn duplicate_group_members_share_execution_but_keep_both_associations() {
     for name in ["left", "right"] {
         config
             .groups
-            .push(serde_json::from_value(json!({"name":name,"nodes":[leaf.id]})).unwrap());
+            .push(serde_json::from_value(json!({"tag":name,"nodes":[leaf.id]})).unwrap());
     }
     config
         .groups
-        .push(serde_json::from_value(json!({"name":"root","groups":["left","right"]})).unwrap());
+        .push(serde_json::from_value(json!({"tag":"root","groups":["left","right"]})).unwrap());
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
     let input = request(
@@ -305,15 +305,15 @@ async fn a_large_group_is_probed_by_member_subset_and_a_child_group_by_its_selec
     let mut config = Config::default();
     config.nodes.extend(nodes);
     for group in [
-        json!({"name":"big","nodes":ids}),
-        json!({"name":"wide","nodes":ids}),
-        json!({"name":"parent2","groups":["wide"]}),
-        json!({"name":"automatic","policy":"urltest","nodes":ids}),
-        json!({"name":"parent3","groups":["automatic"]}),
-        json!({"name":"c1","nodes":&ids[..100]}),
-        json!({"name":"c2","nodes":&ids[100..200]}),
-        json!({"name":"c3","nodes":&ids[200..]}),
-        json!({"name":"parent","groups":["c1","c2","c3"]}),
+        json!({"tag":"big","nodes":ids}),
+        json!({"tag":"wide","nodes":ids}),
+        json!({"tag":"parent2","groups":["wide"]}),
+        json!({"tag":"automatic","type":"urltest","nodes":ids}),
+        json!({"tag":"parent3","groups":["automatic"]}),
+        json!({"tag":"c1","nodes":&ids[..100]}),
+        json!({"tag":"c2","nodes":&ids[100..200]}),
+        json!({"tag":"c3","nodes":&ids[200..]}),
+        json!({"tag":"parent","groups":["c1","c2","c3"]}),
     ] {
         config.groups.push(serde_json::from_value(group).unwrap());
     }
@@ -374,8 +374,8 @@ async fn native_udp_probe_cannot_measure_a_tcp_only_leaf_via_group_exit() {
     let exit = Node::from_share_link("trojan://exit@127.0.0.1:443#land").unwrap();
     let mut config = Config {
         groups: [
-            json!({"name":"child","exit":"land","nodes":[leaf.id]}),
-            json!({"name":"parent","groups":["child"]}),
+            json!({"tag":"child","exit":"land","nodes":[leaf.id]}),
+            json!({"tag":"parent","groups":["child"]}),
         ]
         .into_iter()
         .map(|group| serde_json::from_value(group).unwrap())
@@ -427,12 +427,12 @@ async fn group_probe_health_keeps_inherited_targets_and_expanded_leaf_scope() {
         for name in ["left", "right"] {
             config
                 .groups
-                .push(serde_json::from_value(json!({"name":name,"nodes":[leaf]})).unwrap());
+                .push(serde_json::from_value(json!({"tag":name,"nodes":[leaf]})).unwrap());
         }
         config.groups.push(
             serde_json::from_value(json!({
-                "name":"root", "groups":["left","right"],
-                "check_url":custom_url.then_some(url)
+                "tag":"root", "groups":["left","right"],
+                "url":custom_url.then_some(url)
             }))
             .unwrap(),
         );
@@ -700,7 +700,7 @@ async fn a_group_tcp_connect_probe_reports_its_chain_member_unavailable() {
     config.nodes.extend([front, land, via]);
     config
         .groups
-        .push(serde_json::from_value(json!({"name":"pool","nodes":[front_id, via_id]})).unwrap());
+        .push(serde_json::from_value(json!({"tag":"pool","nodes":[front_id, via_id]})).unwrap());
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
     let input = request(
@@ -797,7 +797,7 @@ async fn group_http_probe_measures_loopback_node_and_custom_check_port() {
     config.nodes.push(node);
     config
         .groups
-        .push(serde_json::from_value(json!({"name":"lan-relay","nodes":[id]})).unwrap());
+        .push(serde_json::from_value(json!({"tag":"lan-relay","nodes":[id]})).unwrap());
     config.global.tcp_check_url = vec!["http://authority.example:8443/check".into()];
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();

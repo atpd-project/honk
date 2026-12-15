@@ -104,7 +104,7 @@ async fn node_management_commits_disk_catalog_and_generation_before_success() {
     std::fs::write(
         fixture.path("editable.json"),
         serde_json::to_string_pretty(&json!({
-            "groups": [{"name": "managed", "filters": ["name(keyword:managed)"]}]
+            "outbounds": [{"tag": "managed", "type": "selector", "filters": ["name(keyword:managed)"]}]
         }))
         .unwrap(),
     )
@@ -127,12 +127,10 @@ async fn node_management_commits_disk_catalog_and_generation_before_success() {
     assert_ne!(after["generation_id"], before["generation_id"]);
     let text = std::fs::read_to_string(fixture.path("main.json")).unwrap();
     let main_doc: Value = serde_json::from_str(&text).unwrap();
-    let written_nodes = main_doc["nodes"].as_array().unwrap();
-    assert!(
-        written_nodes
-            .iter()
-            .any(|n| n["name"] == "managed-node" && n["address"] == "127.0.0.1:11080")
-    );
+    let written_nodes = main_doc["outbounds"].as_array().unwrap();
+    assert!(written_nodes.iter().any(|n| n["tag"] == "managed-node"
+        && n["server"] == "127.0.0.1"
+        && n["server_port"] == 11080));
     assert_eq!(node["name"], "managed-node");
     assert_eq!(node["protocol"], "socks5");
     assert!(node["subscription_tag"].is_null());
@@ -187,7 +185,7 @@ async fn node_management_commits_disk_catalog_and_generation_before_success() {
     assert_ne!(removed["generation_id"], after["generation_id"]);
     assert!(
         serde_json::from_str::<Value>(&std::fs::read_to_string(fixture.path("main.json")).unwrap())
-            .unwrap()["nodes"]
+            .unwrap()["outbounds"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -214,7 +212,8 @@ async fn node_management_commits_disk_catalog_and_generation_before_success() {
 #[tokio::test]
 async fn deleting_a_bound_chain_keeps_the_managed_source_unchanged() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, originals| {
-        let mut front = honk_config::node::Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
+        let mut front =
+            honk_config::node::Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
         front.name = "front".into();
         front.id = front.derive_id();
         let mut land = honk_config::node::Node::from_share_link("socks5://127.0.0.1:1081").unwrap();
@@ -222,12 +221,12 @@ async fn deleting_a_bound_chain_keeps_the_managed_source_unchanged() {
         land.id = land.derive_id();
         let main = originals.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
-        parsed["nodes"] = json!([
-            {"name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"]},
+        parsed["outbounds"] = json!([
+            {"tag": "via", "type": "chain", "hops": ["front", "land"]},
             front,
-            land
+            land,
+            {"tag": "pool", "type": "selector", "filters": ["name(via)"]}
         ]);
-        parsed["groups"] = json!([{"name": "pool", "filters": ["name(via)"]}]);
         *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
@@ -280,7 +279,7 @@ async fn queued_delete_cannot_change_committed_creation_response() {
         originals.insert(
             "editable.json",
             serde_json::to_string_pretty(&json!({
-                "groups": [{"name": "managed", "filters": ["name(keyword:managed)"]}]
+                "outbounds": [{"tag": "managed", "type": "selector", "filters": ["name(keyword:managed)"]}]
             }))
             .unwrap(),
         );
@@ -364,7 +363,7 @@ async fn management_rejects_duplicate_invalid_and_foreign_source_entries_without
     included_node.id = included_node.derive_id();
     std::fs::write(
         fixture.path("editable.json"),
-        serde_json::to_string_pretty(&json!({ "nodes": [&included_node] })).unwrap(),
+        serde_json::to_string_pretty(&json!({ "outbounds": [&included_node] })).unwrap(),
     )
     .unwrap();
     reload(&fixture).await;
@@ -376,8 +375,10 @@ async fn management_rejects_duplicate_invalid_and_foreign_source_entries_without
     std::fs::write(
         fixture.path("editable.json"),
         serde_json::to_string_pretty(&json!({
-            "nodes": [&included_node],
-            "groups": [{"name": "pinned", "final_outbound": "managed"}]
+            "outbounds": [
+                &included_node,
+                {"tag": "pinned", "type": "selector", "final": "managed"}
+            ]
         }))
         .unwrap(),
     )
@@ -561,10 +562,10 @@ async fn deleting_a_chain_from_the_main_source_is_refused_without_writing() {
         land.id = land.derive_id();
         let main = originals.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
-        parsed["nodes"] = json!([
+        parsed["outbounds"] = json!([
             front,
             land,
-            {"name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"]}
+            {"tag": "via", "type": "chain", "hops": ["front", "land"]}
         ]);
         *main = serde_json::to_string_pretty(&parsed).unwrap();
     })

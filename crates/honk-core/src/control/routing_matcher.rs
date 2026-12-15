@@ -819,7 +819,7 @@ mod tests {
         let ids = HashMap::from([("direct".into(), 0), ("proxy".into(), 2)]);
         let compile = |outbound: &str, must: bool, mark: u32| {
             let raw = serde_json::json!({
-                "routing": {
+                "route": {
                     "rules": [{
                         "name": "r1",
                         "port": ["80"],
@@ -827,7 +827,7 @@ mod tests {
                         "must": true,
                         "mark": 0x300
                     }],
-                    "default_outbound": outbound,
+                    "final": outbound,
                     "default_must": must,
                     "default_mark": mark
                 }

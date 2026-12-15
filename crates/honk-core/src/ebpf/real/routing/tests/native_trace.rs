@@ -40,14 +40,14 @@ fn outcomes(trace: &KernelRouteOutput, expected: &[u32]) {
 fn branch_witness_keeps_port_order_missing_negation_and_consumed_domain_facts() {
     let (router, mut plan) = compile(
         r#"{
-            "routing": {
+            "route": {
                 "rules": [
-                    { "name": "r1", "ip": ["203.0.113.0/24"], "port": ["80"], "outbound": "block", "must": true },
-                    { "name": "r2", "source_ip": ["198.51.100.0/24"], "port": ["443"], "outbound": "block", "must": true },
-                    { "name": "r3", "domain": ["full:hit.test"], "port": ["443"], "not": { "source_ip": ["198.51.100.0/24"] }, "outbound": "proxy", "must": true },
-                    { "name": "r4", "not": { "domain": ["full:hit.test"], "source_ip": ["198.51.100.0/24"] }, "port": ["443"], "outbound": "direct", "must": true }
+                    { "name": "r1", "ip_cidr": ["203.0.113.0/24"], "port": ["80"], "outbound": "block", "must": true },
+                    { "name": "r2", "source_ip_cidr": ["198.51.100.0/24"], "port": ["443"], "outbound": "block", "must": true },
+                    { "name": "r3", "domain": ["full:hit.test"], "port": ["443"], "not": { "source_ip_cidr": ["198.51.100.0/24"] }, "outbound": "proxy", "must": true },
+                    { "name": "r4", "not": { "domain": ["full:hit.test"], "source_ip_cidr": ["198.51.100.0/24"] }, "port": ["443"], "outbound": "direct", "must": true }
                 ],
-                "default_outbound": "block"
+                "final": "block"
             }
         }"#,
     );
@@ -144,15 +144,15 @@ fn folded_and_unreachable_conditions_have_no_invented_runtime_outcomes() {
     use KernelTraceDisposition::{FoldedFalse, FoldedTrue, Runtime, Unreachable};
     let (_, plan) = compile(
         r#"{
-            "routing": {
+            "route": {
                 "rules": [
-                    { "name": "r1", "protocol": ["icmp"], "outbound": "block" },
+                    { "name": "r1", "network": ["icmp"], "outbound": "block" },
                     { "name": "r2", "not": { "ip_version": ["9"] }, "port": ["8443"], "outbound": "proxy", "must": true },
                     { "name": "r3", "port": ["443"], "outbound": "block" },
                     { "name": "r4", "not": { "dscp": ["invalid"] }, "outbound": "direct", "must": true },
                     { "name": "r5", "port": ["80"], "outbound": "block" }
                 ],
-                "default_outbound": "block"
+                "final": "block"
             }
         }"#,
     );
@@ -206,9 +206,9 @@ fn evidence_budget_stops_only_evidence_and_disabled_invocations_do_not_leak() {
         })
         .collect();
     let source = serde_json::json!({
-        "routing": {
+        "route": {
             "rules": rules,
-            "default_outbound": "block"
+            "final": "block"
         }
     })
     .to_string();

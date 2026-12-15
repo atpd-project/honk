@@ -17,7 +17,7 @@ async fn managed_provider_stays_unfetched_until_explicit_refresh_and_deletes_its
     std::fs::write(
         fixture.path("editable.json"),
         serde_json::to_string_pretty(&json!({
-            "groups": [{"name": "provider-only", "filters": ["subtag(managed-provider)"]}]
+            "outbounds": [{"tag": "provider-only", "type": "selector", "filters": ["subtag(managed-provider)"]}]
         }))
         .unwrap(),
     )

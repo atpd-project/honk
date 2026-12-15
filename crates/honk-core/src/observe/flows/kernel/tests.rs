@@ -320,7 +320,7 @@ fn oversized_dictionary_reports_only_executed_evidence_loss() {
         .collect();
     let config = honk_config::Config::from_json_str(
         &serde_json::json!({
-            "routing": { "rules": rules, "default_outbound": "block" }
+            "route": { "rules": rules, "final": "block" }
         })
         .to_string(),
     )
@@ -400,9 +400,9 @@ fn cached_unicode_source_truncation_remains_a_visible_flow_gap() {
     let name = format!("{}\u{1f600}", "x".repeat(503));
     let config = honk_config::Config::from_json_str(
         &serde_json::json!({
-            "routing": {
+            "route": {
                 "rules": [{ "process_name": [name], "outbound": "block" }],
-                "default_outbound": "direct"
+                "final": "direct"
             }
         })
         .to_string(),
@@ -472,7 +472,7 @@ fn large_policy_fixture(
     ]);
     let mut config = honk_config::Config::from_json_str(
         &serde_json::json!({
-            "routing": { "rules": rules, "default_outbound": "block" }
+            "route": { "rules": rules, "final": "block" }
         })
         .to_string(),
     )

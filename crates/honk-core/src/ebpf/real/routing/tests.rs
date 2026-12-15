@@ -652,15 +652,15 @@ fn four_mode_golden_policies() {
 fn empty_scalar_predicates_preserve_rule_reachability() {
     let config = honk_config::Config::from_json_str(
         r#"{
-            "routing": {
+            "route": {
                 "rules": [
-                    { "name": "r1", "protocol": ["icmp"], "outbound": "block" },
+                    { "name": "r1", "network": ["icmp"], "outbound": "block" },
                     { "name": "r2", "not": { "ip_version": ["9"] }, "port": ["8443"], "outbound": "proxy", "must": true },
                     { "name": "r3", "port": ["443"], "outbound": "block" },
                     { "name": "r4", "not": { "dscp": ["invalid"] }, "outbound": "direct", "must": true },
                     { "name": "r5", "port": ["80"], "outbound": "block" }
                 ],
-                "default_outbound": "block"
+                "final": "block"
             }
         }"#,
     )

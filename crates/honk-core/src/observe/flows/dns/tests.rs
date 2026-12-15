@@ -131,7 +131,7 @@ async fn node_subtag_selection_marks_only_executed_predicates_partial() {
         Arc::new(EventHub::new(instance)),
     ));
     let config = honk_config::Config::from_json_str(
-        r#"{"dns":{"routing":{"request":{"rules":[{"conditions":[{"type":"subtag","tags":[{"exact":"MyAirport"}]},{"type":"qname","matchers":[{"suffix":"private.example"}]}],"action":{"upstream":"providerdoh"}}]}}}}"#,
+        r#"{"dns":{"rules":[{"conditions":[{"type":"subtag","tags":[{"exact":"MyAirport"}]},{"type":"qname","matchers":[{"suffix":"private.example"}]}],"action":{"upstream":"providerdoh"}}]}}"#,
     )
     .unwrap()
     .dns;
@@ -229,11 +229,10 @@ async fn node_hosts_without_subtag_rules_keep_complete_evidence() {
         "[]",
         r#"[{"conditions":[{"type":"qname","matchers":[{"suffix":"example"}]}],"action":{"upstream":"ordinary"}}]"#,
     ] {
-        let config = honk_config::Config::from_json_str(&format!(
-            r#"{{"dns":{{"routing":{{"request":{{"rules":{rules}}}}}}}}}"#
-        ))
-        .unwrap()
-        .dns;
+        let config =
+            honk_config::Config::from_json_str(&format!(r#"{{"dns":{{"rules":{rules}}}}}"#))
+                .unwrap()
+                .dns;
         let instance = Uuid::new_v4().to_string();
         let store = Arc::new(FlowStore::new(
             instance.clone(),

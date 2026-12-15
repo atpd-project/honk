@@ -192,34 +192,37 @@ fn test_router_ip_cidr_routing() {
 #[test]
 fn test_config_load_and_validate() {
     let json_str = r#"{
+        "log": {
+            "level": "info"
+        },
         "global": {
             "tproxy_port": 12345,
-            "tproxy_mark": 134217728,
-            "log_level": "info"
+            "tproxy_mark": 134217728
         },
-        "nodes": [
+        "outbounds": [
             {
-                "name": "us-proxy",
-                "protocol": "socks5",
-                "address": "us.proxy.example.com",
-                "port": 1080,
-                "transport": "tcp",
-                "tls": false
+                "tag": "us-proxy",
+                "type": "socks",
+                "server": "us.proxy.example.com",
+                "server_port": 1080
             },
             {
-                "name": "jp-proxy",
-                "protocol": "trojan",
-                "address": "jp.proxy.example.com",
-                "port": 443,
-                "tls": true,
-                "sni": "jp.proxy.example.com"
+                "tag": "jp-proxy",
+                "type": "trojan",
+                "server": "jp.proxy.example.com",
+                "server_port": 443,
+                "tls": {
+                    "enabled": true,
+                    "server_name": "jp.proxy.example.com"
+                }
+            },
+            {
+                "tag": "proxy",
+                "type": "selector"
             }
         ],
-        "groups": [
-            { "name": "proxy" }
-        ],
-        "routing": {
-            "default_outbound": "direct",
+        "route": {
+            "final": "direct",
             "rules": [
                 {
                     "name": "google-proxy",
@@ -230,8 +233,8 @@ fn test_config_load_and_validate() {
             ]
         },
         "dns": {
-            "upstream": [
-                { "name": "default", "address": "223.5.5.5:53", "protocol": "udp" }
+            "servers": [
+                { "tag": "default", "type": "udp", "server": "223.5.5.5", "server_port": 53 }
             ]
         }
     }"#;
@@ -630,18 +633,20 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
                 "udp_check_dns": ["127.0.0.1:53"],
                 "preconnect_node_count": 0
             },
-            "nodes": [{
-                "name": "loopback",
-                "protocol": "socks5",
-                "address": "127.0.0.1",
-                "port": 1
-            }],
-            "groups": [{
-                "name": "proxy",
-                "policy": "selector"
-            }],
-            "routing": {
-                "default_outbound": "direct"
+            "outbounds": [
+                {
+                    "tag": "loopback",
+                    "type": "socks",
+                    "server": "127.0.0.1",
+                    "server_port": 1
+                },
+                {
+                    "tag": "proxy",
+                    "type": "selector"
+                }
+            ],
+            "route": {
+                "final": "direct"
             },
             "experimental": {
                 "native_api": {

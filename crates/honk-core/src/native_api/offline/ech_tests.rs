@@ -7,7 +7,7 @@ fn ech_is_bounded_and_inline_material_wins_without_opening_a_file() {
     let mut loaded = fixture(
         temp.path(),
         serde_json::json!({
-            "nodes": [
+            "outbounds": [
                 serde_json::to_value(
                     honk_config::node::Node::from_share_link("trojan://credential@127.0.0.1:443#tls")
                         .unwrap()
@@ -188,7 +188,7 @@ fn unused_active_ech_paths_do_not_authorize_external_reads() {
         let mut loaded = fixture(
             temp.path(),
             serde_json::json!({
-                "nodes": [
+                "outbounds": [
                     serde_json::to_value(
                         honk_config::node::Node::from_share_link(
                             "trojan://credential@127.0.0.1:443#tls",

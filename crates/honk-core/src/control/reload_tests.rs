@@ -534,17 +534,15 @@ fn udp_connectivity_requires_a_live_udp_capable_leaf() {
 fn nested_final_config() -> Config {
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "nodes": [
-                { "name": "primary", "protocol": "anytls", "address": "127.0.0.1", "port": 4433, "anytls_password": "password" },
-                { "name": "backup", "protocol": "hysteria2", "address": "127.0.0.1", "port": 4434, "hy2_auth": "password" },
-                { "name": "unused", "protocol": "anytls", "address": "127.0.0.1", "port": 4435, "anytls_password": "password" }
+            "outbounds": [
+                { "tag": "primary", "type": "anytls", "server": "127.0.0.1", "server_port": 4433, "password": "password" },
+                { "tag": "backup", "type": "hysteria2", "server": "127.0.0.1", "server_port": 4434, "password": "password" },
+                { "tag": "unused", "type": "anytls", "server": "127.0.0.1", "server_port": 4435, "password": "password" },
+                { "tag": "root", "type": "selector", "outbounds": ["automatic"], "default": "automatic" },
+                { "tag": "automatic", "type": "score", "outbounds": ["primary"], "final": "backup-chain" },
+                { "tag": "backup-chain", "type": "selector", "filters": ["name(missing)"], "final": "backup" }
             ],
-            "groups": [
-                { "name": "root", "groups": ["automatic"], "policy": "selector", "default": "automatic" },
-                { "name": "automatic", "filters": ["name(primary)"], "policy": "score", "final_outbound": "backup-chain" },
-                { "name": "backup-chain", "filters": ["name(missing)"], "final_outbound": "backup" }
-            ],
-            "routing": { "default_outbound": "root" }
+            "route": { "final": "root" }
         }"#,
     )
     .unwrap();
@@ -1309,7 +1307,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     native.attach_for_test();
     cp.configuration = Some(Arc::clone(&native.configuration.sources));
     let sources = source_update(
-        r#"{"groups":[{"name":"selected","filters":["name(peer)"]}],"routing":{"default_outbound":"direct"}}"#,
+        r#"{"outbounds":[{"tag":"selected","type":"selector","outbounds":["peer"]}],"route":{"final":"direct"}}"#,
     );
     native
         .configuration
@@ -1348,7 +1346,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
                 config: Box::new(candidate),
                 diagnostics: Vec::new(),
                 sources: Some(Arc::new(source_update(
-                    r#"{"groups":[{"name":"selected","filters":["name(peer)"],"default":"peer"}]}"#,
+                    r#"{"outbounds":[{"tag":"selected","type":"selector","outbounds":["peer"],"default":"peer"}]}"#,
                 ))),
                 expected_group_revision: Some(expected),
                 result,
@@ -1379,7 +1377,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     native.attach_for_test();
     cp.configuration = Some(Arc::clone(&native.configuration.sources));
     let mut authorizations = crate::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
-    let initial = source_update(r#"{"routing":{"default_outbound":"direct"}}"#);
+    let initial = source_update(r#"{"route":{"final":"direct"}}"#);
     let first = cp
         .apply_sighup_config(
             config.clone(),
@@ -1393,8 +1391,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .unwrap();
     let generation = first.generation().unwrap();
     let before = native.configuration.snapshot().unwrap();
-    let changed =
-        source_update(r#"{"_note":"updated comment","routing":{"default_outbound":"direct"}}"#);
+    let changed = source_update(r#"{"_note":"updated comment","route":{"final":"direct"}}"#);
 
     assert_eq!(
         cp.apply_sighup_config(
@@ -1508,7 +1505,7 @@ async fn first_subscription_publication_invalidates_source_revision() {
             .await
             .unwrap();
     subscriptions.start(cp.command_sender());
-    let initial = source_update(r#"{"routing":{"default_outbound":"direct"}}"#);
+    let initial = source_update(r#"{"route":{"final":"direct"}}"#);
     let owner = native
         .configuration
         .start(
@@ -4758,13 +4755,13 @@ async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
                     .collect();
                 serde_json::json!({
                     "name": format!("r{rule}"),
-                    "ip": prefixes,
+                    "ip_cidr": prefixes,
                     "outbound": "direct"
                 })
             })
             .collect();
         let source = serde_json::json!({
-            "routing": { "rules": rule_list, "default_outbound": "direct" }
+            "route": { "rules": rule_list, "final": "direct" }
         })
         .to_string();
         let mut config = honk_config::Config::from_json_str(&source).unwrap();

@@ -669,21 +669,17 @@ async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_che
     let dns = Config::from_json_str(
         &serde_json::json!({
             "dns": {
-                "routing": {
-                    "request": {
-                        "rules": [
-                            {
-                                "conditions": [{"type": "subtag", "tags": [{"exact": "Original"}]}],
-                                "action": {"upstream": "original"}
-                            },
-                            {
-                                "conditions": [{"type": "subtag", "tags": [{"exact": "Target"}]}],
-                                "action": {"upstream": "target"}
-                            }
-                        ],
-                        "fallback": {"upstream": "ordinary"}
+                "rules": [
+                    {
+                        "conditions": [{"type": "subtag", "tags": [{"exact": "Original"}]}],
+                        "server": "original"
+                    },
+                    {
+                        "conditions": [{"type": "subtag", "tags": [{"exact": "Target"}]}],
+                        "server": "target"
                     }
-                }
+                ],
+                "final": "ordinary"
             }
         })
         .to_string(),

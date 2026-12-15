@@ -2,24 +2,20 @@ use super::*;
 
 fn main_dns() -> Value {
     json!({
-        "upstream": [
-            {"name": "alidns", "address": "223.5.5.5:53", "protocol": "udp"},
-            {"name": "googledns", "address": "8.8.8.8:53", "protocol": "tcp"}
+        "servers": [
+            {"tag": "alidns", "type": "udp", "server": "223.5.5.5", "server_port": 53},
+            {"tag": "googledns", "type": "tcp", "server": "8.8.8.8", "server_port": 53}
         ],
-        "routing": {
-            "request": {
-                "rules": [
-                    {
-                        "conditions": [{"type": "qname", "matchers": [{"suffix": "example.com"}]}],
-                        "action": {"upstream": "alidns"}
-                    },
-                    {
-                        "conditions": [{"type": "qtype", "types": [28]}],
-                        "action": "reject"
-                    }
-                ]
+        "rules": [
+            {
+                "domain_suffix": ["example.com"],
+                "server": "alidns"
+            },
+            {
+                "query_type": [28],
+                "action": "reject"
             }
-        }
+        ]
     })
 }
 
@@ -27,27 +23,23 @@ fn locked_dns() -> String {
     serde_json::to_string_pretty(&json!({
         "_note": "domestic",
         "dns": {
-            "routing": {
-                "request": {
-                    "rules": [
-                        {
-                            "conditions": [{"type": "qname", "matchers": [{"keyword": "internal"}]}],
-                            "action": "as_is"
-                        }
-                    ],
-                    "fallback": {"upstream": "googledns"}
-                },
-                "response": {
-                    "rules": [
-                        {
-                            "conditions": [
-                                {"type": "upstream", "names": ["googledns"]},
-                                {"type": "ip", "cidrs": ["10.0.0.0/8"]}
-                            ],
-                            "action": {"upstream": "alidns"}
-                        }
-                    ]
+            "rules": [
+                {
+                    "domain_keyword": ["internal"],
+                    "action": "as_is"
                 }
+            ],
+            "final": "googledns",
+            "response": {
+                "rules": [
+                    {
+                        "conditions": [
+                            {"type": "upstream", "names": ["googledns"]},
+                            {"type": "ip", "cidrs": ["10.0.0.0/8"]}
+                        ],
+                        "action": {"upstream": "alidns"}
+                    }
+                ]
             }
         }
     }))

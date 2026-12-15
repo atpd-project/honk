@@ -6,7 +6,7 @@ fn setup_group(root: &Path, files: &mut HashMap<&'static str, String>) {
     files.insert(
         "editable.json",
         serde_json::to_string_pretty(&json!({
-            "groups": [{"name": "proxy", "policy": "fallback"}]
+            "outbounds": [{"tag": "proxy", "type": "fallback"}]
         }))
         .unwrap(),
     );

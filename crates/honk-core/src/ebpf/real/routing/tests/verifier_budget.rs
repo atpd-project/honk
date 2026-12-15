@@ -20,11 +20,11 @@ use honk_ebpf_common::DaeParam;
 fn facts_ahead_of_long_process_chains_stay_within_the_verifier_budget() {
     let config = honk_config::Config::from_json_str(
         r#"{
-            "routing": {
+            "route": {
                 "rules": [
-                    { "name": "r1", "source_ip": ["198.18.81.2/32"], "ip": ["198.18.80.2/32"], "port": ["15201"], "outbound": "proxy", "must": true },
-                    { "name": "r2", "source_ip": ["198.18.81.2/32"], "ip": ["198.18.80.2/32"], "port": ["15202"], "outbound": "proxy", "must": true },
-                    { "name": "r3", "process_name": ["dnsmasq", "systemd-resolved"], "protocol": ["udp"], "port": ["53"], "outbound": "block", "must": true },
+                    { "name": "r1", "source_ip_cidr": ["198.18.81.2/32"], "ip_cidr": ["198.18.80.2/32"], "port": ["15201"], "outbound": "proxy", "must": true },
+                    { "name": "r2", "source_ip_cidr": ["198.18.81.2/32"], "ip_cidr": ["198.18.80.2/32"], "port": ["15202"], "outbound": "proxy", "must": true },
+                    { "name": "r3", "process_name": ["dnsmasq", "systemd-resolved"], "network": ["udp"], "port": ["53"], "outbound": "block", "must": true },
                     { "name": "r4", "process_name": ["mosdns", "honk-subsribe", "honk-tool"], "outbound": "block", "must": true },
                     { "name": "r5", "process_name": ["NetworkManager"], "outbound": "block", "must": true },
                     { "name": "r6", "process_name": ["systemd-networkd"], "outbound": "block", "must": true },
@@ -43,15 +43,15 @@ fn facts_ahead_of_long_process_chains_stay_within_the_verifier_budget() {
                     { "name": "r19", "process_name": ["qemu-system-x86"], "outbound": "block", "must": true },
                     { "name": "r20", "process_name": ["pacman"], "outbound": "block", "must": true },
                     { "name": "r21", "mac": ["02:00:00:00:00:06"], "outbound": "block", "must": true },
-                    { "name": "r22", "source_ip": ["198.51.100.24/32"], "not": { "port": ["53"] }, "outbound": "block", "must": true },
-                    { "name": "r23", "ip": ["10.0.0.0/8", "192.168.0.0/16"], "outbound": "block", "must": true },
+                    { "name": "r22", "source_ip_cidr": ["198.51.100.24/32"], "not": { "port": ["53"] }, "outbound": "block", "must": true },
+                    { "name": "r23", "ip_cidr": ["10.0.0.0/8", "192.168.0.0/16"], "outbound": "block", "must": true },
                     { "name": "r24", "domain": ["suffix:example.net", "suffix:example.org"], "outbound": "block" },
                     { "name": "r25", "port": ["14588"], "outbound": "block", "must": true },
-                    { "name": "r26", "ip": ["203.0.113.0/24"], "outbound": "proxy" },
+                    { "name": "r26", "ip_cidr": ["203.0.113.0/24"], "outbound": "proxy" },
                     { "name": "r27", "domain": ["suffix:example.com"], "outbound": "proxy" },
                     { "name": "r28", "port": ["22", "80", "443", "8080"], "outbound": "proxy" }
                 ],
-                "default_outbound": "direct"
+                "final": "direct"
             }
         }"#,
     )

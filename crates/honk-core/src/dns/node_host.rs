@@ -106,12 +106,8 @@ mod tests {
                     { "name": "Other", "url": "https://other.invalid/" }
                 ],
                 "dns": {
-                    "upstream": [{ "name": "providerdoh", "address": "192.0.2.53:53", "protocol": "udp", "outbound": "direct" }],
-                    "routing": {
-                        "request": {
-                            "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
-                        }
-                    }
+                    "servers": [{ "tag": "providerdoh", "type": "udp", "server": "192.0.2.53", "server_port": 53, "detour": "direct" }],
+                    "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
                 }
             }"#,
         )
@@ -148,11 +144,7 @@ mod tests {
             r#"{
                 "subscriptions": [{ "name": "MyAirport", "url": "https://sub.invalid/" }],
                 "dns": {
-                    "routing": {
-                        "request": {
-                            "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
-                        }
-                    }
+                    "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
                 }
             }"#,
         )
@@ -189,17 +181,13 @@ mod tests {
         let dns = honk_config::Config::from_json_str(
             r#"{
                 "dns": {
-                    "routing": {
-                        "request": {
-                            "rules": [{
-                                "conditions": [
-                                    { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
-                                    { "type": "qname", "matchers": [{ "suffix": "private.example" }] }
-                                ],
-                                "action": { "upstream": "providerdoh" }
-                            }]
-                        }
-                    }
+                    "rules": [{
+                        "conditions": [
+                            { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
+                            { "type": "qname", "matchers": [{ "suffix": "private.example" }] }
+                        ],
+                        "server": "providerdoh"
+                    }]
                 }
             }"#,
         )
@@ -259,12 +247,8 @@ mod tests {
         let mut dns = honk_config::Config::from_json_str(
             r#"{
                 "dns": {
-                    "upstream": [{ "name": "providerdoh", "address": "192.0.2.53:53", "protocol": "udp", "outbound": "direct" }],
-                    "routing": {
-                        "request": {
-                            "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
-                        }
-                    }
+                    "servers": [{ "tag": "providerdoh", "type": "udp", "server": "192.0.2.53", "server_port": 53, "detour": "direct" }],
+                    "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
                 }
             }"#,
         )

@@ -29,9 +29,9 @@ fn patch_if_match(
 async fn group_patch_keeps_source_bytes_and_separates_group_revision_from_disk_hash() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let source_text = serde_json::to_string_pretty(&json!({
-        "groups": [
-            {"name": "G", "policy": "fallback"},
-            {"name": "G", "policy": "selector", "final_outbound": "direct"}
+        "outbounds": [
+            {"tag": "G", "type": "fallback"},
+            {"tag": "G", "type": "selector", "final": "direct"}
         ]
     }))
     .unwrap();
@@ -173,7 +173,7 @@ async fn group_config_document_carries_the_etag_that_patch_compares() {
     std::fs::write(
         fixture.path("editable.json"),
         serde_json::to_string_pretty(&json!({
-            "groups": [{"name": "G", "policy": "selector", "final_outbound": "direct"}]
+            "outbounds": [{"tag": "G", "type": "selector", "final": "direct"}]
         }))
         .unwrap(),
     )
@@ -240,7 +240,7 @@ async fn group_patch_body_errors_precede_the_stale_revision() {
     std::fs::write(
         fixture.path("editable.json"),
         serde_json::to_string_pretty(&json!({
-            "groups": [{"name": "G", "policy": "selector", "final_outbound": "direct"}]
+            "outbounds": [{"tag": "G", "type": "selector", "final": "direct"}]
         }))
         .unwrap(),
     )
@@ -303,7 +303,7 @@ async fn group_patch_evaluates_a_malformed_or_wildcard_if_match() {
     std::fs::write(
         fixture.path("editable.json"),
         serde_json::to_string_pretty(&json!({
-            "groups": [{"name": "G", "policy": "selector", "final_outbound": "direct"}]
+            "outbounds": [{"tag": "G", "type": "selector", "final": "direct"}]
         }))
         .unwrap(),
     )
@@ -393,7 +393,7 @@ async fn group_patch_in_credential_source_is_unsupported() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, files| {
         let auth = files.get_mut("auth.json").unwrap();
         let mut parsed: Value = serde_json::from_str(auth).unwrap();
-        parsed["groups"] = json!([{"name": "L", "policy": "selector", "final_outbound": "direct"}]);
+        parsed["outbounds"] = json!([{"tag": "L", "type": "selector", "final": "direct"}]);
         *auth = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
@@ -427,7 +427,7 @@ async fn group_patch_in_credential_source_is_unsupported() {
 async fn group_patch_check_url_rewrites_the_source_and_reregisters_the_probe() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let source_text = serde_json::to_string_pretty(&json!({
-        "groups": [{"name": "G", "policy": "fallback", "check_url": "http://old.test/"}]
+        "outbounds": [{"tag": "G", "type": "fallback", "url": "http://old.test/"}]
     }))
     .unwrap();
     std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
@@ -496,7 +496,7 @@ async fn group_patch_check_url_rewrites_the_source_and_reregisters_the_probe() {
 async fn score_group_reports_and_accepts_no_tolerance() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let source_text = serde_json::to_string_pretty(&json!({
-        "groups": [{"name": "S", "policy": "score"}]
+        "outbounds": [{"tag": "S", "type": "score"}]
     }))
     .unwrap();
     std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
@@ -544,10 +544,11 @@ async fn automatic_group_pin_is_reported_and_cleared_per_network() {
         files.insert(
             "editable.json",
             serde_json::to_string_pretty(&json!({
-                "nodes": [node_a, node_b],
-                "groups": [
-                    {"name": "auto", "filters": ["name(a, b)"], "policy": "fallback"},
-                    {"name": "manual", "filters": ["name(a, b)"], "policy": "selector"}
+                "outbounds": [
+                    node_a,
+                    node_b,
+                    {"tag": "auto", "type": "fallback", "filters": ["name(a, b)"]},
+                    {"tag": "manual", "type": "selector", "filters": ["name(a, b)"]}
                 ]
             }))
             .unwrap(),
@@ -638,7 +639,7 @@ async fn automatic_group_pin_is_reported_and_cleared_per_network() {
 async fn group_config_reports_unset_options_as_null_and_null_clears_them() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let source_text = serde_json::to_string_pretty(&json!({
-        "groups": [{"name": "U", "policy": "urltest"}]
+        "outbounds": [{"tag": "U", "type": "urltest"}]
     }))
     .unwrap();
     std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
@@ -697,11 +698,11 @@ async fn group_config_reports_unset_options_as_null_and_null_clears_them() {
 async fn groups_list_in_declaration_order() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let source_text = serde_json::to_string_pretty(&json!({
-        "groups": [
-            {"name": "zeta", "policy": "fallback"},
-            {"name": "alpha", "policy": "fallback"},
-            {"name": "mid", "policy": "fallback"},
-            {"name": "alpha", "policy": "fallback"}
+        "outbounds": [
+            {"tag": "zeta", "type": "fallback"},
+            {"tag": "alpha", "type": "fallback"},
+            {"tag": "mid", "type": "fallback"},
+            {"tag": "alpha", "type": "fallback"}
         ]
     }))
     .unwrap();

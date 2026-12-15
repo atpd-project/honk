@@ -9,8 +9,8 @@ pub(super) fn fixture(directory: &Path, extra: serde_json::Value) -> LoadedConfi
             "nfqueue_enable": false,
             "dial_mode": "ip"
         },
-        "routing": {
-            "default_outbound": "direct"
+        "route": {
+            "final": "direct"
         }
     });
     merge_json_patch(&mut root, extra);
@@ -368,8 +368,8 @@ fn geodata_assets_are_hashed_but_stay_outside_the_source_budget() {
     let loaded = fixture(
         temp.path(),
         serde_json::json!({
-            "routing": {
-                "rules": [{ "geo_ip": ["lab"], "outbound": "direct" }]
+            "route": {
+                "rules": [{ "geoip": ["lab"], "outbound": "direct" }]
             }
         }),
     );
@@ -777,11 +777,11 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
         temp.path(),
         serde_json::json!({
             "subscriptions": [{ "name": "provider", "url": "https://example.invalid/feed" }],
-            "nodes": [
-                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"] },
-                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }
-            ],
-            "groups": [{ "name": "pool", "filters": ["name(via)"] }]
+            "outbounds": [
+                { "tag": "via", "type": "chain", "hops": ["front", "land"] },
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "pool", "type": "selector", "filters": ["name(via)"] }
+            ]
         }),
     );
     let mut active = loaded.config.clone();
@@ -842,7 +842,7 @@ fn geodata_overlay_compiles_and_retains_verified_bytes_instead_of_disk() {
     let directory = tempfile::tempdir().unwrap();
     let mut loaded = fixture(directory.path(), serde_json::json!({}));
     loaded.config.routing = Config::from_json_str(
-        r#"{"routing":{"rules":[{"geo_ip":["lab"],"outbound":"block"}],"default_outbound":"direct"}}"#,
+        r#"{"route":{"rules":[{"geoip":["lab"],"outbound":"block"}],"final":"direct"}}"#,
     )
     .unwrap()
     .routing;

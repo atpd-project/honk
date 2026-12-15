@@ -117,7 +117,7 @@ async fn refused_creations_write_nothing() {
     assert_eq!(rows[0]["source_id"], main);
     assert!(rows[0]["line"].is_null());
 
-    let response = fixture.create(NEW, "{\"routing\":\n").send().await.unwrap();
+    let response = fixture.create(NEW, "{\"route\":\n").send().await.unwrap();
     let body = error(
         response,
         StatusCode::UNPROCESSABLE_ENTITY,

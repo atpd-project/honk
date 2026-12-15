@@ -1,8 +1,6 @@
 {
   "dns": {
-    "upstream": [{"name": "default", "address": "192.0.2.1:53"}],
-    "routing": {
-      "fallback": "upstream"
-    }
+    "servers": [{"tag": "default", "type": "udp", "server": "192.0.2.1", "server_port": 53}],
+    "final": "upstream"
   }
 }

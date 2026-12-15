@@ -428,25 +428,21 @@ async fn node_host_lookup_uses_its_subtag_upstream_without_response_requery_or_c
     let mut config = honk_config::Config::from_json_str(
         r#"{
             "dns": {
-                "routing": {
-                    "request": {
-                        "rules": [
-                            { "conditions": [{ "type": "qname", "matchers": [{ "suffix": "example" }] }], "action": { "upstream": "ordinary" } },
-                            {
-                                "conditions": [
-                                    { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
-                                    { "type": "qname", "matchers": [{ "suffix": "private.example" }] }
-                                ],
-                                "action": { "upstream": "providerdoh" }
-                            },
-                            { "conditions": [{ "type": "subtag", "tags": [{ "exact": "Shared" }] }], "action": { "upstream": "shared" } }
-                        ]
+                "rules": [
+                    { "domain_suffix": ["example"], "server": "ordinary" },
+                    {
+                        "conditions": [
+                            { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
+                            { "type": "qname", "matchers": [{ "suffix": "private.example" }] }
+                        ],
+                        "server": "providerdoh"
                     },
-                    "response": {
-                        "rules": [
-                            { "conditions": [{ "type": "upstream", "names": ["providerdoh"] }], "action": { "upstream": "proxied" } }
-                        ]
-                    }
+                    { "conditions": [{ "type": "subtag", "tags": [{ "exact": "Shared" }] }], "server": "shared" }
+                ],
+                "response": {
+                    "rules": [
+                        { "conditions": [{ "type": "upstream", "names": ["providerdoh"] }], "action": { "upstream": "proxied" } }
+                    ]
                 }
             }
         }"#,
@@ -587,11 +583,7 @@ async fn claimed_node_host_reports_the_exchange_failure_not_an_empty_answer() {
     let config = honk_config::Config::from_json_str(
         r#"{
             "dns": {
-                "routing": {
-                    "request": {
-                        "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
-                    }
-                }
+                "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
             }
         }"#,
     )
@@ -626,11 +618,7 @@ async fn claimed_node_host_keeps_both_families_under_a_prefer_strategy() {
     let config = honk_config::Config::from_json_str(
         r#"{
             "dns": {
-                "routing": {
-                    "request": {
-                        "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
-                    }
-                }
+                "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
             }
         }"#,
     )

@@ -115,11 +115,11 @@ fn direct_marks_route_native_lan_v4_v6_tcp_udp_and_cached_packets() {
         let targets = policy_targets(&fixture);
         let config = honk_config::Config::from_json_str(
             r#"{
-                "routing": {
+                "route": {
                     "rules": [
                         { "name": "r1", "dscp": ["8"], "outbound": "direct", "must": true, "mark": 512 },
                         { "name": "r2", "dscp": ["16"], "outbound": "direct", "must": true },
-                        { "name": "r3", "protocol": ["tcp", "udp"], "outbound": "direct", "mark": 512 }
+                        { "name": "r3", "network": ["tcp", "udp"], "outbound": "direct", "mark": 512 }
                     ]
                 }
             }"#,
@@ -525,7 +525,7 @@ fn wan_direct_udp_retirement_reselects_marks_on_the_same_tuple() {
                 let policy = |mark| {
                     let config = honk_config::Config::from_json_str(
                         &serde_json::json!({
-                            "routing": {
+                            "route": {
                                 "rules": [{
                                     "name": "r1",
                                     "process_name": ["mark-owner"],
@@ -533,7 +533,7 @@ fn wan_direct_udp_retirement_reselects_marks_on_the_same_tuple() {
                                     "must": must,
                                     "mark": mark
                                 }],
-                                "default_outbound": "block"
+                                "final": "block"
                             }
                         })
                         .to_string(),

@@ -806,25 +806,23 @@ fn equal_ip_networks_share_one_matcher_across_routing_and_dns() {
     let config = honk_config::Config::from_json_str(
         r#"{
             "dns": {
-                "upstream": [{ "name": "u", "address": "127.0.0.1:53", "protocol": "udp" }],
-                "routing": {
-                    "response": {
-                        "rules": [
-                            { "conditions": [{ "type": "ip", "geoip": ["private"] }], "action": "accept" },
-                            { "conditions": [{ "type": "ip", "not": true, "cidrs": ["198.18.0.0/15"], "geoip": ["private"] }], "action": "reject" }
-                        ],
-                        "fallback": { "upstream": "u" }
-                    }
+                "servers": [{ "tag": "u", "type": "udp", "server": "127.0.0.1", "server_port": 53 }],
+                "response": {
+                    "rules": [
+                        { "conditions": [{ "type": "ip", "geoip": ["private"] }], "action": "accept" },
+                        { "conditions": [{ "type": "ip", "not": true, "cidrs": ["198.18.0.0/15"], "geoip": ["private"] }], "action": "reject" }
+                    ],
+                    "fallback": { "upstream": "u" }
                 }
             },
-            "routing": {
+            "route": {
                 "rules": [
-                    { "name": "r1", "geo_ip": ["private"], "port": ["443"], "outbound": "block" },
-                    { "name": "r2", "geo_ip": ["private"], "outbound": "direct" },
-                    { "name": "r3", "ip": ["198.18.0.0/15"], "geo_ip": ["private"], "outbound": "proxy" },
-                    { "name": "r4", "port": ["53"], "not": { "geo_ip": ["private"] }, "outbound": "alt" }
+                    { "name": "r1", "geoip": ["private"], "port": ["443"], "outbound": "block" },
+                    { "name": "r2", "geoip": ["private"], "outbound": "direct" },
+                    { "name": "r3", "ip_cidr": ["198.18.0.0/15"], "geoip": ["private"], "outbound": "proxy" },
+                    { "name": "r4", "port": ["53"], "not": { "geoip": ["private"] }, "outbound": "alt" }
                 ],
-                "default_outbound": "fb"
+                "final": "fb"
             }
         }"#,
     )
@@ -932,30 +930,26 @@ fn geosite_selectors_share_one_matcher_across_routing_and_dns() {
     let config = honk_config::Config::from_json_str(
         r#"{
             "dns": {
-                "upstream": [{ "name": "u", "address": "127.0.0.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": {
-                        "rules": [
-                            { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "category-games@CN" }] }], "action": "reject" },
-                            { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "CN" }] }], "action": { "upstream": "u" } }
-                        ],
-                        "fallback": "as_is"
-                    },
-                    "response": {
-                        "rules": [
-                            { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "category-games" }] }], "action": "reject" }
-                        ],
-                        "fallback": "accept"
-                    }
+                "servers": [{ "tag": "u", "type": "udp", "server": "127.0.0.1", "server_port": 53 }],
+                "rules": [
+                    { "geosite": ["category-games@CN"], "action": "reject" },
+                    { "geosite": ["CN"], "server": "u" }
+                ],
+                "final": "as_is",
+                "response": {
+                    "rules": [
+                        { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "category-games" }] }], "action": "reject" }
+                    ],
+                    "fallback": "accept"
                 }
             },
-            "routing": {
+            "route": {
                 "rules": [
                     { "name": "r1", "geosite": ["cn", "category-games@cn"], "outbound": "direct" },
                     { "name": "r2", "geosite": ["category-games"], "outbound": "games" },
                     { "name": "r3", "port": ["53"], "not": { "geosite": ["private"] }, "outbound": "alt" }
                 ],
-                "default_outbound": "fb"
+                "final": "fb"
             }
         }"#,
     )
@@ -1033,17 +1027,13 @@ fn dns_router_sharing_skips_cached_geosite_selectors_without_changing_identity()
     let config = honk_config::Config::from_json_str(
         r#"{
             "dns": {
-                "upstream": [{ "name": "u", "address": "127.0.0.1:53", "protocol": "udp" }],
-                "routing": {
-                    "request": {
-                        "rules": [{ "conditions": [{ "type": "qname", "matchers": [{ "geosite": "LAB" }] }], "action": { "upstream": "u" } }],
-                        "fallback": "as_is"
-                    }
-                }
+                "servers": [{ "tag": "u", "type": "udp", "server": "127.0.0.1", "server_port": 53 }],
+                "rules": [{ "geosite": ["LAB"], "server": "u" }],
+                "final": "as_is"
             },
-            "routing": {
+            "route": {
                 "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "direct" }],
-                "default_outbound": "fb"
+                "final": "fb"
             }
         }"#,
     )
@@ -1190,7 +1180,7 @@ fn test_mark_propagation() {
 fn terminal_direct_mark_indexes_are_deduplicated_and_generation_owned() {
     let config = honk_config::Config::from_json_str(
         r#"{
-            "routing": {
+            "route": {
                 "rules": [
                     { "name": "r1", "port": ["53"], "outbound": "direct", "must": true, "mark": 1073741823 },
                     { "name": "r2", "port": ["80"], "outbound": "direct", "must": true, "mark": 512 },
@@ -1288,9 +1278,9 @@ fn terminal_direct_mark_capacity_counts_distinct_terminal_marks_only() {
 fn parsed_marked_fallback_routes_unmatched_ipv4_and_ipv6() {
     let config = honk_config::Config::from_json_str(
         r#"{
-            "routing": {
+            "route": {
                 "rules": [{ "name": "r1", "port": ["443"], "outbound": "block" }],
-                "default_outbound": "direct",
+                "final": "direct",
                 "default_must": true,
                 "default_mark": 512
             }

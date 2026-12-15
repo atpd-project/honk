@@ -2743,7 +2743,7 @@ mod startup_lifecycle_tests {
         let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
         std::fs::write(
             file.path(),
-            r#"{"nodes":[{"name":"a","protocol":"socks5","address":"127.0.0.1","port":1080},{"name":"b","protocol":"socks5","address":"127.0.0.1","port":1080}]}"#,
+            r#"{"outbounds":[{"tag":"a","type":"socks","server":"127.0.0.1","server_port":1080},{"tag":"b","type":"socks","server":"127.0.0.1","server_port":1080}]}"#,
         )
         .unwrap();
 
@@ -2769,10 +2769,10 @@ mod startup_lifecycle_tests {
         std::fs::write(
             file.path(),
             serde_json::json!({
-                "nodes": [
-                    {"name":"front","protocol":"socks5","address":ip.to_string(),"port":port},
-                    {"name":"land","protocol":"socks5","address":"127.0.0.1","port":1},
-                    {"name":"via","protocol":"chain","address":"","port":0,"hops":["front","land"]}
+                "outbounds": [
+                    {"tag":"front","type":"socks","server":ip.to_string(),"server_port":port},
+                    {"tag":"land","type":"socks","server":"127.0.0.1","server_port":1},
+                    {"tag":"via","type":"chain","hops":["front","land"]}
                 ]
             })
             .to_string(),

@@ -3,7 +3,7 @@
 use super::*;
 
 const GROUP: &str =
-    "{\"groups\":[{\"name\":\"G\",\"policy\":\"selector\",\"final_outbound\":\"direct\"}]}\n";
+    "{\"outbounds\":[{\"tag\":\"G\",\"type\":\"selector\",\"final\":\"direct\"}]}\n";
 const CLASH: &str = "clash-listener-token";
 
 /// Declares `secret` as the native API secret and adds a writable group and a created-source include.

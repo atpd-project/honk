@@ -223,11 +223,7 @@ fn node_host_runtime(generation: u64) -> (tempfile::NamedTempFile, Arc<DnsRuntim
     let mut dns = honk_config::Config::from_json_str(
         r#"{
             "dns": {
-                "routing": {
-                    "request": {
-                        "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
-                    }
-                }
+                "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
             }
         }"#,
     )

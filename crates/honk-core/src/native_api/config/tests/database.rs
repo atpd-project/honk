@@ -43,10 +43,8 @@ async fn main_source_write_records_a_revision_after_the_tree_is_deleted() {
 
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let operation = accepted(fixture.replace(main, &candidate).send().await.unwrap()).await;
     let terminal = fixture.terminal(&operation).await;
     assert_eq!(terminal["status"], "succeeded", "{terminal}");
@@ -74,10 +72,8 @@ async fn rejected_reload_leaves_the_db_head_alone() {
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
     assert_eq!(main["writable"], true);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let operation = accepted(fixture.replace(main, &candidate).send().await.unwrap()).await;
     let terminal = fixture.terminal(&operation).await;
     assert_eq!(terminal["status"], "failed", "{terminal}");
@@ -348,10 +344,8 @@ async fn import_export_and_activate_record_revisions() {
         .unwrap();
     error(response, StatusCode::CONFLICT, "state_conflict").await;
 
-    let edited = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let edited =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     std::fs::write(fixture.path("etc/main.json"), &edited).unwrap();
     let terminal = operation(
         &fixture,
@@ -448,10 +442,7 @@ async fn import_export_and_activate_record_revisions() {
 }
 
 fn main_edit(fixture: &Fixture) -> String {
-    fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    )
+    fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"")
 }
 
 async fn hold_database(
@@ -514,13 +505,13 @@ async fn pending_record_keeps_http_responsive_and_serializes_the_next_work() {
         "attachment; filename=\"honk.json\""
     );
     let exported: Value = serde_json::from_str(&export.text().await.unwrap()).unwrap();
-    assert_eq!(exported["routing"]["default_outbound"], "block");
+    assert_eq!(exported["route"]["final"], "block");
     assert_eq!(
         fixture.get(admitted["href"].as_str().unwrap()).await["status"],
         "running"
     );
 
-    let request = fixture.validate("syntax", r#"{"routing":{"default_outbound":"direct"}}"#);
+    let request = fixture.validate("syntax", r#"{"route":{"final":"direct"}}"#);
     let mut queued = tokio::spawn(request.send());
     assert!(
         timeout(Duration::from_millis(50), &mut queued)
@@ -592,10 +583,8 @@ async fn disconnected_management_and_shutdown_retain_pending_record() {
 async fn activation_replay_outlives_the_pruned_revision() {
     let fixture = Fixture::new_db(Access::Admin).await;
     let store = Arc::clone(fixture.database.as_ref().unwrap());
-    let edited = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let edited =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     std::fs::write(fixture.path("etc/main.json"), &edited).unwrap();
     let terminal = operation(
         &fixture,

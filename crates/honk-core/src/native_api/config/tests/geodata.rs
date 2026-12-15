@@ -11,19 +11,19 @@ async fn trace_displays_configured_values_in_compiled_condition_order() {
         files.insert(
             "locked.json",
             serde_json::to_string_pretty(&json!({
-                "routing": {
+                "route": {
                     "rules": [
                         {
                             "process_name": ["curl"],
                             "not": {"port": ["53"]},
-                            "ip": ["192.0.2.0/24"],
-                            "geo_ip": ["test"],
+                            "ip_cidr": ["192.0.2.0/24"],
+                            "geoip": ["test"],
                             "domain_keyword": ["example"],
                             "geosite": ["test"],
                             "outbound": "block"
                         },
                         {
-                            "not": {"geosite": ["test"], "geo_ip": ["test"]},
+                            "not": {"geosite": ["test"], "geoip": ["test"]},
                             "outbound": "direct"
                         }
                     ]
@@ -100,10 +100,8 @@ async fn source_write_rejects_swapped_geo_readers_before_rename() {
     .await;
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let (entered, resume) = fixture.pause_before_replace();
     let request = fixture.replace(main, &candidate);
     let mut requests = JoinSet::new();
@@ -402,25 +400,21 @@ async fn repeated_update_with_hosts_and_split_dns_assets_retains_available_metad
         std::fs::write(&hosts, "full:host.example 192.0.2.9\n").unwrap();
         let main = files.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
-        parsed["routing"]["rules"] = json!([{"geosite": ["test"], "outbound": "block"}]);
+        parsed["route"]["rules"] = json!([{"geosite": ["test"], "outbound": "block"}]);
         parsed["global"]["data_dir"] = json!(root.join("state/../state").to_str().unwrap());
         parsed["dns"] = json!({
             "use_host": [hosts.display().to_string()],
-            "routing": {
-                "request": {
-                    "rules": [{
-                        "conditions": [{"type": "qname", "matchers": [{"geosite": "test"}]}],
-                        "action": "reject"
-                    }],
-                    "fallback": "as_is"
-                },
-                "response": {
-                    "rules": [{
-                        "conditions": [{"type": "ip", "geoip": ["test"]}],
-                        "action": "reject"
-                    }],
-                    "fallback": "accept"
-                }
+            "rules": [{
+                "geosite": ["test"],
+                "action": "reject"
+            }],
+            "final": "as_is",
+            "response": {
+                "rules": [{
+                    "conditions": [{"type": "ip", "geoip": ["test"]}],
+                    "action": "reject"
+                }],
+                "fallback": "accept"
             }
         });
         *main = serde_json::to_string_pretty(&parsed).unwrap();

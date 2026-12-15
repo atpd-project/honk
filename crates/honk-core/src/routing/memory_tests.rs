@@ -69,41 +69,37 @@ fn profile() -> honk_config::Config {
     }
     rules.push(serde_json::json!({
         "name": "dip_tg",
-        "geo_ip": ["telegram"],
+        "geoip": ["telegram"],
         "outbound": "proxy"
     }));
     rules.push(serde_json::json!({
         "name": "dip_cn",
-        "geo_ip": ["cn", "private"],
+        "geoip": ["cn", "private"],
         "outbound": "direct"
     }));
 
     let json = serde_json::json!({
         "dns": {
-            "upstream": [
-                { "name": "local", "address": "127.0.0.1:53", "protocol": "udp" },
-                { "name": "remote", "address": "8.8.8.8:53", "protocol": "udp" }
+            "servers": [
+                { "tag": "local", "type": "udp", "server": "127.0.0.1", "server_port": 53 },
+                { "tag": "remote", "type": "udp", "server": "8.8.8.8", "server_port": 53 }
             ],
-            "routing": {
-                "request": {
-                    "rules": [
-                        { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "category-ads-all" }, { "geosite": "adblockplus" }] }], "action": "reject" },
-                        { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "cn" }, { "geosite": "apple@cn" }, { "geosite": "private" }] }], "action": { "upstream": "local" } },
-                        { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "geolocation-!cn" }] }], "action": { "upstream": "remote" } }
-                    ],
-                    "fallback": { "upstream": "local" }
-                },
-                "response": {
-                    "rules": [
-                        { "conditions": [{ "type": "ip", "geoip": ["cn", "private"] }], "action": "accept" }
-                    ],
-                    "fallback": { "upstream": "remote" }
-                }
+            "rules": [
+                { "geosite": ["category-ads-all", "adblockplus"], "action": "reject" },
+                { "geosite": ["cn", "apple@cn", "private"], "server": "local" },
+                { "geosite": ["geolocation-!cn"], "server": "remote" }
+            ],
+            "final": "local",
+            "response": {
+                "rules": [
+                    { "conditions": [{ "type": "ip", "geoip": ["cn", "private"] }], "action": "accept" }
+                ],
+                "fallback": { "upstream": "remote" }
             }
         },
-        "routing": {
+        "route": {
             "rules": rules,
-            "default_outbound": "proxy"
+            "final": "proxy"
         }
     })
     .to_string();

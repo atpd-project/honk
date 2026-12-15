@@ -1,9 +1,7 @@
 {
   "dns": {
-    "upstream": [{"name": "default", "address": "192.0.2.1:53"}],
-    "routing": {
-      "rules": [{"domain": "example.com", "upstream": "default"}],
-      "fallback": "upstream"
-    }
+    "servers": [{"tag": "default", "type": "udp", "server": "192.0.2.1", "server_port": 53}],
+    "rules": [{"domain": ["example.com"], "server": "default"}],
+    "final": "upstream"
   }
 }

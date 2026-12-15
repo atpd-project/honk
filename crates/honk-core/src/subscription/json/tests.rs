@@ -4,7 +4,7 @@ use honk_config::types::NodeProtocol;
 use super::*;
 
 pub(super) fn json(input: &str) -> Value {
-    serde_yaml::from_str(input).unwrap()
+    serde_json::from_str(input).unwrap()
 }
 
 #[test]
@@ -635,11 +635,11 @@ fn c14_sing_box_durations_preserve_zero_round_subsecond_and_absence() {
 #[test]
 fn c14_sing_box_invalid_duration_types_are_rejected_by_entry_policy() {
     let mut fixture = json(C14_SING_BOX_DURATIONS);
-    let entries = fixture["outbounds"].as_sequence_mut().unwrap();
+    let entries = fixture["outbounds"].as_array_mut().unwrap();
     for invalid in entries.drain(7..) {
-        let mut body = Mapping::new();
-        body.insert("outbounds".into(), Value::Sequence(vec![invalid]));
-        assert!(parse_json_subscription(Value::Mapping(body), None).is_err());
+        let mut body = Map::new();
+        body.insert("outbounds".into(), Value::Array(vec![invalid]));
+        assert!(parse_json_subscription(Value::Object(body), None).is_err());
     }
 }
 

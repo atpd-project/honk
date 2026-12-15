@@ -110,34 +110,61 @@ pub(super) fn u64_alias(mapping: &Mapping, keys: &[&str]) -> Result<Option<u64>,
     })
 }
 
+pub(in crate::subscription) fn parse_duration_secs_str(raw: &str) -> Result<u64, &'static str> {
+    let raw = raw.trim();
+    let (number, multiplier) = if let Some(value) = raw.strip_suffix("ms") {
+        (value, 0)
+    } else if let Some(value) = raw.strip_suffix('s') {
+        (value, 1)
+    } else if let Some(value) = raw.strip_suffix('m') {
+        (value, 60)
+    } else if let Some(value) = raw.strip_suffix('h') {
+        (value, 3600)
+    } else {
+        (raw, 1)
+    };
+    let number: u64 = number
+        .trim()
+        .parse()
+        .map_err(|_| "field must be a duration")?;
+    if multiplier == 0 {
+        Ok(number / 1000 + u64::from(!number.is_multiple_of(1000)))
+    } else {
+        number
+            .checked_mul(multiplier)
+            .ok_or("duration is too large")
+    }
+}
+
+pub(in crate::subscription) fn parse_duration_range_secs_str(
+    raw: &str,
+) -> Result<(u64, Option<u64>), &'static str> {
+    if let Some((min, max)) = raw.split_once('-') {
+        let min = parse_duration_secs_str(min)?;
+        let max = parse_duration_secs_str(max)?;
+        if max < min {
+            return Err("duration range max must not be less than min");
+        }
+        return Ok((min, Some(max)));
+    }
+    parse_duration_secs_str(raw).map(|secs| (secs, None))
+}
+
+pub(in crate::subscription) fn parse_rate_mbps_str(raw: &str) -> Result<u32, &'static str> {
+    let raw = raw.trim();
+    let raw = raw
+        .strip_suffix("Mbps")
+        .or_else(|| raw.strip_suffix("mbps"))
+        .or_else(|| raw.strip_suffix("Mb/s"))
+        .unwrap_or(raw)
+        .trim();
+    raw.parse().map_err(|_| "field must be Mbps")
+}
+
 pub(in crate::subscription) fn duration_secs(value: &Value) -> Result<u64, &'static str> {
     match value {
         Value::Number(_) => u64_value(value),
-        Value::String(raw) => {
-            let raw = raw.trim();
-            let (number, multiplier) = if let Some(value) = raw.strip_suffix("ms") {
-                (value, 0)
-            } else if let Some(value) = raw.strip_suffix('s') {
-                (value, 1)
-            } else if let Some(value) = raw.strip_suffix('m') {
-                (value, 60)
-            } else if let Some(value) = raw.strip_suffix('h') {
-                (value, 3600)
-            } else {
-                (raw, 1)
-            };
-            let number: u64 = number
-                .trim()
-                .parse()
-                .map_err(|_| "field must be a duration")?;
-            if multiplier == 0 {
-                Ok(number / 1000 + u64::from(!number.is_multiple_of(1000)))
-            } else {
-                number
-                    .checked_mul(multiplier)
-                    .ok_or("duration is too large")
-            }
-        }
+        Value::String(raw) => parse_duration_secs_str(raw),
         _ => Err("field must be a duration"),
     }
 }
@@ -145,15 +172,8 @@ pub(in crate::subscription) fn duration_secs(value: &Value) -> Result<u64, &'sta
 pub(in crate::subscription) fn duration_range_secs(
     value: &Value,
 ) -> Result<(u64, Option<u64>), &'static str> {
-    if let Value::String(raw) = value
-        && let Some((min, max)) = raw.split_once('-')
-    {
-        let min = duration_secs(&Value::String(min.trim().to_owned()))?;
-        let max = duration_secs(&Value::String(max.trim().to_owned()))?;
-        if max < min {
-            return Err("duration range max must not be less than min");
-        }
-        return Ok((min, Some(max)));
+    if let Value::String(raw) = value {
+        return parse_duration_range_secs_str(raw);
     }
     duration_secs(value).map(|secs| (secs, None))
 }
@@ -182,14 +202,7 @@ fn rate_mbps(value: &Value) -> Result<Option<u32>, &'static str> {
     let Some(raw) = text(value)? else {
         return Ok(None);
     };
-    let raw = raw.trim();
-    let raw = raw
-        .strip_suffix("Mbps")
-        .or_else(|| raw.strip_suffix("mbps"))
-        .or_else(|| raw.strip_suffix("Mb/s"))
-        .unwrap_or(raw)
-        .trim();
-    raw.parse().map(Some).map_err(|_| "field must be Mbps")
+    parse_rate_mbps_str(&raw).map(Some)
 }
 
 pub(super) fn rate_alias(mapping: &Mapping, keys: &[&str]) -> Result<Option<u32>, &'static str> {

@@ -1,23 +1,24 @@
-use serde_yaml::{Mapping, Value};
+use honk_config::node::TlsOptions;
+use serde_json::Value;
 
-use super::super::{put, take_optional_string};
+use super::super::take_optional_string;
 use super::{reject_active_remainder, take_bool};
 
-pub(super) fn active(value: &Value) -> bool {
+pub(super) fn active_ech(value: &Value) -> bool {
     match value {
         Value::Null => false,
-        Value::Mapping(ech) => ech
+        Value::Object(ech) => ech
             .get("enabled")
             .is_some_and(|enabled| !matches!(enabled, Value::Null | Value::Bool(false))),
         _ => true,
     }
 }
 
-pub(super) fn normalize(value: Value, proxy: &mut Mapping) -> Result<(), &'static str> {
-    if matches!(value, Value::Null) {
+pub(super) fn apply(value: Value, tls: &mut TlsOptions) -> Result<(), &'static str> {
+    if value.is_null() {
         return Ok(());
     }
-    let Value::Mapping(mut ech) = value else {
+    let Value::Object(mut ech) = value else {
         return Err("sing-box ECH settings must be an object");
     };
     if !take_bool(&mut ech, "enabled")?.unwrap_or(false) {
@@ -37,7 +38,7 @@ pub(super) fn normalize(value: Value, proxy: &mut Mapping) -> Result<(), &'stati
     let config = match raw_config {
         None | Some(Value::Null) => None,
         Some(Value::String(value)) => parse_ech_configs_pem(value.lines())?,
-        Some(Value::Sequence(items)) => {
+        Some(Value::Array(items)) => {
             if !items.iter().all(Value::is_string) {
                 return Err("sing-box ECH config must be a string or string array");
             }
@@ -53,12 +54,8 @@ pub(super) fn normalize(value: Value, proxy: &mut Mapping) -> Result<(), &'stati
     {
         return Err("unsupported sing-box ECH query_server_name");
     }
-    let mut options = Mapping::new();
-    put(&mut options, "enable", Value::Bool(true));
-    if let Some(config) = config {
-        put(&mut options, "config", Value::String(config));
-    }
-    put(proxy, "ech-opts", Value::Mapping(options));
+    tls.ech_enabled = true;
+    tls.ech_config = config;
     Ok(())
 }
 

@@ -389,13 +389,19 @@ where
                 let mut slots = 1;
                 first_buf.resize(CHUNK_SLOT, 0);
                 loop {
-                    let n = {
-                        let mut bufs: Vec<_> = first_buf
-                            .chunks_mut(CHUNK_SLOT)
-                            .map(|slot| {
+                    let n = if slots == 1 {
+                        let mut bufs = [io::IoSliceMut::new(
+                            &mut first_buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK],
+                        )];
+                        u_read.read_slots(&mut bufs).await?
+                    } else {
+                        let (chunks, _) = first_buf.as_chunks_mut::<CHUNK_SLOT>();
+                        let mut chunks = chunks.iter_mut();
+                        let mut bufs: [io::IoSliceMut<'_>; READ_SLOTS] =
+                            std::array::from_fn(|_| {
+                                let slot = chunks.next().expect("slots == READ_SLOTS");
                                 io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
-                            })
-                            .collect();
+                            });
                         u_read.read_slots(&mut bufs).await?
                     };
                     if n == 0 {

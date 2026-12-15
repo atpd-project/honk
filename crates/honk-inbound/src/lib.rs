@@ -457,8 +457,10 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HeadBuf<S> {
 }
 
 const RELAY_BUF_MIN: usize = 4 * 1024;
-const RELAY_BUF_MAX: usize = 256 * 1024;
-const RELAY_POLL_BUDGET: usize = 1024 * 1024;
+// 288 KiB = 294,912 bytes: fits four max SS-2022 wire chunks (4 × 65,569 = 262,276 bytes)
+// plus carry headroom so steady-state reads avoid ~65 KiB tail double-copy.
+const RELAY_BUF_MAX: usize = 288 * 1024;
+const RELAY_POLL_BUDGET: usize = 4 * 1024 * 1024;
 
 #[allow(clippy::large_enum_variant)]
 enum RelayBuf {

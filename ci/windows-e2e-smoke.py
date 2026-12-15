@@ -545,118 +545,48 @@ def stop_procs(procs: list[subprocess.Popen]) -> None:
             p.kill()
 
 
-def run_singbox_suite(
-    singbox_bin: str,
-    td: str,
-    cert_path: str,
-    key_path: str,
-    http_port: int,
-    mb: int,
-    tls_diag: dict[str, dict[str, float]],
-    pool,
-    harness_pids: dict[str, int],
-    selected_protocols: set[str] | None = None,
-) -> dict[str, dict[str, float]]:
-    sb_srv_cfg = os.path.join(td, "sb_server.json")
-    with open(sb_srv_cfg, "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "log": {"level": "error"},
-                "inbounds": [
-                    {
-                        "type": "shadowsocks",
-                        "tag": "ss-aes",
-                        "listen": "127.0.0.1",
-                        "listen_port": 38002,
-                        "method": "aes-256-gcm",
-                        "password": SS_PASS,
-                    },
-                    {
-                        "type": "shadowsocks",
-                        "tag": "ss-chacha",
-                        "listen": "127.0.0.1",
-                        "listen_port": 38003,
-                        "method": "chacha20-ietf-poly1305",
-                        "password": SS_PASS,
-                    },
-                    {
-                        "type": "shadowsocks",
-                        "tag": "ss-2022",
-                        "listen": "127.0.0.1",
-                        "listen_port": 38004,
-                        "method": "2022-blake3-aes-128-gcm",
-                        "password": SS2022_PSK,
-                    },
-                    {
-                        "type": "vless",
-                        "tag": "vless-plain",
-                        "listen": "127.0.0.1",
-                        "listen_port": 38005,
-                        "users": [{"uuid": UUID_STR}],
-                    },
-                    {
-                        "type": "vless",
-                        "tag": "vless-vision",
-                        "listen": "127.0.0.1",
-                        "listen_port": 38006,
-                        "users": [{"uuid": UUID_STR, "flow": "xtls-rprx-vision"}],
-                        "tls": {
-                            "enabled": True,
-                            "server_name": "localhost",
-                            "certificate_path": cert_path,
-                            "key_path": key_path,
-                        },
-                    },
-                    {
-                        "type": "trojan",
-                        "tag": "trojan",
-                        "listen": "127.0.0.1",
-                        "listen_port": 38007,
-                        "users": [{"password": TROJAN_PASS}],
-                        "tls": {
-                            "enabled": True,
-                            "server_name": "localhost",
-                            "certificate_path": cert_path,
-                            "key_path": key_path,
-                        },
-                    },
-                    {
-                        "type": "hysteria2",
-                        "tag": "hy2",
-                        "listen": "127.0.0.1",
-                        "listen_port": 38008,
-                        "users": [{"password": HY2_PASS}],
-                        "tls": {
-                            "enabled": True,
-                            "server_name": "localhost",
-                            "certificate_path": cert_path,
-                            "key_path": key_path,
-                        },
-                    },
-                    {
-                        "type": "snell",
-                        "tag": "snell-v6",
-                        "listen": "127.0.0.1",
-                        "listen_port": 38009,
-                        "version": 6,
-                        "psk": SNELL_PSK,
-                        "mode": "default",
-                    },
-                ],
-                "outbounds": [{"type": "direct", "tag": "direct"}],
-            },
-            f,
-        )
+def build_honk_client_protocols(server_host: str, base_port: int) -> list[tuple[str, int, str]]:
+    ss_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
+    ss_chacha_b64 = base64.b64encode(f"chacha20-ietf-poly1305:{SS_PASS}".encode()).decode()
+    ss2022_b64 = base64.b64encode(f"2022-blake3-aes-128-gcm:{SS2022_PSK}".encode()).decode()
+    return [
+        ("ss-aes256", 29002, f"ss://{ss_b64}@{server_host}:{base_port + 2}#win-ss"),
+        ("ss-chacha20", 29003, f"ss://{ss_chacha_b64}@{server_host}:{base_port + 3}#win-ss-chacha"),
+        ("ss-2022", 29004, f"ss://{ss2022_b64}@{server_host}:{base_port + 4}#win-ss2022"),
+        ("vless-plain", 29005, f"vless://{UUID_STR}@{server_host}:{base_port + 5}?security=none#win-vless-plain"),
+        (
+            "vless-tls-vision",
+            29006,
+            f"vless://{UUID_STR}@{server_host}:{base_port + 6}?security=tls&sni=localhost&allowInsecure=1&flow=xtls-rprx-vision#win-vision",
+        ),
+        (
+            "trojan-tls",
+            29007,
+            f"trojan://{TROJAN_PASS}@{server_host}:{base_port + 7}?sni=localhost&allowInsecure=1#win-trojan",
+        ),
+        (
+            "hysteria2",
+            29008,
+            f"hysteria2://{HY2_PASS}@{server_host}:{base_port + 8}?sni=localhost&insecure=1#win-hy2",
+        ),
+        (
+            "snell-v6",
+            29009,
+            f"snell://{SNELL_PSK}@{server_host}:{base_port + 9}?version=6&mode=default#win-snell-v6",
+        ),
+    ]
 
-    sb_outbounds = [
+
+def build_singbox_outbounds(server_host: str, base_port: int) -> list[tuple[str, int, dict]]:
+    return [
         (
             "ss-aes256",
             39002,
             {
                 "type": "shadowsocks",
                 "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": 38002,
+                "server": server_host,
+                "server_port": base_port + 2,
                 "method": "aes-256-gcm",
                 "password": SS_PASS,
             },
@@ -667,8 +597,8 @@ def run_singbox_suite(
             {
                 "type": "shadowsocks",
                 "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": 38003,
+                "server": server_host,
+                "server_port": base_port + 3,
                 "method": "chacha20-ietf-poly1305",
                 "password": SS_PASS,
             },
@@ -679,8 +609,8 @@ def run_singbox_suite(
             {
                 "type": "shadowsocks",
                 "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": 38004,
+                "server": server_host,
+                "server_port": base_port + 4,
                 "method": "2022-blake3-aes-128-gcm",
                 "password": SS2022_PSK,
             },
@@ -691,8 +621,8 @@ def run_singbox_suite(
             {
                 "type": "vless",
                 "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": 38005,
+                "server": server_host,
+                "server_port": base_port + 5,
                 "uuid": UUID_STR,
             },
         ),
@@ -702,8 +632,8 @@ def run_singbox_suite(
             {
                 "type": "vless",
                 "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": 38006,
+                "server": server_host,
+                "server_port": base_port + 6,
                 "uuid": UUID_STR,
                 "flow": "xtls-rprx-vision",
                 "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
@@ -715,8 +645,8 @@ def run_singbox_suite(
             {
                 "type": "trojan",
                 "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": 38007,
+                "server": server_host,
+                "server_port": base_port + 7,
                 "password": TROJAN_PASS,
                 "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
             },
@@ -727,8 +657,8 @@ def run_singbox_suite(
             {
                 "type": "hysteria2",
                 "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": 38008,
+                "server": server_host,
+                "server_port": base_port + 8,
                 "password": HY2_PASS,
                 "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
             },
@@ -739,8 +669,8 @@ def run_singbox_suite(
             {
                 "type": "snell",
                 "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": 38009,
+                "server": server_host,
+                "server_port": base_port + 9,
                 "version": 6,
                 "psk": SNELL_PSK,
                 "mode": "default",
@@ -748,66 +678,224 @@ def run_singbox_suite(
         ),
     ]
 
-    results: dict[str, dict[str, float]] = {}
+
+def write_honk_client_config(path: str, cport: int, uri: str) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(
+            f"""global {{
+    log_level: warn
+}}
+node {{
+    target_node: '{uri}'
+}}
+inbound {{
+    local_in {{
+        type: 'mixed'
+        listen: '127.0.0.1:{cport}'
+    }}
+}}
+routing {{
+    domain(suffix: blocked.invalid) -> block
+    fallback: target_node
+}}
+"""
+        )
+
+
+def run_shared_client_suite(
+    honk_bin: str,
+    singbox_bin: str,
+    td: str,
+    cert_path: str,
+    key_path: str,
+    http_port: int,
+    mb: int,
+    pool,
+    harness_pids: dict[str, int],
+    selected_protocols: set[str] | None = None,
+    external_server_host: str = "",
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
+    """Compare `honk.exe` and `sing-box.exe` strictly as Windows clients against the same server."""
+    honk_results: dict[str, dict[str, float]] = {}
+    sb_results: dict[str, dict[str, float]] = {}
     procs: list[subprocess.Popen] = []
-    try:
+
+    if external_server_host:
+        server_host = external_server_host
+        base_port = 28000
+    else:
+        server_host = "127.0.0.1"
+        base_port = 38000
+        sb_srv_cfg = os.path.join(td, "sb_server.json")
+        with open(sb_srv_cfg, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "log": {"level": "error"},
+                    "inbounds": [
+                        {
+                            "type": "shadowsocks",
+                            "tag": "ss-aes",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38002,
+                            "method": "aes-256-gcm",
+                            "password": SS_PASS,
+                        },
+                        {
+                            "type": "shadowsocks",
+                            "tag": "ss-chacha",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38003,
+                            "method": "chacha20-ietf-poly1305",
+                            "password": SS_PASS,
+                        },
+                        {
+                            "type": "shadowsocks",
+                            "tag": "ss-2022",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38004,
+                            "method": "2022-blake3-aes-128-gcm",
+                            "password": SS2022_PSK,
+                        },
+                        {
+                            "type": "vless",
+                            "tag": "vless-plain",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38005,
+                            "users": [{"uuid": UUID_STR}],
+                        },
+                        {
+                            "type": "vless",
+                            "tag": "vless-vision",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38006,
+                            "users": [{"uuid": UUID_STR, "flow": "xtls-rprx-vision"}],
+                            "tls": {
+                                "enabled": True,
+                                "server_name": "localhost",
+                                "certificate_path": cert_path,
+                                "key_path": key_path,
+                            },
+                        },
+                        {
+                            "type": "trojan",
+                            "tag": "trojan",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38007,
+                            "users": [{"password": TROJAN_PASS}],
+                            "tls": {
+                                "enabled": True,
+                                "server_name": "localhost",
+                                "certificate_path": cert_path,
+                                "key_path": key_path,
+                            },
+                        },
+                        {
+                            "type": "hysteria2",
+                            "tag": "hy2",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38008,
+                            "users": [{"password": HY2_PASS}],
+                            "tls": {
+                                "enabled": True,
+                                "server_name": "localhost",
+                                "certificate_path": cert_path,
+                                "key_path": key_path,
+                            },
+                        },
+                        {
+                            "type": "snell",
+                            "tag": "snell-v6",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38009,
+                            "version": 6,
+                            "psk": SNELL_PSK,
+                            "mode": "default",
+                        },
+                    ],
+                    "outbounds": [{"type": "direct", "tag": "direct"}],
+                },
+                f,
+            )
         procs.append(subprocess.Popen([singbox_bin, "run", "--disable-color", "-c", sb_srv_cfg]))
         for p in [38002, 38003, 38004, 38005, 38006, 38007, 38009]:
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
-        sb_tls_ports = {
-            k: v
-            for k, v in {"vless-tls-vision": 38006, "trojan-tls": 38007}.items()
-            if selected_protocols is None or k in selected_protocols
-        }
-        tls_diag["sing-box"] = print_tls_accept("sing-box", sb_tls_ports, procs[0].pid) if sb_tls_ports else {}
-        if selected_protocols is None or "vless-plain" in selected_protocols:
-            tls_diag["sing-box"]["vless-plain-eager"] = vless_plain_eager_p50(38005, http_port)
-            print(
-                f"[win-diag][sing-box] vless-plain eager request p50={tls_diag['sing-box']['vless-plain-eager']:.2f} ms",
-                flush=True,
-            )
 
-        active_sb_outbounds = [
-            item for item in sb_outbounds if selected_protocols is None or item[0] in selected_protocols
+    try:
+        server_pids = {"server": procs[0].pid} if procs else {}
+        hk_items = [
+            item
+            for item in build_honk_client_protocols(server_host, base_port)
+            if selected_protocols is None or item[0] in selected_protocols
         ]
-        for name, cport, out_cfg in active_sb_outbounds:
-            ccfg = os.path.join(td, f"sb_client_{name}.json")
-            with open(ccfg, "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "log": {"level": "error"},
-                        "inbounds": [
-                            {
-                                "type": "mixed",
-                                "tag": "mixed-in",
-                                "listen": "127.0.0.1",
-                                "listen_port": cport,
-                            }
-                        ],
-                        "outbounds": [out_cfg],
-                        "route": {"final": "proxy"},
-                    },
-                    f,
-                )
-            cproc = subprocess.Popen([singbox_bin, "run", "--disable-color", "-c", ccfg])
+        for name, cport, uri in hk_items:
+            ccfg = os.path.join(td, f"honk_shared_client_{name}.dae")
+            write_honk_client_config(ccfg, cport, uri)
+            cproc = subprocess.Popen([honk_bin, "--config", ccfg])
             try:
                 wait_port(cport, timeout=15.0)
                 res = bench_protocol(
-                    cport, http_port, mb, cpu_pids={"client": cproc.pid, "server": procs[0].pid, **harness_pids},
+                    cport,
+                    http_port,
+                    mb,
+                    cpu_pids={"client": cproc.pid, **server_pids, **harness_pids},
                     pool=pool,
                 )
-                results[name] = res
-                print_par4_cpu("sing-box", name, res)
+                honk_results[name] = res
+                print_par4_cpu("honk-client", name, res)
                 print(
-                    f"[win-bench][sing-box] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms, connect p50={res['connect_p50_ms']:.2f} ms",
+                    f"[win-bench][honk-client] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms, connect p50={res['connect_p50_ms']:.2f} ms",
                     flush=True,
                 )
             finally:
                 stop_procs([cproc])
+
+        if singbox_bin:
+            sb_items = [
+                item
+                for item in build_singbox_outbounds(server_host, base_port)
+                if selected_protocols is None or item[0] in selected_protocols
+            ]
+            for name, cport, out_cfg in sb_items:
+                ccfg = os.path.join(td, f"sb_shared_client_{name}.json")
+                with open(ccfg, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "log": {"level": "error"},
+                            "inbounds": [
+                                {
+                                    "type": "mixed",
+                                    "tag": "mixed-in",
+                                    "listen": "127.0.0.1",
+                                    "listen_port": cport,
+                                }
+                            ],
+                            "outbounds": [out_cfg],
+                            "route": {"final": "proxy"},
+                        },
+                        f,
+                    )
+                cproc = subprocess.Popen([singbox_bin, "run", "--disable-color", "-c", ccfg])
+                try:
+                    wait_port(cport, timeout=15.0)
+                    res = bench_protocol(
+                        cport,
+                        http_port,
+                        mb,
+                        cpu_pids={"client": cproc.pid, **server_pids, **harness_pids},
+                        pool=pool,
+                    )
+                    sb_results[name] = res
+                    print_par4_cpu("sing-box-client", name, res)
+                    print(
+                        f"[win-bench][sing-box-client] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms, connect p50={res['connect_p50_ms']:.2f} ms",
+                        flush=True,
+                    )
+                finally:
+                    stop_procs([cproc])
     finally:
         stop_procs(procs)
-    return results
+    return honk_results, sb_results
 
 
 def render_markdown(report: dict) -> str:
@@ -838,9 +926,10 @@ def render_markdown(report: dict) -> str:
     for item in report["functional"]:
         lines.append(f"| `{item['case']}` | **{item['status']}** | {item['detail']} |")
 
+    backend_desc = report.get("server_backend", "shared backend")
     lines += [
         "",
-        "### 2. End-to-End Speed Comparison (`honk.exe↔honk.exe` vs `sing-box.exe↔sing-box.exe`)",
+        f"### 2. Windows Client Speed Comparison (`honk.exe` vs `sing-box.exe` client, `{backend_desc}`)",
         "",
         f"1-Stream and 4-Stream are each the median of {STREAM_RUNS} runs, with their min–max in parentheses.",
         "",
@@ -866,23 +955,19 @@ def render_markdown(report: dict) -> str:
 
     lines += [
         "",
-        "### 3. Latency Breakdown (sequential p50)",
+        "### 3. Client Latency Breakdown (sequential p50)",
         "",
-        "`connect` = SOCKS5 CONNECT to reply (client dial + server accept); `server TLS` = Python TLS client to the server port.",
+        "`connect` = SOCKS5 CONNECT to reply; `total` = SOCKS5 request end-to-end latency.",
         "",
-        "| Protocol | connect (`honk` / `sb`) | total (`honk` / `sb`) | server TLS (`honk` / `sb`) |",
-        "| :--- | ---: | ---: | ---: |",
+        "| Protocol | connect (`honk` / `sb`) | total (`honk` / `sb`) |",
+        "| :--- | ---: | ---: |",
     ]
-    diag = report.get("tls_accept_p50_ms", {})
     for name, hk in report["honk"].items():
         sb = sb_map.get(name, {})
-        tls_hk = diag.get("honk", {}).get(name)
-        tls_sb = diag.get("sing-box", {}).get(name)
-        tls_cell = f"{tls_hk:.2f} / {tls_sb:.2f} ms" if tls_hk is not None and tls_sb is not None else "-"
         sb_connect = f"{sb['connect_p50_ms']:.2f}" if sb else "-"
         sb_total = f"{sb['p50_ms']:.2f}" if sb else "-"
         lines.append(
-            f"| `{name}` | {hk['connect_p50_ms']:.2f} / {sb_connect} ms | {hk['p50_ms']:.2f} / {sb_total} ms | {tls_cell} |"
+            f"| `{name}` | {hk['connect_p50_ms']:.2f} / {sb_connect} ms | {hk['p50_ms']:.2f} / {sb_total} ms |"
         )
     return "\n".join(lines) + "\n"
 
@@ -932,6 +1017,12 @@ def main() -> int:
     ap.add_argument("--md-out", default="", help="Optional Markdown summary output path")
     ap.add_argument("--json-out", default="", help="Optional JSON report output path")
     ap.add_argument("--protocols", default="", help="Comma-separated protocol filter (empty = all)")
+    ap.add_argument(
+        "--server-host",
+        default="",
+        help="Optional external Linux server host IP; bypasses starting local servers for speed compare",
+    )
+    ap.add_argument("--target-port", type=int, default=0, help="Optional external HTTP target port")
     args = ap.parse_args()
     selected_protocols = parse_protocols(args.protocols)
     if selected_protocols == set():
@@ -942,16 +1033,20 @@ def main() -> int:
                 f.write(note)
         return 0
 
-    port_queue = multiprocessing.Queue()
-    target_proc = multiprocessing.Process(target=serve_target, args=(port_queue,), daemon=True)
-    target_proc.start()
-    http_port = port_queue.get(timeout=30)
-    harness_pids = {"target": target_proc.pid, "harness": os.getpid()}
+    if args.target_port:
+        http_port = args.target_port
+        target_proc = None
+        harness_pids = {"harness": os.getpid()}
+    else:
+        port_queue = multiprocessing.Queue()
+        target_proc = multiprocessing.Process(target=serve_target, args=(port_queue,), daemon=True)
+        target_proc.start()
+        http_port = port_queue.get(timeout=30)
+        harness_pids = {"target": target_proc.pid, "harness": os.getpid()}
     pool = multiprocessing.Pool(4)
 
     functional: list[dict[str, str]] = []
     honk_bench: dict[str, dict[str, float]] = {}
-    tls_diag: dict[str, dict[str, float]] = {}
 
     with tempfile.TemporaryDirectory(prefix="honk-win-e2e-") as td:
         cert_path, key_path = gen_self_signed_cert(td)
@@ -1059,62 +1154,66 @@ routing {{
         if not protocols:
             raise RuntimeError("No protocols selected by --protocols")
 
-        srv_procs: list[subprocess.Popen] = []
-        try:
-            # Logs each server TLS handshake timeline (honk_inbound::tls_trace).
-            srv_env = {**os.environ, "RUST_LOG": "info,honk_inbound::tls_trace=debug"}
-            srv_procs.append(subprocess.Popen([args.honk_bin, "--config", server_cfg], env=srv_env))
-            for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
-                wait_port(p, timeout=15.0)
-            time.sleep(0.3)
-            honk_tls_ports = {
-                k: v
-                for k, v in {"vless-tls-vision": 28006, "trojan-tls": 28007}.items()
-                if selected_protocols is None or k in selected_protocols
-            }
-            tls_diag["honk"] = print_tls_accept("honk", honk_tls_ports, srv_procs[0].pid) if honk_tls_ports else {}
-            if selected_protocols is None or "vless-plain" in selected_protocols:
-                tls_diag["honk"]["vless-plain-eager"] = vless_plain_eager_p50(28005, http_port)
-                print(
-                    f"[win-diag][honk] vless-plain eager request p50={tls_diag['honk']['vless-plain-eager']:.2f} ms",
-                    flush=True,
-                )
+        if not args.server_host:
+            srv_procs: list[subprocess.Popen] = []
+            try:
+                srv_env = {**os.environ, "RUST_LOG": "warn"}
+                srv_procs.append(subprocess.Popen([args.honk_bin, "--config", server_cfg], env=srv_env))
+                for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
+                    wait_port(p, timeout=15.0)
+                time.sleep(0.3)
 
-            # 1. Mixed HTTP + SOCKS5 direct smoke
-            raw = http_get_via_http_proxy(28001, http_port, "/ping")
-            assert b"pong-win-smoke" in raw, f"mixed-http failed: {raw!r}"
-            functional.append({"case": "mixed-http", "status": "PASS", "detail": "HTTP proxy verified"})
-            print("[win-e2e] PASS mixed-http", flush=True)
+                raw = http_get_via_http_proxy(28001, http_port, "/ping")
+                assert b"pong-win-smoke" in raw, f"mixed-http failed: {raw!r}"
+                functional.append({"case": "mixed-http", "status": "PASS", "detail": "HTTP proxy verified"})
+                print("[win-e2e] PASS mixed-http", flush=True)
 
-            body = http_get_via_socks5(28001, http_port, "/verify64k")
-            assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256
-            functional.append({"case": "mixed-socks5", "status": "PASS", "detail": "64 KiB SHA-256 verified"})
-            print("[win-e2e] PASS mixed-socks5", flush=True)
+                body = http_get_via_socks5(28001, http_port, "/verify64k")
+                assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256
+                functional.append({"case": "mixed-socks5", "status": "PASS", "detail": "64 KiB SHA-256 verified"})
+                print("[win-e2e] PASS mixed-socks5", flush=True)
 
-            # 2. Multi-protocol Windows client -> server E2E + throughput bench
-            block_checked = False
-            for name, cport, uri in protocols:
-                ccfg = os.path.join(td, f"client_{name}.dae")
-                with open(ccfg, "w", encoding="utf-8") as f:
-                    f.write(
-                        f"""global {{
-    log_level: warn
-}}
-node {{
-    target_node: '{uri}'
-}}
-inbound {{
-    local_in {{
-        type: 'mixed'
-        listen: '127.0.0.1:{cport}'
-    }}
-}}
-routing {{
-    domain(suffix: blocked.invalid) -> block
-    fallback: target_node
-}}
-"""
-                    )
+                block_checked = False
+                for name, cport, uri in protocols:
+                    ccfg = os.path.join(td, f"client_{name}.dae")
+                    write_honk_client_config(ccfg, cport, uri)
+                    cproc = subprocess.Popen([args.honk_bin, "--config", ccfg])
+                    try:
+                        wait_port(cport, timeout=15.0)
+                        body = http_get_via_socks5(cport, http_port, "/verify64k")
+                        assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, f"{name} SHA-256 mismatch"
+                        functional.append({"case": name, "status": "PASS", "detail": "64 KiB SHA-256 verified"})
+                        print(f"[win-e2e] PASS {name}", flush=True)
+
+                        if not block_checked:
+                            raw = http_get_via_http_proxy(cport, http_port, "/ping", host="sub.blocked.invalid:80")
+                            assert b"200 OK" not in raw, f"blocked.invalid was not rejected: {raw!r}"
+                            functional.append(
+                                {"case": "routing-block", "status": "PASS", "detail": "blocked.invalid rejected"}
+                            )
+                            print("[win-e2e] PASS routing-block", flush=True)
+                            block_checked = True
+
+                        if not args.sing_box:
+                            res = bench_protocol(
+                                cport,
+                                http_port,
+                                args.bytes_mb,
+                                cpu_pids={"client": cproc.pid, "server": srv_procs[0].pid, **harness_pids},
+                                pool=pool,
+                            )
+                            honk_bench[name] = res
+                            print_par4_cpu("honk-client", name, res)
+                    finally:
+                        stop_procs([cproc])
+            finally:
+                stop_procs(srv_procs)
+        else:
+            for name, cport, uri in build_honk_client_protocols(args.server_host, 28000):
+                if selected_protocols is not None and name not in selected_protocols:
+                    continue
+                ccfg = os.path.join(td, f"ext_client_{name}.dae")
+                write_honk_client_config(ccfg, cport, uri)
                 cproc = subprocess.Popen([args.honk_bin, "--config", ccfg])
                 try:
                     wait_port(cport, timeout=15.0)
@@ -1122,58 +1221,36 @@ routing {{
                     assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, f"{name} SHA-256 mismatch"
                     functional.append({"case": name, "status": "PASS", "detail": "64 KiB SHA-256 verified"})
                     print(f"[win-e2e] PASS {name}", flush=True)
-
-                    if not block_checked:
-                        raw = http_get_via_http_proxy(cport, http_port, "/ping", host="sub.blocked.invalid:80")
-                        assert b"200 OK" not in raw, f"blocked.invalid was not rejected: {raw!r}"
-                        functional.append(
-                            {"case": "routing-block", "status": "PASS", "detail": "blocked.invalid rejected"}
-                        )
-                        print("[win-e2e] PASS routing-block", flush=True)
-                        block_checked = True
-
-                    res = bench_protocol(
-                        cport,
-                        http_port,
-                        args.bytes_mb,
-                        cpu_pids={"client": cproc.pid, "server": srv_procs[0].pid, **harness_pids},
-                        pool=pool,
-                    )
-                    honk_bench[name] = res
-                    print_par4_cpu("honk", name, res)
-                    print(
-                        f"[win-bench][honk] {name}: 1s={res['single_mbs']:.1f} MB/s, 4s={res['par4_mbs']:.1f} MB/s, p50={res['p50_ms']:.2f} ms, connect p50={res['connect_p50_ms']:.2f} ms",
-                        flush=True,
-                    )
                 finally:
                     stop_procs([cproc])
-        finally:
-            stop_procs(srv_procs)
 
         sb_bench: dict[str, dict[str, float]] = {}
         sb_size_mib = 0.0
         sb_version = ""
+        server_backend = f"external Linux server ({args.server_host})" if args.server_host else "shared sing-box backend"
         if args.sing_box:
             sb_size_mib = round(os.path.getsize(args.sing_box) / (1024 * 1024), 2)
             out = subprocess.run([args.sing_box, "version"], text=True, capture_output=True, check=False)
             sb_version = out.stdout.splitlines()[0].strip() if out.stdout else ""
-            sb_bench = run_singbox_suite(
+            honk_bench, sb_bench = run_shared_client_suite(
+                args.honk_bin,
                 args.sing_box,
                 td,
                 cert_path,
                 key_path,
                 http_port,
                 args.bytes_mb,
-                tls_diag,
                 pool,
                 harness_pids,
                 selected_protocols,
+                external_server_host=args.server_host,
             )
 
         pool.close()
         pool.join()
-        target_proc.terminate()
-        target_proc.join(timeout=5)
+        if target_proc is not None:
+            target_proc.terminate()
+            target_proc.join(timeout=5)
 
     runner_info = collect_runner_info(sb_bench)
     print(
@@ -1185,12 +1262,12 @@ routing {{
         "honk_size_mib": round(os.path.getsize(args.honk_bin) / (1024 * 1024), 2),
         "singbox_size_mib": sb_size_mib,
         "singbox_version": sb_version,
+        "server_backend": server_backend,
         "runner": runner_info,
         "bytes_mb": args.bytes_mb,
         "functional": functional,
         "honk": honk_bench,
         "singbox": sb_bench,
-        "tls_accept_p50_ms": tls_diag,
     }
     md = render_markdown(report)
     print("\n" + md, flush=True)

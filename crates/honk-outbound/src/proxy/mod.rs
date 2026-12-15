@@ -181,10 +181,6 @@ impl<S, T> RuntimeOwnedIo<S, T> {
             _owner: owner,
         }
     }
-
-    pub(crate) fn into_parts(self) -> (S, T) {
-        (self.inner, self._owner)
-    }
 }
 
 impl<S, T> std::fmt::Debug for RuntimeOwnedIo<S, T> {

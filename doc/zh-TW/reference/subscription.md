@@ -262,7 +262,7 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 
 完整設定或 provider 正文必須包含頂層 `proxies` 序列。缺少受支援的 `type`、伺服器位址、有效非零埠或必需憑據的條目，honk 會略過。埠可以是整數，也可以是數字字串。JSON 用原生解碼，支援顯示名稱裡的 UTF-16 代理對跳脫。
 
-可接受的 `type` 有 `socks5`、`ss`/`shadowsocks`、`trojan`、`vmess`、`vless`、`hysteria2`/`hysteria`、`tuic`、`juicity` 和 `anytls`。無關的用戶端中繼資料，honk 會忽略；不支援的傳輸方式、代理外掛，以及相互矛盾的安全設定，也不會被悄悄替換。
+可接受的 `type` 有 `socks5`、`ss`/`shadowsocks`、`trojan`、`vmess`、`vless`、`hysteria2`/`hysteria`、`tuic` 和 `anytls`。無關的用戶端中繼資料，honk 會忽略；不支援的傳輸方式、代理外掛，以及相互矛盾的安全設定，也不會被悄悄替換。
 
 #### 通用代理欄位
 
@@ -275,7 +275,7 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | `cipher` | `encryption` | 可選加密演算法；VLESS 的欄位優先順序見下文。 |
 | `plugin`, `plugin-opts`, `plugin_opts` | `plugin`, `plugin_opts` | 僅 Shadowsocks 支援匯入 `simple-obfs`（`obfs` / `obfs-local` / `simple-obfs`，字串或對映型別，含 `http`/`tls` 模式及可選 `host`）；其他外掛或格式錯誤的選項會在釋出節點前略過。 |
 | `network` | `transport` 或封包網路 capability | Trojan/VMess/VLESS 用流傳輸，可取 `tcp`、`ws`、`grpc`、`xhttp`；AnyTLS 用封包網路 capability。 |
-| `tls` | `tls` | 可選 bool。Trojan、AnyTLS、Hysteria2、TUIC 和 Juicity 預設啟用 TLS，明確關閉會被拒絕。 |
+| `tls` | `tls` | 可選 bool。Trojan、AnyTLS、Hysteria2 和 TUIC 預設啟用 TLS，明確關閉會被拒絕。 |
 | `servername`、`server-name`、`sni` | `sni` | 空值或純空白名稱視為未指定；非空別名必須逐位元組一致。 |
 | `skip-cert-verify`、`skip_cert_verify`、`insecure` | `skip_cert_verify` | 須使用原生布林值；已提供的別名必須一致。 |
 | `fingerprint`、`pin-sha256`、`pin_sha256` | `tls_pin_sha256` | 葉憑證 SHA-256 固定值，十六進位，忽略冒號和空白；它取代 PKI 與主機名稱驗證。所有 TLS 協定都會匯入 Clash 的 `fingerprint`，不帶 TLS 的協定則略過該條目。已提供的別名必須一致。 |
@@ -291,21 +291,18 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | --- | --- |
 | Hysteria2 | `password`/`auth`，以及 `obfs: salamander` 與 `obfs-password`。支援上傳/下載頻寬、`ports`/`mport`/`port-hopping`/`port_hopping` 跳躍埠範圍、`hop-interval`/`mhop`、接收視窗、MTU 與 MTU 探索設定。 |
 | TUIC | UUID 與密碼、壅塞控制、ALPN、接收視窗、MTU 與路徑 MTU 探索。 |
-| Juicity | UUID 與密碼、MTU 與路徑 MTU 探索。 |
 | AnyTLS | `idle-session-check-interval`、`idle-session-timeout`、`min-idle-session`。 |
 | VMess | `udp-over-tcp` 與 `udp_over_tcp` 都接受布林值或物件。`true` 或 `{enabled: true, version: 2}` 會啟用 UoT v2，版本可省略或設為 `0`、`2`。啟用其他封包編碼、逐包位址封裝或多工會使條目遭拒。 |
 
-Hysteria2、TUIC 和 Juicity 接受 `disable-mtu-discovery`、`disable_mtu_discovery`、`disable-path-mtu-discovery`、`disable_path_mtu_discovery` 和 `disablePathMTUDiscovery`。設為 `true` 即可停用路徑 MTU 探索。Clash 會忽略 `null`，其餘已設定的別名須使用相同的布林值。其他協定若帶有生效的值，該項目會以 `unsupported-subscription-entry` 遭拒。`false`、`null`、`0` 和 `""` 等未生效的值會被忽略。
+Hysteria2 和 TUIC 接受 `disable-mtu-discovery`、`disable_mtu_discovery`、`disable-path-mtu-discovery`、`disable_path_mtu_discovery` 和 `disablePathMTUDiscovery`。設為 `true` 即可停用路徑 MTU 探索。Clash 會忽略 `null`，其餘已設定的別名須使用相同的布林值。其他協定若帶有生效的值，該項目會以 `unsupported-subscription-entry` 遭拒。`false`、`null`、`0` 和 `""` 等未生效的值會被忽略。
 
 明確關閉的 feature block 按停用處理，honk 不會把它當成已啟用的不支援的 feature。VMess 單獨設定 `udp: true` 時仍只啟用 TCP。即使已啟用 UoT v2，`udp: false` 仍會停用 UDP。節點模型保留不了明確 UDP 限制時，honk 拒絕匯入。
 
 啟用 VMess UoT 時，非零 `alterId`（別名為 `alter_id`、`alter-id`）或 UoT 物件中生效的未知選項，會使該項目以 `unsupported-subscription-entry` 略過。非整數 `version`（包括字串 `"2"`）會得到 `malformed-subscription-entry`。停用 UoT 時，帶有舊版 `alterId` 的 Clash 項目仍可匯入為純 TCP 節點。v2rayN JSON 匯入器仍會忽略 `aid`。
 
-TUIC 允許省略密碼或使用空密碼。Hysteria2 和 Juicity 接受與執行時固定選擇一致的 `h3` ALPN。
+TUIC 允許省略密碼或使用空密碼。Hysteria2 接受與執行時固定選擇一致的 `h3` ALPN。
 
 Hysteria2 埠跳躍別名按 `ports`、`mport`、`port-hopping`、`port_hopping` 的順序解析。null、空字串或純空白文字，以及空陣列不提供宣告。已提供的字串、有限數字或陣列會把範圍分隔符 `:` 正規化為 `-`，再按標準的非零埠集合比較，因此 `["4000:5000", 6000]` 與 `6000,4000-5000` 或相鄰區間這類等價寫法會視為一致，並保留第一個非空別名的正規化寫法。範圍衝突，或者任意別名無效、正規化後為空或包含重複埠時，即使同時存在有效別名，條目也會被拒絕。
-
-Juicity 的流接收視窗和連線接收視窗初始都是 8 MiB，自適應流控可以分別把它們調高到最多 32 MiB。匯入時的初始視窗欄位接受缺失、`0` 或 `8388608`，其他覆寫值拒絕。
 
 AnyTLS 按 `anytls-network`、適用的 `network`、`udp` 的順序，一次性解析封包 capability 宣告。空字串或 null 不提供網路宣告。網路字串用逗號分隔 `tcp` 和 `udp`。別名按是否允許 UDP 比較，所以 `udp` 與 `tcp,udp` 一致，`tcp` 與 `udp: true` 衝突。即使已有有效別名，`quic` 這類未知值仍會讓條目被拒絕。等價的宣告保留第一個明確網路欄位的寫法；只給布林值時，才產生 `tcp` 或 `tcp,udp`。
 
@@ -393,12 +390,12 @@ SIP008 和 sing-box 正文可以是 JSON，也可以是等價的 YAML。SIP008 �
 
 sing-box 設定從 `outbounds` 匯入受支援的條目：
 
-- 代理節點：Shadowsocks、SOCKS5、VMess、VLESS、Trojan、Hysteria2、TUIC、Juicity、AnyTLS、Snell。
+- 代理節點：Shadowsocks、SOCKS5、VMess、VLESS、Trojan、Hysteria2、TUIC、AnyTLS、Snell。
 - 結構性條目，不屬於代理節點：`selector`、`urltest`、`direct`、`block`、`dns`。
 
 TLS/SNI、REALITY、WebSocket/gRPC 升級 header、VLESS 封包選項，以及受支援的協定調優，都會經過共用的節點建構器正規化。`Host` 以外的升級 header 同樣包括在內。
 
-沒設定 `tls` 或 `tls.enabled` 時，sing-box 的 TLS 處於關閉狀態，所以沒有 `tls.enabled: true` 的 Trojan、Hysteria2、TUIC、Juicity 和 AnyTLS 條目，honk 會略過。
+沒設定 `tls` 或 `tls.enabled` 時，sing-box 的 TLS 處於關閉狀態，所以沒有 `tls.enabled: true` 的 Trojan、Hysteria2、TUIC 和 AnyTLS 條目，honk 會略過。
 
 | 來源特有情況 | 匯入行為 |
 | --- | --- |
@@ -407,7 +404,7 @@ TLS/SNI、REALITY、WebSocket/gRPC 升級 header、VLESS 封包選項，以及�
 | VLESS 未啟用 H2MUX/UoT 封裝，且沒有明確 `packet_encoding` 選擇其他路徑 | 使用 Single XUDP 並允許 UDP。這是 sing-box 匯入的預設值，不是 Auto 的全域意義。 |
 | gRPC 服務名為空或省略 | 保留 sing-box 的空服務名，不使用 honk 的 `GunService` 預設值。 |
 | Hysteria2 提供 `server_ports`，未提供 `server_port` | 以第一個跳躍埠作為名義 endpoint。 |
-| Hysteria2、TUIC 或 Juicity 的 `disable_path_mtu_discovery` / `disable_mtu_discovery` | 選用；提供時任選一個鍵並填入布林值。`true` 會停用路徑 MTU 探索。同時提供兩個鍵（即使值相同），或填入 `null` 等非布林值時，honk 會略過該項目。 |
+| Hysteria2 或 TUIC 的 `disable_path_mtu_discovery` / `disable_mtu_discovery` | 選用；提供時任選一個鍵並填入布林值。`true` 會停用路徑 MTU 探索。同時提供兩個鍵（即使值相同），或填入 `null` 等非布林值時，honk 會略過該項目。 |
 | `tls.ech` | 包含布林值 `enabled`、可選 `config`（單一 `-----BEGIN ECH CONFIGS-----` PEM 字串或行陣列；省略或為空時開啟 DNS 探索）、`config_path` 與 `query_server_name` 的物件。非活躍區塊（`enabled` 缺失、`null` 或 `false`）會被忽略。`tls.enabled: false` 與活躍 `ech.enabled: true` 的組合、活躍的 `config_path`、僅用於探索的 `query_server_name`（靜態 `config` 優先）、非 `ECH CONFIGS`／多區塊／帶標頭行／尾部多餘內容的 PEM、無效的 Base64/RFC 9849 酬載以及未知的活躍 ECH 子欄位都會以 `malformed-subscription-entry` 略過該條目。 |
 | 節點級 uTLS 指紋提示 | 不覆寫 honk 的行程級 TLS 選擇。 |
 
@@ -429,7 +426,7 @@ TLS/SNI、REALITY、WebSocket/gRPC 升級 header、VLESS 封包選項，以及�
 
 允許為空的可選記錄憑據會逐位元組保留空字串和帶引號的空白，包括 SOCKS 使用者名稱和密碼、Hysteria2 認證值、TUIC 密碼。明確空值仍優先於位置參數；要求非空憑據的協定仍然拒絕空值。
 
-`hysteria2`、`tuic` 和 `juicity` 文字記錄接受 [Clash 的五個 MTU 探索別名](#協定專屬選項)，參數名稱與值均不區分大小寫。`1`、`true`、`yes`、`on` 會停用探索，`0`、`false`、`no`、`off` 則維持啟用。任一值為空或無效，或重複設定的值轉換後不一致時，honk 會略過該筆記錄。
+`hysteria2` 和 `tuic` 文字記錄接受 [Clash 的五個 MTU 探索別名](#協定專屬選項)，參數名稱與值均不區分大小寫。`1`、`true`、`yes`、`on` 會停用探索，`0`、`false`、`no`、`off` 則維持啟用。任一值為空或無效，或重複設定的值轉換後不一致時，honk 會略過該筆記錄。
 
 honk 在賦值前比較記錄裡的 `transport`/`network` 流傳輸宣告；重複 key 也比。空字串和 `tcp` 都表示裸 TCP。宣告衝突或含不支援的傳輸方式時，honk 拒絕該條目。
 

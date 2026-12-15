@@ -59,14 +59,13 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `hy2_port_hopping` / `hy2_hop_interval` / `hy2_hop_interval_max` | string? / u64? / u64? | `null` | Hysteria2 `mport` 埠清單與 `mhop` 跳躍秒數區間（`[hop_interval, hop_interval_max]`）。見 [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval)。 |
 | `hy2_init_stream_recv_window` / `hy2_init_conn_recv_window` | u64? | `null` | Hysteria2 QUIC 接收視窗。見 [`hy2_init_stream_recv_window` / `hy2_init_conn_recv_window`](#hy2_init_stream_recv_window--hy2_init_conn_recv_window)。 |
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 專用的 `quic_disable_mtu_discovery` 相容別名。兩個布林值衝突時，honk 會拒絕該節點。值為 `true` 時輸出兩個鍵。值為 `false` 時，JSON 和 YAML 只輸出值為 `null` 的舊鍵，TOML 省略兩個鍵。 |
-| `quic_disable_mtu_discovery` | bool | `false`（輸出時省略） | 停用 Hysteria2、TUIC 和 Juicity 的 QUIC 路徑 MTU 探索。 |
+| `quic_disable_mtu_discovery` | bool | `false`（輸出時省略） | 停用 Hysteria2 和 TUIC 的 QUIC 路徑 MTU 探索。 |
 | `quic_mtu` | u16? | `null` | 來自 `mtu` 的 QUIC UDP 酬載大小。見 [`quic_mtu`](#quic_mtu)。 |
 | `tls_pin_sha256` | string? | `null` | 來自 `pinSHA256` 或 `pin_sha256` 的葉憑證 SHA-256 pin。見 [`tls_pin_sha256`](#tls_pin_sha256)。 |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC 憑據；扁平欄位須與 `username` / `password` 一致。 |
-| `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` 與逗號分隔的 `alpn`；見 [TUIC 與 Juicity](#tuic-與-juicity)。 |
+| `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` 與逗號分隔的 `alpn`；見 [TUIC](#tuic)。 |
 | `tuic_udp_relay_mode` / `tuic_zero_rtt` / `tuic_heartbeat_interval` | string? / bool / u64? | 省略 | TUIC UDP 中繼模式（`native` 或 `quic` UDP-over-stream）、QUIC 0-RTT early-data 連線與心跳間隔（秒，預設 10 秒）。 |
 | `tuic_init_stream_recv_window` / `tuic_init_conn_recv_window` | u64? | `null` | TUIC QUIC 接收視窗；有效預設值為 8 MiB / 8 MiB，conn 視窗自動增長至最多 32 MiB。 |
-| `juicity_uuid` / `juicity_password` | string? | `null` | Juicity 憑據；扁平欄位須與 `username` / `password` 一致。 |
 | `anytls_password` | string? | `null` | 從連結 userinfo 複製的 AnyTLS secret。 |
 | `anytls_min_idle_session` | usize? | `null` | 來自 `min_idle_session` 的空閒 session 目標下限；有效預設值 `0`，受八條 session 的池上限約束。 |
 | `anytls_idle_session_check_interval` | u64? | `null` | 解析後的 `idle_session_check_interval` 秒數；目前執行時 janitor 週期仍固定為 30 秒。 |
@@ -81,7 +80,7 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 
 一般代理節點必須有非空名稱、有效主機和明確的非零 `port`。`address` 不會補上缺少的連接埠。僅提供 IPv6 位址時，須明確設定 `host`。身分與注入規則完全一致的 `direct`/`block` 內建節點可省略伺服器端點。[鏈式節點](#鏈式節點)必須留空 `host` 和 `address`，並將 `port` 設為 `0`。
 
-URL userinfo 中，Trojan、AnyTLS、VLESS 和 VMess 取 `user:pass` 的密碼部分，沒有冒號時取整個 userinfo。Hysteria2 保留完整的 `user:pass`，TUIC 和 Juicity 讀取 `uuid:password`，SOCKS5 分別保留兩部分。憑據會做百分號解碼，結果必須是有效 UTF-8。secret 中的字面 `:` 或 `@` 須寫成 `%3A` 或 `%40`。
+URL userinfo 中，Trojan、AnyTLS、VLESS 和 VMess 取 `user:pass` 的密碼部分，沒有冒號時取整個 userinfo。Hysteria2 保留完整的 `user:pass`，TUIC 讀取 `uuid:password`，SOCKS5 分別保留兩部分。憑據會做百分號解碼，結果必須是有效 UTF-8。secret 中的字面 `:` 或 `@` 須寫成 `%3A` 或 `%40`。
 
 ### `tls_alpn`
 
@@ -159,7 +158,7 @@ conn 視窗同時是每連線記憶體預算，因此慢消費者最多緩衝約
 
 分享連結裡格式錯誤或超出範圍的 `mtu` 會被忽略，不會使連結被拒絕。
 
-Hysteria2、TUIC 和 Juicity 分享連結依序檢查 `disablePathMTUDiscovery`、`disable_mtu_discovery` 和 `disable-mtu-discovery`。優先採用第一個存在的參數名稱，同名參數取最後一次出現的值。值為 `1` 或 `true` 時停用探索，`true` 不區分 ASCII 大小寫。其他值均視為 `false` 並接受連結，包括空字串及前後帶有空白的 `true`。
+Hysteria2 和 TUIC 分享連結依序檢查 `disablePathMTUDiscovery`、`disable_mtu_discovery` 和 `disable-mtu-discovery`。優先採用第一個存在的參數名稱，同名參數取最後一次出現的值。值為 `1` 或 `true` 時停用探索，`true` 不區分 ASCII 大小寫。其他值均視為 `false` 並接受連結，包括空字串及前後帶有空白的 `true`。
 
 ```dae
 node {
@@ -199,12 +198,11 @@ honk 會在移除不相容欄位前比對以下扁平欄位別名。
 | --- | --- |
 | Hysteria2 | `hy2_auth` / `password`，`hy2_disable_mtu_discovery` / `quic_disable_mtu_discovery` |
 | TUIC | `tuic_uuid` / `username`；`tuic_password` / `password` |
-| Juicity | `juicity_uuid` / `username`；`juicity_password` / `password` |
 | AnyTLS | `password` / `anytls_password` |
 
 缺失或 null 表示未提供。已提供的字串須逐位元組一致，空字串和首尾空格也參與比較。空憑據仍須滿足對應協定的要求。扁平憑據欄位仍須使用字串；數字轉換僅適用於訂閱匯入。
 
-TUIC 和 Juicity 會移除 `hy2_disable_mtu_discovery`。非 QUIC 協定會移除兩個 MTU 探索欄位。即使欄位值為 `false`，`incompatible-node-fields` 警告也會列出移除的布林欄位。
+TUIC 會移除 `hy2_disable_mtu_discovery`。非 QUIC 協定會移除兩個 MTU 探索欄位。即使欄位值為 `false`，`incompatible-node-fields` 警告也會列出移除的布林欄位。
 
 新增 `tls_alpn` 欄位不沿用舊欄位剝離規則；見 [`tls_alpn`](#tls_alpn)。
 
@@ -333,7 +331,6 @@ Auto、native、XUDP、Mux.Cool 與關閉 UDP 的節點 ID 不變。直接選擇
 | `socks5` | — | 是 | 是 | CONNECT 與 UDP ASSOCIATE |
 | `hysteria2` | — | 是 | 是 | QUIC/H3、salamander、brutal/BBR 與埠跳躍 |
 | `tuic` | — | 是 | 是 | QUIC 上的 TUIC v5 |
-| `juicity` | — | 是 | 是 | QUIC 上的 Juicity |
 | `anytls` | — | 是 | 是* | 多路複用 TLS session 與 UoT v2 |
 | `http` | `https` | 是 | 否 | HTTP/1.1 與 HTTP/2 CONNECT |
 | `naive` | `naive+https` | 是 | 可設定 | 複用 H2 CONNECT、Chrome TLS、Variant 1 填充與可選 UoT v2 |
@@ -355,7 +352,7 @@ SOCKS5 UDP ASSOCIATE 為每個用戶端源保持一條控制 TCP 連線和一個
 
 以下支援 UDP 的代理協定實作 UDP 全錐形：一個用戶端源的全部目的地共用一個 association，每個回覆都帶上真實的遠端位址。
 
-- Hysteria2、TUIC、Juicity、SOCKS5，以及 AEAD 與 2022 兩種 Shadowsocks；
+- Hysteria2、TUIC、SOCKS5，以及 AEAD 與 2022 兩種 Shadowsocks；
 - Trojan、AnyTLS，以及啟用 UoT v2 的 VMess；
 - VLESS XUDP/Mux.Cool、UoT v2、H2MUX。
 
@@ -368,7 +365,7 @@ VLESS 原生 UDP 是例外，其流只指定一個目標。這包括明確 `nati
 - 協定回退路徑不由 H2MUX 或 Xray UDP 池承載。未啟用 Vision 的節點裡，`packetEncoding=auto` 在 53 和 443 埠使用已連線的原生 UDP。這類流只指定一個目標，所以這兩個埠無法實作全錐形。Vision 節點和其他埠使用 Single XUDP。設定 `packetEncoding=xudp`，可以在原本走原生路徑的地方明確啟用 Single XUDP。
 - Single XUDP 未設為預設值，原因是測得的效能成本。在 loopback 環境中對 sing-box 1.12.4 使用不限速的 1200 位元組封包時，吞吐約為原生路徑的一半。每 MB 用戶端 CPU 消耗是原生路徑的 1.9–3.3 倍，p99.9 尾延遲也更高。中位數與冷啟動延遲沒有可測量差異。XUDP 還會拒絕超過 7,526 位元組的封包。
 - 當 VLESS 源在不同埠上選了不同路徑時，即使在同一節點上，也會依所選路徑各有一條 association。例如 Xray UDP 池加上 UDP/443 的 `skip`，443 就走協定回退，而不是池。
-- Trojan、Juicity、AnyTLS 與 VMess UoT v2 把一個源的全部目的地放在一條可靠流上。某個目的地停滯會拖慢同流的其他目的地，寫失敗會終止所有目的地。封包 carrier 沒有這個問題，例如 Hysteria2、TUIC、Shadowsocks 和 SOCKS5。
+- Trojan、AnyTLS 與 VMess UoT v2 把一個源的全部目的地放在一條可靠流上。某個目的地停滯會拖慢同流的其他目的地，寫失敗會終止所有目的地。封包 carrier 沒有這個問題，例如 Hysteria2、TUIC、Shadowsocks 和 SOCKS5。
 - 53 埠的流不會在資料路徑裡釋出用戶端回覆的 framing，因此針對 53 埠流的主動回覆要靠主機轉發。
 - 所有用戶端源共用一個行程級的外來回覆 socket 池，每個對端位址一個 socket。上限依 endpoint 容量算，每個 endpoint 對應七個 socket。達到上限後，新的外來對端會淘汰最久未使用的 socket。清理任務會關閉超過一個 NAT 逾時時間未使用的 socket。
 - 一個源最近關閉的 64 個目的地，其回覆會被丟棄，honk 不會把它們當作外來回覆投遞。連線關閉和不可用節點清理都算在內。重新繫結會把目的地移出清單；第 65 次關閉會移除最早的記錄。空閒逾時和傳輸錯誤不加入記錄，因此只要源仍存在，這些對端仍可傳送外來回覆。仍繫結的流不受影響。
@@ -616,24 +613,20 @@ node {
 }
 ```
 
-### TUIC 與 Juicity
+### TUIC
 
-| 協定 | 連結輸入 | 節點欄位 / 行為 |
-| --- | --- | --- |
-| TUIC | `uuid:password` userinfo | 通用 `username` / `password`；供 `tuic_uuid` / `tuic_password` 的 handler 回退使用 |
-| TUIC | `congestion_control` | `cubic`、`new_reno` 或 `bbr`；`bbr` 即 quinn 原有的 BBR 或 BBRv3，由 `HONK_QUIC_BBR` 選擇。省略時為 `cubic`；未知值產生 warning 並回退到 cubic |
-| TUIC | `alpn` | 逗號分隔的 ALPN 覆蓋值；分享連結預設 `tuic`；原始 Clash/Mihomo 匯入使用下述來源預設值 |
-| TUIC | `initStreamReceiveWindow` / `initConnReceiveWindow` | 接收視窗覆蓋值 |
-| Juicity | `uuid:password` userinfo | 通用 `username` / `password`；供 `juicity_uuid` / `juicity_password` 的 handler 回退使用 |
-| Juicity | 協定預設值 | ALPN `h3`、BBR，以及 8 MiB / 8 MiB 的初始接收視窗（共享自適應流控可使其增長） |
-| Juicity | UDP | 每個用戶端源一條 QUIC bi 流承載所有目的地；回覆傳回真實的遠端 peer，取決於伺服器端自身的 UDP socket 與出口策略 |
-| 兩者 | `mtu`、`sni`、insecure 別名、pin、ECH | 共用 QUIC/TLS 參數 |
-| 兩者 | `disablePathMTUDiscovery`（及別名） | 設定 `quic_disable_mtu_discovery`；見 [`quic_mtu`](#quic_mtu)。 |
+| 連結輸入 | 節點欄位 / 行為 |
+| --- | --- |
+| `uuid:password` userinfo | 通用 `username` / `password`；供 `tuic_uuid` / `tuic_password` 的 handler 回退使用 |
+| `congestion_control` | `cubic`、`new_reno` 或 `bbr`；`bbr` 即 quinn 原有的 BBR 或 BBRv3，由 `HONK_QUIC_BBR` 選擇。省略時為 `cubic`；未知值產生 warning 並回退到 cubic |
+| `alpn` | 逗號分隔的 ALPN 覆蓋值；分享連結預設 `tuic`；原始 Clash/Mihomo 匯入使用下述來源預設值 |
+| `initStreamReceiveWindow` / `initConnReceiveWindow` | 接收視窗覆蓋值 |
+| `mtu`、`sni`、insecure 別名、pin、ECH | 共用 QUIC/TLS 參數 |
+| `disablePathMTUDiscovery`（及別名） | 設定 `quic_disable_mtu_discovery`；見 [`quic_mtu`](#quic_mtu)。 |
 
 ```dae
 node {
     tuic: 'tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?congestion_control=bbr&alpn=h3#tuic'
-    juicity: 'juicity://00000000-0000-4000-8000-000000000001:secret@edge.example:443?sni=edge.example#juicity'
 }
 ```
 
@@ -889,7 +882,7 @@ honk 像連線到其他節點一樣連線到入口的伺服器。之後每一跳
 | 入口 | 任意代理節點，依原方式撥號 |
 | 之後各跳，包括出口 | SOCKS5；Shadowsocks；不使用 XHTTP 的 Trojan 與 VMess；不使用 Vision、Encryption、XHTTP 或 TCP 多路複用（`mux=h2mux` 或 Mux.Cool）的 VLESS |
 
-在 TCP 鏈中，Hysteria2、TUIC、Juicity 與 AnyTLS 只能作為入口。VMess 與 VLESS 各跳須啟用 `rprx` 才能撥號。入口之後，一般 TLS 拒絕需要本機 DNS 查詢的 ECH 自動探索。靜態 ECH 設定以及有效 TLS 伺服器名稱為 IP 字面值的情況都無須進行該查詢，REALITY 則採用自己的交握路徑。各跳仍須符合上表的協定條件。
+在 TCP 鏈中，Hysteria2、TUIC 與 AnyTLS 只能作為入口。VMess 與 VLESS 各跳須啟用 `rprx` 才能撥號。入口之後，一般 TLS 拒絕需要本機 DNS 查詢的 ECH 自動探索。靜態 ECH 設定以及有效 TLS 伺服器名稱為 IP 字面值的情況都無須進行該查詢，REALITY 則採用自己的交握路徑。各跳仍須符合上表的協定條件。
 
 鏈式節點沒有自己的伺服器位址、連接埠、憑據或分享連結。dae 宣告和扁平 JSON、YAML、TOML 的 `hops` 清單都依入口到出口的順序參照 2–4 個節點名稱。設定組裝後，從協定 `chain` 和依序解析出的各實體節點 ID 衍生鏈 ID。只更改鏈名，或只更改某一跳的名稱並同步更新參照，都會保留鏈 ID。替換任一跳且使該跳的實體節點 ID 改變（例如更新位址、憑據或協定），或改變各跳 ID 的順序、數量，都會產生新的鏈 ID。兩條鏈的各跳 ID 及順序相同時，設定會以 `duplicate-node-id` 遭拒。
 
@@ -922,7 +915,6 @@ XHTTP 以外，未知查詢 key 會被忽略，因此拼錯 key 名不會報錯�
 | `anytls://` | URL userinfo secret，加 TLS 與池查詢參數 |
 | `hysteria2://` | 上述 Hysteria2 查詢參數對映；也接受 `hysteria://` |
 | `tuic://` | 上述 TUIC userinfo 與 QUIC 調校 |
-| `juicity://` | Juicity userinfo 與共用 QUIC/TLS 查詢參數 |
 | `socks5://` | SOCKS5 userinfo；也接受 `socks4://` 和 `socks4a://`，但仍使用 SOCKS5 協定，因此不能連線僅支援 SOCKS4 的伺服器端 |
 | `http://` / `https://` | HTTP/HTTPS CONNECT 代理（`https://` 預設啟用 TLS），支援 userinfo 與 TLS 參數 |
 | `naive://` / `naive+https://` | NaiveProxy HTTPS/H2 CONNECT 代理，支援 userinfo 與 `insecure_concurrency` 參數 |

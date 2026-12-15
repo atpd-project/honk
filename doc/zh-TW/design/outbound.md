@@ -35,7 +35,7 @@
 | VMess | `proxy/vmess/uot.rs` 準備 UoT 串流，`proxy/vmess/relay.rs` 轉送加密記錄。VMess 與 Trojan 共用 `transport::prepare_transport` 建立底層連線。 |
 | QUIC | `quic/{path_health,flow_control,metrics,endpoint,client,stream,boring}.rs` |
 | AnyTLS | `proxy/anytls/{padding,writer,overflow}.rs` |
-| HTTP / Naive / ShadowTLS / Sudoku | `proxy/http.rs`, `proxy/naive/`, `proxy/shadow_tls/`, `proxy/sudoku_mask/` |
+| HTTP / Naive / ShadowTLS | `proxy/http.rs`, `proxy/naive/`, `proxy/shadow_tls/` |
 | Tailscale / WireGuard | `proxy/tailscale.rs`, `proxy/wireguard.rs`（基於 `honk-tailscale`） |
 | Score 與健康 | `group/score/{evidence,ranking,feedback}.rs`；`alive/{health,urltest}.rs` |
 | Session pool | `session/{maintenance,speculative}.rs` |
@@ -117,7 +117,6 @@ native socket 包在 `PacketTransport` 後面；tunnel 協定在自己的真實 
 | SOCKS5 | 是 | 是 | 是 | `None` | `socks5`、`socks4`、`socks4a` |
 | Hysteria2 | 是 | 否 | 否 | `Quic` | `hysteria2`、`hysteria` |
 | TUIC | 是 | 否 | 否 | `Quic` | `tuic` |
-| Juicity | 是 | 否 | 否 | `Quic` | `juicity` |
 | AnyTLS | `network` 預設或包含 `udp` 時 | 否 | 否 | `AnyTls` | `anytls` |
 | Direct | 是 | 否 | 否 | `None` | 無 |
 | Block | 否 | 否 | 是 | `None` | 無 |
@@ -164,7 +163,6 @@ capability 拒絕，呼叫方可以繼續回退到設定中的冷候選。顯式
 | `hysteria2` | QUIC stream | Hysteria2 QUIC datagram |
 | `anytls` | AnyTLS 邏輯 stream | UoT v2 邏輯 stream |
 | `tuic` | TUIC v5 QUIC stream | QUIC datagram 或 uni-stream fallback |
-| `juicity` | Juicity QUIC stream | 每個用戶端來源一條長度分幀 QUIC bi stream，承載所有目的地 |
 | `chain` | 透過各跳的處理程式依序撥號。見[鏈式節點](#鏈式節點)。 | 符合條件的 Trojan、VMess UoT v2 與原生 UDP VLESS 出口使用 `dial_udp_over`。設定鏈的 Trojan 或 VMess UoT v2 出口也支援 `prepare_shared_source_over`。 |
 
 Shadowsocks 的傳統 AEAD 和 2022 版本用一個 `MultiTargetTransport` 承載同一用戶端
@@ -219,7 +217,7 @@ registry 建置 replacement。只有完整節點設定相等時，runtime 才能
 的 `Node.id`，並在後續的 drain 和 shutdown 中跳過這些 runtime。因此，未變化的節
 點會保留：
 
-- TUIC、Juicity 和 Hysteria2 的 QUIC client 和連線；
+- TUIC 和 Hysteria2 的 QUIC client 和連線；
 - AnyTLS 實體 session；
 - 完整的 VLESS runtime，包括 H2/Mux.Cool carrier 和 source-ID key。
 
@@ -318,7 +316,7 @@ writer：寫到一半就停滯的 frame 會終止整個 source，絕不按擁塞
 TCP/TLS/REALITY 和 AnyTLS 在實體 I/O 層觀測，Shadowsocks 借用已有的 socket half。
 Linux `TCP_INFO` 每個活躍秒最多讀一次。各欄位按核心返回的 ABI 長度分別檢查；欄位
 缺失或讀取失敗時保持未知，也不改變 I/O。Vision Direct 和 ready pool 的 FD 存活性
-檢查仍走 socket 路徑。Hy2/TUIC/Juicity 複用已有的每秒實體 QUIC 取樣，隔離握手確
+檢查仍走 socket 路徑。Hy2/TUIC 複用已有的每秒實體 QUIC 取樣，隔離握手確
 認或發布之前的歷史，peer 改變時重建基線；邏輯 mux child 不會重複報告同一事件。這
 裡不額外持有 FD，也不建立逐 TCP 定期任務；靜止的 TCP 不會產生新的事件驅動觀測。
 詳見 [Score 壓力語義](./groups.md#score-評分與生命週期)。
@@ -545,7 +543,6 @@ empty-first 或 poisoned-child 規則。request 和第一個 datagram 在一次�
 後，同名的逐包 FQDN 會被對映；數值 request 之後，逐包 FQDN 會報
 `invalid AddrPort: missing address`，並終止整個 association。H2MUX PacketAddr、
 VMess UoT v2、AnyTLS、Trojan、SOCKS5 和 Shadowsocks 適用同一規則，即 `addr::dialed_name`。
-Juicity 未改動，也無法驗證，因為沒有 juicity-server 可用。
 
 型別化的 policy、size 和 carrier-capacity 拒絕都是終態的本地結果，與擁塞或
 transport failure 分開。它們不會降低健康狀態或 Score。候選 admission 在提交協定
@@ -608,10 +605,10 @@ Hysteria2 和 TUIC 的兩種接收模式都用既有的有界重組器保留實�
 foreign IP。TUIC 的零長度 payload 仍是 datagram；Hysteria2 保留既有的空入站
 payload 拒絕。保留來源並不保證遠端 NAT 的對映或過濾行為。
 
-`MultiTargetTransport` 是 Shadowsocks、Juicity、SOCKS5、Trojan、AnyTLS、VMess UoT v2 和 VLESS
+`MultiTargetTransport` 是 Shadowsocks、SOCKS5、Trojan、AnyTLS、VMess UoT v2 和 VLESS
 UoT v2/H2MUX 共用的通用 source transport。Hysteria2、TUIC 和 VLESS XUDP/Mux.Cool
 保留具體分支，使傳送路徑不被裝箱。每個用戶端來源為其所有目的地持有一條邏輯
-association：一個 Shadowsocks socket 與加密 session、一條 Juicity 雙向流、一條
+association：一個 Shadowsocks socket 與加密 session、一條
 SOCKS5 控制連線加一個中繼 socket、一條 Trojan associate 流、一條 non-connect UoT
 v2 流，或一條 H2MUX PacketAddr 流。對 Shadowsocks 來說，SS2022 不會因為目的地變
 化而重設 session ID、包計數器或重放視窗。
@@ -623,7 +620,7 @@ DNS 直接丟棄，流式協定會整幀消費被丟棄的幀，再讀下一幀�
 
 `send_packet` 和 `send_to` 共用一個未裝箱 helper。`confirmed` 只在各 view 的首個
 datagram 上傳給 transport 時設定；`admitted` 在 datagram 進入線路或 writer 佇列
-時設定。對於可靠流 carrier，例如 Trojan、Juicity、AnyTLS、UoT 和 H2MUX，部分幀逾
+時設定。對於可靠流 carrier，例如 Trojan、AnyTLS、UoT 和 H2MUX，部分幀逾
 時對整個 source 仍是終止性的，因此共用一條流的各目的地也共享隊頭阻塞和失敗命運。
 H2MUX 只有在第一個分塊交給 h2 時才 admit 該 datagram，並開始標記中毒。因此，任何
 位元組入隊前的流控等待逾時屬於包區域性擁塞，流仍可繼續使用。包區域性擁塞只在 source 仍
@@ -761,7 +758,7 @@ raw socket。random-mode Direct 每次 write 最多確認並複製 8 KiB。Heade
 
 ## QUIC 棧
 
-TUIC、Juicity 和 Hysteria2 使用 quinn 0.11。`src/quic.rs` 負責 transport 調優、
+TUIC 和 Hysteria2 使用 quinn 0.11。`src/quic.rs` 負責 transport 調優、
 帶 mark endpoint、連線 single-flight、rotation、stream wrapper 和共享分片支援。
 協定 handler 把節點設定轉換成 `QuicClientOptions`，共享層不讀取協定特有欄位。
 
@@ -792,9 +789,9 @@ session。代理 key 包含 host、port、SNI 和有序 ALPN，且所有 key 都
 resume，也不儲存 ticket，因為 PSK 握手會繞過證書 pin。被拒絕的快取 session 會被
 淘汰，但不會刪除並行連線寫入的更新 ticket。
 
-這個 backend 可以為 hy2、juicity、tuic、DoQ 和 DoH3 承載真實 ECH 和 Chrome QUIC
+這個 backend 可以為 hy2、tuic、DoQ 和 DoH3 承載真實 ECH 和 Chrome QUIC
 ClientHello。代理出站不向 quinn 暴露 early packet key，因此不會傳送 0-RTT early
-payload。互通檢查中，受支援的官方 TUIC、Juicity 或 Hysteria2 伺服器也都沒有接受
+payload。互通檢查中，受支援的官方 TUIC 或 Hysteria2 伺服器也都沒有接受
 這類 early data。
 
 `rtt_probe` 做伺服器探測時發現，quic-go 支援 session 恢復，官方 tuic-server 不發 ticket。rustls 缺少 client ECH；quiche 缺少逐連線 ECH hook。
@@ -823,23 +820,7 @@ replacement，現有流可以在舊 clone 上完成。移除最後一份 warm �
 | 協定 | 認證與 TCP | UDP | Transport 策略 |
 | --- | --- | --- | --- |
 | TUIC v5（`src/proxy/tuic.rs`） | uni stream 上的 TLS-exporter 認證；每個流一條 TCP bi stream | QUIC datagram、分片，以及沒有 datagram 時的 uni-stream fallback | 10 秒 heartbeat；預設 8 MiB stream 與 8 MiB connection 接收視窗，後者自動調整至最多 32 MiB，可由節點覆蓋 |
-| Juicity（`src/proxy/juicity.rs`，已驗證與 juicity-rs 伺服器互通） | ALPN `h3`；TLS-exporter 認證；bi-stream header `[network][trojanc metadata]` | 每個用戶端來源一條 bi stream；開啟時寫一次 `[network=3][metadata]`，之後雙向均為 `[metadata][u16 length][payload]` record，每條各自標明目的地或來源 | 上游 juicity/juicity-rs 預設 BBR；8 MiB stream 與 8 MiB connection 接收視窗，後者自動調整至最多 32 MiB |
 | Hysteria2（`src/proxy/hysteria2/`、`mod.rs`） | ALPN `h3`；最小 `h3.rs` HTTP/3/QPACK `POST https://hysteria/auth`，成功狀態 `233` | Native Hysteria2 QUIC datagram 與分片 | 正值 `hy2_up_mbps` 選擇 `quic::BrutalConfig`（視窗 = max(速率×RTT, 10×MTU)，忽略丟包），否則 CUBIC（`256 KiB` 初始視窗）；`hy2_down_mbps` 按 bytes/s 寫入 `Hysteria-CC-RX`；預設 8/20 MiB 接收視窗，connection 視窗同樣自動調整 |
-
-Go 版 `juicity-server` v0.4.3 有一個實作層面的 UDP relay 限制。它申請 1,500 位元組
-buffer，池會把它擴成 2,048 位元組，於是伺服器會截斷更大的分幀封包。互通實測中，
-8,192 位元組 payload 只返回 2,048 位元組，而 2,048 位元組回顯正常。這不是 Juicity 線協
-定的限制，所以 honk 不會對別的伺服器強行施加 2,048 位元組上限。
-
-Juicity UDP 使用已部署的 trojanc ATYP 編號：IPv4 為 1、網域為 3、IPv6 為 4。它不
-用 Juicity 規範示意的另一套編號，也不增加 session 位元組。同一用戶端來源的所有目的地
-共用一條 UDP stream，合作的伺服器因此可以用同一個 socket 轉發。`recv_packet` 返
-回每個回覆幀標明的對端，IPv4-mapped IPv6 規範化為 IPv4。網域來源只有在與 stream
-開啟時使用的名稱相等、且埠相同時才被接受，比較按 ASCII 不區分大小寫，並投影為
-該 stream 的目標。其餘網域幀整幀消費後丟棄，不做 DNS。未知 ATYP 是終止性錯誤。以
-改寫網域撥出的目的地，仍按原始目的地分別建立 scope。所有目的地共享該 stream 的隊
-頭阻塞和失敗命運。寫入逾時可能留下半個幀，因此會退役整個源，不按擁塞處理。QUIC
-send-attempt hook 保留在該源路徑上。
 
 Hysteria2 的 HTTP/3 層刻意做得小，而且只在本模組內實作：control/QPACK uni stream、
 靜態表 QPACK，以及認證需要的 HEADERS 處理。它不能宣告 `SETTINGS_H3_DATAGRAM`，否
@@ -1025,7 +1006,7 @@ runtime 准入會驗證這些繫結。`build_reusing_with_admission` 先建置�
 整條鏈及其重試共用從首次嘗試開始計算的絕對期限 `connect_timeout × 3`，與呼叫方為單一候選設下的上限相同。傳入每跳的基礎預算為剩餘時間與 `connect_timeout` 中較小者。協定仍可套用自己的規則，例如 REALITY 的三倍預算，外層期限持續約束整條鏈的撥號。逾期回傳逾時 I/O 錯誤。
 
 鏈在 `without_target_milestones` 中執行出口之前的各跳，遮蔽它們的 `TargetRequestSent` 和 `TargetConfirmed`，保留 `TransportAttached`、`TransportReady` 等傳輸事件。`TransportAttached` 對應實體入口的連線。
-末跳的 `TargetRequestSent` 跟隨請求通過 WS、VMess 中繼和 gRPC 驅動程式。入口為 Hysteria2、TUIC 或 Juicity 時，必須確認此請求在該 QUIC 串流上已接受的所有位元組區間都已提交給本機 UDP 通訊端；對端 ACK 或其他串流的資料報不能取代這項證據。若提交結果不確定（包括與請求交錯寫出的控制訊框），即使對端已收到資料，也可能沒有這筆紀錄；不會因此重送。首跳 AnyTLS、VLESS 多工和 XHTTP 仍可在工作階段寫入器接受位元組時回報交付。`TargetConfirmed` 仍須由協定確認目標。
+末跳的 `TargetRequestSent` 跟隨請求通過 WS、VMess 中繼和 gRPC 驅動程式。入口為 Hysteria2 或 TUIC 時，必須確認此請求在該 QUIC 串流上已接受的所有位元組區間都已提交給本機 UDP 通訊端；對端 ACK 或其他串流的資料報不能取代這項證據。若提交結果不確定（包括與請求交錯寫出的控制訊框），即使對端已收到資料，也可能沒有這筆紀錄；不會因此重送。首跳 AnyTLS、VLESS 多工和 XHTTP 仍可在工作階段寫入器接受位元組時回報交付。`TargetConfirmed` 仍須由協定確認目標。
 啟用觀測時，Hysteria2 仍在同一次寫入中送出待寫的協定標頭和第一段承載資料。回執只追蹤已接受的資料位元組；僅送出標頭不算末跳請求已傳送。
 
 出口之前的某一跳拒絕連線至下一跳時，失敗歸於鏈式節點。即使拒絕延遲到後續的讀取、寫入、送出緩衝資料或關閉串流時才回傳，也會保留出錯的跳、原始 I/O 錯誤及同一次共用失敗的識別碼。出口對實際目的地的拒絕仍是目標失敗。本機策略拒絕、容量不足和取消保留各自的分類。

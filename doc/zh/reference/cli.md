@@ -277,7 +277,7 @@ HONK_QUIC_GSO=1 honk-core
 HONK_QUIC_BBR=v1 honk-core
 ```
 
-选择 `bbr` 拥塞控制背后的实现，适用于 TUIC 的 `congestion_control: bbr`、Juicity，以及没有设置上传速率的 Hysteria2。
+选择 `bbr` 拥塞控制背后的实现，适用于 TUIC 的 `congestion_control: bbr`，以及没有设置上传速率的 Hysteria2。
 
 `v3` 是 BBRv3。`v1` 是 quinn 原有的 BBR，不响应丢包；在高带宽时延积路径上，quinn-proto 0.11.16 及以上的接收端可能以 `too many gaps in stream buffer` 中止它的上传。
 

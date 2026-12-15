@@ -1494,7 +1494,7 @@ Clash listener 允許任意 CORS 來源，沒有原生 API 那樣的 Host 與 Or
 
 `GET /proxies` 回傳 `{"proxies":{"<name>":<document>}}`；`GET /proxies/{name}` 回傳單一文件。節點文件含 `name`、`type`、`udp: true`、`alive` 與 `history`。群組文件含 `name`、`type`、成員名稱清單 `all`、TCP 選擇 `now` 與 `history`；Score 另含 `scoreVerification`。`GLOBAL` 含 `type: "selector"`、`all` 與 `now`，沒有 `history`。
 
-節點 `type` 為 `Shadowsocks`、`Trojan`、`Vmess`、`Vless`、`Socks5`、`Hysteria2`、`Tuic`、`Juicity`、`AnyTLS`、`Chain`、`Direct` 或 `Reject`，其中 `Reject` 對應 `block`。群組 `type` 為 `selector`、`url_test`、`load_balance` 或 `fallback`；Score 回報為 `url_test`。`history` 項目為 `{time,delay}`，取最近一次真實 TCP IPv4 測量。節點 `alive` 表示已有合格健康檢查或真實流量結果的位址族的 TCP 健康狀態：其中任一位址族存活、或尚無任何結果時為 `true`，全部失效時為 `false`；`history` 保留最近一次成功樣本，所以 `alive: false` 的節點仍可能顯示延遲。
+節點 `type` 為 `Shadowsocks`、`Trojan`、`Vmess`、`Vless`、`Socks5`、`Hysteria2`、`Tuic`、`AnyTLS`、`Chain`、`Direct` 或 `Reject`，其中 `Reject` 對應 `block`。群組 `type` 為 `selector`、`url_test`、`load_balance` 或 `fallback`；Score 回報為 `url_test`。`history` 項目為 `{time,delay}`，取最近一次真實 TCP IPv4 測量。節點 `alive` 表示已有合格健康檢查或真實流量結果的位址族的 TCP 健康狀態：其中任一位址族存活、或尚無任何結果時為 `true`，全部失效時為 `false`；`history` 保留最近一次成功樣本，所以 `alive: false` 的節點仍可能顯示延遲。
 
 `GET /rules` 回傳 `{"rules":[{"type","payload","proxy"}]}`，由設定的路由規則產生，不含原生規則 ID，也沒有 fallback 列。
 
@@ -1653,7 +1653,7 @@ URLTest、LoadBalance、Fallback 和 Score 都拒絕手動選擇。
   },
   warm: {
     nodes: { preconnect, health, udp, selector, traffic },
-    sessions: { anytls, vless, tuic, juicity, hysteria2 }
+    sessions: { anytls, vless, tuic, hysteria2 }
   },
   tcp: {
     activeFlows, limit, capacity: { rejected }
@@ -1738,7 +1738,7 @@ B = { businessStarts, sources: { cold, periodic, recovery }, trialStarts,
 
 位元組計數包含已完成的池化連線。封包、UDP 位元組、I/O、遺失封包、黑洞與壅塞計數同樣包含這些連線。
 
-池中的 TUIC、Juicity 與 Hysteria2 連線每秒取樣一次流量控制狀態。
+池中的 TUIC 與 Hysteria2 連線每秒取樣一次流量控制狀態。
 
 | 視窗增長依據 | 效果 |
 | --- | --- |
@@ -1979,7 +1979,6 @@ carrier 觀測由控制心跳接入，和選路呼叫相互獨立。
 | `warm.sessions.anytls` | 保留的 AnyTLS 池 session 數。 |
 | `warm.sessions.vless` | 保留的 VLESS 池 session 數。 |
 | `warm.sessions.tuic` | 已佔用的 TUIC 用戶端槽位數。 |
-| `warm.sessions.juicity` | 已佔用的 Juicity 用戶端槽位數。 |
 | `warm.sessions.hysteria2` | 已佔用的 Hysteria2 用戶端槽位數。 |
 
 一個節點可以同時計入多個明確原因。瞬時值跟隨目前執行時 generation；已排乾資源會從下一次快照中消失。

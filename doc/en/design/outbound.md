@@ -39,7 +39,7 @@ Implementations are split into ordinary Rust modules:
 | QUIC | `quic/{path_health,flow_control,metrics,endpoint,client,stream,boring}.rs` |
 | AnyTLS | `proxy/anytls/{padding,writer,overflow}.rs` |
 | Snell | `proxy/snell/{mod,aead,cipher,handler,obfs,pool,protocol,udp,v3,v4,v6,v6_shape}.rs` |
-| HTTP / Naive / ShadowTLS / Sudoku | `proxy/http.rs`, `proxy/naive/`, `proxy/shadow_tls/`, `proxy/sudoku_mask/` |
+| HTTP / Naive / ShadowTLS | `proxy/http.rs`, `proxy/naive/`, `proxy/shadow_tls/` |
 | Tailscale & WireGuard | `proxy/tailscale.rs`, `proxy/wireguard.rs` (backed by `honk-tailscale`; see [Tailscale design](./tailscale.md)) |
 | Score and health | `group/score/{evidence,ranking,feedback}.rs`; `alive/{health,urltest}.rs` |
 | Session pool | `session/{maintenance,speculative}.rs` |
@@ -121,7 +121,6 @@ the Trojan transport, affect capability or pooling. Trojan and AnyTLS share
 | SOCKS5 | yes | yes | yes | `None` | `socks5`, `socks4`, `socks4a` |
 | Hysteria2 | yes | no | no | `Quic` | `hysteria2`, `hysteria` |
 | TUIC | yes | no | no | `Quic` | `tuic` |
-| Juicity | yes | no | no | `Quic` | `juicity` |
 | AnyTLS | when `network` is absent or contains `udp` | no | no | `AnyTls` | `anytls` |
 | Direct | yes | no | no | `None` | none |
 | Block | no | no | yes | `None` | none |
@@ -178,7 +177,6 @@ is not interchangeable with missing UDP support.
 | `hysteria2` | QUIC stream | Hysteria2 QUIC datagrams |
 | `anytls` | AnyTLS logical stream | UoT v2 logical stream |
 | `tuic` | TUIC v5 QUIC stream | QUIC datagrams or uni-stream fallback |
-| `juicity` | Juicity QUIC stream | One length-framed QUIC bi stream per client source, carrying every destination |
 | `chain` | Hop by hop over its hops' handlers. See [Proxy chains](#proxy-chains). | `dial_udp_over` for eligible Trojan, VMess UoT v2 and native VLESS exits. Configured chains with Trojan or VMess UoT v2 exits also support `prepare_shared_source_over`. |
 
 Shadowsocks (legacy AEAD and 2022) serves every destination of a client source
@@ -239,7 +237,7 @@ Transfer occurs at the reload commit point. The old generation records moved
 `Node.id` values only after the replacement is published. It then skips those
 runtimes during drain and shutdown. Unchanged nodes keep:
 
-- TUIC, Juicity, and Hysteria2 QUIC clients and connections;
+- TUIC and Hysteria2 QUIC clients and connections;
 - AnyTLS physical sessions; and
 - the complete VLESS runtime, including H2/Mux.Cool carriers and its source-ID key.
 
@@ -356,7 +354,7 @@ share the stream's writer: a stalled partial frame is terminal for the whole
 source, not congestion, and all destinations then share its head-of-line
 blocking and failure fate. Domain-target scopes stay per original destination.
 
-`transport_quality` owns advisory per-runtime carrier pressure. Common TCP/TLS/REALITY and AnyTLS use a physical-I/O adapter; Shadowsocks borrows its existing socket half. Linux `TCP_INFO` is read at most once per active second, checking each field against the returned ABI length. Missing fields and errors stay unknown and never alter I/O. Vision Direct and ready-pool descriptor probing keep the socket path. Hy2/TUIC/Juicity reuse their existing one-second physical QUIC monitor, which excludes pre-confirmation and pre-publication history and reseeds on peer changes. Logical mux children do not each report the same carrier event. No extra file descriptor or per-TCP sampling task is retained; quiescent TCP has no new event-driven observation. See [Score pressure semantics](./groups.md#score-scoring-and-lifecycle).
+`transport_quality` owns advisory per-runtime carrier pressure. Common TCP/TLS/REALITY and AnyTLS use a physical-I/O adapter; Shadowsocks borrows its existing socket half. Linux `TCP_INFO` is read at most once per active second, checking each field against the returned ABI length. Missing fields and errors stay unknown and never alter I/O. Vision Direct and ready-pool descriptor probing keep the socket path. Hy2/TUIC reuse their existing one-second physical QUIC monitor, which excludes pre-confirmation and pre-publication history and reseeds on peer changes. Logical mux children do not each report the same carrier event. No extra file descriptor or per-TCP sampling task is retained; quiescent TCP has no new event-driven observation. See [Score pressure semantics](./groups.md#score-scoring-and-lifecycle).
 
 `proxy/transport/grpc.rs` implements gRPC gun framing over the existing `h2`
 client. HTTP/2 framing, HPACK/Huffman, continuation assembly, and dynamic-table
@@ -668,8 +666,7 @@ Real sing-box 1.12.4 fixes its direct outbound's form by the first destination.
 After a domain request it maps the same name per datagram. After a numeric
 request, a per-packet FQDN fails with `invalid AddrPort: missing address` and
 ends the whole association. The same rule applies to H2MUX PacketAddr, AnyTLS,
-VMess UoT v2, Trojan, Snell, SOCKS5, and Shadowsocks (`addr::dialed_name`). Juicity is unchanged and
-unverified, as no juicity-server is available.
+VMess UoT v2, Trojan, Snell, SOCKS5, and Shadowsocks (`addr::dialed_name`).
 
 Typed policy, size, and carrier-capacity refusals are terminal local results,
 distinct from congestion or transport failure. They do not demote health or
@@ -747,11 +744,10 @@ keeps its existing rejection of empty inbound payloads. Source preservation does
 not guarantee remote NAT mapping or filtering behavior.
 
 `MultiTargetTransport` is the one generic source transport for Shadowsocks,
-Juicity, SOCKS5, Trojan, AnyTLS, Snell, VMess UoT v2, and VLESS UoT v2/H2MUX. Hysteria2, TUIC, and
+SOCKS5, Trojan, AnyTLS, Snell, VMess UoT v2, and VLESS UoT v2/H2MUX. Hysteria2, TUIC, and
 VLESS XUDP/Mux.Cool keep their concrete arms, so their send path is not boxed.
 Each client source owns one logical association for all destinations. That
-association is one Shadowsocks socket and crypto session, one Juicity
-bidirectional stream, one SOCKS5 control connection with one relay socket, one
+association is one Shadowsocks socket and crypto session, one SOCKS5 control connection with one relay socket, one
 Trojan associate stream, one Snell UDP stream, one non-connect UoT v2 stream, or
 one H2MUX PacketAddr stream. SS2022 never resets its session ID, packet counter, or replay windows
 per destination.
@@ -765,7 +761,7 @@ unboxed helper. `confirmed` reaches the transport only on each view's first
 datagram, and `admitted` is set when the datagram reached the wire path or the
 writer queue.
 
-For reliable-stream carriers (Trojan, Snell, Juicity, AnyTLS, UoT, H2MUX), a
+For reliable-stream carriers (Trojan, Snell, AnyTLS, UoT, H2MUX), a
 partial-frame timeout stays terminal for the whole source. Destinations sharing
 a stream also share its head-of-line blocking and failure fate. H2MUX admits a
 datagram and starts its poison only when the first chunk is queued to h2. A
@@ -940,7 +936,7 @@ only the five-byte header buffer.
 
 ## QUIC stack
 
-TUIC, Juicity, and Hysteria2 use quinn 0.11. `src/quic.rs` owns transport tuning,
+TUIC and Hysteria2 use quinn 0.11. `src/quic.rs` owns transport tuning,
 marked endpoints, connection single-flight, rotation, stream wrappers, and
 shared fragmentation support. Protocol handlers translate node settings into
 `QuicClientOptions`; the shared layer does not inspect protocol-specific fields.
@@ -979,9 +975,9 @@ resume nor store tickets, because a PSK handshake would bypass the certificate
 pin. Rejected cached sessions are evicted without deleting a newer concurrent
 ticket.
 
-The backend can carry real ECH for hy2/juicity/tuic/DoQ/DoH3 and the Chrome QUIC
+The backend can carry real ECH for hy2/tuic/DoQ/DoH3 and the Chrome QUIC
 ClientHello. Proxy outbounds do not expose early packet keys to quinn, so they
-send no 0-RTT early payload. No supported official TUIC, Juicity, or Hysteria2
+send no 0-RTT early payload. No supported official TUIC or Hysteria2
 server has accepted such early data in interoperability checks.
 
 Server probing (`rtt_probe`) found that quic-go supports session resumption and that the official tuic-server issues no tickets. rustls lacks client ECH; quiche lacks per-connection ECH hooks.
@@ -1040,29 +1036,7 @@ its UDP-over-stream fallback where protocol heartbeat datagrams are unavailable.
 | Protocol | Authentication and TCP | UDP | Transport policy |
 | --- | --- | --- | --- |
 | TUIC v5 (`src/proxy/tuic.rs`) | TLS-exporter authentication on a uni stream; one TCP bi stream per flow | QUIC datagrams, fragmentation, and uni-stream fallback when datagrams are unavailable | 10 s heartbeat; default 8 MiB stream and 8 MiB connection receive windows, the latter auto-tuned up to 32 MiB, with node overrides |
-| Juicity (`src/proxy/juicity.rs`, verified juicity-rs server interop) | ALPN `h3`; TLS-exporter auth; bi-stream header `[network][trojanc metadata]` | One bi stream per client source; opened once with `[network=3][metadata]`, then `[metadata][u16 length][payload]` records in both directions, each naming its own destination or source | Upstream juicity/juicity-rs default BBR; 8 MiB stream and 8 MiB connection receive windows, the latter auto-tuned up to 32 MiB |
 | Hysteria2 (`src/proxy/hysteria2/`, `mod.rs`) | ALPN `h3`; minimal `h3.rs` HTTP/3/QPACK `POST https://hysteria/auth`, success status `233` | Native Hysteria2 QUIC datagrams and fragmentation | A positive `hy2_up_mbps` selects `quic::BrutalConfig` (window = max(rate×RTT, 10×MTU), ignores loss), otherwise CUBIC (`256 KiB` initial window); `hy2_down_mbps` is sent in bytes/s through `Hysteria-CC-RX`; same 8/20 MiB default receive windows with the same connection auto-tuning |
-
-The Go `juicity-server` v0.4.3 has an implementation-specific UDP relay limit.
-Its 1,500-byte requested buffer is rounded to 2,048 bytes, and the server
-truncates oversized framed packets. Interop observed 8,192-byte payloads
-returning 2,048 bytes, while 2,048-byte echoes passed. This is not a Juicity
-wire limit, so honk does not impose an arbitrary 2,048-byte cap on other
-servers.
-
-Juicity UDP uses the deployed trojanc ATYP numbering (IPv4 1, domain 3, IPv6 4),
-not the differing numbers illustrated in the Juicity specification, and adds no
-session bytes. A client source shares one UDP stream across all destinations, so
-a cooperating server can relay them through one socket. `recv_packet` returns
-the peer named by each reply frame (IPv4-mapped IPv6 normalized to IPv4). A
-domain source is accepted only when it equals, ASCII case-insensitively, the
-name the stream was opened with and carries the same port; it projects to that
-stream's target. Any other domain frame is consumed and dropped without DNS. An
-unknown ATYP is terminal. Destinations dialed by a rewritten domain still get
-one scope per original destination. Every destination shares the stream's
-head-of-line blocking and failure fate. A write that times out may leave a
-partial frame, so it retires the whole source rather than counting as
-congestion. The QUIC send-attempt hooks stay on the source path.
 
 Hysteria2's HTTP/3 layer is deliberately local and minimal: control/QPACK
 unidirectional streams, static-table QPACK, and enough HEADERS handling for
@@ -1320,7 +1294,7 @@ run under `without_target_milestones`, which drops `TargetRequestSent` and
 `TargetConfirmed` while forwarding transport events and other milestones.
 `TransportAttached` and `TransportReady` describe the physical carrier.
 The final `TargetRequestSent` follows the request through WS and VMess relays
-and the gRPC driver. With a Hysteria2, TUIC, or Juicity entry, every accepted
+and the gRPC driver. With a Hysteria2 or TUIC entry, every accepted
 range of that request on its QUIC stream needs a successful local UDP
 submission. An ACK or another stream's datagram is not evidence for it. An
 uncertain submission, including control output interleaved with the request,

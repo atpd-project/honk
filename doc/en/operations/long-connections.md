@@ -22,9 +22,9 @@ Linux TCP keepalive uses 3600 s idle / 15 s interval / 4 probes on client-facing
 
 H2/gRPC sends no periodic HTTP/2 PING. This covers VLESS H2MUX, XHTTP and DNS-over-HTTPS H2. It relies on traffic and TCP keepalive instead. A healthy TCP connection does not guarantee a usable remote application session.
 
-QUIC keepalive intervals are 10 s for Hysteria2/TUIC, 5 s for Juicity, and 15 s for DNS-over-QUIC/HTTP3. TUIC datagram mode also sends heartbeats at its keepalive interval; UDP-over-stream uses only QUIC keepalive.
+QUIC keepalive intervals are 10 s for Hysteria2/TUIC and 15 s for DNS-over-QUIC/HTTP3. TUIC datagram mode also sends heartbeats at its keepalive interval; UDP-over-stream uses only QUIC keepalive.
 
-Hysteria2/TUIC/Juicity reap locally unused connections after 120 s of inactivity. They do not reap a connection that still has active logical users. Peer-negotiated QUIC idle timeouts and remote application policies remain separate. QUIC PINGs and TUIC heartbeats are not replies to encapsulated UDP flows.
+Hysteria2/TUIC reap locally unused connections after 120 s of inactivity. They do not reap a connection that still has active logical users. Peer-negotiated QUIC idle timeouts and remote application policies remain separate. QUIC PINGs and TUIC heartbeats are not replies to encapsulated UDP flows.
 
 ## What to check
 

@@ -19,7 +19,7 @@ honk follows the design of dae's eBPF datapath and configuration syntax, and of 
 ## Capabilities
 
 - Transparent TCP/UDP for LAN-forwarded and host-originated traffic through TC eBPF, `dae0`/`daens`, and compiled routing.
-- Outbounds include SOCKS5, Shadowsocks/2022, Trojan, AnyTLS, Hysteria2, TUIC, Juicity, VMess, VLESS, `direct`, and `block`, plus pure-Rust zero-TUN [Tailscale / Headscale](doc/en/reference/tailscale.md) clients (`exit_node`, `advertise_exit_node`, `advertise_routes`, `detour`, and MagicDNS `tailscale://<name>`). Trojan, VMess, and VLESS support H2 XHTTP (`packet-up`, `stream-up`, `stream-one`). VMess carries UDP when UoT v2 is explicitly enabled on a compatible peer. [Proxy chains](doc/en/reference/nodes.md#proxy-chains) (`front -> land`) carry TCP through two to four supported proxies. For UDP, every hop must qualify for tunneled TCP, including the entry, and the exit must be an eligible Trojan, VMess UoT v2, or native-UDP VLESS node. See [protocol limits](doc/en/reference/nodes.md).
+- Outbounds include SOCKS5, Shadowsocks/2022, Trojan, AnyTLS, Hysteria2, TUIC, VMess, VLESS, `direct`, and `block`, plus pure-Rust zero-TUN [Tailscale / Headscale](doc/en/reference/tailscale.md) clients (`exit_node`, `advertise_exit_node`, `advertise_routes`, `detour`, and MagicDNS `tailscale://<name>`). Trojan, VMess, and VLESS support H2 XHTTP (`packet-up`, `stream-up`, `stream-one`). VMess carries UDP when UoT v2 is explicitly enabled on a compatible peer. [Proxy chains](doc/en/reference/nodes.md#proxy-chains) (`front -> land`) carry TCP through two to four supported proxies. For UDP, every hop must qualify for tunneled TCP, including the entry, and the exit must be an eligible Trojan, VMess UoT v2, or native-UDP VLESS node. See [protocol limits](doc/en/reference/nodes.md).
 - Groups: Selector (the default), URLTest, LoadBalance, Fallback, and Score. Score uses business observations and bounded validation; see [group policies](doc/en/reference/groups.md#score-policy). A group [`exit`](doc/en/reference/groups.md#exit) appends a fixed exit to the selected path. Multi-hop UDP follows the same hop requirements as a chain.
 - DNS: UDP, TCP, DoT, DoH, DoQ, and DoH3 upstreams, optionally through a node or group, with routing and caching.
 - Configuration and control: canonical `honk` JSON & `sing-box` JSON configs, subscriptions, reload, a Clash-compatible REST/WebSocket API, and the `honk-tool` CLI toolbox.
@@ -87,7 +87,6 @@ For vulnerabilities, follow [SECURITY.md](.github/SECURITY.md).
 - [dae](https://github.com/daeuniverse/dae) / daed-rs: eBPF transparent proxy lineage
 - [sing-box](https://github.com/SagerNet/sing-box): outbound group and Clash API patterns
 - [daeuniverse/outbound](https://github.com/daeuniverse/outbound): protocol reference
-- [juicity-rs](https://github.com/juicity/juicity-rs) by Markson Pigeonzilla Plus: Juicity protocol reference, wire-format alignment, and live interop testing
 - [meow-rs](https://github.com/meow-rs/meow-rs) (MIT): Snell codecs and simple-obfs client ported into `honk-outbound/src/proxy/snell/` (see [Third-party notices](#third-party-notices))
 - [aya-rs](https://github.com/aya-rs/aya): Rust eBPF
 

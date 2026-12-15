@@ -1,4 +1,4 @@
-//! Proxy chain nodes: JSON `protocol: "chain"` with `hops`.
+//! Proxy chain nodes: JSON `type: "chain"` with `hops`.
 
 use honk_config::Config;
 use honk_config::diagnostic::DetailedDiagnostic;
@@ -19,10 +19,8 @@ fn link_json(name: &str, link: &str) -> serde_json::Value {
 
 fn chain_json(name: &str, hops: &[&str]) -> serde_json::Value {
     serde_json::json!({
-        "name": name,
-        "protocol": "chain",
-        "address": "",
-        "port": 0,
+        "tag": name,
+        "type": "chain",
         "hops": hops,
     })
 }
@@ -31,8 +29,8 @@ fn parse(
     nodes: Vec<serde_json::Value>,
 ) -> Result<(Config, Vec<DetailedDiagnostic>), Vec<DetailedDiagnostic>> {
     let raw = serde_json::json!({
-        "nodes": nodes,
-        "routing": { "default_outbound": "direct" },
+        "outbounds": nodes,
+        "route": { "final": "direct" },
     })
     .to_string();
     let mut diagnostics = Vec::new();
@@ -88,27 +86,27 @@ fn malformed_chains_are_rejected() {
     for (entry, setting, message) in [
         (
             chain_json("via", &["front", ""]),
-            "nodes[1].hops",
+            "outbounds[1].hops",
             "chain hop names must not be empty",
         ),
         (
             chain_json("via", &["", "front"]),
-            "nodes[1].hops",
+            "outbounds[1].hops",
             "chain hop names must not be empty",
         ),
         (
             chain_json("via", &["front", "via"]),
-            "nodes[1].hops",
+            "outbounds[1].hops",
             "chain node must not use itself as a hop",
         ),
         (
             chain_json("via", &["a", "b", "c", "d", "e"]),
-            "nodes[1].hops",
+            "outbounds[1].hops",
             "chain node allows at most four hops",
         ),
         (
             chain_json("", &["front", "land"]),
-            "nodes[1].name",
+            "outbounds[1].name",
             "node name must not be empty",
         ),
     ] {
@@ -217,7 +215,7 @@ fn structured_formats_round_trip_hops() {
     land.name = "hk: east".into();
     let node = Node::chain_from_nodes("via", &[&front, &land, &middle]).unwrap();
     let json = serde_json::to_value(&node).unwrap();
-    assert_eq!(json["protocol"], "chain");
+    assert_eq!(json["type"], "chain");
     assert_eq!(
         json["hops"],
         serde_json::json!(["front", "hk: east", "middle"])
@@ -306,8 +304,7 @@ fn ordinary_nodes_do_not_serialize_hops() {
     assert!(json.get("hops").is_none());
     let mut with_hops = json;
     with_hops["hops"] = serde_json::json!(["a", "b"]);
-    let decoded: Node = serde_json::from_value(with_hops).unwrap();
-    assert_eq!(decoded.outbound, node.outbound);
+    assert!(serde_json::from_value::<Node>(with_hops).is_err());
 }
 
 mod assembled {

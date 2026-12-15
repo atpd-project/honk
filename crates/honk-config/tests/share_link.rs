@@ -36,15 +36,14 @@ const UUID_B: &str = "00000000-0000-0000-0000-000000000001";
 
 fn flat_credential_fixture(protocol: &str) -> serde_json::Value {
     let mut fixture = serde_json::json!({
-        "name": "credential-fixture",
-        "protocol": protocol,
-        "address": "example.com:443",
-        "host": "example.com",
-        "port": 443,
+        "tag": "credential-fixture",
+        "type": protocol,
+        "server": "example.com",
+        "server_port": 443,
     });
     let object = fixture.as_object_mut().expect("object fixture");
     if protocol == "tuic" {
-        object.insert("tuic_uuid".into(), serde_json::json!(UUID_A));
+        object.insert("uuid".into(), serde_json::json!(UUID_A));
     }
     fixture
 }
@@ -159,9 +158,8 @@ fn test_node_serialization_bytes_match_flat_wire_goldens() {
 fn test_tls_alpn_flat_wire_round_trip_and_legacy_omission() {
     let legacy = Node::from_share_link("anytls://secret@example.com:443#anytls").unwrap();
     assert!(
-        serde_json::to_value(&legacy)
-            .unwrap()
-            .get("tls_alpn")
+        serde_json::to_value(&legacy).unwrap()["tls"]
+            .get("alpn")
             .is_none()
     );
 
@@ -170,7 +168,7 @@ fn test_tls_alpn_flat_wire_round_trip_and_legacy_omission() {
     node.validate_protocol().unwrap();
     node.id = node.derive_id();
     let value = serde_json::to_value(&node).unwrap();
-    assert_eq!(value["tls_alpn"], serde_json::json!(["h2", "http/1.1"]));
+    assert_eq!(value["tls"]["alpn"], serde_json::json!(["h2", "http/1.1"]));
 
     let restored: Node = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(restored.tls().unwrap().alpn, node.tls().unwrap().alpn);
@@ -179,48 +177,45 @@ fn test_tls_alpn_flat_wire_round_trip_and_legacy_omission() {
     let mut unsupported = value;
     unsupported["tls"] = false.into();
     assert!(serde_json::from_value::<Node>(unsupported).is_err());
+
+    let disabled_tls_alpn = serde_json::json!({
+        "tag": "vless-alpn",
+        "type": "vless",
+        "server": "example.com",
+        "server_port": 443,
+        "uuid": UUID_A,
+        "tls": { "enabled": false, "alpn": ["h2", "http/1.1"] }
+    });
+    assert!(serde_json::from_value::<Node>(disabled_tls_alpn).is_err());
 }
 
 #[test]
-fn test_legacy_cross_protocol_fields_are_stripped() {
+fn test_legacy_cross_protocol_fields_are_rejected() {
     let json = r#"{
-        "name":"dirty-id",
-        "protocol":"socks5",
-        "address":"proxy.example:1080",
-        "host":"proxy.example",
-        "port":1080,
+        "tag":"dirty-id",
+        "type":"socks",
+        "server":"proxy.example",
+        "server_port":1080,
         "username":"user",
         "password":"pass",
-        "tls":true,
-        "hy2_obfs":"cross-protocol-obfs"
+        "tls":{"enabled":true},
+        "obfs":{"type":"salamander","password":"cross-protocol-obfs"}
     }"#;
-    let node = serde_json::from_str::<Node>(json).unwrap();
-    let socks5 = node.socks5().unwrap();
-    assert_eq!(socks5.username.as_deref(), Some("user"));
-    assert_eq!(socks5.password.as_deref(), Some("pass"));
-    assert!(node.tls().is_none());
-    assert!(node.hysteria2().is_none());
-    let flat = serde_json::to_value(&node).unwrap();
-    assert_eq!(flat["tls"], false);
-    assert!(flat["hy2_obfs"].is_null());
+    assert!(serde_json::from_str::<Node>(json).is_err());
 }
 
 #[test]
-fn test_unused_username_credential_is_stripped() {
-    let node = serde_json::from_str::<Node>(
+fn test_unused_username_credential_is_rejected() {
+    let result = serde_json::from_str::<Node>(
         r#"{
-                "name":"username-only",
-                "protocol":"trojan",
-                "address":"proxy.example:443",
-                "host":"proxy.example",
-                "port":443,
+                "tag":"username-only",
+                "type":"trojan",
+                "server":"proxy.example",
+                "server_port":443,
                 "username":"secret"
             }"#,
-    )
-    .unwrap();
-
-    assert!(node.trojan().unwrap().password.is_none());
-    assert!(serde_json::to_value(&node).unwrap()["username"].is_null());
+    );
+    assert!(result.is_err());
 }
 
 #[test]
@@ -501,14 +496,15 @@ fn test_share_link_tls_name_aliases_resolve_before_loss() {
 #[test]
 fn test_flat_optional_sni_and_flow_normalize_like_url_inputs() {
     let flat: Node = serde_json::from_value(serde_json::json!({
-        "name": "flat",
-        "protocol": "vless",
-        "address": "example.com:443",
-        "host": "example.com",
-        "port": 443,
-        "password": "b831381d-6324-4d53-ad4f-8cda48b30811",
-        "tls": true,
-        "sni": " \t ",
+        "tag": "flat",
+        "type": "vless",
+        "server": "example.com",
+        "server_port": 443,
+        "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+        "tls": {
+            "enabled": true,
+            "server_name": " \t "
+        },
         "flow": "\n ",
     }))
     .unwrap();
@@ -624,7 +620,7 @@ fn test_config_vless_flat_fields_and_removed_key_rejection() {
     .unwrap();
     let value = serde_json::to_value(&node).unwrap();
     assert!(value.get("vless_mode").is_none());
-    assert_eq!(value["packet_encoding"], serde_json::json!("auto"));
+    assert!(value.get("packet_encoding").is_none());
     assert_eq!(value["multiplex"]["protocol"], serde_json::json!("xray"));
     let parsed: Node = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(parsed.outbound, node.outbound);
@@ -649,11 +645,13 @@ fn test_config_vless_flat_fields_and_removed_key_rejection() {
 
     let anytls = Node::from_share_link("anytls://password@example.com:443").unwrap();
     let mut neutral = serde_json::to_value(&anytls).unwrap();
-    assert_eq!(neutral["vless_mode"], serde_json::json!("legacy"));
+    assert!(neutral.get("vless_mode").is_none());
     assert!(neutral.get("packet_encoding").is_none());
     assert!(neutral.get("multiplex").is_none());
+    neutral["vless_mode"] = serde_json::json!("legacy");
+    assert!(serde_json::from_value::<Node>(neutral.clone()).is_err());
     neutral["vless_mode"] = serde_json::Value::Null;
-    serde_json::from_value::<Node>(neutral).unwrap();
+    assert!(serde_json::from_value::<Node>(neutral).is_err());
 }
 
 #[test]
@@ -672,16 +670,18 @@ fn test_ws_headers_survive_flat_wire_formats() {
     let headers = node.transport().unwrap().ws_headers.clone();
 
     let json = serde_json::to_value(&node).unwrap();
-    assert_eq!(json["ws_headers"]["user-agent"], headers["user-agent"]);
+    assert_eq!(
+        json["transport"]["headers"]["user-agent"],
+        headers["user-agent"]
+    );
     let from_json: Node = serde_json::from_value(json.clone()).unwrap();
     assert_eq!(from_json.id, node.id);
     assert_eq!(from_json.transport().unwrap().ws_headers, headers);
 
     // Upgrade headers are rejected on transports that cannot send them.
-    let mut grpc = json;
-    grpc["transport"] = serde_json::json!("grpc");
-    grpc["grpc_service"] = serde_json::json!("service");
-    assert!(serde_json::from_value::<Node>(grpc).is_err());
+    let mut grpc = from_json;
+    grpc.transport_mut().unwrap().transport = "grpc".into();
+    assert!(grpc.validate().is_err());
 }
 
 #[test]
@@ -1226,41 +1226,28 @@ fn quic_mtu_discovery_share_link_aliases() {
 #[test]
 fn quic_mtu_discovery_flat_round_trip() {
     use serde_json::Value;
-    const OLD: &str = "hy2_disable_mtu_discovery";
-    const SHARED: &str = "quic_disable_mtu_discovery";
+    const CANONICAL: &str = "disable_mtu_discovery";
+    const ALIAS: &str = "disable_path_mtu_discovery";
 
     for protocol in ["hysteria2", "tuic"] {
-        for (legacy, shared) in [
-            (None, None),
-            (None, Some(false)),
-            (None, Some(true)),
-            (Some(true), None),
-            (Some(false), Some(false)),
-            (Some(true), Some(true)),
+        for (field, value) in [
+            (CANONICAL, None),
+            (CANONICAL, Some(false)),
+            (CANONICAL, Some(true)),
+            (ALIAS, Some(false)),
+            (ALIAS, Some(true)),
         ] {
-            let hy2 = protocol == "hysteria2";
-            if legacy.is_some() && !hy2 {
-                continue;
-            }
             let mut input = flat_credential_fixture(protocol);
             input["password"] = "secret".into();
-            if let Some(value) = legacy {
-                input[OLD] = Value::Bool(value);
-            }
-            if let Some(value) = shared {
-                input[SHARED] = Value::Bool(value);
+            if let Some(flag) = value {
+                input[field] = Value::Bool(flag);
             }
             let node: Node = serde_json::from_value(input).unwrap();
-            let disabled = shared.or(legacy).unwrap_or(false);
+            let disabled = value.unwrap_or(false);
             assert_eq!(node.quic().unwrap().disable_mtu_discovery, disabled);
             let wire = serde_json::to_value(&node).unwrap();
-            assert_eq!(wire.get(SHARED), disabled.then_some(&Value::Bool(true)));
-            let old = if hy2 && disabled {
-                Value::Bool(true)
-            } else {
-                Value::Null
-            };
-            assert_eq!(wire.get(OLD), Some(&old));
+            assert_eq!(wire.get(CANONICAL), disabled.then_some(&Value::Bool(true)));
+            assert!(wire.get(ALIAS).is_none());
             let restored: Node = serde_json::from_value(wire).unwrap();
             assert_eq!(restored, node);
         }
@@ -1946,13 +1933,12 @@ fn test_vless_udp443_defaults_across_config_entrypoints() {
         ))
         .unwrap();
         let flat: Node = serde_json::from_value(serde_json::json!({
-            "name": "flat",
-            "protocol": "vless",
-            "address": "example.com:443",
-            "host": "example.com",
-            "port": 443,
-            "password": "b831381d-6324-4d53-ad4f-8cda48b30811",
-            "tls": true,
+            "tag": "flat",
+            "type": "vless",
+            "server": "example.com",
+            "server_port": 443,
+            "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+            "tls": { "enabled": true },
             "flow": "xtls-rprx-vision",
             "multiplex": multiplex,
         }))
@@ -2333,17 +2319,19 @@ fn c08_share_link_verification_yes_on_warn_and_enable() {
     }
 
     let json = serde_json::json!({
-        "nodes": [{
-            "name": "edge",
-            "protocol": "trojan",
-            "address": "secret.example",
-            "port": 443,
+        "outbounds": [{
+            "tag": "edge",
+            "type": "trojan",
+            "server": "secret.example",
+            "server_port": 443,
             "password": "secret-password",
-            "tls": true,
-            "tls_alpn": "h2",
-            "skip_cert_verify": true
+            "tls": {
+                "enabled": true,
+                "alpn": "h2",
+                "insecure": "yes"
+            }
         }],
-        "routing": { "default_outbound": "direct" }
+        "route": { "final": "direct" }
     })
     .to_string();
     let mut diagnostics = Vec::new();
@@ -2380,14 +2368,15 @@ fn c08_share_link_verification_aliases_resolve_and_reject_invalid() {
     }
 
     let typed: Node = serde_json::from_value(serde_json::json!({
-        "name": "typed",
-        "protocol": "trojan",
-        "address": "example.com:443",
-        "host": "example.com",
-        "port": 443,
+        "tag": "typed",
+        "type": "trojan",
+        "server": "example.com",
+        "server_port": 443,
         "password": "password",
-        "tls": true,
-        "skip_cert_verify": false,
+        "tls": {
+            "enabled": true,
+            "insecure": false,
+        }
     }))
     .unwrap();
     assert!(!typed.tls().unwrap().skip_cert_verify);
@@ -2395,33 +2384,11 @@ fn c08_share_link_verification_aliases_resolve_and_reject_invalid() {
 
 #[test]
 fn c09_flat_credential_aliases_preserve_equal_conflicts_and_empty() {
-    assert_flat_credential_alias(
-        "hysteria2",
-        "hy2_auth",
-        "password",
-        "same",
-        "dedicated",
-        "generic",
-    );
-    assert_flat_credential_alias("tuic", "tuic_uuid", "username", UUID_A, UUID_A, UUID_B);
-    assert_flat_credential_alias(
-        "tuic",
-        "tuic_password",
-        "password",
-        "same",
-        "dedicated",
-        "generic",
-    );
-    assert_flat_credential_alias(
-        "anytls",
-        "anytls_password",
-        "password",
-        "same",
-        "dedicated",
-        "generic",
-    );
+    assert_flat_credential_alias("vless", "uuid", "password", UUID_A, UUID_A, UUID_B);
+    assert_flat_credential_alias("vmess", "uuid", "password", UUID_A, UUID_A, UUID_B);
+    assert_flat_credential_alias("snell", "psk", "password", "same", "dedicated", "generic");
 
-    let empty_tuic = flat_node_with("tuic", &[("tuic_password", serde_json::json!(""))]).unwrap();
+    let empty_tuic = flat_node_with("tuic", &[("password", serde_json::json!(""))]).unwrap();
     assert_eq!(empty_tuic.tuic().unwrap().password.as_deref(), Some(""));
 
     let numeric = flat_node_with("anytls", &[("password", serde_json::json!(123))]);
@@ -2512,7 +2479,7 @@ fn c11_flat_packet_network_validates_and_preserves_spelling() {
                 protocol,
                 &[
                     ("password", serde_json::json!("packet-password")),
-                    ("tls", serde_json::json!(true)),
+                    ("tls", serde_json::json!({ "enabled": true })),
                     ("network", serde_json::json!(network)),
                 ],
             )
@@ -2524,7 +2491,7 @@ fn c11_flat_packet_network_validates_and_preserves_spelling() {
             protocol,
             &[
                 ("password", serde_json::json!("packet-password")),
-                ("tls", serde_json::json!(true)),
+                ("tls", serde_json::json!({ "enabled": true })),
             ],
         )
         .unwrap();
@@ -2533,7 +2500,7 @@ fn c11_flat_packet_network_validates_and_preserves_spelling() {
                 protocol,
                 &[
                     ("password", serde_json::json!("packet-password")),
-                    ("tls", serde_json::json!(true)),
+                    ("tls", serde_json::json!({ "enabled": true })),
                     ("network", serde_json::json!(empty)),
                 ],
             )
@@ -2546,7 +2513,7 @@ fn c11_flat_packet_network_validates_and_preserves_spelling() {
                 protocol,
                 &[
                     ("password", serde_json::json!("packet-password")),
-                    ("tls", serde_json::json!(true)),
+                    ("tls", serde_json::json!({ "enabled": true })),
                     ("network", serde_json::json!(invalid)),
                 ],
             );
@@ -2704,29 +2671,21 @@ fn c16_all_share_link_completions_reject_intrinsic_errors() {
 #[test]
 fn c16_flat_completion_rejects_invalid_nodes_without_alpn() {
     for (field, value) in [
-        ("host", serde_json::json!(" ")),
-        ("port", serde_json::json!(0)),
+        ("server", serde_json::json!("")),
+        ("server", serde_json::json!(" ")),
+        ("server_port", serde_json::json!(0)),
     ] {
-        assert!(flat_node_with("socks5", &[(field, value)]).is_err());
+        assert!(flat_node_with("socks", &[(field, value)]).is_err());
     }
-    assert!(flat_node_with("vmess", &[("password", serde_json::json!("invalid"))]).is_err());
+    assert!(flat_node_with("vmess", &[("uuid", serde_json::json!("invalid"))]).is_err());
     assert!(
         flat_node_with(
             "vless",
             &[
-                ("password", serde_json::json!(UUID_A)),
+                ("uuid", serde_json::json!(UUID_A)),
                 ("flow", serde_json::json!("xtls-rprx-vision")),
-                ("tls", false.into())
+                ("tls", serde_json::json!({ "enabled": false }))
             ]
-        )
-        .is_err()
-    );
-    let fallback = flat_node_with("socks5", &[("host", "".into())]).unwrap();
-    assert_eq!(fallback.host(), "example.com");
-    assert!(
-        flat_node_with(
-            "socks5",
-            &[("host", "".into()), ("address", "[::1]:443".into())]
         )
         .is_err()
     );

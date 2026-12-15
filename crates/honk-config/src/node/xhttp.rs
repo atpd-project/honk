@@ -318,14 +318,6 @@ fn deserialize_headers<'de, D: Deserializer<'de>>(
     deserializer.deserialize_map(Headers(reject_duplicates))
 }
 
-pub(super) fn deserialize_xhttp<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<XhttpOptions>, D::Error> {
-    XhttpOptions::deserialize(deserializer)
-        .map(Some)
-        .map_err(|_| serde::de::Error::custom("invalid XHTTP options"))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct XrayExtra {

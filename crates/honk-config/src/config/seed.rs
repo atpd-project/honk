@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -5,19 +7,19 @@ use super::Config;
 use crate::diagnostic::{
     DetailedDiagnostic, DiagnosticSources, SettingPath, SourceRef, report_detailed_diagnostics,
 };
-use crate::node::{Node, RawNodeSeed};
+use crate::node::{Group, Node, RawNodeSeed, quote_filter_tag};
 
 pub(crate) const CONFIG_FIELDS: &[&str] = &[
+    "log",
     "global",
-    "dns",
-    "routing",
-    "nodes",
-    "groups",
-    "subscriptions",
-    "experimental",
-    "assets",
-    "tailscales",
     "inbounds",
+    "outbounds",
+    "endpoints",
+    "route",
+    "dns",
+    "subscriptions",
+    "assets",
+    "experimental",
 ];
 
 /// Public data-only adapter. Its serde errors are always redacted.
@@ -35,17 +37,16 @@ pub(super) struct RawConfigSeed<'a> {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(field_identifier, rename_all = "snake_case")]
 enum Field {
+    Log,
     Global,
-    Dns,
-    Routing,
-    Nodes,
-    Groups,
-    Subscriptions,
-    Experimental,
-    Assets,
-    Tailscales,
     Inbounds,
+    Outbounds,
     Endpoints,
+    Route,
+    Dns,
+    Subscriptions,
+    Assets,
+    Experimental,
     #[serde(other)]
     Ignore,
 }
@@ -71,6 +72,22 @@ impl<'de> DeserializeSeed<'de> for RawConfigSeed<'_> {
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LogInput {
+    level: Option<String>,
+    output: Option<String>,
+    disabled: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RouteInput {
+    #[serde(flatten)]
+    routing: crate::routing::RoutingConfig,
+    auto_detect_interface: bool,
+}
+
 impl<'de> Visitor<'de> for RawConfigSeed<'_> {
     type Value = Config;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,6 +96,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Config, A::Error> {
         let mut config = Config::default();
         let mut seen = 0u16;
+        let mut log_input: Option<LogInput> = None;
+        let mut auto_detect_interface = false;
+        let mut explicit_log_level = false;
+        let mut explicit_log_file = false;
         while let Some(field) = map.next_key::<Field>()? {
             if matches!(field, Field::Ignore) {
                 map.next_value::<serde::de::IgnoredAny>()?;
@@ -90,94 +111,79 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             }
             seen |= bit;
             match field {
-                Field::Global => config.global = map.next_value()?,
-                Field::Dns => config.dns = map.next_value()?,
-                Field::Routing => config.routing = map.next_value()?,
-                Field::Nodes => {
-                    config.nodes = map.next_value_seed(RawNodesSeed {
+                Field::Log => log_input = Some(map.next_value()?),
+                Field::Global => {
+                    config.global = map.next_value()?;
+                    let default_global = crate::config::GlobalConfig::default();
+                    explicit_log_level = config.global.log_level != default_global.log_level;
+                    explicit_log_file = config.global.log_file != default_global.log_file;
+                }
+                Field::Inbounds => config.inbounds = map.next_value()?,
+                Field::Outbounds => {
+                    let (nodes, groups) = map.next_value_seed(OutboundsSeed {
                         diagnostics: self.diagnostics,
                         source: self.source.clone(),
-                    })?
+                    })?;
+                    config.nodes = nodes;
+                    config.groups = groups;
                 }
-                Field::Groups => {
-                    config.groups = map.next_value()?;
+                Field::Endpoints => {
+                    let (endpoints, tailscales) = map.next_value_seed(EndpointsSeed)?;
+                    config.endpoints = endpoints;
+                    config.tailscales = tailscales;
                 }
+                Field::Route => {
+                    let input: RouteInput = map.next_value()?;
+                    config.routing = input.routing;
+                    auto_detect_interface = input.auto_detect_interface;
+                }
+                Field::Dns => config.dns = map.next_value()?,
                 Field::Subscriptions => config.subscriptions = map.next_value()?,
+                Field::Assets => config.assets = map.next_value()?,
                 Field::Experimental => {
                     let input: ExperimentalInput = map.next_value()?;
                     config.experimental = input.into_config(self.diagnostics, &self.source);
-                    if config.experimental.legacy_udp_nfqueue.is_some() {
-                        self.diagnostics
-                            .push(crate::diagnostic::legacy_nfqueue_warning(
-                                self.source.clone(),
-                            ));
-                    }
-                    for key in config.experimental.cache_file.legacy_keys() {
-                        self.diagnostics
-                            .push(crate::diagnostic::legacy_cache_file_warning(
-                                self.source.clone(),
-                                key,
-                            ));
-                    }
-                    if let Some(diagnostic) = config
-                        .experimental
-                        .clash_api
-                        .exposure_diagnostic(self.source.clone())
-                    {
-                        self.diagnostics.push(diagnostic);
-                    }
+                    record_experimental_warnings(
+                        &config.experimental,
+                        self.diagnostics,
+                        &self.source,
+                    );
                 }
-                Field::Assets => config.assets = map.next_value()?,
-                Field::Tailscales => config.tailscales = map.next_value()?,
-                Field::Inbounds => config.inbounds = map.next_value()?,
-                Field::Endpoints => config.endpoints = map.next_value()?,
                 Field::Ignore => unreachable!(),
             }
         }
+        apply_log_and_route_hints(
+            &mut config,
+            log_input,
+            explicit_log_level,
+            explicit_log_file,
+            auto_detect_interface,
+        );
         Ok(config)
     }
+
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Config, A::Error> {
-        // Derived Config serde also accepts sequences in declaration order.
+        let log_input: Option<LogInput> = seq.next_element()?.unwrap_or(None);
         let global = seq.next_element()?.unwrap_or_default();
-        let dns = seq.next_element()?.unwrap_or_default();
-        let routing = seq.next_element()?.unwrap_or_default();
-        let nodes = seq
-            .next_element_seed(RawNodesSeed {
+        let inbounds = seq.next_element()?.unwrap_or_default();
+        let (nodes, groups) = seq
+            .next_element_seed(OutboundsSeed {
                 diagnostics: self.diagnostics,
                 source: self.source.clone(),
             })?
             .unwrap_or_default();
-        let groups: Vec<crate::node::Group> = seq.next_element()?.unwrap_or_default();
+        let (endpoints, tailscales) = seq.next_element_seed(EndpointsSeed)?.unwrap_or_default();
+        let route_input: RouteInput = seq.next_element()?.unwrap_or_default();
+        let dns = seq.next_element()?.unwrap_or_default();
         let subscriptions = seq.next_element()?.unwrap_or_default();
+        let assets = seq.next_element()?.unwrap_or_default();
         let input: ExperimentalInput = seq.next_element()?.unwrap_or_default();
         let experimental = input.into_config(self.diagnostics, &self.source);
-        let assets = seq.next_element()?.unwrap_or_default();
-        let tailscales = seq.next_element()?.unwrap_or_default();
-        let inbounds = seq.next_element()?.unwrap_or_default();
-        let endpoints = seq.next_element()?.unwrap_or_default();
-        if experimental.legacy_udp_nfqueue.is_some() {
-            self.diagnostics
-                .push(crate::diagnostic::legacy_nfqueue_warning(
-                    self.source.clone(),
-                ));
-        }
-        for key in experimental.cache_file.legacy_keys() {
-            self.diagnostics
-                .push(crate::diagnostic::legacy_cache_file_warning(
-                    self.source.clone(),
-                    key,
-                ));
-        }
-        if let Some(diagnostic) = experimental
-            .clash_api
-            .exposure_diagnostic(self.source.clone())
-        {
-            self.diagnostics.push(diagnostic);
-        }
-        Ok(Config {
+        record_experimental_warnings(&experimental, self.diagnostics, &self.source);
+        let mut config = Config {
             global,
             dns,
-            routing,
+            routing: route_input.routing,
             nodes,
             groups,
             subscriptions,
@@ -186,7 +192,64 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             tailscales,
             inbounds,
             endpoints,
-        })
+        };
+        apply_log_and_route_hints(
+            &mut config,
+            log_input,
+            false,
+            false,
+            route_input.auto_detect_interface,
+        );
+        Ok(config)
+    }
+}
+
+fn record_experimental_warnings(
+    experimental: &crate::experimental::ExperimentalConfig,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    if experimental.legacy_udp_nfqueue.is_some() {
+        diagnostics.push(crate::diagnostic::legacy_nfqueue_warning(source.clone()));
+    }
+    for key in experimental.cache_file.legacy_keys() {
+        diagnostics.push(crate::diagnostic::legacy_cache_file_warning(
+            source.clone(),
+            key,
+        ));
+    }
+    if let Some(diagnostic) = experimental.clash_api.exposure_diagnostic(source.clone()) {
+        diagnostics.push(diagnostic);
+    }
+}
+
+fn apply_log_and_route_hints(
+    config: &mut Config,
+    log: Option<LogInput>,
+    explicit_log_level: bool,
+    explicit_log_file: bool,
+    auto_detect_interface: bool,
+) {
+    if let Some(log) = log {
+        if !explicit_log_level
+            && let Some(level) = log.level
+            && !log.disabled.unwrap_or(false)
+        {
+            config.global.log_level = match level.trim().to_ascii_lowercase().as_str() {
+                "warning" => "warn".to_owned(),
+                "fatal" | "panic" => "error".to_owned(),
+                other => other.to_owned(),
+            };
+        }
+        if !explicit_log_file
+            && let Some(output) = log.output
+            && !output.is_empty()
+        {
+            config.global.log_file = output;
+        }
+    }
+    if auto_detect_interface && config.global.wan_interface.is_empty() {
+        config.global.wan_interface = vec!["auto".to_owned()];
     }
 }
 
@@ -245,33 +308,139 @@ fn removed_setting<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D
     serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
 }
 
-struct RawNodesSeed<'a> {
+fn is_group_type(kind: &str) -> bool {
+    matches!(
+        kind,
+        "selector" | "select" | "urltest" | "loadbalance" | "roundrobin" | "fallback" | "score"
+    )
+}
+
+struct OutboundsSeed<'a> {
     diagnostics: &'a mut Vec<DetailedDiagnostic>,
     source: SourceRef,
 }
-impl<'de> DeserializeSeed<'de> for RawNodesSeed<'_> {
-    type Value = Vec<Node>;
+
+impl<'de> DeserializeSeed<'de> for OutboundsSeed<'_> {
+    type Value = (Vec<Node>, Vec<Group>);
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_seq(self)
     }
 }
 
-impl<'de> Visitor<'de> for RawNodesSeed<'_> {
-    type Value = Vec<Node>;
+impl<'de> Visitor<'de> for OutboundsSeed<'_> {
+    type Value = (Vec<Node>, Vec<Group>);
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a node sequence")
+        f.write_str("an outbounds sequence")
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut nodes = Vec::new();
-        while let Some(node) = seq.next_element_seed(RawNodeSeed {
-            diagnostics: self.diagnostics,
-            source: self.source.clone(),
-            setting: SettingPath::new("nodes").index(nodes.len() + 1),
-            record_semantic: true,
-        })? {
-            nodes.push(node);
+        let mut raw_groups: Vec<(Group, Vec<String>)> = Vec::new();
+        let mut idx = 0usize;
+        while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
+            idx += 1;
+            let Some(obj) = item.as_object_mut() else {
+                return Err(A::Error::custom("outbound entry must be a JSON object"));
+            };
+            let kind = obj
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .ok_or_else(|| A::Error::custom("outbound type is missing or not a string"))?;
+            if matches!(kind.as_str(), "direct" | "block" | "dns") {
+                continue;
+            }
+            if is_group_type(&kind) {
+                let raw_outbounds = obj
+                    .remove("outbounds")
+                    .map(serde_json::from_value::<Vec<String>>)
+                    .transpose()
+                    .map_err(|_| A::Error::custom("group outbounds must be string array"))?
+                    .unwrap_or_default();
+                let group = Group::deserialize(item)
+                    .map_err(|e| A::Error::custom(format!("invalid outbound group: {e}")))?;
+                raw_groups.push((group, raw_outbounds));
+            } else {
+                let node = RawNodeSeed {
+                    diagnostics: self.diagnostics,
+                    source: self.source.clone(),
+                    setting: SettingPath::new("outbounds").index(idx),
+                    record_semantic: true,
+                }
+                .deserialize(item)
+                .map_err(A::Error::custom)?;
+                nodes.push(node);
+            }
         }
-        Ok(nodes)
+        let group_tags: HashSet<String> = raw_groups.iter().map(|(g, _)| g.name.clone()).collect();
+        let groups = raw_groups
+            .into_iter()
+            .map(|(mut group, raw_outbounds)| {
+                let mut member_names = Vec::new();
+                for member in raw_outbounds {
+                    if group_tags.contains(&member) {
+                        if !group.groups.contains(&member) {
+                            group.groups.push(member);
+                        }
+                    } else if let Ok(uuid) = uuid::Uuid::parse_str(&member) {
+                        if !group.nodes.contains(&uuid) {
+                            group.nodes.push(uuid);
+                        }
+                    } else {
+                        member_names.push(quote_filter_tag(&member));
+                    }
+                }
+                if !member_names.is_empty() {
+                    group
+                        .filters
+                        .push(format!("name({})", member_names.join(", ")));
+                }
+                group
+            })
+            .collect();
+        Ok((nodes, groups))
+    }
+}
+
+struct EndpointsSeed;
+
+impl<'de> DeserializeSeed<'de> for EndpointsSeed {
+    type Value = (
+        Vec<crate::endpoint::EndpointConfig>,
+        Vec<crate::tailscale::TailscaleConfig>,
+    );
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for EndpointsSeed {
+    type Value = (
+        Vec<crate::endpoint::EndpointConfig>,
+        Vec<crate::tailscale::TailscaleConfig>,
+    );
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an endpoints sequence")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut endpoints = Vec::new();
+        let mut tailscales = Vec::new();
+        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+            let kind = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .ok_or_else(|| A::Error::custom("endpoint type is missing or not a string"))?;
+            if kind == "tailscale" {
+                let ts = crate::tailscale::TailscaleConfig::deserialize(item)
+                    .map_err(|e| A::Error::custom(format!("invalid tailscale endpoint: {e}")))?;
+                tailscales.push(ts);
+            } else {
+                let ep = crate::endpoint::EndpointConfig::deserialize(item)
+                    .map_err(|e| A::Error::custom(format!("invalid endpoint: {e}")))?;
+                endpoints.push(ep);
+            }
+        }
+        Ok((endpoints, tailscales))
     }
 }
 

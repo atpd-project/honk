@@ -14,12 +14,11 @@ fn b64(s: &str) -> String {
 
 fn flat_vless(fields: &[(&str, serde_json::Value)]) -> Result<Node, serde_json::Error> {
     let mut fixture = serde_json::json!({
-        "name": "vless-ech",
-        "protocol": "vless",
-        "address": "example.com:443",
-        "host": "example.com",
-        "port": 443,
-        "password": UUID_A,
+        "tag": "vless-ech",
+        "type": "vless",
+        "server": "example.com",
+        "server_port": 443,
+        "uuid": UUID_A,
     });
     let object = fixture.as_object_mut().expect("object fixture");
     for (field, value) in fields {
@@ -221,12 +220,12 @@ fn ech_query_rejections_and_plaintext_boundaries() {
         Some(VALID_ECH_STD)
     );
 
-    flat_vless(&[("tls", serde_json::json!(false))]).unwrap();
+    flat_vless(&[("tls", serde_json::json!({"enabled": false}))]).unwrap();
     assert!(
-        flat_vless(&[
-            ("tls", serde_json::json!(false)),
-            ("ech_enabled", serde_json::json!(true)),
-        ])
+        flat_vless(&[(
+            "tls",
+            serde_json::json!({"enabled": false, "ech": {"enabled": true}}),
+        )])
         .is_err()
     );
 }

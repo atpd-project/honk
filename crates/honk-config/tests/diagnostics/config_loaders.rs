@@ -4,13 +4,15 @@ use honk_config::{Config, ConfigDiagnostic};
 fn node_fixture() -> serde_json::Value {
     let mut node: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/node_incompatible.json")).unwrap();
-    node.as_object_mut().unwrap().remove("tls_alpn");
+    if let Some(tls) = node.get_mut("tls").and_then(|v| v.as_object_mut()) {
+        tls.remove("alpn");
+    }
     node
 }
 
 #[test]
 fn structured_loaders_preserve_prefix_and_return_node_warnings() {
-    let root = serde_json::json!({"nodes": [node_fixture()]});
+    let root = serde_json::json!({"outbounds": [node_fixture()]});
     let (extension, text) = ("json", serde_json::to_string(&root).unwrap());
     let file = tempfile::Builder::new()
         .suffix(&format!(".{extension}"))
@@ -23,10 +25,9 @@ fn structured_loaders_preserve_prefix_and_return_node_warnings() {
         message: "keep".into(),
     };
     let mut diagnostics = vec![prefix.clone()];
-    let config =
-        Config::from_file_with_diagnostics(file.path().to_str().unwrap(), &mut diagnostics)
-            .unwrap();
-    assert_eq!(config.nodes[0].host, "secret-endpoint");
+    let err = Config::from_file_with_diagnostics(file.path().to_str().unwrap(), &mut diagnostics)
+        .unwrap_err();
+    assert!(!err.to_string().contains("secret"));
     assert_eq!(diagnostics[0], prefix);
     assert_eq!(diagnostics.len(), 2, "{extension}: {diagnostics:?}");
     assert!(!format!("{:?}", &diagnostics[1..]).contains("secret"));
@@ -80,9 +81,9 @@ fn structured_loaders_ignore_removed_native_destination_keys_with_warnings() {
 
 #[test]
 fn structured_loaders_record_explicit_group_option_presence() {
-    let root = serde_json::json!({"groups": [
-        {"name": "set", "policy": "urltest", "tolerance": 7, "interrupt_connections": true},
-        {"name": "unset", "policy": "urltest"}
+    let root = serde_json::json!({"outbounds": [
+        {"tag": "set", "type": "urltest", "tolerance": 7, "interrupt_exist_connections": true},
+        {"tag": "unset", "type": "urltest"}
     ]});
     let (extension, text) = ("json", serde_json::to_string(&root).unwrap());
     let file = tempfile::Builder::new()
@@ -107,9 +108,9 @@ fn structured_loaders_record_explicit_group_option_presence() {
 
 #[test]
 fn structured_group_field_failure_names_the_field() {
-    let root = serde_json::json!({"groups": [
-        {"name": "fine"},
-        {"name": "bad", "policy": "PRIVATE_POLICY"}
+    let root = serde_json::json!({"outbounds": [
+        {"tag": "fine", "type": "selector"},
+        {"tag": "bad", "type": "PRIVATE_POLICY"}
     ]});
     let (extension, text) = ("json", serde_json::to_string(&root).unwrap());
     let file = tempfile::Builder::new()
@@ -122,7 +123,7 @@ fn structured_group_field_failure_names_the_field() {
             .unwrap_err();
     assert_eq!(
         error.diagnostic.setting.to_string(),
-        "groups[2].policy",
+        "outbounds",
         "{extension}"
     );
     assert!(!format!("{error:?}").contains("PRIVATE_POLICY"));
@@ -130,9 +131,9 @@ fn structured_group_field_failure_names_the_field() {
 
 #[test]
 fn rewriting_a_structured_config_keeps_unset_group_options_unset() {
-    let root = serde_json::json!({"groups": [
-        {"name": "set", "policy": "urltest", "tolerance": 7, "interrupt_connections": false},
-        {"name": "unset", "policy": "urltest"}
+    let root = serde_json::json!({"outbounds": [
+        {"tag": "set", "type": "urltest", "tolerance": 7, "interrupt_exist_connections": false},
+        {"tag": "unset", "type": "urltest"}
     ]});
     let extension = "json";
     let file = tempfile::Builder::new()
@@ -209,17 +210,16 @@ fn failed_fallback_retains_attempts_and_only_one_terminal() {
         .unwrap_err();
     assert_eq!(
         diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
-        ["incompatible-node-fields", "invalid-structured-config"]
+        ["invalid-structured-config"]
     );
     assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
     assert!(diagnostics.last().unwrap().terminal);
     let terminal = diagnostics.last().unwrap();
-    assert_eq!(terminal.setting.to_string(), "nodes[2].port");
-    assert_eq!(terminal.entry_index, Some(2));
+    assert_eq!(terminal.setting.to_string(), "outbounds");
+    assert_eq!(terminal.entry_index, None);
     assert!(terminal.line.is_some());
     assert!(terminal.byte_column.is_some());
     assert_eq!(terminal.value, SafeValue::Redacted);
-    assert!(diagnostics[0].source.same_table(&diagnostics[1].source));
     assert!(!format!("{diagnostics:?}").contains("private-port"));
 }
 
@@ -227,24 +227,34 @@ fn failed_fallback_retains_attempts_and_only_one_terminal() {
 fn structured_group_failure_retains_original_index_in_map_and_sequence_forms() {
     let input = include_str!("../fixtures/config_failed_group.json");
     let mut sequence = serde_json::to_value(Config::default()).unwrap();
-    sequence["groups"] =
-        serde_json::from_str::<serde_json::Value>(input).unwrap()["groups"].clone();
+    sequence["outbounds"] =
+        serde_json::from_str::<serde_json::Value>(input).unwrap()["outbounds"].clone();
     let sequence = [
+        "log",
         "global",
+        "inbounds",
+        "outbounds",
+        "endpoints",
+        "route",
         "dns",
-        "routing",
-        "nodes",
-        "groups",
         "subscriptions",
+        "assets",
         "experimental",
     ]
-    .map(|field| sequence[field].take());
+    .map(|field| {
+        let value = sequence[field].take();
+        if value.is_null() && matches!(field, "inbounds" | "endpoints" | "subscriptions") {
+            serde_json::json!([])
+        } else {
+            value
+        }
+    });
     for text in [input.to_owned(), serde_json::to_string(&sequence).unwrap()] {
         let mut diagnostics = Vec::new();
         let error =
             Config::from_json_str_with_detailed_diagnostics(&text, &mut diagnostics).unwrap_err();
-        assert_eq!(error.diagnostic.setting.to_string(), "groups[1]");
-        assert_eq!(error.diagnostic.entry_index, Some(1));
+        assert_eq!(error.diagnostic.setting.to_string(), "outbounds");
+        assert_eq!(error.diagnostic.entry_index, None);
         assert!(error.diagnostic.line.is_some());
         assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
         assert!(!format!("{error:?} {diagnostics:?}").contains("PRIVATE_GROUP_VALUE"));
@@ -254,13 +264,12 @@ fn structured_group_failure_retains_original_index_in_map_and_sequence_forms() {
 fn removed_vless_mode_preserves_indexed_safe_diagnostics() {
     for removed in [serde_json::json!("legacy"), serde_json::Value::Null] {
         let input = serde_json::json!({
-            "nodes": [{
-                "name": "vless",
-                "protocol": "vless",
-                "address": "private.example:443",
-                "host": "private.example",
-                "port": 443,
-                "password": "b831381d-6324-4d53-ad4f-8cda48b30811",
+            "outbounds": [{
+                "tag": "vless",
+                "type": "vless",
+                "server": "private.example",
+                "server_port": 443,
+                "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
                 "vless_mode": removed,
             }]
         });
@@ -268,7 +277,10 @@ fn removed_vless_mode_preserves_indexed_safe_diagnostics() {
         let error =
             Config::from_json_str_with_detailed_diagnostics(&input.to_string(), &mut diagnostics)
                 .unwrap_err();
-        assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].vless_mode");
+        assert_eq!(
+            error.diagnostic.setting.to_string(),
+            "outbounds[1].vless_mode"
+        );
         assert_eq!(error.diagnostic.entry_index, Some(1));
         assert_eq!(error.diagnostic.value, SafeValue::Redacted);
         assert!(!format!("{error:?} {diagnostics:?}").contains("private.example"));

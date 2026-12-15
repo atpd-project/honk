@@ -56,8 +56,9 @@ impl InboundType {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundUser {
     pub name: String,
+    #[serde(alias = "password", alias = "uuid")]
     pub credential: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
 }
 
@@ -71,48 +72,523 @@ impl fmt::Debug for InboundUser {
     }
 }
 
-/// Configuration for one server inbound listener in `inbound { <name> { ... } }`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Configuration for one server inbound listener in `"inbounds"`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct InboundConfig {
     pub name: String,
-    #[serde(rename = "type")]
     pub kind: InboundType,
     pub listen: String,
-    #[serde(default)]
     pub username: Option<String>,
-    #[serde(default)]
     pub password: Option<String>,
-    #[serde(default)]
     pub method: Option<String>,
-    #[serde(default)]
     pub uuid: Option<String>,
-    #[serde(default)]
     pub flow: Option<String>,
-    #[serde(default = "default_udp")]
     pub udp: bool,
-    #[serde(default)]
     pub tls_cert: Option<String>,
-    #[serde(default)]
     pub tls_key: Option<String>,
-    #[serde(default)]
     pub reality_dest: Option<String>,
-    #[serde(default)]
     pub reality_private_key: Option<String>,
-    #[serde(default)]
     pub reality_short_ids: Vec<String>,
-    #[serde(default)]
     pub reality_server_names: Vec<String>,
-    #[serde(default)]
     pub version: Option<u8>,
-    #[serde(default)]
     pub snell_mode: Option<String>,
-    #[serde(default)]
     pub handshake_dest: Option<String>,
-    #[serde(default)]
     pub inner_dest: Option<String>,
-    /// Multi-user credentials (`user: 'name:password_or_uuid[:flow]'`).
-    #[serde(default)]
+    /// Multi-user credentials (`users`).
     pub users: Vec<InboundUser>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireInboundRealityHandshake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireInboundReality {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handshake: Option<WireInboundRealityHandshake>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    short_id: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireInboundTls {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificate_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_server_names"
+    )]
+    server_name: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reality: Option<WireInboundReality>,
+}
+
+fn deser_server_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let val = Option::<serde_json::Value>::deserialize(d)?;
+    match val {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::String(s)) => Ok(vec![s]),
+        Some(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .map(|v| {
+                v.as_str().map(str::to_owned).ok_or_else(|| {
+                    serde::de::Error::custom("server_name array must contain strings")
+                })
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom(
+            "server_name must be string or array",
+        )),
+    }
+}
+
+macro_rules! define_inbound_wire {
+    (
+        struct $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $name {
+            tag: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            listen: Option<String>,
+            #[serde(default, skip_serializing)]
+            listen_port: Option<u16>,
+            $(
+                $(#[$field_meta])*
+                $field: $ty,
+            )*
+        }
+    };
+}
+
+define_inbound_wire! {
+    struct MixedInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
+    struct SsInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+    }
+}
+
+define_inbound_wire! {
+    struct Hysteria2InboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
+    struct VlessInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
+    struct TrojanInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
+    struct SnellInboundWire {
+        #[serde(default, alias = "psk", skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snell_mode: Option<String>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+    }
+}
+
+define_inbound_wire! {
+    struct ShadowTlsInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handshake_dest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner_dest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u8>,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type")]
+enum InboundWire {
+    #[serde(rename = "mixed", alias = "socks", alias = "socks5", alias = "http")]
+    Mixed(MixedInboundWire),
+    #[serde(rename = "ss", alias = "shadowsocks")]
+    Ss(SsInboundWire),
+    #[serde(rename = "hysteria2", alias = "hy2")]
+    Hysteria2(Hysteria2InboundWire),
+    #[serde(rename = "vless")]
+    Vless(VlessInboundWire),
+    #[serde(rename = "trojan")]
+    Trojan(TrojanInboundWire),
+    #[serde(rename = "snell")]
+    Snell(SnellInboundWire),
+    #[serde(rename = "shadowtls", alias = "shadow-tls")]
+    ShadowTls(ShadowTlsInboundWire),
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+fn resolve_listen<E: serde::de::Error>(
+    listen: Option<String>,
+    listen_port: Option<u16>,
+) -> Result<String, E> {
+    match (listen, listen_port) {
+        (Some(addr), Some(port)) if addr.parse::<SocketAddr>().is_err() => {
+            if addr.contains(':') && !addr.starts_with('[') {
+                Ok(format!("[{addr}]:{port}"))
+            } else {
+                Ok(format!("{addr}:{port}"))
+            }
+        }
+        (Some(addr), _) => Ok(addr),
+        (None, Some(port)) => Ok(format!("0.0.0.0:{port}")),
+        (None, None) => Err(E::missing_field("listen")),
+    }
+}
+
+type UnpackedInboundTls = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Vec<String>,
+    Vec<String>,
+);
+
+fn unpack_inbound_tls(tls: Option<WireInboundTls>) -> UnpackedInboundTls {
+    let Some(tls) = tls else {
+        return (None, None, None, None, Vec::new(), Vec::new());
+    };
+    let tls_cert = tls.certificate_path;
+    let tls_key = tls.key_path;
+    let reality_server_names = tls.server_name;
+    let mut reality_dest = None;
+    let mut reality_private_key = None;
+    let mut reality_short_ids = Vec::new();
+    if let Some(reality) = tls.reality
+        && (reality.enabled || reality.private_key.is_some() || reality.handshake.is_some())
+    {
+        reality_private_key = reality.private_key;
+        reality_short_ids = reality.short_id;
+        if let Some(hs) = reality.handshake
+            && let Some(server) = hs.server
+        {
+            let port = hs.server_port.unwrap_or(443);
+            reality_dest = Some(if server.contains(':') && !server.starts_with('[') {
+                format!("[{server}]:{port}")
+            } else {
+                format!("{server}:{port}")
+            });
+        }
+    }
+    (
+        tls_cert,
+        tls_key,
+        reality_dest,
+        reality_private_key,
+        reality_short_ids,
+        reality_server_names,
+    )
+}
+
+impl Serialize for InboundConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let reality = (self.reality_dest.is_some()
+            || self.reality_private_key.is_some()
+            || !self.reality_short_ids.is_empty())
+        .then(|| {
+            let handshake = self.reality_dest.as_deref().map(|dest| {
+                if let Ok(addr) = dest.parse::<SocketAddr>() {
+                    WireInboundRealityHandshake {
+                        server: Some(addr.ip().to_string()),
+                        server_port: Some(addr.port()),
+                    }
+                } else if let Some((h, p)) = dest.rsplit_once(':')
+                    && let Ok(port) = p.parse::<u16>()
+                {
+                    WireInboundRealityHandshake {
+                        server: Some(h.trim_matches(|c| c == '[' || c == ']').to_owned()),
+                        server_port: Some(port),
+                    }
+                } else {
+                    WireInboundRealityHandshake {
+                        server: Some(dest.to_owned()),
+                        server_port: None,
+                    }
+                }
+            });
+            WireInboundReality {
+                enabled: true,
+                handshake,
+                private_key: self.reality_private_key.clone(),
+                short_id: self.reality_short_ids.clone(),
+            }
+        });
+        let tls = (self.tls_cert.is_some()
+            || self.tls_key.is_some()
+            || !self.reality_server_names.is_empty()
+            || reality.is_some())
+        .then(|| WireInboundTls {
+            enabled: true,
+            certificate_path: self.tls_cert.clone(),
+            key_path: self.tls_key.clone(),
+            server_name: self.reality_server_names.clone(),
+            reality,
+        });
+        let wire = match self.kind {
+            InboundType::Mixed => InboundWire::Mixed(MixedInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                username: self.username.clone(),
+                password: self.password.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                tls,
+            }),
+            InboundType::SS => InboundWire::Ss(SsInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                method: self.method.clone(),
+                password: self.password.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+            }),
+            InboundType::Hysteria2 => InboundWire::Hysteria2(Hysteria2InboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                users: self.users.clone(),
+                tls,
+            }),
+            InboundType::VLess => InboundWire::Vless(VlessInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                uuid: self.uuid.clone(),
+                flow: self.flow.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                tls,
+            }),
+            InboundType::Trojan => InboundWire::Trojan(TrojanInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                tls,
+            }),
+            InboundType::Snell => InboundWire::Snell(SnellInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                version: self.version,
+                snell_mode: self.snell_mode.clone(),
+                udp: self.udp,
+            }),
+            InboundType::ShadowTls => InboundWire::ShadowTls(ShadowTlsInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                users: self.users.clone(),
+                handshake_dest: self.handshake_dest.clone(),
+                inner_dest: self.inner_dest.clone(),
+                version: self.version,
+            }),
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for InboundConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut cfg = Self {
+            name: String::new(),
+            kind: InboundType::Mixed,
+            listen: String::new(),
+            username: None,
+            password: None,
+            method: None,
+            uuid: None,
+            flow: None,
+            udp: default_udp(),
+            tls_cert: None,
+            tls_key: None,
+            reality_dest: None,
+            reality_private_key: None,
+            reality_short_ids: Vec::new(),
+            reality_server_names: Vec::new(),
+            version: None,
+            snell_mode: None,
+            handshake_dest: None,
+            inner_dest: None,
+            users: Vec::new(),
+        };
+        let tls = match InboundWire::deserialize(deserializer)? {
+            InboundWire::Mixed(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Mixed;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.username = w.username;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                w.tls
+            }
+            InboundWire::Ss(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::SS;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.method = w.method;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                None
+            }
+            InboundWire::Hysteria2(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Hysteria2;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                w.tls
+            }
+            InboundWire::Vless(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::VLess;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.uuid = w.uuid;
+                cfg.flow = w.flow;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                w.tls
+            }
+            InboundWire::Trojan(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Trojan;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                w.tls
+            }
+            InboundWire::Snell(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Snell;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.version = w.version;
+                cfg.snell_mode = w.snell_mode;
+                cfg.udp = w.udp;
+                None
+            }
+            InboundWire::ShadowTls(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::ShadowTls;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.handshake_dest = w.handshake_dest;
+                cfg.inner_dest = w.inner_dest;
+                cfg.version = w.version;
+                None
+            }
+        };
+        let (
+            tls_cert,
+            tls_key,
+            reality_dest,
+            reality_private_key,
+            reality_short_ids,
+            reality_server_names,
+        ) = unpack_inbound_tls(tls);
+        cfg.tls_cert = tls_cert;
+        cfg.tls_key = tls_key;
+        cfg.reality_dest = reality_dest;
+        cfg.reality_private_key = reality_private_key;
+        cfg.reality_short_ids = reality_short_ids;
+        cfg.reality_server_names = reality_server_names;
+        Ok(cfg)
+    }
 }
 
 fn default_udp() -> bool {
@@ -372,12 +848,12 @@ mod tests {
         let json = r#"{
             "inbounds": [
                 {
-                    "name": "local_mixed",
+                    "tag": "local_mixed",
                     "type": "mixed",
                     "listen": "127.0.0.1:7890"
                 },
                 {
-                    "name": "ss_in",
+                    "tag": "ss_in",
                     "type": "ss",
                     "listen": "0.0.0.0:18388",
                     "method": "aes-128-gcm",
@@ -385,21 +861,25 @@ mod tests {
                     "udp": true
                 },
                 {
-                    "name": "hy2_in",
+                    "tag": "hy2_in",
                     "type": "hysteria2",
                     "listen": "0.0.0.0:18443",
                     "password": "hy2-password",
-                    "tls_cert": "/tmp/cert.pem",
-                    "tls_key": "/tmp/key.pem"
+                    "tls": {
+                        "certificate_path": "/tmp/cert.pem",
+                        "key_path": "/tmp/key.pem"
+                    }
                 },
                 {
-                    "name": "vless_in",
+                    "tag": "vless_in",
                     "type": "vless",
                     "listen": "0.0.0.0:1443",
                     "uuid": "11111111-2222-3333-4444-555555555555",
                     "flow": "xtls-rprx-vision",
-                    "tls_cert": "/tmp/cert.pem",
-                    "tls_key": "/tmp/key.pem"
+                    "tls": {
+                        "certificate_path": "/tmp/cert.pem",
+                        "key_path": "/tmp/key.pem"
+                    }
                 }
             ]
         }"#;
@@ -414,5 +894,20 @@ mod tests {
         }
         let dbg = format!("{:?}", cfg.inbounds[1]);
         assert!(!dbg.contains("secret"));
+    }
+
+    #[test]
+    fn inbound_wire_rejects_cross_protocol_and_unknown_fields() {
+        let bad_cases = [
+            r#"{"tag":"m","type":"mixed","listen":"127.0.0.1:7890","method":"aes-128-gcm"}"#,
+            r#"{"tag":"s","type":"ss","listen":"0.0.0.0:8388","method":"aes-128-gcm","password":"p","tls":{"enabled":true}}"#,
+            r#"{"tag":"v","type":"vless","listen":"0.0.0.0:443","uuid":"11111111-2222-3333-4444-555555555555","tls":{"unknown":1}}"#,
+        ];
+        for raw in bad_cases {
+            assert!(
+                serde_json::from_str::<InboundConfig>(raw).is_err(),
+                "expected rejection for {raw}"
+            );
+        }
     }
 }

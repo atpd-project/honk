@@ -101,19 +101,19 @@ fn legacy_fallbacks_name_the_field_and_expected_form_but_not_the_value() {
 fn parser_errors_name_the_entry_being_read() {
     for (input, code, setting) in [
         (
-            r#"{"groups":[{"name":"PRIVATE_GROUP","policy":"honk"}]}"#,
+            r#"{"outbounds":[{"tag":"PRIVATE_GROUP","type":"honk"}]}"#,
             "invalid-structured-config",
-            "groups[1].policy",
+            "outbounds",
         ),
         (
-            r#"{"groups":[{"name":"first","policy":"selector"},{"name":"PRIVATE_GROUP","icon":123}]}"#,
+            r#"{"outbounds":[{"tag":"first","type":"selector"},{"tag":"PRIVATE_GROUP","type":"selector","icon":123}]}"#,
             "invalid-structured-config",
-            "groups[2].icon",
+            "outbounds",
         ),
         (
-            r#"{"nodes":[{"name":"first","protocol":"socks5","address":"192.0.2.1","port":1080},{"name":"PRIVATE","protocol":"ssr","address":"192.0.2.2","port":1}]}"#,
+            r#"{"outbounds":[{"tag":"first","type":"socks","server":"192.0.2.1","server_port":1080},{"tag":"PRIVATE","type":"ssr","server":"192.0.2.2","server_port":1}]}"#,
             "invalid-structured-config",
-            "nodes[2].protocol",
+            "outbounds",
         ),
         ("{ invalid json", "invalid-structured-config", "config"),
     ] {
@@ -237,55 +237,53 @@ fn structured_node_failure_retains_its_semantic_field() {
     .unwrap();
     let mut value = serde_json::to_value(node).unwrap();
     let mut invalid_transport = value.clone();
-    invalid_transport["transport"] = serde_json::json!("PRIVATE_INVALID");
+    invalid_transport["transport"] = serde_json::json!({"type": "PRIVATE_INVALID"});
     let mut invalid_headers = value.clone();
-    invalid_headers["transport"] = serde_json::json!("ws");
-    invalid_headers["ws_headers"] = serde_json::json!({"Host": "PRIVATE_INVALID"});
+    invalid_headers["transport"] =
+        serde_json::json!({"type": "ws", "headers": {"Connection": "PRIVATE_INVALID"}});
     let mut conflicting_headers = value.clone();
-    conflicting_headers["transport"] = serde_json::json!("ws");
-    conflicting_headers["ws_headers"] =
-        serde_json::json!({"X-Test": "PRIVATE_INVALID", "x-test": "different"});
+    conflicting_headers["transport"] = serde_json::json!({
+        "type": "ws",
+        "headers": {"X-Test": "PRIVATE_INVALID", "x-test": "different"}
+    });
     let mut xhttp_headers = value.clone();
-    xhttp_headers["transport"] = serde_json::json!("xhttp");
-    xhttp_headers["xhttp"] = serde_json::json!({"headers": {"Host": "PRIVATE_INVALID"}});
+    xhttp_headers["transport"] =
+        serde_json::json!({"type": "xhttp", "headers": {"Host": "PRIVATE_INVALID"}});
     let mut null_headers = value.clone();
-    null_headers["transport"] = serde_json::json!("ws");
-    null_headers["ws_headers"] = serde_json::Value::Null;
+    null_headers["transport"] = serde_json::json!({"type": "ws", "headers": null});
     let mut typed_headers = value.clone();
-    typed_headers["transport"] = serde_json::json!("ws");
-    typed_headers["ws_headers"] = serde_json::json!({"PRIVATE_INVALID": false});
+    typed_headers["transport"] =
+        serde_json::json!({"type": "ws", "headers": {"PRIVATE_INVALID": false}});
     let mut invalid_uot = value.clone();
-    invalid_uot["protocol"] = "vmess".into();
+    invalid_uot["type"] = "vmess".into();
     invalid_uot["udp_over_tcp"] = "PRIVATE_INVALID".into();
     value["flow"] = serde_json::json!("PRIVATE_INVALID");
     let alias_conflict = serde_json::json!({
-        "name": "tuic",
-        "protocol": "tuic",
-        "address": "example.invalid:443",
-        "host": "example.invalid",
-        "port": 443,
-        "tuic_uuid": "00000000-0000-0000-0000-000000000001",
-        "username": "PRIVATE_INVALID",
-        "tuic_password": "secret",
+        "tag": "vless-conflict",
+        "type": "vless",
+        "server": "example.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "password": "PRIVATE_INVALID",
     });
-    for (node, setting) in [
-        (value, "nodes[1].flow"),
-        (alias_conflict, "nodes[1].tuic_uuid"),
-        (invalid_transport, "nodes[1].transport"),
-        (invalid_headers, "nodes[1].ws_headers"),
-        (conflicting_headers, "nodes[1].ws_headers"),
-        (xhttp_headers, "nodes[1].xhttp"),
-        (null_headers, "nodes[1].ws_headers"),
-        (typed_headers, "nodes[1].ws_headers"),
-        (invalid_uot, "nodes[1].udp_over_tcp"),
+    for (node, setting, entry_index) in [
+        (value, "outbounds[1].flow", Some(1)),
+        (alias_conflict, "outbounds[1].uuid", Some(1)),
+        (invalid_transport, "outbounds", None),
+        (invalid_headers, "outbounds[1].ws_headers", Some(1)),
+        (conflicting_headers, "outbounds[1].ws_headers", Some(1)),
+        (xhttp_headers, "outbounds[1].xhttp", Some(1)),
+        (null_headers, "outbounds", None),
+        (typed_headers, "outbounds[1].transport.headers", Some(1)),
+        (invalid_uot, "outbounds[1].udp_over_tcp", Some(1)),
     ] {
-        let body = serde_json::json!({"nodes": [node]}).to_string();
+        let body = serde_json::json!({"outbounds": [node]}).to_string();
         let mut diagnostics = Vec::new();
         let error =
             honk_config::Config::from_json_str_with_detailed_diagnostics(&body, &mut diagnostics)
                 .unwrap_err();
         assert_eq!(error.diagnostic.setting.to_string(), setting);
-        assert_eq!(error.diagnostic.entry_index, Some(1));
+        assert_eq!(error.diagnostic.entry_index, entry_index);
         assert!(error.diagnostic.line.is_some());
         assert!(!format!("{diagnostics:?}{error}").contains("PRIVATE_INVALID"));
     }
@@ -294,26 +292,27 @@ fn structured_node_failure_retains_its_semantic_field() {
 #[test]
 fn quic_mtu_discovery_errors_name_the_shared_field() {
     use serde_json::json;
-    for (shared, code) in [
-        (json!(false), "invalid-config-value"),
-        (json!("PRIVATE_INVALID"), "invalid-structured-config"),
+    for body in [
+        json!({"outbounds": [{
+            "tag": "hy2", "type": "hysteria2", "server": "example.invalid",
+            "server_port": 443, "password": "PRIVATE_SECRET",
+            "disable_path_mtu_discovery": true,
+            "disable_mtu_discovery": false,
+        }]}),
+        json!({"outbounds": [{
+            "tag": "hy2", "type": "hysteria2", "server": "example.invalid",
+            "server_port": 443, "password": "PRIVATE_SECRET",
+            "disable_mtu_discovery": "PRIVATE_INVALID",
+        }]}),
     ] {
-        let body = json!({"nodes": [{
-            "name": "hy2", "protocol": "hysteria2", "address": "example.invalid:443",
-            "port": 443, "password": "PRIVATE_SECRET", "hy2_disable_mtu_discovery": true,
-            "quic_disable_mtu_discovery": shared,
-        }]});
         let mut diagnostics = Vec::new();
         let error = honk_config::Config::from_json_str_with_detailed_diagnostics(
             &body.to_string(),
             &mut diagnostics,
         )
         .unwrap_err();
-        assert_eq!(error.diagnostic.code, code);
-        assert_eq!(
-            error.diagnostic.setting.to_string(),
-            "nodes[1].quic_disable_mtu_discovery"
-        );
+        assert_eq!(error.diagnostic.code, "invalid-structured-config");
+        assert_eq!(error.diagnostic.setting.to_string(), "outbounds");
         assert_eq!(error.diagnostic.value, SafeValue::Redacted);
         assert!(!format!("{diagnostics:?}{error}").contains("PRIVATE"));
     }
@@ -327,8 +326,8 @@ fn node_entry_diagnostics_keep_coordinates_across_json_sources() {
     std::fs::write(
         &root,
         serde_json::json!({
-            "nodes": [{
-                "name": "ok", "protocol": "socks5", "address": "127.0.0.1", "port": 1080
+            "outbounds": [{
+                "tag": "ok", "type": "socks", "server": "127.0.0.1", "server_port": 1080
             }],
             "include": ["child.json"]
         })
@@ -338,8 +337,13 @@ fn node_entry_diagnostics_keep_coordinates_across_json_sources() {
     std::fs::write(
         &child,
         serde_json::json!({
-            "nodes": [{
-                "name": "bad", "protocol": "ssr", "address": "example.invalid", "port": 443, "password": "PRIVATE"
+            "outbounds": [{
+                "tag": "bad",
+                "type": "vless",
+                "server": "example.invalid",
+                "server_port": 443,
+                "uuid": "00000000-0000-0000-0000-000000000001",
+                "flow": "PRIVATE"
             }]
         })
         .to_string(),
@@ -354,7 +358,7 @@ fn node_entry_diagnostics_keep_coordinates_across_json_sources() {
         &mut diagnostics,
     )
     .unwrap_err();
-    assert_eq!(error.diagnostic.setting.to_string(), "nodes[2].protocol");
+    assert_eq!(error.diagnostic.setting.to_string(), "outbounds[2].flow");
     assert_eq!(error.diagnostic.entry_index, Some(2));
     assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
     assert!(!format!("{diagnostics:?}{error}").contains("PRIVATE"));

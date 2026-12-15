@@ -269,39 +269,734 @@ where
     Ok(sources)
 }
 
-/// DNS configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// DNS configuration (`"dns"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DnsConfig {
     /// Standalone DNS listener endpoint. Empty disables the listener.
-    #[serde(default)]
     pub bind: String,
     /// Ordered hosts sources loaded into one generation-pinned snapshot.
-    #[serde(
-        default,
-        rename = "use_host",
-        deserialize_with = "deserialize_host_sources"
-    )]
     pub hosts: Vec<String>,
     /// EDNS Client Subnet preset or automatic first-public-hop inference.
-    #[serde(default)]
     pub client_subnet: String,
     /// Generation-pinned result of automatic inference; never serialized.
-    #[serde(skip)]
     pub resolved_client_subnet: Option<Ipv4Net>,
-    #[serde(default = "default_dns_upstreams")]
     pub upstream: Vec<DnsUpstream>,
-    #[serde(default)]
     pub routing: DnsRouting,
     /// DNS request strategy
-    #[serde(default)]
     pub strategy: DnsStrategy,
     /// Cache settings
-    #[serde(default)]
     pub cache: DnsCacheConfig,
     /// Per-domain fixed TTL overrides. Key = domain, value = TTL seconds.
     /// A value of 0 means "never cache".
-    #[serde(default)]
     pub fixed_domain_ttl: HashMap<String, u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireDnsServerTls {
+    #[serde(rename = "enabled", default, skip_serializing)]
+    _enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_name: Option<String>,
+}
+
+macro_rules! define_dns_server_wire {
+    (
+        struct $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $name {
+            #[serde(default, skip_serializing_if = "String::is_empty")]
+            tag: String,
+            $(
+                $(#[$field_meta])*
+                $field: $ty,
+            )*
+        }
+    };
+}
+
+define_dns_server_wire! {
+    struct PlainDnsServerWire {
+        server: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detour: Option<String>,
+        #[serde(default, skip_serializing)]
+        method: DohMethod,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_wire_dns_headers",
+            skip_serializing
+        )]
+        headers: BTreeMap<String, String>,
+    }
+}
+
+define_dns_server_wire! {
+    struct TlsDnsServerWire {
+        server: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detour: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireDnsServerTls>,
+        #[serde(default, skip_serializing)]
+        method: DohMethod,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_wire_dns_headers",
+            skip_serializing
+        )]
+        headers: BTreeMap<String, String>,
+    }
+}
+
+define_dns_server_wire! {
+    struct DohDnsServerWire {
+        server: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detour: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireDnsServerTls>,
+        #[serde(default, skip_serializing_if = "DohMethod::is_post")]
+        method: DohMethod,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_wire_dns_headers",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        headers: BTreeMap<String, String>,
+    }
+}
+
+define_dns_server_wire! {
+    struct TailscaleDnsServerWire {
+        server: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detour: Option<String>,
+    }
+}
+
+define_dns_server_wire! {
+    struct LocalDnsServerWire {}
+}
+
+define_dns_server_wire! {
+    struct RcodeDnsServerWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum DnsServerWire {
+    Udp(PlainDnsServerWire),
+    Tcp(PlainDnsServerWire),
+    Tls(TlsDnsServerWire),
+    Https(DohDnsServerWire),
+    H3(DohDnsServerWire),
+    Quic(TlsDnsServerWire),
+    Tailscale(TailscaleDnsServerWire),
+    Local(LocalDnsServerWire),
+    Rcode(RcodeDnsServerWire),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyDnsServerWire {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    tag: String,
+    address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detour: Option<String>,
+    #[serde(default, skip_serializing_if = "DohMethod::is_post")]
+    method: DohMethod,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_wire_dns_headers",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls: Option<WireDnsServerTls>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum WireDnsServer {
+    Typed(DnsServerWire),
+    Legacy(LegacyDnsServerWire),
+}
+
+fn deserialize_wire_dns_headers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    let raw = Option::<BTreeMap<String, serde_json::Value>>::deserialize(d)?.unwrap_or_default();
+    let mut headers = BTreeMap::new();
+    for (k, v) in raw {
+        let s = match v {
+            serde_json::Value::String(s) => s,
+            serde_json::Value::Array(arr) if arr.len() == 1 => arr[0]
+                .as_str()
+                .ok_or_else(|| serde::de::Error::custom("header array value must be string"))?
+                .to_owned(),
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "DNS header value must be a string",
+                ));
+            }
+        };
+        headers.insert(k, s);
+    }
+    crate::node::headers::normalize(&mut headers).map_err(serde::de::Error::custom)?;
+    Ok(headers)
+}
+
+fn format_dns_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+impl WireDnsServer {
+    fn from_upstream(u: &DnsUpstream) -> Self {
+        let tls = u.tls_server_name.as_ref().map(|sni| WireDnsServerTls {
+            _enabled: false,
+            server_name: Some(sni.clone()),
+        });
+        let (server, server_port, path) = if u.protocol == DnsProtocol::Tailscale {
+            (
+                u.address
+                    .strip_prefix("tailscale://")
+                    .unwrap_or(&u.address)
+                    .to_owned(),
+                None,
+                None,
+            )
+        } else if matches!(u.protocol, DnsProtocol::Https | DnsProtocol::H3)
+            && let Ok(parsed) = url::Url::parse(&u.address)
+        {
+            let host = parsed.host_str().unwrap_or_default().to_owned();
+            let port = parsed.port();
+            let p = match parsed.query() {
+                Some(q) => format!("{}?{q}", parsed.path()),
+                None => parsed.path().to_owned(),
+            };
+            (
+                host,
+                port,
+                (!p.is_empty() && p != "/dns-query").then_some(p),
+            )
+        } else if let Ok(sa) = u.address.parse::<SocketAddr>() {
+            (sa.ip().to_string(), Some(sa.port()), None)
+        } else if let Some((h, p)) = u.address.rsplit_once(':')
+            && let Ok(port) = p.parse::<u16>()
+        {
+            (
+                h.trim_matches(|c| c == '[' || c == ']').to_owned(),
+                Some(port),
+                None,
+            )
+        } else {
+            (u.address.clone(), None, None)
+        };
+        let typed = match u.protocol {
+            DnsProtocol::Udp => DnsServerWire::Udp(PlainDnsServerWire {
+                tag: u.name.clone(),
+                server,
+                server_port,
+                detour: u.outbound.clone(),
+                method: u.method,
+                headers: u.headers.clone(),
+            }),
+            DnsProtocol::Tcp => DnsServerWire::Tcp(PlainDnsServerWire {
+                tag: u.name.clone(),
+                server,
+                server_port,
+                detour: u.outbound.clone(),
+                method: u.method,
+                headers: u.headers.clone(),
+            }),
+            DnsProtocol::Tls => DnsServerWire::Tls(TlsDnsServerWire {
+                tag: u.name.clone(),
+                server,
+                server_port,
+                detour: u.outbound.clone(),
+                tls,
+                method: u.method,
+                headers: u.headers.clone(),
+            }),
+            DnsProtocol::Quic => DnsServerWire::Quic(TlsDnsServerWire {
+                tag: u.name.clone(),
+                server,
+                server_port,
+                detour: u.outbound.clone(),
+                tls,
+                method: u.method,
+                headers: u.headers.clone(),
+            }),
+            DnsProtocol::Https => DnsServerWire::Https(DohDnsServerWire {
+                tag: u.name.clone(),
+                server,
+                server_port,
+                path,
+                detour: u.outbound.clone(),
+                tls,
+                method: u.method,
+                headers: u.headers.clone(),
+            }),
+            DnsProtocol::H3 => DnsServerWire::H3(DohDnsServerWire {
+                tag: u.name.clone(),
+                server,
+                server_port,
+                path,
+                detour: u.outbound.clone(),
+                tls,
+                method: u.method,
+                headers: u.headers.clone(),
+            }),
+            DnsProtocol::Tailscale => DnsServerWire::Tailscale(TailscaleDnsServerWire {
+                tag: u.name.clone(),
+                server,
+                detour: u.outbound.clone(),
+            }),
+        };
+        Self::Typed(typed)
+    }
+
+    fn into_upstream(self) -> Result<Option<DnsUpstream>, &'static str> {
+        match self {
+            Self::Typed(typed) => match typed {
+                DnsServerWire::Local(_) | DnsServerWire::Rcode(_) => Ok(None),
+                DnsServerWire::Udp(w) => Ok(Some(DnsUpstream {
+                    name: w.tag,
+                    address: format_dns_host_port(&w.server, w.server_port.unwrap_or(53)),
+                    protocol: DnsProtocol::Udp,
+                    tls_server_name: None,
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: w.method,
+                    headers: w.headers,
+                })),
+                DnsServerWire::Tcp(w) => Ok(Some(DnsUpstream {
+                    name: w.tag,
+                    address: format_dns_host_port(&w.server, w.server_port.unwrap_or(53)),
+                    protocol: DnsProtocol::Tcp,
+                    tls_server_name: None,
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: w.method,
+                    headers: w.headers,
+                })),
+                DnsServerWire::Tls(w) => Ok(Some(DnsUpstream {
+                    name: w.tag,
+                    address: format_dns_host_port(&w.server, w.server_port.unwrap_or(853)),
+                    protocol: DnsProtocol::Tls,
+                    tls_server_name: w.tls.and_then(|t| t.server_name),
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: w.method,
+                    headers: w.headers,
+                })),
+                DnsServerWire::Quic(w) => Ok(Some(DnsUpstream {
+                    name: w.tag,
+                    address: format_dns_host_port(&w.server, w.server_port.unwrap_or(853)),
+                    protocol: DnsProtocol::Quic,
+                    tls_server_name: w.tls.and_then(|t| t.server_name),
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: w.method,
+                    headers: w.headers,
+                })),
+                DnsServerWire::Https(w) => {
+                    let path = w.path.as_deref().unwrap_or("/dns-query");
+                    Ok(Some(DnsUpstream {
+                        name: w.tag,
+                        address: format!(
+                            "https://{}{path}",
+                            format_dns_host_port(&w.server, w.server_port.unwrap_or(443))
+                        ),
+                        protocol: DnsProtocol::Https,
+                        tls_server_name: w.tls.and_then(|t| t.server_name),
+                        outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                        method: w.method,
+                        headers: w.headers,
+                    }))
+                }
+                DnsServerWire::H3(w) => {
+                    let path = w.path.as_deref().unwrap_or("/dns-query");
+                    Ok(Some(DnsUpstream {
+                        name: w.tag,
+                        address: format!(
+                            "https://{}{path}",
+                            format_dns_host_port(&w.server, w.server_port.unwrap_or(443))
+                        ),
+                        protocol: DnsProtocol::H3,
+                        tls_server_name: w.tls.and_then(|t| t.server_name),
+                        outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                        method: w.method,
+                        headers: w.headers,
+                    }))
+                }
+                DnsServerWire::Tailscale(w) => Ok(Some(DnsUpstream {
+                    name: w.tag,
+                    address: w
+                        .server
+                        .strip_prefix("tailscale://")
+                        .unwrap_or(&w.server)
+                        .to_owned(),
+                    protocol: DnsProtocol::Tailscale,
+                    tls_server_name: None,
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: DohMethod::default(),
+                    headers: BTreeMap::new(),
+                })),
+            },
+            Self::Legacy(w) => {
+                let trimmed = w.address.trim();
+                if trimmed.is_empty() || trimmed == "local" || trimmed == "rcode://success" {
+                    return Ok(None);
+                }
+                let (address, protocol) = if let Some(rest) = trimmed.strip_prefix("udp://") {
+                    (rest.to_owned(), DnsProtocol::Udp)
+                } else if let Some(rest) = trimmed.strip_prefix("tcp://") {
+                    (rest.to_owned(), DnsProtocol::Tcp)
+                } else if let Some(rest) = trimmed.strip_prefix("tls://") {
+                    (rest.to_owned(), DnsProtocol::Tls)
+                } else if trimmed.starts_with("https://") {
+                    (trimmed.to_owned(), DnsProtocol::Https)
+                } else if let Some(rest) = trimmed.strip_prefix("h3://") {
+                    (format!("https://{rest}"), DnsProtocol::H3)
+                } else if let Some(rest) = trimmed.strip_prefix("quic://") {
+                    (rest.to_owned(), DnsProtocol::Quic)
+                } else if let Some(rest) = trimmed.strip_prefix("tailscale://") {
+                    (rest.to_owned(), DnsProtocol::Tailscale)
+                } else {
+                    (trimmed.to_owned(), DnsProtocol::Udp)
+                };
+                Ok(Some(DnsUpstream {
+                    name: w.tag,
+                    address,
+                    protocol,
+                    tls_server_name: w.tls.and_then(|t| t.server_name),
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: w.method,
+                    headers: w.headers,
+                }))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct WireDnsRule {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    domain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    domain_suffix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    domain_keyword: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    domain_regex: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    geosite: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_ip_cidr: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clash_mode: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_qtype_list"
+    )]
+    query_type: Vec<u16>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    invert: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conditions: Vec<DnsCond>,
+}
+
+fn deser_qtype_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    let mut out = Vec::with_capacity(raw.len());
+    for v in raw {
+        match v {
+            serde_json::Value::Number(n) => {
+                let qt = n
+                    .as_u64()
+                    .and_then(|x| u16::try_from(x).ok())
+                    .ok_or_else(|| serde::de::Error::custom("invalid qtype number"))?;
+                out.push(qt);
+            }
+            serde_json::Value::String(s) => {
+                let qt = parse_qtype_token(&s)
+                    .ok_or_else(|| serde::de::Error::custom("invalid qtype token"))?;
+                out.push(qt);
+            }
+            _ => return Err(serde::de::Error::custom("qtype must be integer or string")),
+        }
+    }
+    Ok(out)
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+impl WireDnsRule {
+    fn from_request_rule(rule: &DnsRequestRule) -> Self {
+        let mut out = Self::default();
+        match &rule.action {
+            DnsRequestAction::Reject => out.action = Some(serde_json::json!("reject")),
+            DnsRequestAction::AsIs => out.action = Some(serde_json::json!("as_is")),
+            DnsRequestAction::Upstream(s) => out.server = Some(s.clone()),
+        }
+        let simple_qname =
+            rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::Qname { .. });
+        let simple_sip =
+            rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::Sip { .. });
+        let simple_mode =
+            rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::ClashMode { .. });
+        let simple_qtype =
+            rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::Qtype { .. });
+        if simple_qname {
+            if let DnsCond::Qname { not, matchers } = &rule.conditions[0] {
+                out.invert = *not;
+                for m in matchers {
+                    match m {
+                        DnsDomainMatcher::Full(v) => out.domain.push(v.clone()),
+                        DnsDomainMatcher::Suffix(v) => out.domain_suffix.push(v.clone()),
+                        DnsDomainMatcher::Keyword(v) => out.domain_keyword.push(v.clone()),
+                        DnsDomainMatcher::Regex(v) => out.domain_regex.push(v.clone()),
+                        DnsDomainMatcher::Geosite(v) => out.geosite.push(v.clone()),
+                    }
+                }
+            }
+        } else if simple_sip {
+            if let DnsCond::Sip { not, cidrs } = &rule.conditions[0] {
+                out.invert = *not;
+                out.source_ip_cidr = cidrs.clone();
+            }
+        } else if simple_mode {
+            if let DnsCond::ClashMode { not, names } = &rule.conditions[0] {
+                out.invert = *not;
+                out.clash_mode = names.clone();
+            }
+        } else if simple_qtype {
+            if let DnsCond::Qtype { not, types } = &rule.conditions[0] {
+                out.invert = *not;
+                out.query_type = types.clone();
+            }
+        } else {
+            out.conditions = rule.conditions.clone();
+            out.server = None;
+            out.action = serde_json::to_value(&rule.action).ok();
+        }
+        out
+    }
+
+    fn into_request_rule(self) -> Result<DnsRequestRule, &'static str> {
+        let action = if let Some(server) = self.server {
+            DnsRequestAction::Upstream(server)
+        } else if let Some(action) = self.action {
+            match action {
+                serde_json::Value::String(s) if s == "reject" || s == "predefined" => {
+                    DnsRequestAction::Reject
+                }
+                serde_json::Value::String(s) if s == "as_is" || s == "asis" => {
+                    DnsRequestAction::AsIs
+                }
+                other => serde_json::from_value::<DnsRequestAction>(other)
+                    .map_err(|_| "unsupported DNS rule action")?,
+            }
+        } else {
+            return Err("DNS rule requires server or action");
+        };
+
+        let conditions = if !self.conditions.is_empty() {
+            self.conditions
+        } else {
+            let mut out = Vec::new();
+            let mut matchers = Vec::new();
+            for v in self.domain {
+                matchers.push(DnsDomainMatcher::Full(v));
+            }
+            for v in self.domain_suffix {
+                matchers.push(DnsDomainMatcher::Suffix(v));
+            }
+            for v in self.domain_keyword {
+                matchers.push(DnsDomainMatcher::Keyword(v));
+            }
+            for v in self.domain_regex {
+                matchers.push(DnsDomainMatcher::Regex(v));
+            }
+            for v in self.geosite {
+                matchers.push(DnsDomainMatcher::Geosite(v));
+            }
+            if !matchers.is_empty() {
+                out.push(DnsCond::Qname {
+                    not: self.invert,
+                    matchers,
+                });
+            }
+            if !self.source_ip_cidr.is_empty() {
+                out.push(DnsCond::Sip {
+                    not: self.invert,
+                    cidrs: self.source_ip_cidr,
+                });
+            }
+            if !self.clash_mode.is_empty() {
+                out.push(DnsCond::ClashMode {
+                    not: self.invert,
+                    names: self.clash_mode,
+                });
+            }
+            if !self.query_type.is_empty() {
+                out.push(DnsCond::Qtype {
+                    not: self.invert,
+                    types: self.query_type,
+                });
+            }
+            out
+        };
+        Ok(DnsRequestRule { conditions, action })
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct WireDns {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    bind: String,
+    #[serde(
+        alias = "hosts",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_host_sources"
+    )]
+    use_host: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    client_subnet: String,
+    #[serde(default)]
+    servers: Option<Vec<WireDnsServer>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<WireDnsRule>,
+    #[serde(rename = "final", default)]
+    final_action: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "DnsResponseRouting::is_default")]
+    response: DnsResponseRouting,
+    #[serde(default)]
+    strategy: DnsStrategy,
+    #[serde(default)]
+    cache: DnsCacheConfig,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    fixed_domain_ttl: HashMap<String, u32>,
+}
+
+impl Serialize for DnsConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let final_val = match &self.routing.request.fallback {
+            DnsRequestAction::Reject => serde_json::Value::String("reject".into()),
+            DnsRequestAction::AsIs => serde_json::Value::String("as_is".into()),
+            DnsRequestAction::Upstream(s) => serde_json::Value::String(s.clone()),
+        };
+        let eff_req = self.routing.effective_request();
+        WireDns {
+            bind: self.bind.clone(),
+            use_host: self.hosts.clone(),
+            client_subnet: self.client_subnet.clone(),
+            servers: Some(
+                self.upstream
+                    .iter()
+                    .map(WireDnsServer::from_upstream)
+                    .collect(),
+            ),
+            rules: eff_req
+                .rules
+                .iter()
+                .map(WireDnsRule::from_request_rule)
+                .collect(),
+            final_action: Some(final_val),
+            response: self.routing.response.clone(),
+            strategy: self.strategy,
+            cache: self.cache.clone(),
+            fixed_domain_ttl: self.fixed_domain_ttl.clone(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DnsConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WireDns::deserialize(deserializer)?;
+        let has_servers = wire.servers.is_some();
+        let upstream = match wire.servers {
+            Some(servers) => {
+                let mut out = Vec::with_capacity(servers.len());
+                for s in servers {
+                    if let Some(u) = s.into_upstream().map_err(serde::de::Error::custom)? {
+                        out.push(u);
+                    }
+                }
+                out
+            }
+            None => default_dns_upstreams(),
+        };
+        let mut req_rules = Vec::with_capacity(wire.rules.len());
+        for r in wire.rules {
+            req_rules.push(r.into_request_rule().map_err(serde::de::Error::custom)?);
+        }
+        let fallback = match wire.final_action {
+            Some(serde_json::Value::String(s)) => DnsRequestAction::parse(&s),
+            Some(other) => serde_json::from_value::<DnsRequestAction>(other)
+                .map_err(|_| serde::de::Error::custom("invalid dns.final action"))?,
+            None => {
+                if has_servers {
+                    upstream
+                        .first()
+                        .map(|u| DnsRequestAction::Upstream(u.name.clone()))
+                        .unwrap_or_else(default_dns_request_fallback)
+                } else {
+                    default_dns_request_fallback()
+                }
+            }
+        };
+        Ok(Self {
+            bind: wire.bind,
+            hosts: wire.use_host,
+            client_subnet: wire.client_subnet,
+            resolved_client_subnet: None,
+            upstream,
+            routing: DnsRouting {
+                request: DnsRequestRouting {
+                    rules: req_rules,
+                    fallback,
+                },
+                response: wire.response,
+                rules: Vec::new(),
+                fallback: default_fallback(),
+            },
+            strategy: wire.strategy,
+            cache: wire.cache,
+            fixed_domain_ttl: wire.fixed_domain_ttl,
+        })
+    }
 }
 
 impl DnsConfig {
@@ -502,10 +1197,13 @@ pub enum DnsRequestAction {
 impl DnsRequestAction {
     /// Parse from a config token.
     pub fn parse(s: &str) -> Self {
-        match s.trim().to_lowercase().as_str() {
-            "reject" => DnsRequestAction::Reject,
-            "asis" => DnsRequestAction::AsIs,
-            other => DnsRequestAction::Upstream(other.to_string()),
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("reject") {
+            DnsRequestAction::Reject
+        } else if trimmed.eq_ignore_ascii_case("asis") || trimmed.eq_ignore_ascii_case("as_is") {
+            DnsRequestAction::AsIs
+        } else {
+            DnsRequestAction::Upstream(trimmed.to_owned())
         }
     }
 }
@@ -526,10 +1224,13 @@ pub enum DnsResponseAction {
 impl DnsResponseAction {
     /// Parse from a config token.
     pub fn parse(s: &str) -> Self {
-        match s.trim().to_lowercase().as_str() {
-            "accept" => DnsResponseAction::Accept,
-            "reject" => DnsResponseAction::Reject,
-            other => DnsResponseAction::Upstream(other.to_string()),
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("accept") {
+            DnsResponseAction::Accept
+        } else if trimmed.eq_ignore_ascii_case("reject") {
+            DnsResponseAction::Reject
+        } else {
+            DnsResponseAction::Upstream(trimmed.to_owned())
         }
     }
 }
@@ -814,15 +1515,19 @@ pub fn parse_qtype_token(s: &str) -> Option<u16> {
 
 /// DNS resolution strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum DnsStrategy {
     /// Prefer IPv4
+    #[serde(alias = "preferipv4")]
     PreferIpv4,
     /// Prefer IPv6
+    #[serde(alias = "preferipv6")]
     PreferIpv6,
     /// IPv4 only
+    #[serde(alias = "ipv4only")]
     Ipv4Only,
     /// IPv6 only
+    #[serde(alias = "ipv6only")]
     Ipv6Only,
     /// Both IPv4 and IPv6
     #[default]
@@ -1256,5 +1961,27 @@ mod tests {
         let cfg: DnsConfig = serde_json::from_str(json).unwrap();
         assert_eq!(cfg.fixed_domain_ttl.get("a.test"), Some(&0u32));
         assert_eq!(cfg.fixed_domain_ttl.get("b.test"), Some(&300u32));
+    }
+
+    #[test]
+    fn dns_server_wire_typed_legacy_and_reject_unknown_fields() {
+        let legacy: DnsConfig = serde_json::from_str(
+            r#"{"servers":[{"tag":"cf","address":"https://1.1.1.1/dns-query","detour":"direct"},{"tag":"loc","type":"local"},{"tag":"rc","type":"rcode","code":"NOERROR"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.upstream.len(), 1);
+        assert_eq!(legacy.upstream[0].protocol, DnsProtocol::Https);
+        assert_eq!(legacy.upstream[0].outbound.as_deref(), Some("direct"));
+
+        for bad in [
+            r#"{"servers":[{"tag":"u","type":"udp","server":"1.1.1.1","tls":{"server_name":"a"}}]}"#,
+            r#"{"servers":[{"tag":"t","type":"tls","server":"1.1.1.1","path":"/dns-query"}]}"#,
+            r#"{"servers":[{"tag":"ts","type":"tailscale","server":"ts0","server_port":53}]}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<DnsConfig>(bad).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
     }
 }

@@ -184,30 +184,13 @@ pub fn append_node_source(
     }
 
     let root_obj = root.as_object_mut().ok_or_else(SourceEditError::default)?;
-    if crate::sing_box_json::is_sing_box_root(&Value::Object(root_obj.clone())) {
-        // Normalize existing sing-box root into canonical form when mutating managed nodes
-        // or append directly into outbounds if canonical nodes aren't used.
-        let mut canonical = crate::sing_box_json::translate_root(Value::Object(root_obj.clone()))
-            .map_err(|_| SourceEditError::default())?;
-        let node_val = serde_json::to_value(&node).map_err(|_| SourceEditError::default())?;
-        let arr = canonical
-            .as_object_mut()
-            .ok_or_else(SourceEditError::default)?
-            .entry("nodes")
-            .or_insert_with(|| Value::Array(Vec::new()))
-            .as_array_mut()
-            .ok_or_else(SourceEditError::default)?;
-        arr.push(node_val);
-        return serde_json::to_string_pretty(&canonical).map_err(|_| SourceEditError::default());
-    }
-
     let node_val = serde_json::to_value(&node).map_err(|_| SourceEditError::default())?;
-    let nodes = root_obj
-        .entry("nodes")
+    let outbounds = root_obj
+        .entry("outbounds")
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
         .ok_or_else(SourceEditError::default)?;
-    nodes.push(node_val);
+    outbounds.push(node_val);
 
     serde_json::to_string_pretty(&root).map_err(|_| SourceEditError::default())
 }
@@ -584,19 +567,34 @@ pub fn source_indices(
                         expression: compact_rule_display(fb),
                     });
                 }
-            } else if let Some(rules) = dns.get("rules").and_then(Value::as_array) {
-                for rule in rules {
-                    result.dns_request.rules.push(RuleSourceLocation {
+            } else {
+                if let Some(rules) = dns.get("rules").and_then(Value::as_array) {
+                    for rule in rules {
+                        result.dns_request.rules.push(RuleSourceLocation {
+                            source_index,
+                            bytes: 0..0,
+                            line: 1,
+                            column: 1,
+                            expression: compact_rule_display(rule),
+                        });
+                    }
+                }
+                if let Some(fb) = dns.get("final") {
+                    result.dns_request.fallback = Some(RuleSourceLocation {
                         source_index,
                         bytes: 0..0,
                         line: 1,
                         column: 1,
-                        expression: compact_rule_display(rule),
+                        expression: compact_rule_display(fb),
                     });
                 }
             }
 
-            if let Some(resp) = dns.get("routing").and_then(|r| r.get("response")) {
+            if let Some(resp) = dns
+                .get("routing")
+                .and_then(|r| r.get("response"))
+                .or_else(|| dns.get("response"))
+            {
                 if let Some(rules) = resp.get("rules").and_then(Value::as_array) {
                     for rule in rules {
                         result.dns_response.rules.push(RuleSourceLocation {

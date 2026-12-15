@@ -36,6 +36,7 @@ impl EndpointType {
 
 /// Static peer entry for a `wireguard` endpoint (`peer: <pub_b64>[@<endpoint>][/<allowed_ips>]`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EndpointPeer {
     pub public_key: String,
     #[serde(default)]
@@ -63,33 +64,219 @@ impl fmt::Debug for EndpointPeer {
     }
 }
 
-/// Configuration for one bidirectional L3 endpoint in `endpoint { <name> { ... } }`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Configuration for one bidirectional L3 endpoint in `"endpoints"`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct EndpointConfig {
     pub name: String,
-    #[serde(rename = "type")]
     pub kind: EndpointType,
     pub listen: String,
-    #[serde(default)]
     pub local_address: Vec<String>,
-    #[serde(default)]
     pub private_key: Option<String>,
-    #[serde(default)]
     pub peers: Vec<EndpointPeer>,
-    #[serde(default)]
     pub mtu: Option<u16>,
-    #[serde(default)]
     pub advertise_routes: Vec<String>,
-    #[serde(default)]
     pub tls_cert: Option<String>,
-    #[serde(default)]
     pub tls_key: Option<String>,
-    #[serde(default)]
     pub path: Option<String>,
-    #[serde(default)]
     pub username: Option<String>,
-    #[serde(default)]
     pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireEndpointTls {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificate_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_path: Option<String>,
+}
+
+macro_rules! define_endpoint_wire {
+    (
+        struct $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $name {
+            tag: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            listen: Option<String>,
+            #[serde(default, skip_serializing)]
+            listen_port: Option<u16>,
+            #[serde(
+                default,
+                alias = "local_address",
+                skip_serializing_if = "Vec::is_empty",
+                deserialize_with = "deser_address_list"
+            )]
+            address: Vec<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            mtu: Option<u16>,
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            advertise_routes: Vec<String>,
+            $(
+                $(#[$field_meta])*
+                $field: $ty,
+            )*
+        }
+    };
+}
+
+define_endpoint_wire! {
+    struct WireGuardEndpointWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        peers: Vec<EndpointPeer>,
+    }
+}
+
+define_endpoint_wire! {
+    struct MasqueEndpointWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireEndpointTls>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type")]
+enum EndpointWire {
+    #[serde(rename = "wireguard", alias = "wg")]
+    WireGuard(WireGuardEndpointWire),
+    #[serde(rename = "masque", alias = "connect-ip")]
+    Masque(MasqueEndpointWire),
+}
+
+fn deser_address_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let val = Option::<serde_json::Value>::deserialize(d)?;
+    match val {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::String(s)) => Ok(s
+            .split(',')
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect()),
+        Some(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .map(|v| {
+                v.as_str()
+                    .map(|s| s.trim().to_owned())
+                    .ok_or_else(|| serde::de::Error::custom("address entries must be strings"))
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom(
+            "address must be string or string array",
+        )),
+    }
+}
+
+fn resolve_listen<E: serde::de::Error>(
+    listen: Option<String>,
+    listen_port: Option<u16>,
+) -> Result<String, E> {
+    match (listen, listen_port) {
+        (Some(addr), Some(port)) if addr.parse::<SocketAddr>().is_err() => {
+            if addr.contains(':') && !addr.starts_with('[') {
+                Ok(format!("[{addr}]:{port}"))
+            } else {
+                Ok(format!("{addr}:{port}"))
+            }
+        }
+        (Some(addr), _) => Ok(addr),
+        (None, Some(port)) => Ok(format!("0.0.0.0:{port}")),
+        (None, None) => Err(E::missing_field("listen")),
+    }
+}
+
+impl Serialize for EndpointConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = match self.kind {
+            EndpointType::WireGuard => EndpointWire::WireGuard(WireGuardEndpointWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                address: self.local_address.clone(),
+                mtu: self.mtu,
+                advertise_routes: self.advertise_routes.clone(),
+                private_key: self.private_key.clone(),
+                peers: self.peers.clone(),
+            }),
+            EndpointType::Masque => {
+                let tls =
+                    (self.tls_cert.is_some() || self.tls_key.is_some()).then(|| WireEndpointTls {
+                        certificate_path: self.tls_cert.clone(),
+                        key_path: self.tls_key.clone(),
+                    });
+                EndpointWire::Masque(MasqueEndpointWire {
+                    tag: self.name.clone(),
+                    listen: Some(self.listen.clone()),
+                    listen_port: None,
+                    address: self.local_address.clone(),
+                    mtu: self.mtu,
+                    advertise_routes: self.advertise_routes.clone(),
+                    tls,
+                    path: self.path.clone(),
+                    username: self.username.clone(),
+                    password: self.password.clone(),
+                })
+            }
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EndpointConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match EndpointWire::deserialize(deserializer)? {
+            EndpointWire::WireGuard(w) => Ok(Self {
+                name: w.tag,
+                kind: EndpointType::WireGuard,
+                listen: resolve_listen(w.listen, w.listen_port)?,
+                local_address: w.address,
+                private_key: w.private_key,
+                peers: w.peers,
+                mtu: w.mtu,
+                advertise_routes: w.advertise_routes,
+                tls_cert: None,
+                tls_key: None,
+                path: None,
+                username: None,
+                password: None,
+            }),
+            EndpointWire::Masque(w) => {
+                let (tls_cert, tls_key) = match w.tls {
+                    Some(tls) => (tls.certificate_path, tls.key_path),
+                    None => (None, None),
+                };
+                Ok(Self {
+                    name: w.tag,
+                    kind: EndpointType::Masque,
+                    listen: resolve_listen(w.listen, w.listen_port)?,
+                    local_address: w.address,
+                    private_key: None,
+                    peers: Vec::new(),
+                    mtu: w.mtu,
+                    advertise_routes: w.advertise_routes,
+                    tls_cert,
+                    tls_key,
+                    path: w.path,
+                    username: w.username,
+                    password: w.password,
+                })
+            }
+        }
+    }
 }
 
 impl fmt::Debug for EndpointConfig {
@@ -205,10 +392,10 @@ mod tests {
         let json = r#"{
             "endpoints": [
                 {
-                    "name": "wg_hub",
+                    "tag": "wg_hub",
                     "type": "wireguard",
                     "listen": "0.0.0.0:51820",
-                    "local_address": ["10.66.0.1/24", "fd00:66::1/64"],
+                    "address": ["10.66.0.1/24", "fd00:66::1/64"],
                     "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
                     "peers": [
                         {
@@ -218,12 +405,14 @@ mod tests {
                     "mtu": 1420
                 },
                 {
-                    "name": "masque_srv",
+                    "tag": "masque_srv",
                     "type": "masque",
                     "listen": "0.0.0.0:8443",
-                    "local_address": ["10.77.0.1/24"],
-                    "tls_cert": "/tmp/cert.pem",
-                    "tls_key": "/tmp/key.pem",
+                    "address": ["10.77.0.1/24"],
+                    "tls": {
+                        "certificate_path": "/tmp/cert.pem",
+                        "key_path": "/tmp/key.pem"
+                    },
                     "username": "alice",
                     "password": "secret"
                 }
@@ -239,5 +428,20 @@ mod tests {
         }
         let dbg = format!("{:?}", cfg.endpoints[1]);
         assert!(!dbg.contains("secret"));
+    }
+
+    #[test]
+    fn endpoint_wire_rejects_cross_type_and_unknown_fields() {
+        let bad_cases = [
+            r#"{"tag":"wg","type":"wireguard","listen":"0.0.0.0:51820","tls":{"certificate_path":"/tmp/c.pem"}}"#,
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:8443","private_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}"#,
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:8443","tls":{"unknown":true}}"#,
+        ];
+        for raw in bad_cases {
+            assert!(
+                serde_json::from_str::<EndpointConfig>(raw).is_err(),
+                "expected rejection for {raw}"
+            );
+        }
     }
 }

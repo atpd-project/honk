@@ -321,3 +321,72 @@ async fn accept_fast_tcp_falls_back_cleanly_on_tls12() {
     tls_client.shutdown().await.unwrap();
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn try_into_direct_inner_fails_closed_until_both_halves_are_direct_and_flushed() {
+    let acceptor = test_server_acceptor_with_keylog(SslVersion::TLS1_3);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut fast = super::accept_fast_tcp(&acceptor, tcp).await.unwrap();
+        fast.set_one_record_per_read(true);
+
+        let mut hdr = [0u8; 6];
+        fast.read_exact(&mut hdr).await.unwrap();
+        assert_eq!(&hdr, b"direct");
+
+        // Fail closed before both rx and tx switch to direct.
+        assert!(fast.can_direct_tcp());
+        fast.enable_direct_rx();
+        fast = match fast.try_into_direct_tcp() {
+            Err(s) => s,
+            Ok(_) => panic!("try_into_direct_tcp must fail closed before enable_direct_tx"),
+        };
+
+        fast.write_all(b"ack").await.unwrap();
+        fast.flush().await.unwrap();
+        assert!(fast.enable_direct_tx());
+
+        let (mut raw_tcp, prefix) = fast
+            .try_into_direct_tcp()
+            .expect("flushed rx+tx direct stream should unwrap cleanly");
+        let mut raw_msg = prefix;
+        let mut tail = vec![0u8; 16 - raw_msg.len()];
+        if !tail.is_empty() {
+            raw_tcp.read_exact(&mut tail).await.unwrap();
+            raw_msg.extend_from_slice(&tail);
+        }
+        assert_eq!(&raw_msg, b"raw-pipelined-16");
+        raw_tcp.write_all(b"raw-down").await.unwrap();
+        raw_tcp.shutdown().await.unwrap();
+    });
+
+    let connector = build_connector(&test_node()).unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut tls_client =
+        tokio_boring::connect(connector.configuration(None).unwrap(), "localhost", tcp)
+            .await
+            .unwrap();
+    tls_client.write_all(b"direct").await.unwrap();
+    tls_client.flush().await.unwrap();
+    // Send raw post-Direct bytes right behind the TLS 1.3 record before switching read.
+    tls_client
+        .get_mut()
+        .write_all(b"raw-pipelined-16")
+        .await
+        .unwrap();
+    tls_client.get_mut().flush().await.unwrap();
+
+    let mut ack = [0u8; 3];
+    tls_client.read_exact(&mut ack).await.unwrap();
+    assert_eq!(&ack, b"ack");
+
+    let mut down = [0u8; 8];
+    tls_client.get_mut().read_exact(&mut down).await.unwrap();
+    assert_eq!(&down, b"raw-down");
+    server.await.unwrap();
+}

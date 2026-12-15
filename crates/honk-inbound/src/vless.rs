@@ -149,6 +149,12 @@ async fn handle_client<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let mut stream = stream;
+    if users.iter().any(|u| u.vision)
+        && let Some(tls) = as_fast_tls_mut(&mut stream)
+    {
+        tls.set_one_record_per_read(true);
+    }
     let mut reader = BufReader::with_capacity(512, stream);
     let mut header = [0u8; 18];
     reader.read_exact(&mut header).await?;
@@ -181,6 +187,9 @@ where
     };
 
     if cmd == CMD_MUX {
+        if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
+            tls.set_one_record_per_read(false);
+        }
         return handle_xudp(reader, meta, router).await;
     }
 
@@ -197,6 +206,9 @@ where
             if use_vision {
                 relay_vision(stream, leftover, upstream, expected_uuid, inbound_name).await
             } else {
+                if let Some(tls) = as_fast_tls_mut(&mut stream) {
+                    tls.set_one_record_per_read(false);
+                }
                 if !leftover.is_empty() {
                     upstream.write_all(&leftover).await?;
                 }
@@ -207,6 +219,9 @@ where
             }
         }
         CMD_UDP => {
+            if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
+                tls.set_one_record_per_read(false);
+            }
             let udp = router.open_udp(&meta, &target).await?;
             reader.write_all(&[VLESS_VERSION, 0x00]).await?;
             reader.flush().await?;
@@ -341,27 +356,253 @@ fn parse_addons_flow(addons: &[u8]) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+fn as_fast_tls_mut<S: 'static>(
+    stream: &mut S,
+) -> Option<&mut honk_outbound::tls::FastTlsStream<tokio::net::TcpStream>> {
+    (stream as &mut dyn std::any::Any).downcast_mut()
+}
+
+mod vision_tls {
+    use super::{VISION_CMD_CONTINUE, VISION_CMD_DIRECT, VISION_CMD_END};
+
+    const INSPECT_LIMIT: usize = 64 * 1024;
+    const MAX_FRAME_CONTENT: usize = 8170;
+    const MAX_SERVER_HELLO: usize = 4096;
+    const RECORD_CHANGE_CIPHER_SPEC: u8 = 20;
+    const RECORD_HANDSHAKE: u8 = 22;
+    const RECORD_APPLICATION_DATA: u8 = 23;
+    const HANDSHAKE_SERVER_HELLO: u8 = 2;
+    const EXTENSION_SUPPORTED_VERSIONS: u16 = 0x002b;
+    const HELLO_RETRY_RANDOM: [u8; 32] = [
+        0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8,
+        0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8,
+        0x33, 0x9c,
+    ];
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum Verdict {
+        #[default]
+        Pending,
+        Xtls,
+        Ineligible,
+    }
+
+    #[derive(Default)]
+    struct Records {
+        header: [u8; 5],
+        filled: usize,
+        remaining: usize,
+    }
+
+    enum Step {
+        Header { ended: Option<u8> },
+        Content { record_type: u8, last: bool },
+        Invalid,
+    }
+
+    impl Records {
+        fn next(&mut self, data: &[u8]) -> (usize, Step) {
+            if self.filled < self.header.len() {
+                let used = (self.header.len() - self.filled).min(data.len());
+                self.header[self.filled..self.filled + used].copy_from_slice(&data[..used]);
+                self.filled += used;
+                if self.filled < self.header.len() {
+                    return (used, Step::Header { ended: None });
+                }
+                if !(20..=23).contains(&self.header[0]) || self.header[1] != 3 {
+                    return (used, Step::Invalid);
+                }
+                self.remaining = u16::from_be_bytes([self.header[3], self.header[4]]) as usize;
+                let ended = (self.remaining == 0).then_some(self.header[0]);
+                if ended.is_some() {
+                    self.filled = 0;
+                }
+                return (used, Step::Header { ended });
+            }
+            let record_type = self.header[0];
+            let used = self.remaining.min(data.len());
+            self.remaining -= used;
+            let last = self.remaining == 0;
+            if last {
+                self.filled = 0;
+            }
+            (used, Step::Content { record_type, last })
+        }
+    }
+
+    fn parse_server_hello(body: &[u8]) -> Option<Option<(bool, u16)>> {
+        let random: [u8; 32] = body.get(2..34)?.try_into().ok()?;
+        let session_len = *body.get(34)? as usize;
+        let mut offset = 35 + session_len;
+        let cipher = u16::from_be_bytes(body.get(offset..offset + 2)?.try_into().ok()?);
+        offset += 3;
+        if random == HELLO_RETRY_RANDOM {
+            return Some(None);
+        }
+        let mut tls13 = false;
+        if let Some(length) = body.get(offset..offset + 2) {
+            let end = offset + 2 + u16::from_be_bytes([length[0], length[1]]) as usize;
+            let mut extensions = body.get(offset + 2..end)?;
+            while !extensions.is_empty() {
+                let kind = u16::from_be_bytes(extensions.get(..2)?.try_into().ok()?);
+                let size = u16::from_be_bytes(extensions.get(2..4)?.try_into().ok()?) as usize;
+                let value = extensions.get(4..4 + size)?;
+                tls13 |= kind == EXTENSION_SUPPORTED_VERSIONS && value == [3, 4];
+                extensions = &extensions[4 + size..];
+            }
+        }
+        Some(Some((tls13, cipher)))
+    }
+
+    #[derive(Default)]
+    pub(super) struct VisionServerObserver {
+        records: Records,
+        message: Vec<u8>,
+        verdict: Verdict,
+        inspected: usize,
+        done: bool,
+    }
+
+    pub(super) struct FramePlan {
+        pub(super) take: usize,
+        pub(super) cmd: u8,
+    }
+
+    impl VisionServerObserver {
+        fn observe_handshake(&mut self, record_type: u8, bytes: &[u8]) {
+            if self.verdict != Verdict::Pending {
+                return;
+            }
+            match record_type {
+                RECORD_HANDSHAKE => {
+                    let room = (4 + MAX_SERVER_HELLO).saturating_sub(self.message.len());
+                    self.message
+                        .extend_from_slice(&bytes[..bytes.len().min(room)]);
+                    while self.verdict == Verdict::Pending && self.message.len() >= 4 {
+                        let len = u32::from_be_bytes([
+                            0,
+                            self.message[1],
+                            self.message[2],
+                            self.message[3],
+                        ]) as usize;
+                        if self.message[0] != HANDSHAKE_SERVER_HELLO || len > MAX_SERVER_HELLO {
+                            self.verdict = Verdict::Ineligible;
+                            self.message.clear();
+                            return;
+                        }
+                        if self.message.len() < 4 + len {
+                            return;
+                        }
+                        match parse_server_hello(&self.message[4..4 + len]) {
+                            Some(None) => {
+                                self.message.drain(..4 + len);
+                            }
+                            Some(Some((tls13, cipher))) => {
+                                self.verdict = if tls13 && (0x1301..=0x1304).contains(&cipher) {
+                                    Verdict::Xtls
+                                } else {
+                                    Verdict::Ineligible
+                                };
+                                self.message.clear();
+                            }
+                            None => {
+                                self.verdict = Verdict::Ineligible;
+                                self.message.clear();
+                            }
+                        }
+                    }
+                }
+                RECORD_CHANGE_CIPHER_SPEC => {}
+                _ => {
+                    self.verdict = Verdict::Ineligible;
+                    self.message.clear();
+                }
+            }
+        }
+
+        pub(super) fn plan(&mut self, data: &[u8], direct_capable: bool) -> FramePlan {
+            let data = &data[..data.len().min(MAX_FRAME_CONTENT)];
+            if self.done || self.verdict == Verdict::Ineligible {
+                self.done = true;
+                return FramePlan {
+                    take: data.len(),
+                    cmd: VISION_CMD_END,
+                };
+            }
+            let mut offset = 0;
+            while offset < data.len() {
+                let (used, step) = self.records.next(&data[offset..]);
+                let slice = &data[offset..offset + used];
+                offset += used;
+                let ended = match step {
+                    Step::Invalid => {
+                        self.verdict = Verdict::Ineligible;
+                        self.message.clear();
+                        self.done = true;
+                        return FramePlan {
+                            take: data.len(),
+                            cmd: VISION_CMD_END,
+                        };
+                    }
+                    Step::Header { ended } => ended,
+                    Step::Content { record_type, last } => {
+                        self.observe_handshake(record_type, slice);
+                        if self.verdict == Verdict::Ineligible {
+                            self.done = true;
+                            return FramePlan {
+                                take: data.len(),
+                                cmd: VISION_CMD_END,
+                            };
+                        }
+                        last.then_some(record_type)
+                    }
+                };
+                if ended == Some(RECORD_APPLICATION_DATA) && self.verdict == Verdict::Xtls {
+                    self.done = true;
+                    return FramePlan {
+                        take: offset,
+                        cmd: if direct_capable {
+                            VISION_CMD_DIRECT
+                        } else {
+                            VISION_CMD_END
+                        },
+                    };
+                }
+            }
+            self.inspected += data.len();
+            if self.inspected >= INSPECT_LIMIT {
+                self.done = true;
+                return FramePlan {
+                    take: data.len(),
+                    cmd: VISION_CMD_END,
+                };
+            }
+            FramePlan {
+                take: data.len(),
+                cmd: VISION_CMD_CONTINUE,
+            }
+        }
+    }
+}
+
 /// XTLS Vision server-side framing:
 /// - Client -> Upstream: strips leading 16-byte UUID and Vision padding headers
 ///   (`command`, `content_len`, `padding_len`) until `END` (1) or `DIRECT` (2),
-///   then relays raw bytes.
-/// - Upstream -> Client: sends VLESS response `[0, 0]` + 16-byte UUID + a single
-///   `VISION_CMD_END` padded frame carrying the first upstream chunk, then relays
-///   remaining upstream bytes raw.
-///
-/// Runs setup concurrently on `&mut client` and `&mut upstream` without `tokio::io::split`
-/// locking, then hands off straight to `copy_bidirectional_with_sizes` once both
-/// sides enter raw passthrough.
+///   switching the client read half to raw TCP on `DIRECT`.
+/// - Upstream -> Client: sends VLESS response `[0, 0]` + 16-byte UUID + Vision
+///   frames; when outer TLS 1.3 supports raw offload and inner traffic negotiates
+///   TLS 1.3 (`ServerHello` + `ApplicationData`), switches `u2c` via `DIRECT` (2)
+///   so a bidirectional `DIRECT` connection hands off to `splice(2)` on Linux.
 async fn relay_vision<S, U>(
     mut client: S,
     leftover: Vec<u8>,
     mut upstream: U,
     uuid: [u8; 16],
-    inbound_name: &str,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] inbound_name: &str,
 ) -> io::Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
-    U: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + 'static,
+    U: AsyncRead + AsyncWrite + Unpin + 'static,
 {
     const RAW_BUF_SIZE: usize = 256 * 1024;
 
@@ -402,14 +643,18 @@ where
     }
 
     enum U2cState {
-        ReadFirst,
-        WriteFirst {
+        ReadFrame {
+            sent_header: bool,
+        },
+        WriteFrame {
             frame: Vec<u8>,
             pos: usize,
             eof_after: bool,
+            cmd: u8,
         },
-        FlushFirst {
+        FlushFrame {
             eof_after: bool,
+            cmd: u8,
         },
         Raw {
             buf: Vec<u8>,
@@ -447,16 +692,82 @@ where
     }
 
     let mut leftover_off = 0usize;
+    let mut c2u_direct = false;
+    let mut u2c_direct = false;
+    let mut u2c_observer = vision_tls::VisionServerObserver::default();
+    let mut u2c_tail = Vec::new();
+    let mut u2c_tail_off = 0usize;
     let mut c2u = C2uState::NeedUuid {
         buf: [0u8; 16],
         filled: 0,
     };
-    let mut u2c = U2cState::ReadFirst;
+    let mut u2c = U2cState::ReadFrame { sent_header: false };
     let mut first_buf = [0u8; 8192];
     let mut pad_scratch = [0u8; 4096];
     let mut c2u_content_buf = Vec::new();
     let mut c2u_raw_buf = Vec::new();
     let mut u2c_raw_buf = Vec::new();
+
+    fn finish_c2u_cmd<S: 'static>(
+        cmd: u8,
+        client: &mut S,
+        c2u_direct: &mut bool,
+    ) -> io::Result<C2uState> {
+        match cmd {
+            VISION_CMD_CONTINUE => Ok(C2uState::NeedHdr {
+                buf: [0u8; 5],
+                filled: 0,
+            }),
+            VISION_CMD_END => {
+                if let Some(tls) = as_fast_tls_mut(client) {
+                    tls.set_one_record_per_read(false);
+                }
+                Ok(C2uState::FlushLeftover)
+            }
+            VISION_CMD_DIRECT => {
+                if let Some(tls) = as_fast_tls_mut(client) {
+                    if !tls.can_direct_tcp() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "VISION_CMD_DIRECT on non-TLS1.3 fast stream",
+                        ));
+                    }
+                    tls.enable_direct_rx();
+                    *c2u_direct = true;
+                }
+                Ok(C2uState::FlushLeftover)
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown VLESS Vision padding command {cmd}"),
+            )),
+        }
+    }
+
+    fn build_u2c_frame(sent_header: bool, uuid: &[u8; 16], cmd: u8, payload: &[u8]) -> Vec<u8> {
+        let pad_len: usize = if payload.len() < 900 {
+            rand::rng().random_range(16..=64)
+        } else {
+            0
+        };
+        let mut frame = Vec::with_capacity(
+            (if sent_header { 0 } else { 2 + 16 }) + 5 + payload.len() + pad_len,
+        );
+        if !sent_header {
+            frame.extend_from_slice(&[VLESS_VERSION, 0x00]);
+            frame.extend_from_slice(uuid);
+        }
+        frame.push(cmd);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        frame.extend_from_slice(&(pad_len as u16).to_be_bytes());
+        frame.extend_from_slice(payload);
+        if pad_len > 0 {
+            let start = frame.len();
+            frame.resize(start + pad_len, 0);
+            rand::rng().fill(&mut frame[start..]);
+        }
+        frame
+    }
 
     let handoff = tokio::task::coop::unconstrained(std::future::poll_fn(|cx| {
         loop {
@@ -507,45 +818,81 @@ where
             let mut u2c_pending = false;
             loop {
                 match &mut u2c {
-                    U2cState::ReadFirst => {
-                        let mut rb = ReadBuf::new(&mut first_buf);
-                        match Pin::new(&mut upstream).poll_read(cx, &mut rb) {
-                            Poll::Pending => {
-                                u2c_pending = true;
-                                break;
+                    U2cState::ReadFrame { sent_header } => {
+                        let sent_header = *sent_header;
+                        let direct_capable =
+                            as_fast_tls_mut(&mut client).is_some_and(|tls| tls.can_direct_tcp());
+                        if u2c_tail_off < u2c_tail.len() {
+                            let plan = u2c_observer.plan(&u2c_tail[u2c_tail_off..], direct_capable);
+                            let frame = build_u2c_frame(
+                                sent_header,
+                                &uuid,
+                                plan.cmd,
+                                &u2c_tail[u2c_tail_off..u2c_tail_off + plan.take],
+                            );
+                            u2c_tail_off += plan.take;
+                            if u2c_tail_off == u2c_tail.len() {
+                                u2c_tail.clear();
+                                u2c_tail_off = 0;
                             }
-                            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                            Poll::Ready(Ok(())) => {
-                                let n = rb.filled().len();
-                                let pad_len: usize = if n < 900 {
-                                    rand::rng().random_range(16..=64)
-                                } else {
-                                    0
-                                };
-                                let mut frame = Vec::with_capacity(2 + 16 + 5 + n + pad_len);
-                                frame.extend_from_slice(&[VLESS_VERSION, 0x00]);
-                                frame.extend_from_slice(&uuid);
-                                frame.push(VISION_CMD_END);
-                                frame.extend_from_slice(&(n as u16).to_be_bytes());
-                                frame.extend_from_slice(&(pad_len as u16).to_be_bytes());
-                                frame.extend_from_slice(&first_buf[..n]);
-                                if pad_len > 0 {
-                                    let start = frame.len();
-                                    frame.resize(start + pad_len, 0);
-                                    rand::rng().fill(&mut frame[start..]);
+                            u2c = U2cState::WriteFrame {
+                                frame,
+                                pos: 0,
+                                eof_after: false,
+                                cmd: plan.cmd,
+                            };
+                        } else {
+                            let mut rb = ReadBuf::new(&mut first_buf);
+                            match Pin::new(&mut upstream).poll_read(cx, &mut rb) {
+                                Poll::Pending => {
+                                    u2c_pending = true;
+                                    break;
                                 }
-                                u2c = U2cState::WriteFirst {
-                                    frame,
-                                    pos: 0,
-                                    eof_after: n == 0,
-                                };
+                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                Poll::Ready(Ok(())) => {
+                                    let n = rb.filled().len();
+                                    if n == 0 {
+                                        let frame = build_u2c_frame(
+                                            sent_header,
+                                            &uuid,
+                                            VISION_CMD_END,
+                                            &[],
+                                        );
+                                        u2c = U2cState::WriteFrame {
+                                            frame,
+                                            pos: 0,
+                                            eof_after: true,
+                                            cmd: VISION_CMD_END,
+                                        };
+                                    } else {
+                                        let plan =
+                                            u2c_observer.plan(&first_buf[..n], direct_capable);
+                                        let frame = build_u2c_frame(
+                                            sent_header,
+                                            &uuid,
+                                            plan.cmd,
+                                            &first_buf[..plan.take],
+                                        );
+                                        if plan.take < n {
+                                            u2c_tail.extend_from_slice(&first_buf[plan.take..n]);
+                                            u2c_tail_off = 0;
+                                        }
+                                        u2c = U2cState::WriteFrame {
+                                            frame,
+                                            pos: 0,
+                                            eof_after: false,
+                                            cmd: plan.cmd,
+                                        };
+                                    }
+                                }
                             }
                         }
                     }
-                    U2cState::WriteFirst {
+                    U2cState::WriteFrame {
                         frame,
                         pos,
                         eof_after,
+                        cmd,
                     } => {
                         while *pos < frame.len() {
                             match Pin::new(&mut client).poll_write(cx, &frame[*pos..]) {
@@ -566,11 +913,12 @@ where
                         if u2c_pending {
                             break;
                         }
-                        u2c = U2cState::FlushFirst {
+                        u2c = U2cState::FlushFrame {
                             eof_after: *eof_after,
+                            cmd: *cmd,
                         };
                     }
-                    U2cState::FlushFirst { eof_after } => {
+                    U2cState::FlushFrame { eof_after, cmd } => {
                         match Pin::new(&mut client).poll_flush(cx) {
                             Poll::Pending => {
                                 u2c_pending = true;
@@ -578,8 +926,34 @@ where
                             }
                             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                             Poll::Ready(Ok(())) => {
-                                if *eof_after {
+                                let eof_after = *eof_after;
+                                let cmd = *cmd;
+                                if cmd == VISION_CMD_DIRECT {
+                                    let ok = as_fast_tls_mut(&mut client)
+                                        .is_some_and(|tls| tls.enable_direct_tx());
+                                    if !ok {
+                                        return Poll::Ready(Err(io::Error::other(
+                                            "vision u2c failed to switch outer TLS write to direct",
+                                        )));
+                                    }
+                                    u2c_direct = true;
+                                }
+                                if eof_after {
                                     u2c = U2cState::ShutdownClient;
+                                } else if cmd == VISION_CMD_CONTINUE {
+                                    u2c = U2cState::ReadFrame { sent_header: true };
+                                } else if u2c_tail_off < u2c_tail.len() {
+                                    let rem = u2c_tail.len() - u2c_tail_off;
+                                    let mut buf = std::mem::take(&mut u2c_tail);
+                                    buf.copy_within(u2c_tail_off.., 0);
+                                    buf.truncate(rem);
+                                    u2c_tail_off = 0;
+                                    u2c = U2cState::Raw {
+                                        buf,
+                                        pos: 0,
+                                        cap: rem,
+                                        need_flush: false,
+                                    };
                                 } else {
                                     let mut buf = std::mem::take(&mut u2c_raw_buf);
                                     let can_handoff = matches!(
@@ -809,23 +1183,7 @@ where
                         } else if pad_len > 0 {
                             c2u = C2uState::SkipPad { rem: pad_len, cmd };
                         } else {
-                            match cmd {
-                                VISION_CMD_CONTINUE => {
-                                    c2u = C2uState::NeedHdr {
-                                        buf: [0u8; 5],
-                                        filled: 0,
-                                    };
-                                }
-                                VISION_CMD_END | VISION_CMD_DIRECT => {
-                                    c2u = C2uState::FlushLeftover;
-                                }
-                                _ => {
-                                    return Poll::Ready(Err(io::Error::new(
-                                        io::ErrorKind::InvalidData,
-                                        format!("unknown VLESS Vision padding command {cmd}"),
-                                    )));
-                                }
-                            }
+                            c2u = finish_c2u_cmd(cmd, &mut client, &mut c2u_direct)?;
                         }
                     }
                     C2uState::ForwardContent {
@@ -885,23 +1243,7 @@ where
                         if pad_len > 0 {
                             c2u = C2uState::SkipPad { rem: pad_len, cmd };
                         } else {
-                            match cmd {
-                                VISION_CMD_CONTINUE => {
-                                    c2u = C2uState::NeedHdr {
-                                        buf: [0u8; 5],
-                                        filled: 0,
-                                    };
-                                }
-                                VISION_CMD_END | VISION_CMD_DIRECT => {
-                                    c2u = C2uState::FlushLeftover;
-                                }
-                                _ => {
-                                    return Poll::Ready(Err(io::Error::new(
-                                        io::ErrorKind::InvalidData,
-                                        format!("unknown VLESS Vision padding command {cmd}"),
-                                    )));
-                                }
-                            }
+                            c2u = finish_c2u_cmd(cmd, &mut client, &mut c2u_direct)?;
                         }
                     }
                     C2uState::SkipPad { rem, cmd } => {
@@ -930,24 +1272,7 @@ where
                         if c2u_pending {
                             break;
                         }
-                        let cmd = *cmd;
-                        match cmd {
-                            VISION_CMD_CONTINUE => {
-                                c2u = C2uState::NeedHdr {
-                                    buf: [0u8; 5],
-                                    filled: 0,
-                                };
-                            }
-                            VISION_CMD_END | VISION_CMD_DIRECT => {
-                                c2u = C2uState::FlushLeftover;
-                            }
-                            _ => {
-                                return Poll::Ready(Err(io::Error::new(
-                                    io::ErrorKind::InvalidData,
-                                    format!("unknown VLESS Vision padding command {cmd}"),
-                                )));
-                            }
-                        }
+                        c2u = finish_c2u_cmd(*cmd, &mut client, &mut c2u_direct)?;
                     }
                     C2uState::FlushLeftover => {
                         let mut need_flush = false;
@@ -1085,28 +1410,130 @@ where
     }))
     .await;
     // The handoff copies allocate their own buffers; free the Vision ones for the connection's remaining life.
-    drop((c2u, u2c, c2u_content_buf, c2u_raw_buf, u2c_raw_buf));
+    drop((
+        c2u,
+        u2c,
+        c2u_content_buf,
+        c2u_raw_buf,
+        u2c_raw_buf,
+        u2c_tail,
+    ));
 
-    let res = match handoff {
+    match handoff {
         Ok(VisionHandoff::Bidi) => {
-            tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
-                &mut client,
-                &mut upstream,
-                RAW_BUF_SIZE,
-                RAW_BUF_SIZE,
-            ))
-            .await
-            .map(|_| ())
+            use honk_outbound::proxy::AsyncReadWrite;
+            use std::any::{Any, TypeId};
+
+            let is_fast_tls = as_fast_tls_mut(&mut client).is_some_and(|tls| tls.can_direct_tcp());
+            let upstream_is_tcp = TypeId::of::<U>() == TypeId::of::<tokio::net::TcpStream>();
+            let upstream_is_boxed = TypeId::of::<U>() == TypeId::of::<Box<dyn AsyncReadWrite>>();
+            if c2u_direct && u2c_direct && is_fast_tls && (upstream_is_tcp || upstream_is_boxed) {
+                let unwrapped_upstream: Result<
+                    (tokio::net::TcpStream, Option<Box<dyn Any + Send>>),
+                    U,
+                > = if upstream_is_tcp {
+                    Ok((
+                        *(Box::new(upstream) as Box<dyn Any>)
+                            .downcast::<tokio::net::TcpStream>()
+                            .expect("checked TcpStream"),
+                        None,
+                    ))
+                } else {
+                    let boxed = *(Box::new(upstream) as Box<dyn Any>)
+                        .downcast::<Box<dyn AsyncReadWrite>>()
+                        .expect("checked Box<dyn AsyncReadWrite>");
+                    match honk_outbound::proxy::try_unwrap_plain_tcp(boxed) {
+                        Ok((tcp, guard)) => Ok((tcp, guard)),
+                        Err(boxed) => Err(*(Box::new(boxed) as Box<dyn Any>)
+                            .downcast::<U>()
+                            .expect("original U")),
+                    }
+                };
+                match unwrapped_upstream {
+                    Ok((mut upstream_tcp, _upstream_guard)) => {
+                        let fast_tls = *(Box::new(client) as Box<dyn Any>)
+                            .downcast::<honk_outbound::tls::FastTlsStream<tokio::net::TcpStream>>()
+                            .expect("checked FastTlsStream<TcpStream>");
+                        match fast_tls.try_into_direct_tcp() {
+                            Ok((client_tcp, prefix)) => {
+                                #[cfg(not(target_os = "linux"))]
+                                let mut client_tcp = client_tcp;
+                                let prefix_res = if prefix.is_empty() {
+                                    Ok(())
+                                } else {
+                                    async {
+                                        upstream_tcp.write_all(&prefix).await?;
+                                        upstream_tcp.flush().await
+                                    }
+                                    .await
+                                };
+                                if let Err(err) = prefix_res {
+                                    Err(err)
+                                } else {
+                                    #[cfg(target_os = "linux")]
+                                    {
+                                        crate::splice::relay_tcp_splice(
+                                            client_tcp,
+                                            upstream_tcp,
+                                            inbound_name,
+                                        )
+                                        .await;
+                                        Ok(())
+                                    }
+                                    #[cfg(not(target_os = "linux"))]
+                                    {
+                                        tokio::task::coop::unconstrained(
+                                            tokio::io::copy_bidirectional_with_sizes(
+                                                &mut client_tcp,
+                                                &mut upstream_tcp,
+                                                RAW_BUF_SIZE,
+                                                RAW_BUF_SIZE,
+                                            ),
+                                        )
+                                        .await
+                                        .map(|_| ())
+                                    }
+                                }
+                            }
+                            Err(mut restored_tls) => tokio::task::coop::unconstrained(
+                                tokio::io::copy_bidirectional_with_sizes(
+                                    &mut restored_tls,
+                                    &mut upstream_tcp,
+                                    RAW_BUF_SIZE,
+                                    RAW_BUF_SIZE,
+                                ),
+                            )
+                            .await
+                            .map(|_| ()),
+                        }
+                    }
+                    Err(mut restored_upstream) => {
+                        tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
+                            &mut client,
+                            &mut restored_upstream,
+                            RAW_BUF_SIZE,
+                            RAW_BUF_SIZE,
+                        ))
+                        .await
+                        .map(|_| ())
+                    }
+                }
+            } else {
+                tokio::task::coop::unconstrained(tokio::io::copy_bidirectional_with_sizes(
+                    &mut client,
+                    &mut upstream,
+                    RAW_BUF_SIZE,
+                    RAW_BUF_SIZE,
+                ))
+                .await
+                .map(|_| ())
+            }
         }
         Ok(VisionHandoff::U2cOnly) => copy_one_way(&mut upstream, &mut client).await,
         Ok(VisionHandoff::C2uOnly) => copy_one_way(&mut client, &mut upstream).await,
         Ok(VisionHandoff::Done) => Ok(()),
         Err(e) => Err(e),
-    };
-    if let Err(err) = res {
-        debug!(inbound = inbound_name, error = %err, "vless vision relay ended");
     }
-    Ok(())
 }
 
 /// One-way copy on tokio's copy loop, which keeps reading while a write is
@@ -1424,5 +1851,279 @@ mod tests {
     #[tokio::test]
     async fn vision_relay_streams_download_through_small_pipes() {
         download_while_client_stays_in_continue(1024).await;
+    }
+
+    fn test_tls_pair(
+        max_version: boring::ssl::SslVersion,
+    ) -> (boring::ssl::SslAcceptor, boring::ssl::SslConnector) {
+        use boring::asn1::Asn1Time;
+        use boring::ec::{EcGroup, EcKey};
+        use boring::hash::MessageDigest;
+        use boring::nid::Nid;
+        use boring::pkey::PKey;
+        use boring::ssl::{SslAcceptor, SslConnector, SslMethod, SslVerifyMode};
+        use boring::x509::{X509Builder, X509NameBuilder};
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let ec = EcKey::generate(&group).unwrap();
+        let pkey = PKey::from_ec_key(ec).unwrap();
+
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name.build();
+
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_version(2).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&pkey).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(30).unwrap())
+            .unwrap();
+        builder.sign(&pkey, MessageDigest::sha256()).unwrap();
+        let cert = builder.build();
+
+        let mut acc = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+        acc.set_certificate(&cert).unwrap();
+        acc.set_private_key(&pkey).unwrap();
+        acc.set_max_proto_version(Some(max_version)).unwrap();
+        acc.set_keylog_callback(honk_outbound::tls::capture_tls13_keylog);
+
+        let mut conn = SslConnector::builder(SslMethod::tls()).unwrap();
+        conn.set_verify(SslVerifyMode::NONE);
+        (acc.build(), conn.build())
+    }
+
+    fn tls13_client_hello_record() -> Vec<u8> {
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x11; 32]);
+        body.push(0); // session id len
+        body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // TLS_AES_128_GCM_SHA256
+        body.extend_from_slice(&[0x01, 0x00]); // null compression
+        body.extend_from_slice(&[0x00, 0x07, 0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);
+        let hs_len = (body.len() as u32).to_be_bytes();
+        let mut hs = vec![0x01, hs_len[1], hs_len[2], hs_len[3]];
+        hs.extend_from_slice(&body);
+        let mut rec = vec![0x16, 0x03, 0x01];
+        rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+        rec.extend_from_slice(&hs);
+        rec
+    }
+
+    fn tls13_server_flight() -> Vec<u8> {
+        // Minimal ServerHello with cipher 0x1301 + supported_versions=0x0304,
+        // followed by a CCS record and an ApplicationData record.
+        let mut sh_body = vec![0x03, 0x03];
+        sh_body.extend_from_slice(&[0x22; 32]);
+        sh_body.push(0); // session id len
+        sh_body.extend_from_slice(&[0x13, 0x01, 0x00]); // cipher + compression
+        sh_body.extend_from_slice(&[0x00, 0x06, 0x00, 0x2b, 0x00, 0x02, 0x03, 0x04]);
+        let sh_len = (sh_body.len() as u32).to_be_bytes();
+        let mut sh = vec![0x02, sh_len[1], sh_len[2], sh_len[3]];
+        sh.extend_from_slice(&sh_body);
+        let mut out = vec![0x16, 0x03, 0x03];
+        out.extend_from_slice(&(sh.len() as u16).to_be_bytes());
+        out.extend_from_slice(&sh);
+        out.extend_from_slice(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
+        let app = b"server-finished-record";
+        out.extend_from_slice(&[0x17, 0x03, 0x03]);
+        out.extend_from_slice(&(app.len() as u16).to_be_bytes());
+        out.extend_from_slice(app);
+        out
+    }
+
+    #[tokio::test]
+    async fn vision_direct_splice_and_pipelined_raw_bytes_over_fast_tls() {
+        let (acceptor, connector) = test_tls_pair(boring::ssl::SslVersion::TLS1_3);
+        let client_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = client_listener.local_addr().unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let uuid = [0x33u8; 16];
+
+        let server_task = tokio::spawn(async move {
+            let (tcp, _) = client_listener.accept().await.unwrap();
+            let mut fast = honk_outbound::tls::accept_fast_tcp(&acceptor, tcp)
+                .await
+                .unwrap();
+            assert!(fast.is_record13());
+            fast.set_one_record_per_read(true);
+            let upstream = tokio::net::TcpStream::connect(upstream_addr).await.unwrap();
+            relay_vision(fast, Vec::new(), upstream, uuid, "test-vision-direct")
+                .await
+                .unwrap();
+        });
+
+        let raw_up: Vec<u8> = (0..(128 * 1024)).map(|i| (i % 251) as u8).collect();
+        let raw_down: Vec<u8> = (0..(128 * 1024)).map(|i| ((i * 7) % 253) as u8).collect();
+        let expected_hello = tls13_client_hello_record();
+        let expected_app_up = b"inner-client-finished";
+        let server_flight = tls13_server_flight();
+        let expected_hello_up = expected_hello.clone();
+        let server_flight_up = server_flight.clone();
+        let expected_up_bulk = raw_up.clone();
+        let send_down_bulk = raw_down.clone();
+
+        let upstream_task = tokio::spawn(async move {
+            let (mut sock, _) = upstream_listener.accept().await.unwrap();
+            let mut got_hello = vec![0u8; expected_hello_up.len()];
+            sock.read_exact(&mut got_hello).await.unwrap();
+            assert_eq!(got_hello, expected_hello_up);
+
+            sock.write_all(&server_flight_up).await.unwrap();
+            sock.flush().await.unwrap();
+
+            let mut got_app = vec![0u8; expected_app_up.len()];
+            sock.read_exact(&mut got_app).await.unwrap();
+            assert_eq!(&got_app, expected_app_up);
+
+            let mut got_bulk = vec![0u8; expected_up_bulk.len()];
+            sock.read_exact(&mut got_bulk).await.unwrap();
+            assert_eq!(got_bulk, expected_up_bulk);
+
+            sock.write_all(&send_down_bulk).await.unwrap();
+            sock.shutdown().await.unwrap();
+        });
+
+        let client_tcp = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        let cfg = connector.configure().unwrap();
+        let mut tls_client = tokio_boring::connect(cfg, "localhost", client_tcp)
+            .await
+            .unwrap();
+
+        let mut f1 = Vec::new();
+        f1.extend_from_slice(&uuid);
+        f1.push(VISION_CMD_CONTINUE);
+        f1.extend_from_slice(&(expected_hello.len() as u16).to_be_bytes());
+        f1.extend_from_slice(&2u16.to_be_bytes());
+        f1.extend_from_slice(&expected_hello);
+        f1.extend_from_slice(&[0xaa; 2]);
+        tls_client.write_all(&f1).await.unwrap();
+        tls_client.flush().await.unwrap();
+
+        let mut resp_hdr = [0u8; 2 + 16 + 5];
+        tls_client.read_exact(&mut resp_hdr).await.unwrap();
+        assert_eq!(&resp_hdr[..2], &[VLESS_VERSION, 0x00]);
+        assert_eq!(&resp_hdr[2..18], &uuid);
+        assert_eq!(resp_hdr[18], VISION_CMD_DIRECT);
+        let content_len = u16::from_be_bytes([resp_hdr[19], resp_hdr[20]]) as usize;
+        let pad_len = u16::from_be_bytes([resp_hdr[21], resp_hdr[22]]) as usize;
+        let mut first_body = vec![0u8; content_len + pad_len];
+        tls_client.read_exact(&mut first_body).await.unwrap();
+        assert_eq!(&first_body[..content_len], &server_flight);
+
+        // Client now sends VISION_CMD_DIRECT + pipelines raw bulk bytes behind the TLS record.
+        let mut f2 = Vec::new();
+        f2.push(VISION_CMD_DIRECT);
+        f2.extend_from_slice(&(expected_app_up.len() as u16).to_be_bytes());
+        f2.extend_from_slice(&3u16.to_be_bytes());
+        f2.extend_from_slice(expected_app_up);
+        f2.extend_from_slice(&[0xbb; 3]);
+        tls_client.write_all(&f2).await.unwrap();
+        tls_client.flush().await.unwrap();
+
+        tls_client.get_mut().write_all(&raw_up).await.unwrap();
+        tls_client.get_mut().flush().await.unwrap();
+
+        let mut got_down = Vec::new();
+        tls_client
+            .get_mut()
+            .read_to_end(&mut got_down)
+            .await
+            .unwrap();
+        assert_eq!(got_down, raw_down);
+
+        tls_client.get_mut().shutdown().await.unwrap();
+        upstream_task.await.unwrap();
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vision_non_tls_uses_end_and_rejects_unexpected_direct_on_tls12_fallback() {
+        // 1) Non-TLS upstream stays on VISION_CMD_END + outer TLS 1.3.
+        let (acceptor, connector) = test_tls_pair(boring::ssl::SslVersion::TLS1_3);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let uuid = [0x44u8; 16];
+
+        let (server_upstream, mut upstream) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut fast = honk_outbound::tls::accept_fast_tcp(&acceptor, tcp)
+                .await
+                .unwrap();
+            fast.set_one_record_per_read(true);
+            relay_vision(fast, Vec::new(), server_upstream, uuid, "test-end")
+                .await
+                .unwrap();
+        });
+
+        let client_tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut tls_client =
+            tokio_boring::connect(connector.configure().unwrap(), "localhost", client_tcp)
+                .await
+                .unwrap();
+        let mut req_frame = Vec::new();
+        req_frame.extend_from_slice(&uuid);
+        req_frame.push(VISION_CMD_END);
+        req_frame.extend_from_slice(&14u16.to_be_bytes());
+        req_frame.extend_from_slice(&0u16.to_be_bytes());
+        req_frame.extend_from_slice(b"GET / HTTP/1.1");
+        tls_client.write_all(&req_frame).await.unwrap();
+        tls_client.flush().await.unwrap();
+
+        let mut got_req = [0u8; 14];
+        upstream.read_exact(&mut got_req).await.unwrap();
+        assert_eq!(&got_req, b"GET / HTTP/1.1");
+
+        upstream
+            .write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+            .await
+            .unwrap();
+        upstream.shutdown().await.unwrap();
+
+        let mut resp_hdr = [0u8; 2 + 16 + 5];
+        tls_client.read_exact(&mut resp_hdr).await.unwrap();
+        assert_eq!(resp_hdr[18], VISION_CMD_END);
+        let len = u16::from_be_bytes([resp_hdr[19], resp_hdr[20]]) as usize;
+        let pad = u16::from_be_bytes([resp_hdr[21], resp_hdr[22]]) as usize;
+        let mut body = vec![0u8; len + pad];
+        tls_client.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body[..len], b"HTTP/1.1 200 OK\r\n\r\n");
+
+        tls_client.shutdown().await.unwrap();
+        server_task.await.unwrap();
+
+        // 2) Unexpected VISION_CMD_DIRECT on TLS 1.2 fallback must fail closed.
+        let (acc12, conn12) = test_tls_pair(boring::ssl::SslVersion::TLS1_2);
+        let l12 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a12 = l12.local_addr().unwrap();
+        let (srv_u12, _u12) = tokio::io::duplex(4096);
+        let srv12 = tokio::spawn(async move {
+            let (tcp, _) = l12.accept().await.unwrap();
+            let fast = honk_outbound::tls::accept_fast_tcp(&acc12, tcp)
+                .await
+                .unwrap();
+            assert!(!fast.is_record13());
+            relay_vision(fast, Vec::new(), srv_u12, uuid, "test-tls12").await
+        });
+
+        let c12 = tokio::net::TcpStream::connect(a12).await.unwrap();
+        let mut tc12 = tokio_boring::connect(conn12.configure().unwrap(), "localhost", c12)
+            .await
+            .unwrap();
+        let mut bad = Vec::new();
+        bad.extend_from_slice(&uuid);
+        bad.push(VISION_CMD_DIRECT);
+        bad.extend_from_slice(&0u16.to_be_bytes());
+        bad.extend_from_slice(&0u16.to_be_bytes());
+        tc12.write_all(&bad).await.unwrap();
+        tc12.flush().await.unwrap();
+
+        let err = srv12.await.unwrap().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

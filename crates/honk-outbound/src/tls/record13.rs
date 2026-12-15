@@ -594,6 +594,9 @@ pub struct Tls13RecordStream<S> {
     plain_end: usize,
     eof: bool,
     close_notify_queued: bool,
+    one_record_per_read: bool,
+    direct_rx: bool,
+    direct_tx: bool,
     tx_pipeline: Option<TxPipeline>,
     tx_pipeline_tried: bool,
     bulk_tx_bytes: u64,
@@ -639,6 +642,9 @@ impl<S> Tls13RecordStream<S> {
             plain_end: 0,
             eof: false,
             close_notify_queued: false,
+            one_record_per_read: false,
+            direct_rx: false,
+            direct_tx: false,
             tx_pipeline: None,
             tx_pipeline_tried: false,
             bulk_tx_bytes: 0,
@@ -661,6 +667,56 @@ impl<S> Tls13RecordStream<S> {
 
     pub(crate) fn get_mut(&mut self) -> &mut S {
         &mut self.inner
+    }
+
+    pub fn can_direct_inner(&self) -> bool {
+        self.tx_pipeline.is_none() && !self.close_notify_queued && !self.eof
+    }
+
+    pub fn set_one_record_per_read(&mut self, enabled: bool) {
+        self.one_record_per_read = enabled;
+    }
+
+    pub fn enable_direct_rx(&mut self) {
+        self.direct_rx = true;
+        self.one_record_per_read = false;
+    }
+
+    pub fn enable_direct_tx(&mut self) -> bool {
+        if self.tx_pipeline.is_some()
+            || self.send_off < self.send_buf.len()
+            || self.close_notify_queued
+            || self.eof
+        {
+            return false;
+        }
+        self.direct_tx = true;
+        self.send_buf = Vec::new();
+        self.send_off = 0;
+        true
+    }
+
+    /// Fail-closed unwrap of the inner transport and any unread post-Direct bytes.
+    pub fn try_into_direct_inner(self: Box<Self>) -> Result<(S, Vec<u8>), Box<Self>> {
+        if !self.direct_rx
+            || !self.direct_tx
+            || self.tx_pipeline.is_some()
+            || self.send_off < self.send_buf.len()
+            || self.close_notify_queued
+            || self.eof
+        {
+            return Err(self);
+        }
+        let mut prefix = Vec::with_capacity(
+            self.plain_end.saturating_sub(self.plain_off) + self.rx_len.saturating_sub(self.rx_off),
+        );
+        if self.plain_off < self.plain_end {
+            prefix.extend_from_slice(&self.recv_buf[self.plain_off..self.plain_end]);
+        }
+        if self.rx_off < self.rx_len {
+            prefix.extend_from_slice(&self.recv_buf[self.rx_off..self.rx_len]);
+        }
+        Ok((self.inner, prefix))
     }
 
     #[inline]
@@ -889,7 +945,7 @@ impl<S> Tls13RecordStream<S> {
                         ));
                     }
                     self.rekey_rx()?;
-                    if body[0] == 1 {
+                    if body[0] == 1 && !self.direct_tx {
                         self.queue_key_update_and_rekey_tx()?;
                     }
                 }
@@ -1030,7 +1086,7 @@ impl<S> Tls13RecordStream<S> {
                             out.assume_init(plain_len);
                         }
                         out.advance(plain_len);
-                        if out.remaining() == 0 {
+                        if self.one_record_per_read || out.remaining() == 0 {
                             return Ok(true);
                         }
                     }
@@ -1094,7 +1150,7 @@ impl<S> Tls13RecordStream<S> {
                         self.plain_end = plain_end;
                         return Ok(true);
                     }
-                    if out.remaining() == 0 {
+                    if self.one_record_per_read || out.remaining() == 0 {
                         return Ok(true);
                     }
                 }
@@ -1153,6 +1209,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
         if this.eof {
             return Poll::Ready(Ok(()));
         }
+        if this.direct_rx {
+            if this.rx_off < this.rx_len {
+                let take = (this.rx_len - this.rx_off).min(buf.remaining());
+                buf.put_slice(&this.recv_buf[this.rx_off..this.rx_off + take]);
+                this.rx_off += take;
+                if this.rx_off == this.rx_len {
+                    this.recv_buf = Vec::new();
+                    this.rx_off = 0;
+                    this.rx_len = 0;
+                }
+                return Poll::Ready(Ok(()));
+            }
+            return Pin::new(&mut this.inner).poll_read(cx, buf);
+        }
 
         loop {
             let delivered = this.drain_records_into(buf)?;
@@ -1205,6 +1275,9 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.as_mut().get_mut();
+        if this.direct_tx {
+            return Pin::new(&mut this.inner).poll_write(cx, buf);
+        }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
@@ -1297,8 +1370,33 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
     }
 
     #[inline]
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.as_mut().get_mut();
+        if this.direct_tx {
+            return Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        }
+        let first = bufs
+            .iter()
+            .find(|b| !b.is_empty())
+            .map_or(&[][..], |b| &**b);
+        Pin::new(this).poll_write(cx, first)
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        self.direct_tx && self.inner.is_write_vectored()
+    }
+
+    #[inline]
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
+        if this.direct_tx {
+            return Pin::new(&mut this.inner).poll_flush(cx);
+        }
         if let Some(pipe) = &this.tx_pipeline {
             return pipe.poll_flush(cx);
         }
@@ -1310,6 +1408,9 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
+        if this.direct_tx {
+            return Pin::new(&mut this.inner).poll_shutdown(cx);
+        }
         if let Some(pipe) = &this.tx_pipeline {
             if !this.close_notify_queued {
                 this.close_notify_queued = true;
@@ -1364,6 +1465,36 @@ impl<S> FastTlsStream<S> {
 
     pub fn is_record13(&self) -> bool {
         matches!(self, Self::Record13(_))
+    }
+
+    pub fn can_direct_tcp(&self) -> bool {
+        matches!(self, Self::Record13(s) if s.can_direct_inner())
+    }
+
+    pub fn set_one_record_per_read(&mut self, enabled: bool) {
+        if let Self::Record13(s) = self {
+            s.set_one_record_per_read(enabled);
+        }
+    }
+
+    pub fn enable_direct_rx(&mut self) {
+        if let Self::Record13(s) = self {
+            s.enable_direct_rx();
+        }
+    }
+
+    pub fn enable_direct_tx(&mut self) -> bool {
+        match self {
+            Self::Record13(s) => s.enable_direct_tx(),
+            Self::Boring(_) => false,
+        }
+    }
+
+    pub fn try_into_direct_tcp(self) -> Result<(S, Vec<u8>), Self> {
+        match self {
+            Self::Record13(s) => s.try_into_direct_inner().map_err(Self::Record13),
+            other @ Self::Boring(_) => Err(other),
+        }
     }
 }
 

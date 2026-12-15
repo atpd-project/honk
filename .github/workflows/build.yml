@@ -177,34 +177,42 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build static musl honk server (no eBPF) & honk-tool
+      - name: Build static musl honk server (no eBPF, release-perf) & honk-tool
         run: |
           set -euo pipefail
-          ci/build-musl.sh honk-wintun --bin honk
+          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-wintun --bin honk
           ci/build-musl.sh honk-tool
 
-      - name: Package Linux Server musl archive
+      - name: Package Linux Server musl archive & Debian package
         run: |
           set -euo pipefail
           pkg="honk-server-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release/honk" "dist/${pkg}/honk"
+          install -m 0755 "target/${{ matrix.target }}/release-perf/honk" "dist/${pkg}/honk"
           install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
           cp LICENSE README.md README.zh.md config.min.dae "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${{ matrix.target }}"
+            echo "profile=release-perf"
             echo "mode=userspace-server-no-ebpf"
           } > "dist/${pkg}/BUILD_INFO"
           (cd "dist/${pkg}" && sha256sum honk honk-tool > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
-          ls -lh "dist/${pkg}.tar.gz"
+          bash .github/ci/build-server-deb.sh \
+            "target/${{ matrix.target }}/release-perf/honk" \
+            "target/${{ matrix.target }}/release/honk-tool" \
+            "${{ matrix.arch }}" \
+            "dist/honk-server-linux-${{ matrix.arch }}.deb"
+          ls -lh "dist/${pkg}.tar.gz" "dist/honk-server-linux-${{ matrix.arch }}.deb"
 
-      - name: Upload Linux Server musl artifact
+      - name: Upload Linux Server musl & deb artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: honk-server-linux-${{ matrix.arch }}-musl
-          path: dist/honk-server-linux-${{ matrix.arch }}-musl.tar.gz
+          path: |
+            dist/honk-server-linux-${{ matrix.arch }}-musl.tar.gz
+            dist/honk-server-linux-${{ matrix.arch }}.deb
           retention-days: 7
           if-no-files-found: error
 

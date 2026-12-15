@@ -66,6 +66,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+
       - name: Download all platform archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -80,6 +85,8 @@ jobs:
           sha256sum \
             honk-server-linux-x86_64-musl.tar.gz \
             honk-server-linux-aarch64-musl.tar.gz \
+            honk-server-linux-x86_64.deb \
+            honk-server-linux-aarch64.deb \
             honk-linux-x86_64-musl.tar.gz \
             honk-linux-aarch64-musl.tar.gz \
             honk-windows-x86_64.zip \
@@ -90,6 +97,11 @@ jobs:
             tar -tzf "$tgz" > /dev/null
           done
           unzip -t honk-windows-x86_64.zip > /dev/null
+          for deb in honk-server-linux-x86_64.deb honk-server-linux-aarch64.deb; do
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb" | grep -q './usr/bin/honk'
+            dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/honk-server.service'
+          done
           # Verify Linux musl binaries are 100% static (zero INTERP / NEEDED).
           mkdir -p /tmp/verify-musl
           for tgz in honk-server-linux-x86_64-musl.tar.gz honk-server-linux-aarch64-musl.tar.gz honk-linux-x86_64-musl.tar.gz honk-linux-aarch64-musl.tar.gz; do
@@ -102,6 +114,13 @@ jobs:
             echo "Verified static binary in $tgz: $(basename "$bin")"
           done
 
+      - name: Render English release notes body
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.release_tag || github.ref_name }}"
+          python3 .github/ci/render-release-body.py "$tag" "${{ github.repository }}" > release-dist/release-body.md
+          head -n 60 release-dist/release-body.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.6
         with:
@@ -109,10 +128,13 @@ jobs:
           name: ${{ inputs.release_tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
           prerelease: ${{ contains(inputs.release_tag || github.ref_name, '-') }}
-          generate_release_notes: true
+          body_path: release-dist/release-body.md
+          generate_release_notes: false
           files: |
             release-dist/honk-server-linux-x86_64-musl.tar.gz
             release-dist/honk-server-linux-aarch64-musl.tar.gz
+            release-dist/honk-server-linux-x86_64.deb
+            release-dist/honk-server-linux-aarch64.deb
             release-dist/honk-linux-x86_64-musl.tar.gz
             release-dist/honk-linux-aarch64-musl.tar.gz
             release-dist/honk-windows-x86_64.zip

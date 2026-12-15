@@ -3,12 +3,20 @@
 Status date: 2026-12-15
 Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-ebpf`)
 
-## 定位与基本原则
+## 定位与已锁定架构决策
 
-1. **综合性代理与网络内核**：基于 `dev` 已落地的 `honk-inbound`、`EndpointServer` 与 `honk-wintun`，统一支持出站（Outbound）、入站（Inbound）、双向 L3 Endpoint、透明代理与系统服务。
-2. **剔除过时淘汰协议（Won't-Do）**：明确不做 `shadowsocksr`、Shadowsocks 遗留流加密（`rc4-md5`、`aes-*-cfb`、`aes-*-ctr`、`chacha20-ietf`、`xchacha20`）、VMess 非 AEAD（`alterId > 0`）、`hysteria` v1、`shadowtls` v1/v2、`snell` v1/v2。仅在配置/订阅导入遇到时给出清晰拒绝诊断。
-3. **重型 VPN 与外部守护进程协议放入远期**：`ikev2`、`openconnect`、`openvpn`、`tor`、`ssh`、`tailcat`、`bridge`、`usbip` 等列入 Phase 5，全部以独立 Cargo feature 隔离。
-4. **纳入 FakeIP 与统一 TUN Inbound**：正式支持 FakeIP 分配、SQLite 持久化与数据面反查还原，并将现有 `honk-wintun` 经验收编为跨平台统一 `tun` Inbound。
+1. **综合性代理与网络内核**：基于 `dev` 已落地的 `honk-inbound`、`EndpointServer` 与 `honk-wintun`，统一支持出站（Outbound）、入站（Inbound）、双向 L3 Endpoint、透明代理与系统服务；模块分层全面参考 `sing-box` 实现模式。
+2. **彻底切换为纯 JSON 配置（一刀切移除 `.dae`）**：
+   - 以 `sing-box` 兼容 JSON 作为**唯一原生配置格式**（`inbounds` / `endpoints` / `outbounds` / `route` / `dns` / `experimental` / `services` / `certificate_providers`），`honk` 独有能力（`ebpf`、`Score`、`xhttp`、`juicity`、`sudoku_mask` 等）作为 JSON 扩展字段保留。
+   - **直接移除** `crates/honk-config/src/parser/`、`source_edit`、`tools/dae-parse/` 及 `.dae` 夹具；将 [native_api/config.rs](crates/honk-core/src/native_api/config.rs)（`doona` 在线编辑与修订存储）、`honk-tool` 及 `ci/` 烟雾/压测脚本全量迁移为 JSON。
+3. **剔除过时淘汰协议（Won't-Do）**：明确不做 `shadowsocksr`、Shadowsocks 遗留流加密（`rc4-md5`、`aes-*-cfb`、`aes-*-ctr`、`chacha20-ietf`、`xchacha20`）、VMess 非 AEAD（`alterId > 0`）、`hysteria` v1、`shadowtls` v1/v2、`snell` v1/v2；配置导入遇到时直接报错拒绝。
+4. **重型 VPN 与外部生态协议放入远期（Phase 5）**：`ikev2`、`openconnect`、`openvpn`、`tor`、`ssh`、`tailcat`、`bridge`、`usbip`、`ccm`/`ocm`/`hysteria-realm` 独立 feature 隔离，远期按需实现。
+5. **Phase 1 一步到位全对齐路由与 FakeIP**：
+   - 完整实现 `sing-box` `rule_set`（本地/远程 `.srs` 二进制与 `.json`）及 `rule_action` 管线（`sniff`、`resolve`、`hijack-dns`、`route-options`、`reject`）。
+   - **eBPF 全量下推 + ABI 扩展**：扩展 [routing_policy.rs](crates/honk-ebpf-common/src/routing_policy.rs) 的 `RoutingDecision` 动作码（`Route` / `RejectDrop` / `RejectReply` / `HijackDns` / `NeedSniff` / `NeedResolve` / `RouteOptionsId`），按需扩容 `ROUTING_FACT_CAPACITY`（512/1024）以承接 `.srs` 编译；静态可决动作纯内核执行，载荷/DNS 动作携精确 `action_id` 送 `dae0` 用户态管线。
+   - **FakeIP 引擎**：参考 `sing-box` `dns/transport/fakeip/store.go` 实现持久化与全数据面反查还原（含 `fakeip_icmp`）。
+6. **统一单内核运行时**：将 [honk-wintun](crates/honk-wintun/src/lib.rs) 收编为跨平台统一 `InboundType::Tun` 的 Windows 驱动后端，移除重复的 `StandaloneRuleEngine`；Linux / Windows / macOS / Android 全部共用 `honk-core` 同一套路由、FakeIP DNS、`Score` 反馈与 `connection_tracker` / Clash+Native API 观测。
+7. **Cargo Feature 细粒度门控（类 `sing-box` build tags）**：`default` 保持客户端核心（outbound + fakeip + rule_set + tun + mixed/socks/http）；`server-inbounds`、`services`、`ebpf`、`vpn-endpoints` 独立开关控制，`full` 全量开启。
 
 ---
 
@@ -21,66 +29,59 @@ Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-e
 - **Windows TUN（[honk-wintun/src/lib.rs](crates/honk-wintun/src/lib.rs)）**：`wintun.dll` L3 TUN 桥接 `ShardedNetstack` + `InboundRouter`。
 
 ### 1.2 相对于 `sing-box` 的真实缺口
-- **入站架构与传输盲区**：
-  - [routing.rs](crates/honk-config/src/routing.rs) 尚未支持 `inbound(...)` / `inbound_type(...)` / `auth_user(...)` 路由匹配，`InboundMeta` 暂未透传认证用户名。
-  - [inbound.rs](crates/honk-config/src/inbound.rs) 缺少通用 `transport` / `multiplex` / 服务端 TLS（ECH Server、mTLS、ALPN）嵌套字段；`vless`/`trojan`/`ss` 入站目前仅支持裸 TCP/TLS/REALITY，不支持 `ws`/`grpc`/`httpupgrade`/`http`/`xhttp` 与服务端 Multiplex 解复用。
-  - `hysteria2` 入站缺 `salamander`、`gecko` 与 `masquerade`；`shadowtls` 入站缺 `handshake_for_server_name` / `strict_mode` / `wildcard_sni`；`snell` 入站缺 v5 与 v6 QUIC proxy UDP；`mixed` 缺 SOCKS4/4a 与独立 `socks`/`http` 区分。
+- **配置与路由架构**：当前仍以 `.dae` 为主配置，`honk-config` 缺少原生 `sing-box` JSON 顶层 schema、`.srs` `rule_set` 与 `rule_action`；[inbound.rs](crates/honk-core/src/inbound.rs) 尚未接入 `connection_tracker`/`stats`/Sniffing/`Score`；缺统一 `Dialer` trait（per-outbound `detour`/`bind_interface`/`routing_mark`/`domain_resolver`）。
+- **入站传输层与功能盲区**：[honk-config/src/inbound.rs](crates/honk-config/src/inbound.rs) 缺少通用 `transport` / `multiplex` / `tls` 嵌套字段；`vless`/`trojan`/`ss` 入站仅支持裸 TCP/TLS/REALITY，缺 `ws`/`grpc`/`httpupgrade`/`http`/`xhttp` 与服务端 Multiplex 解复用；`hysteria2` 入站缺 `salamander`/`gecko`/`masquerade`；`shadowtls` 入站缺多 SNI `handshake_for_server_name`/`strict_mode`/`wildcard_sni`；`snell` 入站缺 v5 与 v6 QUIC proxy UDP；`mixed` 缺 SOCKS4/4a 与独立 `socks`/`http` 区分。
 - **缺失的现代入站类型**：`vmess`、`tuic` (v5)、`anytls`、`naive` (H2/H3)、跨平台统一 **`tun`**、`redirect`、独立 `tproxy`、`direct`。
 - **出站与安全子特性**：`global.tls_fragment` 只解析未接线；`socks4://`/`socks4a://` 只解析未拨号；NaiveProxy/HTTP 出站缺 HTTP/3；缺 V2Ray `http` 传输、Multiplex `brutal`、VMess/VLESS `packetaddr`、VMess `global_padding`/`authenticated_length`、TUIC `udp_over_stream`、MASQUE `plain` H2/`address_mode`/`advertise_routes`、TLS mTLS/自定义 CA/`disable_sni`/min-max version/`cipher_suites`/多浏览器 uTLS、SS `aes-192-gcm`/`xchacha20-ietf-poly1305` 与内建 `v2ray-plugin`、Hy2 `gecko`/`bbr_profile`。
 - **DNS 缺口**：缺 `fakeip`、`local`、`resolved`、`dhcp`、`mdns`、`group`、DoH `GET` 与自定义 headers。
 
 ---
 
-## 2. 关键技术设计要点
+## 2. 关键技术设计模式（参考 `sing-box`）
 
-### 2.1 FakeIP 持久化与数据面协同（参考 `sing-box` `dns/transport/fakeip`）
-1. **地址池与游标管理**：
-   - 维护 IPv4（默认 `198.18.0.0/15`）与 IPv6（默认 `2001:2::/48`）池，要求主机位 `>= 2`；分配跳过网络地址与广播地址，池满后安全回绕并清理被覆盖 IP 的旧反向映射。
-   - 并发分配采用 singleflight 去重，避免同一域名并发查询分配多个 FakeIP。
-   - 采用与 `sing-box` 相同的**批量步长预留（`reservedStep`，例如 1024）**降低高频写入放大：仅当游标跨越预留窗口或关闭刷盘时推进持久游标，重启用恢复游标跳过潜在重叠段。
-2. **SQLite 持久化（复用 [state.rs](crates/honk-core/src/state.rs) `honk.db`）**：
-   - 新增 `fakeip_meta`（`inet4_range`、`inet6_range`、`inet4_current`、`inet6_current`）与 `fakeip_entries`（`ip`、`domain`、`is_ipv6`、`updated_at`）。
-   - 启动加载 `fakeip_meta` 时校验配置 CIDR Range 是否一致：**一致则恢复游标与双向映射；Range 变更则重置池并清空旧表**。
-   - 受 `experimental.cache_file.store_fakeip` 控制，关闭时退化为纯内存映射；同时接通 Clash API `/cache/fakeip/flush`。
-3. **DNS 与多入口反查闭环**：
-   - `dns.routing` 支持 `-> fakeip` 动作；局域网/直连/节点自身域名配置排除。
-   - `honk-inbound`、`tun`、eBPF/TProxy 在路由匹配与拨号前检测目标 IP 是否属于 FakeIP CIDR：命中则反查域名注入路由与拨号上下文。
-   - eBPF TC 与 `tun` 支持 `fakeip_icmp`（ICMP Echo 本地代答）。
+### 2.1 纯 JSON 配置体系与 `native_api` 改造（`honk-config` + `native_api`）
+- `honk-config` 顶层对齐 `sing-box` JSON Schema（`log`、`dns`、`ntp`、`certificate_providers`、`endpoints`、`inbounds`、`outbounds`、`route`、`experimental`、`services`），为 `honk` 特色能力保留兼容扩展字段（如 `route` / `inbounds` 中的 `ebpf` 配置、outbound 中的 `score` 策略 / `xhttp` / `juicity` / `sudoku_mask`）。
+- 删除 `parser/`、`source_edit.rs`、`tools/dae-parse/` 与 `.dae` 夹具；`native_api/config.rs` 切换为基于 JSON Schema 校验 + 结构化 JSON 段编辑 + `.json` revision 持久化（`honk.db`）。
 
-### 2.2 统一 TUN Inbound 设计（参考 `sing-box` `option/tun.go` + `protocol/tun`）
-将当前独立的 [honk-wintun](crates/honk-wintun/src/lib.rs) 经验抽象为统一 `InboundType::Tun`：
-1. **统一配置模型（`honk-config`）**：
-   - 核心字段：`interface_name`、`mtu`、`address`（IPv4/IPv6 CIDR）、`auto_route`、`strict_route`、`route_address` / `route_exclude_address`、`dns_mode`（`disabled` / `native` / `hijack`）、`dns_address`、`udp_timeout`、`udp_nat_max`。
-   - 策略过滤：`include_interface` / `exclude_interface`、`include_uid` / `exclude_uid`、`include_package` / `exclude_package`、`netns`（Linux）。
-2. **分层执行架构（`honk-tun` / `honk-inbound`）**：
-   - **L3 驱动适配层**：Windows 复用 `honk-wintun`（`wintun.dll` + `RouteGuard`）；Linux 使用 `/dev/net/tun` + Netlink 路由配置（以及 `auto_redirect` 衔接）；macOS 使用 `utun` + BSD 路由表；Android 支持由宿主页注入 `VpnService` tun fd（跳过特权设备创建）。
-   - **用户态协议栈层**：统一接入 `honk-tailscale` 的 `ShardedNetstack`（分片 `L3PacketSink`、TCP+BBR、UDP NAT 会话表），并将 `hijack` DNS 流量直连 `DnsController`（支持 FakeIP）。
-   - **转发层**：统一通过 `InboundRouter` 进入 `honk-core` 的路由、Sniffing、ProxyGroup 与 Relay。
+### 2.2 统一 `Dialer`、`RoutePipeline` 与 `InboundRouter`
+- **统一 `Dialer` trait**（参考 `sing-box` `common/dialer`）：下沉 `detour`、`bind_interface`、`inet4/6_bind_address`、`routing_mark`、`domain_resolver`、`tcp_fast_open`、`mptcp`、`udp_fragment` 到公共拨号层；`sing-box` `detour` 通过 `DetourDialer` 递归拨号并与既有 `chain` / 组 `exit` 共用 `tunneled_dial` 机制。
+- **统一入站与观测接入**：[honk-core/src/inbound.rs](crates/honk-core/src/inbound.rs) 补充 `InboundMeta.auth_user` / `inbound_type` / `source_mac` / `process_info`，连接生命周期全量接入 `connection_tracker`、`stats`、Sniffing 与 `Score` 归因。
+- **服务端通用分层**（参考 `sing-box` `listener` + `common/tls` + `transport/v2ray` + `common/mux`）：抽离统一 `Listener`（`ListenOptions` / `ProxyProtocol`）、`ServerTlsAcceptor`（多证书 / ALPN / mTLS / ECH Server / 整合 [reality.rs](crates/honk-inbound/src/reality.rs)）、`V2RayServerTransport` 与 `InboundMultiplex`。
 
-### 2.3 Shadowsocks `v2ray-plugin`（参考 `sing-box` `transport/sip003/v2ray.go`）
-不引入外部 `v2ray-plugin` 子进程，直接按 `sing-box` 方式纯内建实现：
-- 解析 `plugin_opts`：`mode`（默认 `websocket`，可选 `quic`）、`tls`、`cert` / `certRaw`、`host`（默认 `cloudfront.com`）、`path`（默认 `/`）、`mux`（默认 `1`）。
-- 直接组合 `honk-outbound` 现有 TLS（补齐自定义 CA `cert`/`certRaw`）+ WebSocket / QUIC 传输层；当 `mux > 0` 时外包一层 V2Ray Mux 连接复用封装（复用既有 `vless::cool` Mux.Cool 帧编解码能力）。
+### 2.3 `DnsRouter` 与 FakeIP 持久化（参考 `sing-box` `dns/router.go` & `dns/transport/fakeip`）
+1. **统一 `DnsRouter` IR**：支持 `action`（`route` / `route-options` / `reject` / `predefined` / `fakeip`）与 `response` 阶段重评估，由 `route.rules` 的 `hijack-dns` 动作触发接入。
+2. **FakeIP 地址池与持久化**：
+   - IPv4（默认 `198.18.0.0/15`）与 IPv6（默认 `2001:2::/48`）双池，跳过网络/广播地址，池满回绕清理旧反向映射；并发分配使用 `inflight` singleflight 去重。
+   - 参考 `sing-box` `store.go` 采用 **1024 步长预留（`reservedStep`）** 降低写盘频率；在 [state.rs](crates/honk-core/src/state.rs) `honk.db` 新增 `fakeip_meta` 与 `fakeip_entries` 表，受 `experimental.cache_file.store_fakeip` 控制，Range 变更自动重置，同时接通 Clash API `/cache/fakeip/flush`。
+   - 多入口（`honk-inbound` / `tun` / eBPF / TProxy）路由前反查 FakeIP 注入真实域名，eBPF TC 与 `tun` 支持 `fakeip_icmp` 本地代答。
+
+### 2.4 统一 `tun` Inbound（参考 `sing-box` `option/tun.go` + `protocol/tun`）
+- 收编 [honk-wintun](crates/honk-wintun/src/lib.rs) 进 `honk-core` 统一单内核，移除 `StandaloneRuleEngine` 与独立入口二分格局。
+- `InboundType::Tun` 统一配置（`interface_name`、`mtu`、`address`、`auto_route`、`strict_route`、`route_address`/`route_exclude_address`、`dns_mode`、`include/exclude_{uid,package,interface}`、`netns`），平台驱动（Windows `wintun.dll`、Linux `/dev/net/tun`、macOS `utun`、Android `VpnService` fd）统一接入 `ShardedNetstack` + `InboundRouter`。
+
+### 2.5 Shadowsocks `v2ray-plugin`（参考 `sing-box` `transport/sip003/v2ray.go`）
+- 无外部二进制子进程，纯内建解析 `plugin_opts`（`mode=websocket|quic`、`tls`、`cert`/`certRaw`、`host`、`path`、`mux`），直接复用 `honk-outbound` 现有 TLS + WS/QUIC 传输层与 `vless::cool` Mux.Cool 帧封装。
 
 ---
 
 ## 3. 分阶段实施路线图
 
-### Phase 0：既有断点收口 & 入站底座升级
-1. **入站路由与上下文**：`InboundMeta` 补充 `auth_user` / `inbound_type`；[routing.rs](crates/honk-config/src/routing.rs) 与 `honk-core` 路由引擎支持 `inbound(...)`、`inbound_type(...)`、`auth_user(...)`。
-2. **服务端 TLS 统一底座**：抽象 `ServerTlsAcceptor`（多证书、ALPN、mTLS 客户端校验、ECH Server 解密，整合现有 [reality.rs](crates/honk-inbound/src/reality.rs)）；为 [inbound.rs](crates/honk-config/src/inbound.rs) 扩展 `transport`、`multiplex`、`tls` 嵌套配置。
-3. **既有多处“半成品”接线**：
-   - 接线 `global.tls_fragment` / `tls_fragment_length` / `tls_fragment_interval` 到 [tls.rs](crates/honk-outbound/src/tls.rs) 握手前 TCP 分片；
+### Phase 0：纯 JSON 切轨 & 内核公共底座
+1. **配置全面切 JSON**：定义 `sing-box` 兼容 JSON schema，删除 `parser/`、`source_edit`、`tools/dae-parse/` 与 `.dae` 夹具；迁移 `native_api`、`honk-tool` 与 `ci/` 脚本至 JSON。
+2. **统一 `Dialer` & 入站观测底座**：实现公共 `Dialer` trait（支持 `detour`）；[honk-core/src/inbound.rs](crates/honk-core/src/inbound.rs) 补齐 `auth_user` 与 `connection_tracker` / `stats` / `Score` 接入；建立 `ServerTlsAcceptor` 与 `Listener` 抽象。
+3. **既有“半成品”接线**：
+   - 接线 `tls_fragment` 到 [tls.rs](crates/honk-outbound/src/tls.rs) 握手前 TCP 分片；
    - 在 [socks5.rs](crates/honk-outbound/src/proxy/socks5.rs) 与 `honk-inbound` `mixed` 补齐 SOCKS4 / SOCKS4a 线协议；
-   - 补齐 DoH / DoH3 `GET` 请求方式与自定义 headers。
+   - 补齐 DoH / DoH3 `GET` 请求与自定义 headers。
 
-### Phase 1：FakeIP 引擎 + 统一 `tun` Inbound + 通用透明入站
-1. 落地 FakeIP 引擎（地址池、并发去重、`honk.db` 持久化、Clash API `/cache/fakeip/flush` 真实接入、全入口反查还原、`fakeip_icmp`）。
-2. 落地跨平台统一 `InboundType::Tun`（Windows 整合 `honk-wintun`、Linux `/dev/net/tun`、macOS `utun`、Android fd 注入）。
-3. 补齐 `redirect`（`SO_ORIGINAL_DST`）、独立 `tproxy` 与 `direct` 入站，降低非 eBPF 6.12 环境的透明代理门槛。
+### Phase 1：`rule_set` + `rule_action` + eBPF ABI + FakeIP + 统一 `tun`
+1. **完整 `rule_set` & `rule_action`**：实现 `.srs` 二进制解码、`.json` 规则集、远程下载/缓存更新，以及 `sniff`、`resolve`、`hijack-dns`、`route-options`、`reject` 动作管线。
+2. **eBPF 下推与 ABI 升级**：扩展 [routing_policy.rs](crates/honk-ebpf-common/src/routing_policy.rs) `RoutingDecision` 动作码与 `ROUTING_FACT_CAPACITY`（512/1024），完善 [routing.rs](crates/honk-core/src/ebpf/real/routing.rs) 编译 `.srs` IP/域名位图及 `action_id` 回送 `dae0` 接管。
+3. **统一 `DnsRouter` 与 FakeIP 闭环**：落地 `DnsRouter` IR、`fakeip` 地址池 + `honk.db` 持久化 + Clash API `/cache/fakeip/flush` + 全入口反查与 `fakeip_icmp`。
+4. **跨平台统一 `tun` & 透明入站**：收编 `honk-wintun` 到 `honk-core`，落地 Linux/macOS/Android `tun` 与 `redirect` / 独立 `tproxy` / `direct` 入站。
 
 ### Phase 2：出站与入站传输层、安全层及子特性对齐
-1. **入站传输层 & 混淆（`honk-inbound`）**：
+1. **入站传输层 & 混淆（`honk-inbound`，`server-inbounds` feature）**：
    - `vless` / `trojan` / `ss` 入站接入 `ws`、`httpupgrade`、`grpc`、`http`、`xhttp` 与服务端 `h2mux`/`smux`/`yamux`（含 `brutal`）解复用。
    - `hysteria2` 入站接入 `salamander`（复用 [salamander.rs](crates/honk-outbound/src/proxy/hysteria2/salamander.rs)）、`gecko` 与 `masquerade`。
    - `shadowtls` v3 入站补齐 `handshake_for_server_name`、`strict_mode`、`wildcard_sni`。
@@ -90,35 +91,31 @@ Baseline: `honk` `dev` (`a588023f`) vs `sing-box` (`v1.15.0-beta.1` / `testing-e
    - MASQUE 出站补齐 `http2_connect_mode`（`plain`/`extended`）、`capsule_include_context_id`、`address_mode`、`advertise_routes`。
 3. **协议子特性 & TLS 细节**：
    - Shadowsocks：`aes-192-gcm`、`xchacha20-ietf-poly1305` 与纯内建 `v2ray-plugin`。
-   - VMess / VLESS / TUIC / Hy2 / Mux：`packetaddr`、VMess `global_padding` / `authenticated_length`、TUIC `udp_over_stream`、Hy2 `bbr_profile` / `gecko`、Multiplex `brutal`。
-   - TLS 客户端：`client_certificate` / `client_key`（mTLS）、`certificate` / `certificate_path`（自定义 CA）、`disable_sni`、`min_version` / `max_version`、`cipher_suites`、扩展 `utls_imitate`。
+   - VMess / VLESS / TUIC / Hy2 / Mux：`packetaddr`、VMess `global_padding`/`authenticated_length`、TUIC `udp_over_stream`、Hy2 `bbr_profile`/`gecko`、Multiplex `brutal`。
+   - TLS 客户端：`client_certificate`/`client_key`（mTLS）、`certificate`/`certificate_path`（自定义 CA）、`disable_sni`、`min_version`/`max_version`、`cipher_suites`、多浏览器 `utls_imitate`。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输
-1. **新增 4 类现代代理 Inbound（`honk-inbound`）**：
+1. **新增 4 类现代代理 Inbound（`server-inbounds` feature）**：
    - `vmess`（AEAD `alterId=0`、多用户、XUDP / PacketAddr / UoT v2 + 全套传输层）
    - `anytls`（多用户、`padding_scheme`、`fallback` / `fallback_for_alpn`、UoT）
    - `tuic` v5（多用户、`native` / `quic` UDP、0-RTT、`heartbeat`）
    - `naive`（H2 / H3 多用户认证 + Variant 1 padding）
-   - 增强 `ss` 入站支持 `managed`（对接 Phase 4 `ssmapi`）。
+   - 增强 `ss` 入站支持 `managed`（对接 `ssmapi`）。
 2. **DNS 传输补齐（`honk-core/src/dns/`）**：
    - `local`（系统解析器）、`resolved`（`systemd-resolved`）、`dhcp`（接口 DHCP DNS）、`mdns`、DNS `group`。
 
 ### Phase 4：生态服务（Service）与 Tailscale / eBPF 深化
-1. **Tailscale 生态**：`Taildrop`、`TailSSH`、Peer Relay（`relay_server_port`）、`system_interface` TUN。
-2. **Service 体系**：`derp`（Tailscale DERP 中继服务端）、`acme` / `cloudflare-origin-ca` 自动证书签发、`ssmapi`、`cloudflared` 入站、`resolved` D-Bus 服务。
-3. **eBPF 入站策略对齐**：内核/控制面 `fakeip_icmp` 与细粒度 `uid` / `android_user` / `package` / `mac` / `cidr` 过滤校准。
+1. **Tailscale 增强（`honk-tailscale`）**：`Taildrop`、`TailSSH`、Peer Relay（`relay_server_port`）、`system_interface` TUN。
+2. **Service 体系（`services` feature）**：`derp`（Tailscale DERP 中继服务端）、`acme` / `cloudflare-origin-ca` 证书签发、`ssmapi`、`cloudflared` 入站、`resolved` D-Bus 服务。
+3. **eBPF 入站策略对齐**：细粒度 `uid` / `android_user` / `package` / `mac` / `cidr` 过滤校准。
 
-### Phase 5：远期规划（独立 Feature Gate，按需立项）
-- `ssh`（基于纯 Rust `russh`）
-- `tor`（`arti-client` 或外部 Tor 守护进程控制）
-- `ikev2-client` / `ikev2-server`
-- `openconnect` / `openvpn-client` / `openvpn-server`
-- `tailcat` / `bridge` / `usbip` / `ccm` / `ocm` / `hysteria-realm`
+### Phase 5：远期规划（`vpn-endpoints` 等独立 Feature Gate）
+- `ssh`（基于纯 Rust `russh`）、`tor`（`arti-client` 或外部 Tor 守护进程控制）、`ikev2-client` / `ikev2-server`、`openconnect` / `openvpn-client` / `openvpn-server`、`tailcat` / `bridge` / `usbip` / `ccm` / `ocm` / `hysteria-realm`。
 
 ---
 
 ## 4. 工程保障
 
-- **双向互通门禁**：利用 `sing-box` 作为标准测试对端，覆盖 `honk Outbound ↔ sing-box Inbound` 与 `honk Inbound ↔ sing-box Outbound`（TCP/UDP、FakeIP、XUDP/UoT/PacketAddr、REALITY/ECH/mTLS、Mux/Brutal）。
-- **体积与平台门禁**：重依赖与平台特化模块保持 Cargo feature / target 隔离，守护 Linux static musl、Android NDK 与 Windows 产物构建。
-- **配置与文档同步**：按 [config.rs](crates/honk-config/src/config.rs) 与 [share_link.rs](crates/honk-config/src/share_link.rs) 契约同步更新 `.dae` 解析、结构化 serde、`Node::derive_id` 与双语文档。
+- **双向互通门禁**：利用 `sing-box` 作为标准测试对端，覆盖 `honk Outbound ↔ sing-box Inbound` 与 `honk Inbound ↔ sing-box Outbound`（TCP/UDP、`.srs`/`rule_action`、FakeIP、XUDP/UoT/PacketAddr、REALITY/ECH/mTLS、Mux/Brutal）。
+- **Feature Gate 与体积守卫**：`default`（客户端核心）与 `server-inbounds` / `services` / `ebpf` / `vpn-endpoints` 分层隔离，保障静态 musl、Android NDK 与 Windows 产物构建。
+- **配置与文档同步**：切换纯 JSON 后，同步清理过时 `.dae` 参考文档并更新 `doc/{en,zh}/reference/` 至统一 JSON 契约。

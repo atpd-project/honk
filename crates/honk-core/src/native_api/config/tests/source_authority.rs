@@ -685,7 +685,7 @@ fn every_secret_bearing_accepted_source_warns_even_when_writes_are_disabled() {
     let secret_file = format!("extra/{SECRET}.json");
     std::fs::write(
         &entry,
-        serde_json::to_string_pretty(&json!({"include": ["auth.json", secret_file]})).unwrap(),
+        serde_json::to_string_pretty(&json!({"include": ["auth.json", "extra/*.json"]})).unwrap(),
     )
     .unwrap();
     std::fs::write(

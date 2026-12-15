@@ -546,7 +546,8 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
                     "protocol": "https",
                     "method": "get",
                     "headers": { "User-Agent": "honk-test", "user-agent": "honk-test" }
-                }]
+                }],
+                "routing": { "request": { "fallback": { "upstream": "cf" } } }
             }
         })
         .to_string(),
@@ -571,7 +572,8 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
                     "server": "1.1.1.1",
                     "method": "GET",
                     "headers": { "X-Custom": ["one"] }
-                }]
+                }],
+                "final": "cf-h3"
             }
         })
         .to_string(),
@@ -589,13 +591,13 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
 
     for bad_json in [
         serde_json::json!({
-            "dns": { "upstream": [{ "name": "u", "address": "8.8.8.8:53", "protocol": "udp", "method": "GET" }] }
+            "dns": { "upstream": [{ "name": "u", "address": "8.8.8.8:53", "protocol": "udp", "method": "GET" }], "routing": { "request": { "fallback": { "upstream": "u" } } } }
         }),
         serde_json::json!({
-            "dns": { "upstream": [{ "name": "u", "address": "1.1.1.1:853", "protocol": "tls", "headers": { "x-a": "1" } }] }
+            "dns": { "upstream": [{ "name": "u", "address": "1.1.1.1:853", "protocol": "tls", "headers": { "x-a": "1" } }], "routing": { "request": { "fallback": { "upstream": "u" } } } }
         }),
         serde_json::json!({
-            "dns": { "upstream": [{ "name": "u", "address": "https://1.1.1.1/dns-query", "protocol": "https", "headers": { "Content-Type": "text/plain" } }] }
+            "dns": { "upstream": [{ "name": "u", "address": "https://1.1.1.1/dns-query", "protocol": "https", "headers": { "Content-Type": "text/plain" } }], "routing": { "request": { "fallback": { "upstream": "u" } } } }
         }),
     ] {
         let cfg = Config::from_json_str(&bad_json.to_string()).unwrap();

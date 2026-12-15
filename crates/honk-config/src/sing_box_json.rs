@@ -19,6 +19,12 @@ pub(crate) fn is_sing_box_root(value: &Value) -> bool {
     }
     obj.contains_key("outbounds")
         || obj.contains_key("route")
+        || obj.contains_key("inbounds")
+        || obj.contains_key("endpoints")
+        || obj
+            .get("dns")
+            .and_then(Value::as_object)
+            .is_some_and(|dns| dns.contains_key("servers"))
         || (obj.contains_key("log") && !obj.contains_key("global"))
 }
 
@@ -1047,7 +1053,7 @@ fn translate_dns(value: Value) -> Result<Value, &'static str> {
             if let Some(detour) = detour {
                 entry.insert("outbound".to_owned(), Value::String(detour));
             }
-            if matches!(protocol, "doh" | "doh3") {
+            if matches!(protocol, "https" | "h3") {
                 if let Some(method) = s.remove("method") {
                     entry.insert("method".to_owned(), method);
                 }
@@ -1181,13 +1187,13 @@ fn normalize_dns_address(raw: &str) -> Option<(String, &'static str)> {
     } else if let Some(rest) = trimmed.strip_prefix("tcp://") {
         Some((rest.to_owned(), "tcp"))
     } else if let Some(rest) = trimmed.strip_prefix("tls://") {
-        Some((rest.to_owned(), "dot"))
+        Some((rest.to_owned(), "tls"))
     } else if trimmed.starts_with("https://") {
-        Some((trimmed.to_owned(), "doh"))
+        Some((trimmed.to_owned(), "https"))
     } else if let Some(rest) = trimmed.strip_prefix("h3://") {
-        Some((format!("https://{rest}"), "doh3"))
+        Some((format!("https://{rest}"), "h3"))
     } else if let Some(rest) = trimmed.strip_prefix("quic://") {
-        Some((rest.to_owned(), "doq"))
+        Some((rest.to_owned(), "quic"))
     } else {
         Some((trimmed.to_owned(), "udp"))
     }
@@ -1204,21 +1210,21 @@ fn build_typed_dns_address(obj: &Map<String, Value>) -> Option<(String, &'static
     match kind {
         "udp" => Some((format_host_port(server, port.unwrap_or(53) as u16), "udp")),
         "tcp" => Some((format_host_port(server, port.unwrap_or(53) as u16), "tcp")),
-        "tls" => Some((format_host_port(server, port.unwrap_or(853) as u16), "dot")),
-        "quic" => Some((format_host_port(server, port.unwrap_or(853) as u16), "doq")),
+        "tls" => Some((format_host_port(server, port.unwrap_or(853) as u16), "tls")),
+        "quic" => Some((format_host_port(server, port.unwrap_or(853) as u16), "quic")),
         "https" => Some((
             format!(
                 "https://{}{path}",
                 format_host_port(server, port.unwrap_or(443) as u16)
             ),
-            "doh",
+            "https",
         )),
         "h3" => Some((
             format!(
                 "https://{}{path}",
                 format_host_port(server, port.unwrap_or(443) as u16)
             ),
-            "doh3",
+            "h3",
         )),
         _ => None,
     }

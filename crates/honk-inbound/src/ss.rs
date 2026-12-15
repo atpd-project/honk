@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use rand::RngExt;
 use sha1::Sha1;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -98,7 +98,7 @@ pub async fn spawn(
     let mut tasks = Vec::new();
 
     // TCP listener
-    let tcp_listener = TcpListener::bind(listen).await?;
+    let tcp_listener = crate::bind_tcp_listener(listen).await?;
     let tcp_name = cfg.name.clone();
     let tcp_key = Arc::clone(&master_key);
     let tcp_router = Arc::clone(&router);

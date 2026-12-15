@@ -237,8 +237,37 @@ impl InboundRouter for StandaloneRouter {
     }
 }
 
+#[cfg(target_os = "windows")]
+struct WindowsTimerResolution(u32);
+
+#[cfg(target_os = "windows")]
+impl WindowsTimerResolution {
+    fn acquire_1ms() -> Option<Self> {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(period_ms: u32) -> u32;
+        }
+        // SAFETY: Requests 1 ms timer resolution for this process on Windows 10+.
+        (unsafe { timeBeginPeriod(1) } == 0).then_some(Self(1))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsTimerResolution {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeEndPeriod(period_ms: u32) -> u32;
+        }
+        // SAFETY: Paired with a successful `timeBeginPeriod(self.0)` in `acquire_1ms`.
+        let _ = unsafe { timeEndPeriod(self.0) };
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "windows")]
+    let _timer_resolution = WindowsTimerResolution::acquire_1ms();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

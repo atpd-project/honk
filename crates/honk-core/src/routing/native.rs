@@ -165,6 +165,9 @@ pub(super) fn condition_display(
             CompiledPredicate::ProcessName(_) => ("pname", &[("", field!(process_name))]),
             CompiledPredicate::Mac(_) => ("mac", &[("", field!(mac))]),
             CompiledPredicate::ClashMode(_) => ("clash_mode", &[("", field!(clash_mode))]),
+            CompiledPredicate::Inbound(_) => ("inbound", &[("", field!(inbound))]),
+            CompiledPredicate::InboundType(_) => ("inbound_type", &[("", field!(inbound_type))]),
+            CompiledPredicate::AuthUser(_) => ("auth_user", &[("", field!(auth_user))]),
         };
         let mut display = String::new();
         if compiled.not {
@@ -308,6 +311,9 @@ pub(crate) fn missing_input(predicate: &CompiledPredicate) -> &'static str {
         CompiledPredicate::ProcessName(_) => "pname",
         CompiledPredicate::Mac(_) => "src_mac",
         CompiledPredicate::ClashMode(_) => "clash_mode",
+        CompiledPredicate::Inbound(_) => "inbound",
+        CompiledPredicate::InboundType(_) => "inbound_type",
+        CompiledPredicate::AuthUser(_) => "auth_user",
     }
 }
 

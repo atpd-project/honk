@@ -485,6 +485,7 @@ fn validate_plan(plan: &RoutingPushPlan) -> anyhow::Result<()> {
                             <= ROUTING_INPUT_MODE_MASK >> ROUTING_INPUT_MODE_SHIFT),
                     "emitted Clash mode id exceeds the mode field"
                 ),
+                KernelPredicate::UserspaceOnly => {}
             }
         }
     }
@@ -682,6 +683,9 @@ fn emit_predicate(
                 let field = u32::from(*id) << ROUTING_INPUT_MODE_SHIFT;
                 asm.jump(BPF_JEQ, R0, field as i32, on_true)?;
             }
+            asm.ja(on_false)?;
+        }
+        KernelPredicate::UserspaceOnly => {
             asm.ja(on_false)?;
         }
     }

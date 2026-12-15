@@ -59,6 +59,7 @@ fn test_router_empty_config() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&conn), "direct");
 }
@@ -104,6 +105,7 @@ fn test_router_domain_suffix_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&google_conn), "us-proxy");
 
@@ -119,6 +121,7 @@ fn test_router_domain_suffix_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&cn_conn), "direct");
 
@@ -134,6 +137,7 @@ fn test_router_domain_suffix_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&unknown_conn), "proxy");
 }
@@ -170,6 +174,7 @@ fn test_router_ip_cidr_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&private), "direct");
 
@@ -185,6 +190,7 @@ fn test_router_ip_cidr_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&public), "proxy");
 }
@@ -258,6 +264,7 @@ fn test_config_load_and_validate() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         };
         assert_eq!(router.route(&connection), expected);
     }
@@ -580,6 +587,7 @@ fn test_routing_edge_cases() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&conn), "direct");
 

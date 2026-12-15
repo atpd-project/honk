@@ -199,6 +199,7 @@ fn android_profile_matchers_stay_within_heap_budget() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&conn("www.google.com")), "proxy");
     assert_eq!(router.route(&conn("host2163.example.com")), "direct");

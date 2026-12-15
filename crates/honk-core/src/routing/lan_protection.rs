@@ -28,7 +28,10 @@ impl Router {
                         | CompiledPredicate::Dscp(_)
                         | CompiledPredicate::ProcessName(_)
                         | CompiledPredicate::Mac(_)
-                        | CompiledPredicate::ClashMode(_) => None,
+                        | CompiledPredicate::ClashMode(_)
+                        | CompiledPredicate::Inbound(_)
+                        | CompiledPredicate::InboundType(_)
+                        | CompiledPredicate::AuthUser(_) => None,
                     };
                     match matched.map(|matched| matched != condition.not) {
                         Some(false) => continue 'rules,

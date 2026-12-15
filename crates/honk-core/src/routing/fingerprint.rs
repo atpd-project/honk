@@ -136,6 +136,18 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
             encoder.tag(10);
             encoder.list(ids, |encoder, id| encoder.u8(*id));
         }
+        CompiledPredicate::Inbound(names) => {
+            encoder.tag(11);
+            encoder.list(names, |encoder, name| encoder.string(name));
+        }
+        CompiledPredicate::InboundType(types) => {
+            encoder.tag(12);
+            encoder.list(types, |encoder, ty| encoder.string(ty));
+        }
+        CompiledPredicate::AuthUser(users) => {
+            encoder.tag(13);
+            encoder.list(users, |encoder, user| encoder.string(user));
+        }
     }
 }
 

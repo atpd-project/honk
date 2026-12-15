@@ -139,9 +139,50 @@ impl Outbounds<'_> {
         detour: Option<&str>,
         setting: &str,
         purpose: &str,
+        target: (&str, u16),
+        original: Option<&ScoreContinuation>,
+        strict_resolver: Option<&str>,
+    ) -> anyhow::Result<Decision> {
+        self.decide_with_inbound(
+            detour,
+            setting,
+            purpose,
+            target,
+            original,
+            strict_resolver,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn decide_inbound(
+        &self,
+        meta: &honk_inbound::InboundMeta,
+        target: (&str, u16),
+        protocol: &'static str,
+    ) -> anyhow::Result<Decision> {
+        self.decide_with_inbound(
+            None,
+            "inbound",
+            &meta.inbound_name,
+            target,
+            None,
+            None,
+            Some((meta, protocol)),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn decide_with_inbound(
+        &self,
+        detour: Option<&str>,
+        setting: &str,
+        purpose: &str,
         (host, port): (&str, u16),
         original: Option<&ScoreContinuation>,
         strict_resolver: Option<&str>,
+        inbound_ctx: Option<(&honk_inbound::InboundMeta, &'static str)>,
     ) -> anyhow::Result<Decision> {
         let host_ip = parse_host_ip(host);
         let resolved = match (host_ip, strict_resolver) {
@@ -159,17 +200,38 @@ impl Outbounds<'_> {
             .and_then(|addresses| addresses.into_iter().next());
         let dst_ip = resolved_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let domain = host_ip.is_none().then(|| host.to_string());
+        let (src_ip, src_port, protocol, inbound, inbound_type, auth_user) = match inbound_ctx {
+            Some((meta, proto)) => (
+                meta.src_addr.ip(),
+                meta.src_addr.port(),
+                proto,
+                Some(meta.inbound_name.clone()),
+                Some(meta.inbound_type.to_owned()),
+                meta.auth_user.clone(),
+            ),
+            None => (
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                0,
+                "tcp",
+                None,
+                None,
+                None,
+            ),
+        };
         let info = ConnectionInfo {
             domain: domain.clone(),
             dst_ip,
             dst_port: port,
-            src_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            src_port: 0,
-            protocol: "tcp",
+            src_ip,
+            src_port,
+            protocol,
             process_name: None,
             mac: None,
             dscp: None,
             clash_mode: crate::mode::published_mode_id(),
+            inbound,
+            inbound_type,
+            auth_user,
         };
         // Reload publishes router, config, groups and runtimes under these locks, in this order.
         let router = self.router.read().await;

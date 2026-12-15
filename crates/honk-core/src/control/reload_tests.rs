@@ -3077,6 +3077,7 @@ async fn semantic_domain_reload_replaces_matching_predicates() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     let first = cp.router.read().await.route(&connection).to_owned();
     assert_eq!(first, "block");

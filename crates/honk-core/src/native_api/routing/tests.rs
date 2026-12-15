@@ -222,6 +222,7 @@ fn known_inputs_agree_with_real_router_and_do_not_change_its_policy() {
             mac: None,
             dscp: supplied.dscp,
             clash_mode: 0,
+            ..Default::default()
         };
         assert_eq!(router.route(&connection), expected);
         let result = trace(&router, &supplied);
@@ -438,6 +439,7 @@ fn connection() -> crate::routing::ConnectionInfo {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     }
 }
 

@@ -161,6 +161,21 @@ impl Node {
                 .and_then(|network| network.ok_or("invalid packet network"))
                 .map_err(|message| invalid(Some("network"), message))?;
         }
+        self.dialer.validate()?;
+        if self.dialer.detour.is_some()
+            && matches!(
+                self.protocol(),
+                NodeProtocol::Direct
+                    | NodeProtocol::Block
+                    | NodeProtocol::Chain
+                    | NodeProtocol::Tailscale
+            )
+        {
+            return Err(invalid(
+                Some("detour"),
+                "detour is not supported on this outbound type",
+            ));
+        }
         if self
             .tls()
             .is_some_and(|tls| tls.sni.as_deref().is_some_and(|sni| sni.trim().is_empty()))
@@ -874,6 +889,17 @@ pub fn validate_node_collection(nodes: &[Node]) -> Result<(), DetailedConfigErro
         }
         Ok(())
     })?;
+    visit_resolved_detours(nodes, |index, hops| {
+        let node = &nodes[index];
+        if node.resolved_detour_hops() != Some(hops) {
+            return Err(collection_error(
+                index,
+                "invalid-detour-binding",
+                "detour binding does not match the assembled hops",
+            ));
+        }
+        Ok(())
+    })?;
     validate_unique_node_ids(nodes, true)
 }
 
@@ -890,6 +916,13 @@ pub(crate) fn bind_node_collection(
         }
         Ok(())
     })?;
+    let mut detour_bindings = Vec::new();
+    visit_resolved_detours(nodes, |index, hops| {
+        if nodes[index].resolved_detour_hops() != Some(hops) {
+            detour_bindings.push((index, std::sync::Arc::from(hops)));
+        }
+        Ok(())
+    })?;
     let changed = bindings
         .into_iter()
         .filter_map(|(index, hops)| {
@@ -899,8 +932,126 @@ pub(crate) fn bind_node_collection(
             (previous != node.id).then_some((index, previous))
         })
         .collect();
+    for (index, hops) in detour_bindings {
+        nodes[index].bind_detour(hops);
+    }
     validate_unique_node_ids(nodes, true)?;
     Ok(changed)
+}
+
+fn detour_error(index: usize, code: &'static str, message: &'static str) -> DetailedConfigError {
+    let mut error = collection_error(index, code, message);
+    error.diagnostic.setting = SettingPath::new("nodes").index(index + 1).field("detour");
+    error
+}
+
+fn visit_resolved_detours(
+    nodes: &[Node],
+    mut visit: impl FnMut(usize, &[uuid::Uuid]) -> Result<(), DetailedConfigError>,
+) -> Result<(), DetailedConfigError> {
+    let mut with_detour = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.dialer.detour.is_some())
+        .peekable();
+    if with_detour.peek().is_none() {
+        return Ok(());
+    }
+    let mut by_name: HashMap<&str, Option<usize>> = HashMap::with_capacity(nodes.len());
+    for (index, node) in nodes.iter().enumerate() {
+        by_name
+            .entry(node.name.as_str())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(index));
+    }
+    for (start_index, start_node) in with_detour {
+        if !start_node.supports_tunneled_dial() {
+            return Err(detour_error(
+                start_index,
+                "unsupported-detour-target",
+                "node with detour must support tunneled dial",
+            ));
+        }
+        let mut chain_rev = [uuid::Uuid::nil(); MAX_CHAIN_HOPS];
+        let mut len = 0usize;
+        let mut visited = vec![start_index];
+        let mut cur_index = start_index;
+        while let Some(detour_name) = nodes[cur_index].dialer.detour.as_deref() {
+            let target_idx = match by_name.get(detour_name) {
+                Some(Some(idx)) => *idx,
+                None if matches!(
+                    detour_name,
+                    crate::Config::BUILTIN_DIRECT_NODE | crate::Config::BUILTIN_BLOCK_NODE
+                ) =>
+                {
+                    return Err(detour_error(
+                        start_index,
+                        "unsupported-detour-target",
+                        "detour must name a proxy node, not a builtin",
+                    ));
+                }
+                None => {
+                    return Err(detour_error(
+                        start_index,
+                        "invalid-detour-reference",
+                        "detour outbound is not an assembled node",
+                    ));
+                }
+                Some(None) => {
+                    return Err(detour_error(
+                        start_index,
+                        "ambiguous-detour-reference",
+                        "detour name matches several assembled nodes",
+                    ));
+                }
+            };
+            if visited.contains(&target_idx) {
+                return Err(detour_error(
+                    start_index,
+                    "detour-cycle",
+                    "detour reference forms a cycle",
+                ));
+            }
+            visited.push(target_idx);
+            let target = &nodes[target_idx];
+            if len + 1 >= MAX_CHAIN_HOPS {
+                return Err(detour_error(
+                    start_index,
+                    "detour-too-deep",
+                    "detour chain exceeds maximum hop depth",
+                ));
+            }
+            if matches!(
+                target.outbound,
+                OutboundConfig::Direct
+                    | OutboundConfig::Block
+                    | OutboundConfig::Tailscale
+                    | OutboundConfig::Chain(_)
+            ) {
+                return Err(detour_error(
+                    start_index,
+                    "unsupported-detour-target",
+                    "detour target must be a proxy node, not a builtin or chain",
+                ));
+            }
+            if target.dialer.detour.is_none() {
+                // Outermost hop sits first; deeper upstream hops must support tunneled dial.
+            } else if !target.supports_tunneled_dial() {
+                return Err(detour_error(
+                    start_index,
+                    "unsupported-detour-target",
+                    "intermediate detour hop must support tunneled dial",
+                ));
+            }
+            chain_rev[len] = target.id;
+            len += 1;
+            cur_index = target_idx;
+        }
+        let hops = &mut chain_rev[..len];
+        hops.reverse();
+        visit(start_index, hops)?;
+    }
+    Ok(())
 }
 
 fn visit_resolved_chains(

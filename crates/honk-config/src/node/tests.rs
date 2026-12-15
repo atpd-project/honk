@@ -1519,3 +1519,73 @@ fn tls_fragment_wire_validation_and_identity() {
     node_a.tls_mut().unwrap().fragment_fallback_delay = Some("not-a-duration".into());
     assert!(node_a.validate().is_err());
 }
+
+#[test]
+fn dialer_options_wire_validation_identity_and_detour_binding() {
+    let mut entry: Node = serde_json::from_str(
+        r#"{
+            "tag": "entry",
+            "type": "trojan",
+            "server": "198.51.100.1",
+            "server_port": 443,
+            "password": "secret",
+            "bind_interface": "eth0",
+            "inet4_bind_address": "192.0.2.10",
+            "routing_mark": 255,
+            "connect_timeout": "3s",
+            "tcp_fast_open": true,
+            "tcp_multi_path": true,
+            "udp_fragment": false
+        }"#,
+    )
+    .unwrap();
+    entry.id = entry.derive_id();
+    entry.validate().unwrap();
+    assert_eq!(entry.dialer.bind_interface.as_deref(), Some("eth0"));
+    assert_eq!(
+        entry.dialer.inet4_bind_address,
+        Some("192.0.2.10".parse().unwrap())
+    );
+    assert_eq!(entry.dialer.routing_mark, Some(255));
+    assert_eq!(entry.dialer.connect_timeout.as_deref(), Some("3s"));
+    assert!(entry.dialer.tcp_fast_open);
+    assert!(entry.dialer.tcp_multi_path);
+    assert_eq!(entry.dialer.udp_fragment, Some(false));
+
+    let wire = serde_json::to_string(&entry).unwrap();
+    let round: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(round.dialer, entry.dialer);
+    assert_eq!(round.derive_id(), entry.derive_id());
+
+    let mut exit: Node = serde_json::from_str(
+        r#"{
+            "tag": "exit",
+            "type": "vless",
+            "server": "198.51.100.2",
+            "server_port": 443,
+            "uuid": "00000000-0000-4000-8000-000000000001",
+            "detour": "entry"
+        }"#,
+    )
+    .unwrap();
+    exit.id = exit.derive_id();
+    assert_ne!(exit.derive_id(), {
+        let mut bare = exit.clone();
+        bare.dialer.detour = None;
+        bare.derive_id()
+    });
+
+    let mut nodes = vec![entry.clone(), exit.clone()];
+    super::bind_node_collection(&mut nodes).unwrap();
+    assert_eq!(nodes[1].resolved_detour_hops(), Some(&[entry.id][..]));
+    super::validate_node_collection(&nodes).unwrap();
+
+    let mut bad_iface = entry.clone();
+    bad_iface.dialer.bind_interface = Some("bad iface/0".into());
+    assert!(bad_iface.validate().is_err());
+
+    let mut cycle = entry.clone();
+    cycle.dialer.detour = Some("exit".into());
+    let mut cyclic_nodes = vec![cycle, exit];
+    assert!(super::bind_node_collection(&mut cyclic_nodes).is_err());
+}

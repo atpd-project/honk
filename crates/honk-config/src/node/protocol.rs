@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose;
@@ -9,6 +11,79 @@ use super::validation::ValidationFailure;
 use crate::types::NodeProtocol;
 
 use super::{VlessConfig, identity_field};
+
+/// Unified dialer options modeled after sing-box `DialerOptions`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DialerOptions {
+    pub detour: Option<String>,
+    pub bind_interface: Option<String>,
+    pub inet4_bind_address: Option<Ipv4Addr>,
+    pub inet6_bind_address: Option<Ipv6Addr>,
+    pub routing_mark: Option<u32>,
+    pub connect_timeout: Option<String>,
+    pub tcp_fast_open: bool,
+    pub tcp_multi_path: bool,
+    pub udp_fragment: Option<bool>,
+    /// Upstream detour chain IDs resolved during snapshot assembly (entry first).
+    pub resolved_detour: Option<Arc<[uuid::Uuid]>>,
+}
+
+impl DialerOptions {
+    pub fn is_empty(&self) -> bool {
+        self.uses_plain_socket() && self.connect_timeout.is_none() && self.udp_fragment.is_none()
+    }
+
+    pub fn uses_plain_socket(&self) -> bool {
+        self.detour.is_none()
+            && self.bind_interface.is_none()
+            && self.inet4_bind_address.is_none()
+            && self.inet6_bind_address.is_none()
+            && self.routing_mark.is_none()
+            && !self.tcp_fast_open
+            && !self.tcp_multi_path
+    }
+
+    pub fn connect_timeout_ms(&self) -> Option<u64> {
+        self.connect_timeout
+            .as_deref()
+            .and_then(crate::types::parse_duration_ms)
+    }
+
+    pub(super) fn validate(&self) -> Result<(), ValidationFailure> {
+        if let Some(detour) = &self.detour
+            && detour.trim().is_empty()
+        {
+            return Err(ValidationFailure::new(
+                Some("detour"),
+                "detour outbound tag must not be empty",
+            ));
+        }
+        if let Some(iface) = &self.bind_interface {
+            let trimmed = iface.trim();
+            let valid = !trimmed.is_empty()
+                && trimmed.len() <= 15
+                && trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            if !valid {
+                return Err(ValidationFailure::new(
+                    Some("bind_interface"),
+                    "bind_interface must be a valid interface name (1..=15 ASCII chars)",
+                ));
+            }
+        }
+        if let Some(raw) = &self.connect_timeout {
+            let ms = crate::types::parse_duration_ms(raw).filter(|&v| v > 0);
+            if ms.is_none() {
+                return Err(ValidationFailure::new(
+                    Some("connect_timeout"),
+                    "connect_timeout must be a positive duration",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 pub const MLDSA65_VERIFY_KEY_LEN: usize = 1952;
 

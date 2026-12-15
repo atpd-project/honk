@@ -74,6 +74,7 @@ pub struct Node {
     pub host: String,
     pub port: u16,
     pub outbound: OutboundConfig,
+    pub dialer: DialerOptions,
     pub mark: Option<u32>,
     pub tags: Vec<String>,
     pub subscription_id: Option<uuid::Uuid>,
@@ -91,6 +92,7 @@ impl Default for Node {
             host: String::new(),
             port: 0,
             outbound: OutboundConfig::default(),
+            dialer: DialerOptions::default(),
             mark: None,
             tags: Vec::new(),
             subscription_id: None,
@@ -134,6 +136,15 @@ impl Node {
         };
         config.resolved = Some(hops);
         self.id = self.derive_id();
+    }
+
+    /// Upstream detour hop IDs bound during snapshot assembly, entry first.
+    pub fn resolved_detour_hops(&self) -> Option<&[uuid::Uuid]> {
+        self.dialer.resolved_detour.as_deref()
+    }
+
+    pub(crate) fn bind_detour(&mut self, hops: std::sync::Arc<[uuid::Uuid]>) {
+        self.dialer.resolved_detour = Some(hops);
     }
 
     /// Whether this node can handshake over an earlier hop's carrier.
@@ -629,6 +640,22 @@ impl Node {
                 serde_json::to_vec(&("tls-fragment", tls.fragment, delay_ms, tls.record_fragment))
                     .expect("TLS fragment options are JSON serializable");
             id = uuid::Uuid::new_v5(&id, &frag);
+        }
+        if !self.dialer.is_empty() {
+            let dialer = serde_json::to_vec(&(
+                "dialer",
+                &self.dialer.detour,
+                &self.dialer.bind_interface,
+                self.dialer.inet4_bind_address,
+                self.dialer.inet6_bind_address,
+                self.dialer.routing_mark,
+                self.dialer.connect_timeout_ms(),
+                self.dialer.tcp_fast_open,
+                self.dialer.tcp_multi_path,
+                self.dialer.udp_fragment,
+            ))
+            .expect("Dialer options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &dialer);
         }
         id
     }

@@ -1909,5 +1909,24 @@ fn test_parse_hysteria_udp_header_accepts_go_parsebool_values() {
     assert!(!parse_hysteria_udp_header(None));
 }
 
+#[test]
+fn read_defer_yields_once_after_a_small_read() {
+    let mut defer = ReadDefer::default();
+    assert!(defer.should_defer(), "first read waits for more packets");
+    assert!(
+        !defer.should_defer(),
+        "a deferred read is not deferred again"
+    );
+    defer.record(1452);
+    assert!(defer.should_defer());
+    assert!(!defer.should_defer());
+    defer.record(ReadDefer::SMALL_READ);
+    assert!(
+        !defer.should_defer(),
+        "a full read goes straight to the next one"
+    );
+    assert!(!defer.should_defer());
+}
+
 mod quic_submission;
 mod source_udp;

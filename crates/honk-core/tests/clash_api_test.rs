@@ -281,21 +281,21 @@ async fn test_auth_secret_enforced() {
 
 #[tokio::test]
 async fn test_rules_aggregate_simple_and_preserve_complex() {
-    let config = honk_config::parser::parse_dae_config(
-        r#"
-group { proxy {} }
-routing {
-    sip(10.10.10.24/32,
-        10.10.10.25/32
-    ) -> direct
-    pname(curl, wget) && l4proto(tcp) -> proxy
-    dport(80, 443) -> proxy
-    domain(suffix: example.com, keyword: tracker) -> proxy
-    !dport(53) -> block
-    dip(geoip: private) -> direct(must)
-    fallback: direct
-}
-"#,
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "groups": [{ "name": "proxy" }],
+            "routing": {
+                "rules": [
+                    { "source_ip": ["10.10.10.24/32", "10.10.10.25/32"], "outbound": "direct" },
+                    { "process_name": ["curl", "wget"], "protocol": ["tcp"], "outbound": "proxy" },
+                    { "port": ["80", "443"], "outbound": "proxy" },
+                    { "domain_suffix": ["example.com"], "domain_keyword": ["tracker"], "outbound": "proxy" },
+                    { "not": { "port": ["53"] }, "outbound": "block" },
+                    { "geo_ip": ["private"], "outbound": "direct", "must": true }
+                ],
+                "default_outbound": "direct"
+            }
+        }"#,
     )
     .unwrap();
     let app = spawn_app_with_config(config, "", "").await;
@@ -318,8 +318,8 @@ routing {
                 "proxy": "direct"
             },
             {
-                "type": "complex",
-                "payload": "pname(curl, wget) && l4proto(tcp) -> proxy",
+                "type": "protocol",
+                "payload": "tcp",
                 "proxy": "proxy"
             },
             {
@@ -328,18 +328,18 @@ routing {
                 "proxy": "proxy"
             },
             {
-                "type": "complex",
-                "payload": "domain(suffix: example.com, keyword: tracker) -> proxy",
+                "type": "domain-suffix",
+                "payload": "example.com",
                 "proxy": "proxy"
             },
             {
-                "type": "complex",
-                "payload": "!dport(53) -> block",
+                "type": "match",
+                "payload": "",
                 "proxy": "block"
             },
             {
-                "type": "complex",
-                "payload": "dip(geoip: private) -> direct(must)",
+                "type": "geoip",
+                "payload": "private",
                 "proxy": "direct"
             }
         ])
@@ -646,14 +646,58 @@ async fn test_automatic_group_pin_is_reported_as_now() {
 async fn score_stats_are_authenticated_deterministic_and_private() {
     use honk_outbound::group::{ScoreSelectionContext, ScoreTarget, SelectionNetwork};
 
-    let fixture = include_str!("fixtures/score_stats_manual.dae");
-
     let data_dir = tempfile::tempdir().unwrap();
-    let config = honk_config::parser::parse_dae_config(&fixture.replace(
-        "__HONK_SCORE_QA_DATA_DIR__",
-        data_dir.path().to_str().unwrap(),
-    ))
-    .unwrap();
+    let fixture = serde_json::json!({
+        "global": {
+            "wan_interface": ["lo"],
+            "lan_interface": ["lo"],
+            "log_level": "info",
+            "auto_config_kernel_parameter": false,
+            "nfqueue_enable": false,
+            "data_dir": data_dir.path().to_str().unwrap()
+        },
+        "nodes": [
+            {
+                "name": "private-node-alpha",
+                "protocol": "socks5",
+                "address": "private-node-alpha.invalid",
+                "port": 16543,
+                "username": "private-user",
+                "password": "private-pass"
+            },
+            {
+                "name": "private-node-beta",
+                "protocol": "socks5",
+                "address": "203.0.113.88",
+                "port": 26543,
+                "username": "private-user-2",
+                "password": "private-pass-2"
+            }
+        ],
+        "groups": [
+            {
+                "name": "z-score",
+                "filters": ["name('private-node-alpha','private-node-beta')"],
+                "policy": "score"
+            },
+            {
+                "name": "a-score",
+                "filters": ["name('private-node-alpha','private-node-beta')"],
+                "policy": "score"
+            }
+        ],
+        "routing": {
+            "default_outbound": "direct"
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": "127.0.0.1:19090",
+                "secret": "score-review-secret"
+            }
+        }
+    })
+    .to_string();
+    let config = honk_config::Config::from_json_str(&fixture).unwrap();
     assert_eq!(
         config.experimental.clash_api.external_controller,
         "127.0.0.1:19090"
@@ -1026,10 +1070,10 @@ async fn test_put_and_patch_without_content_type() {
 #[tokio::test]
 async fn test_configs_additive_safe_diagnostics_snapshot() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("private-input.dae");
+    let path = directory.path().join("private-input.json");
     std::fs::write(
         &path,
-        "global {\n    check_tolerance: private-raw-scalar\n}\n",
+        r#"{"experimental":{"native_api":{"probe_allowed_cidrs":["private-raw-scalar"]}}}"#,
     )
     .unwrap();
     let mut file_diagnostics = Vec::new();
@@ -1076,7 +1120,7 @@ async fn test_configs_additive_safe_diagnostics_snapshot() {
     assert!(
         diagnostics
             .iter()
-            .any(|row| row["setting"] == "global.check_tolerance")
+            .any(|row| row["setting"] == "experimental.native_api.probe_allowed_cidrs")
     );
     let sources = snapshot["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 2);

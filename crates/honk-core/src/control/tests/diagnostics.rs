@@ -8,7 +8,7 @@ use honk_config::subscription::{DeclaringSource, Subscription};
 fn warning(code: &'static str, line: usize) -> Vec<DetailedDiagnostic> {
     let mut diagnostic = DetailedDiagnostic::warning(
         code,
-        DiagnosticSources::new(Some("/private/config.dae".into())).root(),
+        DiagnosticSources::new(Some("/private/config.json".into())).root(),
         SettingPath::new("global").field("check_tolerance"),
         SafeValue::Redacted,
         "invalid duration; keeping the default",
@@ -463,10 +463,10 @@ async fn provider_diagnostic(cp: &ControlPlane, id: uuid::Uuid) -> DetailedDiagn
 async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
     let declaring = |sources: &DiagnosticSources| {
         Some(DeclaringSource(
-            sources.add(Some("/private/providers.dae".into()), Some(0)),
+            sources.add(Some("/private/providers.json".into()), Some(0)),
         ))
     };
-    let main = DiagnosticSources::new(Some("/private/config.dae".into()));
+    let main = DiagnosticSources::new(Some("/private/config.json".into()));
     let (mut config, buckets) = provider_config();
     config.subscriptions[0].source = Some(DeclaringSource(main.root()));
     let provider = config.subscriptions[0].clone();
@@ -489,7 +489,7 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
     assert_eq!(diagnostic.line, None);
 
     // Moving the declaration into an include changes the configuration.
-    let moved = DiagnosticSources::new(Some("/private/config.dae".into()));
+    let moved = DiagnosticSources::new(Some("/private/config.json".into()));
     let mut candidate = config.clone();
     candidate.subscriptions[0].source = declaring(&moved);
     assert!(reload(&cp, candidate, warning("static", 2)).await);
@@ -501,7 +501,7 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
     );
 
     // Shifting it within that file leaves the configuration equal.
-    let shifted = DiagnosticSources::new(Some("/private/config.dae".into()));
+    let shifted = DiagnosticSources::new(Some("/private/config.json".into()));
     let mut candidate = cp.config.read().await.as_ref().clone();
     candidate.subscriptions[0].source = declaring(&shifted);
     let expected = candidate.subscriptions[0].source.clone().unwrap().0;

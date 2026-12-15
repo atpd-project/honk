@@ -8,8 +8,8 @@ use anyhow::{Context as _, anyhow, ensure};
 use honk_config::Config;
 use honk_config::diagnostic::DetailedDiagnostic;
 use honk_config::error::DetailedConfigError;
-use honk_config::parser::source_edit::strip_listener_secrets;
-use honk_config::parser::{LoadedConfig, SourceLimits, SourceSnapshot};
+use honk_config::json_edit::strip_listener_secrets;
+use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use super::super::secrets::ListenerSecrets;
 use super::db::{DbStore, StoreError, StoredSecrets};
@@ -58,9 +58,13 @@ pub(crate) fn import_tree(
             .ok_or_else(|| ImportError::SecretCopy(source.path.clone()))?;
         overlay.insert(source.path.clone(), Arc::<str>::from(stripped));
     }
-    let mut loaded =
-        Config::from_dae_sources_in_memory(entry, &overlay, SourceLimits::DEFAULT, &mut Vec::new())
-            .map_err(ImportError::Load)?;
+    let mut loaded = Config::from_json_sources_in_memory(
+        entry,
+        &overlay,
+        SourceLimits::DEFAULT,
+        &mut Vec::new(),
+    )
+    .map_err(ImportError::Load)?;
     if !(stripped_config_matches(original, &mut loaded.config)
         && loaded.sources.len() == originals.len()
         && loaded
@@ -203,7 +207,7 @@ impl FreshImport {
                 )
             })?;
         let originals = sources
-            .ok_or_else(|| anyhow!("--store db imports a dae source tree"))?
+            .ok_or_else(|| anyhow!("--store db imports a JSON source tree"))?
             .sources;
         let native = &config.experimental.native_api;
         ensure!(

@@ -1,7 +1,6 @@
 //! Keep emitting tests in this binary: scoped-subscriber callsite interest is resolved through
 //! the registering thread's default (`Rebuilder::JustOne`). No-subscriber diagnostic suites stay in
 //! separate binaries so they cannot cache these callsites as never-interested.
-use honk_config::parser::parse_dae_config;
 use parking_lot::Mutex;
 use serde::de::DeserializeSeed;
 use std::sync::Arc;
@@ -18,24 +17,6 @@ impl std::io::Write for Writer {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
-}
-
-#[test]
-fn test_millisecond_duration_compat_entry_logs_warning() {
-    let output = Writer::default();
-    let writer = output.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .without_time()
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.clone())
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        parse_dae_config("global {\n    check_tolerance: abc\n}").unwrap();
-    });
-    let bytes = output.0.lock();
-    let log = String::from_utf8_lossy(&bytes);
-    assert!(log.contains("global.check_tolerance"), "{log}");
 }
 
 #[test]

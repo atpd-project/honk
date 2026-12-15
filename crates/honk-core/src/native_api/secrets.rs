@@ -1,9 +1,6 @@
 //! Listener secret values that native API responses must not carry.
 
-use honk_config::{
-    Config,
-    parser::{SourceSnapshot, source_edit::visit_listener_secret_values},
-};
+use honk_config::{Config, json_edit::visit_listener_secret_values, sources::SourceSnapshot};
 use serde_json::{Value, json};
 
 /// Shorter secrets are not masked: a one-byte value would erase every
@@ -256,9 +253,9 @@ mod tests {
 
     #[test]
     fn malformed_credential_source_is_withheld_without_panicking() {
-        let content = "experimental { native_api { secret: 'unfinished\n";
-        let source = honk_config::parser::SourceSnapshot {
-            path: PathBuf::from("/config/auth.dae"),
+        let content = "{\"experimental\":{\"native_api\":{\"secret\":\"unfinished\n";
+        let source = honk_config::sources::SourceSnapshot {
+            path: PathBuf::from("/config/auth.json"),
             content: Arc::from(content),
             parent: None,
             source: honk_config::diagnostic::DiagnosticSources::new(None).root(),

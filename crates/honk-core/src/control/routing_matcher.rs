@@ -817,23 +817,38 @@ mod tests {
     #[test]
     fn fallback_changes_invalidate_plan_identity() {
         let ids = HashMap::from([("direct".into(), 0), ("proxy".into(), 2)]);
-        let compile = |fallback: &str| {
-            let config = honk_config::parser::parse_dae_config(&format!(
-                "routing {{\n dport(80) -> direct(must, mark: 0x300)\n fallback: {fallback}\n}}"
-            ))
-            .unwrap();
+        let compile = |outbound: &str, must: bool, mark: u32| {
+            let raw = serde_json::json!({
+                "routing": {
+                    "rules": [{
+                        "name": "r1",
+                        "port": ["80"],
+                        "outbound": "direct",
+                        "must": true,
+                        "mark": 0x300
+                    }],
+                    "default_outbound": outbound,
+                    "default_must": must,
+                    "default_mark": mark
+                }
+            })
+            .to_string();
+            let config = Config::from_json_str(&raw).unwrap();
             let router = Router::from_config(&config.routing).unwrap();
             RoutingPushPlan::compile(&router, &ids, DialMode::Ip).unwrap()
         };
-        let marked = compile("direct(mark: 0x200, must)");
-        for fallback in [
-            "direct",
-            "direct(must)",
-            "direct(mark: 0x200)",
-            "direct(must, mark: 0x201)",
-            "proxy(must)",
+        let marked = compile("direct", true, 0x200);
+        for (outbound, must, mark) in [
+            ("direct", false, 0),
+            ("direct", true, 0),
+            ("direct", false, 0x200),
+            ("direct", true, 0x201),
+            ("proxy", true, 0),
         ] {
-            assert!(!compile(fallback).semantically_eq(&marked), "{fallback}");
+            assert!(
+                !compile(outbound, must, mark).semantically_eq(&marked),
+                "{outbound}:{must}:{mark}"
+            );
         }
     }
 

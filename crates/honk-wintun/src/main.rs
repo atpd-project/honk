@@ -35,7 +35,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
     about = "honk unified client / server / endpoint / Windows Wintun runner"
 )]
 struct Cli {
-    /// Path to dae-syntax configuration file (`config.dae`).
+    /// Path to JSON configuration file (`config.json`).
     #[arg(short, long)]
     config: PathBuf,
     /// Override default fallback outbound node name (or `direct`).
@@ -247,7 +247,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let cfg = honk_config::parser::parse_dae_config_file(&cli.config)
+    let cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
         .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
 
     let router: Arc<dyn InboundRouter> = Arc::new(StandaloneRouter::from_config(

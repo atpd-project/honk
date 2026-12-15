@@ -7,19 +7,30 @@ fn tree(data_dir: &Path) -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     fs::write(
-        root.join("config.dae"),
-        format!(
-            "include {{ 'auth.dae' }}\nglobal {{ data_dir: '{}' }}\nrouting {{ fallback: direct }}\n",
-            data_dir.display()
-        ),
+        root.join("config.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "include": ["auth.json"],
+            "global": { "data_dir": data_dir.display().to_string() },
+            "routing": { "default_outbound": "direct" }
+        }))
+        .unwrap(),
     )
     .unwrap();
     fs::write(
-        root.join("auth.dae"),
-        "experimental { native_api { enabled: true\n secret: 'startup-token'\n config_write: true } }\n",
+        root.join("auth.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "experimental": {
+                "native_api": {
+                    "enabled": true,
+                    "secret": "startup-token",
+                    "config_write": true
+                }
+            }
+        }))
+        .unwrap(),
     )
     .unwrap();
-    (directory, root.join("config.dae"))
+    (directory, root.join("config.json"))
 }
 
 fn assert_removed_warnings(diagnostics: &[DetailedDiagnostic]) {
@@ -42,14 +53,20 @@ fn import_strips_secrets_and_a_later_start_reads_only_the_head() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (directory, entry) = tree(&data_dir);
-    let removed = "experimental { native_api {\n probe_allowed_cidrs: PRIVATE\n probe_allowed_ports: 0, 65536, invalid\n } }\n";
-    let mut content = fs::read_to_string(&entry).unwrap();
-    content.push_str(removed);
-    fs::write(&entry, content).unwrap();
+    let removed = "\"probe_allowed_cidrs\"";
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
+    parsed["experimental"] = serde_json::json!({
+        "native_api": {
+            "probe_allowed_cidrs": ["PRIVATE"],
+            "probe_allowed_ports": ["0", "65536", "invalid"]
+        }
+    });
+    fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
     let mut diagnostics = Vec::new();
     let mut startup = DatabaseStartup::open(&entry, &data_dir, &mut diagnostics).unwrap();
     assert_removed_warnings(&diagnostics);
-    assert!(startup.sources.sources[0].content.ends_with(removed));
+    assert!(startup.sources.sources[0].content.contains(removed));
     assert!(
         startup
             .sources
@@ -69,7 +86,7 @@ fn import_strips_secrets_and_a_later_start_reads_only_the_head() {
     diagnostics.clear();
     let reopened = DatabaseStartup::open(&entry, &data_dir, &mut diagnostics).unwrap();
     assert_removed_warnings(&diagnostics);
-    assert!(reopened.sources.sources[0].content.ends_with(removed));
+    assert!(reopened.sources.sources[0].content.contains(removed));
     assert_eq!(reopened.config, imported);
     assert_eq!(reopened.store.head(), Ok(Some(1)));
 }
@@ -79,13 +96,24 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (directory, entry) = tree(&data_dir);
-    let mut content = fs::read_to_string(&entry).unwrap();
-    content.push_str(
-        "\nnode { edge: 'socks5://127.0.0.1:1080' }\n\
-         subscription { feed: 'http://127.0.0.1:9/feed' }\n\
-         group { proxy { filter: name(edge)\n policy: select } }\n",
-    );
-    fs::write(&entry, &content).unwrap();
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
+    parsed["nodes"] = serde_json::json!([{
+        "name": "edge",
+        "protocol": "socks5",
+        "address": "127.0.0.1",
+        "port": 1080
+    }]);
+    parsed["subscriptions"] = serde_json::json!([{
+        "name": "feed",
+        "url": "http://127.0.0.1:9/feed"
+    }]);
+    parsed["groups"] = serde_json::json!([{
+        "name": "proxy",
+        "filters": ["name(edge)"],
+        "policy": "select"
+    }]);
+    fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
     let mut startup = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
     startup.record().unwrap();
     drop(startup);
@@ -121,11 +149,13 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
 
 #[test]
 fn stripped_roundtrip_keeps_declared_values_and_derived_node_identity() {
-    let text = "node { edge: 'socks5://127.0.0.1:1080' }\n\
-                subscription { feed: 'http://127.0.0.1:9/feed' }\n\
-                group { proxy { filter: name(edge)\n policy: select } }\n";
-    let original = honk_config::parser::parse_dae_config(text).unwrap();
-    let mut reparsed = honk_config::parser::parse_dae_config(text).unwrap();
+    let text = r#"{
+        "nodes": [{ "name": "edge", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }],
+        "subscriptions": [{ "name": "feed", "url": "http://127.0.0.1:9/feed" }],
+        "groups": [{ "name": "proxy", "filters": ["name(edge)"], "policy": "select" }]
+    }"#;
+    let original = honk_config::Config::from_json_str(text).unwrap();
+    let mut reparsed = honk_config::Config::from_json_str(text).unwrap();
     assert!(stripped_config_matches(&original, &mut reparsed));
 
     let mut changed = reparsed.clone();
@@ -159,9 +189,10 @@ fn secret_copy_in_a_comment_refuses_import() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (_directory, entry) = tree(&data_dir);
-    let mut main = fs::read_to_string(&entry).unwrap();
-    main.push_str("# old startup-token copied here\n");
-    fs::write(&entry, main).unwrap();
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
+    parsed["_note"] = serde_json::json!("old startup-token copied here");
+    fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
     let error = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new())
         .err()
         .expect("a secret copy must refuse the import");
@@ -181,7 +212,9 @@ fn head_moved_before_the_instance_lock_refuses_startup() {
     let running = DbStore::open_in(&data_dir, &entry).unwrap();
     let pin = running.pin(running.entry()).unwrap();
     let mut candidate = waiting.sources.sources.clone();
-    let content = format!("{}# edited\n", candidate[0].content);
+    let mut parsed: serde_json::Value = serde_json::from_str(&candidate[0].content).unwrap();
+    parsed["_note"] = serde_json::json!("edited");
+    let content = serde_json::to_string_pretty(&parsed).unwrap();
     candidate[0].content = Arc::from(content.as_str());
     let pending = running
         .commit(pin, &content, &candidate, "control", Box::new(|| Ok(())))
@@ -191,16 +224,17 @@ fn head_moved_before_the_instance_lock_refuses_startup() {
     assert!(error.to_string().contains("moved"), "{error}");
 }
 
-const CONTROLLER: &str = "clash_api { external_controller: '127.0.0.1:9090' }\n native_api {";
+const CONTROLLER: &str =
+    "\"clash_api\": { \"external_controller\": \"127.0.0.1:9090\" },\n    \"native_api\": {";
 
 #[test]
 fn clash_controller_refuses_the_import() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (directory, entry) = tree(&data_dir);
-    let auth = directory.path().canonicalize().unwrap().join("auth.dae");
+    let auth = directory.path().canonicalize().unwrap().join("auth.json");
     let content = fs::read_to_string(&auth).unwrap();
-    fs::write(&auth, content.replace("native_api {", CONTROLLER)).unwrap();
+    fs::write(&auth, content.replace("\"native_api\": {", CONTROLLER)).unwrap();
     let error = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new())
         .err()
         .expect("a Clash controller must refuse the import");
@@ -227,10 +261,10 @@ fn clash_controller_in_the_head_refuses_startup() {
     let store = DbStore::open_in(&data_dir, &entry).unwrap();
     let auth = candidate
         .iter_mut()
-        .find(|source| source.path.ends_with("auth.dae"))
+        .find(|source| source.path.ends_with("auth.json"))
         .unwrap();
     let pin = store.pin(&auth.path).unwrap();
-    let content = auth.content.replace("native_api {", CONTROLLER);
+    let content = auth.content.replace("\"native_api\": {", CONTROLLER);
     auth.content = Arc::from(content.as_str());
     let pending = store
         .commit(pin, &content, &candidate, "control", Box::new(|| Ok(())))
@@ -262,30 +296,31 @@ fn replace_in(path: &Path, from: &str, to: &str) {
 const REFUSALS: &[Refusal] = &[
     Refusal {
         name: "native api disabled",
-        edit: |_, auth| replace_in(auth, "enabled: true", "enabled: false"),
+        edit: |_, auth| replace_in(auth, "\"enabled\": true", "\"enabled\": false"),
         needle: "--store db needs experimental.native_api",
     },
     Refusal {
         name: "config_write off",
-        edit: |_, auth| replace_in(auth, "config_write: true", "config_write: false"),
+        edit: |_, auth| replace_in(auth, "\"config_write\": true", "\"config_write\": false"),
         needle: "--store db needs experimental.native_api",
     },
     Refusal {
         name: "clash controller",
-        edit: |_, auth| replace_in(auth, "native_api {", CONTROLLER),
+        edit: |_, auth| replace_in(auth, "\"native_api\": {", CONTROLLER),
         needle: "without the Clash API",
     },
     Refusal {
         name: "data dir mismatch",
-        edit: |entry, _| replace_in(entry, "data_dir: '", "data_dir: '/elsewhere"),
+        edit: |entry, _| replace_in(entry, "\"data_dir\": \"", "\"data_dir\": \"/elsewhere"),
         needle: "differs from --data-dir",
     },
     Refusal {
         name: "secret copy",
         edit: |entry, _| {
-            let mut main = fs::read_to_string(entry).unwrap();
-            main.push_str("# old startup-token copied here\n");
-            fs::write(entry, main).unwrap();
+            let mut parsed: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(entry).unwrap()).unwrap();
+            parsed["_note"] = serde_json::json!("old startup-token copied here");
+            fs::write(entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
         },
         needle: "copies",
     },
@@ -313,7 +348,7 @@ fn a_refused_import_leaves_nothing_behind() {
                 fs::create_dir(&data_dir).unwrap();
             }
             let (directory, entry) = tree(&data_dir);
-            (case.edit)(&entry, &directory.path().join("auth.dae"));
+            (case.edit)(&entry, &directory.path().join("auth.json"));
             let error = refused(&entry, &data_dir);
             assert!(
                 error.contains(case.needle),
@@ -334,7 +369,7 @@ fn a_refused_start_on_an_existing_db_keeps_it() {
         let (directory, entry) = tree(&data_dir);
         // An empty db left by an earlier start; a db with a head is covered above.
         drop(DbStore::open_in(&data_dir, &entry).unwrap());
-        (case.edit)(&entry, &directory.path().join("auth.dae"));
+        (case.edit)(&entry, &directory.path().join("auth.json"));
         assert!(
             refused(&entry, &data_dir).contains(case.needle),
             "{}",
@@ -375,9 +410,9 @@ fn the_first_failing_precondition_is_the_one_reported() {
         let root = tempfile::tempdir().unwrap();
         let data_dir = root.path().canonicalize().unwrap().join("data");
         let (directory, entry) = tree(&root.path().join("elsewhere"));
-        let auth = directory.path().join("auth.dae");
-        replace_in(&auth, "native_api {", CONTROLLER);
-        replace_in(&auth, "enabled: true", "enabled: false");
+        let auth = directory.path().join("auth.json");
+        replace_in(&auth, "\"native_api\": {", CONTROLLER);
+        replace_in(&auth, "\"enabled\": true", "\"enabled\": false");
         if existing_empty_db {
             fs::create_dir(&data_dir).unwrap();
             drop(DbStore::open_in(&data_dir, &entry).unwrap());
@@ -387,12 +422,12 @@ fn the_first_failing_precondition_is_the_one_reported() {
             assert!(error.contains(needle), "{needle}: {error}");
             match needle {
                 "--store db needs experimental.native_api" => {
-                    replace_in(&auth, "enabled: false", "enabled: true")
+                    replace_in(&auth, "\"enabled\": false", "\"enabled\": true")
                 }
                 "without the Clash API" => replace_in(
                     &auth,
-                    "external_controller: '127.0.0.1:9090'",
-                    "external_controller: ''",
+                    "\"external_controller\": \"127.0.0.1:9090\"",
+                    "\"external_controller\": \"\"",
                 ),
                 _ => {}
             }

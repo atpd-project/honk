@@ -75,7 +75,7 @@ async fn created_nodes_list_only_canonical_configured_stream_transport() {
 #[tokio::test]
 async fn rejected_node_links_report_the_static_parser_reason() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let before = std::fs::read_to_string(fixture.path("main.dae")).unwrap();
+    let before = std::fs::read_to_string(fixture.path("main.json")).unwrap();
     let link = "vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:443?type=xhttp&security=tls&extra=%7B%22xPaddingBytes%22%3A%220-10%22%2C%22headers%22%3A%7B%22X-Secret%22%3A%22private-value%22%7D%7D";
     let response = create_node(&fixture, "bad-xhttp", link)
         .send()
@@ -92,7 +92,7 @@ async fn rejected_node_links_report_the_static_parser_reason() {
     );
     assert_eq!(body["error"]["details"]["written"], false);
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
         before
     );
     fixture.shutdown().await;
@@ -102,8 +102,11 @@ async fn rejected_node_links_report_the_static_parser_reason() {
 async fn node_management_commits_disk_catalog_and_generation_before_success() {
     let fixture = Fixture::new(Access::Admin, false).await;
     std::fs::write(
-        fixture.path("editable.dae"),
-        "group { managed { filter: name(keyword:managed) } }\n",
+        fixture.path("editable.json"),
+        serde_json::to_string_pretty(&json!({
+            "groups": [{"name": "managed", "filters": ["name(keyword:managed)"]}]
+        }))
+        .unwrap(),
     )
     .unwrap();
     reload(&fixture).await;
@@ -122,9 +125,14 @@ async fn node_management_commits_disk_catalog_and_generation_before_success() {
     let after = fixture.get(CONFIG).await;
     assert_ne!(after["revision"], before["revision"]);
     assert_ne!(after["generation_id"], before["generation_id"]);
-    let text = std::fs::read_to_string(fixture.path("main.dae")).unwrap();
-    assert!(text.starts_with(&fixture.originals["main.dae"]));
-    assert!(text.contains(LINK));
+    let text = std::fs::read_to_string(fixture.path("main.json")).unwrap();
+    let main_doc: Value = serde_json::from_str(&text).unwrap();
+    let written_nodes = main_doc["nodes"].as_array().unwrap();
+    assert!(
+        written_nodes
+            .iter()
+            .any(|n| n["name"] == "managed-node" && n["address"] == "127.0.0.1:11080")
+    );
     assert_eq!(node["name"], "managed-node");
     assert_eq!(node["protocol"], "socks5");
     assert!(node["subscription_tag"].is_null());
@@ -178,9 +186,11 @@ async fn node_management_commits_disk_catalog_and_generation_before_success() {
     let removed = fixture.get(CONFIG).await;
     assert_ne!(removed["generation_id"], after["generation_id"]);
     assert!(
-        !std::fs::read_to_string(fixture.path("main.dae"))
+        serde_json::from_str::<Value>(&std::fs::read_to_string(fixture.path("main.json")).unwrap())
+            .unwrap()["nodes"]
+            .as_array()
             .unwrap()
-            .contains(LINK)
+            .is_empty()
     );
     assert!(
         !fixture.get(NODES).await["nodes"]
@@ -204,9 +214,21 @@ async fn node_management_commits_disk_catalog_and_generation_before_success() {
 #[tokio::test]
 async fn deleting_a_bound_chain_keeps_the_managed_source_unchanged() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, originals| {
-        originals.get_mut("main.dae").unwrap().push_str(
-            "node {\n via: front -> land\n front: 'socks5://127.0.0.1:1080'\n land: 'socks5://127.0.0.1:1081'\n}\ngroup { pool { filter: name(via) } }\n",
-        );
+        let mut front = honk_config::node::Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
+        front.name = "front".into();
+        front.id = front.derive_id();
+        let mut land = honk_config::node::Node::from_share_link("socks5://127.0.0.1:1081").unwrap();
+        land.name = "land".into();
+        land.id = land.derive_id();
+        let main = originals.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["nodes"] = json!([
+            {"name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"]},
+            front,
+            land
+        ]);
+        parsed["groups"] = json!([{"name": "pool", "filters": ["name(via)"]}]);
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let before = fixture.get(CONFIG).await;
@@ -241,8 +263,8 @@ async fn deleting_a_bound_chain_keeps_the_managed_source_unchanged() {
     )
     .await;
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
-        fixture.originals["main.dae"]
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
+        fixture.originals["main.json"]
     );
     let after = fixture.get(CONFIG).await;
     assert_eq!(after["revision"], before["revision"]);
@@ -256,8 +278,11 @@ async fn queued_delete_cannot_change_committed_creation_response() {
 
     let fixture = Fixture::new_custom(Access::Admin, false, |_, originals| {
         originals.insert(
-            "editable.dae",
-            "group { managed { filter: name(keyword:managed) } }\n".into(),
+            "editable.json",
+            serde_json::to_string_pretty(&json!({
+                "groups": [{"name": "managed", "filters": ["name(keyword:managed)"]}]
+            }))
+            .unwrap(),
         );
     })
     .await;
@@ -333,8 +358,15 @@ async fn queued_delete_cannot_change_committed_creation_response() {
 #[tokio::test]
 async fn management_rejects_duplicate_invalid_and_foreign_source_entries_without_writing() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let included = "node { included: 'socks5://127.0.0.1:11081' }\n";
-    std::fs::write(fixture.path("editable.dae"), included).unwrap();
+    let mut included_node =
+        honk_config::node::Node::from_share_link("socks5://127.0.0.1:11081").unwrap();
+    included_node.name = "included".into();
+    included_node.id = included_node.derive_id();
+    std::fs::write(
+        fixture.path("editable.json"),
+        serde_json::to_string_pretty(&json!({ "nodes": [&included_node] })).unwrap(),
+    )
+    .unwrap();
     reload(&fixture).await;
     let node = created(
         create_node(&fixture, "managed", LINK).send().await.unwrap(),
@@ -342,8 +374,12 @@ async fn management_rejects_duplicate_invalid_and_foreign_source_entries_without
     )
     .await;
     std::fs::write(
-        fixture.path("editable.dae"),
-        format!("{included}group {{ pinned {{ final: managed }} }}\n"),
+        fixture.path("editable.json"),
+        serde_json::to_string_pretty(&json!({
+            "nodes": [&included_node],
+            "groups": [{"name": "pinned", "final_outbound": "managed"}]
+        }))
+        .unwrap(),
     )
     .unwrap();
     reload(&fixture).await;
@@ -515,9 +551,22 @@ async fn management_rejects_duplicate_invalid_and_foreign_source_entries_without
 #[tokio::test]
 async fn deleting_a_chain_from_the_main_source_is_refused_without_writing() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, originals| {
-        originals.get_mut("main.dae").unwrap().push_str(
-            "node {\n front: 'socks5://127.0.0.1:11081'\n land: 'socks5://127.0.0.1:11082'\n via: front -> land\n}\n",
-        );
+        let mut front =
+            honk_config::node::Node::from_share_link("socks5://127.0.0.1:11081").unwrap();
+        front.name = "front".into();
+        front.id = front.derive_id();
+        let mut land =
+            honk_config::node::Node::from_share_link("socks5://127.0.0.1:11082").unwrap();
+        land.name = "land".into();
+        land.id = land.derive_id();
+        let main = originals.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["nodes"] = json!([
+            front,
+            land,
+            {"name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"]}
+        ]);
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let original = disk(fixture.directory.path());
@@ -583,7 +632,7 @@ async fn delete_request_errors_and_source_drift_are_not_retryable() {
     let request = fixture.request(Method::DELETE, &path).send();
     let drift = async {
         entered.await.unwrap();
-        let main = fixture.path("main.dae");
+        let main = fixture.path("main.json");
         let text = std::fs::read_to_string(&main).unwrap();
         std::fs::write(&main, format!("{text}\n")).unwrap();
         release.send(()).unwrap();
@@ -644,9 +693,9 @@ async fn management_waits_for_activation_and_survives_http_disconnect() {
     );
     assert_eq!(fixture.get(CONFIG).await, before);
     assert!(
-        std::fs::read_to_string(fixture.path("main.dae"))
+        std::fs::read_to_string(fixture.path("main.json"))
             .unwrap()
-            .contains(LINK)
+            .contains("\"waited\"")
     );
     release.send(()).unwrap();
     created(
@@ -676,9 +725,9 @@ async fn management_waits_for_activation_and_survives_http_disconnect() {
             .any(|row| row["name"] == "disconnected")
     );
     assert!(
-        std::fs::read_to_string(fixture.path("main.dae"))
+        std::fs::read_to_string(fixture.path("main.json"))
             .unwrap()
-            .contains("disconnected")
+            .contains("\"disconnected\"")
     );
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 2);
     fixture.shutdown().await;
@@ -688,8 +737,8 @@ async fn management_waits_for_activation_and_survives_http_disconnect() {
 async fn management_fences_disk_and_activation_and_reports_written_state() {
     let mut fixture = Fixture::new(Access::Admin, true).await;
     let before = fixture.get(CONFIG).await;
-    let external = format!("{}# external editor\n", fixture.originals["main.dae"]);
-    std::fs::write(fixture.path("main.dae"), &external).unwrap();
+    let external = format!("{}\n", fixture.originals["main.json"]);
+    std::fs::write(fixture.path("main.json"), &external).unwrap();
     let response = error(
         create_node(&fixture, "conflicting", LINK)
             .send()
@@ -701,10 +750,10 @@ async fn management_fences_disk_and_activation_and_reports_written_state() {
     .await;
     assert_eq!(response["error"]["details"]["written"], false);
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
         external
     );
-    std::fs::write(fixture.path("main.dae"), &fixture.originals["main.dae"]).unwrap();
+    std::fs::write(fixture.path("main.json"), &fixture.originals["main.json"]).unwrap();
     let request = create_node(&fixture, "not-activated", LINK);
     let mut requests = JoinSet::new();
     requests.spawn(async move { request.send().await.unwrap() });
@@ -728,9 +777,9 @@ async fn management_fences_disk_and_activation_and_reports_written_state() {
     assert_eq!(details["committed"], false);
     assert_eq!(details["stage"], "reload_rejected");
     assert!(
-        std::fs::read_to_string(fixture.path("main.dae"))
+        std::fs::read_to_string(fixture.path("main.json"))
             .unwrap()
-            .contains(LINK)
+            .contains("\"not-activated\"")
     );
     assert!(
         !fixture.get(NODES).await["nodes"]
@@ -750,9 +799,9 @@ async fn management_fences_disk_and_activation_and_reports_written_state() {
 async fn management_write_and_phase_failures_do_not_mutate_sources() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
-    let saved = fixture.path("saved.dae");
-    std::fs::rename(fixture.path("main.dae"), &saved).unwrap();
-    std::os::unix::fs::symlink(&saved, fixture.path("main.dae")).unwrap();
+    let saved = fixture.path("saved.json");
+    std::fs::rename(fixture.path("main.json"), &saved).unwrap();
+    std::os::unix::fs::symlink(&saved, fixture.path("main.json")).unwrap();
     let failure = error(
         create_node(&fixture, "unsafe-target", LINK)
             .send()
@@ -765,8 +814,8 @@ async fn management_write_and_phase_failures_do_not_mutate_sources() {
     assert_eq!(failure["error"]["details"]["written"], false);
     assert_eq!(failure["error"]["details"]["stage"], "write");
     assert_eq!(failure["error"]["details"]["reason"], "unsafe_path");
-    std::fs::remove_file(fixture.path("main.dae")).unwrap();
-    std::fs::rename(saved, fixture.path("main.dae")).unwrap();
+    std::fs::remove_file(fixture.path("main.json")).unwrap();
+    std::fs::rename(saved, fixture.path("main.json")).unwrap();
     let (_phase, receiver) = tokio::sync::watch::channel(crate::control::EnginePhase::Draining);
     fixture.service.attach_phase(receiver);
     let failure = error(
@@ -781,8 +830,8 @@ async fn management_write_and_phase_failures_do_not_mutate_sources() {
     .await;
     assert_eq!(failure["error"]["details"]["committed"], false);
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
-        fixture.originals["main.dae"]
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
+        fixture.originals["main.json"]
     );
     assert_eq!(fixture.get(CONFIG).await, before);
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);

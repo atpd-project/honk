@@ -23,7 +23,7 @@ use honk_config::{
     Config,
     diagnostic::{DetailedDiagnostic, Severity},
     experimental::NativeApiConfig,
-    parser::{SourceLimits, SourceSnapshot},
+    sources::{SourceLimits, SourceSnapshot},
 };
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
@@ -47,11 +47,7 @@ use crate::configuration::{
 pub(super) const MAX_CONTENT_BYTES: usize = super::security::MAX_BODY_BYTES - 4096;
 
 /// A rule's source id, redacted display file and masked location.
-pub(crate) type LocatedRule = (
-    String,
-    String,
-    honk_config::parser::source_edit::RuleSourceLocation,
-);
+pub(crate) type LocatedRule = (String, String, honk_config::json_edit::RuleSourceLocation);
 
 fn source_path(accepted: &Accepted, index: usize) -> &Path {
     let root = accepted.update.sources[0]
@@ -459,8 +455,8 @@ impl ConfigService {
     fn located_rule(
         &self,
         pick: impl FnOnce(
-            &honk_config::parser::source_edit::RuleSourceIndex,
-        ) -> Option<&honk_config::parser::source_edit::RuleSourceLocation>,
+            &honk_config::json_edit::RuleSourceIndex,
+        ) -> Option<&honk_config::json_edit::RuleSourceLocation>,
     ) -> Option<LocatedRule> {
         let guard = self.sources.accepted.read();
         let accepted = guard.as_ref()?;
@@ -797,10 +793,10 @@ fn project_diagnostic(
         "span":null,"code":diagnostic.code,"message":diagnostic.message})
 }
 
-/// A new source path as clients spell it: relative normal segments naming a `.dae` file.
+/// A new source path as clients spell it: relative normal segments naming a `.json` file.
 fn new_source_path(label: &str) -> bool {
     label.len() <= 1024
-        && label.ends_with(".dae")
+        && label.ends_with(".json")
         && !label.chars().any(char::is_control)
         && label
             .split('/')
@@ -817,7 +813,7 @@ pub(super) fn resolve_source_path(root: &Path, label: &str) -> Result<PathBuf, A
     if path
         .components()
         .any(|part| !matches!(part, Component::Normal(_)))
-        || path.extension().and_then(|value| value.to_str()) != Some("dae")
+        || path.extension().and_then(|value| value.to_str()) != Some("json")
     {
         return Err(invalid());
     }

@@ -1,0 +1,41 @@
+{
+  "global": {
+    "wan_interface": ["bond0"],
+    "lan_interface": ["veth0"],
+    "log_level": "debug",
+    "dial_mode": "domain",
+    "allow_insecure": false,
+    "auto_config_kernel_parameter": true,
+    "nfqueue_enable": false,
+    "tcp_check_url": ["https://www.gstatic.com/generate_204"],
+    "tcp_check_http_method": "HEAD",
+    "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
+    "check_interval_secs": 300,
+    "check_tolerance_ms": 30
+  },
+  "nodes": [
+    {
+      "name": "iris-1",
+      "protocol": "socks5",
+      "address": "10.10.10.1:2077",
+      "host": "10.10.10.1",
+      "port": 2077
+    }
+  ],
+  "groups": [
+    {
+      "name": "iris",
+      "policy": "selector",
+      "filters": ["name('iris-1')"]
+    }
+  ],
+  "routing": {
+    "rules": [
+      {
+        "port": ["22", "443", "80", "8080", "6443", "9090"],
+        "outbound": "iris"
+      }
+    ],
+    "default_outbound": "direct"
+  }
+}

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose};
-use honk_config::parser::{parse_dae_config_file, resolve_group_filters};
+use honk_config::{Config, resolve_group_filters};
 use honk_outbound::bootstrap::{NodeHostLookup, NodeHostResolver, set_node_host_resolver};
 use honk_outbound::group::GroupManager;
 use honk_outbound::proxy::ProxyRegistry;
@@ -519,28 +519,40 @@ async fn route(
         reservations.push(socket);
         source = egress;
     }
-    let mut dae = String::from("node {\n");
+    let mut nodes = Vec::new();
     let route = if let [only] = protocols {
         only.name()
     } else {
         let names: Vec<_> = protocols.iter().map(|protocol| protocol.name()).collect();
-        dae.push_str(&format!("  via: {}\n", names.join(" -> ")));
+        nodes.push(json!({
+            "name": "via",
+            "protocol": "chain",
+            "address": "",
+            "port": 0,
+            "hops": names
+        }));
         "via"
     };
     for hop in &hops {
-        dae.push_str(&format!(
-            "  {}: '{}'\n",
-            hop.protocol.name(),
-            hop.share_link(&credentials)
-        ));
+        let mut node = honk_config::Node::from_share_link(&hop.share_link(&credentials))?;
+        node.name = hop.protocol.name().to_owned();
+        node.id = node.derive_id();
+        nodes.push(serde_json::to_value(node)?);
     }
-    dae.push_str(&format!(
-        "}}\ngroup {{\n  test-route {{\n    filter: name('{route}')\n    policy: fixed(0)\n  }}\n}}\n\
-         routing {{\n  fallback: test-route\n}}\n"
-    ));
-    let dae_file = directory.0.join("chain.dae");
-    fs::write(&dae_file, dae)?;
-    let config = parse_dae_config_file(dae_file)?.assemble(resolve_group_filters)?;
+    let config_json = json!({
+        "nodes": nodes,
+        "groups": [{
+            "name": "test-route",
+            "filters": [format!("name('{route}')")],
+            "policy": "selector"
+        }],
+        "routing": {
+            "default_outbound": "test-route"
+        }
+    });
+    let json_file = directory.0.join("chain.json");
+    fs::write(&json_file, config_json.to_string())?;
+    let config = Config::from_file(json_file.to_str().unwrap())?.assemble(resolve_group_filters)?;
     let groups = GroupManager::new(&config.groups, &config.nodes);
     let selected = groups
         .select_node(&config.routing.default_outbound)

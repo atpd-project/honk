@@ -308,7 +308,7 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "validate_config",
-        description: "Dry-run validate a .dae configuration string without applying it.",
+        description: "Dry-run validate a JSON configuration string without applying it.",
         schema: || {
             json!({
                 "type": "object",
@@ -405,7 +405,7 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "update_config_source",
-        description: "Validate and atomically replace a config source file (defaults to the primary config.dae). Automatically supplies If-Match from the current revision if omitted.",
+        description: "Validate and atomically replace a config source file (defaults to the primary config.json). Automatically supplies If-Match from the current revision if omitted.",
         schema: || {
             json!({
                 "type": "object",
@@ -420,7 +420,7 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "patch_config_source",
-        description: "Search-and-replace a text snippet directly inside the live config source (defaults to primary config.dae) without touching redacted secrets, then validate and atomically save.",
+        description: "Search-and-replace a text snippet directly inside the live config source (defaults to primary config.json) without touching redacted secrets, then validate and atomically save.",
         schema: || {
             json!({
                 "type": "object",

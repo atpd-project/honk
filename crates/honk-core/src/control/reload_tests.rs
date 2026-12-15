@@ -532,35 +532,23 @@ fn udp_connectivity_requires_a_live_udp_capable_leaf() {
 }
 
 fn nested_final_config() -> Config {
-    let mut config = honk_config::parser::parse_dae_config(
-        r#"
-node {
-    primary: 'anytls://password@127.0.0.1:4433'
-    backup: 'hy2://password@127.0.0.1:4434'
-    unused: 'anytls://password@127.0.0.1:4435'
-}
-group {
-    root {
-        filter: group(automatic)
-        policy: select
-        default: automatic
-    }
-    automatic {
-        filter: name(primary)
-        policy: score
-        final: backup-chain
-    }
-    backup-chain {
-        filter: name(missing)
-        final: backup
-    }
-}
-routing {
-    fallback: root
-}
-"#,
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "nodes": [
+                { "name": "primary", "protocol": "anytls", "address": "127.0.0.1", "port": 4433, "anytls_password": "password" },
+                { "name": "backup", "protocol": "hysteria2", "address": "127.0.0.1", "port": 4434, "hy2_auth": "password" },
+                { "name": "unused", "protocol": "anytls", "address": "127.0.0.1", "port": 4435, "anytls_password": "password" }
+            ],
+            "groups": [
+                { "name": "root", "groups": ["automatic"], "policy": "selector", "default": "automatic" },
+                { "name": "automatic", "filters": ["name(primary)"], "policy": "score", "final_outbound": "backup-chain" },
+                { "name": "backup-chain", "filters": ["name(missing)"], "final_outbound": "backup" }
+            ],
+            "routing": { "default_outbound": "root" }
+        }"#,
     )
     .unwrap();
+    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
     config.ensure_builtin_nodes();
     config.validate().unwrap();
     config
@@ -1240,9 +1228,9 @@ async fn test_cp_with_backend(backend: MockEbpfBackend, nfqueue: bool) -> Contro
 
 #[cfg(feature = "native-api")]
 fn source_update(content: &str) -> crate::configuration::SourceUpdate {
-    let path = std::path::PathBuf::from("/private/config.dae");
+    let path = std::path::PathBuf::from("/private/config.json");
     crate::configuration::SourceUpdate {
-        sources: vec![honk_config::parser::SourceSnapshot {
+        sources: vec![honk_config::sources::SourceSnapshot {
             source: honk_config::diagnostic::DiagnosticSources::new(Some(path.clone())).root(),
             path,
             content: Arc::from(content),
@@ -4759,15 +4747,23 @@ async fn score_group_added_by_reload_reports_quic_probe_until_restart() {
 #[tokio::test]
 async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
     let native_config = |rules: usize| {
-        let mut source = String::from("routing {\n");
-        for rule in 0..rules {
-            let prefixes: Vec<String> = (0..60)
-                .map(|host| format!("10.{rule}.{host}.0/24"))
-                .collect();
-            source.push_str(&format!("dip({}) -> direct\n", prefixes.join(", ")));
-        }
-        source.push_str("fallback: direct\n}\n");
-        let mut config = honk_config::parser::parse_dae_config(&source).unwrap();
+        let rule_list: Vec<_> = (0..rules)
+            .map(|rule| {
+                let prefixes: Vec<String> = (0..60)
+                    .map(|host| format!("10.{rule}.{host}.0/24"))
+                    .collect();
+                serde_json::json!({
+                    "name": format!("r{rule}"),
+                    "ip": prefixes,
+                    "outbound": "direct"
+                })
+            })
+            .collect();
+        let source = serde_json::json!({
+            "routing": { "rules": rule_list, "default_outbound": "direct" }
+        })
+        .to_string();
+        let mut config = honk_config::Config::from_json_str(&source).unwrap();
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.record_flows = true;
         config.experimental.native_api.secret = "trace-dictionary-token".into();

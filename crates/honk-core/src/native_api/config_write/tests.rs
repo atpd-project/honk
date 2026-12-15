@@ -3,14 +3,14 @@ use std::os::unix::fs::symlink;
 
 use super::*;
 
-const ORIGINAL: &str = "# Keep this source comment: π\nrouting {\n    fallback: direct\n}\n";
-const REPLACEMENT: &str =
-    "# Edited comment, unchanged policy: λ\r\nrouting {\r\n    fallback: direct\r\n}\r\n";
+const ORIGINAL: &str =
+    "{\"_note\":\"Keep this source comment: π\",\"routing\":{\"default_outbound\":\"direct\"}}\n";
+const REPLACEMENT: &str = "{\r\n  \"_note\": \"Edited comment, unchanged policy: λ\",\r\n  \"routing\": {\r\n    \"default_outbound\": \"direct\"\r\n  }\r\n}\r\n";
 const LIMIT: usize = 4096;
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.dae");
+    let path = directory.path().join("config.json");
     fs::write(&path, ORIGINAL).unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
     (directory, path)
@@ -21,7 +21,7 @@ fn assert_only_config(directory: &Path) {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(names, [OsString::from("config.dae")]);
+    assert_eq!(names, [OsString::from("config.json")]);
 }
 
 #[test]
@@ -61,10 +61,10 @@ fn conflicting_disk_edits_never_overwrite_the_editor() {
         let editor_content = if rename {
             ORIGINAL
         } else {
-            "# editor changed the open inode\n"
+            "{\"_note\":\"editor changed the open inode\"}\n"
         };
         if rename {
-            let replacement = directory.path().join("editor.dae");
+            let replacement = directory.path().join("editor.json");
             fs::write(&replacement, editor_content).unwrap();
             fs::set_permissions(&replacement, Permissions::from_mode(0o640)).unwrap();
             fs::rename(replacement, &path).unwrap();
@@ -104,7 +104,7 @@ fn wrong_precondition_and_dependency_rejection_leave_disk_unchanged() {
 fn target_edit_during_dependency_admission_is_preserved() {
     let (directory, path) = fixture();
     let source = SourceFile::open(&path, LIMIT).unwrap();
-    let external = "# edited while dependencies were being validated\n";
+    let external = "{\"_note\":\"edited while dependencies were being validated\"}\n";
     assert_eq!(
         source.replace(REPLACEMENT, || {
             fs::write(&path, external).unwrap();
@@ -121,7 +121,7 @@ fn target_symlinks_are_never_read_or_replaced() {
     let (directory, path) = fixture();
     let source = SourceFile::open(&path, LIMIT).unwrap();
     let outside = tempfile::tempdir().unwrap();
-    let private = outside.path().join("private.dae");
+    let private = outside.path().join("private.json");
     fs::write(&private, "private content").unwrap();
     fs::remove_file(&path).unwrap();
     symlink(&private, &path).unwrap();
@@ -153,15 +153,15 @@ fn moved_parent_cannot_redirect_writes_or_leave_temporary_files() {
         let outside = outer.path().join("outside");
         fs::create_dir(&parent).unwrap();
         fs::create_dir(&outside).unwrap();
-        fs::write(parent.join("config.dae"), ORIGINAL).unwrap();
-        fs::write(outside.join("config.dae"), "outside").unwrap();
-        let source = SourceFile::open(&parent.join("config.dae"), LIMIT).unwrap();
+        fs::write(parent.join("config.json"), ORIGINAL).unwrap();
+        fs::write(outside.join("config.json"), "outside").unwrap();
+        let source = SourceFile::open(&parent.join("config.json"), LIMIT).unwrap();
         fs::rename(&parent, &retained).unwrap();
         if replace_with_symlink {
             symlink(&outside, &parent).unwrap();
         } else {
             fs::create_dir(&parent).unwrap();
-            fs::write(parent.join("config.dae"), "new parent").unwrap();
+            fs::write(parent.join("config.json"), "new parent").unwrap();
         }
 
         assert_eq!(
@@ -173,17 +173,17 @@ fn moved_parent_cannot_redirect_writes_or_leave_temporary_files() {
             })
         );
         assert_eq!(
-            fs::read_to_string(retained.join("config.dae")).unwrap(),
+            fs::read_to_string(retained.join("config.json")).unwrap(),
             ORIGINAL
         );
         assert_eq!(
-            fs::read_to_string(outside.join("config.dae")).unwrap(),
+            fs::read_to_string(outside.join("config.json")).unwrap(),
             "outside"
         );
         assert_only_config(&retained);
         if !replace_with_symlink {
             assert_eq!(
-                fs::read_to_string(parent.join("config.dae")).unwrap(),
+                fs::read_to_string(parent.join("config.json")).unwrap(),
                 "new parent"
             );
             assert_only_config(&parent);
@@ -198,9 +198,9 @@ fn ancestor_symlinks_are_rejected() {
     let link = outer.path().join("link");
     symlink(directory.path(), &link).unwrap();
     fs::create_dir(directory.path().join("nested")).unwrap();
-    fs::write(directory.path().join("nested/config.dae"), ORIGINAL).unwrap();
+    fs::write(directory.path().join("nested/config.json"), ORIGINAL).unwrap();
     assert!(matches!(
-        SourceFile::open(&link.join("nested/config.dae"), LIMIT),
+        SourceFile::open(&link.join("nested/config.json"), LIMIT),
         Err(WriteError::UnsafePath)
     ));
     assert_eq!(fs::read_to_string(path).unwrap(), ORIGINAL);
@@ -315,7 +315,7 @@ fn installed_guard_detects_later_replacement_and_content_edits() {
             crate::configuration::digest(REPLACEMENT.as_bytes())
         );
         if rename {
-            let replacement = directory.path().join("editor.dae");
+            let replacement = directory.path().join("editor.json");
             fs::write(&replacement, REPLACEMENT).unwrap();
             fs::rename(replacement, &path).unwrap();
         } else {
@@ -329,7 +329,7 @@ fn installed_guard_detects_later_replacement_and_content_edits() {
 fn staging_beside_creates_a_new_file_and_never_replaces_one() {
     let (packaged, path) = fixture();
     let data = tempfile::tempdir().unwrap();
-    let target = data.path().join("config.dae");
+    let target = data.path().join("config.json");
     let source = SourceFile::open_binary(&path, LIMIT).unwrap();
     let hash = source.sha256();
     let installed = source
@@ -364,7 +364,7 @@ fn staging_beside_refuses_a_swapped_target_directory() {
     let source = SourceFile::open_binary(&path, LIMIT).unwrap();
     let hash = source.sha256();
     let staged = source
-        .stage_beside(&hash, &parent.join("config.dae"), REPLACEMENT.as_bytes())
+        .stage_beside(&hash, &parent.join("config.json"), REPLACEMENT.as_bytes())
         .unwrap();
     let moved = data.path().join("moved.d");
     let result = staged.replace(|| {
@@ -382,7 +382,7 @@ fn create_new_never_replaces_and_refuses_a_swapped_directory() {
     let directory = tempfile::tempdir().unwrap();
     let parent = directory.path().join("config.d");
     fs::create_dir(&parent).unwrap();
-    let target = parent.join("new.dae");
+    let target = parent.join("new.json");
     create_new(&target, REPLACEMENT.as_bytes(), 0o100640, || Ok(())).unwrap();
     assert_eq!(fs::read(&target).unwrap(), REPLACEMENT.as_bytes());
     assert_eq!(fs::metadata(&target).unwrap().mode() & 0o7777, 0o640);
@@ -394,7 +394,7 @@ fn create_new_never_replaces_and_refuses_a_swapped_directory() {
 
     let moved = directory.path().join("moved.d");
     let result = create_new(
-        &parent.join("other.dae"),
+        &parent.join("other.json"),
         ORIGINAL.as_bytes(),
         0o640,
         || {
@@ -408,7 +408,7 @@ fn create_new_never_replaces_and_refuses_a_swapped_directory() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(names, [OsString::from("new.dae")]);
+    assert_eq!(names, [OsString::from("new.json")]);
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn stale_temporaries_are_removed_and_other_files_kept() {
     let linked = directory
         .path()
         .join(format!(".honk-config-{}.tmp", uuid::Uuid::new_v4()));
-    symlink("config.dae", &linked).unwrap();
+    symlink("config.json", &linked).unwrap();
 
     assert_eq!(
         remove_stale_temporaries(directory.path()),

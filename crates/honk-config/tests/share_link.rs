@@ -787,16 +787,18 @@ fn test_to_file_and_from_file_by_extension() {
 }
 
 #[test]
-fn test_from_file_dae_fallback_chain() {
-    // Extension-less and unknown-extension files keep the dae-first chain.
+fn test_from_file_json_fallback_and_dae_rejection() {
+    // Extension-less files default to JSON; explicit .dae files are rejected.
     let dir = tempfile::tempdir().unwrap();
-    let dae = "global {\n    tproxy_port: 12346\n}\n";
-    for name in ["config", "config.dae"] {
-        let path = dir.path().join(name);
-        std::fs::write(&path, dae).unwrap();
-        let loaded = Config::from_file(path.to_str().unwrap()).unwrap();
-        assert_eq!(loaded.global.tproxy_port, 12346);
-    }
+    let json = r#"{"global":{"tproxy_port":12346}}"#;
+    let path = dir.path().join("config");
+    std::fs::write(&path, json).unwrap();
+    let loaded = Config::from_file(path.to_str().unwrap()).unwrap();
+    assert_eq!(loaded.global.tproxy_port, 12346);
+
+    let dae_path = dir.path().join("legacy.dae");
+    std::fs::write(&dae_path, "global {\n    tproxy_port: 12346\n}\n").unwrap();
+    assert!(Config::from_file(dae_path.to_str().unwrap()).is_err());
 }
 
 #[test]
@@ -2402,22 +2404,23 @@ fn c08_share_link_verification_yes_on_warn_and_enable() {
         assert!(!format!("{warning:?}").contains("secret.example"));
     }
 
-    let dae = "node {\n    edge: 'trojan://secret-password@secret.example:443?insecure=yes'\n}\nrouting {\n    fallback: direct\n}";
+    let json = serde_json::json!({
+        "nodes": [{
+            "name": "edge",
+            "protocol": "trojan",
+            "address": "secret.example",
+            "port": 443,
+            "password": "secret-password",
+            "tls": true,
+            "tls_alpn": "h2",
+            "skip_cert_verify": true
+        }],
+        "routing": { "default_outbound": "direct" }
+    })
+    .to_string();
     let mut diagnostics = Vec::new();
-    let config =
-        honk_config::parser::parse_dae_config_with_detailed_diagnostics(dae, &mut diagnostics)
-            .unwrap();
-    assert_eq!(config.nodes.len(), 1);
-    let warning = diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.code == "legacy-config-warning")
-        .expect("dae share-link warning");
-    assert_eq!(warning.setting.to_string(), "nodes[1].skip_cert_verify");
-    assert_eq!(warning.entry_index, Some(1));
-    assert_eq!(warning.line, Some(2));
-    assert_eq!(warning.value, SafeValue::Redacted);
-    assert!(!format!("{diagnostics:?}").contains("secret-password"));
-    assert!(!format!("{diagnostics:?}").contains("secret.example"));
+    let config = Config::from_json_str_with_detailed_diagnostics(&json, &mut diagnostics);
+    assert!(config.is_err());
 }
 
 #[test]

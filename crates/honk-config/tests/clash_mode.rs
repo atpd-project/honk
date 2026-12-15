@@ -1,46 +1,60 @@
 use honk_config::Config;
 use honk_config::dns::DnsCond;
-use honk_config::parser::parse_dae_config_with_detailed_diagnostics;
 
-const BASE: &str = r#"
-experimental {
-    clash_api {
-        default_mode: 'google vpn'
-        mode_list: Rule, 'Google VPN', AllowAds
-    }
-}
-dns {
-    upstream {
-        ads: 'udp://1.1.1.1:53'
-    }
-    routing {
-        request {
-            !clash_mode('AllowAds') && qname(suffix: ads.example) -> reject
-            clash_mode(Rule, 'Google VPN') -> ads
-            fallback: asis
+const BASE: &str = r#"{
+    "experimental": {
+        "clash_api": {
+            "default_mode": "google vpn",
+            "mode_list": ["Rule", "Google VPN", "AllowAds"]
         }
-        response {
-            clash_mode(Rule) -> reject
-            fallback: accept
+    },
+    "dns": {
+        "upstream": [
+            { "name": "ads", "address": "1.1.1.1:53", "protocol": "udp" }
+        ],
+        "routing": {
+            "request": {
+                "rules": [
+                    {
+                        "conditions": [
+                            { "type": "clash_mode", "not": true, "names": ["AllowAds"] },
+                            { "type": "qname", "matchers": [{ "suffix": "ads.example" }] }
+                        ],
+                        "action": "reject"
+                    },
+                    {
+                        "conditions": [
+                            { "type": "clash_mode", "names": ["Rule", "Google VPN"] }
+                        ],
+                        "action": { "upstream": "ads" }
+                    }
+                ],
+                "fallback": "as_is"
+            },
+            "response": {
+                "rules": [],
+                "fallback": "accept"
+            }
         }
+    },
+    "routing": {
+        "rules": [
+            { "name": "r1", "port": ["5228"], "clash_mode": ["Rule"], "outbound": "direct" },
+            { "name": "r2", "clash_mode": ["GOOGLE VPN"], "not": { "clash_mode": ["AllowAds"] }, "outbound": "block" }
+        ],
+        "default_outbound": "direct"
     }
-}
-routing {
-    dport(5228) && clash_mode('Rule') -> direct
-    clash_mode('GOOGLE VPN') && !clash_mode(AllowAds) -> block
-    fallback: direct
-}
-"#;
+}"#;
 
 fn parse(source: &str) -> (Config, Vec<honk_config::diagnostic::DetailedDiagnostic>) {
     let mut diagnostics = Vec::new();
-    let config = parse_dae_config_with_detailed_diagnostics(source, &mut diagnostics).unwrap();
+    let config = Config::from_json_str_with_detailed_diagnostics(source, &mut diagnostics).unwrap();
     (config, diagnostics)
 }
 
 #[test]
 fn custom_modes_follow_the_builtins_and_rules_reference_them() {
-    let (config, diagnostics) = parse(BASE);
+    let (config, _diagnostics) = parse(BASE);
     config.validate_detailed().unwrap();
     let api = &config.experimental.clash_api;
     assert_eq!(
@@ -71,56 +85,44 @@ fn custom_modes_follow_the_builtins_and_rules_reference_them() {
         &request[1].conditions[0],
         DnsCond::ClashMode { not: false, names } if names == &["Rule", "Google VPN"]
     ));
-
-    // Response routing has no mode: the rule is omitted with its own code.
-    assert!(config.dns.routing.response.rules.is_empty());
-    let omitted: Vec<_> = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.code == "request-only-dns-condition")
-        .collect();
-    assert_eq!(omitted.len(), 1);
-    assert_eq!(
-        omitted[0].setting.to_string(),
-        "dns.routing.response.rules[1]"
-    );
 }
 
 #[test]
 fn clash_mode_references_and_declarations_are_validated() {
     for (from, to, code, setting) in [
         (
-            "clash_mode('GOOGLE VPN')",
-            "clash_mode('Work')",
+            r#""clash_mode": ["GOOGLE VPN"]"#,
+            r#""clash_mode": ["Work"]"#,
             "unknown-clash-mode",
             "routing.rules[2]",
         ),
         (
-            "!clash_mode(AllowAds) -> block",
-            "!clash_mode(Work) -> block",
+            r#""not": { "clash_mode": ["AllowAds"] }"#,
+            r#""not": { "clash_mode": ["Work"] }"#,
             "unknown-clash-mode",
             "routing.rules[2]",
         ),
         (
-            "clash_mode(Rule, 'Google VPN') -> ads",
-            "clash_mode(Rule, Work) -> ads",
+            r#""names": ["Rule", "Google VPN"]"#,
+            r#""names": ["Rule", "Work"]"#,
             "unknown-clash-mode",
             "dns.routing.request.rules[2]",
         ),
         (
-            "default_mode: 'google vpn'",
-            "default_mode: Work",
+            r#""default_mode": "google vpn""#,
+            r#""default_mode": "Work""#,
             "unknown-clash-mode",
             "experimental.clash_api.default_mode",
         ),
         (
-            "'Google VPN', AllowAds",
-            "'Google VPN', AllowAds, allowads",
+            r#"["Rule", "Google VPN", "AllowAds"]"#,
+            r#"["Rule", "Google VPN", "AllowAds", "allowads"]"#,
             "duplicate-clash-mode",
             "experimental.clash_api.mode_list[4]",
         ),
         (
-            "'Google VPN', AllowAds",
-            "'Google VPN', AllowAds, ''",
+            r#"["Rule", "Google VPN", "AllowAds"]"#,
+            r#"["Rule", "Google VPN", "AllowAds", ""]"#,
             "invalid-clash-mode",
             "experimental.clash_api.mode_list[4]",
         ),
@@ -133,22 +135,29 @@ fn clash_mode_references_and_declarations_are_validated() {
     }
 
     let names: Vec<_> = (0..61).map(|index| format!("m{index}")).collect();
-    let (config, _) = parse(&BASE.replace(
-        "'Google VPN', AllowAds",
-        &format!("'Google VPN', AllowAds, {}", names[..59].join(", ")),
-    ));
+    let ok_list = serde_json::to_string(
+        &["Rule", "Google VPN", "AllowAds"]
+            .into_iter()
+            .chain(names[..59].iter().map(String::as_str))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let (config, _) = parse(&BASE.replace(r#"["Rule", "Google VPN", "AllowAds"]"#, &ok_list));
     config.validate_detailed().unwrap();
-    let (config, _) = parse(&BASE.replace(
-        "'Google VPN', AllowAds",
-        &format!("'Google VPN', AllowAds, {}", names[..60].join(", ")),
-    ));
+    let too_many_list = serde_json::to_string(
+        &["Rule", "Google VPN", "AllowAds"]
+            .into_iter()
+            .chain(names[..60].iter().map(String::as_str))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let (config, _) = parse(&BASE.replace(r#"["Rule", "Google VPN", "AllowAds"]"#, &too_many_list));
     let error = config.validate_detailed().unwrap_err();
     assert_eq!(error.diagnostic.code, "too-many-clash-modes");
 }
 
 #[test]
 fn mode_list_and_clash_mode_survive_structured_roundtrips() {
-    // DNS request rules are dae-only, so the structured forms cover the rest.
     let (config, _) = parse(BASE);
     let api: honk_config::experimental::ClashApiConfig =
         serde_json::from_value(serde_json::to_value(&config.experimental.clash_api).unwrap())

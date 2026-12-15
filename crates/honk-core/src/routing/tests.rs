@@ -803,13 +803,30 @@ fn equal_ip_networks_share_one_matcher_across_routing_and_dns() {
     use crate::dns::routing::DnsRouter;
 
     use_repo_geo_assets();
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n upstream {\n u: 'udp://127.0.0.1:53'\n }\n routing { response {\n\
-         ip(geoip:private) -> accept\n !ip(198.18.0.0/15, geoip:private) -> reject\n\
-         fallback: u\n } } }\n\
-         routing {\n dip(geoip:private) && dport(443) -> block\n dip(geoip:private) -> direct\n\
-         dip(198.18.0.0/15, geoip:private) -> proxy\n !dip(geoip:private) && dport(53) -> alt\n\
-         fallback: fb\n }",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "upstream": [{ "name": "u", "address": "127.0.0.1:53", "protocol": "udp" }],
+                "routing": {
+                    "response": {
+                        "rules": [
+                            { "conditions": [{ "type": "ip", "geoip": ["private"] }], "action": "accept" },
+                            { "conditions": [{ "type": "ip", "not": true, "cidrs": ["198.18.0.0/15"], "geoip": ["private"] }], "action": "reject" }
+                        ],
+                        "fallback": { "upstream": "u" }
+                    }
+                }
+            },
+            "routing": {
+                "rules": [
+                    { "name": "r1", "ip": ["geoip:private"], "port": ["443"], "outbound": "block" },
+                    { "name": "r2", "ip": ["geoip:private"], "outbound": "direct" },
+                    { "name": "r3", "ip": ["198.18.0.0/15", "geoip:private"], "outbound": "proxy" },
+                    { "name": "r4", "port": ["53"], "not": { "ip": ["geoip:private"] }, "outbound": "alt" }
+                ],
+                "default_outbound": "fb"
+            }
+        }"#,
     )
     .unwrap();
     let requirements = GeoRequirements::for_traffic(&config.routing.rules)
@@ -912,14 +929,35 @@ fn geosite_selectors_share_one_matcher_across_routing_and_dns() {
     use crate::dns::routing::DnsRouter;
 
     use_repo_geo_assets();
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n upstream {\n u: 'udp://127.0.0.1:53'\n }\n routing {\n\
-         request {\n qname(geosite:category-games@CN) -> reject\n qname(geosite:CN) -> u\n\
-         fallback: asis\n }\n response {\n qname(geosite:category-games) -> reject\n\
-         fallback: accept\n } } }\n\
-         routing {\n domain(geosite:cn, geosite:category-games@cn) -> direct\n\
-         domain(geosite:category-games) -> games\n !domain(geosite:private) && dport(53) -> alt\n\
-         fallback: fb\n }",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "upstream": [{ "name": "u", "address": "127.0.0.1:53", "protocol": "udp" }],
+                "routing": {
+                    "request": {
+                        "rules": [
+                            { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "category-games@CN" }] }], "action": "reject" },
+                            { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "CN" }] }], "action": { "upstream": "u" } }
+                        ],
+                        "fallback": "as_is"
+                    },
+                    "response": {
+                        "rules": [
+                            { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "category-games" }] }], "action": "reject" }
+                        ],
+                        "fallback": "accept"
+                    }
+                }
+            },
+            "routing": {
+                "rules": [
+                    { "name": "r1", "domain": ["geosite:cn", "geosite:category-games@cn"], "outbound": "direct" },
+                    { "name": "r2", "domain": ["geosite:category-games"], "outbound": "games" },
+                    { "name": "r3", "port": ["53"], "not": { "domain": ["geosite:private"] }, "outbound": "alt" }
+                ],
+                "default_outbound": "fb"
+            }
+        }"#,
     )
     .unwrap();
     let requirements = GeoRequirements::for_traffic(&config.routing.rules)
@@ -992,10 +1030,22 @@ fn geosite_selectors_share_one_matcher_across_routing_and_dns() {
 fn dns_router_sharing_skips_cached_geosite_selectors_without_changing_identity() {
     use crate::dns::routing::DnsRouter;
 
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n upstream {\n u: 'udp://127.0.0.1:53'\n }\n routing { request {\n\
-         qname(geosite:LAB) -> u\n fallback: asis\n } } }\n\
-         routing {\n domain(geosite:lab) -> direct\n fallback: fb\n }",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "upstream": [{ "name": "u", "address": "127.0.0.1:53", "protocol": "udp" }],
+                "routing": {
+                    "request": {
+                        "rules": [{ "conditions": [{ "type": "qname", "matchers": [{ "geosite": "LAB" }] }], "action": { "upstream": "u" } }],
+                        "fallback": "as_is"
+                    }
+                }
+            },
+            "routing": {
+                "rules": [{ "name": "r1", "domain": ["geosite:lab"], "outbound": "direct" }],
+                "default_outbound": "fb"
+            }
+        }"#,
     )
     .unwrap();
     let sources = GeoSourceSet::from_bytes(geosite_payload(&[("lab", "one.test")]), Vec::new());
@@ -1138,8 +1188,18 @@ fn test_mark_propagation() {
 
 #[test]
 fn terminal_direct_mark_indexes_are_deduplicated_and_generation_owned() {
-    let config = honk_config::parser::parse_dae_config(
-        "routing {\n dport(53) -> direct(must, mark: 0x3fffffff)\n dport(80) -> direct(must, mark: 512)\n dport(443) -> direct(must, mark: 512)\n dport(22) -> direct(mark: 1024)\n dport(25) -> direct(must, mark: 0)\n}",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "routing": {
+                "rules": [
+                    { "name": "r1", "port": ["53"], "outbound": "direct", "must": true, "mark": 1073741823 },
+                    { "name": "r2", "port": ["80"], "outbound": "direct", "must": true, "mark": 512 },
+                    { "name": "r3", "port": ["443"], "outbound": "direct", "must": true, "mark": 512 },
+                    { "name": "r4", "port": ["22"], "outbound": "direct", "must": false, "mark": 1024 },
+                    { "name": "r5", "port": ["25"], "outbound": "direct", "must": true, "mark": 0 }
+                ]
+            }
+        }"#,
     )
     .unwrap();
     let router = Router::new(&config.routing.rules, "direct").unwrap();
@@ -1226,8 +1286,15 @@ fn terminal_direct_mark_capacity_counts_distinct_terminal_marks_only() {
 
 #[test]
 fn parsed_marked_fallback_routes_unmatched_ipv4_and_ipv6() {
-    let config = honk_config::parser::parse_dae_config(
-        "routing {\n fallback: direct(must, mark: 0x200)\n dport(443) -> block\n}",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "routing": {
+                "rules": [{ "name": "r1", "port": ["443"], "outbound": "block" }],
+                "default_outbound": "direct",
+                "default_must": true,
+                "default_mark": 512
+            }
+        }"#,
     )
     .unwrap();
     let router = Router::from_config(&config.routing).unwrap();

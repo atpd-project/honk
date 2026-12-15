@@ -268,21 +268,21 @@ fn captured_feedback_requires_current_authority_at_start() {
 
 #[test]
 fn parsed_score_policy_learns_without_a_feature_flag() {
-    let config = honk_config::parser::parse_dae_config(
-        r#"
-node {
-    a: 'socks5://127.0.0.1:10001'
-    b: 'socks5://127.0.0.1:10002'
-}
-group {
-    scored {
-        policy: score
-        filter: name('a', 'b')
-    }
-}
-"#,
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "nodes": [
+                { "name": "a", "protocol": "socks5", "address": "127.0.0.1", "port": 10001 },
+                { "name": "b", "protocol": "socks5", "address": "127.0.0.1", "port": 10002 }
+            ],
+            "groups": [{
+                "name": "scored",
+                "policy": "score",
+                "filters": ["name('a', 'b')"]
+            }]
+        }"#,
     )
     .unwrap();
+    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
     let manager = super::super::super::GroupManager::new(&config.groups, &config.nodes);
     let context = context("example.com", IpVersion::V4);
 

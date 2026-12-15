@@ -47,14 +47,32 @@ fn source_and_management_admission_share_disabled_and_unavailable_priority() {
 
 fn source_tree() -> (tempfile::TempDir, PathBuf, LoadedConfig) {
     let directory = tempfile::tempdir().unwrap();
-    let entry = directory.path().join("main.dae");
+    let entry = directory.path().join("main.json");
     std::fs::write(
         &entry,
-        "include { 'auth.dae' }\nglobal { nfqueue_enable: false }\nrouting { fallback: direct }\n",
+        serde_json::to_string_pretty(&json!({
+            "include": ["auth.json"],
+            "global": {"nfqueue_enable": false},
+            "routing": {"default_outbound": "direct"}
+        }))
+        .unwrap(),
     )
     .unwrap();
-    std::fs::write(directory.path().join("auth.dae"), "experimental { native_api { enabled: true\n config_write: true\n secret: 'listener-token' } }\n").unwrap();
-    let loaded = Config::from_dae_file_with_sources(
+    std::fs::write(
+        directory.path().join("auth.json"),
+        serde_json::to_string_pretty(&json!({
+            "experimental": {
+                "native_api": {
+                    "enabled": true,
+                    "config_write": true,
+                    "secret": "listener-token"
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let loaded = Config::from_json_file_with_sources(
         &entry,
         &HashMap::new(),
         SourceLimits::DEFAULT,
@@ -115,36 +133,38 @@ fn candidate_secret_refusals_precede_listener_settings_changes() {
     };
     for (extra, drift, reason) in [
         (
-            "experimental { native_api { record_logs: false\n secret: 'listener-token' } }\n",
+            json!({"experimental": {"native_api": {"record_logs": false, "secret": "listener-token"}}}),
             false,
             "listener_secret_source",
         ),
         (
-            "# listener-token\nexperimental { native_api { record_logs: false } }\n",
+            json!({"experimental": {"native_api": {"record_logs": false}}, "_note": "listener-token"}),
             false,
             "listener_secret_in_content",
         ),
         (
-            "experimental { native_api { record_logs: false } }\n",
+            json!({"experimental": {"native_api": {"record_logs": false}}}),
             true,
             "credential_sources_changed",
         ),
         (
-            "experimental { native_api { record_logs: false } }\n",
+            json!({"experimental": {"native_api": {"record_logs": false}}}),
             false,
             "listener_settings_changed",
         ),
     ] {
-        let content = format!("{}{extra}", update.sources[0].content);
+        let mut main_val: Value = serde_json::from_str(&update.sources[0].content).unwrap();
+        main_val
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let content = serde_json::to_string_pretty(&main_val).unwrap();
         let mut overlay = HashMap::from([(entry.clone(), Arc::<str>::from(content.as_str()))]);
         if drift {
             let auth = &update.sources[1];
-            overlay.insert(
-                auth.path.clone(),
-                Arc::from(format!("{}# disk edit\n", auth.content)),
-            );
+            overlay.insert(auth.path.clone(), Arc::from(format!("{}\n", auth.content)));
         }
-        let candidate = Config::from_dae_file_with_sources(
+        let candidate = Config::from_json_file_with_sources(
             &entry,
             &overlay,
             SourceLimits::DEFAULT,
@@ -171,23 +191,15 @@ fn db_import_secret_copy_keeps_its_status_details_and_reason() {
     let (directory, entry, _) = source_tree();
     let state = directory.path().join("state");
     std::fs::create_dir(&state).unwrap();
-    let main = std::fs::read_to_string(&entry).unwrap();
-    std::fs::write(
-        &entry,
-        format!("{main}global {{ data_dir: '{}' }}\n", state.display()),
-    )
-    .unwrap();
+    let mut main: Value = serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
+    main["global"]["data_dir"] = json!(state.display().to_string());
+    std::fs::write(&entry, serde_json::to_string_pretty(&main).unwrap()).unwrap();
     let mut startup =
         super::super::super::store::DatabaseStartup::open(&entry, &state, &mut Vec::new()).unwrap();
     startup.record().unwrap();
-    std::fs::write(
-        &entry,
-        format!(
-            "{}# listener-token\n",
-            std::fs::read_to_string(&entry).unwrap()
-        ),
-    )
-    .unwrap();
+    let mut main: Value = serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
+    main["_note"] = json!("listener-token");
+    std::fs::write(&entry, serde_json::to_string_pretty(&main).unwrap()).unwrap();
     let error = revisions::read_import(&startup.store, &mut Vec::new())
         .err()
         .unwrap();

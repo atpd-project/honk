@@ -398,7 +398,7 @@ pub struct Cli {
     pub command: Option<ClashCommand>,
 
     /// Path to configuration file
-    #[arg(short, long, default_value = "/etc/honk/config.dae")]
+    #[arg(short, long, default_value = "/etc/honk/config.json")]
     pub config: PathBuf,
 
     /// Append operational logs to this path, overriding `global.log_file`
@@ -465,7 +465,7 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
             ConfigStore::Db => {
                 let text = native_api::store::db::export(&cli.data_dir, true)
                     .map_err(|error| anyhow::anyhow!("configuration db: {error}"))?;
-                Ok(honk_config::parser::parse_dae_config(&text)?)
+                Ok(Config::from_json_str(&text)?)
             }
             #[cfg(not(feature = "native-api"))]
             ConfigStore::Db => anyhow::bail!("--store db needs the native-api feature"),
@@ -962,16 +962,16 @@ fn load_operator_config_captured(
 ) -> Result<(Config, Option<configuration::SourceUpdate>), DetailedConfigError> {
     if !path
         .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("dae"))
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
     {
         return load_operator_config(path.to_str().unwrap_or(""), diagnostics)
             .map(|config| (config, None));
     }
     let start = diagnostics.len();
-    let loaded = match Config::from_dae_file_with_sources(
+    let loaded = match Config::from_json_file_with_sources(
         path,
         &std::collections::HashMap::new(),
-        honk_config::parser::SourceLimits::default(),
+        honk_config::sources::SourceLimits::default(),
         diagnostics,
     ) {
         Ok(loaded) => loaded,
@@ -1048,7 +1048,7 @@ async fn prepare_startup_subscriptions(
     let diagnostics = supervisor.take_startup_diagnostics();
     *config = config
         .clone()
-        .assemble(honk_config::parser::resolve_group_filters)
+        .assemble(honk_config::resolve_group_filters)
         .map_err(|error| anyhow::anyhow!("invalid assembled configuration: {error}"))?;
     for group in &config.groups {
         info!(
@@ -2083,7 +2083,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             let mut diagnostics = Vec::new();
             let result = load_operator_config(
-                config_path.to_str().unwrap_or("/etc/honk/config.dae"),
+                config_path.to_str().unwrap_or("/etc/honk/config.json"),
                 &mut diagnostics,
             );
             report_detailed_diagnostics(&diagnostics);
@@ -2740,10 +2740,10 @@ mod startup_lifecycle_tests {
 
     #[test]
     fn startup_load_reports_duplicate_node_identity() {
-        let file = tempfile::Builder::new().suffix(".dae").tempfile().unwrap();
+        let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
         std::fs::write(
             file.path(),
-            "node {\n a: 'socks5://127.0.0.1:1080'\n b: 'socks5://127.0.0.1:1080'\n}\n",
+            r#"{"nodes":[{"name":"a","protocol":"socks5","address":"127.0.0.1","port":1080},{"name":"b","protocol":"socks5","address":"127.0.0.1","port":1080}]}"#,
         )
         .unwrap();
 
@@ -2763,12 +2763,19 @@ mod startup_lifecycle_tests {
         let front = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         front.set_nonblocking(true).unwrap();
         let front_addr = front.local_addr().unwrap();
-        let file = tempfile::Builder::new().suffix(".dae").tempfile().unwrap();
+        let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+        let port = front_addr.port();
+        let ip = front_addr.ip();
         std::fs::write(
             file.path(),
-            format!(
-                "node {{\n front: 'socks5://{front_addr}'\n land: 'socks5://127.0.0.1:1'\n via: front -> land\n}}\n"
-            ),
+            serde_json::json!({
+                "nodes": [
+                    {"name":"front","protocol":"socks5","address":ip.to_string(),"port":port},
+                    {"name":"land","protocol":"socks5","address":"127.0.0.1","port":1},
+                    {"name":"via","protocol":"chain","address":"","port":0,"hops":["front","land"]}
+                ]
+            })
+            .to_string(),
         )
         .unwrap();
         let config = file.path().to_str().unwrap();

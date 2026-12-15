@@ -11,7 +11,7 @@ use honk_ebpf_common::{
 };
 
 fn compile(source: &str) -> (Router, RoutingPushPlan) {
-    let config = honk_config::parser::parse_dae_config(source).unwrap();
+    let config = honk_config::Config::from_json_str(source).unwrap();
     let router = Router::from_config(&config.routing).unwrap();
     let mut plan = RoutingPushPlan::compile(&router, &outbound_ids(), DialMode::Domain).unwrap();
     plan.enable_trace(true);
@@ -39,15 +39,17 @@ fn outcomes(trace: &KernelRouteOutput, expected: &[u32]) {
 #[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]
 fn branch_witness_keeps_port_order_missing_negation_and_consumed_domain_facts() {
     let (router, mut plan) = compile(
-        r#"
-        routing {
-            dip(203.0.113.0/24) && dport(80) -> block(must)
-            sip(198.51.100.0/24) && dport(443) -> block(must)
-            domain(full:hit.test) && dport(443) && !sip(198.51.100.0/24) -> proxy(must)
-            !domain(full:hit.test) && dport(443) && !sip(198.51.100.0/24) -> direct(must)
-            fallback: block
-        }
-        "#,
+        r#"{
+            "routing": {
+                "rules": [
+                    { "name": "r1", "ip": ["203.0.113.0/24"], "port": ["80"], "outbound": "block", "must": true },
+                    { "name": "r2", "source_ip": ["198.51.100.0/24"], "port": ["443"], "outbound": "block", "must": true },
+                    { "name": "r3", "domain": ["full:hit.test"], "port": ["443"], "not": { "source_ip": ["198.51.100.0/24"] }, "outbound": "proxy", "must": true },
+                    { "name": "r4", "not": { "domain": ["full:hit.test"], "source_ip": ["198.51.100.0/24"] }, "port": ["443"], "outbound": "direct", "must": true }
+                ],
+                "default_outbound": "block"
+            }
+        }"#,
     );
     let layout = plan.trace_layout().unwrap();
     assert_eq!(layout.total_values, 15);
@@ -141,16 +143,18 @@ fn branch_witness_keeps_port_order_missing_negation_and_consumed_domain_facts() 
 fn folded_and_unreachable_conditions_have_no_invented_runtime_outcomes() {
     use KernelTraceDisposition::{FoldedFalse, FoldedTrue, Runtime, Unreachable};
     let (_, plan) = compile(
-        r#"
-        routing {
-            l4proto(icmp) -> block
-            !ipversion(9) && dport(8443) -> proxy(must)
-            dport(443) -> block
-            !dscp(invalid) -> direct(must)
-            dport(80) -> block
-            fallback: block
-        }
-        "#,
+        r#"{
+            "routing": {
+                "rules": [
+                    { "name": "r1", "protocol": ["icmp"], "outbound": "block" },
+                    { "name": "r2", "not": { "ip_version": ["9"] }, "port": ["8443"], "outbound": "proxy", "must": true },
+                    { "name": "r3", "port": ["443"], "outbound": "block" },
+                    { "name": "r4", "not": { "dscp": ["invalid"] }, "outbound": "direct", "must": true },
+                    { "name": "r5", "port": ["80"], "outbound": "block" }
+                ],
+                "default_outbound": "block"
+            }
+        }"#,
     );
     let layout = plan.trace_layout().unwrap();
     assert_eq!(
@@ -191,11 +195,23 @@ fn folded_and_unreachable_conditions_have_no_invented_runtime_outcomes() {
 #[test]
 #[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]
 fn evidence_budget_stops_only_evidence_and_disabled_invocations_do_not_leak() {
-    let mut source = String::from("routing {\n");
-    for port in 1000..1129 {
-        source.push_str(&format!("dport({port}) -> proxy(must)\n"));
-    }
-    source.push_str("fallback: block\n}\n");
+    let rules: Vec<_> = (1000..1129)
+        .map(|port| {
+            serde_json::json!({
+                "name": format!("p{port}"),
+                "port": [port.to_string()],
+                "outbound": "proxy",
+                "must": true
+            })
+        })
+        .collect();
+    let source = serde_json::json!({
+        "routing": {
+            "rules": rules,
+            "default_outbound": "block"
+        }
+    })
+    .to_string();
     let (_router, plan) = compile(&source);
     let layout = plan.trace_layout().unwrap();
     assert_eq!(layout.slots.len(), 256);
@@ -207,7 +223,7 @@ fn evidence_budget_stops_only_evidence_and_disabled_invocations_do_not_leak() {
     #[cfg(feature = "native-api")]
     let dictionaries = {
         use crate::observe::flows::kernel::{KernelTraceDictionaries, KernelTraceDictionary};
-        let mut config = honk_config::parser::parse_dae_config(&source).unwrap();
+        let mut config = honk_config::Config::from_json_str(&source).unwrap();
         config.groups.push(honk_config::group::Group {
             name: "proxy".into(),
             ..Default::default()

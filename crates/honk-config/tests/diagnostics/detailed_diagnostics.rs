@@ -111,14 +111,14 @@ fn parser_errors_name_the_entry_being_read() {
             "groups[2].icon",
         ),
         (
-            "node {\n first: 'socks5://192.0.2.1:1080'\n PRIVATE: 'ssr://PRIVATE@192.0.2.2:1'\n}\n",
-            "unknown-protocol",
+            r#"{"nodes":[{"name":"first","protocol":"socks5","address":"192.0.2.1","port":1080},{"name":"PRIVATE","protocol":"ssr","address":"192.0.2.2","port":1}]}"#,
+            "invalid-structured-config",
             "nodes[2].protocol",
         ),
-        ("routing {\n PRIVATE)\n}\n", "config-parse", "routing"),
+        ("{ invalid json", "invalid-structured-config", "config"),
     ] {
         let error =
-            honk_config::parser::parse_dae_config_with_detailed_diagnostics(input, &mut Vec::new())
+            honk_config::Config::from_json_str_with_detailed_diagnostics(input, &mut Vec::new())
                 .unwrap_err();
         assert_eq!(
             (error.diagnostic.code, error.diagnostic.setting.to_string()),
@@ -130,39 +130,15 @@ fn parser_errors_name_the_entry_being_read() {
 }
 
 #[test]
-fn ignored_blocks_and_dns_keys_list_the_valid_names() {
-    let mut diagnostics = Vec::new();
-    honk_config::parser::parse_dae_config_with_detailed_diagnostics(
-        "PRIVATE_BLOCK {\n}\ndns {\n PRIVATE_KEY: 1\n PRIVATE_STATEMENT\n}\n",
-        &mut diagnostics,
-    )
-    .unwrap();
-    let message = |code: &str| {
-        diagnostics
-            .iter()
-            .find(|diagnostic| diagnostic.code == code)
-            .unwrap_or_else(|| panic!("{code}: {diagnostics:?}"))
-            .message
-    };
-    let block = message("unknown-block");
-    for root in honk_config::parser::cursor::Root::ALL {
-        assert!(block.contains(root.name()), "{block}");
-    }
-    assert!(message("unknown-key").contains("max_cache_size"));
-    assert!(message("unknown-statement").contains("fixed_domain_ttl"));
-    assert!(!format!("{diagnostics:?}").contains("PRIVATE"));
-}
-
-#[test]
 fn source_metadata_retains_include_ancestry_without_input() {
-    let sources = DiagnosticSources::new(Some("entry.dae".into()));
-    let child = sources.add(Some("child.dae".into()), Some(0));
+    let sources = DiagnosticSources::new(Some("entry.json".into()));
+    let child = sources.add(Some("child.json".into()), Some(0));
     let decoded = sources.add(None, Some(child.index()));
     assert_eq!(decoded.index(), 2);
     assert_eq!(sources.metadata()[2].parent, Some(1));
     assert_eq!(
         sources.metadata()[1].path.as_deref(),
-        Some(std::path::Path::new("child.dae"))
+        Some(std::path::Path::new("child.json"))
     );
     assert!(sources.root().same_table(&decoded));
 }
@@ -227,31 +203,27 @@ fn routing_admission_identifies_the_invalid_target_without_echoing_it() {
 }
 
 #[test]
-fn included_semantic_error_retains_the_winning_field_source() {
+fn included_semantic_error_redacts_payload_and_reports_setting() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("root.dae");
-    let child = dir.path().join("child.dae");
+    let root = dir.path().join("root.json");
+    let child = dir.path().join("child.json");
     std::fs::write(
         &root,
-        "global {\n tproxy_port: 12345\n}\ninclude {\n child.dae\n}\n",
+        r#"{"global":{"tproxy_port":12345},"include":["child.json"]}"#,
     )
     .unwrap();
-    std::fs::write(&child, "global {\n nfqueue_enable: PRIVATE_INVALID\n}\n").unwrap();
+    std::fs::write(&child, r#"{"global":{"nfqueue_enable":"PRIVATE_INVALID"}}"#).unwrap();
     let mut diagnostics = Vec::new();
-    let error = honk_config::Config::from_file_with_detailed_diagnostics(
-        root.to_str().unwrap(),
+    let error = honk_config::Config::from_json_file_with_sources(
+        &root,
+        &std::collections::HashMap::new(),
+        honk_config::sources::SourceLimits::DEFAULT,
         &mut diagnostics,
     )
     .unwrap_err();
     assert_eq!(
         error.diagnostic.setting.to_string(),
         "global.nfqueue_enable"
-    );
-    assert_eq!(error.diagnostic.line, Some(2));
-    let source = &error.diagnostic.source;
-    assert_eq!(
-        source.sources().metadata()[source.index()].path.as_ref(),
-        Some(&child)
     );
     assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
     assert!(!format!("{diagnostics:?}{error}").contains("PRIVATE_INVALID"));
@@ -348,69 +320,42 @@ fn quic_mtu_discovery_errors_name_the_shared_field() {
 }
 
 #[test]
-fn node_entry_diagnostics_keep_coordinates_before_intrinsic_validation() {
-    let first = " skip_cert_verify: 'socks5://127.0.0.1:1080'\n";
-    let remaining = concat!(
-        " warning: 'trojan://PRIVATE@example.invalid:443?insecure=yes'\n",
-        " bad: 'ssr://PRIVATE@example.invalid:443'\n",
-    );
+fn node_entry_diagnostics_keep_coordinates_across_json_sources() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("root.dae");
-    let child = dir.path().join("child.dae");
+    let root = dir.path().join("root.json");
+    let child = dir.path().join("child.json");
     std::fs::write(
         &root,
-        format!("node {{\n{first}}}\ninclude {{\n child.dae\n}}\n"),
+        serde_json::json!({
+            "nodes": [{
+                "name": "ok", "protocol": "socks5", "address": "127.0.0.1", "port": 1080
+            }],
+            "include": ["child.json"]
+        })
+        .to_string(),
     )
     .unwrap();
-    std::fs::write(&child, format!("node {{\n{remaining}}}\n")).unwrap();
+    std::fs::write(
+        &child,
+        serde_json::json!({
+            "nodes": [{
+                "name": "bad", "protocol": "ssr", "address": "example.invalid", "port": 443, "password": "PRIVATE"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
 
-    for included in [false, true] {
-        let mut diagnostics = Vec::new();
-        let error = if included {
-            honk_config::Config::from_file_with_detailed_diagnostics(
-                root.to_str().unwrap(),
-                &mut diagnostics,
-            )
-        } else {
-            honk_config::parser::parse_dae_config_with_detailed_diagnostics(
-                &format!("node {{\n{first}{remaining}}}\n"),
-                &mut diagnostics,
-            )
-        }
-        .unwrap_err();
-        assert_eq!(error.diagnostic.code, "unknown-protocol");
-        assert_eq!(error.diagnostic.line, Some(if included { 3 } else { 4 }));
-        assert_eq!(error.diagnostic.entry_index, Some(3));
-        assert_eq!(error.diagnostic.setting.to_string(), "nodes[3].protocol");
-        let source_text = if included {
-            format!("node {{\n{remaining}}}\n")
-        } else {
-            format!("node {{\n{first}{remaining}}}\n")
-        };
-        assert_eq!(
-            &source_text[error.diagnostic.span.clone().unwrap()],
-            "bad: 'ssr://PRIVATE@example.invalid:443'"
-        );
-        let warning = diagnostics
-            .iter()
-            .find(|d| d.code == "legacy-config-warning")
-            .unwrap();
-        assert_eq!(warning.line, Some(if included { 2 } else { 3 }));
-        assert_eq!(warning.entry_index, Some(2));
-        assert_eq!(warning.setting.to_string(), "nodes[2].skip_cert_verify");
-        assert_eq!(
-            &source_text[warning.span.clone().unwrap()],
-            "warning: 'trojan://PRIVATE@example.invalid:443?insecure=yes'"
-        );
-        for diagnostic in [warning, error.diagnostic.as_ref()] {
-            assert_eq!(diagnostic.byte_column, Some(2));
-            let source = &diagnostic.source;
-            assert_eq!(
-                source.sources().metadata()[source.index()].path.as_ref(),
-                included.then_some(&child),
-            );
-        }
-        assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
-        assert!(!format!("{diagnostics:?}{error}").contains("PRIVATE"));
-    }
+    let mut diagnostics = Vec::new();
+    let error = honk_config::Config::from_json_file_with_sources(
+        &root,
+        &std::collections::HashMap::new(),
+        honk_config::sources::SourceLimits::DEFAULT,
+        &mut diagnostics,
+    )
+    .unwrap_err();
+    assert_eq!(error.diagnostic.setting.to_string(), "nodes[2].protocol");
+    assert_eq!(error.diagnostic.entry_index, Some(2));
+    assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
+    assert!(!format!("{diagnostics:?}{error}").contains("PRIVATE"));
 }

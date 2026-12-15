@@ -219,8 +219,16 @@ fn node_host_runtime(generation: u64) -> (tempfile::NamedTempFile, Arc<DnsRuntim
          full:bootstrap-alias.example bootstrap-target.example\n",
     )
     .unwrap();
-    let mut dns = honk_config::parser::parse_dae_config(
-        "dns {\n routing {\n  request {\n   subtag(MyAirport) -> providerdoh\n  }\n }\n}\n",
+    let mut dns = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "routing": {
+                    "request": {
+                        "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
+                    }
+                }
+            }
+        }"#,
     )
     .unwrap()
     .dns;

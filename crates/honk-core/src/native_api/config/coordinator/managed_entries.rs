@@ -22,7 +22,7 @@ impl Worker {
             return Err(management::unsupported().with_reason(reason));
         }
         let main = &accepted.update.sources[0];
-        use honk_config::parser::source_edit::{
+        use honk_config::json_edit::{
             append_node_source, append_subscription_source, remove_node_source,
             remove_subscription_source,
         };

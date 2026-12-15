@@ -62,12 +62,12 @@ async fn metadata_defaults_and_anonymous_never_grant_source_authority() {
                     && row["read_only_reason"] == "writes_disabled")
         );
         assert!(!config.to_string().contains(SECRET));
-        let main = source(&config, &fixture.originals["main.dae"]);
+        let main = source(&config, &fixture.originals["main.json"]);
         assert_eq!(fixture.get(&source_path(main)).await, source_content(main));
         let before = disk(fixture.directory.path());
         let refused = error(
             fixture
-                .replace(main, "routing { fallback: block }")
+                .replace(main, r#"{"routing":{"default_outbound":"block"}}"#)
                 .send()
                 .await
                 .unwrap(),
@@ -97,7 +97,7 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
         assert_eq!(row["line_count"], original.lines().count());
         assert_eq!(
             row["kind"],
-            if *name == "main.dae" {
+            if *name == "main.json" {
                 "main"
             } else {
                 "include"
@@ -106,14 +106,19 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
         chrono::DateTime::parse_from_rfc3339(row["loaded_at"].as_str().unwrap()).unwrap();
         let id = row["id"].as_str().unwrap();
         assert!(!id.is_empty() && !id.contains(name));
-        assert_eq!(row["writable"], *name != "auth.dae");
+        assert_eq!(row["writable"], *name != "auth.json");
         assert_eq!(
             row.get("read_only_reason").cloned(),
-            (*name == "auth.dae").then(|| json!("listener_secret_source"))
+            (*name == "auth.json").then(|| json!("listener_secret_source"))
         );
         assert_eq!(row["absolute_path"], fixture.path(name).to_str().unwrap());
-        if *name == "auth.dae" {
-            assert!(row["content"].as_str().unwrap().contains("enabled: true"));
+        if *name == "auth.json" {
+            assert!(
+                row["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("\"enabled\": true")
+            );
             assert!(!row["content"].as_str().unwrap().contains(SECRET));
         } else {
             assert_eq!(row["content"], *original);
@@ -133,7 +138,7 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
                 .headers()
                 .get("etag")
                 .map(|value| value.to_str().unwrap().to_owned()),
-            (*name != "auth.dae").then(|| etag(row)),
+            (*name != "auth.json").then(|| etag(row)),
         );
         assert_eq!(ok(response).await, source_content(row));
     }
@@ -142,8 +147,8 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
     let refused = error(
         fixture
             .replace(
-                source(&config, &fixture.originals["auth.dae"]),
-                "# not authorized\n",
+                source(&config, &fixture.originals["auth.json"]),
+                r#"{"_note":"not authorized"}"#,
             )
             .send()
             .await
@@ -156,11 +161,16 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
         refused["error"]["details"],
         json!({"reason":"listener_secret_source"})
     );
-    let without_auth = fixture.originals["main.dae"].replace(" 'auth.dae'\n", "");
+    let mut main_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    main_val["include"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v != "auth.json");
+    let without_auth = serde_json::to_string_pretty(&main_val).unwrap();
     let refused = error(
         fixture
             .replace(
-                source(&config, &fixture.originals["main.dae"]),
+                source(&config, &fixture.originals["main.json"]),
                 &without_auth,
             )
             .send()
@@ -188,7 +198,7 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
         fixture
             .request(Method::PUT, "/api/v1/config/sources/unknown")
             .header("if-match", etag(&config["sources"][0]))
-            .json(&json!({"content":"# unknown\n"}))
+            .json(&json!({"content":"{}"}))
             .send()
             .await
             .unwrap(),
@@ -198,8 +208,8 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
     .await;
     assert_eq!(disk(fixture.directory.path()), before);
     std::fs::write(
-        fixture.path("editable.dae"),
-        "# External edit, not accepted.\n",
+        fixture.path("editable.json"),
+        "{\"_note\":\"External edit, not accepted.\"}\n",
     )
     .unwrap();
     assert_eq!(fixture.get(CONFIG).await, config);
@@ -207,10 +217,10 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
         fixture
             .get(&source_path(source(
                 &config,
-                &fixture.originals["editable.dae"]
+                &fixture.originals["editable.json"]
             )))
             .await,
-        source_content(source(&config, &fixture.originals["editable.dae"]))
+        source_content(source(&config, &fixture.originals["editable.json"]))
     );
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);
     fixture.shutdown().await;
@@ -219,10 +229,10 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
 #[tokio::test]
 async fn refused_source_writes_name_the_listener_secret_reason() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, files| {
-        files
-            .get_mut("locked.dae")
-            .unwrap()
-            .push_str(&format!("# {SECRET}\n"));
+        files.insert(
+            "locked.json",
+            serde_json::to_string_pretty(&json!({"_note": SECRET})).unwrap(),
+        );
     })
     .await;
     let config = fixture.get(CONFIG).await;
@@ -235,7 +245,7 @@ async fn refused_source_writes_name_the_listener_secret_reason() {
             .unwrap()
             .clone()
     };
-    let (locked, editable) = (row("locked.dae"), row("editable.dae"));
+    let (locked, editable) = (row("locked.json"), row("editable.json"));
     assert_eq!(locked["read_only_reason"], "listener_secret_in_content");
     assert!(editable.get("read_only_reason").is_none());
     let before = disk(fixture.directory.path());
@@ -244,24 +254,19 @@ async fn refused_source_writes_name_the_listener_secret_reason() {
             ["reason"]
             .clone()
     };
-    let refused = fixture
-        .replace(&locked, "# replaced\n")
-        .send()
-        .await
-        .unwrap();
+    let refused = fixture.replace(&locked, "{}\n").send().await.unwrap();
     assert_eq!(reason(refused).await, "listener_secret_in_content");
-    let copied = format!("# {SECRET}\n");
+    let copied = format!("{{\"_note\":\"{SECRET}\"}}\n");
     let refused = fixture.replace(&editable, &copied).send().await.unwrap();
     assert_eq!(reason(refused).await, "listener_secret_in_content");
     // The same declaration again changes no listener setting, and it still carries the secret.
-    let declared = &fixture.originals["auth.dae"];
+    let declared = &fixture.originals["auth.json"];
     let refused = fixture.replace(&editable, declared).send().await.unwrap();
     assert_eq!(reason(refused).await, "listener_secret_source");
     assert_eq!(disk(fixture.directory.path()), before);
-    let mut auth = fixture.originals["auth.dae"].clone();
-    auth.push_str("# Edited on disk since the last reload.\n");
-    std::fs::write(fixture.path("auth.dae"), auth).unwrap();
-    let refused = fixture.replace(&editable, "# edit\n").send().await.unwrap();
+    let auth = format!("{}\n", fixture.originals["auth.json"]);
+    std::fs::write(fixture.path("auth.json"), auth).unwrap();
+    let refused = fixture.replace(&editable, "{}\n").send().await.unwrap();
     assert_eq!(reason(refused).await, "credential_sources_changed");
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);
     fixture.shutdown().await;
@@ -271,10 +276,10 @@ async fn refused_source_writes_name_the_listener_secret_reason() {
 async fn writes_after_the_coordinator_stopped_are_unavailable() {
     let mut fixture = Fixture::new(Access::Admin, false).await;
     let config = fixture.get(CONFIG).await;
-    let editable = source(&config, &fixture.originals["editable.dae"]).clone();
+    let editable = source(&config, &fixture.originals["editable.json"]).clone();
     fixture.coordinator.take().unwrap().shutdown().await;
     let refused = error(
-        fixture.replace(&editable, "# edit\n").send().await.unwrap(),
+        fixture.replace(&editable, "{}\n").send().await.unwrap(),
         StatusCode::FORBIDDEN,
         "permission_denied",
     )
@@ -331,9 +336,9 @@ async fn a_refused_write_logs_its_reason_on_the_request_line() {
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
     let fixture = Fixture::new(Access::Metadata, false).await;
     let config = fixture.get(CONFIG).await;
-    let main = source(&config, &fixture.originals["main.dae"]);
+    let main = source(&config, &fixture.originals["main.json"]);
     error(
-        fixture.replace(main, "# edit\n").send().await.unwrap(),
+        fixture.replace(main, "{}\n").send().await.unwrap(),
         StatusCode::FORBIDDEN,
         "permission_denied",
     )
@@ -359,7 +364,7 @@ async fn a_refused_write_logs_its_reason_on_the_request_line() {
     assert_eq!(*level, tracing::Level::INFO);
     assert_eq!(fields["reason"], "writes_disabled");
     assert_eq!(fields["status"], "403");
-    assert!(!fields.values().any(|value| value.contains("main.dae")));
+    assert!(!fields.values().any(|value| value.contains("main.json")));
     let (level, fields) = lines
         .iter()
         .find(|(_, fields)| fields["status"] == "404")
@@ -381,38 +386,40 @@ async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
     );
     let _dispatch =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
-    // A glob loads the file so that only its own text and path hold the Clash secret.
     let fixture = Fixture::new_custom(Access::Admin, false, |directory, files| {
         std::fs::create_dir(directory.join("extra")).unwrap();
-        files
-            .get_mut("auth.dae")
+        let auth = files.get_mut("auth.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(auth).unwrap();
+        parsed["experimental"]["clash_api"] = json!({"secret": "clash-listener-token"});
+        *auth = serde_json::to_string_pretty(&parsed).unwrap();
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["include"]
+            .as_array_mut()
             .unwrap()
-            .push_str("experimental { clash_api { secret: 'clash-listener-token' } }\n");
-        files
-            .get_mut("main.dae")
-            .unwrap()
-            .push_str("include { 'extra/*.dae' }\n");
+            .push(json!("extra/clash-listener-token.json"));
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
         files.insert(
-            "extra/clash-listener-token.dae",
-            "# clash-listener-token copied here\n".into(),
+            "extra/clash-listener-token.json",
+            r#"{"_note":"clash-listener-token copied here"}"#.into(),
         );
     })
     .await;
     let config = fixture.get(CONFIG).await;
     let collided = source(
         &config,
-        &fixture.originals["extra/clash-listener-token.dae"],
+        &fixture.originals["extra/clash-listener-token.json"],
     );
     assert_eq!(collided["read_only_reason"], "listener_secret_in_content");
-    let auth = source(&config, &fixture.originals["auth.dae"]);
+    let auth = source(&config, &fixture.originals["auth.json"]);
     let expected = vec![
         (
             auth["id"].as_str().unwrap().to_owned(),
-            "auth.dae".to_owned(),
+            "auth.json".to_owned(),
         ),
         (
             collided["id"].as_str().unwrap().to_owned(),
-            "extra/<redacted>.dae".to_owned(),
+            "extra/<redacted>.json".to_owned(),
         ),
     ];
     let warnings = || {
@@ -445,8 +452,11 @@ async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
     fixture
         .reject_reloads
         .store(ReloadBehavior::Degraded as u8, Ordering::SeqCst);
-    let edited = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
-    std::fs::write(fixture.path("main.dae"), edited).unwrap();
+    let edited = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
+    std::fs::write(fixture.path("main.json"), edited).unwrap();
     assert_eq!(reload().await["error"]["code"], "reload_degraded");
     assert_eq!(warnings(), vec![expected; 3].concat());
     fixture.shutdown().await;
@@ -455,15 +465,51 @@ async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
 #[tokio::test]
 async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, files| {
-        let auth = files.get_mut("auth.dae").unwrap();
-        *auth = auth.replace(&format!("secret: '{SECRET}'"),
-            &format!("secret: 'overridden-listener-token'\n secret: '{SECRET}'"));
-        auth.push_str("experimental { clash_api { secret: 'old-clash-token'\n secret: 'clash-listener-token' } }\n# old-clash-token copied here\n");
-        files.get_mut("main.dae").unwrap().push_str("include { 'clash-listener-token.dae' }\n");
-        files.insert("clash-listener-token.dae", "# Ordinary included content.\n".into());
-        files.get_mut("locked.dae").unwrap().push_str(
-            "# overridden-listener-token copied across sources\nnode { ordinary: 'socks5://user:ordinary-password@192.0.2.1:1080' }\n");
-    }).await;
+        files.insert(
+            "auth-prev.json",
+            serde_json::to_string_pretty(&json!({
+                "experimental": {
+                    "native_api": {"secret": "overridden-listener-token"},
+                    "clash_api": {"secret": "old-clash-token"}
+                }
+            }))
+            .unwrap(),
+        );
+        let auth = files.get_mut("auth.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(auth).unwrap();
+        parsed["experimental"]["clash_api"] = json!({"secret": "clash-listener-token"});
+        parsed["_note"] = json!("old-clash-token copied here");
+        *auth = serde_json::to_string_pretty(&parsed).unwrap();
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["include"] = json!([
+            "auth-prev.json",
+            "auth.json",
+            "editable.json",
+            "locked.json",
+            "clash-listener-token.json"
+        ]);
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
+        files.insert(
+            "clash-listener-token.json",
+            "{\"_note\":\"Ordinary included content.\"}\n".into(),
+        );
+        let mut ordinary = honk_config::node::Node::from_share_link(
+            "socks5://user:ordinary-password@192.0.2.1:1080",
+        )
+        .unwrap();
+        ordinary.name = "ordinary".into();
+        ordinary.id = ordinary.derive_id();
+        files.insert(
+            "locked.json",
+            serde_json::to_string_pretty(&json!({
+                "_note": "overridden-listener-token copied across sources",
+                "nodes": [ordinary]
+            }))
+            .unwrap(),
+        );
+    })
+    .await;
     let config = fixture.get(CONFIG).await;
     assert_eq!(config["secrets_redacted"], true);
     let encoded = config.to_string();
@@ -482,7 +528,10 @@ async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
         .unwrap();
     assert_eq!(export.status(), StatusCode::OK);
     let export = export.text().await.unwrap();
-    assert!(export.contains("# <redacted> copied across sources"));
+    assert!(
+        export.contains("<redacted> copied across sources"),
+        "{export}"
+    );
     for secret in [
         SECRET,
         "overridden-listener-token",
@@ -491,21 +540,23 @@ async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
     ] {
         assert!(!export.contains(secret), "listener value exported");
     }
-    let path_only = source(&config, &fixture.originals["clash-listener-token.dae"]);
-    assert_eq!(path_only["content"], "# Ordinary included content.\n");
-    assert_eq!(path_only["path"], "<redacted>.dae");
-    let auth = source(&config, &fixture.originals["auth.dae"]);
+    let path_only = source(&config, &fixture.originals["clash-listener-token.json"]);
+    assert_eq!(
+        path_only["content"],
+        "{\"_note\":\"Ordinary included content.\"}\n"
+    );
+    assert_eq!(path_only["path"], "<redacted>.json");
+    let auth = source(&config, &fixture.originals["auth.json"]);
     assert_eq!(auth["writable"], false);
     assert_eq!(
         auth["content"].as_str().unwrap().lines().count(),
-        fixture.originals["auth.dae"].lines().count()
+        fixture.originals["auth.json"].lines().count()
     );
-    let mixed = source(&config, &fixture.originals["locked.dae"]);
+    let mixed = source(&config, &fixture.originals["locked.json"]);
+    let mixed_content = mixed["content"].as_str().unwrap();
     assert!(
-        mixed["content"]
-            .as_str()
-            .unwrap()
-            .contains("socks5://user:ordinary-password@192.0.2.1:1080")
+        mixed_content.contains("ordinary-password") && mixed_content.contains("192.0.2.1"),
+        "{mixed_content}"
     );
     assert_eq!(mixed["writable"], false);
     fixture.shutdown().await;
@@ -515,10 +566,10 @@ async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
 async fn redaction_flag_is_unknown_in_config_write_bodies() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let config = fixture.get(CONFIG).await;
-    let row = source(&config, &fixture.originals["locked.dae"]);
-    assert_eq!(row["content"], fixture.originals["locked.dae"]);
+    let row = source(&config, &fixture.originals["locked.json"]);
+    assert_eq!(row["content"], fixture.originals["locked.json"]);
     assert_eq!(row["writable"], true);
-    let candidate = "# accepted include without an allowlist\n";
+    let candidate = "{\"_note\":\"accepted include without an allowlist\"}\n";
     error(
         fixture
             .replace(row, candidate)
@@ -532,7 +583,7 @@ async fn redaction_flag_is_unknown_in_config_write_bodies() {
     .await;
     error(
         fixture
-            .replace(row, &"#".repeat(super::super::MAX_CONTENT_BYTES + 1))
+            .replace(row, &"{}".repeat(super::super::MAX_CONTENT_BYTES / 2 + 1))
             .send()
             .await
             .unwrap(),
@@ -544,9 +595,9 @@ async fn redaction_flag_is_unknown_in_config_write_bodies() {
     assert_eq!(fixture.terminal(&admission).await["status"], "succeeded");
     for body in [
         json!({"mode":"syntax", "secrets_redacted":true,
-            "sources":[{"content":"routing { fallback: direct }"}]}),
+            "sources":[{"content":r#"{"routing":{"default_outbound":"direct"}}"#}]}),
         json!({"mode":"syntax",
-            "sources":[{"content":"routing { fallback: direct }", "secrets_redacted":false}]}),
+            "sources":[{"content":r#"{"routing":{"default_outbound":"direct"}}"#, "secrets_redacted":false}]}),
     ] {
         let response = fixture
             .request(Method::POST, "/api/v1/config/validate")
@@ -630,19 +681,25 @@ fn every_secret_bearing_accepted_source_warns_even_when_writes_are_disabled() {
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir(directory.path().join("extra")).unwrap();
-    let entry = directory.path().join("main.dae");
-    std::fs::write(&entry, "include { 'auth.dae'\n 'extra/*.dae' }\n").unwrap();
+    let entry = directory.path().join("main.json");
+    let secret_file = format!("extra/{SECRET}.json");
     std::fs::write(
-        directory.path().join("auth.dae"),
-        format!("experimental {{ native_api {{ secret: '{SECRET}' }} }}\n"),
+        &entry,
+        serde_json::to_string_pretty(&json!({"include": ["auth.json", secret_file]})).unwrap(),
     )
     .unwrap();
     std::fs::write(
-        directory.path().join(format!("extra/{SECRET}.dae")),
-        format!("# {SECRET}\n"),
+        directory.path().join("auth.json"),
+        serde_json::to_string_pretty(&json!({"experimental": {"native_api": {"secret": SECRET}}}))
+            .unwrap(),
     )
     .unwrap();
-    let loaded = Config::from_dae_file_with_sources(
+    std::fs::write(
+        directory.path().join(&secret_file),
+        format!("{{\"_note\":\"{SECRET}\"}}\n"),
+    )
+    .unwrap();
+    let loaded = Config::from_json_file_with_sources(
         &entry,
         &HashMap::new(),
         SourceLimits::DEFAULT,
@@ -664,12 +721,12 @@ fn every_secret_bearing_accepted_source_warns_even_when_writes_are_disabled() {
     let accepted = service.sources.accepted.read().clone().unwrap();
     let expected = [
         (
-            accepted.ids[&directory.path().join("auth.dae")].clone(),
-            "auth.dae",
+            accepted.ids[&directory.path().join("auth.json")].clone(),
+            "auth.json",
         ),
         (
-            accepted.ids[&directory.path().join(format!("extra/{SECRET}.dae"))].clone(),
-            "extra/<redacted>.dae",
+            accepted.ids[&directory.path().join(&secret_file)].clone(),
+            "extra/<redacted>.json",
         ),
     ];
     {

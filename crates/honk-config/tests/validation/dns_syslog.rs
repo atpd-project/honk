@@ -1,4 +1,4 @@
-use honk_config::{Config, parser::parse_dae_config};
+use honk_config::Config;
 
 #[test]
 fn defaults_and_both_address_families_survive_serialization() {
@@ -9,8 +9,8 @@ fn defaults_and_both_address_families_survive_serialization() {
     assert!(defaults.global.syslog_hostname.is_empty());
     assert_eq!(defaults.global.syslog_app_name, "honk");
     for address in ["192.0.2.1:514", "[2001:db8::1]:514"] {
-        let config = parse_dae_config(&format!(
-            "global {{ syslog_dns_enabled: true\n syslog_addr: '{address}' }}"
+        let config = Config::from_json_str(&format!(
+            r#"{{"global":{{"syslog_dns_enabled":true,"syslog_addr":"{address}"}}}}"#
         ))
         .unwrap();
         config.validate().unwrap();
@@ -39,13 +39,13 @@ fn enabled_requires_a_numeric_unicast_address_and_boolean() {
         config.global.syslog_addr = address.into();
         assert!(config.validate().is_err(), "{address}");
     }
-    assert!(parse_dae_config("global { syslog_dns_enabled: perhaps }").is_err());
+    assert!(Config::from_json_str(r#"{"global":{"syslog_dns_enabled":"perhaps"}}"#).is_err());
 }
 
 #[test]
 fn identity_fields_parse_and_validate_without_header_injection() {
-    let config = parse_dae_config(
-        "global { syslog_hostname: 'router.example'\n syslog_app_name: 'dns-audit' }",
+    let config = Config::from_json_str(
+        r#"{"global":{"syslog_hostname":"router.example","syslog_app_name":"dns-audit"}}"#,
     )
     .unwrap();
     config.validate().unwrap();
@@ -95,7 +95,7 @@ fn identity_fields_parse_and_validate_without_header_injection() {
         assert!(config.validate().is_err());
     }
     assert!(
-        parse_dae_config("global { syslog_app_name: 'two apps' }")
+        Config::from_json_str(r#"{"global":{"syslog_app_name":"two apps"}}"#)
             .unwrap()
             .validate()
             .is_err()
@@ -106,21 +106,16 @@ fn identity_fields_parse_and_validate_without_header_injection() {
 fn cee_setting_is_a_boolean_and_defaults_to_plain_json() {
     let defaults = serde_json::to_value(Config::default()).unwrap();
     assert_eq!(defaults["global"]["syslog_cee_enabled"], false);
-    for (raw, expected) in [
-        ("false", false),
-        ("true", true),
-        ("off", false),
-        ("on", true),
-    ] {
-        let config = parse_dae_config(&format!("global {{ syslog_cee_enabled: {raw} }}")).unwrap();
+    for expected in [false, true] {
+        let config = Config::from_json_str(&format!(
+            r#"{{"global":{{"syslog_cee_enabled":{expected}}}}}"#
+        ))
+        .unwrap();
         config.validate().unwrap();
         let encoded = serde_json::to_value(&config).unwrap();
         assert_eq!(encoded["global"]["syslog_cee_enabled"], expected);
         let restored: Config = serde_json::from_value(encoded).unwrap();
         assert_eq!(restored.global, config.global);
-    }
-    for raw in ["perhaps", "null", "''"] {
-        assert!(parse_dae_config(&format!("global {{ syslog_cee_enabled: {raw} }}")).is_err());
     }
     for value in [
         serde_json::json!("false"),
@@ -144,13 +139,6 @@ fn removed_dns_syslog_format_settings_are_rejected_by_presence() {
     let encoded = serde_json::to_value(Config::default()).unwrap();
     for key in keys {
         assert!(encoded["global"].get(key).is_none());
-        for value in ["'private-template-value'", "''", "false", "null"] {
-            let error = parse_dae_config(&format!("global {{ {key}: {value} }}"))
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("fixed JSON schema"), "{key}: {error}");
-            assert!(!error.contains("private-template-value"));
-        }
         for value in [
             serde_json::json!("private-template-value"),
             serde_json::json!(""),

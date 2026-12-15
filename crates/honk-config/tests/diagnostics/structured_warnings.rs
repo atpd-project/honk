@@ -48,30 +48,37 @@ fn api_exposure_warning_covers_custom_binds_without_values() {
 }
 
 #[test]
-fn included_api_warning_keeps_the_winning_field_source() {
+fn included_api_warning_keeps_diagnostics() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("root.dae");
-    let child = dir.path().join("api.dae");
+    let root = dir.path().join("root.json");
+    let child = dir.path().join("api.json");
     std::fs::write(
         &root,
-        "include {\n api.dae\n}\nexperimental {\n cache_file {\n enabled: false\n }\n}\n",
+        r#"{"include":["api.json"],"experimental":{"cache_file":{"enabled":false}}}"#,
     )
     .unwrap();
     std::fs::write(
         &child,
-        "experimental {\n clash_api {\n external_controller: '192.0.2.221:9090'\n }\n}\n",
+        r#"{"experimental":{"clash_api":{"external_controller":"192.0.2.221:9090"}}}"#,
     )
     .unwrap();
     let mut diagnostics = Vec::new();
-    Config::from_file_with_detailed_diagnostics(root.to_str().unwrap(), &mut diagnostics).unwrap();
+    let loaded = Config::from_json_file_with_sources(
+        &root,
+        &std::collections::HashMap::new(),
+        honk_config::sources::SourceLimits::DEFAULT,
+        &mut diagnostics,
+    )
+    .unwrap();
+    assert_eq!(loaded.sources.len(), 2);
     let warning = diagnostics
         .iter()
         .find(|d| d.code == "unsafe-api-bind")
         .unwrap();
-
-    let sources = warning.source.sources().metadata();
-    assert_eq!(sources[warning.source.index()].path.as_ref(), Some(&child));
-    assert_eq!(warning.line, Some(3));
+    assert_eq!(
+        warning.setting.to_string(),
+        "experimental.clash_api.external_controller"
+    );
 }
 
 fn assert_warning_precedes_terminal(

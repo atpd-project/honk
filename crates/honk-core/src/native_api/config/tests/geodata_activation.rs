@@ -3,15 +3,17 @@ use super::*;
 /// Group `proxy` exists in the configuration; the file routes downloads through it.
 fn setup_group(root: &Path, files: &mut HashMap<&'static str, String>) {
     setup_rules(root, files);
-    files
-        .get_mut("editable.dae")
-        .unwrap()
-        .push_str("group {\n proxy { policy: fallback }\n}\n");
-    let auth = files.get_mut("auth.dae").unwrap();
-    *auth = auth.replace(
-        " enabled: true",
-        " geodata_download_detour: 'proxy'\n enabled: true",
+    files.insert(
+        "editable.json",
+        serde_json::to_string_pretty(&json!({
+            "groups": [{"name": "proxy", "policy": "fallback"}]
+        }))
+        .unwrap(),
     );
+    let auth = files.get_mut("auth.json").unwrap();
+    let mut parsed: Value = serde_json::from_str(auth).unwrap();
+    parsed["experimental"]["native_api"]["geodata_download_detour"] = json!("proxy");
+    *auth = serde_json::to_string_pretty(&parsed).unwrap();
 }
 
 #[tokio::test]
@@ -156,12 +158,10 @@ async fn an_update_follows_a_reload_over_an_externally_edited_dependency() {
     let hosts = fixture.path("hosts.rules");
     std::fs::write(&hosts, "full:alias.test 192.0.2.1\n").unwrap();
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = format!(
-        "{}dns {{\n use_host: '{}'\n}}\n",
-        fixture.originals["main.dae"],
-        hosts.display()
-    );
+    let main = source(&before, &fixture.originals["main.json"]);
+    let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    candidate_val["dns"] = json!({"use_host": [hosts.display().to_string()]});
+    let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let write = accepted(fixture.replace(main, &candidate).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&write).await["status"], "succeeded");
     let written = fixture.get(CONFIG).await;
@@ -194,8 +194,10 @@ async fn a_reload_keeps_runtime_admission_when_a_geo_asset_cannot_be_captured() 
     })
     .await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = format!("{}# Capture dependencies.\n", fixture.originals["main.dae"]);
+    let main = source(&before, &fixture.originals["main.json"]);
+    let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    candidate_val["_note"] = json!("Capture dependencies.");
+    let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let write = accepted(fixture.replace(main, &candidate).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&write).await["status"], "succeeded");
     let asset = fixture.path("state/geosite.dat");

@@ -5,11 +5,12 @@ async fn validation_is_offline_readonly_and_distinguishes_syntax_from_full_admis
     let fixture = Fixture::new(Access::Admin, false).await;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let candidate = format!(
-        "{}subscription {{ private: 'http://{}/private-candidate-token' }}\n",
-        fixture.originals["main.dae"],
-        listener.local_addr().unwrap()
-    );
+    let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    candidate_val["subscriptions"] = json!([{
+        "name": "private",
+        "url": format!("http://{}/private-candidate-token", listener.local_addr().unwrap())
+    }]);
+    let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let before = fixture.get(CONFIG).await;
     let before_disk = disk(fixture.directory.path());
     for (mode, content, valid) in [
@@ -17,8 +18,8 @@ async fn validation_is_offline_readonly_and_distinguishes_syntax_from_full_admis
         // Full admission of a subscription that was never fetched passes with a
         // warning and, above all, without fetching it.
         ("full", candidate.as_str(), true),
-        ("full", fixture.originals["main.dae"].as_str(), true),
-        ("syntax", "routing {\n", false),
+        ("full", fixture.originals["main.json"].as_str(), true),
+        ("syntax", "{\"routing\": ", false),
     ] {
         let result = ok(fixture.validate(mode, content).send().await.unwrap()).await;
         assert_eq!(result["valid"], valid);
@@ -54,11 +55,16 @@ async fn validation_is_offline_readonly_and_distinguishes_syntax_from_full_admis
 #[tokio::test]
 async fn full_validation_applies_include_overrides_before_semantic_admission() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, sources| {
-        sources.insert("editable.dae", "global { nfqueue_enable: false }\n".into());
+        sources.insert(
+            "editable.json",
+            r#"{"global":{"nfqueue_enable":false}}"#.into(),
+        );
     })
     .await;
-    let candidate =
-        fixture.originals["main.dae"].replace("nfqueue_enable: false", "nfqueue_enable: invalid");
+    let candidate = fixture.originals["main.json"].replace(
+        "\"nfqueue_enable\": false",
+        "\"nfqueue_enable\": \"invalid\"",
+    );
     let syntax = ok(fixture.validate("syntax", &candidate).send().await.unwrap()).await;
     assert_eq!(syntax["valid"], false);
     let full = ok(fixture.validate("full", &candidate).send().await.unwrap()).await;
@@ -77,7 +83,7 @@ async fn full_validation_applies_include_overrides_before_semantic_admission() {
 async fn full_validation_checks_unused_structure_without_applying_unused_settings() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let baseline = ok(fixture
-        .validate("full", &fixture.originals["main.dae"])
+        .validate("full", &fixture.originals["main.json"])
         .send()
         .await
         .unwrap())
@@ -85,24 +91,23 @@ async fn full_validation_checks_unused_structure_without_applying_unused_setting
     let request = |content| {
         fixture.request(Method::POST, VALIDATE).json(&json!({
             "mode":"full","sources":[
-                {"id":"main","path":"main.dae","content":fixture.originals["main.dae"]},
-                {"id":"unused","path":"unused.dae","content":content}
+                {"id":"main","path":"main.json","content":fixture.originals["main.json"]},
+                {"id":"unused","path":"unused.json","content":content}
             ]
         }))
     };
-    let unused =
-        "global { nfqueue_enable: invalid }\nunknown {}\ninclude { '/not-opened/private.dae' }\n";
+    let unused = r#"{"global":{"nfqueue_enable":"invalid"},"unknown":{}}"#;
     let valid = ok(request(unused).send().await.unwrap()).await;
     assert_eq!(valid["valid"], true, "{valid}");
     assert_eq!(valid["diagnostics"], baseline["diagnostics"]);
     for malformed in [
-        "global {",
-        "include { nested.dae {} }",
-        "dns {\n use_host: 'unterminated\n}\n",
+        "{\"global\": ",
+        "{\"include\":[\"../nested.json\"]}",
+        "\"not-an-object\"",
     ] {
         let invalid = ok(request(malformed).send().await.unwrap()).await;
         assert_eq!(invalid["valid"], false);
-        diagnostics(&invalid["diagnostics"], "unused", "nested.dae");
+        diagnostics(&invalid["diagnostics"], "unused", "nested.json");
     }
     fixture.shutdown().await;
 }
@@ -112,18 +117,21 @@ async fn full_validation_counts_unused_sources_with_every_host_materialization()
     let fixture = Fixture::new(Access::Admin, false).await;
     std::fs::write(fixture.path("hosts.rules"), "full:alias.test 192.0.2.1\n").unwrap();
     let candidate = |count| {
-        let hosts = (0..count)
+        let hosts: Vec<_> = (0..count)
             .map(|index| {
                 format!(
-                    " use_host: '{}/{}hosts.rules'\n",
+                    "{}/{}hosts.rules",
                     fixture.directory.path().display(),
                     "./".repeat(index)
                 )
             })
-            .collect::<String>();
-        format!(
-            "global {{ nfqueue_enable: false }}\nrouting {{ fallback: direct }}\ndns {{\n{hosts}}}\n"
-        )
+            .collect();
+        json!({
+            "global": {"nfqueue_enable": false},
+            "routing": {"default_outbound": "direct"},
+            "dns": {"use_host": hosts}
+        })
+        .to_string()
     };
     let full = candidate(31);
     let without_unused = ok(fixture.validate("full", &full).send().await.unwrap()).await;
@@ -131,8 +139,8 @@ async fn full_validation_counts_unused_sources_with_every_host_materialization()
     let request = |content| {
         fixture.request(Method::POST, VALIDATE).json(&json!({
             "mode":"full","sources":[
-                {"id":"main","path":"main.dae","content":content},
-                {"id":"unused","path":"unused.dae","content":"# unused\n"}
+                {"id":"main","path":"main.json","content":content},
+                {"id":"unused","path":"unused.json","content":"{}\n"}
             ]
         }))
     };
@@ -154,7 +162,7 @@ async fn validation_ids_and_display_paths_cannot_expand_file_authority() {
     let before_disk = disk(fixture.directory.path());
     for sources in [
         json!([{"id":"same","content":""},{"id":"same","content":""}]),
-        json!([{"id":"a","path":"main.dae","content":""},{"id":"b","path":"main.dae","content":""}]),
+        json!([{"id":"a","path":"main.json","content":""},{"id":"b","path":"main.json","content":""}]),
         json!([{"id":"../private","content":""}]),
     ] {
         error(
@@ -170,18 +178,18 @@ async fn validation_ids_and_display_paths_cannot_expand_file_authority() {
         .await;
     }
     for (entry, path) in [
-        ("main.dae", "../outside.dae"),
-        ("main.dae", "/tmp/outside.dae"),
-        ("main.dae", "notes.txt"),
-        ("editable.dae", "locked.dae"),
+        ("main.json", "../outside.json"),
+        ("main.json", "/tmp/outside.json"),
+        ("main.json", "notes.txt"),
+        ("editable.json", "locked.json"),
     ] {
         error(
             fixture
                 .request(Method::POST, VALIDATE)
                 .json(&json!({
                     "mode":"full","sources":[
-                        {"id":"main","path":entry,"content":fixture.originals["main.dae"]},
-                        {"id":"outside","path":path,"content":"# no authority\n"}
+                        {"id":"main","path":entry,"content":fixture.originals["main.json"]},
+                        {"id":"outside","path":path,"content":"{}\n"}
                     ]
                 }))
                 .send()
@@ -193,7 +201,7 @@ async fn validation_ids_and_display_paths_cannot_expand_file_authority() {
         .await;
     }
     let syntax = ok(fixture.request(Method::POST, VALIDATE).json(&json!({
-        "mode":"syntax","sources":[{"id":"label","path":"../not-opened.dae","content":"routing { fallback: direct }"}]
+        "mode":"syntax","sources":[{"id":"label","path":"../not-opened.json","content":r#"{"routing":{"default_outbound":"direct"}}"#}]
     })).send().await.unwrap()).await;
     assert_eq!(syntax["valid"], true);
     // Returned entry-relative paths can be echoed without expanding file authority.
@@ -216,10 +224,10 @@ async fn validation_ids_and_display_paths_cannot_expand_file_authority() {
     .await;
     assert_eq!(echoed["valid"], true);
     let outside = tempfile::tempdir().unwrap();
-    let outside_path = outside.path().join("outside.dae");
-    std::fs::write(&outside_path, "routing { fallback: block }").unwrap();
-    let escaping = fixture.originals["main.dae"]
-        .replace("'locked.dae'", &format!("'{}'", outside_path.display()));
+    let outside_path = outside.path().join("outside.json");
+    std::fs::write(&outside_path, r#"{"routing":{"default_outbound":"block"}}"#).unwrap();
+    let escaping =
+        fixture.originals["main.json"].replace("locked.json", outside_path.to_str().unwrap());
     let result = ok(fixture.validate("full", &escaping).send().await.unwrap()).await;
     assert_eq!(result["valid"], false);
     diagnostics(
@@ -279,8 +287,8 @@ async fn failed_reload_reports_the_diagnostics_of_the_file_on_disk() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
     std::fs::write(
-        fixture.path("locked.dae"),
-        "group {\n  broken {\n    policy: honk\n  }\n}\n",
+        fixture.path("locked.json"),
+        "{\n  \"groups\": [\n    broken\n  ]\n}\n",
     )
     .unwrap();
     let operation = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
@@ -291,11 +299,11 @@ async fn failed_reload_reports_the_diagnostics_of_the_file_on_disk() {
     assert_eq!(error["message"], "Configuration validation failed");
     let rows = error["details"]["diagnostics"].as_array().unwrap();
     let row = rows.iter().find(|row| row["level"] == "error").unwrap();
-    assert_eq!(row["code"], "unsupported-policy", "{row}");
+    assert_eq!(row["code"], "invalid-json-syntax", "{row}");
     assert_eq!(row["line"], 3, "{row}");
     assert_eq!(
         row["source_id"],
-        source(&before, &fixture.originals["locked.dae"])["id"],
+        source(&before, &fixture.originals["locked.json"])["id"],
         "{row}"
     );
     assert!(!error.to_string().contains(SECRET));
@@ -308,12 +316,25 @@ async fn failed_reload_reports_the_diagnostics_of_the_file_on_disk() {
 #[tokio::test]
 async fn failed_reload_keeps_the_error_rows_when_warnings_overflow_details() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let ignored: String = (0..20)
-        .map(|index| format!("ignored{index} {{\n}}\n"))
+    let nodes: Vec<_> = (0..20)
+        .map(|index| {
+            json!({
+                "name": format!("warn-{index}"),
+                "protocol": "socks5",
+                "address": "127.0.0.1:1080",
+                "host": "127.0.0.1",
+                "port": 1080,
+                "sni": "example.com"
+            })
+        })
         .collect();
     std::fs::write(
-        fixture.path("locked.dae"),
-        format!("{ignored}group {{\n  broken {{\n    policy: honk\n  }}\n}}\n"),
+        fixture.path("locked.json"),
+        serde_json::to_string_pretty(&json!({
+            "nodes": nodes,
+            "groups": [{"name": "broken", "policy": "honk"}]
+        }))
+        .unwrap(),
     )
     .unwrap();
     let operation = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
@@ -322,7 +343,11 @@ async fn failed_reload_keeps_the_error_rows_when_warnings_overflow_details() {
         .as_array()
         .unwrap_or_else(|| panic!("{terminal}"));
     assert!(rows.iter().all(|row| row["level"] == "error"), "{rows:?}");
-    assert!(rows.iter().any(|row| row["code"] == "unsupported-policy"));
+    assert!(
+        rows.iter()
+            .any(|row| row["code"] == "invalid-structured-config"),
+        "{rows:?}"
+    );
     fixture.assert_last_reload(&terminal).await;
     fixture.shutdown().await;
 }

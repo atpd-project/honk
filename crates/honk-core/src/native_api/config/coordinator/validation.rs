@@ -1,5 +1,5 @@
 use super::*;
-use honk_config::parser::{check_dae_source, parse_dae_sources};
+use honk_config::sources::{check_json_source, parse_json_sources};
 
 impl Worker {
     pub(super) async fn validate(&self, request: ValidationRequest) -> Result<Value, ApiError> {
@@ -24,26 +24,26 @@ impl Worker {
             let mut documents=Vec::new();let mut ids=HashMap::new();
             for (index,source) in request.sources.iter().enumerate(){
                 let path=source.path.as_deref();
-                let resolved=if request.mode=="syntax" {PathBuf::from(path.map(str::to_owned).unwrap_or_else(||format!("source-{}.dae",index+1)))}
+                let resolved=if request.mode=="syntax" {PathBuf::from(path.map(str::to_owned).unwrap_or_else(||format!("source-{}.json",index+1)))}
                     else if index==0 {
                         if let Some(path)=path {let supplied=store.resolve(path)?;if supplied!=entry{return Err(invalid());}}
                         entry.clone()
                     }else if let Some(path)=path { store.resolve(path)? }
                     else if let Some(path)=source.id.as_ref().and_then(|id|accepted.as_ref()?.ids.iter().find(|(_,value)|*value==id).map(|(path,_)|path.clone())) { path }
-                    else { entry.parent().ok_or_else(invalid)?.join(format!("source-{}.dae",index+1)) };
+                    else { entry.parent().ok_or_else(invalid)?.join(format!("source-{}.json",index+1)) };
                 if ids.insert(resolved.clone(),source.id.clone().unwrap_or_else(||format!("source-{}",index+1))).is_some(){return Err(invalid());}
                 documents.push((resolved,Arc::<str>::from(source.content.as_str())));
             }
             let mut diagnostics=Vec::new();
             let mut initial_sources=Vec::new();
-            let result=if request.mode=="syntax" {parse_dae_sources(&documents,SourceLimits::DEFAULT,&mut diagnostics)}
+            let result=if request.mode=="syntax" {parse_json_sources(&documents,SourceLimits::DEFAULT,&mut diagnostics)}
                 else {(||{
                     let overlay=documents.iter().cloned().collect();
                     let loaded=store.load(&overlay,&mut diagnostics)?;
                     initial_sources=loaded.sources.clone();
                     for (path,content) in &documents {
                         if !loaded.sources.iter().any(|source|source.path==*path) {
-                            check_dae_source(path,content)?;
+                            check_json_source(path,content)?;
                         }
                     }
                     let validated=offline::validate_for_coordinator(loaded,store.dependency_root(),&active,&data_dir,SourceLimits::DEFAULT,&mut diagnostics,&deferred,None,&documents)?;

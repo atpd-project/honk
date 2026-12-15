@@ -3,16 +3,21 @@
 use super::*;
 
 const SOURCES: &str = "/api/v1/config/sources";
-const NEW: &str = "config.d/proxies.dae";
-const CONTENT: &str = "# Added through the API.\n";
+const NEW: &str = "config.d/proxies.json";
+const CONTENT: &str = "{}\n";
 
-/// Adds `include { 'config.d/*.dae' }` and the directory it names, in either tree.
+/// Adds `"config.d/*.json"` to `include` and the directory it names, in either tree.
 fn with_include(root: &Path, originals: &mut HashMap<&'static str, String>) {
     for tree in ["", "etc"] {
         std::fs::create_dir_all(root.join(tree).join("config.d")).unwrap();
     }
-    let main = originals.get_mut("main.dae").unwrap();
-    *main = main.replace("'locked.dae'\n", "'locked.dae'\n 'config.d/*.dae'\n");
+    let main = originals.get_mut("main.json").unwrap();
+    let mut parsed: Value = serde_json::from_str(main).unwrap();
+    parsed["include"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("config.d/*.json"));
+    *main = serde_json::to_string_pretty(&parsed).unwrap();
 }
 
 impl Fixture {
@@ -64,7 +69,11 @@ async fn created_source_is_loaded_listed_and_never_overwritten() {
     assert_eq!(source(&config, CONTENT)["path"], NEW);
 
     let before = disk(fixture.directory.path());
-    let response = fixture.create(NEW, "# Other.\n").send().await.unwrap();
+    let response = fixture
+        .create(NEW, "{\"_note\":\"other\"}\n")
+        .send()
+        .await
+        .unwrap();
     error(response, StatusCode::CONFLICT, "state_conflict").await;
     assert_eq!(disk(fixture.directory.path()), before);
     fixture.shutdown().await;
@@ -81,22 +90,22 @@ async fn refused_creations_write_nothing() {
     .await;
     let before = disk(fixture.directory.path());
     for path in [
-        "../x.dae",
-        "config.d/../x.dae",
-        "/etc/x.dae",
-        "config.d//x.dae",
-        "./config.d/x.dae",
+        "../x.json",
+        "config.d/../x.json",
+        "/etc/x.json",
+        "config.d//x.json",
+        "./config.d/x.json",
         "config.d/x.txt",
-        ".dae",
-        "config.d/x\u{1}.dae",
-        "config.d/out/x.dae",
+        ".json",
+        "config.d/x\u{1}.json",
+        "config.d/out/x.json",
     ] {
         let response = fixture.create(path, CONTENT).send().await.unwrap();
         error(response, StatusCode::BAD_REQUEST, "invalid_request").await;
     }
-    let main = source(&fixture.get(CONFIG).await, &fixture.originals["main.dae"])["id"].clone();
+    let main = source(&fixture.get(CONFIG).await, &fixture.originals["main.json"])["id"].clone();
 
-    let response = fixture.create("extra.dae", CONTENT).send().await.unwrap();
+    let response = fixture.create("extra.json", CONTENT).send().await.unwrap();
     let body = error(
         response,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -108,7 +117,7 @@ async fn refused_creations_write_nothing() {
     assert_eq!(rows[0]["source_id"], main);
     assert!(rows[0]["line"].is_null());
 
-    let response = fixture.create(NEW, "routing {\n").send().await.unwrap();
+    let response = fixture.create(NEW, "{\"routing\":\n").send().await.unwrap();
     let body = error(
         response,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -124,13 +133,16 @@ async fn refused_creations_write_nothing() {
     );
 
     let response = fixture
-        .create(NEW, &format!("# {SECRET}\n"))
+        .create(NEW, &format!("{{\"_note\":\"{SECRET}\"}}\n"))
         .send()
         .await
         .unwrap();
     error(response, StatusCode::FORBIDDEN, "permission_denied").await;
     let response = fixture
-        .create(NEW, "experimental { native_api { enabled: false } }\n")
+        .create(
+            NEW,
+            "{\"experimental\":{\"native_api\":{\"enabled\":false}}}\n",
+        )
         .send()
         .await
         .unwrap();
@@ -187,7 +199,7 @@ async fn failed_activation_keeps_the_created_file() {
     fixture
         .reject_reloads
         .store(ReloadBehavior::Degraded as u8, Ordering::SeqCst);
-    let other = "config.d/other.dae";
+    let other = "config.d/other.json";
     let operation = accepted(fixture.create(other, CONTENT).send().await.unwrap()).await;
     let failed = fixture.terminal(&operation).await;
     assert_eq!(failed["status"], "failed");
@@ -202,10 +214,15 @@ async fn failed_activation_keeps_the_created_file() {
 async fn creation_is_allowed_when_the_main_source_holds_the_api_secret() {
     let fixture = Fixture::new_custom(Access::Admin, false, |root, files| {
         with_include(root, files);
-        let auth = files.remove("auth.dae").unwrap();
-        let main = files.get_mut("main.dae").unwrap();
-        *main = main.replace(" 'auth.dae'\n", "");
-        main.push_str(&auth);
+        let auth: Value = serde_json::from_str(&files.remove("auth.json").unwrap()).unwrap();
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["include"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v != "auth.json");
+        parsed["experimental"] = auth["experimental"].clone();
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let capabilities = fixture.get("/api/v1/capabilities").await;

@@ -8,21 +8,25 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
         ROUTING_INPUT_ALLOW_DIRECT_FINALITY,
     };
 
-    let independent = r#"
-        routing {
-            domain(full:folded.test) && l4proto(icmp) -> block
-            dip(203.0.113.0/24) -> block
-            dip(192.0.2.0/24) -> direct(mark: 0x281)
-            domain(full:late.test) -> proxy
-            fallback: block
+    let independent = r#"{
+        "routing": {
+            "rules": [
+                { "name": "r1", "domain": ["full:folded.test"], "protocol": ["icmp"], "outbound": "block" },
+                { "name": "r2", "ip": ["203.0.113.0/24"], "outbound": "block" },
+                { "name": "r3", "ip": ["192.0.2.0/24"], "outbound": "direct", "mark": 641 },
+                { "name": "r4", "domain": ["full:late.test"], "outbound": "proxy" }
+            ],
+            "default_outbound": "block"
         }
-    "#;
-    let negated = r#"
-        routing {
-            !domain(full:late.test) && dip(192.0.2.0/24) -> direct(mark: 0x285)
-            fallback: block
+    }"#;
+    let negated = r#"{
+        "routing": {
+            "rules": [
+                { "name": "r1", "not": { "domain": ["full:late.test"] }, "ip": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
+            ],
+            "default_outbound": "block"
         }
-    "#;
+    }"#;
     let cases = [
         (
             independent,
@@ -46,13 +50,15 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
             decision(0xfd, 0x281, false, 1, 2),
         ),
         (
-            r#"
-            routing {
-                domain(full:late.test) -> proxy
-                dip(192.0.2.0/24) -> direct(mark: 0x285)
-                fallback: block
-            }
-            "#,
+            r#"{
+                "routing": {
+                    "rules": [
+                        { "name": "r1", "domain": ["full:late.test"], "outbound": "proxy" },
+                        { "name": "r2", "ip": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
+                    ],
+                    "default_outbound": "block"
+                }
+            }"#,
             true,
             false,
             8443,
@@ -61,12 +67,15 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
         (negated, true, false, 8443, decision(0, 0x285, false, 0, 0)),
         (negated, true, true, 8443, decision(0, 0x285, false, 1, 0)),
         (
-            r#"
-            routing {
-                domain(full:late.test) && l4proto(icmp) -> block
-                fallback: direct(mark: 0x28f)
-            }
-            "#,
+            r#"{
+                "routing": {
+                    "rules": [
+                        { "name": "r1", "domain": ["full:late.test"], "protocol": ["icmp"], "outbound": "block" }
+                    ],
+                    "default_outbound": "direct",
+                    "default_mark": 655
+                }
+            }"#,
             true,
             false,
             8443,
@@ -83,7 +92,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
 
     for (mode, trace) in [(DialMode::Domain, false), (DialMode::DomainPlusPlus, true)] {
         for (source, rule_mode, known_empty, port, expected) in cases {
-            let config = honk_config::parser::parse_dae_config(source).unwrap();
+            let config = honk_config::Config::from_json_str(source).unwrap();
             let router = Router::from_config(&config.routing).unwrap();
             let mut plan = RoutingPushPlan::compile(&router, &outbound_ids(), mode).unwrap();
             plan.enable_trace(trace);

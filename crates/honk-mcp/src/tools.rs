@@ -174,13 +174,13 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "validate_config",
-        description: "Dry-run validate a .dae configuration string against the target honk core without applying it.",
+        description: "Dry-run validate a JSON configuration string against the target honk core without applying it.",
         mutating: false,
         schema: || {
             let mut props = Map::new();
             props.insert(
                 "content".into(),
-                json!({ "type": "string", "description": "Full .dae configuration text to validate." }),
+                json!({ "type": "string", "description": "Full JSON configuration text to validate." }),
             );
             with_device(props, &["content"])
         },

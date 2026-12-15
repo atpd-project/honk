@@ -1,11 +1,12 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 
-use honk_config::parser::{SourceLimits, parse_dae_sources};
+use honk_config::sources::{SourceLimits, parse_json_sources};
 
 use super::*;
 
-const MAIN: &str = "global { log_level: info }\nexperimental { native_api { enabled: true } }\n";
+const MAIN: &str =
+    "{\"global\":{\"log_level\":\"info\"},\"experimental\":{\"native_api\":{\"enabled\":true}}}\n";
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -18,7 +19,7 @@ fn fixture() -> Fixture {
     let data_dir = directory.path().join("data");
     fs::create_dir(&data_dir).unwrap();
     Fixture {
-        entry: directory.path().join("etc/config.dae"),
+        entry: directory.path().join("etc/config.json"),
         data_dir,
         _directory: directory,
     }
@@ -32,7 +33,7 @@ fn db_path(fixture: &Fixture) -> PathBuf {
 }
 
 fn sources(entry: &Path, content: &str) -> Vec<SourceSnapshot> {
-    parse_dae_sources(
+    parse_json_sources(
         &[(entry.to_path_buf(), Arc::from(content))],
         SourceLimits::default(),
         &mut Vec::new(),
@@ -73,7 +74,7 @@ fn an_open_db_keeps_the_entry_of_its_active_revision() {
 
     let reopened = initialized(&fixture);
     drop(reopened);
-    let store = DbStore::open_in(&fixture.data_dir, Path::new("/elsewhere/other.dae")).unwrap();
+    let store = DbStore::open_in(&fixture.data_dir, Path::new("/elsewhere/other.json")).unwrap();
     assert_eq!(store.entry(), fixture.entry);
     let loaded = store.load(&HashMap::new(), &mut Vec::new()).unwrap();
     assert_eq!(loaded.config.experimental.native_api.secret, "native-token");
@@ -86,21 +87,23 @@ fn source_labels_resolve_lexically_inside_the_root() {
     let store = DbStore::open_in(&fixture.data_dir, &fixture.entry).unwrap();
     let root = fixture.entry.parent().unwrap();
     assert_eq!(
-        store.resolve("conf.d/a.dae").unwrap(),
-        root.join("conf.d/a.dae")
+        store.resolve("conf.d/a.json").unwrap(),
+        root.join("conf.d/a.json")
     );
     assert_eq!(
-        store.resolve(root.join("b.dae").to_str().unwrap()).unwrap(),
-        root.join("b.dae")
+        store
+            .resolve(root.join("b.json").to_str().unwrap())
+            .unwrap(),
+        root.join("b.json")
     );
     assert_eq!(
-        store.resolve("conf.d/./a.dae").unwrap(),
-        root.join("conf.d/a.dae")
+        store.resolve("conf.d/./a.json").unwrap(),
+        root.join("conf.d/a.json")
     );
     for label in [
-        "../escape.dae",
-        "/other/c.dae",
-        "conf.d/../a.dae",
+        "../escape.json",
+        "/other/c.json",
+        "conf.d/../a.json",
         "notes.txt",
         "",
     ] {
@@ -112,8 +115,8 @@ fn source_labels_resolve_lexically_inside_the_root() {
 fn promote_on_a_moved_head_conflicts() {
     let fixture = fixture();
     let store = initialized(&fixture);
-    let first = write(&store, "global { log_level: debug }\n");
-    let second = write(&store, "global { log_level: warn }\n");
+    let first = write(&store, "{\"global\":{\"log_level\":\"debug\"}}\n");
+    let second = write(&store, "{\"global\":{\"log_level\":\"warn\"}}\n");
     assert_eq!(store.promote(first), Ok(2));
     assert_eq!(store.promote(second), Err(WriteError::Conflict));
     assert_eq!(store.head(), Ok(Some(2)));
@@ -121,8 +124,8 @@ fn promote_on_a_moved_head_conflicts() {
     let fixture = self::fixture();
     let store = initialized(&fixture);
     let pin = store.pin(store.entry()).unwrap();
-    assert_eq!(store.promote(write(&store, "global {}\n")), Ok(2));
-    let content = "global { log_level: error }\n";
+    assert_eq!(store.promote(write(&store, "{\"global\":{}}\n")), Ok(2));
+    let content = "{\"global\":{\"log_level\":\"error\"}}\n";
     let candidate = sources(store.entry(), content);
     assert_eq!(
         store
@@ -144,10 +147,13 @@ fn candidates_with_listener_secrets_are_not_recorded() {
             .err()
     };
     assert_eq!(
-        refused("experimental { native_api { secret: 'leaked' } }\n"),
+        refused("{\"experimental\":{\"native_api\":{\"secret\":\"leaked\"}}}\n"),
         Some(WriteError::SecretSource)
     );
-    assert_eq!(refused("# native-token\n"), Some(WriteError::SecretContent));
+    assert_eq!(
+        refused("{\"_note\":\"native-token\"}\n"),
+        Some(WriteError::SecretContent)
+    );
 }
 
 #[test]
@@ -158,7 +164,7 @@ fn retention_keeps_fifty_revisions_and_the_active_one() {
         let number = store
             .promote(write(
                 &store,
-                &format!("global {{ tproxy_port: {} }}\n", 20000 + index),
+                &format!("{{\"global\":{{\"tproxy_port\":{}}}}}\n", 20000 + index),
             ))
             .unwrap();
         assert_eq!(number, index + 2);
@@ -186,14 +192,14 @@ fn retention_keeps_fifty_revisions_and_the_active_one() {
 fn cli_export_restores_secrets_into_a_new_private_file() {
     let fixture = fixture();
     let store = initialized(&fixture);
-    let out = fixture.data_dir.join("export.dae");
+    let out = fixture.data_dir.join("export.json");
     export_to(&fixture.data_dir, &out, true).unwrap();
     assert_eq!(
         fs::symlink_metadata(&out).unwrap().permissions().mode() & 0o777,
         0o600
     );
     let text = fs::read_to_string(&out).unwrap();
-    let exported = honk_config::parser::parse_dae_config(&text).unwrap();
+    let exported = Config::from_json_str(&text).unwrap();
     exported.validate().unwrap();
     assert_eq!(exported.experimental.native_api.secret, "native-token");
     assert_eq!(
@@ -201,10 +207,10 @@ fn cli_export_restores_secrets_into_a_new_private_file() {
         store.load(&HashMap::new(), &mut Vec::new()).unwrap().config
     );
 
-    let bare = fixture.data_dir.join("bare.dae");
+    let bare = fixture.data_dir.join("bare.json");
     export_to(&fixture.data_dir, &bare, false).unwrap();
     let text = fs::read_to_string(&bare).unwrap();
-    assert!(text.starts_with("# listener secrets omitted\n"));
+    assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok());
     assert!(!text.contains("native-token"));
 
     fs::write(&out, "kept").unwrap();
@@ -222,13 +228,13 @@ fn cli_export_restores_secrets_into_a_new_private_file() {
 
 #[test]
 fn export_syncs_the_current_directory_for_a_bare_filename() {
-    assert_eq!(publication_dir(Path::new("exported.dae")), Path::new("."));
+    assert_eq!(publication_dir(Path::new("exported.json")), Path::new("."));
     assert_eq!(
-        publication_dir(Path::new("out/exported.dae")),
+        publication_dir(Path::new("out/exported.json")),
         Path::new("out")
     );
     assert_eq!(
-        publication_dir(Path::new("/tmp/exported.dae")),
+        publication_dir(Path::new("/tmp/exported.json")),
         Path::new("/tmp")
     );
 }
@@ -238,7 +244,7 @@ fn head_cache_and_existence_follow_promote() {
     let fixture = fixture();
     let store = initialized(&fixture);
     assert_eq!(store.cached_head(), Some((1, None)));
-    let pending = write(&store, "global { log_level: debug }\n");
+    let pending = write(&store, "{\"global\":{\"log_level\":\"debug\"}}\n");
     assert_eq!(store.promote(pending), Ok(2));
     assert_eq!(store.cached_head(), Some((2, Some(1))));
     assert_eq!(store.revision_exists(1), Ok(true));
@@ -249,11 +255,17 @@ fn head_cache_and_existence_follow_promote() {
 fn retention_counts_the_stored_json() {
     let fixture = fixture();
     let store = initialized(&fixture);
-    // 4.5 MiB of source, 9 MiB once JSON escapes every quote.
-    let quoted = format!("global {{}}\n# {}\n", "\"".repeat(4608 * 1024));
+    // ~4.5 MiB of source, ~9 MiB once JSON escapes every backslash and quote.
+    let quoted = format!(
+        "{{\"global\":{{}},\"_pad\":\"{}\"}}\n",
+        "\\\"".repeat(2304 * 1024)
+    );
     assert_eq!(store.promote(write(&store, &quoted)), Ok(2));
     for (number, lose_reply) in [(3, false), (4, true)] {
-        let again = format!("{quoted}# revision {number}\n");
+        let again = format!(
+            "{{\"global\":{{}},\"_rev\":{number},\"_pad\":\"{}\"}}\n",
+            "\\\"".repeat(2304 * 1024)
+        );
         store.lose_commit_reply.store(lose_reply, Ordering::Release);
         assert_eq!(store.promote(write(&store, &again)), Ok(number));
         assert!(!store.blocked());
@@ -269,8 +281,11 @@ fn retention_counts_the_stored_json() {
         );
     }
 
-    // 3 MiB of control characters stores as 18 MiB of `\u0001` escapes.
-    let content = format!("global {{}}\n# {}\n", "\u{1}".repeat(3 * 1024 * 1024));
+    // Just under 8 MiB of `\"` escapes expands past 16 MiB when stored as a JSON string.
+    let content = format!(
+        "{{\"global\":{{}},\"_pad\":\"{}\"}}\n",
+        "\\\"".repeat(4_194_280)
+    );
     let pin = store.pin(store.entry()).unwrap();
     let candidate = sources(store.entry(), &content);
     assert_eq!(
@@ -289,7 +304,7 @@ fn export_reads_the_db_with_and_without_a_daemon_connection() {
     let open = export(&fixture.data_dir, false).unwrap();
     drop(store);
     assert_eq!(export(&fixture.data_dir, false).unwrap(), open);
-    assert!(open.contains("log_level: info"));
+    assert!(open.contains("\"log_level\": \"info\""));
 }
 
 /// A copy of `fixture`'s db as a crash leaves it in the middle of a
@@ -329,7 +344,7 @@ fn a_hot_rollback_journal_is_rolled_back_by_open_and_by_export() {
     drop(initialized(&fixture));
     let exported = hot_journal_copy(&fixture);
     let text = export(exported.path(), false).unwrap();
-    assert!(text.contains("log_level: info"));
+    assert!(text.contains("\"log_level\": \"info\""));
 
     let opened = hot_journal_copy(&fixture);
     let state = StateDb::open(opened.path()).unwrap();
@@ -360,7 +375,7 @@ fn export_closing_last_leaves_the_wal_in_place() {
     assert!(
         export(copy.path(), false)
             .unwrap()
-            .contains("log_level: info")
+            .contains("\"log_level\": \"info\"")
     );
     assert_eq!(fs::read(state.join("honk.db-wal")).unwrap(), wal);
 }

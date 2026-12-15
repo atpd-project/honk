@@ -389,18 +389,18 @@ mod tests {
 
     #[test]
     fn android_datapath_rejects_unsupported_routing_semantics() {
-        let valid = honk_config::parser::parse_dae_config(
-            "global { wan_interface: auto\n lan_interface: ap0 } routing { fallback: direct }",
+        let valid = honk_config::Config::from_json_str(
+            r#"{"global":{"wan_interface":["auto"],"lan_interface":["ap0"]},"routing":{"default_outbound":"direct"}}"#,
         )
         .unwrap();
         validate_android_datapath_config(&valid, true).unwrap();
         for source in [
-            "routing { pname(app) -> direct\n fallback: direct }",
-            "routing { !pname(app) -> direct\n fallback: direct }",
-            "routing { fallback: direct(mark: 0x42) }",
-            "routing { dip(1.1.1.1) -> direct(mark: 0x42)\n fallback: direct }",
+            r#"{"routing":{"rules":[{"process_name":["app"],"outbound":"direct"}],"default_outbound":"direct"}}"#,
+            r#"{"routing":{"rules":[{"not":{"process_name":["app"]},"outbound":"direct"}],"default_outbound":"direct"}}"#,
+            r#"{"routing":{"default_outbound":"direct","default_mark":66}}"#,
+            r#"{"routing":{"rules":[{"ip":["1.1.1.1"],"outbound":"direct","mark":66}],"default_outbound":"direct"}}"#,
         ] {
-            let config = honk_config::parser::parse_dae_config(source).unwrap();
+            let config = honk_config::Config::from_json_str(source).unwrap();
             assert!(
                 validate_android_datapath_config(&config, true).is_err(),
                 "{source}"

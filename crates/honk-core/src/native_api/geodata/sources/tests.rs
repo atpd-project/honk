@@ -710,8 +710,18 @@ fn checksum_verification_is_on_until_a_patch_turns_it_off() {
 
 #[test]
 fn the_assets_block_seeds_the_stored_sources_at_startup() {
-    let config = honk_config::parser::parse_dae_config(
-        "group {\n proxy { policy: min_moving_avg }\n}\nassets {\n route: proxy\n geodata {\n  geosite: 'https://assets.example/geosite.dat'\n  geoip: 'https://assets.example/geoip.dat'\n }\n}",
+    let config = Config::from_json_str(
+        &serde_json::json!({
+            "groups": [{"name": "proxy", "policy": "urltest"}],
+            "experimental": {
+                "native_api": {
+                    "geosite_download_url": "https://assets.example/geosite.dat",
+                    "geoip_download_url": "https://assets.example/geoip.dat",
+                    "geodata_download_detour": "proxy"
+                }
+            }
+        })
+        .to_string(),
     )
     .unwrap();
     let directory = tempfile::tempdir().unwrap();
@@ -735,8 +745,16 @@ fn the_assets_block_seeds_the_stored_sources_at_startup() {
         .apply(named(json!({"download": {"route": "routing"}})))
         .unwrap();
     drop(sources);
-    let config = honk_config::parser::parse_dae_config(
-        "assets {\n route: routing\n geodata {\n  geosite: 'https://assets.example/geosite.dat'\n  route: direct\n }\n}",
+    let config = Config::from_json_str(
+        &serde_json::json!({
+            "experimental": {
+                "native_api": {
+                    "geosite_download_url": "https://assets.example/geosite.dat",
+                    "geodata_download_detour": "direct"
+                }
+            }
+        })
+        .to_string(),
     )
     .unwrap();
     let sources = Sources::open(

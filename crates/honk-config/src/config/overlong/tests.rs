@@ -1,8 +1,8 @@
 use uuid::Uuid;
 
 use crate::Config;
+use crate::group_filter::resolve_group_filters;
 use crate::node::Node;
-use crate::parser::{parse_dae_config, resolve_group_filters};
 
 // Build the same canonical nodes and members as runtime admission. Restore
 // the exits afterward so the length checker can see invalid routes too.
@@ -123,9 +123,14 @@ const PLAIN: [&str; 6] = ["a", "b", "c", "d", "twin", "twin"];
 const UNIQUE: [&str; 4] = ["a", "b", "c", "d"];
 
 fn random_config(rng: &mut Rng) -> String {
-    let mut nodes = String::new();
+    let mut nodes = Vec::new();
     for (index, name) in PLAIN.iter().enumerate() {
-        nodes.push_str(&format!(" {name}: 'socks5://127.0.0.1:{}'\n", 1000 + index));
+        nodes.push(serde_json::json!({
+            "name": name,
+            "protocol": "socks5",
+            "address": "127.0.0.1",
+            "port": 1000 + index,
+        }));
     }
     let mut chains = Vec::new();
     for _ in 0..rng.below(4) {
@@ -141,42 +146,71 @@ fn random_config(rng: &mut Rng) -> String {
         .map(|name| name.to_string())
         .chain(chains.into_iter().enumerate().map(|(index, hops)| {
             let name = format!("chain{index}");
-            nodes.push_str(&format!(" {name}: {}\n", hops.join(" -> ")));
+            nodes.push(serde_json::json!({
+                "name": name,
+                "protocol": "chain",
+                "address": "",
+                "port": 0,
+                "hops": hops,
+            }));
             name
         }))
         .collect();
-    let groups = 1 + rng.below(6);
-    let mut text = String::new();
-    for group in 0..groups {
-        text.push_str(&format!(" g{group} {{\n"));
-        let mut filtered = false;
+    let groups_count = 1 + rng.below(6);
+    let mut groups = Vec::new();
+    for group in 0..groups_count {
+        let mut filters = Vec::new();
+        let mut subgroups = Vec::new();
         for _ in 0..rng.below(3) {
-            text.push_str(&format!(
-                "  filter: name({})\n",
-                leaves[rng.below(leaves.len())]
-            ));
-            filtered = true;
+            filters.push(format!("name({})", leaves[rng.below(leaves.len())]));
         }
         for _ in 0..rng.below(3) {
-            text.push_str(&format!("  filter: group(g{})\n", rng.below(groups)));
-            filtered = true;
+            subgroups.push(format!("g{}", rng.below(groups_count)));
         }
-        if !filtered {
-            text.push_str("  filter: name(nothing)\n");
+        if filters.is_empty() && subgroups.is_empty() {
+            filters.push("name(nothing)".to_string());
         }
+        let mut entry = serde_json::json!({
+            "name": format!("g{group}"),
+            "filters": filters,
+            "groups": subgroups,
+        });
+        let obj = entry.as_object_mut().unwrap();
         match rng.below(6) {
-            0 => text.push_str("  final: direct\n"),
-            1 => text.push_str("  final: block\n"),
-            2 => text.push_str(&format!("  final: {}\n", leaves[rng.below(leaves.len())])),
-            3 => text.push_str(&format!("  final: g{}\n", rng.below(groups))),
+            0 => {
+                obj.insert("final_outbound".into(), "direct".into());
+            }
+            1 => {
+                obj.insert("final_outbound".into(), "block".into());
+            }
+            2 => {
+                obj.insert(
+                    "final_outbound".into(),
+                    leaves[rng.below(leaves.len())].clone().into(),
+                );
+            }
+            3 => {
+                obj.insert(
+                    "final_outbound".into(),
+                    format!("g{}", rng.below(groups_count)).into(),
+                );
+            }
             _ => {}
         }
         if rng.chance(60) {
-            text.push_str(&format!("  exit: {}\n", UNIQUE[rng.below(UNIQUE.len())]));
+            obj.insert(
+                "exit".into(),
+                UNIQUE[rng.below(UNIQUE.len())].to_string().into(),
+            );
         }
-        text.push_str(" }\n");
+        groups.push(entry);
     }
-    format!("node {{\n{nodes}}}\ngroup {{\n{text}}}\nrouting {{\n fallback: direct\n}}\n")
+    serde_json::json!({
+        "nodes": nodes,
+        "groups": groups,
+        "routing": { "default_outbound": "direct" },
+    })
+    .to_string()
 }
 
 #[test]
@@ -185,7 +219,8 @@ fn route_length_validation_matches_the_walk_at_selection_reach() {
     let (mut overlong, mut within) = (0, 0);
     for case in 0..4000 {
         let text = random_config(&mut rng);
-        let partial = parse_dae_config(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
+        let partial =
+            Config::from_json_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
         let config = bind_members(partial);
         let expected = oracle(&config);
         assert_eq!(
@@ -205,31 +240,45 @@ fn route_length_validation_matches_the_walk_at_selection_reach() {
 }
 
 fn two_level(exits: [&str; 9], leaf_group: usize) -> Config {
-    let groups: String = (0..9)
+    let groups: Vec<_> = (0..9)
         .map(|level| {
-            let nested = match level < 8 {
-                true => format!("  filter: group(g{})\n", level + 1),
-                false => String::new(),
-            };
-            let member = match level == leaf_group {
-                true => "  filter: name(m)\n",
-                false => "",
-            };
-            let exit = match exits[level] {
-                "" => String::new(),
-                exit => format!("  exit: {exit}\n"),
-            };
-            let filler = match nested.is_empty() && member.is_empty() {
-                true => "  filter: name(nothing)\n",
-                false => "",
-            };
-            format!(" g{level} {{\n{nested}{member}{exit}{filler} }}\n")
+            let mut subgroups = Vec::new();
+            let mut filters = Vec::new();
+            if level < 8 {
+                subgroups.push(format!("g{}", level + 1));
+            }
+            if level == leaf_group {
+                filters.push("name(m)".to_string());
+            }
+            if subgroups.is_empty() && filters.is_empty() {
+                filters.push("name(nothing)".to_string());
+            }
+            let mut obj = serde_json::json!({
+                "name": format!("g{level}"),
+                "filters": filters,
+                "groups": subgroups,
+            });
+            if !exits[level].is_empty() {
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert("exit".into(), exits[level].into());
+            }
+            obj
         })
         .collect();
-    parse_dae_config(&format!(
-        "node {{\n m: 'socks5://127.0.0.1:1000'\n x: 'socks5://127.0.0.1:1001'\n y: 'socks5://127.0.0.1:1002'\n}}\ngroup {{\n{groups}}}\nrouting {{\n fallback: direct\n}}\n"
-    ))
-    .unwrap()
+    let text = serde_json::json!({
+        "nodes": [
+            {"name":"m","protocol":"socks5","address":"127.0.0.1","port":1000},
+            {"name":"x","protocol":"socks5","address":"127.0.0.1","port":1001},
+            {"name":"y","protocol":"socks5","address":"127.0.0.1","port":1002}
+        ],
+        "groups": groups,
+        "routing": {"default_outbound": "direct"}
+    })
+    .to_string();
+    let mut cfg = Config::from_json_str(&text).unwrap();
+    resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+    cfg
 }
 
 #[test]
@@ -246,14 +295,37 @@ fn validation_and_selection_cut_at_the_same_depth() {
 #[test]
 fn a_final_names_the_first_declared_namesake_everywhere() {
     let config = |long_first: bool| {
-        let (first, second) = match long_first {
-            true => ("a -> b -> c -> d", "'socks5://127.0.0.1:1005'"),
-            false => ("'socks5://127.0.0.1:1005'", "a -> b -> c -> d"),
+        let chain = serde_json::json!({
+            "name": "twin", "protocol": "chain", "address": "", "port": 0, "hops": ["a", "b", "c", "d"]
+        });
+        let single = serde_json::json!({
+            "name": "twin", "protocol": "socks5", "address": "127.0.0.1", "port": 1005
+        });
+        let (first, second) = if long_first {
+            (chain, single)
+        } else {
+            (single, chain)
         };
-        parse_dae_config(&format!(
-            "node {{\n a: 'socks5://127.0.0.1:1000'\n b: 'socks5://127.0.0.1:1001'\n c: 'socks5://127.0.0.1:1002'\n d: 'socks5://127.0.0.1:1003'\n x: 'socks5://127.0.0.1:1004'\n twin: {first}\n twin: {second}\n}}\ngroup {{\n g {{\n  filter: name(a)\n  final: twin\n  exit: x\n }}\n}}\nrouting {{\n fallback: direct\n}}\n"
-        ))
-        .unwrap()
+        let text = serde_json::json!({
+            "nodes": [
+                {"name":"a","protocol":"socks5","address":"127.0.0.1","port":1000},
+                {"name":"b","protocol":"socks5","address":"127.0.0.1","port":1001},
+                {"name":"c","protocol":"socks5","address":"127.0.0.1","port":1002},
+                {"name":"d","protocol":"socks5","address":"127.0.0.1","port":1003},
+                {"name":"x","protocol":"socks5","address":"127.0.0.1","port":1004},
+                first,
+                second
+            ],
+            "groups": [{
+                "name": "g",
+                "filters": ["name(a)"],
+                "final_outbound": "twin",
+                "exit": "x"
+            }],
+            "routing": {"default_outbound": "direct"}
+        })
+        .to_string();
+        Config::from_json_str(&text).unwrap()
     };
     assert_eq!(bind_members(config(true)).overlong_group_route(), Some(0));
     // Selection dials the first namesake, so the later one no longer counts.
@@ -265,9 +337,20 @@ fn a_cycle_through_exit_groups_counts_each_group_once() {
     // Followed to the depth limit, g0 -> g1 -> g0 -> ... would put m behind
     // x-y-x-y-x; selection enters each group once per path, so the longest
     // route is m-x-y, from g1.
-    let config = parse_dae_config(
-        "node {\n m: 'socks5://127.0.0.1:1000'\n x: 'socks5://127.0.0.1:1001'\n y: 'socks5://127.0.0.1:1002'\n}\ngroup {\n g0 {\n  filter: name(m)\n  filter: group(g1)\n  exit: x\n }\n g1 {\n  filter: group(g0)\n  exit: y\n }\n}\nrouting {\n fallback: direct\n}\n",
-    )
-    .unwrap();
+    let text = serde_json::json!({
+        "nodes": [
+            {"name":"m","protocol":"socks5","address":"127.0.0.1","port":1000},
+            {"name":"x","protocol":"socks5","address":"127.0.0.1","port":1001},
+            {"name":"y","protocol":"socks5","address":"127.0.0.1","port":1002}
+        ],
+        "groups": [
+            {"name": "g0", "filters": ["name(m)"], "groups": ["g1"], "exit": "x"},
+            {"name": "g1", "groups": ["g0"], "exit": "y"}
+        ],
+        "routing": {"default_outbound": "direct"}
+    })
+    .to_string();
+    let mut config = Config::from_json_str(&text).unwrap();
+    resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
     assert_eq!(config.overlong_group_route(), None);
 }

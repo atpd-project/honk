@@ -11,8 +11,8 @@ async fn startup_binds_multiple_partial_chains_after_cached_provider_restore() {
         .store_content(&provider.subscription, BODY.into())
         .await
         .unwrap();
-    let mut config = honk_config::parser::parse_dae_config(
-        "node {\n via: front -> land\n reverse: land -> front\n front: 'socks5://127.0.0.1:1080'\n}\n group { pool { filter: name(via) } }",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{"nodes":[{"name":"via","protocol":"chain","address":"","port":0,"hops":["front","land"]},{"name":"reverse","protocol":"chain","address":"","port":0,"hops":["land","front"]},{"name":"front","protocol":"socks5","address":"127.0.0.1:1080","host":"127.0.0.1","port":1080}],"groups":[{"name":"pool","filters":["name(via)"]}],"routing":{"default_outbound":"direct"}}"#,
     )
     .unwrap();
     config.subscriptions.push(provider.subscription.clone());
@@ -31,7 +31,7 @@ async fn startup_binds_multiple_partial_chains_after_cached_provider_restore() {
     );
 
     let config = config
-        .assemble(honk_config::parser::resolve_group_filters)
+        .assemble(honk_config::group::resolve_group_filters)
         .unwrap();
     assert_eq!(node_names(&config), ["via", "reverse", "front", "land"]);
     let [via, reverse, front, land] = config.nodes.as_slice() else {

@@ -36,8 +36,8 @@ pub(super) struct ProviderCreate {
 }
 
 impl ProviderCreate {
-    pub(super) fn options(&self) -> honk_config::parser::source_edit::SubscriptionOptions<'_> {
-        honk_config::parser::source_edit::SubscriptionOptions {
+    pub(super) fn options(&self) -> honk_config::json_edit::SubscriptionOptions<'_> {
+        honk_config::json_edit::SubscriptionOptions {
             update_interval: self.update_interval,
             user_agent: self.user_agent.as_deref(),
             cache: self.cache,

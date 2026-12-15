@@ -15,8 +15,11 @@ async fn managed_provider_stays_unfetched_until_explicit_refresh_and_deletes_its
     let fixture = Fixture::new(Access::Admin, false).await;
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(
-        fixture.path("editable.dae"),
-        "group { provider-only { filter: subtag(managed-provider) } }\n",
+        fixture.path("editable.json"),
+        serde_json::to_string_pretty(&json!({
+            "groups": [{"name": "provider-only", "filters": ["subtag(managed-provider)"]}]
+        }))
+        .unwrap(),
     )
     .unwrap();
     reload(&fixture).await;
@@ -58,7 +61,7 @@ async fn managed_provider_stays_unfetched_until_explicit_refresh_and_deletes_its
     assert_ne!(after["revision"], before["revision"]);
     assert_ne!(after["generation_id"], before["generation_id"]);
     assert!(
-        std::fs::read_to_string(fixture.path("main.dae"))
+        std::fs::read_to_string(fixture.path("main.json"))
             .unwrap()
             .contains(&url)
     );
@@ -114,10 +117,9 @@ async fn managed_provider_stays_unfetched_until_explicit_refresh_and_deletes_its
         .iter()
         .find(|source| source["kind"] == "main")
         .unwrap();
-    let text = format!(
-        "{}# unrelated source edit\n",
-        main["content"].as_str().unwrap()
-    );
+    let mut parsed: Value = serde_json::from_str(main["content"].as_str().unwrap()).unwrap();
+    parsed["_note"] = json!("unrelated source edit");
+    let text = serde_json::to_string_pretty(&parsed).unwrap();
     let operation = accepted(fixture.replace(main, &text).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
     assert_eq!(
@@ -188,7 +190,7 @@ async fn managed_provider_stays_unfetched_until_explicit_refresh_and_deletes_its
     );
     assert_eq!(fixture.get("/api/v1/groups").await[0]["member_count"], 0);
     assert!(
-        !std::fs::read_to_string(fixture.path("main.dae"))
+        !std::fs::read_to_string(fixture.path("main.json"))
             .unwrap()
             .contains(&url)
     );
@@ -222,8 +224,11 @@ async fn managed_provider_aliases_cannot_transfer_existing_runtime_identity() {
     )
     .await;
     std::fs::write(
-        fixture.path("locked.dae"),
-        format!("subscription {{ included: '{url}' }}\n"),
+        fixture.path("locked.json"),
+        serde_json::to_string_pretty(&json!({
+            "subscriptions": [{"name": "included", "url": url}]
+        }))
+        .unwrap(),
     )
     .unwrap();
     reload(&fixture).await;
@@ -318,30 +323,23 @@ async fn managed_provider_options_are_advertised_validated_and_written() {
             );
         }
     }
-    // Printable ASCII passes validation, but no dae quote can hold both quote characters.
-    let unquotable = fixture
-        .request(Method::POST, PROVIDERS)
-        .json(&json!({
-            "name": "optioned",
-            "kind": "subscription",
-            "url": "https://example.test/sub",
-            "user_agent": "PRIVATE'\"agent"
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unquotable.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let body: Value = unquotable.json().await.unwrap();
-    assert_eq!(
-        rejected(&body),
-        json!({"resource":"/providers","fields":["name","url","user_agent"]})
-    );
-    assert!(!body.to_string().contains("PRIVATE"), "{body}");
-    assert!(
-        !std::fs::read_to_string(fixture.path("main.dae"))
-            .unwrap()
-            .contains("optioned")
-    );
+    // JSON strings hold both quote characters cleanly via escaping.
+    let quoted_ua = created(
+        fixture
+            .request(Method::POST, PROVIDERS)
+            .json(&json!({
+                "name": "quoted-ua",
+                "kind": "subscription",
+                "url": "https://example.test/quoted",
+                "user_agent": "PRIVATE'\"agent"
+            }))
+            .send()
+            .await
+            .unwrap(),
+        "providers",
+    )
+    .await;
+    assert_eq!(quoted_ua["name"], "quoted-ua");
     created(
         fixture
             .request(Method::POST, PROVIDERS)
@@ -358,18 +356,28 @@ async fn managed_provider_options_are_advertised_validated_and_written() {
         "providers",
     )
     .await;
-    let main = std::fs::read_to_string(fixture.path("main.dae")).unwrap();
+    let main: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture.path("main.json")).unwrap()).unwrap();
+    let subs = main["subscriptions"].as_array().unwrap();
     assert!(
-        main.contains(
-            "    optioned: 'https://example.test/sub' {\n        ua: 'clash.meta'\n        interval: 3600s\n    }\n"
-        ),
+        subs.iter().any(|sub| {
+            sub["name"] == "optioned"
+                && sub["url"] == "https://example.test/sub"
+                && sub["user_agent"] == "clash.meta"
+                && sub["update_interval"] == 3600
+        }),
+        "{main}"
+    );
+    assert!(
+        subs.iter()
+            .any(|sub| { sub["name"] == "quoted-ua" && sub["user_agent"] == "PRIVATE'\"agent" }),
         "{main}"
     );
     fixture.shutdown().await;
 }
 
 #[tokio::test]
-async fn managed_provider_names_outside_bare_tags_are_written_quoted() {
+async fn managed_provider_names_outside_bare_tags_are_written_as_json_strings() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let longest = "机".repeat(64);
     for (name, url) in [
@@ -387,8 +395,17 @@ async fn managed_provider_names_outside_bare_tags_are_written_quoted() {
         )
         .await;
         assert_eq!(provider["name"], name);
-        let main = std::fs::read_to_string(fixture.path("main.dae")).unwrap();
-        assert!(main.contains(&format!("    '{name}': '{url}'\n")), "{main}");
+        let main: Value =
+            serde_json::from_str(&std::fs::read_to_string(fixture.path("main.json")).unwrap())
+                .unwrap();
+        assert!(
+            main["subscriptions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|sub| sub["name"] == name && sub["url"] == url),
+            "{main}"
+        );
         let path = format!("{PROVIDERS}/{}", provider["id"].as_str().unwrap());
         assert_eq!(fixture.get(&path).await["name"], name);
         reload(&fixture).await;
@@ -400,9 +417,16 @@ async fn managed_provider_names_outside_bare_tags_are_written_quoted() {
 #[tokio::test]
 async fn managed_provider_options_follow_assets_subscription_defaults() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, originals| {
-        originals.get_mut("main.dae").unwrap().push_str(
-            "assets {\n subscription {\n  ua: 'clash.meta'\n  interval: 3600s\n  cache: false\n }\n}\n",
-        );
+        let main = originals.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["assets"] = json!({
+            "subscription": {
+                "ua": "clash.meta",
+                "interval": 3600,
+                "cache": false
+            }
+        });
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let capabilities = fixture.get("/api/v1/capabilities").await;
@@ -426,9 +450,14 @@ async fn managed_provider_options_follow_assets_subscription_defaults() {
         "providers",
     )
     .await;
-    let main = std::fs::read_to_string(fixture.path("main.dae")).unwrap();
+    let main: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture.path("main.json")).unwrap()).unwrap();
     assert!(
-        main.contains("    daily: 'https://example.test/sub' {\n        interval: 86400s\n    }\n"),
+        main["subscriptions"].as_array().unwrap().iter().any(|sub| {
+            sub["name"] == "daily"
+                && sub["url"] == "https://example.test/sub"
+                && sub["update_interval"] == 86400
+        }),
         "{main}"
     );
     fixture.shutdown().await;

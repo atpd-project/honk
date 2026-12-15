@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use honk_config::parser::{SourceLimits, SourceSnapshot};
+use honk_config::sources::{SourceLimits, SourceSnapshot};
 use parking_lot::{Mutex, RwLock};
 
 use super::digest;
@@ -53,7 +53,7 @@ pub(crate) struct Accepted {
     config_key: String,
     pub(crate) generation: u64,
     pub(crate) group_sources: HashMap<String, usize>,
-    pub(crate) rule_sources: honk_config::parser::source_edit::RuleSourceIndex,
+    pub(crate) rule_sources: honk_config::json_edit::RuleSourceIndex,
     pub(crate) accepted_at: SystemTime,
 }
 
@@ -123,7 +123,7 @@ impl AcceptedSources {
             };
         }
         let Ok((group_sources, rule_sources)) =
-            honk_config::parser::source_edit::source_indices(&update.sources)
+            honk_config::json_edit::source_indices(&update.sources)
         else {
             return PreparedAcceptance {
                 expected,
@@ -236,9 +236,9 @@ mod tests {
     fn prepared_sources_cannot_overwrite_a_newer_runtime_publication() {
         let service = AcceptedSources::default();
         let load = |content: &str| {
-            let loaded = honk_config::parser::parse_dae_sources(
+            let loaded = honk_config::sources::parse_json_sources(
                 &[(
-                    PathBuf::from("/private/config.dae"),
+                    PathBuf::from("/private/config.json"),
                     Arc::<str>::from(content),
                 )],
                 SourceLimits::DEFAULT,
@@ -251,10 +251,10 @@ mod tests {
                 geo_sources: None,
             }
         };
-        let original = load("routing { fallback: direct }\n");
+        let original = load(r#"{"routing":{"default_outbound":"direct"}}"#);
         assert!(service.accept(service.prepare_accept(&original), 7));
         service.generation_committed("old-runtime", 7);
-        let candidate = load("# new source bytes\nrouting { fallback: direct }\n");
+        let candidate = load(r#"{ "routing": { "default_outbound": "direct" } }"#);
         let prepared = service.prepare_accept(&candidate);
         service.generation_committed("new-runtime", 8);
         let current = service.accepted.read().clone().unwrap();

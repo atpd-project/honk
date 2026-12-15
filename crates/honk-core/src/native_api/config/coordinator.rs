@@ -16,7 +16,7 @@ use super::*;
 use crate::configuration::{Activation, ActivationRequest};
 use crate::control::{ControlCommand, LogFiles, StartupDowngrades};
 use crate::subscription::SubscriptionSupervisorHandle;
-use honk_config::parser::LoadedConfig;
+use honk_config::sources::LoadedConfig;
 use tokio::sync::watch;
 use validation::{config_error, not_included};
 
@@ -507,7 +507,7 @@ impl Worker {
             return Err(super::super::groups::read_only().with_reason(reason));
         }
         let changes = patch.changes()?;
-        let content = honk_config::parser::source_edit::edit_group_source(
+        let content = honk_config::json_edit::edit_group_source(
             &accepted.update.sources[index],
             &patch.name,
             &changes,

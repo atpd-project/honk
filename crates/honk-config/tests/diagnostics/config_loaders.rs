@@ -187,10 +187,7 @@ fn rewriting_a_structured_config_keeps_unset_group_options_unset() {
 }
 
 #[test]
-fn legacy_cache_file_keys_warn_in_dae_and_structured_input() {
-    let dae = "experimental { cache_file { enabled: true\n path: 'cache.db' }\n cache_file { cache_id: 'gw' } }\n";
-    let mut diagnostics = Vec::new();
-    honk_config::parser::parse_dae_config_with_detailed_diagnostics(dae, &mut diagnostics).unwrap();
+fn legacy_cache_file_keys_warn_in_structured_input() {
     let warned = |diagnostics: &[honk_config::diagnostic::DetailedDiagnostic]| {
         diagnostics
             .iter()
@@ -198,13 +195,6 @@ fn legacy_cache_file_keys_warn_in_dae_and_structured_input() {
             .map(|d| d.setting.to_string())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        warned(&diagnostics),
-        [
-            "experimental.cache_file.path",
-            "experimental.cache_file.cache_id"
-        ]
-    );
 
     let file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
     std::fs::write(

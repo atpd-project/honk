@@ -650,17 +650,19 @@ fn four_mode_golden_policies() {
 #[test]
 #[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]
 fn empty_scalar_predicates_preserve_rule_reachability() {
-    let config = honk_config::parser::parse_dae_config(
-        r#"
-        routing {
-            l4proto(icmp) -> block
-            !ipversion(9) && dport(8443) -> proxy(must)
-            dport(443) -> block
-            !dscp(invalid) -> direct(must)
-            dport(80) -> block
-            fallback: block
-        }
-        "#,
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "routing": {
+                "rules": [
+                    { "name": "r1", "protocol": ["icmp"], "outbound": "block" },
+                    { "name": "r2", "not": { "ip_version": ["9"] }, "port": ["8443"], "outbound": "proxy", "must": true },
+                    { "name": "r3", "port": ["443"], "outbound": "block" },
+                    { "name": "r4", "not": { "dscp": ["invalid"] }, "outbound": "direct", "must": true },
+                    { "name": "r5", "port": ["80"], "outbound": "block" }
+                ],
+                "default_outbound": "block"
+            }
+        }"#,
     )
     .unwrap();
     let router = Router::new(&config.routing.rules, "block").unwrap();

@@ -179,62 +179,70 @@ def start_shoes_upstream(shoes_bin: Path, workdir: Path):
 
 def write_honk_config(cfg_path: Path, data_dir: Path, proto: str, nfqueue_enable: bool):
     if proto == "direct":
-        nodes = [
+        outbounds = [
             {
-                "name": "dummy",
-                "protocol": "socks5",
-                "address": "127.0.0.1:1",
-                "host": "127.0.0.1",
-                "port": 1,
+                "type": "socks",
+                "tag": "dummy",
+                "server": "127.0.0.1",
+                "server_port": 1,
             }
         ]
         rules = [
-            {"ip": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+            {"ip_cidr": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
             {"domain_suffix": ["example.invalid"], "outbound": "proxy"},
         ]
     elif proto == "ss_aead":
-        nodes = [
+        outbounds = [
             {
-                "name": "ss_node",
-                "protocol": "ss",
-                "address": f"{UPSTREAM_IP}:{SS_PORT}",
-                "host": UPSTREAM_IP,
-                "port": SS_PORT,
-                "encryption": SS_METHOD,
+                "type": "shadowsocks",
+                "tag": "ss_node",
+                "server": UPSTREAM_IP,
+                "server_port": SS_PORT,
+                "method": SS_METHOD,
                 "password": SS_PASSWORD,
             }
         ]
         rules = [
-            {"ip": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+            {"ip_cidr": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
             {"domain_suffix": ["example.invalid"], "outbound": "direct"},
-            {"ip": [f"{TARGET_IP}/32"], "outbound": "proxy"},
+            {"ip_cidr": [f"{TARGET_IP}/32"], "outbound": "proxy"},
         ]
     elif proto == "hy2":
-        nodes = [
+        outbounds = [
             {
-                "name": "hy2_node",
-                "protocol": "hysteria2",
-                "address": f"{UPSTREAM_IP}:{HY2_PORT}",
-                "host": UPSTREAM_IP,
-                "port": HY2_PORT,
-                "hy2_auth": HY2_PASSWORD,
-                "sni": "bench.internal",
-                "skip_cert_verify": True,
+                "type": "hysteria2",
+                "tag": "hy2_node",
+                "server": UPSTREAM_IP,
+                "server_port": HY2_PORT,
+                "password": HY2_PASSWORD,
+                "tls": {
+                    "enabled": True,
+                    "server_name": "bench.internal",
+                    "insecure": True,
+                },
             }
         ]
         rules = [
-            {"ip": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+            {"ip_cidr": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
             {"domain_suffix": ["example.invalid"], "outbound": "direct"},
-            {"ip": [f"{TARGET_IP}/32"], "outbound": "proxy"},
+            {"ip_cidr": [f"{TARGET_IP}/32"], "outbound": "proxy"},
         ]
     else:
         raise ValueError(f"unknown proto: {proto}")
 
+    outbounds.extend([
+        {
+            "type": "selector",
+            "tag": "proxy",
+            "filters": ["name(regex: '.*')"],
+        },
+        {"type": "direct", "tag": "direct"},
+    ])
     payload = {
+        "log": {"level": "warn"},
         "global": {
             "lan_interface": ["p_lan0"],
             "wan_interface": ["p_wan0"],
-            "log_level": "warn",
             "dial_mode": "domain",
             "allow_insecure": True,
             "auto_config_kernel_parameter": False,
@@ -243,17 +251,10 @@ def write_honk_config(cfg_path: Path, data_dir: Path, proto: str, nfqueue_enable
             "udp_warm_node_count": 0,
             "preconnect_node_count": 0,
         },
-        "nodes": nodes,
-        "groups": [
-            {
-                "name": "proxy",
-                "policy": "selector",
-                "filters": ["name(regex: '.*')"],
-            }
-        ],
-        "routing": {
+        "outbounds": outbounds,
+        "route": {
             "rules": rules,
-            "default_outbound": "direct",
+            "final": "direct",
         },
         "experimental": {
             "clash_api": {

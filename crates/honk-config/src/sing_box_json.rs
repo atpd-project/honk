@@ -976,6 +976,7 @@ fn translate_route(value: Value, global: &mut Map<String, Value>) -> Result<Valu
             copy_rule_list(&mut r, &mut cond, "network", "protocol");
             copy_rule_list(&mut r, &mut cond, "process_name", "process_name");
             copy_rule_list(&mut r, &mut cond, "clash_mode", "clash_mode");
+            copy_rule_list(&mut r, &mut cond, "dscp", "dscp");
             copy_rule_list(&mut r, &mut cond, "geosite", "geosite");
             copy_rule_list(&mut r, &mut cond, "geoip", "geo_ip");
             if let Some(ip_is_private) = r.remove("ip_is_private").and_then(|v| v.as_bool())
@@ -1094,6 +1095,12 @@ fn translate_dns(value: Value) -> Result<Value, &'static str> {
     }
     if let Some(cs) = obj.remove("client_subnet") {
         dns.insert("client_subnet".to_owned(), cs);
+    }
+    if let Some(bind) = obj.remove("bind") {
+        dns.insert("bind".to_owned(), bind);
+    }
+    if let Some(cache) = obj.remove("cache") {
+        dns.insert("cache".to_owned(), cache);
     }
 
     let mut req_rules = Vec::new();

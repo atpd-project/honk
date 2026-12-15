@@ -746,68 +746,58 @@ def write_honk_config(
     port_offset: int = 0,
     snell_sub_name: str = "snell_sub.yaml",
 ) -> None:
-    nodes: list[dict[str, object]] = []
+    outbounds: list[dict[str, object]] = []
     subscriptions: list[dict[str, object]] = []
     if outbound_mode == "direct":
         target_group = "direct"
     elif outbound_mode == "vless-tls":
-        nodes.append({
-            "name": "vless_node",
-            "protocol": "vless",
-            "address": f"{UPSTREAM_IP}:{VLESS_PORT + port_offset}",
-            "host": UPSTREAM_IP,
-            "port": VLESS_PORT + port_offset,
-            "password": VLESS_UUID,
-            "tls": True,
-            "sni": "bench.internal",
-            "skip_cert_verify": True,
+        outbounds.append({
+            "type": "vless",
+            "tag": "vless_node",
+            "server": UPSTREAM_IP,
+            "server_port": VLESS_PORT + port_offset,
+            "uuid": VLESS_UUID,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
         })
         target_group = "proxy"
     elif outbound_mode == "vless-vision":
-        nodes.append({
-            "name": "vless_vision_node",
-            "protocol": "vless",
-            "address": f"{UPSTREAM_IP}:{VLESS_VISION_PORT + port_offset}",
-            "host": UPSTREAM_IP,
-            "port": VLESS_VISION_PORT + port_offset,
-            "password": VLESS_UUID,
-            "tls": True,
-            "sni": "bench.internal",
+        outbounds.append({
+            "type": "vless",
+            "tag": "vless_vision_node",
+            "server": UPSTREAM_IP,
+            "server_port": VLESS_VISION_PORT + port_offset,
+            "uuid": VLESS_UUID,
             "flow": "xtls-rprx-vision",
-            "skip_cert_verify": True,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
         })
         target_group = "proxy"
     elif outbound_mode == "hy2":
-        nodes.append({
-            "name": "hy2_node",
-            "protocol": "hysteria2",
-            "address": f"{UPSTREAM_IP}:{HY2_PORT + port_offset}",
-            "host": UPSTREAM_IP,
-            "port": HY2_PORT + port_offset,
-            "hy2_auth": HY2_PASSWORD,
-            "sni": "bench.internal",
-            "skip_cert_verify": True,
+        outbounds.append({
+            "type": "hysteria2",
+            "tag": "hy2_node",
+            "server": UPSTREAM_IP,
+            "server_port": HY2_PORT + port_offset,
+            "password": HY2_PASSWORD,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
         })
         target_group = "proxy"
     elif outbound_mode == "ss-aead":
-        nodes.append({
-            "name": "ss_node",
-            "protocol": "ss",
-            "address": f"{UPSTREAM_IP}:{SS_PORT + port_offset}",
-            "host": UPSTREAM_IP,
-            "port": SS_PORT + port_offset,
-            "encryption": SS_METHOD,
+        outbounds.append({
+            "type": "shadowsocks",
+            "tag": "ss_node",
+            "server": UPSTREAM_IP,
+            "server_port": SS_PORT + port_offset,
+            "method": SS_METHOD,
             "password": SS_PASSWORD,
         })
         target_group = "proxy"
     elif outbound_mode == "ss-2022":
-        nodes.append({
-            "name": "ss2022_node",
-            "protocol": "ss",
-            "address": f"{UPSTREAM_IP}:{SS2022_PORT + port_offset}",
-            "host": UPSTREAM_IP,
-            "port": SS2022_PORT + port_offset,
-            "encryption": SS2022_METHOD,
+        outbounds.append({
+            "type": "shadowsocks",
+            "tag": "ss2022_node",
+            "server": UPSTREAM_IP,
+            "server_port": SS2022_PORT + port_offset,
+            "method": SS2022_METHOD,
             "password": SS2022_PSK,
         })
         target_group = "proxy"
@@ -822,31 +812,26 @@ def write_honk_config(
     else:
         raise ValueError(outbound_mode)
 
-    dns_rules = [
-        {"conditions": [{"type": "qname", "matchers": [{"full": d}]}], "action": "reject"}
-        for d in exact
-    ]
-    dns_rules.extend(
-        {"conditions": [{"type": "qname", "matchers": [{"suffix": d}]}], "action": "reject"}
-        for d in suffix
-    )
-    dns_rules.extend(
-        {"conditions": [{"type": "qname", "matchers": [{"regex": r}]}], "action": "reject"}
-        for r in REGEX_RULES
-    )
+    if target_group == "proxy":
+        outbounds.append({"type": "selector", "tag": "proxy", "filters": ["name(regex: '.*')"]})
+    outbounds.append({"type": "direct", "tag": "direct"})
+
+    dns_rules = [{"domain": [d], "action": "reject"} for d in exact]
+    dns_rules.extend({"domain_suffix": [d], "action": "reject"} for d in suffix)
+    dns_rules.extend({"domain_regex": [r], "action": "reject"} for r in REGEX_RULES)
 
     routing_rules: list[dict[str, object]] = [
-        {"ip": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
-        {"ip": ["10.201.1.0/24"], "outbound": "direct", "must": True},
+        {"ip_cidr": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+        {"ip_cidr": ["10.201.1.0/24"], "outbound": "direct", "must": True},
     ]
     routing_rules.extend({"domain": [d], "outbound": "block"} for d in exact[:100])
-    routing_rules.append({"ip": [f"{TARGET_IP}/32"], "outbound": target_group})
+    routing_rules.append({"ip_cidr": [f"{TARGET_IP}/32"], "outbound": target_group})
 
     payload: dict[str, object] = {
+        "log": {"level": "info"},
         "global": {
             "wan_interface": ["p_wan0"],
             "lan_interface": ["p_lan0"],
-            "log_level": "info",
             "data_dir": str(data_dir),
             "dial_mode": "ip",
             "allow_insecure": True,
@@ -860,30 +845,18 @@ def write_honk_config(
             "check_interval_secs": 300,
             "check_tolerance_ms": 30,
         },
-        "nodes": nodes,
+        "outbounds": outbounds,
         "subscriptions": subscriptions,
-        "groups": (
-            [{"name": "proxy", "policy": "selector", "filters": ["name(regex: '.*')"]}]
-            if target_group == "proxy"
-            else []
-        ),
         "dns": {
-            "upstream": [
-                {"name": "bench_dns", "address": f"{TARGET_IP}:53", "protocol": "udp"}
+            "servers": [
+                {"tag": "bench_dns", "type": "udp", "server": TARGET_IP, "server_port": 53}
             ],
-            "routing": {
-                "request": {
-                    "rules": dns_rules,
-                    "fallback": {"upstream": "bench_dns"},
-                },
-                "response": {
-                    "fallback": "accept",
-                },
-            },
+            "rules": dns_rules,
+            "final": "bench_dns",
         },
-        "routing": {
+        "route": {
             "rules": routing_rules,
-            "default_outbound": "direct",
+            "final": "direct",
         },
         "experimental": {
             "clash_api": {

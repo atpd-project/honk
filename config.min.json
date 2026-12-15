@@ -1,8 +1,10 @@
 {
+  "log": {
+    "level": "debug"
+  },
   "global": {
     "wan_interface": ["bond0"],
     "lan_interface": ["veth0"],
-    "log_level": "debug",
     "dial_mode": "domain",
     "allow_insecure": false,
     "auto_config_kernel_parameter": true,
@@ -13,29 +15,30 @@
     "check_interval_secs": 300,
     "check_tolerance_ms": 30
   },
-  "nodes": [
+  "outbounds": [
     {
-      "name": "iris-1",
-      "protocol": "socks5",
-      "address": "10.10.10.1:2077",
-      "host": "10.10.10.1",
-      "port": 2077
+      "type": "socks",
+      "tag": "iris-1",
+      "server": "10.10.10.1",
+      "server_port": 2077
+    },
+    {
+      "type": "selector",
+      "tag": "iris",
+      "outbounds": ["iris-1"]
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
     }
   ],
-  "groups": [
-    {
-      "name": "iris",
-      "policy": "selector",
-      "filters": ["name('iris-1')"]
-    }
-  ],
-  "routing": {
+  "route": {
     "rules": [
       {
         "port": ["22", "443", "80", "8080", "6443", "9090"],
         "outbound": "iris"
       }
     ],
-    "default_outbound": "direct"
+    "final": "direct"
   }
 }

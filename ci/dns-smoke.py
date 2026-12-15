@@ -368,11 +368,11 @@ def _udp_exchange(port: int, query: bytes) -> bytes:
 
 def _write_config(path: Path, dns_port: int, tproxy_port: int, upstream_port: int) -> None:
     payload = {
+        "log": {"level": "info"},
         "global": {
             "data_dir": str(path.parent / "state"),
             "tproxy_port": tproxy_port,
             "tproxy_port_protect": False,
-            "log_level": "info",
             "disable_waiting_network": True,
             "auto_config_kernel_parameter": False,
             "nfqueue_enable": False,
@@ -387,21 +387,19 @@ def _write_config(path: Path, dns_port: int, tproxy_port: int, upstream_port: in
         "dns": {
             "bind": f"tcp+udp://127.0.0.1:{dns_port}",
             "cache": {"enabled": False},
-            "upstream": [
+            "servers": [
                 {
-                    "name": "smoke",
-                    "address": f"127.0.0.1:{upstream_port}",
-                    "protocol": "udp",
+                    "tag": "smoke",
+                    "type": "udp",
+                    "server": "127.0.0.1",
+                    "server_port": upstream_port,
                 }
             ],
-            "routing": {
-                "request": {
-                    "fallback": {"upstream": "smoke"},
-                }
-            },
+            "final": "smoke",
         },
-        "routing": {
-            "default_outbound": "direct",
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {
+            "final": "direct",
         },
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

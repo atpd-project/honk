@@ -527,14 +527,15 @@ mod tests {
             &cfg_path,
             serde_json::json!({
                 "global": { "data_dir": state_dir.display().to_string() },
-                "tailscales": [{
-                    "name": "ts-work",
+                "endpoints": [{
+                    "type": "tailscale",
+                    "tag": "ts-work",
                     "control_url": "https://headscale.example.com",
                     "auth_key": "tskey-auth-supersecret",
                     "hostname": "honk-work",
                     "advertise_tags": ["tag:work", "tag:exit"]
                 }],
-                "routing": { "default_outbound": "direct" }
+                "route": { "final": "direct" }
             })
             .to_string(),
         )

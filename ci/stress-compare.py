@@ -1177,7 +1177,40 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
     raise RuntimeError(f"Proxy did not pass Clash API + HTTP readiness within 20s:\n{log_path.read_text()[-4000:]}")
 
 
+DROP_COUNTERS = {
+    "Udp": ("InErrors", "RcvbufErrors", "SndbufErrors"),
+    "Tcp": ("RetransSegs",),
+    "TcpExt": ("TCPBacklogDrop", "PruneCalled", "RcvPruned", "TCPRcvQDrop", "TCPOFODrop", "TCPZeroWindowDrop"),
+}
+
+
+def read_drop_counters() -> dict[str, int]:
+    """Snapshot drop-related SNMP counters in every bench netns."""
+    counters: dict[str, int] = {}
+    for ns in ("ns_client", "ns_proxy", "ns_upstream"):
+        res = run_cmd(ns_cmd(ns, ["cat", "/proc/net/snmp", "/proc/net/netstat"]), check=False)
+        lines = res.stdout.splitlines()
+        for head, vals in zip(lines[::2], lines[1::2]):
+            proto, _, names = head.partition(":")
+            wanted = DROP_COUNTERS.get(proto, ())
+            for key, val in zip(names.split(), vals.partition(":")[2].split()):
+                if key in wanted:
+                    counters[f"{ns}.{proto}.{key}"] = int(val)
+    return counters
+
+
+def drop_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
+    return {k: after[k] - before.get(k, 0) for k in after if after[k] != before.get(k, 0)}
+
+
 def run_iperf_tcp(duration: int, streams: int, *, reverse: bool = False) -> dict[str, Any]:
+    before = read_drop_counters()
+    result = _run_iperf_tcp(duration, streams, reverse=reverse)
+    result["drops"] = drop_delta(before, read_drop_counters())
+    return result
+
+
+def _run_iperf_tcp(duration: int, streams: int, *, reverse: bool = False) -> dict[str, Any]:
     cmd = ["iperf3", "-c", TARGET_IP, "-p", "5201", "-P", str(streams), "-t", str(duration), "-O", "2", "-J"]
     if reverse:
         cmd.append("-R")
@@ -2069,6 +2102,22 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
             f'  y-axis "{unit}" 0 --> {ymax}',
             f"  bar [{vals}]",
             "```",
+            "",
+        ]
+    drop_rows = []
+    for r in results:
+        for test in ("tcp_1stream", "tcp_8stream", "tcp_8stream_dl"):
+            drops = (r.get(test) or {}).get("drops")
+            if drops:
+                cells = ", ".join(f"`{k}` {v}" for k, v in sorted(drops.items()))
+                drop_rows.append(f"| `{r['name']}` | `{test}` | {cells} |")
+    if drop_rows:
+        lines += [
+            "## Kernel Drop Counters (delta per iperf run)",
+            "",
+            "| Scenario | Test | Non-zero counters |",
+            "|---|---|---|",
+            *drop_rows,
             "",
         ]
     return "\n".join(lines)

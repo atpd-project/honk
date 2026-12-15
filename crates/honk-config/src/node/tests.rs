@@ -1479,3 +1479,43 @@ fn masque_validation_identity_wire_and_share_link() {
     assert!(!plain_link.masque().unwrap().tls.enabled);
     assert_eq!(plain_link.masque().unwrap().path.as_deref(), Some("/"));
 }
+
+#[test]
+fn tls_fragment_wire_validation_and_identity() {
+    let mut node_a: Node = serde_json::from_str(
+        r#"{
+            "tag": "frag-trojan",
+            "type": "trojan",
+            "server": "example.com",
+            "server_port": 443,
+            "password": "secret",
+            "tls": {
+                "enabled": true,
+                "fragment": true,
+                "fragment_fallback_delay": "500ms",
+                "record_fragment": true
+            }
+        }"#,
+    )
+    .unwrap();
+    node_a.validate().unwrap();
+    let tls = node_a.tls().unwrap();
+    assert!(tls.fragment);
+    assert_eq!(tls.fragment_fallback_delay.as_deref(), Some("500ms"));
+    assert!(tls.record_fragment);
+
+    let wire = serde_json::to_string_pretty(&node_a).unwrap();
+    assert!(wire.contains("\"fragment\": true"));
+    assert!(wire.contains("\"fragment_fallback_delay\": \"500ms\""));
+    assert!(wire.contains("\"record_fragment\": true"));
+
+    let mut node_b = node_a.clone();
+    node_b.tls_mut().unwrap().fragment_fallback_delay = Some("0.5s".into());
+    assert_eq!(node_a.derive_id(), node_b.derive_id());
+
+    node_b.tls_mut().unwrap().record_fragment = false;
+    assert_ne!(node_a.derive_id(), node_b.derive_id());
+
+    node_a.tls_mut().unwrap().fragment_fallback_delay = Some("not-a-duration".into());
+    assert!(node_a.validate().is_err());
+}

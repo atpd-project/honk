@@ -135,6 +135,12 @@ struct WireTls {
         deserialize_with = "deser_string_or_vec"
     )]
     key_exchange_groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    fragment: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fragment_fallback_delay: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    record_fragment: bool,
 }
 
 impl WireTls {
@@ -170,7 +176,10 @@ impl WireTls {
             || ech.is_some()
             || reality.is_some()
             || tls.pin_sha256.is_some()
-            || !tls.key_exchange_groups.is_empty();
+            || !tls.key_exchange_groups.is_empty()
+            || tls.fragment
+            || tls.fragment_fallback_delay.is_some()
+            || tls.record_fragment;
         active.then(|| Self {
             enabled: tls.enabled,
             server_name: tls.sni.clone(),
@@ -180,6 +189,9 @@ impl WireTls {
             reality,
             pin_sha256: tls.pin_sha256.clone(),
             key_exchange_groups: tls.key_exchange_groups.clone(),
+            fragment: tls.fragment,
+            fragment_fallback_delay: tls.fragment_fallback_delay.clone(),
+            record_fragment: tls.record_fragment,
         })
     }
 
@@ -221,6 +233,11 @@ impl WireTls {
             pin_sha256: self.pin_sha256,
             alpn: self.alpn,
             key_exchange_groups: self.key_exchange_groups,
+            fragment: self.fragment,
+            fragment_fallback_delay: self
+                .fragment_fallback_delay
+                .filter(|s| !s.trim().is_empty()),
+            record_fragment: self.record_fragment,
         }
     }
 }

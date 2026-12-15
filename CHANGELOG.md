@@ -10,20 +10,19 @@ Entries live in [changes/](changes/) until release.
 
 ### Performance Highlights
 
-Verified head-to-head benchmark gains of `honk` (`release-perf` LTO) against `sing-box` and `shoes`:
+Verified head-to-head benchmark gains of `honk` (`release-perf` fat LTO) against `sing-box` and `shoes` on the release tip (`f4cc432f`):
 
-- **Proxy HTTP CPS & Tail Latency (AWS)**:
-  - **SS-2022**: **13,208.4 RPS** (+52.4% vs. `sing-box` `8,666.4`), `P50` **4.53 ms** (vs. `7.00 ms`), `P99` **8.19 ms** (vs. `16.40 ms`).
-  - **SS-AEAD**: **8,393.8 RPS** (+55.2% vs. `shoes` `5,408.4`, zero errors while `shoes` hit replay cache exhaustion), `P50` **4.25 ms** (vs. `sing-box` `5.71 ms`), `P99` **13.69 ms**.
-  - **Snell v6**: **6,030.8 RPS** (+38.8% vs. `sing-box` `4,345.6`, +157.7% vs. `shoes` `2,339.8`).
-  - **Direct DNS**: **2.29x** query throughput (`83,150.6` vs. `36,298.2` QPS).
-- **Bulk Multi-Stream Throughput (AWS, 8 streams)**:
-  - **SS-AEAD**: **30.945 Gbps** upload (+77.0% vs. `sing-box` `17.48 Gbps`, +23.4% vs. `shoes` `25.07 Gbps`) and **22.067 Gbps** download (+15.5% vs. `shoes` `19.107 Gbps`).
-  - **SS-2022**: **30.441 Gbps** upload (+57.1% vs. `sing-box` `19.378 Gbps`).
-  - **Snell v6**: **21.890 Gbps** upload / **14.746 Gbps** download (ahead of both `sing-box` `15.40 / 14.563 Gbps` and `shoes` `20.353 / 12.776 Gbps`).
+- **AWS Full-Protocol Stress Suite (Kernel `7.0.0-1018-aws`, 100% win across all 14 `honk` vs. `sing-box` eBPF/TUN pairwise comparisons)**:
+  - **Direct**: **131.099 Gbps** 8-stream TCP (+63.1% vs. `sing-box` eBPF `80.379`, +67.2% vs. TUN Go `78.431`), **192,014.1 RPS** HTTP Keep-Alive (`P99` **2.75 ms**), **25,449.0 RPS** HTTP CPS (3.27x `sing-box` eBPF `7,785.3`), **95,139.4 QPS** Direct DNS (2.52x `37,800.6`), and **52.2 MiB** Peak HWM (-53.8% vs. `113.02 MiB`).
+  - **SS-2022**: **31.185 Gbps** 8-stream upload (+54.5% vs. `sing-box` eBPF `20.191`), **85,249.8 RPS** HTTP KA, **13,608.1 RPS** HTTP CPS (+53.1% vs. `8,885.7`), and **60.34 MiB** Peak HWM (-33.5% vs. `90.74 MiB`).
+  - **SS-AEAD**: **30.442 Gbps** upload (+67.2% vs. `sing-box` eBPF `18.206`, +17.6% vs. `shoes` `25.896`), **23.321 Gbps** download (+12.4% vs. `shoes` `20.744`), **8,364.2 RPS** HTTP CPS (+54.6% vs. `shoes` `5,409.5`), and **55.13 MiB** Peak HWM (-36.9%).
+  - **VLESS+TLS**: **29.835 Gbps** upload (+59.5% vs. `sing-box` eBPF `18.702`, +29.0% vs. `shoes` `23.126`), **89,269.6 RPS** HTTP KA (`P99` **3.32 ms**, +13.1% vs. `sing-box`, +4.2% vs. `shoes`), **3,758.8 RPS** HTTP CPS (+77.9% vs. `sing-box` `2,113.4`), and **56.88 MiB** Peak HWM (-48.6% vs. `110.70 MiB`).
+  - **VLESS+Vision**: **25.217 Gbps** upload / **23.768 Gbps** download (+38.7% vs. `sing-box` eBPF, +17.5% / +6.3% vs. `shoes`), **84,844.1 RPS** HTTP KA (+8.0% vs. `sing-box`, +2.3% vs. `shoes`), and **67.81 MiB** Peak HWM (-40.4% vs. `113.71 MiB`).
+  - **Snell v6**: **22.289 Gbps** upload / **15.837 Gbps** download (+42.2% vs. `sing-box` eBPF, +18.4% DL vs. `shoes`), **6,113.1 RPS** HTTP CPS (+33.1% vs. `sing-box`, +161.8% vs. `shoes` `2,335.2`).
+  - **Hysteria2**: **6.165 Gbps** upload / **6.400 Gbps** download (+69.8% vs. `sing-box` eBPF `3.631`, +14.2% DL vs. `shoes` `5.606`), **78,434.1 RPS** HTTP KA (+14.7% vs. `sing-box`), and **16,365.9 RPS** HTTP CPS (+20.1% vs. `sing-box`, +4.9% vs. `shoes`).
 - **Loopback E2E Throughput & Binary Footprint (Linux & Windows)**:
-  - **Linux**: Outperforms `sing-box` across `ss-aes256` 1S/4S (**2685.8 / 2319.1 MB/s**, +267.9% / +64.2%), `vless-tls-vision` 1S/4S (**2480.3 / 2215.6 MB/s**, +164.0% / +53.6%), and `trojan-tls` 1S/4S (**2161.1 / 3042.4 MB/s**, +110.9% / +93.4%, also +26.9% / +11.4% vs. `shoes`).
-  - **Windows (`honk.exe` 15.55 MiB vs. `sing-box.exe` 81.65 MiB)**: Leads `sing-box.exe` across `ss-aes256` (+125.0% / +81.2%), `vless-tls-vision` (+90.2% / +58.9%), and `trojan-tls` (+96.2% / +74.9%), with lower end-to-end `vless-tls-vision` connect latency (`P50` **4.21 ms** vs. `12.08 ms`).
+  - **Linux (`AMD EPYC 7763`)**: **21/21** functional interop checks pass, **30/30** clean sweep vs. `sing-box` across all 10 protocols (1-Stream, 4-Stream, and `P50` latency), and **8/8** 4-Stream sweep vs. `shoes` (+9.4% to +41.6%, including `ss-aes256` **1787.9 MB/s** / +41.6%, `vless-plain` **2955.0 MB/s** / +13.5%, `ss-2022` **1822.9 MB/s** / +22.3%, `ss-chacha20` **1263.0 MB/s** / +20.2%, `vless-tls-vision` **1817.2 MB/s** / +22.6%, `trojan-tls` **1749.2 MB/s** / +22.5%, `snell-v6` **1087.1 MB/s** / +17.9%, `hysteria2` **338.0 MB/s** / +9.4%).
+  - **Windows Client (`AMD EPYC 9V45`, `honk.exe` 15.53 MiB vs. `sing-box.exe` 81.65 MiB)**: **11/11** functional pass, sub-millisecond end-to-end `P50` across `ss-chacha20` (**0.94 ms**), `vless-plain` (**0.94 ms**), `hysteria2` (**0.97 ms**), and `ss-2022` (**0.98 ms**), **1867.9 / 2217.6 MB/s** on `ss-2022` (+165.7% / +32.2%), **3985.8 MB/s** 4-Stream on `vless-plain` (+6.8%), and **1020.9 / 1393.9 MB/s** on `vless-tls-vision` (+45.2% / +16.5%).
 
 ### Added
 
@@ -137,6 +136,8 @@ Verified head-to-head benchmark gains of `honk` (`release-perf` LTO) against `si
 - The Shadowsocks legacy inbound seals uploaded AEAD chunks in place via vectored target reads on Unix, matching SS-2022.
 - The Shadowsocks outbound coalesces consecutive large decrypted chunks per read so SS-2022 and legacy streams batch across 16 KiB+ payloads.
 - Windows mixed and VLESS listeners and outbound/direct TCP sockets set a 512 KiB `SO_RCVBUF` before the handshake, so the negotiated receive window starts larger; `SO_SNDBUF` keeps Winsock dynamic send buffering.
+- Replaced per-handshake TLS 1.3 secret heap allocations in `record13` with stack `SecretBuf` storage, switched `honk-inbound` protocol header reads to a `512 B` inline `HeadBuf`, moved inbound VLESS/Trojan bidirectional copy to a `4 KiB`-stack / `288 KiB`-lazy adaptive relay, coalesced `[0x00, 0x00]` VLESS response headers with initial upstream data, and passed borrowed leftover slices into `relay_vision`.
+- Used stack-allocated `IoSliceMut` vectored reads on `honk-inbound` SS-2022 (`2` slots / `131 KiB` matching the `144 KiB` outbound relay buffer), capped ChaCha20-Poly1305 inbound batches at `8` slots (`128 KiB`) for L2 cache locality, and tuned Linux `splice(2)` pipes to `128 KiB` with a `1 MiB` cooperative Tokio yield boundary.
 
 ### Fixed
 

@@ -28,6 +28,12 @@ use tracing::info;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+/// Windows UCRT HeapAlloc adds per-allocation overhead on high-rate QUIC `Bytes`
+/// slices and small proxy buffers; mimalloc eliminates CRT heap lock/LFH cost.
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(
     name = "honk",

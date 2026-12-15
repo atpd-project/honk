@@ -206,6 +206,8 @@ struct NoGsoUdpSocket<T> {
     #[cfg(windows)]
     max_udp_payload_size: usize,
     #[cfg(windows)]
+    has_pending: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
     pending: parking_lot::Mutex<Option<(Vec<u8>, SocketAddr)>>,
     _owner: T,
 }
@@ -226,6 +228,8 @@ impl<T> NoGsoUdpSocket<T> {
             gso,
             #[cfg(windows)]
             max_udp_payload_size,
+            #[cfg(windows)]
+            has_pending: std::sync::atomic::AtomicBool::new(false),
             #[cfg(windows)]
             pending: parking_lot::Mutex::new(None),
             _owner: owner,
@@ -358,22 +362,36 @@ impl<T: Send + Sync + 'static> quinn::AsyncUdpSocket for NoGsoUdpSocket<T> {
     ) -> Poll<io::Result<usize>> {
         #[cfg(windows)]
         {
+            use std::sync::atomic::Ordering;
+
             if bufs.is_empty() || meta.is_empty() {
                 return Poll::Ready(Ok(0));
             }
             loop {
-                let has_pending = self.pending.lock().is_some();
-                if !has_pending {
+                let mut stashed = if self.has_pending.load(Ordering::Acquire) {
+                    let mut guard = self.pending.lock();
+                    let taken = guard.take();
+                    self.has_pending.store(false, Ordering::Release);
+                    taken
+                } else {
+                    None
+                };
+                if stashed.is_none() {
                     std::task::ready!(self.io.poll_recv_ready(cx))?;
                 }
-                let mut pending = self.pending.lock();
-                match coalesce_recv_into(
+                let res = coalesce_recv_into(
                     &mut bufs[0],
-                    &mut pending,
+                    &mut stashed,
                     self.max_udp_payload_size,
                     WINDOWS_MIN_COALESCE_STRIDE,
                     |buf| self.io.try_recv_from(buf),
-                ) {
+                );
+                if let Some(rem) = stashed {
+                    let mut guard = self.pending.lock();
+                    *guard = Some(rem);
+                    self.has_pending.store(true, Ordering::Release);
+                }
+                match res {
                     Ok(m) => {
                         meta[0] = m;
                         return Poll::Ready(Ok(1));

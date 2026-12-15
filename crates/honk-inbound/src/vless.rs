@@ -8,7 +8,7 @@ use std::task::{Context, Poll, ready};
 use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -155,7 +155,7 @@ where
     {
         tls.set_one_record_per_read(true);
     }
-    let mut reader = BufReader::with_capacity(512, stream);
+    let mut reader = crate::HeadBuf::new(stream);
     let mut header = [0u8; 18];
     reader.read_exact(&mut header).await?;
     if header[0] != VLESS_VERSION {
@@ -190,6 +190,7 @@ where
         if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
             tls.set_one_record_per_read(false);
         }
+        reader.finish_head();
         return handle_xudp(reader, meta, router).await;
     }
 
@@ -201,8 +202,8 @@ where
     match cmd {
         CMD_TCP => {
             let mut upstream = router.open_tcp(&meta, &target).await?;
-            let leftover = reader.buffer().to_vec();
-            let mut stream = reader.into_inner();
+            let (mut stream, head_buf, pos, len) = reader.into_parts();
+            let leftover = &head_buf[pos..len];
             if use_vision {
                 relay_vision(stream, leftover, upstream, expected_uuid, inbound_name).await
             } else {
@@ -210,11 +211,19 @@ where
                     tls.set_one_record_per_read(false);
                 }
                 if !leftover.is_empty() {
-                    upstream.write_all(&leftover).await?;
+                    upstream.write_all(leftover).await?;
+                    crate::relay_bidirectional_with_reply_prefix(
+                        stream,
+                        upstream,
+                        &[VLESS_VERSION, 0x00],
+                        inbound_name,
+                    )
+                    .await;
+                } else {
+                    stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+                    stream.flush().await?;
+                    relay_bidirectional(stream, upstream, inbound_name).await;
                 }
-                stream.write_all(&[VLESS_VERSION, 0x00]).await?;
-                stream.flush().await?;
-                relay_bidirectional(stream, upstream, inbound_name).await;
                 Ok(())
             }
         }
@@ -222,6 +231,7 @@ where
             if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
                 tls.set_one_record_per_read(false);
             }
+            reader.finish_head();
             let udp = router.open_udp(&meta, &target).await?;
             reader.write_all(&[VLESS_VERSION, 0x00]).await?;
             reader.flush().await?;
@@ -595,7 +605,7 @@ mod vision_tls {
 ///   so a bidirectional `DIRECT` connection hands off to `splice(2)` on Linux.
 async fn relay_vision<S, U>(
     mut client: S,
-    leftover: Vec<u8>,
+    leftover: &[u8],
     mut upstream: U,
     uuid: [u8; 16],
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] inbound_name: &str,
@@ -1081,7 +1091,7 @@ where
                         let mut eof = false;
                         while *filled < 16 {
                             match poll_read_c2u(
-                                &leftover,
+                                leftover,
                                 &mut leftover_off,
                                 &mut client,
                                 cx,
@@ -1141,7 +1151,7 @@ where
                         let mut eof = false;
                         while *filled < 5 {
                             match poll_read_c2u(
-                                &leftover,
+                                leftover,
                                 &mut leftover_off,
                                 &mut client,
                                 cx,
@@ -1196,7 +1206,7 @@ where
                     } => {
                         while *filled < *total {
                             match poll_read_c2u(
-                                &leftover,
+                                leftover,
                                 &mut leftover_off,
                                 &mut client,
                                 cx,
@@ -1250,7 +1260,7 @@ where
                         while *rem > 0 {
                             let take = (*rem).min(pad_scratch.len());
                             match poll_read_c2u(
-                                &leftover,
+                                leftover,
                                 &mut leftover_off,
                                 &mut client,
                                 cx,
@@ -1536,21 +1546,14 @@ where
     }
 }
 
-/// One-way copy on tokio's copy loop, which keeps reading while a write is
-/// pending, with the same 256 KiB buffer as `relay_bidirectional`. tokio only
-/// exposes the sized loop bidirectionally, so the reverse leg is an empty
-/// reader into a sink that ends at once. Shuts `writer` down at EOF.
+/// One-way adaptive copy (`4 KiB` inline stack buffer promoting to `256 KiB`
+/// on full reads), shutting `writer` down at EOF.
 async fn copy_one_way<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut src = tokio::io::join(reader, tokio::io::sink());
-    let mut dst = tokio::io::join(tokio::io::empty(), writer);
-    // tokio::io::copy_bidirectional_with_sizes asserts both buffer sizes are > 0.
-    tokio::io::copy_bidirectional_with_sizes(&mut src, &mut dst, 256 * 1024, 1)
-        .await
-        .map(|_| ())
+    crate::copy_one_way_adaptive(reader, writer).await
 }
 
 /// XUDP (`CMD_MUX = 0x03`) server-side framing (xray-core / sing-box / honk-outbound).
@@ -1732,7 +1735,7 @@ mod tests {
         let uuid = [0x11u8; 16];
 
         let relay = tokio::spawn(async move {
-            relay_vision(server_client, Vec::new(), server_upstream, uuid, "test")
+            relay_vision(server_client, &[], server_upstream, uuid, "test")
                 .await
                 .unwrap();
         });
@@ -1793,7 +1796,7 @@ mod tests {
         let uuid = [0x22u8; 16];
 
         let relay = tokio::spawn(async move {
-            relay_vision(server_client, Vec::new(), server_upstream, uuid, "test")
+            relay_vision(server_client, &[], server_upstream, uuid, "test")
                 .await
                 .unwrap();
         });
@@ -1952,7 +1955,7 @@ mod tests {
             assert!(fast.is_record13());
             fast.set_one_record_per_read(true);
             let upstream = tokio::net::TcpStream::connect(upstream_addr).await.unwrap();
-            relay_vision(fast, Vec::new(), upstream, uuid, "test-vision-direct")
+            relay_vision(fast, &[], upstream, uuid, "test-vision-direct")
                 .await
                 .unwrap();
         });
@@ -2056,7 +2059,7 @@ mod tests {
                 .await
                 .unwrap();
             fast.set_one_record_per_read(true);
-            relay_vision(fast, Vec::new(), server_upstream, uuid, "test-end")
+            relay_vision(fast, &[], server_upstream, uuid, "test-end")
                 .await
                 .unwrap();
         });
@@ -2108,7 +2111,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!fast.is_record13());
-            relay_vision(fast, Vec::new(), srv_u12, uuid, "test-tls12").await
+            relay_vision(fast, &[], srv_u12, uuid, "test-tls12").await
         });
 
         let c12 = tokio::net::TcpStream::connect(a12).await.unwrap();

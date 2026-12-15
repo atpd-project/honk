@@ -20,6 +20,7 @@ tokio-boring.workspace = true
 bytes.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
+ipnet.workspace = true
 md-5.workspace = true
 parking_lot.workspace = true
 quinn.workspace = true
@@ -30,8 +31,13 @@ socket2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
 nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wintun = "0.5"
 
 [lints]

@@ -23,7 +23,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavio
 pub(crate) const STATE_DIR: &str = "state";
 pub(crate) const DB_FILE: &str = "honk.db";
 pub(crate) const APPLICATION_ID: i64 = 0x686f_6e6b;
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 const PAGE_SIZE: i64 = 4096;
 /// 112 MiB of 4 KiB pages.
 const MAX_PAGE_COUNT: i64 = 28672;
@@ -69,15 +69,19 @@ CREATE TABLE clash_state (key TEXT PRIMARY KEY CHECK (key IN ('mode','global')),
 CREATE TABLE geodata_settings (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 65536));
 CREATE TABLE geodata_status (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 4096));
 CREATE TABLE tailscale_state (name TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, record BLOB NOT NULL CHECK (length(record) <= 65536));
+CREATE TABLE fakeip_meta (id INTEGER PRIMARY KEY CHECK (id=1), inet4_range TEXT NOT NULL, inet6_range TEXT NOT NULL, inet4_current TEXT NOT NULL, inet6_current TEXT NOT NULL);
+CREATE TABLE fakeip_entry (ip TEXT PRIMARY KEY, domain TEXT NOT NULL, is_v6 INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX fakeip_entry_domain ON fakeip_entry (domain, is_v6);
 ";
 
 /// Upgrades from older versions, in order: entry `n` takes version `n + 1` to
 /// `n + 2`. Version 1 files exist both with and without `geodata_settings`,
 /// so its upgrade only creates the table when it is missing.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     "CREATE TABLE IF NOT EXISTS geodata_settings (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 65536));",
     "CREATE TABLE geodata_status (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 4096));",
     "CREATE TABLE IF NOT EXISTS tailscale_state (name TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, record BLOB NOT NULL CHECK (length(record) <= 65536));",
+    "CREATE TABLE IF NOT EXISTS fakeip_meta (id INTEGER PRIMARY KEY CHECK (id=1), inet4_range TEXT NOT NULL, inet6_range TEXT NOT NULL, inet4_current TEXT NOT NULL, inet6_current TEXT NOT NULL);\nCREATE TABLE IF NOT EXISTS fakeip_entry (ip TEXT PRIMARY KEY, domain TEXT NOT NULL, is_v6 INTEGER NOT NULL, updated_at INTEGER NOT NULL);\nCREATE INDEX IF NOT EXISTS fakeip_entry_domain ON fakeip_entry (domain, is_v6);",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

@@ -204,6 +204,20 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
             }
         }
     }
+    if let Some(fakeip) = &config.fakeip {
+        writer.byte(1);
+        writer.string(&fakeip.tag)?;
+        writer.string(
+            &fakeip
+                .inet4_range
+                .map_or_else(String::new, |n| n.to_string()),
+        )?;
+        writer.string(
+            &fakeip
+                .inet6_range
+                .map_or_else(String::new, |n| n.to_string()),
+        )?;
+    }
     Ok(writer.finish())
 }
 
@@ -332,6 +346,7 @@ fn request_action(writer: &mut Writer, action: &DnsRequestAction) -> Result<(), 
             writer.byte(2);
             writer.string(&exact(name, "request upstream")?)?;
         }
+        DnsRequestAction::FakeIp => writer.byte(3),
     }
     Ok(())
 }

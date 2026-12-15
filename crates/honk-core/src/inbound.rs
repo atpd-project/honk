@@ -20,11 +20,32 @@ use crate::download_route::{Route, SharedOutbounds};
 /// `GroupManager`, and `ProxyRegistry`.
 pub struct CoreInboundRouter {
     outbounds: SharedOutbounds,
+    dns_service: Option<crate::dns::DnsService>,
 }
 
 impl CoreInboundRouter {
     pub(crate) fn new(outbounds: SharedOutbounds) -> Self {
-        Self { outbounds }
+        Self {
+            outbounds,
+            dns_service: None,
+        }
+    }
+
+    pub(crate) fn with_dns_service(mut self, dns_service: crate::dns::DnsService) -> Self {
+        self.dns_service = Some(dns_service);
+        self
+    }
+
+    fn resolve_fakeip_target(&self, target: &TargetAddr) -> Option<TargetAddr> {
+        let TargetAddr::Ip(addr) = target else {
+            return None;
+        };
+        let domain = self
+            .dns_service
+            .as_ref()?
+            .forwarder()
+            .lookup_fakeip(addr.ip())?;
+        Some(TargetAddr::Domain(domain, addr.port()))
     }
 }
 
@@ -74,8 +95,10 @@ impl InboundRouter for CoreInboundRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        let host = target.host_string();
-        let port = target.port();
+        let fakeip_target = self.resolve_fakeip_target(target);
+        let effective_target = fakeip_target.as_ref().unwrap_or(target);
+        let host = effective_target.host_string();
+        let port = effective_target.port();
         let decision = self
             .outbounds
             .outbounds()
@@ -100,7 +123,7 @@ impl InboundRouter for CoreInboundRouter {
             Route::Direct { .. } => {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
-                    let stream = match target {
+                    let stream = match effective_target {
                         TargetAddr::Ip(addr) => tokio::net::TcpStream::connect(*addr).await?,
                         TargetAddr::Domain(domain, p) => {
                             tokio::net::TcpStream::connect((domain.as_str(), *p)).await?
@@ -110,7 +133,7 @@ impl InboundRouter for CoreInboundRouter {
                     stream
                 };
                 #[cfg(target_os = "windows")]
-                let stream = match target {
+                let stream = match effective_target {
                     TargetAddr::Ip(addr) => {
                         honk_outbound::util::connect_marked_addr(
                             *addr,
@@ -155,8 +178,10 @@ impl InboundRouter for CoreInboundRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>> {
-        let host = target.host_string();
-        let port = target.port();
+        let fakeip_target = self.resolve_fakeip_target(target);
+        let effective_target = fakeip_target.as_ref().unwrap_or(target);
+        let host = effective_target.host_string();
+        let port = effective_target.port();
         let decision = self
             .outbounds
             .outbounds()
@@ -173,22 +198,21 @@ impl InboundRouter for CoreInboundRouter {
             .await
             .map_err(io::Error::other)?;
 
-        let resolved_addr = match target {
-            TargetAddr::Ip(addr) => *addr,
-            TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
-                .await?
-                .next()
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
-                })?,
-        };
-
         match decision.route {
             Route::Block => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "blocked by routing rule",
             )),
             Route::Direct { .. } => {
+                let resolved_addr = match effective_target {
+                    TargetAddr::Ip(addr) => *addr,
+                    TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
+                        .await?
+                        .next()
+                        .ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
+                        })?,
+                };
                 let bind_addr = match resolved_addr.ip() {
                     IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
                     IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
@@ -197,6 +221,24 @@ impl InboundRouter for CoreInboundRouter {
                 Ok(Arc::new(UdpSocketTransport::new(sock, resolved_addr)))
             }
             Route::Proxy { proxy, .. } => {
+                let resolved_addr = match target {
+                    TargetAddr::Ip(addr) => match &fakeip_target {
+                        Some(TargetAddr::Domain(domain, p)) => {
+                            tokio::net::lookup_host((domain.as_str(), *p))
+                                .await
+                                .ok()
+                                .and_then(|mut it| it.next())
+                                .unwrap_or(*addr)
+                        }
+                        _ => *addr,
+                    },
+                    TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
+                        .await?
+                        .next()
+                        .ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
+                        })?,
+                };
                 let node = &proxy.target.node;
                 let entry = self
                     .outbounds
@@ -208,7 +250,7 @@ impl InboundRouter for CoreInboundRouter {
                             format!("no outbound handler for {:?}", node.protocol()),
                         )
                     })?;
-                let domain_opt = match target {
+                let domain_opt = match effective_target {
                     TargetAddr::Domain(d, _) => Some(d.as_str()),
                     TargetAddr::Ip(_) => None,
                 };

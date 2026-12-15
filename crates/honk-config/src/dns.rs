@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use ipnet::Ipv4Net;
+use ipnet::{Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Host;
@@ -269,6 +269,14 @@ where
     Ok(sources)
 }
 
+/// FakeIP virtual DNS server settings (`servers[]` entry with `"type": "fakeip"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsFakeIpConfig {
+    pub tag: String,
+    pub inet4_range: Option<Ipv4Net>,
+    pub inet6_range: Option<Ipv6Net>,
+}
+
 /// DNS configuration (`"dns"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DnsConfig {
@@ -281,6 +289,8 @@ pub struct DnsConfig {
     /// Generation-pinned result of automatic inference; never serialized.
     pub resolved_client_subnet: Option<Ipv4Net>,
     pub upstream: Vec<DnsUpstream>,
+    /// Optional FakeIP server configuration.
+    pub fakeip: Option<DnsFakeIpConfig>,
     pub routing: DnsRouting,
     /// DNS request strategy
     pub strategy: DnsStrategy,
@@ -401,6 +411,15 @@ define_dns_server_wire! {
     }
 }
 
+define_dns_server_wire! {
+    struct FakeIpDnsServerWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inet4_range: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inet6_range: Option<String>,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum DnsServerWire {
@@ -413,6 +432,7 @@ enum DnsServerWire {
     Tailscale(TailscaleDnsServerWire),
     Local(LocalDnsServerWire),
     Rcode(RcodeDnsServerWire),
+    FakeIp(FakeIpDnsServerWire),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -580,10 +600,64 @@ impl WireDnsServer {
         Self::Typed(typed)
     }
 
+    fn from_fakeip(f: &DnsFakeIpConfig) -> Self {
+        Self::Typed(DnsServerWire::FakeIp(FakeIpDnsServerWire {
+            tag: f.tag.clone(),
+            inet4_range: f.inet4_range.map(|p| p.to_string()),
+            inet6_range: f.inet6_range.map(|p| p.to_string()),
+        }))
+    }
+
+    fn parse_fakeip_wire(w: FakeIpDnsServerWire) -> Result<DnsFakeIpConfig, &'static str> {
+        let tag = if w.tag.trim().is_empty() {
+            "fakeip".to_owned()
+        } else {
+            w.tag
+        };
+        let inet4_range = match w.inet4_range {
+            Some(raw) => {
+                let net = raw
+                    .trim()
+                    .parse::<Ipv4Net>()
+                    .map_err(|_| "invalid fakeip inet4_range CIDR")?
+                    .trunc();
+                if net.prefix_len() > 30 {
+                    return Err("fakeip inet4_range prefix length must be at most /30");
+                }
+                Some(net)
+            }
+            None => None,
+        };
+        let inet6_range = match w.inet6_range {
+            Some(raw) => {
+                let net = raw
+                    .trim()
+                    .parse::<Ipv6Net>()
+                    .map_err(|_| "invalid fakeip inet6_range CIDR")?
+                    .trunc();
+                if net.prefix_len() > 126 {
+                    return Err("fakeip inet6_range prefix length must be at most /126");
+                }
+                Some(net)
+            }
+            None => None,
+        };
+        if inet4_range.is_none() && inet6_range.is_none() {
+            return Err("fakeip requires at least one of inet4_range or inet6_range");
+        }
+        Ok(DnsFakeIpConfig {
+            tag,
+            inet4_range,
+            inet6_range,
+        })
+    }
+
     fn into_upstream(self) -> Result<Option<DnsUpstream>, &'static str> {
         match self {
             Self::Typed(typed) => match typed {
-                DnsServerWire::Local(_) | DnsServerWire::Rcode(_) => Ok(None),
+                DnsServerWire::Local(_) | DnsServerWire::Rcode(_) | DnsServerWire::FakeIp(_) => {
+                    Ok(None)
+                }
                 DnsServerWire::Udp(w) => Ok(Some(DnsUpstream {
                     name: w.tag,
                     address: format_dns_host_port(&w.server, w.server_port.unwrap_or(53)),
@@ -766,6 +840,7 @@ impl WireDnsRule {
         match &rule.action {
             DnsRequestAction::Reject => out.action = Some(serde_json::json!("reject")),
             DnsRequestAction::AsIs => out.action = Some(serde_json::json!("as_is")),
+            DnsRequestAction::FakeIp => out.action = Some(serde_json::json!("fakeip")),
             DnsRequestAction::Upstream(s) => out.server = Some(s.clone()),
         }
         let simple_qname =
@@ -823,6 +898,7 @@ impl WireDnsRule {
                 serde_json::Value::String(s) if s == "as_is" || s == "asis" => {
                     DnsRequestAction::AsIs
                 }
+                serde_json::Value::String(s) if s == "fakeip" => DnsRequestAction::FakeIp,
                 other => serde_json::from_value::<DnsRequestAction>(other)
                     .map_err(|_| "unsupported DNS rule action")?,
             }
@@ -911,27 +987,45 @@ struct WireDns {
 
 impl Serialize for DnsConfig {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let fakeip_tag = self
+            .fakeip
+            .as_ref()
+            .map(|f| f.tag.as_str())
+            .unwrap_or("fakeip");
         let final_val = match &self.routing.request.fallback {
             DnsRequestAction::Reject => serde_json::Value::String("reject".into()),
             DnsRequestAction::AsIs => serde_json::Value::String("as_is".into()),
+            DnsRequestAction::FakeIp => serde_json::Value::String(fakeip_tag.into()),
             DnsRequestAction::Upstream(s) => serde_json::Value::String(s.clone()),
         };
         let eff_req = self.routing.effective_request();
+        let mut servers: Vec<WireDnsServer> = self
+            .upstream
+            .iter()
+            .map(WireDnsServer::from_upstream)
+            .collect();
+        if let Some(fakeip) = &self.fakeip {
+            servers.push(WireDnsServer::from_fakeip(fakeip));
+        }
+        let mut rules: Vec<WireDnsRule> = eff_req
+            .rules
+            .iter()
+            .map(WireDnsRule::from_request_rule)
+            .collect();
+        for (idx, rule) in eff_req.rules.iter().enumerate() {
+            if rule.action == DnsRequestAction::FakeIp
+                && let Some(wire_rule) = rules.get_mut(idx)
+            {
+                wire_rule.action = None;
+                wire_rule.server = Some(fakeip_tag.to_owned());
+            }
+        }
         WireDns {
             bind: self.bind.clone(),
             use_host: self.hosts.clone(),
             client_subnet: self.client_subnet.clone(),
-            servers: Some(
-                self.upstream
-                    .iter()
-                    .map(WireDnsServer::from_upstream)
-                    .collect(),
-            ),
-            rules: eff_req
-                .rules
-                .iter()
-                .map(WireDnsRule::from_request_rule)
-                .collect(),
+            servers: Some(servers),
+            rules,
             final_action: Some(final_val),
             response: self.routing.response.clone(),
             strategy: self.strategy,
@@ -942,14 +1036,35 @@ impl Serialize for DnsConfig {
     }
 }
 
+fn bind_fakeip_action(action: &mut DnsRequestAction, fakeip_tag: Option<&str>) {
+    if let DnsRequestAction::Upstream(name) = action
+        && fakeip_tag.is_some_and(|tag| tag == name)
+    {
+        *action = DnsRequestAction::FakeIp;
+    }
+}
+
 impl<'de> Deserialize<'de> for DnsConfig {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = WireDns::deserialize(deserializer)?;
         let has_servers = wire.servers.is_some();
+        let mut fakeip: Option<DnsFakeIpConfig> = None;
         let upstream = match wire.servers {
             Some(servers) => {
                 let mut out = Vec::with_capacity(servers.len());
                 for s in servers {
+                    if let WireDnsServer::Typed(DnsServerWire::FakeIp(fp)) = s {
+                        if fakeip.is_some() {
+                            return Err(serde::de::Error::custom(
+                                "multiple fakeip DNS servers are not supported",
+                            ));
+                        }
+                        fakeip = Some(
+                            WireDnsServer::parse_fakeip_wire(fp)
+                                .map_err(serde::de::Error::custom)?,
+                        );
+                        continue;
+                    }
                     if let Some(u) = s.into_upstream().map_err(serde::de::Error::custom)? {
                         out.push(u);
                     }
@@ -958,11 +1073,14 @@ impl<'de> Deserialize<'de> for DnsConfig {
             }
             None => default_dns_upstreams(),
         };
+        let fakeip_tag = fakeip.as_ref().map(|f| f.tag.as_str());
         let mut req_rules = Vec::with_capacity(wire.rules.len());
         for r in wire.rules {
-            req_rules.push(r.into_request_rule().map_err(serde::de::Error::custom)?);
+            let mut rule = r.into_request_rule().map_err(serde::de::Error::custom)?;
+            bind_fakeip_action(&mut rule.action, fakeip_tag);
+            req_rules.push(rule);
         }
-        let fallback = match wire.final_action {
+        let mut fallback = match wire.final_action {
             Some(serde_json::Value::String(s)) => DnsRequestAction::parse(&s),
             Some(other) => serde_json::from_value::<DnsRequestAction>(other)
                 .map_err(|_| serde::de::Error::custom("invalid dns.final action"))?,
@@ -971,18 +1089,26 @@ impl<'de> Deserialize<'de> for DnsConfig {
                     upstream
                         .first()
                         .map(|u| DnsRequestAction::Upstream(u.name.clone()))
-                        .unwrap_or_else(default_dns_request_fallback)
+                        .unwrap_or_else(|| {
+                            if fakeip.is_some() {
+                                DnsRequestAction::FakeIp
+                            } else {
+                                default_dns_request_fallback()
+                            }
+                        })
                 } else {
                     default_dns_request_fallback()
                 }
             }
         };
+        bind_fakeip_action(&mut fallback, fakeip_tag);
         Ok(Self {
             bind: wire.bind,
             hosts: wire.use_host,
             client_subnet: wire.client_subnet,
             resolved_client_subnet: None,
             upstream,
+            fakeip,
             routing: DnsRouting {
                 request: DnsRequestRouting {
                     rules: req_rules,
@@ -1190,6 +1316,8 @@ pub enum DnsRequestAction {
     Reject,
     /// Bypass routing, send directly to the connection's original destination.
     AsIs,
+    /// Answer locally with a persistent FakeIP from the configured pool.
+    FakeIp,
     /// Send to the named upstream.
     Upstream(String),
 }
@@ -1202,6 +1330,8 @@ impl DnsRequestAction {
             DnsRequestAction::Reject
         } else if trimmed.eq_ignore_ascii_case("asis") || trimmed.eq_ignore_ascii_case("as_is") {
             DnsRequestAction::AsIs
+        } else if trimmed.eq_ignore_ascii_case("fakeip") {
+            DnsRequestAction::FakeIp
         } else {
             DnsRequestAction::Upstream(trimmed.to_owned())
         }
@@ -1593,6 +1723,7 @@ impl Default for DnsConfig {
                 outbound: None,
                 ..Default::default()
             }],
+            fakeip: None,
             routing: DnsRouting::default(),
             strategy: DnsStrategy::Both,
             cache: DnsCacheConfig {
@@ -1977,6 +2108,49 @@ mod tests {
             r#"{"servers":[{"tag":"u","type":"udp","server":"1.1.1.1","tls":{"server_name":"a"}}]}"#,
             r#"{"servers":[{"tag":"t","type":"tls","server":"1.1.1.1","path":"/dns-query"}]}"#,
             r#"{"servers":[{"tag":"ts","type":"tailscale","server":"ts0","server_port":53}]}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<DnsConfig>(bad).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn fakeip_server_and_rule_roundtrip_and_validation() {
+        let json = r#"{
+            "servers": [
+                {"tag": "cf", "type": "udp", "server": "1.1.1.1"},
+                {"tag": "fp", "type": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18"}
+            ],
+            "rules": [
+                {"domain_suffix": [".example"], "server": "fp"}
+            ],
+            "final": "cf"
+        }"#;
+        let cfg: DnsConfig = serde_json::from_str(json).expect("parse fakeip dns config");
+        let fp = cfg.fakeip.as_ref().expect("fakeip config present");
+        assert_eq!(fp.tag, "fp");
+        assert_eq!(
+            fp.inet4_range,
+            Some("198.18.0.0/15".parse::<Ipv4Net>().unwrap())
+        );
+        assert_eq!(
+            fp.inet6_range,
+            Some("fc00::/18".parse::<Ipv6Net>().unwrap())
+        );
+        assert_eq!(
+            cfg.routing.request.rules[0].action,
+            DnsRequestAction::FakeIp
+        );
+
+        let rt: DnsConfig = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+        assert_eq!(rt, cfg);
+
+        for bad in [
+            r#"{"servers":[{"tag":"fp","type":"fakeip"}]}"#,
+            r#"{"servers":[{"tag":"fp","type":"fakeip","inet4_range":"198.18.0.1/32"}]}"#,
+            r#"{"servers":[{"tag":"a","type":"fakeip","inet4_range":"198.18.0.0/15"},{"tag":"b","type":"fakeip","inet6_range":"fc00::/18"}]}"#,
         ] {
             assert!(
                 serde_json::from_str::<DnsConfig>(bad).is_err(),

@@ -32,6 +32,7 @@ pub enum RequestScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestPlan {
     Reject,
+    FakeIp,
     Exchange(RequestScope),
 }
 
@@ -154,6 +155,7 @@ impl Planner {
         }
         let plan = match decision {
             DnsRequestDecision::Reject => Ok(RequestPlan::Reject),
+            DnsRequestDecision::FakeIp => Ok(RequestPlan::FakeIp),
             DnsRequestDecision::AsIs => context
                 .metadata
                 .original_dst()

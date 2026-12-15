@@ -16,13 +16,9 @@ mod empty_subgroups {
             Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
         assert_eq!(config.assets.route, "proxy");
         assert!(config.assets.geodata.cron.is_some());
-        for restored in [
-            serde_json::from_str::<Config>(&serde_json::to_string(&config).unwrap()).unwrap(),
-            serde_yaml::from_str::<Config>(&serde_yaml::to_string(&config).unwrap()).unwrap(),
-            toml::from_str::<Config>(&toml::to_string(&config).unwrap()).unwrap(),
-        ] {
-            assert_eq!(restored.assets, config.assets);
-        }
+        let restored: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(restored.assets, config.assets);
         assert!(serde_json::from_str::<Config>(r#"{"assets": {"routes": "direct"}}"#).is_err());
     }
 
@@ -49,29 +45,25 @@ mod empty_subgroups {
         assert_eq!(config.groups[4].nodes, [config.nodes[0].id]);
         assert_eq!(config.groups[4].final_outbound.as_deref(), Some("direct"));
         assert_eq!(config.groups[0].filters, ["group()"]);
-        for mut restored in [
-            serde_json::from_str::<Config>(&serde_json::to_string(&config).unwrap()).unwrap(),
-            serde_yaml::from_str::<Config>(&serde_yaml::to_string(&config).unwrap()).unwrap(),
-            toml::from_str::<Config>(&toml::to_string(&config).unwrap()).unwrap(),
-        ] {
-            restored.nodes[0].subscription_id = Some(restored.subscriptions[0].id);
-            resolve_group_filters(
-                &mut restored.groups,
-                &restored.nodes,
-                &restored.subscriptions,
-            );
-            assert!(restored.groups[..3].iter().all(|g| g.nodes.is_empty()));
-            assert_eq!(restored.groups[2].groups, ["empty"]);
-            assert_eq!(restored.groups[3].nodes, [restored.nodes[0].id]);
-            restored.nodes[0].subscription_id = None;
-            resolve_group_filters(
-                &mut restored.groups,
-                &restored.nodes,
-                &restored.subscriptions,
-            );
-            assert!(restored.groups[..4].iter().all(|g| g.nodes.is_empty()));
-            assert_eq!(restored.groups[4].nodes, [restored.nodes[0].id]);
-        }
+        let mut restored: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        restored.nodes[0].subscription_id = Some(restored.subscriptions[0].id);
+        resolve_group_filters(
+            &mut restored.groups,
+            &restored.nodes,
+            &restored.subscriptions,
+        );
+        assert!(restored.groups[..3].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(restored.groups[2].groups, ["empty"]);
+        assert_eq!(restored.groups[3].nodes, [restored.nodes[0].id]);
+        restored.nodes[0].subscription_id = None;
+        resolve_group_filters(
+            &mut restored.groups,
+            &restored.nodes,
+            &restored.subscriptions,
+        );
+        assert!(restored.groups[..4].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(restored.groups[4].nodes, [restored.nodes[0].id]);
     }
 }
 
@@ -376,41 +368,30 @@ mod node_collection_admission {
                 };
                 vless.network = network.map(str::to_owned);
                 assert!(node.validate().is_err(), "{tcp:?}, {udp:?}, {network:?}");
-                for rejected in [
+                assert!(
                     serde_json::from_str::<Node>(&serde_json::to_string(&node).unwrap()).is_err(),
-                    serde_yaml::from_str::<Node>(&serde_yaml::to_string(&node).unwrap()).is_err(),
-                    toml::from_str::<Node>(&toml::to_string(&node).unwrap()).is_err(),
-                ] {
-                    assert!(rejected, "{tcp:?}, {udp:?}, {network:?}");
-                }
+                    "{tcp:?}, {udp:?}, {network:?}"
+                );
 
                 let config = config_with_node(node);
                 let error = config.validate_detailed().unwrap_err();
                 assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].multiplex");
-                for (extension, text) in [
-                    ("json", serde_json::to_string(&config).unwrap()),
-                    ("yaml", serde_yaml::to_string(&config).unwrap()),
-                    ("toml", toml::to_string(&config).unwrap()),
-                ] {
-                    let file = tempfile::Builder::new()
-                        .suffix(&format!(".{extension}"))
-                        .tempfile()
-                        .unwrap();
-                    std::fs::write(file.path(), text).unwrap();
-                    let mut diagnostics = Vec::new();
-                    let error = Config::from_file_with_detailed_diagnostics(
-                        file.path().to_str().unwrap(),
-                        &mut diagnostics,
-                    )
-                    .unwrap_err();
-                    assert_eq!(error.diagnostic.code, "invalid-config-value");
-                    assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].multiplex");
-                    assert_eq!(error.diagnostic.entry_index, Some(1));
-                    assert_eq!(error.diagnostic.severity, Severity::Error);
-                    assert!(error.diagnostic.terminal);
-                    assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
-                    assert!(diagnostics.iter().all(|d| d.severity == Severity::Error));
-                }
+                let text = serde_json::to_string(&config).unwrap();
+                let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+                std::fs::write(file.path(), text).unwrap();
+                let mut diagnostics = Vec::new();
+                let error = Config::from_file_with_detailed_diagnostics(
+                    file.path().to_str().unwrap(),
+                    &mut diagnostics,
+                )
+                .unwrap_err();
+                assert_eq!(error.diagnostic.code, "invalid-config-value");
+                assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].multiplex");
+                assert_eq!(error.diagnostic.entry_index, Some(1));
+                assert_eq!(error.diagnostic.severity, Severity::Error);
+                assert!(error.diagnostic.terminal);
+                assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
+                assert!(diagnostics.iter().all(|d| d.severity == Severity::Error));
             }
         }
     }
@@ -814,18 +795,13 @@ mod routing_marks {
                 config.routing.rules[0].mark = value("routing.rules[1].mark");
                 config.global.so_mark_from_dae = value("global.so_mark_from_dae");
                 config.routing.default_mark = value("routing.fallback");
-                for (extension, body) in [
-                    ("json", serde_json::to_string(&config).unwrap()),
-                    ("yaml", serde_yaml::to_string(&config).unwrap()),
-                    ("toml", toml::to_string(&config).unwrap()),
-                ] {
-                    let path = dir.path().join(format!("config.{extension}"));
-                    std::fs::write(&path, body).unwrap();
-                    let restored = Config::from_file(path.to_str().unwrap()).unwrap();
-                    let error = restored.validate_detailed().unwrap_err();
-                    assert_eq!(error.diagnostic.setting.to_string(), setting);
-                    assert_eq!(error.diagnostic.code, "invalid-config-value");
-                }
+                let body = serde_json::to_string(&config).unwrap();
+                let path = dir.path().join("config.json");
+                std::fs::write(&path, body).unwrap();
+                let restored = Config::from_file(path.to_str().unwrap()).unwrap();
+                let error = restored.validate_detailed().unwrap_err();
+                assert_eq!(error.diagnostic.setting.to_string(), setting);
+                assert_eq!(error.diagnostic.code, "invalid-config-value");
             }
         }
     }

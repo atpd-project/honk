@@ -4,8 +4,6 @@ mod seed;
 pub use seed::ConfigSeed;
 use seed::RawConfigSeed;
 
-use std::ops::Range;
-
 use crate::diagnostic::{
     DetailedDiagnostic, DiagnosticSources, SettingPath, SourceRef, finish_attempt,
     report_detailed_diagnostics,
@@ -881,59 +879,14 @@ impl Config {
                 "legacy .dae configuration format was removed; use JSON configuration",
             ));
         }
-        let start = diagnostics.len();
-        let formats: &[ConfigFormat] = match ext.as_deref() {
-            Some("yaml" | "yml") => &[ConfigFormat::Yaml, ConfigFormat::Toml, ConfigFormat::Json],
-            Some("toml") => &[ConfigFormat::Toml, ConfigFormat::Yaml, ConfigFormat::Json],
-            _ => &[ConfigFormat::Json, ConfigFormat::Toml, ConfigFormat::Yaml],
-        };
-        for (index, format) in formats.iter().enumerate() {
-            let attempt_start = diagnostics.len();
-            let source = DiagnosticSources::new(Some(path.into())).root();
-            let parsed = if matches!(format, ConfigFormat::Json) {
-                parse_json_str_detailed(&content, diagnostics, source.clone())
-            } else {
-                parse_structured(&content, *format, diagnostics, source.clone())
-            };
-            match parsed {
-                Ok(mut config) => {
-                    diagnostics.drain(start..attempt_start);
-                    config.derive_physical_node_ids(&source)?;
-                    crate::group_filter::resolve_programmatic_groups(
-                        &mut config.groups,
-                        &config.nodes,
-                        &config.subscriptions,
-                    );
-                    return Ok(config);
-                }
-                Err(error) => {
-                    if index + 1 == formats.len() {
-                        if error.diagnostic.entry_index.is_none()
-                            && let Some(cause_index) =
-                                diagnostics[start..].iter().position(|diagnostic| {
-                                    diagnostic.severity == crate::diagnostic::Severity::Error
-                                        && diagnostic.entry_index.is_some()
-                                })
-                        {
-                            let mut cause = diagnostics.remove(start + cause_index);
-                            cause.terminal = true;
-                            let mut last_attempt = *error.diagnostic;
-                            last_attempt.terminal = false;
-                            diagnostics.push(last_attempt);
-                            return Err(DetailedConfigError {
-                                category: error.category,
-                                diagnostic: Box::new(cause),
-                            });
-                        }
-                        return Err(error);
-                    }
-                    let mut diagnostic = *error.diagnostic;
-                    diagnostic.terminal = false;
-                    diagnostics.push(diagnostic);
-                }
-            }
-        }
-        unreachable!("format list is nonempty")
+        let mut config = parse_json_str_detailed(&content, diagnostics, source.clone())?;
+        config.derive_physical_node_ids(&source)?;
+        crate::group_filter::resolve_programmatic_groups(
+            &mut config.groups,
+            &config.nodes,
+            &config.subscriptions,
+        );
+        Ok(config)
     }
 
     pub fn to_file(&self, path: &str) -> Result<(), crate::ConfigError> {
@@ -942,18 +895,12 @@ impl Config {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
 
-        let content = match ext.as_deref() {
-            Some("dae") => {
-                return Err(crate::ConfigError::Serialization(
-                    "legacy .dae configuration format was removed; use .json".into(),
-                ));
-            }
-            Some("yaml") | Some("yml") => serde_yaml::to_string(self)
-                .map_err(|e| crate::ConfigError::Serialization(e.to_string()))?,
-            Some("toml") => toml::to_string_pretty(self)
-                .map_err(|e| crate::ConfigError::Serialization(e.to_string()))?,
-            _ => self.to_json_string()?,
-        };
+        if ext.as_deref() == Some("dae") {
+            return Err(crate::ConfigError::Serialization(
+                "legacy .dae configuration format was removed; use .json".into(),
+            ));
+        }
+        let content = self.to_json_string()?;
         std::fs::write(path, content)?;
         Ok(())
     }
@@ -1828,24 +1775,15 @@ impl Config {
         Ok(())
     }
 }
-#[derive(Clone, Copy)]
-enum ConfigFormat {
-    Json,
-    Yaml,
-    Toml,
-}
-
 #[derive(Default)]
 struct DecodeLocation {
-    span: Option<Range<usize>>,
     line: Option<usize>,
     byte_column: Option<usize>,
     reason: Option<&'static str>,
 }
 
-fn parse_structured(
+fn parse_json_str_direct(
     content: &str,
-    format: ConfigFormat,
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: SourceRef,
 ) -> Result<Config, DetailedConfigError> {
@@ -1855,45 +1793,15 @@ fn parse_structured(
         diagnostics,
         source: source.clone(),
     };
-    let result = match format {
-        ConfigFormat::Json => {
-            let mut decoder = serde_json::Deserializer::from_str(content);
-            seed.deserialize(PathDeserializer::new(&mut decoder, &mut track))
-                .and_then(|config| decoder.end().map(|_| config))
-                .map_err(|error| DecodeLocation {
-                    line: (error.line() != 0).then_some(error.line()),
-                    byte_column: (error.column() != 0).then_some(error.column()),
-                    span: None,
-                    reason: Some(safe_json_reason(&error)),
-                })
-        }
-        ConfigFormat::Yaml => seed
-            .deserialize(PathDeserializer::new(
-                serde_yaml::Deserializer::from_str(content),
-                &mut track,
-            ))
-            .map_err(|error| {
-                let location = error.location();
-                DecodeLocation {
-                    line: location.as_ref().map(|location| location.line()),
-                    byte_column: location.as_ref().and_then(|location| {
-                        let line = content.lines().nth(location.line().checked_sub(1)?)?;
-                        let column = location.column().checked_sub(1)?;
-                        Some(
-                            line.char_indices()
-                                .nth(column)
-                                .map_or(line.len(), |(i, _)| i)
-                                + 1,
-                        )
-                    }),
-                    span: None,
-                    reason: None,
-                }
-            }),
-        ConfigFormat::Toml => toml::de::Deserializer::parse(content)
-            .and_then(|decoder| seed.deserialize(PathDeserializer::new(decoder, &mut track)))
-            .map_err(|error| toml_location(content, &error)),
-    };
+    let mut decoder = serde_json::Deserializer::from_str(content);
+    let result = seed
+        .deserialize(PathDeserializer::new(&mut decoder, &mut track))
+        .and_then(|config| decoder.end().map(|_| config))
+        .map_err(|error| DecodeLocation {
+            line: (error.line() != 0).then_some(error.line()),
+            byte_column: (error.column() != 0).then_some(error.column()),
+            reason: Some(safe_json_reason(&error)),
+        });
     let mut config = match result {
         Ok(config) => config,
         Err(location) => {
@@ -1904,7 +1812,6 @@ fn parse_structured(
                 })
             {
                 let mut diagnostic = diagnostics.remove(diagnostic_start + index);
-                diagnostic.span = location.span;
                 diagnostic.line = location.line;
                 diagnostic.byte_column = location.byte_column;
                 return Err(DetailedConfigError {
@@ -1915,12 +1822,7 @@ fn parse_structured(
             return Err(structured_decode_error(source, track.path(), location));
         }
     };
-    let canonical_present = match format {
-        ConfigFormat::Json => json_has_global_nfqueue_enable(content),
-        ConfigFormat::Yaml => yaml_has_global_nfqueue_enable(content),
-        ConfigFormat::Toml => toml_has_global_nfqueue_enable(content),
-    };
-    config.apply_legacy_nfqueue(canonical_present);
+    config.apply_legacy_nfqueue(json_has_global_nfqueue_enable(content));
     Ok(config)
 }
 
@@ -1934,7 +1836,7 @@ pub(crate) fn parse_json_str_detailed(
     {
         return parse_json_value_detailed(value, diagnostics, source);
     }
-    parse_structured(content, ConfigFormat::Json, diagnostics, source)
+    parse_json_str_direct(content, diagnostics, source)
 }
 
 pub(crate) fn parse_json_value_detailed(
@@ -1982,7 +1884,6 @@ pub(crate) fn parse_json_value_detailed(
             let location = DecodeLocation {
                 line: None,
                 byte_column: None,
-                span: None,
                 reason: Some(safe_json_reason(&error)),
             };
             structured_decode_error(source.clone(), track.path(), location)
@@ -2031,25 +1932,6 @@ fn safe_json_reason(error: &serde_json::Error) -> &'static str {
     }
 }
 
-fn toml_location(content: &str, error: &toml::de::Error) -> DecodeLocation {
-    let Some(span) = error.span() else {
-        return DecodeLocation::default();
-    };
-    let start = span.start.min(content.len());
-    let prefix = &content.as_bytes()[..start];
-    let line = prefix.iter().filter(|&&byte| byte == b'\n').count() + 1;
-    let byte_column = prefix
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(start + 1, |newline| start - newline);
-    DecodeLocation {
-        span: Some(span),
-        line: Some(line),
-        byte_column: Some(byte_column),
-        reason: None,
-    }
-}
-
 fn structured_decode_error(
     source: SourceRef,
     path: serde_path_to_error::Path,
@@ -2064,7 +1946,6 @@ fn structured_decode_error(
         location.reason.unwrap_or("invalid configuration fields"),
     );
     error.diagnostic.entry_index = entry_index;
-    error.diagnostic.span = location.span;
     error.diagnostic.line = location.line;
     error.diagnostic.byte_column = location.byte_column;
     error
@@ -2295,24 +2176,6 @@ fn json_has_global_nfqueue_enable(content: &str) -> bool {
         .and_then(|root| root.get("global").cloned())
         .and_then(|global| global.as_object().cloned())
         .is_some_and(|global| global.contains_key("nfqueue_enable"))
-}
-
-fn toml_has_global_nfqueue_enable(content: &str) -> bool {
-    toml::from_str::<toml::Value>(content)
-        .ok()
-        .and_then(|root| root.get("global").cloned())
-        .and_then(|global| global.as_table().cloned())
-        .is_some_and(|global| global.contains_key("nfqueue_enable"))
-}
-
-fn yaml_has_global_nfqueue_enable(content: &str) -> bool {
-    serde_yaml::from_str::<serde_yaml::Value>(content)
-        .ok()
-        .and_then(|root| root.get("global").cloned())
-        .and_then(|global| global.as_mapping().cloned())
-        .is_some_and(|global| {
-            global.contains_key(serde_yaml::Value::String("nfqueue_enable".into()))
-        })
 }
 
 #[cfg(test)]

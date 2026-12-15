@@ -108,7 +108,7 @@ fn structured_formats_carry_exit_only_when_set() {
     assert!(other.get("exit").is_none());
     let decoded: Group = serde_json::from_value(proxy).unwrap();
     assert_eq!(decoded.exit.as_deref(), Some("land"));
-    let decoded: Group = serde_yaml::from_str("name: proxy\nexit: land\n").unwrap();
+    let decoded: Group = serde_json::from_str(r#"{"name":"proxy","exit":"land"}"#).unwrap();
     assert_eq!(decoded.exit.as_deref(), Some("land"));
 }
 

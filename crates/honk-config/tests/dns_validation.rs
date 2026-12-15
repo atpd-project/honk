@@ -160,9 +160,6 @@ fn dns_validation_fixture(name: &str) -> Config {
                 .join("tests/fixtures/dns-validation")
                 .join(name);
             let source = std::fs::read_to_string(&path).unwrap();
-            if name.ends_with(".toml") {
-                return Config::from_file(path.to_str().unwrap()).unwrap();
-            }
             return Config::from_json_str(&source).unwrap();
         }
     };
@@ -278,7 +275,7 @@ fn test_validate_rejects_omitted_legacy_dns_fallback() {
 
 #[test]
 fn test_validate_rejects_empty_legacy_dns_fallback() {
-    let config = dns_validation_fixture("legacy-fallback-empty.toml");
+    let config = dns_validation_fixture("legacy-fallback-empty.json");
     assert_missing_legacy_fallback(&config, "empty-dns-fallback");
     let mut declared_empty = config.clone();
     let mut upstream = declared_empty.dns.upstream[0].clone();

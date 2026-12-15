@@ -153,14 +153,6 @@ fn test_node_serialization_bytes_match_flat_wire_goldens() {
         serde_json::to_string_pretty(&node).unwrap().as_bytes(),
         include_bytes!("fixtures/node_flat.json")
     );
-    assert_eq!(
-        serde_yaml::to_string(&node).unwrap().as_bytes(),
-        include_bytes!("fixtures/node_flat.yaml")
-    );
-    assert_eq!(
-        toml::to_string_pretty(&node).unwrap().as_bytes(),
-        include_bytes!("fixtures/node_flat.toml")
-    );
 }
 
 #[test]
@@ -651,26 +643,9 @@ fn test_config_vless_flat_fields_and_removed_key_rejection() {
         rejected["multiplex"] = multiplex;
         assert!(serde_json::from_value::<Node>(rejected).is_err());
     }
-    let yaml = serde_yaml::to_string(&node).unwrap();
-    assert_eq!(
-        serde_yaml::from_str::<Node>(&yaml).unwrap().outbound,
-        node.outbound
-    );
-    assert!(serde_yaml::from_str::<Node>(&format!("{yaml}vless_mode: null\n")).is_err());
-    let encoded_toml = toml::to_string(&node).unwrap();
-    assert_eq!(
-        toml::from_str::<Node>(&encoded_toml).unwrap().outbound,
-        node.outbound
-    );
-    let toml = r#"name = "vless"
-protocol = "vless"
-address = "example.com:443"
-host = "example.com"
-port = 443
-password = "b831381d-6324-4d53-ad4f-8cda48b30811"
-vless_mode = "legacy"
-"#;
-    assert!(toml::from_str::<Node>(toml).is_err());
+    let mut rejected_vless_mode = value.clone();
+    rejected_vless_mode["vless_mode"] = serde_json::json!("legacy");
+    assert!(serde_json::from_value::<Node>(rejected_vless_mode).is_err());
 
     let anytls = Node::from_share_link("anytls://password@example.com:443").unwrap();
     let mut neutral = serde_json::to_value(&anytls).unwrap();
@@ -702,39 +677,11 @@ fn test_ws_headers_survive_flat_wire_formats() {
     assert_eq!(from_json.id, node.id);
     assert_eq!(from_json.transport().unwrap().ws_headers, headers);
 
-    let from_yaml: Node = serde_yaml::from_str(&serde_yaml::to_string(&node).unwrap()).unwrap();
-    let from_toml: Node = toml::from_str(&toml::to_string(&node).unwrap()).unwrap();
-    assert_eq!(from_yaml.transport().unwrap().ws_headers, headers);
-    assert_eq!(from_toml.transport().unwrap().ws_headers, headers);
-    assert_eq!(from_toml.id, node.id);
-
     // Upgrade headers are rejected on transports that cannot send them.
     let mut grpc = json;
     grpc["transport"] = serde_json::json!("grpc");
     grpc["grpc_service"] = serde_json::json!("service");
     assert!(serde_json::from_value::<Node>(grpc).is_err());
-}
-
-#[test]
-fn test_config_toml_round_trip() {
-    let config = sample_config();
-    let toml_str = toml::to_string_pretty(&config).unwrap();
-    let parsed: Config = toml::from_str(&toml_str).unwrap();
-    assert_eq!(
-        parsed.to_json_string().unwrap(),
-        config.to_json_string().unwrap()
-    );
-}
-
-#[test]
-fn test_config_yaml_round_trip() {
-    let config = sample_config();
-    let yaml_str = serde_yaml::to_string(&config).unwrap();
-    let parsed: Config = serde_yaml::from_str(&yaml_str).unwrap();
-    assert_eq!(
-        parsed.to_json_string().unwrap(),
-        config.to_json_string().unwrap()
-    );
 }
 
 #[test]
@@ -767,17 +714,14 @@ fn test_to_file_and_from_file_by_extension() {
     let dir = tempfile::tempdir().unwrap();
     let config = sample_config();
 
-    for ext in ["json", "toml", "yaml", "yml"] {
-        let path = dir.path().join(format!("config.{}", ext));
-        config.to_file(path.to_str().unwrap()).unwrap();
-        let loaded = Config::from_file(path.to_str().unwrap()).unwrap();
-        assert_eq!(
-            loaded.to_json_string().unwrap(),
-            config.to_json_string().unwrap(),
-            "round trip failed for extension .{}",
-            ext
-        );
-    }
+    let path = dir.path().join("config.json");
+    config.to_file(path.to_str().unwrap()).unwrap();
+    let loaded = Config::from_file(path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        loaded.to_json_string().unwrap(),
+        config.to_json_string().unwrap(),
+        "round trip failed for .json"
+    );
 }
 
 #[test]
@@ -1317,13 +1261,8 @@ fn quic_mtu_discovery_flat_round_trip() {
                 Value::Null
             };
             assert_eq!(wire.get(OLD), Some(&old));
-            for restored in [
-                serde_json::from_value::<Node>(wire).unwrap(),
-                serde_yaml::from_str(&serde_yaml::to_string(&node).unwrap()).unwrap(),
-                toml::from_str(&toml::to_string(&node).unwrap()).unwrap(),
-            ] {
-                assert_eq!(restored, node);
-            }
+            let restored: Node = serde_json::from_value(wire).unwrap();
+            assert_eq!(restored, node);
         }
     }
 }
@@ -2063,15 +2002,10 @@ fn test_vless_udp443_flow_alias_preserves_explicit_reject_and_disable() {
             );
         }
 
-        for decoded in [
-            serde_json::from_str::<Node>(&serde_json::to_string(&alias).unwrap()).unwrap(),
-            serde_yaml::from_str::<Node>(&serde_yaml::to_string(&alias).unwrap()).unwrap(),
-            toml::from_str::<Node>(&toml::to_string(&alias).unwrap()).unwrap(),
-        ] {
-            assert_eq!(decoded.vless().unwrap().udp_path(443), None);
-            assert_eq!(decoded.outbound, alias.outbound);
-            assert_eq!(decoded.derive_id(), canonical.id);
-        }
+        let decoded: Node = serde_json::from_str(&serde_json::to_string(&alias).unwrap()).unwrap();
+        assert_eq!(decoded.vless().unwrap().udp_path(443), None);
+        assert_eq!(decoded.outbound, alias.outbound);
+        assert_eq!(decoded.derive_id(), canonical.id);
     }
 }
 

@@ -48,9 +48,6 @@ anyhow.workspace = true
 # CLI
 clap.workspace = true
 
-# Config
-toml.workspace = true
-
 # Networking
 url.workspace = true
 hyper.workspace = true

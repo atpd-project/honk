@@ -191,48 +191,52 @@ fn test_router_ip_cidr_routing() {
 
 #[test]
 fn test_config_load_and_validate() {
-    let toml_str = r#"
-[global]
-tproxy_port = 12345
-tproxy_mark = 0x08000000
-log_level = "info"
+    let json_str = r#"{
+        "global": {
+            "tproxy_port": 12345,
+            "tproxy_mark": 134217728,
+            "log_level": "info"
+        },
+        "nodes": [
+            {
+                "name": "us-proxy",
+                "protocol": "socks5",
+                "address": "us.proxy.example.com",
+                "port": 1080,
+                "transport": "tcp",
+                "tls": false
+            },
+            {
+                "name": "jp-proxy",
+                "protocol": "trojan",
+                "address": "jp.proxy.example.com",
+                "port": 443,
+                "tls": true,
+                "sni": "jp.proxy.example.com"
+            }
+        ],
+        "groups": [
+            { "name": "proxy" }
+        ],
+        "routing": {
+            "default_outbound": "direct",
+            "rules": [
+                {
+                    "name": "google-proxy",
+                    "outbound": "proxy",
+                    "priority": 0,
+                    "domain_suffix": ["google.com"]
+                }
+            ]
+        },
+        "dns": {
+            "upstream": [
+                { "name": "default", "address": "223.5.5.5:53", "protocol": "udp" }
+            ]
+        }
+    }"#;
 
-[[nodes]]
-name = "us-proxy"
-protocol = "socks5"
-address = "us.proxy.example.com"
-port = 1080
-transport = "tcp"
-tls = false
-
-[[nodes]]
-name = "jp-proxy"
-protocol = "trojan"
-address = "jp.proxy.example.com"
-port = 443
-tls = true
-sni = "jp.proxy.example.com"
-
-[[groups]]
-name = "proxy"
-
-[routing]
-default_outbound = "direct"
-
-[[routing.rules]]
-name = "google-proxy"
-outbound = "proxy"
-priority = 0
-domain_suffix = ["google.com"]
-
-[dns]
-[[dns.upstream]]
-name = "default"
-address = "223.5.5.5:53"
-protocol = "udp"
-"#;
-
-    let mut config: Config = toml::from_str(toml_str).unwrap();
+    let mut config: Config = Config::from_json_str(json_str).unwrap();
     for node in &mut config.nodes {
         node.id = node.derive_id();
     }

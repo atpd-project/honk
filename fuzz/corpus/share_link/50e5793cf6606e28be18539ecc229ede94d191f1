@@ -1,0 +1,1 @@
+https://alice:secret@edge.example:8443?sni=cdn.example&alpn=h2&httpVersion=2

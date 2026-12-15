@@ -1,0 +1,365 @@
+{
+  "global": {
+    "syslog_addr": "",
+    "syslog_dns_enabled": false,
+    "syslog_cee_enabled": false,
+    "syslog_hostname": "",
+    "syslog_app_name": "honk",
+    "wan_interface": ["bond0"],
+    "lan_interface": ["podman0"],
+    "log_level": "info",
+    "dial_mode": "domain++",
+    "allow_insecure": false,
+    "auto_config_kernel_parameter": true,
+    "data_dir": "/var/lib/honk",
+    "log_file": "honk.log",
+    "tcp_check_url": ["https://www.gstatic.com/generate_204"],
+    "tcp_check_http_method": "HEAD",
+    "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
+    "check_interval_secs": 300,
+    "bootstrap_resolver": "1.1.1.1:53",
+    "store_subscribe": true,
+    "nfqueue_enable": true,
+    "udp_warm_node_count": 0,
+    "preconnect_node_count": 0
+  },
+  "nodes": [
+    {
+      "name": "iris-1",
+      "protocol": "socks5",
+      "address": "10.10.10.1:2077",
+      "host": "10.10.10.1",
+      "port": 2077
+    }
+  ],
+  "subscriptions": [
+    {
+      "name": "sub",
+      "url": "http://sub",
+      "user_agent": "honk/1.0"
+    }
+  ],
+  "dns": {
+    "client_subnet": "auto",
+    "upstream": [
+      {
+        "name": "local",
+        "address": "127.0.0.1:53",
+        "protocol": "udp"
+      },
+      {
+        "name": "remote",
+        "address": "dns.google:53",
+        "protocol": "tcp"
+      }
+    ],
+    "routing": {
+      "request": {
+        "rules": [
+          {
+            "conditions": [
+              { "type": "qtype", "types": [65] }
+            ],
+            "action": "reject"
+          },
+          {
+            "conditions": [
+              { "type": "qname", "matchers": [{ "geosite": "gfw" }] }
+            ],
+            "action": { "upstream": "remote" }
+          }
+        ],
+        "fallback": { "upstream": "local" }
+      },
+      "response": {
+        "rules": [
+          {
+            "conditions": [
+              { "type": "upstream", "names": ["remote"] }
+            ],
+            "action": "accept"
+          },
+          {
+            "conditions": [
+              { "type": "qname", "matchers": [{ "geosite": "private" }] }
+            ],
+            "action": "accept"
+          },
+          {
+            "conditions": [
+              { "type": "ip", "geoip": ["cn"] }
+            ],
+            "action": "accept"
+          }
+        ],
+        "fallback": { "upstream": "remote" }
+      }
+    }
+  },
+  "groups": [
+    {
+      "name": "iris",
+      "policy": "selector",
+      "filters": ["name('iris-1')"]
+    },
+    {
+      "name": "hk",
+      "policy": "score",
+      "filters": ["name(keyword: '🇭🇰')"],
+      "final_outbound": "iris"
+    },
+    {
+      "name": "jp",
+      "policy": "score",
+      "filters": ["name(keyword: '🇯🇵')", "name('tokyo')"],
+      "final_outbound": "iris"
+    },
+    {
+      "name": "kr",
+      "policy": "score",
+      "filters": ["name(keyword: '🇰🇷')"],
+      "final_outbound": "iris"
+    },
+    {
+      "name": "tw",
+      "policy": "score",
+      "filters": ["name(keyword: '🇹🇼')"],
+      "final_outbound": "iris"
+    },
+    {
+      "name": "sgp",
+      "policy": "score",
+      "filters": ["name(keyword: '🇸🇬')"],
+      "final_outbound": "iris"
+    },
+    {
+      "name": "us",
+      "policy": "score",
+      "filters": ["name(keyword: '🇺🇸')"],
+      "final_outbound": "iris"
+    },
+    {
+      "name": "omg",
+      "policy": "score",
+      "filters": ["name(regex: '.*')"],
+      "final_outbound": "iris"
+    },
+    {
+      "name": "asia",
+      "policy": "score",
+      "groups": ["hk", "jp", "kr", "tw", "sgp"],
+      "final_outbound": "iris"
+    }
+  ],
+  "routing": {
+    "rules": [
+      {
+        "process_name": ["dnsmasq", "systemd-resolved"],
+        "protocol": ["udp"],
+        "port": ["53"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["AdGuardHome"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["mosdns"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["NetworkManager"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["systemd-networkd"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["systemd-resolved"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["dhcpcd"],
+        "outbound": "direct"
+      },
+      {
+        "dscp": ["4"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["qbittorrent"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["iris"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["iris-meta"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["sing-box"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["mihomo"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["frpc"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["einat"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["qemu-system-x86"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["pacman"],
+        "outbound": "direct"
+      },
+      {
+        "source_ip": ["10.10.10.24/32"],
+        "outbound": "direct"
+      },
+      {
+        "geo_ip": ["private"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "geo_ip": ["cn"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "geosite": ["private"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["apple-cn"],
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": ["apple.com.cn"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["geolocation-cn"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["category-games@cn"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["category-ai-cn"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["onedrive"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["steam@cn"],
+        "outbound": "direct"
+      },
+      {
+        "domain_keyword": ["m-team"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["category-ai-!cn"],
+        "outbound": "sgp"
+      },
+      {
+        "geosite": ["netflix"],
+        "outbound": "sgp"
+      },
+      {
+        "geosite": ["category-media", "youtube"],
+        "outbound": "sgp"
+      },
+      {
+        "geosite": ["bahamut"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["pixiv"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["nintendo"],
+        "outbound": "hk"
+      },
+      {
+        "domain_keyword": ["paradox"],
+        "outbound": "hk"
+      },
+      {
+        "domain_keyword": ["wemod"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["category-games"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["google"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["category-dev"],
+        "outbound": "hk"
+      },
+      {
+        "geo_ip": ["jp"],
+        "outbound": "jp"
+      },
+      {
+        "geo_ip": ["telegram"],
+        "outbound": "sgp"
+      },
+      {
+        "geosite": ["google"],
+        "outbound": "hk"
+      },
+      {
+        "port": ["22", "80", "443", "8080", "6443", "9090"],
+        "outbound": "omg"
+      }
+    ],
+    "default_outbound": "direct"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "yacd",
+      "secret": "",
+      "default_mode": "Rule"
+    },
+    "cache_file": {
+      "enabled": true
+    }
+  }
+}

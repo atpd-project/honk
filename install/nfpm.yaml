@@ -43,8 +43,8 @@ contents:
     dst: /usr/lib/systemd/system/honk-core.service
     file_info:
       mode: 0644
-  - src: ./config.dae
-    dst: /etc/honk/example.dae
+  - src: ./config.json
+    dst: /etc/honk/example.json
     type: config|noreplace
     file_info:
       mode: 0644

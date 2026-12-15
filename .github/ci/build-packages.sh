@@ -11,14 +11,14 @@ trap 'rm -rf "$work"' EXIT
 version=${tag#v}
 date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 summary='Transparent proxy engine built on eBPF'
-details='Reads dae configuration and proxies the traffic of a Linux host or gateway
+details='Reads JSON configuration and proxies the traffic of a Linux host or gateway
 through eBPF programs attached to its interfaces. This build embeds the doona
 web UI and serves both the Clash API and the native API.'
 
 for arch in x86_64 aarch64; do
   name="honk-core-$tag-$arch-unknown-linux-musl-full"
   tar -xzf "$dist/$name.tar.gz" -C "$work"
-  cp "$repo"/install/{honk-core.service,copyright,package-after-install.sh,package-before-remove.sh,package-after-remove.sh} "$repo/config.dae" "$work/$name/"
+  cp "$repo"/install/{honk-core.service,copyright,package-after-install.sh,package-before-remove.sh,package-after-remove.sh} "$repo/config.json" "$work/$name/"
   config="$work/$name/nfpm.yaml"
   cp "$repo/install/nfpm.yaml" "$config"
   # rpm marks documentation per file, so list the notices one by one.

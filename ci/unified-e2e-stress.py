@@ -1065,15 +1065,35 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
         for name, cport, sport, uri in legs:
             if name != "hysteria2":
                 wait_port(sport, timeout=15.0)
-            cdae = os.path.join(workdir, f"shoes_client_{name}.dae")
-            with open(cdae, "w") as f:
-                f.write(
-                    f"global {{\n    log_level: warn\n}}\nnode {{\n    target_node: '{uri}'\n}}\n"
-                    f"inbound {{\n    local_in {{\n        type: 'mixed'\n        listen: '127.0.0.1:{cport}'\n    }}\n}}\n"
-                    f"routing {{\n    fallback: target_node\n}}\n"
+            ccfg = os.path.join(workdir, f"shoes_client_{name}.json")
+            node = dict(node_for_protocol(name, sport, pub_b64))
+            node["name"] = "target_node"
+            with open(ccfg, "w") as f:
+                json.dump(
+                    {
+                        "global": {"log_level": "warn"},
+                        "nodes": [node],
+                        "groups": [
+                            {
+                                "name": "proxy",
+                                "policy": "selector",
+                                "filters": ["name('target_node')"],
+                            }
+                        ],
+                        "inbounds": [
+                            {
+                                "name": "local_in",
+                                "type": "mixed",
+                                "listen": f"127.0.0.1:{cport}",
+                            }
+                        ],
+                        "routing": {"default_outbound": "proxy"},
+                    },
+                    f,
+                    indent=2,
                 )
             clog = open(os.path.join(workdir, f"shoes_client_{name}.log"), "w")
-            clients.append(subprocess.Popen([honk_bin, "--config", cdae], stdout=clog, stderr=subprocess.STDOUT, env=env))
+            clients.append(subprocess.Popen([honk_bin, "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT, env=env))
             wait_port(cport, timeout=10.0)
             print(f"[bench-shoes] running {name} (honk client <-> shoes server)...", flush=True)
             try:
@@ -1100,6 +1120,31 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
         if tail.strip():
             print(f"--- shoes_server.log ---\n{tail}", flush=True)
     return results
+
+
+def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
+    addr = f"127.0.0.1:{sport}"
+    if name == "ss-aes256":
+        return {"name": name, "protocol": "ss", "address": addr, "host": "127.0.0.1", "port": sport, "encryption": "aes-256-gcm", "password": SS_PASS}
+    if name == "ss-chacha20":
+        return {"name": name, "protocol": "ss", "address": addr, "host": "127.0.0.1", "port": sport, "encryption": "chacha20-ietf-poly1305", "password": SS_PASS}
+    if name == "ss-2022":
+        return {"name": name, "protocol": "ss", "address": addr, "host": "127.0.0.1", "port": sport, "encryption": "2022-blake3-aes-128-gcm", "password": SS2022_PSK}
+    if name == "ss-2022-multi":
+        return {"name": name, "protocol": "ss", "address": addr, "host": "127.0.0.1", "port": sport, "encryption": "2022-blake3-aes-128-gcm", "password": f"{SS2022_IPSK}:{SS2022_UPSK}"}
+    if name == "vless-plain":
+        return {"name": name, "protocol": "vless", "address": addr, "host": "127.0.0.1", "port": sport, "password": UUID_STR, "tls": False}
+    if name == "vless-tls-vision":
+        return {"name": name, "protocol": "vless", "address": addr, "host": "127.0.0.1", "port": sport, "password": UUID_STR, "tls": True, "sni": "localhost", "skip_cert_verify": True, "flow": "xtls-rprx-vision"}
+    if name == "vless-reality-vision":
+        return {"name": name, "protocol": "vless", "address": addr, "host": "127.0.0.1", "port": sport, "password": UUID_STR, "tls": True, "sni": "localhost", "reality_public_key": pub_b64, "reality_short_id": SHORT_ID, "flow": "xtls-rprx-vision"}
+    if name == "trojan-tls":
+        return {"name": name, "protocol": "trojan", "address": addr, "host": "127.0.0.1", "port": sport, "password": TROJAN_PASS, "tls": True, "sni": "localhost", "skip_cert_verify": True}
+    if name == "hysteria2":
+        return {"name": name, "protocol": "hysteria2", "address": addr, "host": "127.0.0.1", "port": sport, "hy2_auth": HY2_PASS, "sni": "localhost", "skip_cert_verify": True}
+    if name == "snell-v6":
+        return {"name": name, "protocol": "snell", "address": addr, "host": "127.0.0.1", "port": sport, "snell_psk": SNELL_PSK, "snell_version": 6, "snell_mode": "default"}
+    raise ValueError(name)
 
 
 def parse_protocols(raw: str) -> set[str] | None:
@@ -1155,104 +1200,30 @@ def main():
         TARGET_PROC, tls_srv = start_servers(cert_path, key_path)
         BENCH_POOL = MP.Pool(4)
 
-        server_dae = os.path.join(workdir, "server.dae")
-        with open(server_dae, "w") as f:
-            f.write(
-                f"""
-global {{
-    log_level: warn
-}}
-inbound {{
-    in_mixed {{
-        type: 'mixed'
-        listen: '127.0.0.1:20001'
-    }}
-    in_ss_aead {{
-        type: 'ss'
-        listen: '127.0.0.1:20002'
-        cipher: 'aes-256-gcm'
-        password: '{SS_PASS}'
-    }}
-    in_ss_chacha {{
-        type: 'ss'
-        listen: '127.0.0.1:20003'
-        cipher: 'chacha20-ietf-poly1305'
-        password: '{SS_PASS}'
-    }}
-    in_vless_plain {{
-        type: 'vless'
-        listen: '127.0.0.1:20004'
-        uuid: '{UUID_STR}'
-    }}
-    in_vless_vision {{
-        type: 'vless'
-        listen: '127.0.0.1:20005'
-        uuid: '{UUID_STR}'
-        flow: 'xtls-rprx-vision'
-        tls_cert: '{cert_path}'
-        tls_key: '{key_path}'
-    }}
-    in_vless_reality {{
-        type: 'vless'
-        listen: '127.0.0.1:20006'
-        uuid: '{UUID_STR}'
-        flow: 'xtls-rprx-vision'
-        reality_dest: '127.0.0.1:{FALLBACK_TLS_PORT}'
-        reality_private_key: '{priv_b64}'
-        reality_short_ids: '{SHORT_ID}'
-        reality_server_names: 'localhost'
-    }}
-    in_trojan {{
-        type: 'trojan'
-        listen: '127.0.0.1:20007'
-        password: '{TROJAN_PASS}'
-        tls_cert: '{cert_path}'
-        tls_key: '{key_path}'
-    }}
-    in_hy2 {{
-        type: 'hysteria2'
-        listen: '127.0.0.1:20008'
-        password: '{HY2_PASS}'
-        tls_cert: '{cert_path}'
-        tls_key: '{key_path}'
-    }}
-    in_snell_v4 {{
-        type: 'snell'
-        listen: '127.0.0.1:20009'
-        password: '{SNELL_PSK}'
-        version: 4
-    }}
-    in_snell_v6 {{
-        type: 'snell'
-        listen: '127.0.0.1:20010'
-        password: '{SNELL_PSK}'
-        version: 6
-    }}
-    in_shadowtls {{
-        type: 'shadowtls'
-        listen: '127.0.0.1:20011'
-        password: '{SHADOWTLS_PASS}'
-        handshake_dest: '127.0.0.1:{FALLBACK_TLS_PORT}'
-        inner_dest: '127.0.0.1:20002'
-    }}
-    in_ss2022 {{
-        type: 'ss'
-        listen: '127.0.0.1:20012'
-        cipher: '2022-blake3-aes-128-gcm'
-        password: '{SS2022_PSK}'
-    }}
-    in_ss2022_multi {{
-        type: 'ss'
-        listen: '127.0.0.1:20013'
-        cipher: '2022-blake3-aes-128-gcm'
-        password: '{SS2022_IPSK}'
-        user: 'alice:{SS2022_UPSK}'
-    }}
-}}
-routing {{
-    fallback: direct
-}}
-"""
+        server_cfg = os.path.join(workdir, "server.json")
+        with open(server_cfg, "w") as f:
+            json.dump(
+                {
+                    "global": {"log_level": "warn"},
+                    "inbounds": [
+                        {"name": "in_mixed", "type": "mixed", "listen": "127.0.0.1:20001"},
+                        {"name": "in_ss_aead", "type": "ss", "listen": "127.0.0.1:20002", "method": "aes-256-gcm", "password": SS_PASS},
+                        {"name": "in_ss_chacha", "type": "ss", "listen": "127.0.0.1:20003", "method": "chacha20-ietf-poly1305", "password": SS_PASS},
+                        {"name": "in_vless_plain", "type": "vless", "listen": "127.0.0.1:20004", "uuid": UUID_STR},
+                        {"name": "in_vless_vision", "type": "vless", "listen": "127.0.0.1:20005", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls_cert": cert_path, "tls_key": key_path},
+                        {"name": "in_vless_reality", "type": "vless", "listen": "127.0.0.1:20006", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "reality_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "reality_private_key": priv_b64, "reality_short_ids": [SHORT_ID], "reality_server_names": ["localhost"]},
+                        {"name": "in_trojan", "type": "trojan", "listen": "127.0.0.1:20007", "password": TROJAN_PASS, "tls_cert": cert_path, "tls_key": key_path},
+                        {"name": "in_hy2", "type": "hysteria2", "listen": "127.0.0.1:20008", "password": HY2_PASS, "tls_cert": cert_path, "tls_key": key_path},
+                        {"name": "in_snell_v4", "type": "snell", "listen": "127.0.0.1:20009", "password": SNELL_PSK, "version": 4},
+                        {"name": "in_snell_v6", "type": "snell", "listen": "127.0.0.1:20010", "password": SNELL_PSK, "version": 6},
+                        {"name": "in_shadowtls", "type": "shadowtls", "listen": "127.0.0.1:20011", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20002"},
+                        {"name": "in_ss2022", "type": "ss", "listen": "127.0.0.1:20012", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
+                        {"name": "in_ss2022_multi", "type": "ss", "listen": "127.0.0.1:20013", "method": "2022-blake3-aes-128-gcm", "password": SS2022_IPSK, "users": [{"name": "alice", "credential": SS2022_UPSK}]},
+                    ],
+                    "routing": {"default_outbound": "direct"},
+                },
+                f,
+                indent=2,
             )
 
         ss_aead_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
@@ -1305,7 +1276,7 @@ routing {{
         # Also logs each server TLS handshake timeline (honk_inbound::tls_trace).
         server_env = {**proc_env, "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug"}
         server_proc = subprocess.Popen(
-            [honk_bin, "--config", server_dae],
+            [honk_bin, "--config", server_cfg],
             stdout=server_log,
             stderr=subprocess.STDOUT,
             env=server_env,
@@ -1317,31 +1288,42 @@ routing {{
 
             # Spawn one lightweight client honk per protocol (routing all traffic to its node).
             for name, cport, uri in client_protocols:
-                cdae = os.path.join(workdir, f"client_{name}.dae")
-                with open(cdae, "w") as f:
-                    f.write(
-                        f"""
-global {{
-    log_level: warn
-}}
-node {{
-    target_node: '{uri}'
-}}
-inbound {{
-    local_in {{
-        type: 'mixed'
-        listen: '127.0.0.1:{cport}'
-    }}
-}}
-routing {{
-    domain(suffix: blocked.invalid) -> block
-    fallback: target_node
-}}
-"""
+                sport = int(re.search(r"@127\.0\.0\.1:(\d+)", uri).group(1))
+                ccfg = os.path.join(workdir, f"client_{name}.json")
+                node = dict(node_for_protocol(name, sport, pub_b64))
+                node["name"] = "target_node"
+                with open(ccfg, "w") as f:
+                    json.dump(
+                        {
+                            "global": {"log_level": "warn"},
+                            "nodes": [node],
+                            "groups": [
+                                {
+                                    "name": "proxy",
+                                    "policy": "selector",
+                                    "filters": ["name('target_node')"],
+                                }
+                            ],
+                            "inbounds": [
+                                {
+                                    "name": "local_in",
+                                    "type": "mixed",
+                                    "listen": f"127.0.0.1:{cport}",
+                                }
+                            ],
+                            "routing": {
+                                "rules": [
+                                    {"domain_suffix": ["blocked.invalid"], "outbound": "block"}
+                                ],
+                                "default_outbound": "proxy",
+                            },
+                        },
+                        f,
+                        indent=2,
                     )
                 clog = open(os.path.join(workdir, f"client_{name}.log"), "w")
                 proc = subprocess.Popen(
-                    [honk_bin, "--config", cdae],
+                    [honk_bin, "--config", ccfg],
                     stdout=clog,
                     stderr=subprocess.STDOUT,
                     env=proc_env,

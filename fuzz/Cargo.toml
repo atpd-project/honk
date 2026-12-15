@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-honk-config = { path = "../crates/honk-config", features = ["fuzz-checks"] }
+honk-config = { path = "../crates/honk-config" }
 
 [workspace]
 members = ["."]
@@ -25,13 +25,6 @@ bench = false
 [[bin]]
 name = "share_link"
 path = "fuzz_targets/share_link.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "lexer"
-path = "fuzz_targets/lexer.rs"
 test = false
 doc = false
 bench = false

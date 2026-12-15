@@ -130,7 +130,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test=parser::tests::parser_tests::nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent
+          test=config::tests::nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent
           listing=$(cargo test --locked -p honk-config --lib "$test" -- --exact --list --format terse)
           grep -qx "$test: test" <<< "$listing"
           cargo test --locked -p honk-config --lib "$test" -- --exact

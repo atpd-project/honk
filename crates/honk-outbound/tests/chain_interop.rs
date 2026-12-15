@@ -511,14 +511,6 @@ async fn route(
     let route = if let [only] = protocols {
         only.name()
     } else {
-        let names: Vec<_> = protocols.iter().map(|protocol| protocol.name()).collect();
-        nodes.push(json!({
-            "name": "via",
-            "protocol": "chain",
-            "address": "",
-            "port": 0,
-            "hops": names
-        }));
         "via"
     };
     for hop in &hops {
@@ -527,16 +519,18 @@ async fn route(
         node.id = node.derive_id();
         nodes.push(serde_json::to_value(node)?);
     }
+    if route == "via" {
+        let names: Vec<_> = protocols.iter().map(|protocol| protocol.name()).collect();
+        nodes.push(json!({ "tag": "via", "type": "chain", "hops": names }));
+    }
+    nodes.push(json!({
+        "tag": "test-route",
+        "type": "selector",
+        "filters": [format!("name('{route}')")]
+    }));
     let config_json = json!({
-        "nodes": nodes,
-        "groups": [{
-            "name": "test-route",
-            "filters": [format!("name('{route}')")],
-            "policy": "selector"
-        }],
-        "routing": {
-            "default_outbound": "test-route"
-        }
+        "outbounds": nodes,
+        "route": { "final": "test-route" }
     });
     let json_file = directory.0.join("chain.json");
     fs::write(&json_file, config_json.to_string())?;

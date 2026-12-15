@@ -72,8 +72,294 @@ impl fmt::Debug for InboundUser {
     }
 }
 
+/// Client TLS certificate verification policy (matches sing-box `client_authentication`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClientAuthType {
+    #[default]
+    No,
+    Request,
+    RequireAny,
+    VerifyIfGiven,
+    RequireAndVerify,
+}
+
+impl ClientAuthType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Request => "request",
+            Self::RequireAny => "require-any",
+            Self::VerifyIfGiven => "verify-if-given",
+            Self::RequireAndVerify => "require-and-verify",
+        }
+    }
+}
+
+/// Server ECH configuration (`tls.ech`).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct InboundEchConfig {
+    pub enabled: bool,
+    pub key: Vec<String>,
+    pub key_path: Option<String>,
+}
+
+impl fmt::Debug for InboundEchConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundEchConfig")
+            .field("enabled", &self.enabled)
+            .field("key_count", &self.key.len())
+            .field("key_path", &self.key_path)
+            .finish()
+    }
+}
+
+/// Server REALITY configuration (`tls.reality`).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct InboundRealityConfig {
+    pub enabled: bool,
+    pub handshake_server: Option<String>,
+    pub handshake_server_port: Option<u16>,
+    pub private_key: Option<String>,
+    pub short_ids: Vec<String>,
+    pub max_time_difference: Option<String>,
+}
+
+impl InboundRealityConfig {
+    pub fn is_active(&self) -> bool {
+        self.enabled || self.private_key.is_some() || self.handshake_server.is_some()
+    }
+
+    pub fn dest(&self) -> Option<String> {
+        let server = self.handshake_server.as_deref()?;
+        let port = self.handshake_server_port.unwrap_or(443);
+        Some(if server.contains(':') && !server.starts_with('[') {
+            format!("[{server}]:{port}")
+        } else {
+            format!("{server}:{port}")
+        })
+    }
+}
+
+impl fmt::Debug for InboundRealityConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundRealityConfig")
+            .field("enabled", &self.enabled)
+            .field("handshake_server", &self.handshake_server)
+            .field("handshake_server_port", &self.handshake_server_port)
+            .field(
+                "private_key",
+                &self.private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("short_ids", &self.short_ids)
+            .field("max_time_difference", &self.max_time_difference)
+            .finish()
+    }
+}
+
+/// Unified inbound TLS configuration (matches sing-box `InboundTLSOptions`).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct InboundTlsConfig {
+    pub enabled: bool,
+    pub server_names: Vec<String>,
+    pub alpn: Vec<String>,
+    pub min_version: Option<String>,
+    pub max_version: Option<String>,
+    pub certificate: Vec<String>,
+    pub certificate_path: Option<String>,
+    pub key: Vec<String>,
+    pub key_path: Option<String>,
+    pub client_authentication: ClientAuthType,
+    pub client_certificate: Vec<String>,
+    pub client_certificate_path: Vec<String>,
+    pub ech: Option<InboundEchConfig>,
+    pub reality: Option<InboundRealityConfig>,
+}
+
+impl InboundTlsConfig {
+    pub fn has_certificate(&self) -> bool {
+        !self.certificate.is_empty() || self.certificate_path.is_some()
+    }
+
+    pub fn has_key(&self) -> bool {
+        !self.key.is_empty() || self.key_path.is_some()
+    }
+
+    pub fn is_reality(&self) -> bool {
+        self.reality
+            .as_ref()
+            .is_some_and(InboundRealityConfig::is_active)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.enabled || self.has_certificate() || self.has_key() || self.is_reality()
+    }
+
+    pub fn validate(&self, inbound_name: &str, require_cert: bool) -> Result<(), String> {
+        if self.has_certificate() != self.has_key() {
+            return Err(format!(
+                "inbound '{}': tls certificate/certificate_path and key/key_path must both be set or both omitted",
+                inbound_name
+            ));
+        }
+        if !self.certificate.is_empty() && self.certificate_path.is_some() {
+            return Err(format!(
+                "inbound '{}': tls certificate and certificate_path cannot both be set",
+                inbound_name
+            ));
+        }
+        if !self.key.is_empty() && self.key_path.is_some() {
+            return Err(format!(
+                "inbound '{}': tls key and key_path cannot both be set",
+                inbound_name
+            ));
+        }
+        if !self.client_certificate.is_empty() && !self.client_certificate_path.is_empty() {
+            return Err(format!(
+                "inbound '{}': tls client_certificate and client_certificate_path cannot both be set",
+                inbound_name
+            ));
+        }
+        if matches!(
+            self.client_authentication,
+            ClientAuthType::VerifyIfGiven | ClientAuthType::RequireAndVerify
+        ) && self.client_certificate.is_empty()
+            && self.client_certificate_path.is_empty()
+        {
+            return Err(format!(
+                "inbound '{}': tls client_authentication '{}' requires client_certificate or client_certificate_path",
+                inbound_name,
+                self.client_authentication.as_str()
+            ));
+        }
+        let min_v =
+            parse_tls_version_opt(self.min_version.as_deref(), inbound_name, "min_version")?;
+        let max_v =
+            parse_tls_version_opt(self.max_version.as_deref(), inbound_name, "max_version")?;
+        if let (Some(min_v), Some(max_v)) = (min_v, max_v)
+            && min_v > max_v
+        {
+            return Err(format!(
+                "inbound '{}': tls min_version cannot exceed max_version",
+                inbound_name
+            ));
+        }
+        if let Some(ech) = &self.ech
+            && ech.enabled
+            && ech.key.is_empty()
+            && ech.key_path.is_none()
+        {
+            return Err(format!(
+                "inbound '{}': tls.ech requires key or key_path when enabled",
+                inbound_name
+            ));
+        }
+        if let Some(reality) = &self.reality
+            && reality.is_active()
+        {
+            if reality
+                .handshake_server
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+                || reality
+                    .private_key
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err(format!(
+                    "inbound '{}': REALITY requires both handshake.server and private_key",
+                    inbound_name
+                ));
+            }
+            if self.has_certificate() || self.has_key() {
+                return Err(format!(
+                    "inbound '{}': cannot combine REALITY with static tls certificate/key",
+                    inbound_name
+                ));
+            }
+            if let Some(raw) = &reality.max_time_difference
+                && crate::types::parse_duration_ms(raw)
+                    .filter(|&v| v > 0)
+                    .is_none()
+            {
+                return Err(format!(
+                    "inbound '{}': reality.max_time_difference must be a positive duration",
+                    inbound_name
+                ));
+            }
+        }
+        if self.enabled && !self.has_certificate() && !self.is_reality() {
+            return Err(format!(
+                "inbound '{}': tls enabled without certificate or reality",
+                inbound_name
+            ));
+        }
+        if require_cert && (!self.has_certificate() || !self.has_key()) {
+            return Err(format!(
+                "inbound '{}': requires TLS certificate and key",
+                inbound_name
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn parse_tls_version_opt(
+    raw: Option<&str>,
+    inbound_name: &str,
+    field: &str,
+) -> Result<Option<u8>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match raw {
+        "1.0" => Ok(Some(0)),
+        "1.1" => Ok(Some(1)),
+        "1.2" => Ok(Some(2)),
+        "1.3" => Ok(Some(3)),
+        _ => Err(format!(
+            "inbound '{}': unsupported tls {field} '{}'",
+            inbound_name, raw
+        )),
+    }
+}
+
+impl fmt::Debug for InboundTlsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundTlsConfig")
+            .field("enabled", &self.enabled)
+            .field("server_names", &self.server_names)
+            .field("alpn", &self.alpn)
+            .field("min_version", &self.min_version)
+            .field("max_version", &self.max_version)
+            .field("certificate_count", &self.certificate.len())
+            .field("certificate_path", &self.certificate_path)
+            .field("has_inline_key", &(!self.key.is_empty()))
+            .field("key_path", &self.key_path)
+            .field("client_authentication", &self.client_authentication)
+            .field("client_certificate_count", &self.client_certificate.len())
+            .field("client_certificate_path", &self.client_certificate_path)
+            .field("ech", &self.ech)
+            .field("reality", &self.reality)
+            .finish()
+    }
+}
+
+/// Inbound stream multiplex settings (matches sing-box `InboundMultiplexOptions`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboundMultiplexConfig {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub padding: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Configuration for one server inbound listener in `"inbounds"`.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct InboundConfig {
     pub name: String,
     pub kind: InboundType,
@@ -84,18 +370,39 @@ pub struct InboundConfig {
     pub uuid: Option<String>,
     pub flow: Option<String>,
     pub udp: bool,
-    pub tls_cert: Option<String>,
-    pub tls_key: Option<String>,
-    pub reality_dest: Option<String>,
-    pub reality_private_key: Option<String>,
-    pub reality_short_ids: Vec<String>,
-    pub reality_server_names: Vec<String>,
+    pub tls: InboundTlsConfig,
+    pub transport: Option<crate::node::StreamTransportOptions>,
+    pub multiplex: Option<InboundMultiplexConfig>,
     pub version: Option<u8>,
     pub snell_mode: Option<String>,
     pub handshake_dest: Option<String>,
     pub inner_dest: Option<String>,
     /// Multi-user credentials (`users`).
     pub users: Vec<InboundUser>,
+}
+
+impl Default for InboundConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            kind: InboundType::Mixed,
+            listen: String::new(),
+            username: None,
+            password: None,
+            method: None,
+            uuid: None,
+            flow: None,
+            udp: default_udp(),
+            tls: InboundTlsConfig::default(),
+            transport: None,
+            multiplex: None,
+            version: None,
+            snell_mode: None,
+            handshake_dest: None,
+            inner_dest: None,
+            users: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -116,30 +423,89 @@ struct WireInboundReality {
     handshake: Option<WireInboundRealityHandshake>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     private_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
     short_id: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_time_difference: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireInboundEch {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    key: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct WireInboundTls {
-    #[serde(default)]
-    enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    certificate_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    key_path: Option<String>,
+    enabled: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deser_server_names"
+        deserialize_with = "deser_listable_strings"
     )]
     server_name: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    alpn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_version: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    certificate: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificate_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    key: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_authentication: Option<ClientAuthType>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    client_certificate: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    client_certificate_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ech: Option<WireInboundEch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reality: Option<WireInboundReality>,
 }
 
-fn deser_server_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+fn deser_listable_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let val = Option::<serde_json::Value>::deserialize(d)?;
     match val {
         None | Some(serde_json::Value::Null) => Ok(Vec::new()),
@@ -147,14 +513,12 @@ fn deser_server_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Stri
         Some(serde_json::Value::Array(items)) => items
             .into_iter()
             .map(|v| {
-                v.as_str().map(str::to_owned).ok_or_else(|| {
-                    serde::de::Error::custom("server_name array must contain strings")
-                })
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| serde::de::Error::custom("string list items must be strings"))
             })
             .collect(),
-        _ => Err(serde::de::Error::custom(
-            "server_name must be string or array",
-        )),
+        _ => Err(serde::de::Error::custom("expected string or array")),
     }
 }
 
@@ -208,6 +572,8 @@ define_inbound_wire! {
         users: Vec<InboundUser>,
         #[serde(default = "default_udp", skip_serializing_if = "is_true")]
         udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiplex: Option<InboundMultiplexConfig>,
     }
 }
 
@@ -234,6 +600,15 @@ define_inbound_wire! {
         udp: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tls: Option<WireInboundTls>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::node::wire::deser_transport_wire_opt",
+            serialize_with = "crate::node::wire::ser_transport_wire_opt"
+        )]
+        transport: Option<crate::node::StreamTransportOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiplex: Option<InboundMultiplexConfig>,
     }
 }
 
@@ -247,6 +622,15 @@ define_inbound_wire! {
         udp: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tls: Option<WireInboundTls>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::node::wire::deser_transport_wire_opt",
+            serialize_with = "crate::node::wire::ser_transport_wire_opt"
+        )]
+        transport: Option<crate::node::StreamTransportOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiplex: Option<InboundMultiplexConfig>,
     }
 }
 
@@ -319,95 +703,97 @@ fn resolve_listen<E: serde::de::Error>(
     }
 }
 
-type UnpackedInboundTls = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Vec<String>,
-    Vec<String>,
-);
-
-fn unpack_inbound_tls(tls: Option<WireInboundTls>) -> UnpackedInboundTls {
+fn unpack_inbound_tls(tls: Option<WireInboundTls>) -> InboundTlsConfig {
     let Some(tls) = tls else {
-        return (None, None, None, None, Vec::new(), Vec::new());
+        return InboundTlsConfig::default();
     };
-    let tls_cert = tls.certificate_path;
-    let tls_key = tls.key_path;
-    let reality_server_names = tls.server_name;
-    let mut reality_dest = None;
-    let mut reality_private_key = None;
-    let mut reality_short_ids = Vec::new();
-    if let Some(reality) = tls.reality
-        && (reality.enabled || reality.private_key.is_some() || reality.handshake.is_some())
-    {
-        reality_private_key = reality.private_key;
-        reality_short_ids = reality.short_id;
-        if let Some(hs) = reality.handshake
-            && let Some(server) = hs.server
-        {
-            let port = hs.server_port.unwrap_or(443);
-            reality_dest = Some(if server.contains(':') && !server.starts_with('[') {
-                format!("[{server}]:{port}")
-            } else {
-                format!("{server}:{port}")
-            });
-        }
+    if tls.enabled == Some(false) {
+        return InboundTlsConfig::default();
     }
-    (
-        tls_cert,
-        tls_key,
-        reality_dest,
-        reality_private_key,
-        reality_short_ids,
-        reality_server_names,
-    )
+    let reality = tls.reality.map(|r| InboundRealityConfig {
+        enabled: r.enabled,
+        handshake_server: r.handshake.as_ref().and_then(|h| h.server.clone()),
+        handshake_server_port: r.handshake.and_then(|h| h.server_port),
+        private_key: r.private_key,
+        short_ids: r.short_id,
+        max_time_difference: r.max_time_difference,
+    });
+    let ech = tls.ech.map(|e| InboundEchConfig {
+        enabled: e.enabled,
+        key: e.key,
+        key_path: e.key_path,
+    });
+    let mut out = InboundTlsConfig {
+        enabled: tls.enabled.unwrap_or(false),
+        server_names: tls.server_name,
+        alpn: tls.alpn,
+        min_version: tls.min_version,
+        max_version: tls.max_version,
+        certificate: tls.certificate,
+        certificate_path: tls.certificate_path,
+        key: tls.key,
+        key_path: tls.key_path,
+        client_authentication: tls.client_authentication.unwrap_or_default(),
+        client_certificate: tls.client_certificate,
+        client_certificate_path: tls.client_certificate_path,
+        ech,
+        reality,
+    };
+    if out.has_certificate() || out.has_key() || out.is_reality() {
+        out.enabled = true;
+    }
+    out
+}
+
+fn pack_inbound_tls(tls: &InboundTlsConfig) -> Option<WireInboundTls> {
+    let active = tls.is_active()
+        || !tls.server_names.is_empty()
+        || !tls.alpn.is_empty()
+        || tls.min_version.is_some()
+        || tls.max_version.is_some()
+        || tls.client_authentication != ClientAuthType::No
+        || !tls.client_certificate.is_empty()
+        || !tls.client_certificate_path.is_empty()
+        || tls.ech.is_some()
+        || tls.reality.is_some();
+    active.then(|| WireInboundTls {
+        enabled: Some(tls.is_active()),
+        server_name: tls.server_names.clone(),
+        alpn: tls.alpn.clone(),
+        min_version: tls.min_version.clone(),
+        max_version: tls.max_version.clone(),
+        certificate: tls.certificate.clone(),
+        certificate_path: tls.certificate_path.clone(),
+        key: tls.key.clone(),
+        key_path: tls.key_path.clone(),
+        client_authentication: (tls.client_authentication != ClientAuthType::No)
+            .then_some(tls.client_authentication),
+        client_certificate: tls.client_certificate.clone(),
+        client_certificate_path: tls.client_certificate_path.clone(),
+        ech: tls.ech.as_ref().map(|e| WireInboundEch {
+            enabled: e.enabled,
+            key: e.key.clone(),
+            key_path: e.key_path.clone(),
+        }),
+        reality: tls.reality.as_ref().map(|r| WireInboundReality {
+            enabled: r.enabled,
+            handshake: r
+                .handshake_server
+                .as_ref()
+                .map(|server| WireInboundRealityHandshake {
+                    server: Some(server.clone()),
+                    server_port: r.handshake_server_port,
+                }),
+            private_key: r.private_key.clone(),
+            short_id: r.short_ids.clone(),
+            max_time_difference: r.max_time_difference.clone(),
+        }),
+    })
 }
 
 impl Serialize for InboundConfig {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let reality = (self.reality_dest.is_some()
-            || self.reality_private_key.is_some()
-            || !self.reality_short_ids.is_empty())
-        .then(|| {
-            let handshake = self.reality_dest.as_deref().map(|dest| {
-                if let Ok(addr) = dest.parse::<SocketAddr>() {
-                    WireInboundRealityHandshake {
-                        server: Some(addr.ip().to_string()),
-                        server_port: Some(addr.port()),
-                    }
-                } else if let Some((h, p)) = dest.rsplit_once(':')
-                    && let Ok(port) = p.parse::<u16>()
-                {
-                    WireInboundRealityHandshake {
-                        server: Some(h.trim_matches(|c| c == '[' || c == ']').to_owned()),
-                        server_port: Some(port),
-                    }
-                } else {
-                    WireInboundRealityHandshake {
-                        server: Some(dest.to_owned()),
-                        server_port: None,
-                    }
-                }
-            });
-            WireInboundReality {
-                enabled: true,
-                handshake,
-                private_key: self.reality_private_key.clone(),
-                short_id: self.reality_short_ids.clone(),
-            }
-        });
-        let tls = (self.tls_cert.is_some()
-            || self.tls_key.is_some()
-            || !self.reality_server_names.is_empty()
-            || reality.is_some())
-        .then(|| WireInboundTls {
-            enabled: true,
-            certificate_path: self.tls_cert.clone(),
-            key_path: self.tls_key.clone(),
-            server_name: self.reality_server_names.clone(),
-            reality,
-        });
+        let tls = pack_inbound_tls(&self.tls);
         let wire = match self.kind {
             InboundType::Mixed => InboundWire::Mixed(MixedInboundWire {
                 tag: self.name.clone(),
@@ -427,6 +813,7 @@ impl Serialize for InboundConfig {
                 password: self.password.clone(),
                 users: self.users.clone(),
                 udp: self.udp,
+                multiplex: self.multiplex.clone(),
             }),
             InboundType::Hysteria2 => InboundWire::Hysteria2(Hysteria2InboundWire {
                 tag: self.name.clone(),
@@ -445,6 +832,8 @@ impl Serialize for InboundConfig {
                 users: self.users.clone(),
                 udp: self.udp,
                 tls,
+                transport: self.transport.clone(),
+                multiplex: self.multiplex.clone(),
             }),
             InboundType::Trojan => InboundWire::Trojan(TrojanInboundWire {
                 tag: self.name.clone(),
@@ -454,6 +843,8 @@ impl Serialize for InboundConfig {
                 users: self.users.clone(),
                 udp: self.udp,
                 tls,
+                transport: self.transport.clone(),
+                multiplex: self.multiplex.clone(),
             }),
             InboundType::Snell => InboundWire::Snell(SnellInboundWire {
                 tag: self.name.clone(),
@@ -481,28 +872,7 @@ impl Serialize for InboundConfig {
 
 impl<'de> Deserialize<'de> for InboundConfig {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut cfg = Self {
-            name: String::new(),
-            kind: InboundType::Mixed,
-            listen: String::new(),
-            username: None,
-            password: None,
-            method: None,
-            uuid: None,
-            flow: None,
-            udp: default_udp(),
-            tls_cert: None,
-            tls_key: None,
-            reality_dest: None,
-            reality_private_key: None,
-            reality_short_ids: Vec::new(),
-            reality_server_names: Vec::new(),
-            version: None,
-            snell_mode: None,
-            handshake_dest: None,
-            inner_dest: None,
-            users: Vec::new(),
-        };
+        let mut cfg = Self::default();
         let tls = match InboundWire::deserialize(deserializer)? {
             InboundWire::Mixed(w) => {
                 cfg.name = w.tag;
@@ -522,6 +892,7 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.password = w.password;
                 cfg.users = w.users;
                 cfg.udp = w.udp;
+                cfg.multiplex = w.multiplex;
                 None
             }
             InboundWire::Hysteria2(w) => {
@@ -540,6 +911,8 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.flow = w.flow;
                 cfg.users = w.users;
                 cfg.udp = w.udp;
+                cfg.transport = w.transport;
+                cfg.multiplex = w.multiplex;
                 w.tls
             }
             InboundWire::Trojan(w) => {
@@ -549,6 +922,8 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.password = w.password;
                 cfg.users = w.users;
                 cfg.udp = w.udp;
+                cfg.transport = w.transport;
+                cfg.multiplex = w.multiplex;
                 w.tls
             }
             InboundWire::Snell(w) => {
@@ -573,20 +948,7 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 None
             }
         };
-        let (
-            tls_cert,
-            tls_key,
-            reality_dest,
-            reality_private_key,
-            reality_short_ids,
-            reality_server_names,
-        ) = unpack_inbound_tls(tls);
-        cfg.tls_cert = tls_cert;
-        cfg.tls_key = tls_key;
-        cfg.reality_dest = reality_dest;
-        cfg.reality_private_key = reality_private_key;
-        cfg.reality_short_ids = reality_short_ids;
-        cfg.reality_server_names = reality_server_names;
+        cfg.tls = unpack_inbound_tls(tls);
         Ok(cfg)
     }
 }
@@ -607,15 +969,9 @@ impl fmt::Debug for InboundConfig {
             .field("uuid", &self.uuid.as_ref().map(|_| "<redacted>"))
             .field("flow", &self.flow)
             .field("udp", &self.udp)
-            .field("tls_cert", &self.tls_cert)
-            .field("tls_key", &self.tls_key)
-            .field("reality_dest", &self.reality_dest)
-            .field(
-                "reality_private_key",
-                &self.reality_private_key.as_ref().map(|_| "<redacted>"),
-            )
-            .field("reality_short_ids", &self.reality_short_ids)
-            .field("reality_server_names", &self.reality_server_names)
+            .field("tls", &self.tls)
+            .field("transport", &self.transport)
+            .field("multiplex", &self.multiplex)
             .field("version", &self.version)
             .field("snell_mode", &self.snell_mode)
             .field("handshake_dest", &self.handshake_dest)
@@ -663,12 +1019,33 @@ impl InboundConfig {
         }
         self.listen_addr()?;
 
-        if self.tls_cert.is_some() != self.tls_key.is_some() {
+        if let Some(transport) = &self.transport {
+            if !matches!(self.kind, InboundType::VLess | InboundType::Trojan) {
+                return Err(format!(
+                    "inbound '{}': transport is only supported on vless/trojan",
+                    self.name
+                ));
+            }
+            transport
+                .validate()
+                .map_err(|(_, msg)| format!("inbound '{}': {msg}", self.name))?;
+        }
+        if self.multiplex.is_some()
+            && !matches!(
+                self.kind,
+                InboundType::VLess | InboundType::Trojan | InboundType::SS
+            )
+        {
             return Err(format!(
-                "inbound '{}': tls_cert and tls_key must both be set or both omitted",
+                "inbound '{}': multiplex is only supported on vless/trojan/ss",
                 self.name
             ));
         }
+
+        self.tls.validate(
+            &self.name,
+            matches!(self.kind, InboundType::Hysteria2 | InboundType::Trojan),
+        )?;
 
         match self.kind {
             InboundType::Mixed => Ok(()),
@@ -711,12 +1088,6 @@ impl InboundConfig {
                         self.name
                     ));
                 }
-                if self.tls_cert.is_none() || self.tls_key.is_none() {
-                    return Err(format!(
-                        "inbound '{}': hysteria2 requires tls_cert and tls_key",
-                        self.name
-                    ));
-                }
                 Ok(())
             }
             InboundType::VLess => {
@@ -743,30 +1114,12 @@ impl InboundConfig {
                         ));
                     }
                 }
-                if self.reality_dest.is_some() != self.reality_private_key.is_some() {
-                    return Err(format!(
-                        "inbound '{}': reality_dest and reality_private_key must both be set",
-                        self.name
-                    ));
-                }
-                if self.reality_dest.is_some() && self.tls_cert.is_some() {
-                    return Err(format!(
-                        "inbound '{}': cannot combine REALITY with static tls_cert/tls_key",
-                        self.name
-                    ));
-                }
                 Ok(())
             }
             InboundType::Trojan => {
                 if self.effective_users().is_empty() {
                     return Err(format!(
                         "inbound '{}': trojan requires password or users",
-                        self.name
-                    ));
-                }
-                if self.tls_cert.is_none() || self.tls_key.is_none() {
-                    return Err(format!(
-                        "inbound '{}': trojan requires tls_cert and tls_key",
                         self.name
                     ));
                 }
@@ -909,5 +1262,93 @@ mod tests {
                 "expected rejection for {raw}"
             );
         }
+    }
+
+    #[test]
+    fn nested_tls_transport_multiplex_roundtrip_and_validation() {
+        let json = r#"{
+            "inbounds": [
+                {
+                    "tag": "vless_ws_tls",
+                    "type": "vless",
+                    "listen": "0.0.0.0:8443",
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "alpn": ["h2", "http/1.1"],
+                        "min_version": "1.2",
+                        "max_version": "1.3",
+                        "certificate": ["-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----"],
+                        "key": ["-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----"],
+                        "client_authentication": "require-and-verify",
+                        "client_certificate": ["-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----"]
+                    },
+                    "transport": {
+                        "type": "ws",
+                        "path": "/ws",
+                        "headers": {"Host": "cdn.example"}
+                    },
+                    "multiplex": {
+                        "enabled": true,
+                        "padding": true
+                    }
+                },
+                {
+                    "tag": "vless_reality",
+                    "type": "vless",
+                    "listen": "0.0.0.0:443",
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": {
+                            "enabled": true,
+                            "handshake": {"server": "www.example.com", "server_port": 443},
+                            "private_key": "priv-b64",
+                            "short_id": "0123abcd",
+                            "max_time_difference": "60s"
+                        }
+                    }
+                }
+            ]
+        }"#;
+        let cfg = crate::Config::from_json_str(json).expect("parse nested inbound");
+        for ib in &cfg.inbounds {
+            ib.validate().expect("valid nested inbound");
+        }
+        assert_eq!(cfg.inbounds[0].tls.alpn, vec!["h2", "http/1.1"]);
+        assert_eq!(
+            cfg.inbounds[0].tls.client_authentication,
+            ClientAuthType::RequireAndVerify
+        );
+        assert_eq!(
+            cfg.inbounds[0]
+                .transport
+                .as_ref()
+                .map(|t| t.transport.as_str()),
+            Some("ws")
+        );
+        assert!(
+            cfg.inbounds[0]
+                .multiplex
+                .as_ref()
+                .is_some_and(|m| m.padding)
+        );
+        assert!(!format!("{:?}", cfg.inbounds[0]).contains("SECRET"));
+        assert!(!format!("{:?}", cfg.inbounds[1]).contains("priv-b64"));
+
+        let roundtrip: InboundConfig =
+            serde_json::from_value(serde_json::to_value(&cfg.inbounds[0]).expect("serialize"))
+                .expect("re-parse");
+        assert_eq!(roundtrip, cfg.inbounds[0]);
+
+        let mut bad = cfg.inbounds[0].clone();
+        bad.tls.client_certificate.clear();
+        assert!(bad.validate().is_err());
+
+        let mut bad_ver = cfg.inbounds[0].clone();
+        bad_ver.tls.min_version = Some("1.3".into());
+        bad_ver.tls.max_version = Some("1.2".into());
+        assert!(bad_ver.validate().is_err());
     }
 }

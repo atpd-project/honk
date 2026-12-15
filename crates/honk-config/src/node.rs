@@ -8,7 +8,7 @@ pub(crate) mod headers;
 mod protocol;
 mod validation;
 mod vless;
-mod wire;
+pub(crate) mod wire;
 mod xhttp;
 
 pub use ech::{

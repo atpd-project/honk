@@ -121,6 +121,9 @@ impl TraceInput {
             mac: None,
             dscp: self.dscp,
             clash_mode: None,
+            inbound: None,
+            inbound_type: None,
+            auth_user: None,
         }
     }
 }

@@ -105,6 +105,29 @@ pub struct ConnectionInfo {
     pub dscp: Option<u8>,
     /// Active Clash mode id, read once per flow from `ModeState`.
     pub clash_mode: u8,
+    pub inbound: Option<String>,
+    pub inbound_type: Option<String>,
+    pub auth_user: Option<String>,
+}
+
+impl Default for ConnectionInfo {
+    fn default() -> Self {
+        Self {
+            domain: None,
+            dst_ip: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            dst_port: 0,
+            src_ip: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            src_port: 0,
+            protocol: "tcp",
+            process_name: None,
+            mac: None,
+            dscp: None,
+            clash_mode: 0,
+            inbound: None,
+            inbound_type: None,
+            auth_user: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +142,9 @@ pub(crate) struct PredicateInput<'a> {
     pub(crate) mac: Option<&'a str>,
     pub(crate) dscp: Option<u8>,
     pub(crate) clash_mode: Option<u8>,
+    pub(crate) inbound: Option<&'a str>,
+    pub(crate) inbound_type: Option<&'a str>,
+    pub(crate) auth_user: Option<&'a str>,
 }
 
 /// Human-readable connection identity for routing debug logs.
@@ -526,6 +552,9 @@ impl Router {
             mac: conn.mac.as_deref(),
             dscp: conn.dscp,
             clash_mode: Some(conn.clash_mode),
+            inbound: conn.inbound.as_deref(),
+            inbound_type: conn.inbound_type.as_deref(),
+            auth_user: conn.auth_user.as_deref(),
         };
         !route.conditions.is_empty()
             && route
@@ -597,6 +626,17 @@ impl Router {
                 })
             }),
             CompiledPredicate::ClashMode(ids) => input.clash_mode.map(|mode| ids.contains(&mode)),
+            CompiledPredicate::Inbound(names) => input
+                .inbound
+                .map(|inbound| bounded_any::<BOUNDED, _>(names, deadline, |want| want == inbound)),
+            CompiledPredicate::InboundType(types) => input.inbound_type.map(|inbound_type| {
+                bounded_any::<BOUNDED, _>(types, deadline, |want| {
+                    want.eq_ignore_ascii_case(inbound_type)
+                })
+            }),
+            CompiledPredicate::AuthUser(users) => input.auth_user.map(|auth_user| {
+                bounded_any::<BOUNDED, _>(users, deadline, |want| want == auth_user)
+            }),
         }
     }
 
@@ -668,6 +708,9 @@ fn append_conditions(
     let ip_versions = field!(ip_version);
     let dscps = field!(dscp);
     let clash_modes = field!(clash_mode);
+    let inbounds = field!(inbound);
+    let inbound_types = field!(inbound_type);
+    let auth_users = field!(auth_user);
     if !clash_modes.is_empty() {
         let ids = clash_modes
             .iter()
@@ -679,6 +722,37 @@ fn append_conditions(
         conditions.push(CompiledCondition {
             not,
             predicate: CompiledPredicate::ClashMode(ids),
+        });
+    }
+    if !inbounds.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::Inbound(
+                inbounds.iter().map(|s| s.trim().to_owned()).collect(),
+            ),
+        });
+    }
+    if !inbound_types.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::InboundType(
+                inbound_types
+                    .iter()
+                    .map(|s| {
+                        honk_config::inbound::InboundType::parse(s)
+                            .map(|t| t.as_str().to_owned())
+                            .unwrap_or_else(|| s.trim().to_ascii_lowercase())
+                    })
+                    .collect(),
+            ),
+        });
+    }
+    if !auth_users.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::AuthUser(
+                auth_users.iter().map(|s| s.trim().to_owned()).collect(),
+            ),
         });
     }
     if !domains.is_empty()

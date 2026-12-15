@@ -25,6 +25,7 @@ pub(crate) fn connection() -> ConnectionInfo {
         mac: None,
         dscp: Some(0),
         clash_mode: 0,
+        ..Default::default()
     }
 }
 

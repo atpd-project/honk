@@ -93,6 +93,7 @@ fn test_empty_router() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&conn), "direct");
@@ -144,6 +145,7 @@ fn test_domain_suffix_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&conn), "proxy");
@@ -187,6 +189,7 @@ fn test_sniffed_domain_miss_falls_through_to_ip_rule() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&conn), "direct");
@@ -219,6 +222,7 @@ fn test_ip_cidr_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     let public_conn = ConnectionInfo {
@@ -232,6 +236,7 @@ fn test_ip_cidr_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&private_conn), "direct");
@@ -265,6 +270,7 @@ fn test_port_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     let ssh_conn = ConnectionInfo {
@@ -278,6 +284,7 @@ fn test_port_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&web_conn), "proxy");
@@ -324,6 +331,7 @@ fn test_priority_ordering() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     // Should match the higher-priority rule (priority 0)
@@ -375,6 +383,7 @@ fn test_geosite_cn_route() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         };
         assert_eq!(router.route(&conn), "direct", "failed for {}", domain);
     }
@@ -412,6 +421,7 @@ fn make_conn(process_name: Option<&str>, mac: Option<&str>) -> ConnectionInfo {
         mac: mac.map(|s| s.to_string()),
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     }
 }
 
@@ -1633,6 +1643,7 @@ mod negation {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         }
     }
 
@@ -1883,6 +1894,7 @@ fn bare_ip_in_dip_sip_parses_as_host_route() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         };
         router.route(&conn).to_string()
     };
@@ -1971,4 +1983,67 @@ fn clash_mode_ids_reach_the_policy_fingerprint_and_reject_undeclared_names() {
     let work = fingerprint("Work").unwrap();
     assert_ne!(work, fingerprint("Home").unwrap());
     assert!(fingerprint("Office").is_err());
+}
+
+#[test]
+fn inbound_inbound_type_and_auth_user_routing() {
+    let mut routing = honk_config::routing::RoutingConfig::default();
+    routing.rules = vec![
+        RoutingRule {
+            name: "user-alice".into(),
+            condition: RoutingCondition {
+                inbound: vec!["mixed-in".into()],
+                inbound_type: vec!["mixed".into()],
+                auth_user: vec!["alice".into()],
+                not: RoutingNotCondition {
+                    auth_user: vec!["blocked".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("us-proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "ss-alias".into(),
+            condition: RoutingCondition {
+                inbound_type: vec!["shadowsocks".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("hk-proxy".into()),
+            priority: 1,
+            must: false,
+            mark: 0,
+        },
+    ];
+    let router = Router::from_config(&routing).unwrap();
+
+    let alice_conn = ConnectionInfo {
+        dst_ip: "1.1.1.1".parse().unwrap(),
+        dst_port: 443,
+        inbound: Some("mixed-in".into()),
+        inbound_type: Some("mixed".into()),
+        auth_user: Some("alice".into()),
+        ..Default::default()
+    };
+    assert_eq!(router.route(&alice_conn), "us-proxy");
+
+    let ss_conn = ConnectionInfo {
+        dst_ip: "1.1.1.1".parse().unwrap(),
+        dst_port: 443,
+        inbound: Some("ss-in".into()),
+        inbound_type: Some("ss".into()),
+        ..Default::default()
+    };
+    assert_eq!(router.route(&ss_conn), "hk-proxy");
+
+    // Kernel traffic without inbound metadata never matches positive inbound rules.
+    let kernel_conn = ConnectionInfo {
+        dst_ip: "1.1.1.1".parse().unwrap(),
+        dst_port: 443,
+        ..Default::default()
+    };
+    assert_eq!(router.route(&kernel_conn), "direct");
 }

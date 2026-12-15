@@ -327,6 +327,7 @@ async fn shared_geoip_matchers_follow_reload_ownership() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         }) == "block"
     };
     let rejects = |dns: &DnsRouter, ip: &str| {
@@ -487,6 +488,7 @@ async fn shared_geosite_matchers_follow_reload_ownership() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         }) == "block"
     };
     let rejects = |dns: &DnsRouter, domain: &str| {

@@ -659,6 +659,7 @@ async fn route(fixture: &Fixture, domain: &str, ip: &str) -> String {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         })
         .to_owned()
 }

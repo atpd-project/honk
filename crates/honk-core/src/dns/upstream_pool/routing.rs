@@ -328,6 +328,9 @@ impl UpstreamPool {
             mac: None,
             dscp: None,
             clash_mode: crate::mode::published_mode_id(),
+            inbound: None,
+            inbound_type: None,
+            auth_user: None,
         };
         let (outbound_name, evaluation_id) =
             if let Some(router) = self.traffic_router_snapshot.read().as_ref() {

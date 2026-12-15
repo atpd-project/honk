@@ -31,6 +31,12 @@ pub enum CompiledPredicate {
     Mac(Vec<[u8; 6]>),
     /// Clash mode ids (indices in the effective mode list).
     ClashMode(Vec<u8>),
+    /// Inbound listener tags (userspace inbound traffic only).
+    Inbound(Vec<String>),
+    /// Normalized inbound listener types (userspace inbound traffic only).
+    InboundType(Vec<String>),
+    /// Authenticated inbound user names (userspace inbound traffic only).
+    AuthUser(Vec<String>),
 }
 
 /// Immutable IP matcher retaining the source nets for compiler lowering and a trie for lookup.

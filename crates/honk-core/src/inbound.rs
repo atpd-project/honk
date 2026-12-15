@@ -79,14 +79,7 @@ impl InboundRouter for CoreInboundRouter {
         let decision = self
             .outbounds
             .outbounds()
-            .decide(
-                None,
-                "inbound",
-                &meta.inbound_name,
-                (&host, port),
-                None,
-                None,
-            )
+            .decide_inbound(meta, (&host, port), "tcp")
             .await
             .map_err(io::Error::other)?;
 
@@ -158,14 +151,7 @@ impl InboundRouter for CoreInboundRouter {
         let decision = self
             .outbounds
             .outbounds()
-            .decide(
-                None,
-                "inbound",
-                &meta.inbound_name,
-                (&host, port),
-                None,
-                None,
-            )
+            .decide_inbound(meta, (&host, port), "udp")
             .await
             .map_err(io::Error::other)?;
 

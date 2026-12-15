@@ -45,6 +45,8 @@ pub enum KernelPredicate {
     ProcessName(Vec<Vec<u8>>),
     /// Active Clash mode ids, compared with `RoutingInput.flags` mode bits.
     ClashMode(Vec<u8>),
+    /// Userspace-only inbound predicate; never matches in kernel datapath.
+    UserspaceOnly,
 }
 
 impl KernelPredicate {
@@ -55,7 +57,11 @@ impl KernelPredicate {
             Self::Dscp(values) => values.is_empty(),
             Self::ProcessName(names) => names.is_empty(),
             Self::ClashMode(ids) => ids.is_empty(),
-            Self::Domain(_) | Self::DestinationIp(_) | Self::SourceIp(_) | Self::Mac(_) => false,
+            Self::Domain(_)
+            | Self::DestinationIp(_)
+            | Self::SourceIp(_)
+            | Self::Mac(_)
+            | Self::UserspaceOnly => false,
         }
     }
 
@@ -556,6 +562,9 @@ impl RoutingPushPlan {
                         );
                         KernelPredicate::ClashMode(ids.clone())
                     }
+                    CompiledPredicate::Inbound(_)
+                    | CompiledPredicate::InboundType(_)
+                    | CompiledPredicate::AuthUser(_) => KernelPredicate::UserspaceOnly,
                 };
                 conditions.push(KernelCondition {
                     not: condition.not,
@@ -691,6 +700,7 @@ fn is_generic_port_rule(conditions: &[KernelCondition]) -> bool {
                 | KernelPredicate::ProcessName(_)
                 | KernelPredicate::Mac(_)
                 | KernelPredicate::Dscp(_)
+                | KernelPredicate::UserspaceOnly
         )
     })
 }

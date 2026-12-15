@@ -69,6 +69,9 @@ pub(super) fn build_connection_info(
         mac: handoff.and_then(|ho| ho.mac_address()),
         dscp: handoff.map(|ho| ho.dscp),
         clash_mode,
+        inbound: None,
+        inbound_type: None,
+        auth_user: None,
     }
 }
 

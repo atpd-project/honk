@@ -367,43 +367,44 @@ def _udp_exchange(port: int, query: bytes) -> bytes:
 
 
 def _write_config(path: Path, dns_port: int, tproxy_port: int, upstream_port: int) -> None:
-    path.write_text(
-        f"""global {{
-    data_dir: '{path.parent / "state"}'
-    tproxy_port: {tproxy_port}
-    tproxy_port_protect: false
-    log_level: info
-    disable_waiting_network: true
-    auto_config_kernel_parameter: false
-    nfqueue_enable: false
-    store_subscribe: false
-    tcp_check_url: 'http://127.0.0.1:{upstream_port}'
-    udp_check_dns: '127.0.0.1:{upstream_port}'
-    fallback_resolver: '127.0.0.1:{upstream_port}'
-    check_interval: 86400s
-    preconnect_node_count: 0
-    udp_warm_node_count: 0
-}}
-
-dns {{
-    bind: 'tcp+udp://127.0.0.1:{dns_port}'
-    optimistic_cache: false
-    upstream {{
-        smoke: 'udp://127.0.0.1:{upstream_port}'
-    }}
-    routing {{
-        request {{
-            fallback: smoke
-        }}
-    }}
-}}
-
-routing {{
-    fallback: direct
-}}
-""",
-        encoding="utf-8",
-    )
+    payload = {
+        "global": {
+            "data_dir": str(path.parent / "state"),
+            "tproxy_port": tproxy_port,
+            "tproxy_port_protect": False,
+            "log_level": "info",
+            "disable_waiting_network": True,
+            "auto_config_kernel_parameter": False,
+            "nfqueue_enable": False,
+            "store_subscribe": False,
+            "tcp_check_url": [f"http://127.0.0.1:{upstream_port}"],
+            "udp_check_dns": [f"127.0.0.1:{upstream_port}"],
+            "fallback_resolver": f"127.0.0.1:{upstream_port}",
+            "check_interval_secs": 86400,
+            "preconnect_node_count": 0,
+            "udp_warm_node_count": 0,
+        },
+        "dns": {
+            "bind": f"tcp+udp://127.0.0.1:{dns_port}",
+            "cache": {"enabled": False},
+            "upstream": [
+                {
+                    "name": "smoke",
+                    "address": f"127.0.0.1:{upstream_port}",
+                    "protocol": "udp",
+                }
+            ],
+            "routing": {
+                "request": {
+                    "fallback": {"upstream": "smoke"},
+                }
+            },
+        },
+        "routing": {
+            "default_outbound": "direct",
+        },
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
 def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
@@ -494,7 +495,7 @@ def _run_smoke(project_root: Path) -> None:
         workdir = Path(temporary.name)
         pin_root = workdir / "bpf"
         pin_root.mkdir()
-        config_path = workdir / "smoke.dae"
+        config_path = workdir / "smoke.json"
 
         upstream = DeterministicUdpDns()
         dns_reservation = PortReservation(LOOPBACK)

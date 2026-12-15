@@ -746,104 +746,154 @@ def write_honk_config(
     port_offset: int = 0,
     snell_sub_name: str = "snell_sub.yaml",
 ) -> None:
-    ss_cred = base64.b64encode(f"{SS_METHOD}:{SS_PASSWORD}".encode()).decode()
+    nodes: list[dict[str, object]] = []
+    subscriptions: list[dict[str, object]] = []
     if outbound_mode == "direct":
-        node_block = ""
         target_group = "direct"
     elif outbound_mode == "vless-tls":
-        node_block = f"node {{\n    vless_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_PORT + port_offset}?security=tls&sni=bench.internal&allowInsecure=1#vless_node'\n}}\n"
+        nodes.append({
+            "name": "vless_node",
+            "protocol": "vless",
+            "address": f"{UPSTREAM_IP}:{VLESS_PORT + port_offset}",
+            "host": UPSTREAM_IP,
+            "port": VLESS_PORT + port_offset,
+            "password": VLESS_UUID,
+            "tls": True,
+            "sni": "bench.internal",
+            "skip_cert_verify": True,
+        })
         target_group = "proxy"
     elif outbound_mode == "vless-vision":
-        node_block = f"node {{\n    vless_vision_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_VISION_PORT + port_offset}?security=tls&sni=bench.internal&flow=xtls-rprx-vision&allowInsecure=1#vless_vision_node'\n}}\n"
+        nodes.append({
+            "name": "vless_vision_node",
+            "protocol": "vless",
+            "address": f"{UPSTREAM_IP}:{VLESS_VISION_PORT + port_offset}",
+            "host": UPSTREAM_IP,
+            "port": VLESS_VISION_PORT + port_offset,
+            "password": VLESS_UUID,
+            "tls": True,
+            "sni": "bench.internal",
+            "flow": "xtls-rprx-vision",
+            "skip_cert_verify": True,
+        })
         target_group = "proxy"
     elif outbound_mode == "hy2":
-        node_block = f"node {{\n    hy2_node: 'hysteria2://{HY2_PASSWORD}@{UPSTREAM_IP}:{HY2_PORT + port_offset}?sni=bench.internal&insecure=1#hy2_node'\n}}\n"
+        nodes.append({
+            "name": "hy2_node",
+            "protocol": "hysteria2",
+            "address": f"{UPSTREAM_IP}:{HY2_PORT + port_offset}",
+            "host": UPSTREAM_IP,
+            "port": HY2_PORT + port_offset,
+            "hy2_auth": HY2_PASSWORD,
+            "sni": "bench.internal",
+            "skip_cert_verify": True,
+        })
         target_group = "proxy"
     elif outbound_mode == "ss-aead":
-        node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT + port_offset}#ss_node'\n}}\n"
+        nodes.append({
+            "name": "ss_node",
+            "protocol": "ss",
+            "address": f"{UPSTREAM_IP}:{SS_PORT + port_offset}",
+            "host": UPSTREAM_IP,
+            "port": SS_PORT + port_offset,
+            "encryption": SS_METHOD,
+            "password": SS_PASSWORD,
+        })
         target_group = "proxy"
     elif outbound_mode == "ss-2022":
-        ss2022_cred = base64.b64encode(f"{SS2022_METHOD}:{SS2022_PSK}".encode()).decode()
-        node_block = f"node {{\n    ss2022_node: 'ss://{ss2022_cred}@{UPSTREAM_IP}:{SS2022_PORT + port_offset}#ss2022_node'\n}}\n"
+        nodes.append({
+            "name": "ss2022_node",
+            "protocol": "ss",
+            "address": f"{UPSTREAM_IP}:{SS2022_PORT + port_offset}",
+            "host": UPSTREAM_IP,
+            "port": SS2022_PORT + port_offset,
+            "encryption": SS2022_METHOD,
+            "password": SS2022_PSK,
+        })
         target_group = "proxy"
     elif outbound_mode == "snell-v6":
-        node_block = f"""subscription {{
-    snell_sub: 'http://{TARGET_IP}/{snell_sub_name}' {{
-        cache: false
-        route: direct
-    }}
-}}
-"""
+        subscriptions.append({
+            "name": "snell_sub",
+            "url": f"http://{TARGET_IP}/{snell_sub_name}",
+            "cache": False,
+            "download_detour": "direct",
+        })
         target_group = "proxy"
     else:
         raise ValueError(outbound_mode)
 
-    dns_reject_lines = [f"            qname(full: '{d}') -> reject" for d in exact]
-    dns_reject_lines.extend(f"            qname(suffix: '{d}') -> reject" for d in suffix)
-    dns_reject_lines.extend(f"            qname(regex: '{r}') -> reject" for r in REGEX_RULES)
-    dns_rules_txt = "\n".join(dns_reject_lines)
+    dns_rules = [
+        {"conditions": [{"type": "qname", "matchers": [{"full": d}]}], "action": "reject"}
+        for d in exact
+    ]
+    dns_rules.extend(
+        {"conditions": [{"type": "qname", "matchers": [{"suffix": d}]}], "action": "reject"}
+        for d in suffix
+    )
+    dns_rules.extend(
+        {"conditions": [{"type": "qname", "matchers": [{"regex": r}]}], "action": "reject"}
+        for r in REGEX_RULES
+    )
 
-    route_reject_lines = [f"    domain(full: '{d}') -> block" for d in exact[:100]]
-    route_rules_txt = "\n".join(route_reject_lines)
+    routing_rules: list[dict[str, object]] = [
+        {"ip": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+        {"ip": ["10.201.1.0/24"], "outbound": "direct", "must": True},
+    ]
+    routing_rules.extend({"domain": [d], "outbound": "block"} for d in exact[:100])
+    routing_rules.append({"ip": [f"{TARGET_IP}/32"], "outbound": target_group})
 
-    group_block = """
-group {
-    proxy {
-        policy: fixed(0)
+    payload: dict[str, object] = {
+        "global": {
+            "wan_interface": ["p_wan0"],
+            "lan_interface": ["p_lan0"],
+            "log_level": "info",
+            "data_dir": str(data_dir),
+            "dial_mode": "ip",
+            "allow_insecure": True,
+            "auto_config_kernel_parameter": True,
+            "nfqueue_enable": True,
+            "udp_warm_node_count": 0,
+            "preconnect_node_count": 0,
+            "tcp_check_url": [f"http://{TARGET_IP}/healthz"],
+            "tcp_check_http_method": "HEAD",
+            "udp_check_dns": [f"{TARGET_IP}:53"],
+            "check_interval_secs": 300,
+            "check_tolerance_ms": 30,
+        },
+        "nodes": nodes,
+        "subscriptions": subscriptions,
+        "groups": (
+            [{"name": "proxy", "policy": "selector", "filters": ["name(regex: '.*')"]}]
+            if target_group == "proxy"
+            else []
+        ),
+        "dns": {
+            "upstream": [
+                {"name": "bench_dns", "address": f"{TARGET_IP}:53", "protocol": "udp"}
+            ],
+            "routing": {
+                "request": {
+                    "rules": dns_rules,
+                    "fallback": {"upstream": "bench_dns"},
+                },
+                "response": {
+                    "fallback": "accept",
+                },
+            },
+        },
+        "routing": {
+            "rules": routing_rules,
+            "default_outbound": "direct",
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": "127.0.0.1:19090",
+                "secret": "",
+                "default_mode": "Rule",
+            }
+        },
     }
-}
-""" if target_group == "proxy" else ""
-
-    path.write_text(f"""global {{
-    wan_interface: p_wan0
-    lan_interface: p_lan0
-    log_level: info
-    data_dir: '{data_dir}'
-    dial_mode: ip
-    allow_insecure: true
-    auto_config_kernel_parameter: true
-    nfqueue_enable: true
-    udp_warm_node_count: 0
-    preconnect_node_count: 0
-    tcp_check_url: 'http://{TARGET_IP}/healthz'
-    tcp_check_http_method: HEAD
-    udp_check_dns: '{TARGET_IP}:53'
-    check_interval: 300s
-    check_tolerance: 30ms
-}}
-
-{node_block}{group_block}
-dns {{
-    upstream {{
-        bench_dns: 'udp://{TARGET_IP}:53'
-    }}
-    routing {{
-        request {{
-{dns_rules_txt}
-            fallback: bench_dns
-        }}
-        response {{
-            fallback: accept
-        }}
-    }}
-}}
-
-routing {{
-    dip({UPSTREAM_IP}/32) -> direct(must)
-    dip(10.201.1.0/24) -> direct(must)
-{route_rules_txt}
-    dip({TARGET_IP}/32) -> {target_group}
-    fallback: direct
-}}
-
-experimental {{
-    clash_api {{
-        external_controller: '127.0.0.1:19090'
-        secret: ''
-        default_mode: 'Rule'
-    }}
-}}
-""")
+    path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 def write_singbox_config(

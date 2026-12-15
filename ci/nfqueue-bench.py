@@ -178,67 +178,92 @@ def start_shoes_upstream(shoes_bin: Path, workdir: Path):
 
 
 def write_honk_config(cfg_path: Path, data_dir: Path, proto: str, nfqueue_enable: bool):
-    val = "true" if nfqueue_enable else "false"
-    ss_cred = base64.b64encode(f"{SS_METHOD}:{SS_PASSWORD}".encode()).decode()
-
     if proto == "direct":
-        node_block = "node {\n    dummy: 'socks5://127.0.0.1:1'\n}\n"
-        routing_block = f"""routing {{
-    dip({UPSTREAM_IP}/32) -> direct(must)
-    domain(suffix: example.invalid) -> proxy
-    fallback: direct
-}}"""
+        nodes = [
+            {
+                "name": "dummy",
+                "protocol": "socks5",
+                "address": "127.0.0.1:1",
+                "host": "127.0.0.1",
+                "port": 1,
+            }
+        ]
+        rules = [
+            {"ip": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+            {"domain_suffix": ["example.invalid"], "outbound": "proxy"},
+        ]
     elif proto == "ss_aead":
-        node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT}#ss_node'\n}}\n"
-        routing_block = f"""routing {{
-    dip({UPSTREAM_IP}/32) -> direct(must)
-    domain(suffix: example.invalid) -> direct
-    dip({TARGET_IP}/32) -> proxy
-    fallback: direct
-}}"""
+        nodes = [
+            {
+                "name": "ss_node",
+                "protocol": "ss",
+                "address": f"{UPSTREAM_IP}:{SS_PORT}",
+                "host": UPSTREAM_IP,
+                "port": SS_PORT,
+                "encryption": SS_METHOD,
+                "password": SS_PASSWORD,
+            }
+        ]
+        rules = [
+            {"ip": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+            {"domain_suffix": ["example.invalid"], "outbound": "direct"},
+            {"ip": [f"{TARGET_IP}/32"], "outbound": "proxy"},
+        ]
     elif proto == "hy2":
-        node_block = f"node {{\n    hy2_node: 'hysteria2://{HY2_PASSWORD}@{UPSTREAM_IP}:{HY2_PORT}?sni=bench.internal&insecure=1#hy2_node'\n}}\n"
-        routing_block = f"""routing {{
-    dip({UPSTREAM_IP}/32) -> direct(must)
-    domain(suffix: example.invalid) -> direct
-    dip({TARGET_IP}/32) -> proxy
-    fallback: direct
-}}"""
+        nodes = [
+            {
+                "name": "hy2_node",
+                "protocol": "hysteria2",
+                "address": f"{UPSTREAM_IP}:{HY2_PORT}",
+                "host": UPSTREAM_IP,
+                "port": HY2_PORT,
+                "hy2_auth": HY2_PASSWORD,
+                "sni": "bench.internal",
+                "skip_cert_verify": True,
+            }
+        ]
+        rules = [
+            {"ip": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+            {"domain_suffix": ["example.invalid"], "outbound": "direct"},
+            {"ip": [f"{TARGET_IP}/32"], "outbound": "proxy"},
+        ]
     else:
         raise ValueError(f"unknown proto: {proto}")
 
-    cfg_path.write_text(
-        f"""global {{
-    lan_interface: p_lan0
-    wan_interface: p_wan0
-    log_level: warn
-    dial_mode: domain
-    allow_insecure: true
-    auto_config_kernel_parameter: false
-    nfqueue_enable: {val}
-    data_dir: '{data_dir}'
-    udp_warm_node_count: 0
-    preconnect_node_count: 0
-}}
-
-{node_block}
-group {{
-    proxy {{
-        policy: fixed(0)
-    }}
-}}
-
-{routing_block}
-
-experimental {{
-    clash_api {{
-        external_controller: '127.0.0.1:9090'
-        secret: ''
-        default_mode: 'Rule'
-    }}
-}}
-"""
-    )
+    payload = {
+        "global": {
+            "lan_interface": ["p_lan0"],
+            "wan_interface": ["p_wan0"],
+            "log_level": "warn",
+            "dial_mode": "domain",
+            "allow_insecure": True,
+            "auto_config_kernel_parameter": False,
+            "nfqueue_enable": nfqueue_enable,
+            "data_dir": str(data_dir),
+            "udp_warm_node_count": 0,
+            "preconnect_node_count": 0,
+        },
+        "nodes": nodes,
+        "groups": [
+            {
+                "name": "proxy",
+                "policy": "selector",
+                "filters": ["name(regex: '.*')"],
+            }
+        ],
+        "routing": {
+            "rules": rules,
+            "default_outbound": "direct",
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": "127.0.0.1:9090",
+                "secret": "",
+                "default_mode": "Rule",
+            }
+        },
+    }
+    cfg_path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 def write_singbox_config(cfg_path: Path, proto: str):
@@ -819,7 +844,7 @@ def bench_scenario(
 ):
     tag = f"honk_{proto}_{'nfq_on' if nfqueue_enable else 'nfq_off'}"
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"{tag}_"))
-    cfg_path = tmp_dir / "config.dae"
+    cfg_path = tmp_dir / "config.json"
     data_dir = tmp_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     write_honk_config(cfg_path, data_dir, proto, nfqueue_enable)

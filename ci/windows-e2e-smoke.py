@@ -955,74 +955,26 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="honk-win-e2e-") as td:
         cert_path, key_path = gen_self_signed_cert(td)
-        server_cfg = os.path.join(td, "server.dae")
+        server_cfg = os.path.join(td, "server.json")
         with open(server_cfg, "w", encoding="utf-8") as f:
-            f.write(
-                f"""global {{
-    log_level: warn
-}}
-inbound {{
-    in_mixed {{
-        type: 'mixed'
-        listen: '127.0.0.1:28001'
-    }}
-    in_ss {{
-        type: 'ss'
-        listen: '127.0.0.1:28002'
-        cipher: 'aes-256-gcm'
-        password: '{SS_PASS}'
-    }}
-    in_ss_chacha {{
-        type: 'ss'
-        listen: '127.0.0.1:28003'
-        cipher: 'chacha20-ietf-poly1305'
-        password: '{SS_PASS}'
-    }}
-    in_ss2022 {{
-        type: 'ss'
-        listen: '127.0.0.1:28004'
-        cipher: '2022-blake3-aes-128-gcm'
-        password: '{SS2022_PSK}'
-    }}
-    in_vless_plain {{
-        type: 'vless'
-        listen: '127.0.0.1:28005'
-        uuid: '{UUID_STR}'
-    }}
-    in_vless_vision {{
-        type: 'vless'
-        listen: '127.0.0.1:28006'
-        uuid: '{UUID_STR}'
-        flow: 'xtls-rprx-vision'
-        tls_cert: '{cert_path}'
-        tls_key: '{key_path}'
-    }}
-    in_trojan {{
-        type: 'trojan'
-        listen: '127.0.0.1:28007'
-        password: '{TROJAN_PASS}'
-        tls_cert: '{cert_path}'
-        tls_key: '{key_path}'
-    }}
-    in_hy2 {{
-        type: 'hysteria2'
-        listen: '127.0.0.1:28008'
-        password: '{HY2_PASS}'
-        tls_cert: '{cert_path}'
-        tls_key: '{key_path}'
-    }}
-    in_snell_v6 {{
-        type: 'snell'
-        listen: '127.0.0.1:28009'
-        password: '{SNELL_PSK}'
-        version: 6
-        snell_mode: 'default'
-    }}
-}}
-routing {{
-    fallback: direct
-}}
-"""
+            json.dump(
+                {
+                    "global": {"log_level": "warn"},
+                    "inbounds": [
+                        {"name": "in_mixed", "type": "mixed", "listen": "127.0.0.1:28001"},
+                        {"name": "in_ss", "type": "ss", "listen": "127.0.0.1:28002", "method": "aes-256-gcm", "password": SS_PASS},
+                        {"name": "in_ss_chacha", "type": "ss", "listen": "127.0.0.1:28003", "method": "chacha20-ietf-poly1305", "password": SS_PASS},
+                        {"name": "in_ss2022", "type": "ss", "listen": "127.0.0.1:28004", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
+                        {"name": "in_vless_plain", "type": "vless", "listen": "127.0.0.1:28005", "uuid": UUID_STR},
+                        {"name": "in_vless_vision", "type": "vless", "listen": "127.0.0.1:28006", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls_cert": cert_path, "tls_key": key_path},
+                        {"name": "in_trojan", "type": "trojan", "listen": "127.0.0.1:28007", "password": TROJAN_PASS, "tls_cert": cert_path, "tls_key": key_path},
+                        {"name": "in_hy2", "type": "hysteria2", "listen": "127.0.0.1:28008", "password": HY2_PASS, "tls_cert": cert_path, "tls_key": key_path},
+                        {"name": "in_snell_v6", "type": "snell", "listen": "127.0.0.1:28009", "password": SNELL_PSK, "version": 6, "snell_mode": "default"},
+                    ],
+                    "routing": {"default_outbound": "direct"},
+                },
+                f,
+                indent=2,
             )
 
         ss_b64 = base64.b64encode(f"aes-256-gcm:{SS_PASS}".encode()).decode()
@@ -1092,28 +1044,56 @@ routing {{
             print("[win-e2e] PASS mixed-socks5", flush=True)
 
             # 2. Multi-protocol Windows client -> server E2E + throughput bench
+            def win_node_for_protocol(name: str) -> dict[str, object]:
+                if name == "ss-aes256":
+                    return {"name": "target_node", "protocol": "ss", "address": "127.0.0.1:28002", "host": "127.0.0.1", "port": 28002, "encryption": "aes-256-gcm", "password": SS_PASS}
+                if name == "ss-chacha20":
+                    return {"name": "target_node", "protocol": "ss", "address": "127.0.0.1:28003", "host": "127.0.0.1", "port": 28003, "encryption": "chacha20-ietf-poly1305", "password": SS_PASS}
+                if name == "ss-2022":
+                    return {"name": "target_node", "protocol": "ss", "address": "127.0.0.1:28004", "host": "127.0.0.1", "port": 28004, "encryption": "2022-blake3-aes-128-gcm", "password": SS2022_PSK}
+                if name == "vless-plain":
+                    return {"name": "target_node", "protocol": "vless", "address": "127.0.0.1:28005", "host": "127.0.0.1", "port": 28005, "password": UUID_STR, "tls": False}
+                if name == "vless-tls-vision":
+                    return {"name": "target_node", "protocol": "vless", "address": "127.0.0.1:28006", "host": "127.0.0.1", "port": 28006, "password": UUID_STR, "tls": True, "sni": "localhost", "skip_cert_verify": True, "flow": "xtls-rprx-vision"}
+                if name == "trojan-tls":
+                    return {"name": "target_node", "protocol": "trojan", "address": "127.0.0.1:28007", "host": "127.0.0.1", "port": 28007, "password": TROJAN_PASS, "tls": True, "sni": "localhost", "skip_cert_verify": True}
+                if name == "hysteria2":
+                    return {"name": "target_node", "protocol": "hysteria2", "address": "127.0.0.1:28008", "host": "127.0.0.1", "port": 28008, "hy2_auth": HY2_PASS, "sni": "localhost", "skip_cert_verify": True}
+                if name == "snell-v6":
+                    return {"name": "target_node", "protocol": "snell", "address": "127.0.0.1:28009", "host": "127.0.0.1", "port": 28009, "snell_psk": SNELL_PSK, "snell_version": 6, "snell_mode": "default"}
+                raise ValueError(name)
+
             block_checked = False
             for name, cport, uri in protocols:
-                ccfg = os.path.join(td, f"client_{name}.dae")
+                ccfg = os.path.join(td, f"client_{name}.json")
                 with open(ccfg, "w", encoding="utf-8") as f:
-                    f.write(
-                        f"""global {{
-    log_level: warn
-}}
-node {{
-    target_node: '{uri}'
-}}
-inbound {{
-    local_in {{
-        type: 'mixed'
-        listen: '127.0.0.1:{cport}'
-    }}
-}}
-routing {{
-    domain(suffix: blocked.invalid) -> block
-    fallback: target_node
-}}
-"""
+                    json.dump(
+                        {
+                            "global": {"log_level": "warn"},
+                            "nodes": [win_node_for_protocol(name)],
+                            "groups": [
+                                {
+                                    "name": "proxy",
+                                    "policy": "selector",
+                                    "filters": ["name('target_node')"],
+                                }
+                            ],
+                            "inbounds": [
+                                {
+                                    "name": "local_in",
+                                    "type": "mixed",
+                                    "listen": f"127.0.0.1:{cport}",
+                                }
+                            ],
+                            "routing": {
+                                "rules": [
+                                    {"domain_suffix": ["blocked.invalid"], "outbound": "block"}
+                                ],
+                                "default_outbound": "proxy",
+                            },
+                        },
+                        f,
+                        indent=2,
                     )
                 cproc = subprocess.Popen([args.honk_bin, "--config", ccfg])
                 try:

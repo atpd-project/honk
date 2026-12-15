@@ -140,7 +140,7 @@ jobs:
           mkdir -p "dist/${pkg}"
           install -m 0755 "target/${{ matrix.target }}/release/honk-core" "dist/${pkg}/honk-core"
           install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
-          cp LICENSE README.md README.zh.md config.dae config.min.dae "dist/${pkg}/"
+          cp LICENSE README.md README.zh.md config.json config.min.json "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${{ matrix.target }}"
@@ -190,7 +190,7 @@ jobs:
           mkdir -p "dist/${pkg}"
           install -m 0755 "target/${{ matrix.target }}/release/honk" "dist/${pkg}/honk"
           install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
-          cp LICENSE README.md README.zh.md config.min.dae "dist/${pkg}/"
+          cp LICENSE README.md README.zh.md config.min.json "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${{ matrix.target }}"
@@ -262,7 +262,7 @@ jobs:
           $pkg = "dist\honk-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
           Copy-Item .\target\release\honk.exe "$pkg\honk.exe"
-          Copy-Item LICENSE, README.md, README.zh.md, config.min.dae $pkg
+          Copy-Item LICENSE, README.md, README.zh.md, config.min.json $pkg
           @(
             "source_commit=$env:GITHUB_SHA"
             "target=x86_64-pc-windows-msvc"

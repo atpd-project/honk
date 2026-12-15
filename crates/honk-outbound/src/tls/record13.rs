@@ -239,10 +239,15 @@ pub(super) struct ExactRecordBridge<S> {
     rec_rem: usize,
     rx_buf: Vec<u8>,
     rx_off: usize,
+    fragment: Option<super::fragment::FragmentWriter>,
 }
 
 impl<S> ExactRecordBridge<S> {
     fn new(stream: S) -> Self {
+        Self::new_with_fragment(stream, super::fragment::FragmentPolicy::default())
+    }
+
+    fn new_with_fragment(stream: S, policy: super::fragment::FragmentPolicy) -> Self {
         Self {
             stream: Some(stream),
             waker: None,
@@ -252,6 +257,9 @@ impl<S> ExactRecordBridge<S> {
             rec_rem: 0,
             rx_buf: Vec::new(),
             rx_off: 0,
+            fragment: policy
+                .is_active()
+                .then(|| super::fragment::FragmentWriter::new(policy)),
         }
     }
 
@@ -379,6 +387,13 @@ impl<S: AsyncRead + Unpin> io::Read for ExactRecordBridge<S> {
     }
 }
 
+fn poll_to_io<T>(poll: Poll<io::Result<T>>) -> io::Result<T> {
+    match poll {
+        Poll::Ready(r) => r,
+        Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+    }
+}
+
 impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let waker = self
@@ -387,9 +402,9 @@ impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
             .expect("BUG: missing waker in ExactRecordBridge");
         let mut cx = Context::from_waker(waker);
         let stream = self.stream.as_mut().ok_or_else(detached)?;
-        match Pin::new(stream).poll_write(&mut cx, buf) {
-            Poll::Ready(r) => r,
-            Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        match self.fragment.as_mut() {
+            Some(writer) => poll_to_io(writer.poll_write(&mut cx, stream, buf)),
+            None => poll_to_io(Pin::new(stream).poll_write(&mut cx, buf)),
         }
     }
 
@@ -400,10 +415,10 @@ impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
             .expect("BUG: missing waker in ExactRecordBridge");
         let mut cx = Context::from_waker(waker);
         let stream = self.stream.as_mut().ok_or_else(detached)?;
-        match Pin::new(stream).poll_flush(&mut cx) {
-            Poll::Ready(r) => r,
-            Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        if let Some(writer) = self.fragment.as_mut() {
+            poll_to_io(writer.drain_queue(&mut cx, stream))?;
         }
+        poll_to_io(Pin::new(stream).poll_flush(&mut cx))
     }
 }
 
@@ -1598,6 +1613,7 @@ fn promote_tls13_stream<S>(
     }
 
     ssl_stream.get_mut().disable_record_cap();
+    ssl_stream.get_mut().fragment = None;
     Ok((
         FastTlsStream::Boring(Box::new(FallbackBoringStream(ssl_stream))),
         alpn,
@@ -1610,9 +1626,13 @@ pub(super) async fn connect_fast_config(
     cfg: ConnectConfiguration,
     domain: &str,
     stream: ObservedTcp,
+    fragment_policy: super::fragment::FragmentPolicy,
 ) -> FastHandshakeResult<ObservedTcp> {
     let mut mid = cfg
-        .setup_connect(domain, ExactRecordBridge::new(stream))
+        .setup_connect(
+            domain,
+            ExactRecordBridge::new_with_fragment(stream, fragment_policy),
+        )
         .map_err(HandshakeError::SetupFailure)?;
     mid.ssl_mut()
         .set_ex_data(*TLS13_SECRETS_INDEX, Mutex::new(Tls13Secrets::default()));

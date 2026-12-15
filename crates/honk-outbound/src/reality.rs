@@ -53,6 +53,9 @@ pub struct RealityConfig {
     pub mldsa65_verify: Option<[u8; honk_config::node::MLDSA65_VERIFY_KEY_LEN]>,
     /// Optional TLS 1.3 cipher suite allowlist enforced after ServerHello.
     pub cipher_suites: Vec<u16>,
+    /// Per-node TLS fragmentation policy merged with globals at handshake time.
+    #[doc(hidden)]
+    pub(crate) fragment: crate::tls::fragment::NodeFragmentPolicy,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -122,6 +125,7 @@ pub fn parse_reality_config(node: &Node) -> anyhow::Result<Option<RealityConfig>
         server_name,
         mldsa65_verify,
         cipher_suites,
+        fragment: crate::tls::fragment::NodeFragmentPolicy::from_tls_options(tls),
     }))
 }
 
@@ -160,6 +164,10 @@ where
         crate::tls::add_chrome_alps(&mut cfg)?;
     }
     setup_reality_ssl(&cfg, config, hybrid)?;
+    let policy = config
+        .fragment
+        .merge(crate::tls::fragment::global_fragment_policy());
+    let stream = crate::tls::fragment::FragmentStream::new(stream, policy);
     let tls = tokio_boring::connect(cfg, &config.server_name, stream)
         .await
         .map_err(|e| {

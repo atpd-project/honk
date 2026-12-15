@@ -885,6 +885,11 @@ impl ControlPlane {
                 *router_guard = new_router;
                 crate::ebpf::record_pname_routing(&router_guard, &**ebpf, &self.degradations);
                 *config_guard = Arc::new(new_config);
+                honk_outbound::tls::set_tls_fragment(
+                    config_guard.global.tls_fragment,
+                    &config_guard.global.tls_fragment_length,
+                    &config_guard.global.tls_fragment_interval,
+                );
                 match &self.quic_score_target {
                     Some(target) => {
                         target.set_needed(crate::control::probers::needs_quic_probe(&config_guard))

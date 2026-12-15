@@ -14,7 +14,7 @@ honk-core [OPTIONS] [COMMAND]
 
 | Key | 默认值 | 含义 |
 | --- | --- | --- |
-| `-c`, `--config PATH` | 省略，`/etc/honk/config.dae` | 配置入口文件。见 [`--config`](#--config)。 |
+| `-c`, `--config PATH` | 省略，`/etc/honk/config.json` | 配置入口文件。见 [`--config`](#--config)。 |
 | `--log-file PATH` | 省略，未设置 | 覆盖本次引擎进程的 `global.log_file`。见 [`--log-file`](#--log-file)。 |
 | `-b`, `--bpf-object PATH` | 省略，内嵌目标文件 | 替换 `ebpf` 构建内嵌的目标文件；只有真实后端读取它。 |
 | `--bpf-pin-root PATH` | 省略，`/sys/fs/bpf` | eBPF map 的 pin 根目录，传给真实后端。 |
@@ -29,7 +29,7 @@ honk-core [OPTIONS] [COMMAND]
 ### --config
 
 ```text
-honk-core --config /etc/honk/config.dae
+honk-core --config /etc/honk/config.json
 ```
 
 配置入口文件。

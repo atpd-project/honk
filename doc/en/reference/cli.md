@@ -14,7 +14,7 @@ honk-core [OPTIONS] [COMMAND]
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `-c`, `--config PATH` | Omitted; `/etc/honk/config.dae` | Configuration entry file. See [`--config`](#--config). |
+| `-c`, `--config PATH` | Omitted; `/etc/honk/config.json` | Configuration entry file. See [`--config`](#--config). |
 | `--log-file PATH` | Omitted; unset | Override `global.log_file` for this engine process. See [`--log-file`](#--log-file). |
 | `-b`, `--bpf-object PATH` | Omitted; embedded object | Replace the object embedded by an `ebpf` build; only the real backend reads it. |
 | `--bpf-pin-root PATH` | Omitted; `/sys/fs/bpf` | Root for pinned eBPF maps, passed to the real backend. |
@@ -29,7 +29,7 @@ Both binaries provide `-h`/`--help` and `-v`/`--version`.
 ### --config
 
 ```text
-honk-core --config /etc/honk/config.dae
+honk-core --config /etc/honk/config.json
 ```
 
 Configuration entry file.

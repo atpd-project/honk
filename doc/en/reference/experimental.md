@@ -64,7 +64,7 @@ These startup errors point at a misplaced setting. `native API setting belongs i
 
 Unknown fields, nested scalar blocks, malformed booleans and empty security-list members are errors.
 
-Boolean keys take `true` or `false`; the loader also accepts `yes`/`no`, `1`/`0` and `on`/`off` in any case. Any other spelling, such as `t`, produces an `invalid-config-value` error. The [dialect reference](./dialect.md#scalars-and-lists) lists the strict settings.
+Boolean keys take `true` or `false`; the loader also accepts `yes`/`no`, `1`/`0` and `on`/`off` in any case. Any other spelling, such as `t`, produces an `invalid-config-value` error. The [dialect reference](./dialect.md) lists the strict settings.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

@@ -664,6 +664,13 @@ define_inbound_wire! {
         users: Vec<InboundUser>,
         #[serde(default = "default_udp", skip_serializing_if = "is_true")]
         udp: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::node::wire::deser_transport_wire_opt",
+            serialize_with = "crate::node::wire::ser_transport_wire_opt"
+        )]
+        transport: Option<crate::node::StreamTransportOptions>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         multiplex: Option<InboundMultiplexConfig>,
     }
@@ -955,6 +962,7 @@ impl Serialize for InboundConfig {
                 password: self.password.clone(),
                 users: self.users.clone(),
                 udp: self.udp,
+                transport: self.transport.clone(),
                 multiplex: self.multiplex.clone(),
             }),
             InboundType::Hysteria2 => InboundWire::Hysteria2(Hysteria2InboundWire {
@@ -1059,6 +1067,7 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.password = w.password;
                 cfg.users = w.users;
                 cfg.udp = w.udp;
+                cfg.transport = w.transport;
                 cfg.multiplex = w.multiplex;
                 None
             }
@@ -1233,9 +1242,12 @@ impl InboundConfig {
         }
 
         if let Some(transport) = &self.transport {
-            if !matches!(self.kind, InboundType::VLess | InboundType::Trojan) {
+            if !matches!(
+                self.kind,
+                InboundType::VLess | InboundType::Trojan | InboundType::SS
+            ) {
                 return Err(format!(
-                    "inbound '{}': transport is only supported on vless/trojan",
+                    "inbound '{}': transport is only supported on vless/trojan/ss",
                     self.name
                 ));
             }
@@ -1257,7 +1269,8 @@ impl InboundConfig {
 
         self.tls.validate(
             &self.name,
-            matches!(self.kind, InboundType::Hysteria2 | InboundType::Trojan),
+            self.kind == InboundType::Hysteria2
+                || (self.kind == InboundType::Trojan && self.transport.is_none()),
         )?;
 
         match self.kind {

@@ -425,6 +425,17 @@ pub(crate) struct PrependStream<S> {
     offset: usize,
 }
 
+impl<S> std::fmt::Debug for PrependStream<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrependStream")
+            .field(
+                "remaining",
+                &(self.prefix.len().saturating_sub(self.offset)),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S> PrependStream<S> {
     pub(crate) fn new(inner: S, prefix: Vec<u8>) -> Self {
         Self {

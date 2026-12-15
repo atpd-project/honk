@@ -66,6 +66,8 @@ pub async fn spawn(
     let users = Arc::new(parsed_users);
 
     let tls_acceptor = ServerTlsAcceptor::from_inbound_config(&cfg, "vless")?;
+    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
+    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
     let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
@@ -82,26 +84,63 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let name = name.clone();
             let tls_acceptor = tls_acceptor.clone();
+            let server_transport = server_transport.clone();
             let users = Arc::clone(&users);
             tokio::spawn(async move {
-                let res = match tls_acceptor {
+                if matches!(server_transport, crate::transport::ServerTransport::Raw) {
+                    let res = match tls_acceptor {
+                        Some(acceptor) => match acceptor.accept(stream).await {
+                            Ok(Some(AcceptedTlsStream::Standard(tls_stream))) => {
+                                handle_client(tls_stream, peer, &users, &name, mux_enabled, router)
+                                    .await
+                            }
+                            Ok(Some(AcceptedTlsStream::Reality(tls_stream))) => {
+                                handle_client(tls_stream, peer, &users, &name, mux_enabled, router)
+                                    .await
+                            }
+                            Ok(None) => Ok(()),
+                            Err(err) => {
+                                debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
+                                return;
+                            }
+                        },
+                        None => {
+                            handle_client(stream, peer, &users, &name, mux_enabled, router).await
+                        }
+                    };
+                    if let Err(err) = res {
+                        debug!(inbound = %name, %peer, error = %err, "vless client ended");
+                    }
+                    return;
+                }
+
+                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
-                        Ok(Some(AcceptedTlsStream::Standard(tls_stream))) => {
-                            handle_client(tls_stream, peer, &users, &name, router).await
-                        }
-                        Ok(Some(AcceptedTlsStream::Reality(tls_stream))) => {
-                            handle_client(tls_stream, peer, &users, &name, router).await
-                        }
-                        Ok(None) => Ok(()),
+                        Ok(Some(AcceptedTlsStream::Standard(s))) => Box::new(s),
+                        Ok(Some(AcceptedTlsStream::Reality(s))) => Box::new(s),
+                        Ok(None) => return,
                         Err(err) => {
                             debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
                             return;
                         }
                     },
-                    None => handle_client(stream, peer, &users, &name, router).await,
+                    None => Box::new(stream),
                 };
-                if let Err(err) = res {
-                    debug!(inbound = %name, %peer, error = %err, "vless client ended");
+                let handler_name = name.clone();
+                let handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+                    let users = Arc::clone(&users);
+                    let router = Arc::clone(&router);
+                    let name = handler_name.clone();
+                    Box::pin(async move {
+                        if let Err(err) =
+                            handle_client(logical, peer, &users, &name, mux_enabled, router).await
+                        {
+                            debug!(inbound = %name, %peer, error = %err, "vless client ended");
+                        }
+                    })
+                });
+                if let Err(err) = server_transport.serve_connection(carrier, handler).await {
+                    debug!(inbound = %name, %peer, error = %err, "vless transport ended");
                 }
             });
         }
@@ -113,6 +152,7 @@ async fn handle_client<S>(
     peer: SocketAddr,
     users: &[VlessUser],
     inbound_name: &str,
+    mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
 where
@@ -170,6 +210,21 @@ where
     let use_vision = vision_enabled || client_flow.as_deref() == Some(VISION_FLOW);
 
     match cmd {
+        CMD_TCP if mux_enabled && crate::mux::is_mux_target(&target) => {
+            if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
+                tls.set_one_record_per_read(false);
+            }
+            let leftover = reader.buffer().to_vec();
+            let mut stream = reader.into_inner();
+            stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+            stream.flush().await?;
+            crate::mux::serve_mux_session(
+                crate::reality::PrependStream::new(stream, leftover),
+                meta,
+                router,
+            )
+            .await
+        }
         CMD_TCP => {
             let mut upstream = router.open_tcp(&meta, &target).await?;
             let leftover = reader.buffer().to_vec();

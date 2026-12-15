@@ -60,8 +60,10 @@ impl Hy2UdpSocket {
         obfs: Option<Arc<Cipher>>,
         hop: Option<(Arc<[u16]>, Duration, Duration)>,
         mtu: u16,
+        dialer: &crate::dialer::OutboundDialer,
     ) -> io::Result<Self> {
-        let socket = tokio::net::UdpSocket::from_std(crate::quic::marked_udp_socket(ipv6)?)?;
+        use crate::dialer::Dialer as _;
+        let socket = tokio::net::UdpSocket::from_std(dialer.bind_udp_std(ipv6)?)?;
         #[cfg(target_os = "linux")]
         let batch = match BatchIo::new(
             ipv6,
@@ -521,10 +523,17 @@ pub(super) fn hy2_endpoint_factory(
     obfs: Option<&[u8]>,
     hop: Option<(Arc<[u16]>, Duration, Duration)>,
     mtu: u16,
+    dialer: crate::dialer::OutboundDialer,
 ) -> impl Fn(bool) -> io::Result<Endpoint> + Send + Sync + use<> {
     let obfs = obfs.map(|password| Arc::new(Cipher::new(password)));
     move |ipv6| {
-        let socket = Arc::new(Hy2UdpSocket::new(ipv6, obfs.clone(), hop.clone(), mtu)?);
+        let socket = Arc::new(Hy2UdpSocket::new(
+            ipv6,
+            obfs.clone(),
+            hop.clone(),
+            mtu,
+            &dialer,
+        )?);
         let runtime = quinn::default_runtime()
             .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;
         Endpoint::new_with_abstract_socket(

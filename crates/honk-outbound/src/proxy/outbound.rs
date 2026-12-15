@@ -254,7 +254,11 @@ pub trait WarmableOutbound: Send + Sync {
 pub trait ProbeableOutbound: Send + Sync {
     async fn test_connectivity(&self, node: &Node) -> bool {
         let addr = format!("{}:{}", node.host(), node.port);
-        match crate::util::connect_outbound(&addr, std::time::Duration::from_secs(3)).await {
+        use crate::dialer::Dialer as _;
+        match crate::dialer::OutboundDialer::from_node(node, std::time::Duration::from_secs(3))
+            .dial_tcp(&addr)
+            .await
+        {
             Ok(_stream) => true,
             Err(e) => {
                 tracing::debug!(

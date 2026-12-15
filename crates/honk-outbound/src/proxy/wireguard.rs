@@ -287,7 +287,9 @@ mod live {
             }
             let peer_addr = SocketAddr::new(peer_ip, node.port);
 
-            let std_sock = crate::quic::marked_udp_socket(peer_addr.is_ipv6())?;
+            use crate::dialer::Dialer as _;
+            let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
+            let std_sock = dialer.bind_udp_std(peer_addr.is_ipv6())?;
             let udp = Arc::new(tokio::net::UdpSocket::from_std(std_sock)?);
             udp.connect(peer_addr).await?;
 

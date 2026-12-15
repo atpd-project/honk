@@ -473,7 +473,9 @@ impl ShadowsocksHandler {
             None => {
                 let addr = format!("{}:{}", node.host(), node.port);
                 debug!("Shadowsocks: connecting to {} for target {}", addr, target);
-                crate::util::connect_proxy(&addr, connect_timeout).await?
+                crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+                    .connect_proxy_tcp(&addr)
+                    .await?
             }
         };
         crate::runtime::flow_observation::milestone(
@@ -929,7 +931,8 @@ impl ShadowsocksHandler {
         } else {
             "[::]:0".parse().expect("hardcoded IPv6 bind address")
         };
-        let outbound = crate::util::udp_marked_bind(bind_addr).await?;
+        let outbound =
+            crate::dialer::OutboundDialer::from_node(node, connect_timeout).bind_udp(bind_addr)?;
         outbound.connect(server_addr).await?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,

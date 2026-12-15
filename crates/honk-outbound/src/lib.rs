@@ -12,6 +12,7 @@ mod address_race;
 pub mod alive;
 pub mod bootstrap;
 pub mod descriptor;
+pub mod dialer;
 pub mod group;
 pub mod proxy;
 pub mod quic;
@@ -28,6 +29,7 @@ pub(crate) mod tx_pipeline;
 pub mod urltest;
 pub mod util;
 
+pub use dialer::{Dialer, OutboundDialer};
 pub use proxy::{
     AsyncReadWrite, PacketOutbound, PacketTransport, PreparedUdpTransport, ProbeableOutbound,
     ProtocolEntry, ProxyRegistry, ProxyStream, TcpOutbound, WarmOutcome, WarmRequirement,

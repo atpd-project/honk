@@ -47,14 +47,22 @@ impl DirectHandler {
         mark: Option<DirectMark>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        debug!("Direct dial to {}", target);
         let mark = mark.map_or_else(crate::util::bypass_mark, DirectMark::socket_mark);
-        let stream = crate::runtime::admit_physical_dial(crate::util::connect_marked_addr(
-            target,
+        let dialer = crate::dialer::OutboundDialer::from_node_with_mark(
+            &Node::default(),
             Some(mark),
             connect_timeout,
-        ))
-        .await?;
+        );
+        Self::dial_with_dialer(target, &dialer).await
+    }
+
+    async fn dial_with_dialer(
+        target: SocketAddr,
+        dialer: &crate::dialer::OutboundDialer,
+    ) -> anyhow::Result<ProxyStream> {
+        use crate::dialer::Dialer as _;
+        debug!("Direct dial to {}", target);
+        let stream = crate::runtime::admit_physical_dial(dialer.dial_tcp_addr(target)).await?;
         {
             crate::runtime::flow_observation::milestone(
                 crate::runtime::flow_observation::Milestone::TransportReady,
@@ -75,6 +83,20 @@ impl DirectHandler {
         target: SocketAddr,
         mark: Option<DirectMark>,
     ) -> anyhow::Result<Arc<UdpSocketTransport>> {
+        let mark = mark.map_or_else(crate::util::bypass_mark, DirectMark::socket_mark);
+        let dialer = crate::dialer::OutboundDialer::from_node_with_mark(
+            &Node::default(),
+            Some(mark),
+            Duration::from_secs(5),
+        );
+        Self::dial_udp_with_dialer(target, &dialer)
+    }
+
+    fn dial_udp_with_dialer(
+        target: SocketAddr,
+        dialer: &crate::dialer::OutboundDialer,
+    ) -> anyhow::Result<Arc<UdpSocketTransport>> {
+        use crate::dialer::Dialer as _;
         debug!("Direct UDP to {}", target);
         let bind_addr = SocketAddr::new(
             if target.is_ipv4() {
@@ -84,10 +106,7 @@ impl DirectHandler {
             },
             0,
         );
-        let mark = mark.map_or_else(crate::util::bypass_mark, DirectMark::socket_mark);
-        let socket = tokio::net::UdpSocket::from_std(crate::util::marked_udp_socket_with_mark(
-            bind_addr, mark,
-        )?)?;
+        let socket = dialer.bind_udp(bind_addr)?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
@@ -99,23 +118,29 @@ impl DirectHandler {
 impl TcpOutbound for DirectHandler {
     async fn dial(
         &self,
-        _node: &Node,
+        node: &Node,
         target: SocketAddr,
         _target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        Self::dial_marked(target, None, connect_timeout).await
+        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
+        Self::dial_with_dialer(target, &dialer).await
     }
 
     async fn dial_runtime_marked(
         &self,
-        _runtime: Arc<crate::runtime::NodeRuntime>,
+        runtime: Arc<crate::runtime::NodeRuntime>,
         target: SocketAddr,
         _target_domain: Option<&str>,
         connect_timeout: Duration,
         mark: DirectMark,
     ) -> anyhow::Result<ProxyStream> {
-        Self::dial_marked(target, Some(mark), connect_timeout).await
+        let dialer = crate::dialer::OutboundDialer::from_node_with_mark(
+            &runtime.node,
+            Some(mark.socket_mark()),
+            connect_timeout,
+        );
+        Self::dial_with_dialer(target, &dialer).await
     }
 }
 
@@ -123,12 +148,13 @@ impl TcpOutbound for DirectHandler {
 impl PacketOutbound for DirectHandler {
     async fn dial_udp_transport(
         &self,
-        _node: &Node,
+        node: &Node,
         target: SocketAddr,
         _target_domain: Option<&str>,
-        _connect_timeout: Duration,
+        connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        Ok(Self::dial_udp_marked(target, None)?)
+        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
+        Ok(Self::dial_udp_with_dialer(target, &dialer)?)
     }
 
     async fn dial_udp_transport_runtime_marked(

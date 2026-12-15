@@ -531,11 +531,19 @@ impl TuicHandler {
             ..Default::default()
         };
         let config = crate::quic::client_config(node, &alpn, options).await?;
+        let mtu = tuic.quic.mtu.unwrap_or(1252);
+        let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
+        let quic = QuicClient::new(node.host().to_string(), node.port, server_name, config)
+            .with_flow_control_profiles(profiles)
+            .with_max_udp_payload_size(mtu)
+            .with_zero_rtt(tuic.zero_rtt);
+        let quic = if dialer.has_custom_socket_options() {
+            quic.with_endpoint_factory(move |ipv6| dialer.quic_endpoint(ipv6, mtu))
+        } else {
+            quic
+        };
         Ok(Arc::new(TuicClient {
-            quic: QuicClient::new(node.host().to_string(), node.port, server_name, config)
-                .with_flow_control_profiles(profiles)
-                .with_max_udp_payload_size(tuic.quic.mtu.unwrap_or(1252))
-                .with_zero_rtt(tuic.zero_rtt),
+            quic,
             uuid: *uuid.as_bytes(),
             password,
             udp_relay_mode: tuic.udp_relay_mode.clone(),

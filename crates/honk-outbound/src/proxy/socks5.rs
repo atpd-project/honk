@@ -508,7 +508,9 @@ impl Socks5Handler {
     ) -> anyhow::Result<(UdpSocket, SocketAddr, Box<dyn AsyncReadWrite>)> {
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("SOCKS5 UDP: connecting control channel to {}", addr);
-        let control = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        use crate::dialer::Dialer as _;
+        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
+        let control = dialer.dial_tcp(&addr).await?;
         let control_peer_ip = control.peer_addr().ok().map(|addr| addr.ip());
         let mut control = Box::new(control);
         let config = node.socks5().unwrap();
@@ -528,7 +530,7 @@ impl Socks5Handler {
         } else {
             "[::]:0".parse().expect("hardcoded IPv6 bind address")
         };
-        let udp_socket = crate::util::udp_marked_bind(bind_addr).await?;
+        let udp_socket = dialer.bind_udp(bind_addr)?;
         debug!("SOCKS5 UDP: bound to {}", udp_socket.local_addr()?);
 
         Ok((udp_socket, relay_addr, control))
@@ -542,7 +544,9 @@ impl Socks5Handler {
     ) -> anyhow::Result<Arc<super::uot::StreamUotTransport>> {
         let config = node.socks5().unwrap();
         let addr = format!("{}:{}", node.host(), node.port);
-        let stream = crate::util::connect_proxy(&addr, connect_timeout).await?;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .connect_proxy_tcp(&addr)
+            .await?;
         let mut stream = Box::new(stream);
         let uot_addr = SocketAddr::from(([0; 4], 0));
         Self::handshake_with_timeout(
@@ -843,7 +847,9 @@ impl TcpOutbound for Socks5Handler {
     ) -> anyhow::Result<ProxyStream> {
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("SOCKS5: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_proxy(&addr, connect_timeout).await?;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .connect_proxy_tcp(&addr)
+            .await?;
         self.dial_with_tcp(node, target, target_domain, stream, connect_timeout)
             .await
     }

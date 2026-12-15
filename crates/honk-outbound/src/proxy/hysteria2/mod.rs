@@ -741,11 +741,16 @@ impl Hysteria2Handler {
         };
         let mtu = hy2.quic.mtu.unwrap_or(default_mtu);
         let quic = quic.with_max_udp_payload_size(mtu);
+        let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
         let quic = match (obfs, hop) {
-            (None, None) => quic,
-            (obfs, hop) => {
-                quic.with_endpoint_factory(hy2_endpoint_factory(obfs.map(str::as_bytes), hop, mtu))
-            }
+            (None, None) if !dialer.has_custom_socket_options() => quic,
+            (None, None) => quic.with_endpoint_factory(move |ipv6| dialer.quic_endpoint(ipv6, mtu)),
+            (obfs, hop) => quic.with_endpoint_factory(hy2_endpoint_factory(
+                obfs.map(str::as_bytes),
+                hop,
+                mtu,
+                dialer,
+            )),
         };
         Ok(Arc::new(Hy2Client {
             quic,

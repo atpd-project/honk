@@ -3,10 +3,22 @@
 use std::io;
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 use std::net::IpAddr;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::net::TcpStream;
+
+/// Low-level socket options shared between [`crate::dialer::OutboundDialer`] and `util`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SocketDialOptions {
+    pub(crate) mark: Option<u32>,
+    pub(crate) bind_interface: Option<String>,
+    pub(crate) bind_addr_v4: Option<Ipv4Addr>,
+    pub(crate) bind_addr_v6: Option<Ipv6Addr>,
+    pub(crate) tcp_fast_open: bool,
+    pub(crate) tcp_multi_path: bool,
+    pub(crate) udp_fragment: Option<bool>,
+}
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod socket_registration;
@@ -122,16 +134,101 @@ fn apply_tcp_keepalive(socket: &socket2::Socket) -> io::Result<()> {
     socket.set_tcp_keepalive(&keepalive)
 }
 
-/// Create a nonblocking TCP socket for `addr`, nodelay + keepalive tuned,
-/// optionally `SO_MARK`ed so the eBPF datapath treats it as control-plane
-/// traffic and does not re-route it.
-fn new_tcp_socket(addr: &SocketAddr, mark: Option<u32>) -> io::Result<socket2::Socket> {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn apply_sockopt_int(
+    fd: std::os::fd::BorrowedFd<'_>,
+    level: libc::c_int,
+    name: libc::c_int,
+    val: libc::c_int,
+    ignore_unsupported: bool,
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    // Safety: `val` is a stack-local `c_int` whose address and size are valid for `setsockopt`.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            level,
+            name,
+            (&val as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if ignore_unsupported
+        && matches!(
+            err.raw_os_error(),
+            Some(libc::ENOPROTOOPT | libc::EOPNOTSUPP)
+        )
+    {
+        return Ok(());
+    }
+    Err(err)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn bind_socket_interface(
+    socket: &socket2::Socket,
+    opts: &SocketDialOptions,
+    mark: Option<u32>,
+    peer: Option<IpAddr>,
+) -> io::Result<()> {
+    if let Some(iface) = opts.bind_interface.as_deref() {
+        if !peer.is_some_and(|ip| ip.to_canonical().is_loopback()) {
+            return socket.bind_device(Some(iface.as_bytes()));
+        }
+        return Ok(());
+    }
+    if let Some(mark) = mark {
+        let device = WAN_DEVICE.read();
+        if let Some(device) = wan_device_for(device.as_deref(), mark, peer) {
+            return set_mark_result_best_effort(socket.bind_device(Some(device.as_bytes())));
+        }
+    }
+    Ok(())
+}
+
+/// Create a nonblocking TCP socket for `addr`, applying mark, interface/source
+/// bind, TFO, and optional MPTCP from `opts`.
+fn new_tcp_socket_with_options(
+    addr: &SocketAddr,
+    opts: &SocketDialOptions,
+) -> io::Result<socket2::Socket> {
     let domain = if addr.is_ipv4() {
         socket2::Domain::IPV4
     } else {
         socket2::Domain::IPV6
     };
-    let socket = socket2::Socket::new(domain, socket2::Type::STREAM, None)?;
+    let socket = if opts.tcp_multi_path {
+        #[cfg(target_os = "linux")]
+        {
+            const IPPROTO_MPTCP: libc::c_int = 262;
+            match socket2::Socket::new(
+                domain,
+                socket2::Type::STREAM,
+                Some(socket2::Protocol::from(IPPROTO_MPTCP)),
+            ) {
+                Ok(s) => s,
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT | libc::EINVAL)
+                    ) =>
+                {
+                    socket2::Socket::new(domain, socket2::Type::STREAM, None)?
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            socket2::Socket::new(domain, socket2::Type::STREAM, None)?
+        }
+    } else {
+        socket2::Socket::new(domain, socket2::Type::STREAM, None)?
+    };
     socket.set_nonblocking(true)?;
     socket.set_tcp_nodelay(true)?;
     socket.set_keepalive(true)?;
@@ -139,15 +236,38 @@ fn new_tcp_socket(addr: &SocketAddr, mark: Option<u32>) -> io::Result<socket2::S
     let _ = socket.set_recv_buffer_size(512 * 1024);
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        if let Some(mark) = mark {
-            set_mark_best_effort(&socket, mark, Some(addr.ip()))?;
+        use std::os::fd::AsFd as _;
+        if let Some(mark) = opts.mark {
+            register_socket(&socket)?;
+            set_mark_result_best_effort(socket.set_mark(mark))?;
         } else {
             register_socket(&socket)?;
         }
+        bind_socket_interface(&socket, opts, opts.mark, Some(addr.ip()))?;
+        if opts.tcp_fast_open {
+            const TCP_FASTOPEN_CONNECT: libc::c_int = 30;
+            apply_sockopt_int(
+                socket.as_fd(),
+                libc::IPPROTO_TCP,
+                TCP_FASTOPEN_CONNECT,
+                1,
+                true,
+            )?;
+        }
         apply_tcp_keepalive(&socket)?;
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = mark;
+    match addr {
+        SocketAddr::V4(_) => {
+            if let Some(local_ip) = opts.bind_addr_v4 {
+                socket.bind(&SocketAddr::new(IpAddr::V4(local_ip), 0).into())?;
+            }
+        }
+        SocketAddr::V6(_) => {
+            if let Some(local_ip) = opts.bind_addr_v6 {
+                socket.bind(&SocketAddr::new(IpAddr::V6(local_ip), 0).into())?;
+            }
+        }
+    }
     Ok(socket)
 }
 
@@ -159,12 +279,16 @@ pub async fn connect_marked_addr(
     mark: Option<u32>,
     connect_timeout: Duration,
 ) -> io::Result<TcpStream> {
-    connect_marked_addr_observed(addr, mark, connect_timeout, false).await
+    let opts = SocketDialOptions {
+        mark,
+        ..Default::default()
+    };
+    connect_addr_with_options(addr, &opts, connect_timeout, false).await
 }
 
-async fn connect_marked_addr_observed(
+pub(crate) async fn connect_addr_with_options(
     addr: SocketAddr,
-    mark: Option<u32>,
+    opts: &SocketDialOptions,
     connect_timeout: Duration,
     proxy: bool,
 ) -> io::Result<TcpStream> {
@@ -172,7 +296,7 @@ async fn connect_marked_addr_observed(
         ResolutionLocation, TransportAttempt, TransportError, TransportStatus,
     };
     let mut attempt = TransportAttempt::start(Some(addr), ResolutionLocation::Unknown);
-    let result = connect_marked_addr_inner(addr, mark, connect_timeout, proxy).await;
+    let result = connect_addr_inner(addr, opts, connect_timeout, proxy).await;
     if let Some(attempt) = &mut attempt {
         attempt.finish(
             if result.is_ok() {
@@ -190,13 +314,13 @@ async fn connect_marked_addr_observed(
     result
 }
 
-async fn connect_marked_addr_inner(
+async fn connect_addr_inner(
     addr: SocketAddr,
-    mark: Option<u32>,
+    opts: &SocketDialOptions,
     connect_timeout: Duration,
     proxy: bool,
 ) -> io::Result<TcpStream> {
-    let socket = new_tcp_socket(&addr, mark)?;
+    let socket = new_tcp_socket_with_options(&addr, opts)?;
     let connect_error = |error: io::Error| {
         if proxy
             && matches!(
@@ -244,12 +368,16 @@ pub async fn connect_marked(
     mark: Option<u32>,
     connect_timeout: Duration,
 ) -> io::Result<TcpStream> {
-    connect_marked_inner(addr, mark, connect_timeout, false).await
+    let opts = SocketDialOptions {
+        mark,
+        ..Default::default()
+    };
+    connect_with_options(addr, &opts, connect_timeout, false).await
 }
 
-async fn connect_marked_inner(
+pub(crate) async fn connect_with_options(
     addr: &str,
-    mark: Option<u32>,
+    opts: &SocketDialOptions,
     connect_timeout: Duration,
     proxy: bool,
 ) -> io::Result<TcpStream> {
@@ -281,8 +409,26 @@ async fn connect_marked_inner(
             if let Some(selection) = selection {
                 selection.selected_ip(addr.ip());
             }
-            connect_marked_addr_observed(addr, mark, connect_timeout, proxy).await
+            connect_addr_with_options(addr, opts, connect_timeout, proxy).await
         }
+    })
+    .await
+    .unwrap_or_else(|| {
+        Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "no address",
+        ))
+    })
+}
+
+pub(crate) async fn connect_addrs_with_options(
+    addrs: &[SocketAddr],
+    opts: &SocketDialOptions,
+    connect_timeout: Duration,
+    proxy: bool,
+) -> io::Result<TcpStream> {
+    crate::address_race::race_resolved_addrs(addrs, |addr| {
+        connect_addr_with_options(addr, opts, connect_timeout, proxy)
     })
     .await
     .unwrap_or_else(|| {
@@ -300,16 +446,11 @@ pub async fn connect_marked_resolved(
     mark: Option<u32>,
     connect_timeout: Duration,
 ) -> io::Result<TcpStream> {
-    crate::address_race::race_resolved_addrs(addrs, |addr| {
-        connect_marked_addr(addr, mark, connect_timeout)
-    })
-    .await
-    .unwrap_or_else(|| {
-        Err(io::Error::new(
-            io::ErrorKind::AddrNotAvailable,
-            "no address",
-        ))
-    })
+    let opts = SocketDialOptions {
+        mark,
+        ..Default::default()
+    };
+    connect_addrs_with_options(addrs, &opts, connect_timeout, false).await
 }
 
 /// Connect to a proxy server from the control plane, bypassing eBPF re-routing.
@@ -319,7 +460,11 @@ pub async fn connect_outbound(addr: &str, connect_timeout: Duration) -> io::Resu
 
 /// Connect to a fresh proxy endpoint with socket failure provenance.
 pub(crate) async fn connect_proxy(addr: &str, connect_timeout: Duration) -> io::Result<TcpStream> {
-    connect_marked_inner(addr, Some(bypass_mark()), connect_timeout, true).await
+    let opts = SocketDialOptions {
+        mark: Some(bypass_mark()),
+        ..Default::default()
+    };
+    connect_with_options(addr, &opts, connect_timeout, true).await
 }
 
 /// Connect to an already-resolved proxy endpoint with socket failure provenance.
@@ -327,7 +472,11 @@ pub(crate) async fn connect_proxy_addr(
     addr: SocketAddr,
     connect_timeout: Duration,
 ) -> io::Result<TcpStream> {
-    connect_marked_addr_observed(addr, Some(bypass_mark()), connect_timeout, true).await
+    let opts = SocketDialOptions {
+        mark: Some(bypass_mark()),
+        ..Default::default()
+    };
+    connect_addr_with_options(addr, &opts, connect_timeout, true).await
 }
 
 /// Bind a UDP socket with `SO_MARK` set so the local eBPF datapath treats it
@@ -344,7 +493,27 @@ pub(crate) fn marked_udp_socket_with_mark(
     bind_addr: SocketAddr,
     mark: u32,
 ) -> io::Result<std::net::UdpSocket> {
-    let domain = if bind_addr.is_ipv4() {
+    let opts = SocketDialOptions {
+        mark: Some(mark),
+        ..Default::default()
+    };
+    marked_udp_socket_with_options(bind_addr, &opts)
+}
+
+pub(crate) fn marked_udp_socket_with_options(
+    bind_addr: SocketAddr,
+    opts: &SocketDialOptions,
+) -> io::Result<std::net::UdpSocket> {
+    let effective_bind = match bind_addr {
+        SocketAddr::V4(v4) if v4.ip().is_unspecified() => {
+            SocketAddr::new(IpAddr::V4(opts.bind_addr_v4.unwrap_or(*v4.ip())), v4.port())
+        }
+        SocketAddr::V6(v6) if v6.ip().is_unspecified() => {
+            SocketAddr::new(IpAddr::V6(opts.bind_addr_v6.unwrap_or(*v6.ip())), v6.port())
+        }
+        other => other,
+    };
+    let domain = if effective_bind.is_ipv4() {
         socket2::Domain::IPV4
     } else {
         socket2::Domain::IPV6
@@ -352,9 +521,45 @@ pub(crate) fn marked_udp_socket_with_mark(
     let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None)?;
     socket.set_nonblocking(true)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    set_mark_best_effort(&socket, mark, Some(bind_addr.ip()))?;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = mark;
+    {
+        use std::os::fd::AsFd as _;
+        if let Some(mark) = opts.mark {
+            register_socket(&socket)?;
+            set_mark_result_best_effort(socket.set_mark(mark))?;
+        } else {
+            register_socket(&socket)?;
+        }
+        bind_socket_interface(&socket, opts, opts.mark, Some(effective_bind.ip()))?;
+        if let Some(fragment) = opts.udp_fragment {
+            if effective_bind.is_ipv4() {
+                let val = if fragment {
+                    libc::IP_PMTUDISC_DONT
+                } else {
+                    libc::IP_PMTUDISC_DO
+                };
+                apply_sockopt_int(
+                    socket.as_fd(),
+                    libc::IPPROTO_IP,
+                    libc::IP_MTU_DISCOVER,
+                    val,
+                    true,
+                )?;
+            } else {
+                let val = if fragment {
+                    libc::IPV6_PMTUDISC_DONT
+                } else {
+                    libc::IPV6_PMTUDISC_DO
+                };
+                apply_sockopt_int(
+                    socket.as_fd(),
+                    libc::IPPROTO_IPV6,
+                    libc::IPV6_MTU_DISCOVER,
+                    val,
+                    true,
+                )?;
+            }
+        }
+    }
     // QUIC throughput is buffer-bound: the default 208 KiB rmem caps a
     // ~1ms-RTT path at ~2 Gbps (quic-go sets ~7 MiB and lands dae at ~3
     // Gbps). Request 8 MiB; the kernel clamps to 2×rmem_max, and honk-core
@@ -367,7 +572,7 @@ pub(crate) fn marked_udp_socket_with_mark(
         let _ = socket.set_recv_buffer_size(QUIC_SOCK_BUF);
         let _ = socket.set_send_buffer_size(QUIC_SOCK_BUF);
     }
-    socket.bind(&bind_addr.into())?;
+    socket.bind(&effective_bind.into())?;
     Ok(socket.into())
 }
 

@@ -27,6 +27,7 @@ mod stream;
 
 use metrics::QuicClientConnectionMonitor;
 
+pub(crate) use endpoint::client_endpoint_with_dialer;
 pub(crate) use endpoint::{
     MAX_QUIC_GSO_SEGMENTS, clamp_quic_payload_size, endpoint_config_with_mtu,
 };

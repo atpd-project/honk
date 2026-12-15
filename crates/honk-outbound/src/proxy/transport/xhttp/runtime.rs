@@ -145,12 +145,14 @@ async fn connect_quic_for_xhttp(
         },
     )
     .await?;
+    let dialer = crate::dialer::OutboundDialer::from_node(node, timeout);
     let (conn, endpoint) = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
         let config = config.clone();
         let server_name = server_name.clone();
+        let dialer = dialer.clone();
         async move {
             let endpoint = crate::runtime::new_owned_quic_endpoint(|| {
-                crate::quic::client_endpoint(server_addr.is_ipv6())
+                dialer.quic_endpoint(server_addr.is_ipv6(), 1252)
             })?;
             let connecting = endpoint.connect_with(config, server_addr, &server_name)?;
             let conn = tokio::time::timeout(timeout, connecting)

@@ -2000,23 +2000,22 @@ async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
     land.dialer.detour = Some("front".into());
     land.dialer.resolved_detour = Some(Arc::from([entry.id]));
 
-    let front_fake = FakeHop::default();
-    let mut land_fake = FakeHop::default();
-    land_fake.calls = Arc::clone(&front_fake.calls);
+    let front_fake = Arc::new(FakeHop::default());
+    let shared_calls = Arc::clone(&front_fake.calls);
+    let land_fake = Arc::new(FakeHop {
+        calls: Arc::clone(&shared_calls),
+        ..Default::default()
+    });
     let (generation, _) =
         OutboundRuntimeRegistry::build_reusing(&[entry.clone(), land.clone()], 1, None).unwrap();
     let generation = Arc::new(generation);
 
     let mut registry = ProxyRegistry::new();
-    registry.register(ProtocolEntry::new(
-        NodeProtocol::Socks5,
-        Arc::new(front_fake.clone()),
-    ));
-    let land_arc = Arc::new(land_fake);
+    registry.register(ProtocolEntry::new(NodeProtocol::Socks5, front_fake));
     registry.register(
-        ProtocolEntry::new(NodeProtocol::Trojan, land_arc.clone())
-            .with_packet(land_arc.clone())
-            .with_tunneled_packet(land_arc),
+        ProtocolEntry::new(NodeProtocol::Trojan, Arc::clone(&land_fake))
+            .with_packet(Arc::clone(&land_fake))
+            .with_tunneled_packet(land_fake),
     );
     registry.register_chain();
 
@@ -2031,17 +2030,15 @@ async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
         .await
         .unwrap();
 
-    let calls = front_fake.take_calls();
+    let calls: Vec<Call> = shared_calls.lock().unwrap().drain(..).collect();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].node, "front");
-    assert_eq!(calls[0].carrier, DialCarrier::DirectTcp);
-    assert_eq!(calls[1].node, "land");
-    assert_eq!(calls[1].carrier, DialCarrier::TunneledStream);
+    assert_eq!(calls[0].hop, "front/runtime");
+    assert_eq!(calls[1].hop, "land/over");
 
     let _udp = registry
-        .dial_udp_transport(
+        .dial_udp_transport_runtime(
             Arc::clone(&generation),
-            DialRef::Node(land.id),
+            land.id,
             target(),
             Some("example.com"),
             Duration::from_secs(1),
@@ -2049,12 +2046,10 @@ async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
         .await
         .unwrap();
 
-    let udp_calls = front_fake.take_calls();
+    let udp_calls: Vec<Call> = shared_calls.lock().unwrap().drain(..).collect();
     assert_eq!(udp_calls.len(), 2);
-    assert_eq!(udp_calls[0].node, "front");
-    assert_eq!(udp_calls[0].carrier, DialCarrier::DirectTcp);
-    assert_eq!(udp_calls[1].node, "land");
-    assert_eq!(udp_calls[1].carrier, DialCarrier::TunneledPacket);
+    assert_eq!(udp_calls[0].hop, "front/runtime");
+    assert_eq!(udp_calls[1].hop, "land/over");
 }
 
 /// What the client wrote to `server` up to and including `payload`.

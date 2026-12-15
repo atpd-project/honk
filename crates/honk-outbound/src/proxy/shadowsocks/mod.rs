@@ -931,6 +931,7 @@ impl ShadowsocksHandler {
         } else {
             "[::]:0".parse().expect("hardcoded IPv6 bind address")
         };
+        use crate::dialer::Dialer as _;
         let outbound =
             crate::dialer::OutboundDialer::from_node(node, connect_timeout).bind_udp(bind_addr)?;
         outbound.connect(server_addr).await?;

@@ -133,8 +133,11 @@ mod tests {
         register_socket(&socket).unwrap();
         assert_eq!(recorder.calls.load(Ordering::Relaxed), 1);
         recorder.refuse.store(true, Ordering::Relaxed);
-        let error =
-            super::super::new_tcp_socket(&"127.0.0.1:9".parse().unwrap(), None).unwrap_err();
+        let error = super::super::new_tcp_socket_with_options(
+            &"127.0.0.1:9".parse().unwrap(),
+            &super::super::SocketDialOptions::default(),
+        )
+        .unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
         let error = super::super::marked_udp_socket("127.0.0.1:0".parse().unwrap()).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));

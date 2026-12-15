@@ -32,7 +32,7 @@ use honk_config::node::{
 };
 
 pub(crate) mod record13;
-pub(crate) use record13::FastTlsStream;
+pub use record13::{FastTlsStream, accept_fast_tcp, capture_tls13_keylog};
 
 /// TLS client stream produced by [`TlsConnector::connect`].
 pub type TlsStream<S> = tokio_boring::SslStream<S>;
@@ -481,7 +481,10 @@ impl TlsConnector {
         &self,
         domain: &str,
         stream: crate::transport_quality::tcp::ObservedTcp,
-    ) -> anyhow::Result<(FastTlsStream, Option<Vec<u8>>)> {
+    ) -> anyhow::Result<(
+        FastTlsStream<crate::transport_quality::tcp::ObservedTcp>,
+        Option<Vec<u8>>,
+    )> {
         let (mut cfg, has_ech) = self.connect_configuration(domain).await?;
         let session_attempt = self.attach_session_ticket(&mut cfg, domain);
         match record13::connect_fast_config(cfg, domain, stream).await {

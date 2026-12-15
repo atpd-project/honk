@@ -4,8 +4,6 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use anyhow::Context as _;
-use boring::ssl::{SslAcceptor, SslFiletype, SslMethod};
 use honk_config::inbound::InboundConfig;
 use sha2::{Digest as _, Sha224};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -42,18 +40,7 @@ pub async fn spawn(
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("trojan inbound requires tls_key"))?;
 
-    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
-    builder.set_read_ahead(true);
-    builder
-        .set_certificate_chain_file(cert_path)
-        .with_context(|| format!("failed to load trojan TLS cert '{cert_path}'"))?;
-    builder
-        .set_private_key_file(key_path, SslFiletype::PEM)
-        .with_context(|| format!("failed to load trojan TLS key '{key_path}'"))?;
-    builder
-        .check_private_key()
-        .context("trojan TLS cert and key do not match")?;
-    let acceptor = Arc::new(builder.build());
+    let acceptor = Arc::new(crate::build_tls_acceptor(cert_path, key_path, "trojan")?);
 
     let listener = TcpListener::bind(listen).await?;
     let name = cfg.name.clone();
@@ -66,29 +53,16 @@ pub async fn spawn(
                     continue;
                 }
             };
-            let accepted = std::time::Instant::now();
             let _ = stream.set_nodelay(true);
             let acceptor = Arc::clone(&acceptor);
             let router = Arc::clone(&router);
             let user_hashes = Arc::clone(&user_hashes);
             let name = name.clone();
             tokio::spawn(async move {
-                match tokio_boring::accept(
-                    &acceptor,
-                    crate::HandshakeBufferedStream::new(stream, accepted),
-                )
-                .await
-                {
-                    Ok(mut tls_stream) => {
-                        tls_stream.get_mut().finish_handshake();
-                        if let Err(err) = handle_client(
-                            crate::TlsCoalescedStream::new(tls_stream),
-                            peer,
-                            &user_hashes,
-                            &name,
-                            router,
-                        )
-                        .await
+                match honk_outbound::tls::accept_fast_tcp(&acceptor, stream).await {
+                    Ok(tls_stream) => {
+                        if let Err(err) =
+                            handle_client(tls_stream, peer, &user_hashes, &name, router).await
                         {
                             debug!(inbound = %name, %peer, error = %err, "trojan client ended");
                         }

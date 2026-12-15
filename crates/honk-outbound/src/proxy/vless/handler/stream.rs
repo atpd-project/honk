@@ -72,7 +72,7 @@ impl DirectIo for ObservedTcp {
 }
 
 impl<S: Send, T: Send> DirectIo for crate::proxy::RuntimeOwnedIo<S, T> {}
-impl DirectIo for crate::tls::FastTlsStream {}
+impl DirectIo for crate::tls::FastTlsStream<ObservedTcp> {}
 
 impl DirectIo for tokio_boring::SslStream<ObservedTcp> {
     const DIRECT_WRITE: bool = true;

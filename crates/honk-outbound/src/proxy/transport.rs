@@ -205,7 +205,7 @@ pub(crate) enum MaybeTls {
 /// Non-Vision concrete TCP/TLS stream that uses [`crate::tls::FastTlsStream`]
 /// for standard TLS connections while keeping REALITY on BoringSSL.
 pub(crate) enum MaybeFastTls {
-    Fast(crate::tls::FastTlsStream),
+    Fast(crate::tls::FastTlsStream<ObservedTcp>),
     Tls(crate::tls::TlsStream<ObservedTcp>),
     Plain(Box<ObservedTcp>),
 }

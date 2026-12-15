@@ -39,6 +39,12 @@ impl PipelineTcp for ObservedTcp {
     }
 }
 
+impl PipelineTcp for tokio::net::TcpStream {
+    fn pipeline_tcp(&self) -> Option<&tokio::net::TcpStream> {
+        Some(self)
+    }
+}
+
 const TLS_RECORD_HDR_LEN: usize = 5;
 const TLS_RECORD_MAX_PLAIN: usize = 16 * 1024;
 const TLS_AEAD_TAG_LEN: usize = 16;
@@ -71,9 +77,9 @@ pub(super) struct Tls13Secrets {
 static TLS13_SECRETS_INDEX: LazyLock<Index<Ssl, Mutex<Tls13Secrets>>> =
     LazyLock::new(|| Ssl::new_ex_index().expect("BoringSSL SSL ex_data index"));
 
-/// Installed on shared `SslConnectorBuilder`s. No-op unless the connection
-/// explicitly attached `TLS13_SECRETS_INDEX` via `connect_fast`.
-pub(super) fn capture_tls13_keylog(ssl: &SslRef, line: &str) {
+/// Installed on shared TLS connector/acceptor builders. No-op unless the
+/// connection explicitly attached `TLS13_SECRETS_INDEX`.
+pub fn capture_tls13_keylog(ssl: &SslRef, line: &str) {
     let Some(slot) = ssl.ex_data(*TLS13_SECRETS_INDEX) else {
         return;
     };
@@ -436,18 +442,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> std::future::Future for ExactHandshakeFu
 const FALLBACK_KEEPS_STREAM: &str = "FallbackBoringStream bridge is never detached";
 
 /// Fallback stream when a connection negotiates TLS 1.2 or an unsupported suite.
-pub(crate) struct FallbackBoringStream(boring::ssl::SslStream<ExactRecordBridge<ObservedTcp>>);
+pub struct FallbackBoringStream<S>(boring::ssl::SslStream<ExactRecordBridge<S>>);
 
-impl std::fmt::Debug for FallbackBoringStream {
+impl<S> std::fmt::Debug for FallbackBoringStream<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FallbackBoringStream")
             .finish_non_exhaustive()
     }
 }
 
-impl FallbackBoringStream {
+impl<S> FallbackBoringStream<S> {
     #[cfg(any(unix, test))]
-    pub(crate) fn get_ref(&self) -> &ObservedTcp {
+    pub(crate) fn get_ref(&self) -> &S {
         self.0
             .get_ref()
             .stream
@@ -455,7 +461,7 @@ impl FallbackBoringStream {
             .expect(FALLBACK_KEEPS_STREAM)
     }
 
-    pub(crate) fn get_mut(&mut self) -> &mut ObservedTcp {
+    pub(crate) fn get_mut(&mut self) -> &mut S {
         self.0
             .get_mut()
             .stream
@@ -473,7 +479,7 @@ fn cvt_io<T>(r: io::Result<T>) -> Poll<io::Result<T>> {
     }
 }
 
-impl AsyncRead for FallbackBoringStream {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for FallbackBoringStream<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -495,7 +501,7 @@ impl AsyncRead for FallbackBoringStream {
     }
 }
 
-impl AsyncWrite for FallbackBoringStream {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for FallbackBoringStream<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -544,9 +550,9 @@ impl AsyncWrite for FallbackBoringStream {
 
 /// The handshake's `Ssl`, kept after promotion only to turn NewSessionTicket
 /// messages into resumable sessions; its bridge no longer owns the socket.
-struct TicketSink(boring::ssl::SslStream<ExactRecordBridge<ObservedTcp>>);
+struct TicketSink<S>(boring::ssl::SslStream<ExactRecordBridge<S>>);
 
-impl TicketSink {
+impl<S> TicketSink<S> {
     fn accept(&mut self, msg: &[u8]) {
         use foreign_types::{ForeignType as _, ForeignTypeRef as _};
 
@@ -568,7 +574,7 @@ impl TicketSink {
 
 /// Pure-Rust TLS 1.3 record stream over an arbitrary `AsyncRead + AsyncWrite`,
 /// using BoringSSL `EVP_AEAD` directly with zero BIO callbacks or `Waker::clone`.
-pub(crate) struct Tls13RecordStream<S> {
+pub struct Tls13RecordStream<S> {
     inner: S,
     cipher: Tls13Cipher,
     tx_secret: Vec<u8>,
@@ -591,7 +597,7 @@ pub(crate) struct Tls13RecordStream<S> {
     tx_pipeline: Option<TxPipeline>,
     tx_pipeline_tried: bool,
     bulk_tx_bytes: u64,
-    tickets: Option<TicketSink>,
+    tickets: Option<TicketSink<S>>,
 }
 
 impl<S> std::fmt::Debug for Tls13RecordStream<S> {
@@ -1332,37 +1338,36 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
     }
 }
 
-/// Fast client TLS stream: pure-Rust TLS 1.3 record layer when negotiated,
+/// Fast TLS stream: pure-Rust TLS 1.3 record layer when negotiated,
 /// transparent BoringSSL fallback otherwise.
 #[derive(Debug)]
-pub(crate) enum FastTlsStream {
-    Record13(Box<Tls13RecordStream<ObservedTcp>>),
-    Boring(Box<FallbackBoringStream>),
+pub enum FastTlsStream<S> {
+    Record13(Box<Tls13RecordStream<S>>),
+    Boring(Box<FallbackBoringStream<S>>),
 }
 
-impl FastTlsStream {
+impl<S> FastTlsStream<S> {
     #[cfg(any(unix, test))]
-    pub(crate) fn get_ref(&self) -> &ObservedTcp {
+    pub(crate) fn get_ref(&self) -> &S {
         match self {
             Self::Record13(s) => s.get_ref(),
             Self::Boring(s) => s.get_ref(),
         }
     }
 
-    pub(crate) fn get_mut(&mut self) -> &mut ObservedTcp {
+    pub(crate) fn get_mut(&mut self) -> &mut S {
         match self {
             Self::Record13(s) => s.get_mut(),
             Self::Boring(s) => s.get_mut(),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_record13(&self) -> bool {
+    pub fn is_record13(&self) -> bool {
         matches!(self, Self::Record13(_))
     }
 }
 
-impl AsyncRead for FastTlsStream {
+impl<S: AsyncRead + AsyncWrite + PipelineTcp + Unpin> AsyncRead for FastTlsStream<S> {
     #[inline]
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -1376,7 +1381,7 @@ impl AsyncRead for FastTlsStream {
     }
 }
 
-impl AsyncWrite for FastTlsStream {
+impl<S: AsyncRead + AsyncWrite + PipelineTcp + Unpin> AsyncWrite for FastTlsStream<S> {
     #[inline]
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -1405,20 +1410,13 @@ impl AsyncWrite for FastTlsStream {
     }
 }
 
-/// Complete a BoringSSL client handshake and promote TLS 1.3 connections to
-/// [`Tls13RecordStream`] when the cipher suite and traffic secrets are ready.
-pub(super) async fn connect_fast_config(
-    cfg: ConnectConfiguration,
-    domain: &str,
-    stream: ObservedTcp,
-) -> Result<(FastTlsStream, Option<Vec<u8>>), HandshakeError<ExactRecordBridge<ObservedTcp>>> {
-    let mut mid = cfg
-        .setup_connect(domain, ExactRecordBridge::new(stream))
-        .map_err(HandshakeError::SetupFailure)?;
-    mid.ssl_mut()
-        .set_ex_data(*TLS13_SECRETS_INDEX, Mutex::new(Tls13Secrets::default()));
-    let mut ssl_stream = ExactHandshakeFuture(Some(mid)).await?;
+type FastHandshakeResult<S> =
+    Result<(FastTlsStream<S>, Option<Vec<u8>>), HandshakeError<ExactRecordBridge<S>>>;
 
+fn promote_tls13_stream<S>(
+    mut ssl_stream: boring::ssl::SslStream<ExactRecordBridge<S>>,
+    is_server: bool,
+) -> FastHandshakeResult<S> {
     let alpn = ssl_stream
         .ssl()
         .selected_alpn_protocol()
@@ -1438,25 +1436,28 @@ pub(super) async fn connect_fast_config(
             .ex_data(*TLS13_SECRETS_INDEX)
             .and_then(|slot| slot.lock().ok())
             .and_then(|s| {
-                Some((
-                    s.client_traffic_secret_0.clone()?,
-                    s.server_traffic_secret_0.clone()?,
-                ))
+                let c = s.client_traffic_secret_0.clone()?;
+                let sv = s.server_traffic_secret_0.clone()?;
+                if is_server {
+                    Some((sv, c))
+                } else {
+                    Some((c, sv))
+                }
             })
         && tx_secret.len() == cipher.secret_len()
         && rx_secret.len() == cipher.secret_len()
     {
-        let (observed, prefill) = ssl_stream.get_mut().detach();
-        match Tls13RecordStream::new(observed, cipher, tx_secret, rx_secret) {
+        let (inner, prefill) = ssl_stream.get_mut().detach();
+        match Tls13RecordStream::new(inner, cipher, tx_secret, rx_secret) {
             Ok(mut fast) => {
                 fast.prefill_rx(prefill);
-                if super::caches_session_tickets(ssl_stream.ssl()) {
+                if !is_server && super::caches_session_tickets(ssl_stream.ssl()) {
                     fast.tickets = Some(TicketSink(ssl_stream));
                 }
                 return Ok((FastTlsStream::Record13(Box::new(fast)), alpn));
             }
             Err(_) => {
-                // `observed` was already moved; key derivation on valid BoringSSL
+                // `inner` was already moved; key derivation on valid BoringSSL
                 // secrets cannot fail unless OOM. Surface as setup failure.
                 return Err(HandshakeError::SetupFailure(
                     boring::error::ErrorStack::get(),
@@ -1470,6 +1471,60 @@ pub(super) async fn connect_fast_config(
         FastTlsStream::Boring(Box::new(FallbackBoringStream(ssl_stream))),
         alpn,
     ))
+}
+
+/// Complete a BoringSSL client handshake and promote TLS 1.3 connections to
+/// [`Tls13RecordStream`] when the cipher suite and traffic secrets are ready.
+pub(super) async fn connect_fast_config(
+    cfg: ConnectConfiguration,
+    domain: &str,
+    stream: ObservedTcp,
+) -> FastHandshakeResult<ObservedTcp> {
+    let mut mid = cfg
+        .setup_connect(domain, ExactRecordBridge::new(stream))
+        .map_err(HandshakeError::SetupFailure)?;
+    mid.ssl_mut()
+        .set_ex_data(*TLS13_SECRETS_INDEX, Mutex::new(Tls13Secrets::default()));
+    let ssl_stream = ExactHandshakeFuture(Some(mid)).await?;
+    promote_tls13_stream(ssl_stream, false)
+}
+
+async fn accept_fast_stream<S: AsyncRead + AsyncWrite + PipelineTcp + Unpin>(
+    acceptor: &boring::ssl::SslAcceptor,
+    stream: S,
+) -> io::Result<FastTlsStream<S>> {
+    let mut mid = acceptor
+        .setup_accept(ExactRecordBridge::new(stream))
+        .map_err(|err| io::Error::other(err.to_string()))?;
+    mid.ssl_mut()
+        .set_ex_data(*TLS13_SECRETS_INDEX, Mutex::new(Tls13Secrets::default()));
+    let ssl_stream = ExactHandshakeFuture(Some(mid))
+        .await
+        .map_err(|err| match err {
+            HandshakeError::SetupFailure(e) => io::Error::other(e.to_string()),
+            HandshakeError::Failure(s) => {
+                if let Some(io_err) = s.error().io_error() {
+                    io::Error::new(io_err.kind(), s.error().to_string())
+                } else {
+                    io::Error::other(s.error().to_string())
+                }
+            }
+            HandshakeError::WouldBlock(_) => io::Error::other("TLS handshake interrupted"),
+        })?;
+    let (fast, _alpn) = promote_tls13_stream(ssl_stream, true).map_err(|err| match err {
+        HandshakeError::SetupFailure(e) => io::Error::other(e.to_string()),
+        _ => io::Error::other("TLS 1.3 promotion failed"),
+    })?;
+    Ok(fast)
+}
+
+/// Complete a BoringSSL server handshake on `stream` and promote TLS 1.3
+/// connections to [`Tls13RecordStream`].
+pub async fn accept_fast_tcp(
+    acceptor: &boring::ssl::SslAcceptor,
+    stream: tokio::net::TcpStream,
+) -> io::Result<FastTlsStream<tokio::net::TcpStream>> {
+    accept_fast_stream(acceptor, stream).await
 }
 
 #[cfg(test)]

@@ -184,3 +184,140 @@ async fn tls12_connection_falls_back_to_boring_stream() {
     assert_eq!(&resp, b"world");
     server.join().unwrap();
 }
+
+fn test_server_acceptor_with_keylog(max_version: SslVersion) -> SslAcceptor {
+    let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.self_signed(&key).unwrap();
+
+    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+    acceptor.set_keylog_callback(super::capture_tls13_keylog);
+    acceptor
+        .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+        .unwrap();
+    acceptor
+        .set_private_key(&PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap())
+        .unwrap();
+    acceptor.set_max_proto_version(Some(max_version)).unwrap();
+    acceptor.build()
+}
+
+#[tokio::test]
+async fn accept_fast_tcp_promotes_tls13_roundtrips_bulk_and_handles_key_update_and_eof() {
+    use foreign_types::ForeignTypeRef as _;
+
+    let acceptor = test_server_acceptor_with_keylog(SslVersion::TLS1_3);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let bulk_up: Vec<u8> = (0..256 * 1024usize).map(|i| (i % 251) as u8).collect();
+    let bulk_down: Vec<u8> = (0..256 * 1024usize)
+        .map(|i| ((i * 7 + 3) % 251) as u8)
+        .collect();
+    let expected_up = bulk_up.clone();
+    let server_down = bulk_down.clone();
+
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut fast = super::accept_fast_tcp(&acceptor, tcp).await.unwrap();
+        assert!(
+            fast.is_record13(),
+            "expected TLS 1.3 inbound connection to promote to Tls13RecordStream"
+        );
+
+        let mut req = [0u8; 8];
+        fast.read_exact(&mut req).await.unwrap();
+        assert_eq!(&req, b"pipeline");
+        fast.write_all(b"ack-pong").await.unwrap();
+        fast.flush().await.unwrap();
+
+        let mut got_up = vec![0u8; expected_up.len()];
+        fast.read_exact(&mut got_up).await.unwrap();
+        assert_eq!(got_up, expected_up);
+
+        // Post-rekey small exchange verifies server handles client KeyUpdate cleanly.
+        let mut rekey_msg = [0u8; 6];
+        fast.read_exact(&mut rekey_msg).await.unwrap();
+        assert_eq!(&rekey_msg, b"rekey!");
+
+        fast.write_all(&server_down).await.unwrap();
+        fast.shutdown().await.unwrap();
+
+        let mut eof = [0u8; 8];
+        assert_eq!(fast.read(&mut eof).await.unwrap(), 0);
+    });
+
+    let connector = build_connector(&test_node()).unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut tls_client =
+        tokio_boring::connect(connector.configuration(None).unwrap(), "localhost", tcp)
+            .await
+            .unwrap();
+
+    tls_client.write_all(b"pipeline").await.unwrap();
+    tls_client.flush().await.unwrap();
+    let mut ack = [0u8; 8];
+    tls_client.read_exact(&mut ack).await.unwrap();
+    assert_eq!(&ack, b"ack-pong");
+
+    tls_client.write_all(&bulk_up).await.unwrap();
+    tls_client.flush().await.unwrap();
+
+    unsafe {
+        assert_eq!(
+            boring_sys::SSL_key_update(
+                tls_client.ssl().as_ptr(),
+                boring_sys::SSL_KEY_UPDATE_REQUESTED,
+            ),
+            1
+        );
+    }
+    tls_client.write_all(b"rekey!").await.unwrap();
+    tls_client.flush().await.unwrap();
+
+    let mut got_down = vec![0u8; bulk_down.len()];
+    tls_client.read_exact(&mut got_down).await.unwrap();
+    assert_eq!(got_down, bulk_down);
+    tls_client.shutdown().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn accept_fast_tcp_falls_back_cleanly_on_tls12() {
+    let acceptor = test_server_acceptor_with_keylog(SslVersion::TLS1_2);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut fast = super::accept_fast_tcp(&acceptor, tcp).await.unwrap();
+        assert!(
+            !fast.is_record13(),
+            "TLS 1.2 inbound connection must fall back cleanly"
+        );
+        let mut req = [0u8; 5];
+        fast.read_exact(&mut req).await.unwrap();
+        assert_eq!(&req, b"tls12");
+        fast.write_all(b"ok-12").await.unwrap();
+        fast.shutdown().await.unwrap();
+    });
+
+    let connector = build_connector(&test_node()).unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut tls_client =
+        tokio_boring::connect(connector.configuration(None).unwrap(), "localhost", tcp)
+            .await
+            .unwrap();
+    tls_client.write_all(b"tls12").await.unwrap();
+    tls_client.flush().await.unwrap();
+    let mut resp = [0u8; 5];
+    tls_client.read_exact(&mut resp).await.unwrap();
+    assert_eq!(&resp, b"ok-12");
+    tls_client.shutdown().await.unwrap();
+    server.await.unwrap();
+}

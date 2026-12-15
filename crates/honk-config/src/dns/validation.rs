@@ -1,10 +1,52 @@
 use super::{
-    DnsCond, DnsConfig, DnsRequestAction, DnsResponseAction, DnsTagMatcher, RequestSource,
+    DnsCond, DnsConfig, DnsRequestAction, DnsResponseAction, DnsTagMatcher, DohMethod,
+    MANAGED_DOH_HEADERS, RequestSource,
 };
 use crate::diagnostic::{SettingPath, SourceRef};
 use crate::error::{DetailedConfigError, ErrorCategory};
+use crate::types::DnsProtocol;
 
 impl DnsConfig {
+    pub(crate) fn validate_upstream_options_detailed(
+        &self,
+        source: &SourceRef,
+    ) -> Result<(), DetailedConfigError> {
+        for (index, upstream) in self.upstream.iter().enumerate() {
+            let is_doh = matches!(upstream.protocol, DnsProtocol::Https | DnsProtocol::H3);
+            let rejection = if !is_doh && upstream.method != DohMethod::Post {
+                Some((
+                    "method",
+                    "HTTP method is supported only for DoH and DoH3 upstreams",
+                ))
+            } else if !is_doh && !upstream.headers.is_empty() {
+                Some((
+                    "headers",
+                    "custom HTTP headers are supported only for DoH and DoH3 upstreams",
+                ))
+            } else if is_doh && !upstream.headers.is_empty() {
+                crate::node::headers::validate(&upstream.headers, MANAGED_DOH_HEADERS)
+                    .err()
+                    .map(|msg| ("headers", msg))
+            } else {
+                None
+            };
+            if let Some((field, message)) = rejection {
+                let mut error = DetailedConfigError::new(
+                    ErrorCategory::Validation,
+                    "invalid-config-value",
+                    source.clone(),
+                    SettingPath::new("dns")
+                        .field("upstream")
+                        .index(index + 1)
+                        .field(field),
+                    message,
+                );
+                error.diagnostic.entry_index = Some(index + 1);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
     fn check_upstream_reference(
         &self,
         target: &str,

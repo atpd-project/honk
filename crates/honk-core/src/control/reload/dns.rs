@@ -265,6 +265,7 @@ mod tests {
             protocol: honk_config::types::DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }];
         let dns_router =
             Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(&config.dns).unwrap());

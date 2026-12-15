@@ -319,6 +319,7 @@ async fn root_query_replays_lists_and_invalidates_only_root() {
         protocol: honk_config::types::DnsProtocol::Udp,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }];
     let state = dns_state(config).await;
     let id = RequestId("root-dns".into());
@@ -524,6 +525,7 @@ async fn query_cache_and_log_mask_listener_secrets_but_keep_identity() {
         protocol: honk_config::types::DnsProtocol::Udp,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }];
     let state = dns_state(config).await;
     let id = RequestId("secret-dns".into());

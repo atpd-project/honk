@@ -30,6 +30,7 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
             address: "ts-home".into(),
             outbound: None,
             tls_server_name: None,
+            ..Default::default()
         }],
         routing: DnsRouting {
             request: DnsRequestRouting {

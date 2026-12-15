@@ -84,6 +84,7 @@ fn make_upstream(name: &str, addr: &str, protocol: DnsProtocol) -> DnsUpstream {
         protocol,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }
 }
 
@@ -1266,6 +1267,7 @@ async fn live_google_doh_request_path() {
         protocol: DnsProtocol::Https,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     };
     let router = Arc::new(
         DnsRouter::new(&DnsRouting {
@@ -1348,4 +1350,92 @@ async fn live_google_doh_request_path() {
     assert!(fd2 < Duration::from_millis(50), "cache hit should be µs–ms");
 
     eprintln!("=== path OK ===\n");
+}
+
+#[tokio::test]
+async fn h2_get_dns_sends_query_param_and_custom_headers() {
+    ensure_crypto_provider();
+    let (mut server_cfg, roots) = self_signed_server_config();
+    server_cfg.alpn_protocols = vec![b"h2".to_vec()];
+    let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let (tx_seen, rx_seen) =
+        tokio::sync::oneshot::channel::<(http::Method, String, Option<String>)>();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(tcp).await.unwrap();
+        let mut conn = h2::server::handshake(tls).await.unwrap();
+        if let Some(Ok((req, mut respond))) = conn.accept().await {
+            let method = req.method().clone();
+            let path = req
+                .uri()
+                .path_and_query()
+                .map(|pq| pq.as_str().to_owned())
+                .unwrap_or_default();
+            let custom = req
+                .headers()
+                .get("x-honk-dns")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let _ = tx_seen.send((method, path, custom));
+            let resp_bytes = mock_dns_response(0);
+            let response = http::Response::builder()
+                .status(200)
+                .header("content-type", "application/dns-message")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(response, false).unwrap();
+            send.send_data(bytes::Bytes::from(resp_bytes), true)
+                .unwrap();
+        }
+        while conn.accept().await.is_some() {}
+    });
+
+    let provider = rustls::crypto::ring::default_provider();
+    let mut client_cfg = rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client_cfg.alpn_protocols = vec![b"h2".to_vec()];
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let tls = connector.connect(name, tcp).await.unwrap();
+    let (mut sender, conn) = h2::client::handshake(tls).await.unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let mut q = build_dns_query("example.com", 1);
+    let orig = crate::dns::transport::force_dns_id_zero(&mut q);
+    let endpoint = crate::dns::endpoint::DnsEndpoint::parse(
+        &format!("127.0.0.1:{}/dns-query", addr.port()),
+        DnsProtocol::Https,
+        Some("localhost"),
+    )
+    .unwrap()
+    .with_doh_options(
+        honk_config::dns::DohMethod::Get,
+        std::collections::BTreeMap::from([("x-honk-dns".into(), "probe-v1".into())]),
+    );
+    let req =
+        crate::dns::transport::doh_message::build_doh_request(&endpoint, &q, false, "DoH").unwrap();
+    let (resp_fut, _send) = sender.send_request(req, true).unwrap();
+    let resp = resp_fut.await.unwrap();
+    assert!(resp.status().is_success());
+    let (method, pq, custom) = rx_seen.await.unwrap();
+    assert_eq!(method, http::Method::GET);
+    assert!(pq.starts_with("/dns-query?dns="), "unexpected path: {pq}");
+    assert_eq!(custom.as_deref(), Some("probe-v1"));
+    let mut body = resp.into_body();
+    let mut buf = Vec::new();
+    while let Some(Ok(c)) = body.data().await {
+        buf.extend_from_slice(&c);
+    }
+    crate::dns::transport::restore_dns_id(&mut buf, orig);
+    assert!(buf.len() >= 12);
+    server.abort();
 }

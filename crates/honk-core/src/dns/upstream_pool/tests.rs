@@ -33,6 +33,7 @@ fn make_upstream(name: &str, address: &str, protocol: DnsProtocol) -> DnsUpstrea
         protocol,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }
 }
 

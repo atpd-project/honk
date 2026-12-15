@@ -126,15 +126,18 @@ impl DohClient {
             let mut wire = raw_query.to_vec();
             let orig_id = force_dns_id_zero(&mut wire);
 
-            let req = build_doh_request(&self.dial.endpoint, Some(wire.len()), "DoH")?;
+            let is_get = self.dial.endpoint.method == honk_config::dns::DohMethod::Get;
+            let req = build_doh_request(&self.dial.endpoint, &wire, !is_get, "DoH")?;
 
             let (response_fut, mut send_stream) = sender
-                .send_request(req, false)
+                .send_request(req, is_get)
                 .map_err(|error| session.h2_error("DoH send_request", error))?;
 
-            send_stream
-                .send_data(Bytes::from(wire), true)
-                .map_err(|error| session.h2_error("DoH send_data", error))?;
+            if !is_get {
+                send_stream
+                    .send_data(Bytes::from(wire), true)
+                    .map_err(|error| session.h2_error("DoH send_data", error))?;
+            }
             if let Some(reporter) = reporter {
                 reporter.tx(raw_query.len() as u64);
             }

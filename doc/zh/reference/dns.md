@@ -204,7 +204,7 @@ cloudflare_dot: 'tls://1.1.1.1:853?tls_server_name=cloudflare-dns.com'
 
 这个参数会从拨号地址里移除，并覆盖从主机名派生的值。key 名区分大小写，值不做百分号解码，出现多次时最后一个非空值生效。其他 query 项留在地址里；写在 DoH 或 DoH3 路径之后时，它们会成为请求 URI 的一部分。
 
-DoH 和 DoH3 用 `application/dns-message` 发 `POST` 请求。HTTP authority 是 endpoint 的主机和端口。`tls_server_name` 只改 SNI 和证书校验，所以 IP 字面量形式的 DoH 服务器必须接受把这个 IP 当作 authority。
+DoH 和 DoH3 默认以 `application/dns-message` 发送 `POST` 请求，同时也支持设置 `method: "GET"`（按 `?dns=<base64url>` 携带查询）以及自定义 HTTP `headers`（受限于统一 header 数量与字节上限；禁止覆盖 `host`、`content-type`、`content-length`、`accept` 等协议托管/逐跳头）。HTTP authority 是 endpoint 的主机和端口。`tls_server_name` 只改 SNI 和证书校验，所以 IP 字面量形式的 DoH 服务器必须接受把这个 IP 当作 authority。
 
 ### 出站选择
 

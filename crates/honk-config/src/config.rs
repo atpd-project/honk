@@ -1154,6 +1154,7 @@ impl Config {
                 "client_subnet must be empty, auto, auto(IPv4), IPv4, or IPv4/prefix",
             ));
         }
+        self.dns.validate_upstream_options_detailed(source)?;
         self.dns.validate_upstream_references_detailed(source)?;
         self.dns.validate_node_host_rules_detailed(source)?;
         if self.global.check_interval_secs == 0 {
@@ -2156,6 +2157,7 @@ fn node_schema_field(field: &str) -> Option<&'static str> {
         "protocol" => "protocol",
         "username" => "username",
         "password" => "password",
+        "socks_version" => "socks_version",
         "encryption" => "encryption",
         "vless_mode" => "vless_mode",
         "packet_encoding" => "packet_encoding",

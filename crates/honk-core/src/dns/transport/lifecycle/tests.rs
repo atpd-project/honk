@@ -578,6 +578,7 @@ async fn tcp_transport_lifecycle_is_single_flight_and_closes_once() {
                 protocol: DnsProtocol::Tcp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             router,
         )
@@ -625,6 +626,7 @@ async fn proxied_quic_without_registry_fails_closed() {
         protocol: DnsProtocol::Quic,
         tls_server_name: Some("dns.test".into()),
         outbound: Some("proxy".into()),
+        ..Default::default()
     };
     let proxy = Node::from_share_link("socks5://127.0.0.1:9#proxy").unwrap();
     let router = Arc::new(
@@ -680,6 +682,7 @@ async fn overlapping_close_waits_for_inflight_query_drain() {
                 protocol: DnsProtocol::Tcp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             Arc::new(
                 DnsRouter::new(&DnsRouting {
@@ -748,6 +751,7 @@ async fn query_paused_in_leaf_routing_cannot_publish_after_close() {
                 protocol: DnsProtocol::Tcp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             Arc::new(
                 DnsRouter::new(&DnsRouting {
@@ -820,6 +824,7 @@ async fn stalled_tls_setups_use_dial_timeout_for_dot_and_doh() {
                 protocol,
                 tls_server_name: Some("localhost".to_string()),
                 outbound: None,
+                ..Default::default()
             }],
             Arc::new(
                 DnsRouter::new(&DnsRouting {

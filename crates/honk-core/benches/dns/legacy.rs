@@ -132,6 +132,7 @@ pub(super) fn bench_forwarder_cache_hit(c: &mut Criterion) {
             protocol: DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }];
         let router = Arc::new(
             DnsRouter::new(&DnsRouting {
@@ -245,6 +246,7 @@ pub(super) fn bench_udp_pool_exchange(c: &mut Criterion) {
             protocol: DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }];
         let router = Arc::new(
             DnsRouter::new(&DnsRouting {

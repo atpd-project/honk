@@ -6,10 +6,11 @@
 //! - `dns.google/dns-query`
 //! - `1.1.1.1:443/dns-query`
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use honk_config::dns::DnsStrategy;
+use honk_config::dns::{DnsStrategy, DohMethod};
 use honk_config::types::DnsProtocol;
 use tokio::time::Instant;
 
@@ -33,6 +34,10 @@ pub struct DnsEndpoint {
     pub path: String,
     /// TLS/QUIC server name (SNI). Falls back to `host` when host is not an IP.
     pub sni: String,
+    /// HTTP method (`POST` or `GET`) for DoH / DoH3 upstreams.
+    pub method: DohMethod,
+    /// Custom HTTP request headers for DoH / DoH3 upstreams.
+    pub headers: BTreeMap<String, String>,
     literal_ip: Option<IpAddr>,
     bootstrap_resolver: Option<honk_outbound::bootstrap::BootstrapResolver>,
     resolved_addr: Option<SocketAddr>,
@@ -90,11 +95,23 @@ impl DnsEndpoint {
             port,
             path,
             sni,
+            method: DohMethod::Post,
+            headers: BTreeMap::new(),
             literal_ip,
             bootstrap_resolver,
             resolved_addr: None,
             strategy,
         })
+    }
+
+    pub(crate) fn with_doh_options(
+        mut self,
+        method: DohMethod,
+        headers: BTreeMap<String, String>,
+    ) -> Self {
+        self.method = method;
+        self.headers = headers;
+        self
     }
     pub(crate) fn with_resolved_addr(mut self, address: SocketAddr) -> Self {
         self.resolved_addr = Some(address);

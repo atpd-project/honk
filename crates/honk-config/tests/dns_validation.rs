@@ -535,3 +535,73 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
         assert_eq!(error.diagnostic.setting.to_string(), setting);
     }
 }
+
+#[test]
+fn doh_method_and_headers_validate_and_translate_from_sing_box() {
+    use honk_config::dns::DohMethod;
+
+    let valid = Config::from_json_str(
+        &serde_json::json!({
+            "dns": {
+                "upstream": [{
+                    "name": "cf",
+                    "address": "https://1.1.1.1/dns-query",
+                    "protocol": "doh",
+                    "method": "get",
+                    "headers": { "User-Agent": "honk-test", "user-agent": "honk-test" }
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    valid.validate_detailed().unwrap();
+    assert_eq!(valid.dns.upstream[0].method, DohMethod::Get);
+    assert_eq!(
+        valid.dns.upstream[0]
+            .headers
+            .get("user-agent")
+            .map(String::as_str),
+        Some("honk-test")
+    );
+
+    let sb = Config::from_json_str(
+        &serde_json::json!({
+            "dns": {
+                "servers": [{
+                    "tag": "cf-h3",
+                    "type": "h3",
+                    "server": "1.1.1.1",
+                    "method": "GET",
+                    "headers": { "X-Custom": ["one"] }
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    sb.validate_detailed().unwrap();
+    assert_eq!(sb.dns.upstream[0].method, DohMethod::Get);
+    assert_eq!(
+        sb.dns.upstream[0]
+            .headers
+            .get("x-custom")
+            .map(String::as_str),
+        Some("one")
+    );
+
+    for bad_json in [
+        serde_json::json!({
+            "dns": { "upstream": [{ "name": "u", "address": "8.8.8.8:53", "protocol": "udp", "method": "GET" }] }
+        }),
+        serde_json::json!({
+            "dns": { "upstream": [{ "name": "u", "address": "1.1.1.1:853", "protocol": "dot", "headers": { "x-a": "1" } }] }
+        }),
+        serde_json::json!({
+            "dns": { "upstream": [{ "name": "u", "address": "https://1.1.1.1/dns-query", "protocol": "doh", "headers": { "Content-Type": "text/plain" } }] }
+        }),
+    ] {
+        let cfg = Config::from_json_str(&bad_json.to_string()).unwrap();
+        assert!(cfg.validate_detailed().is_err(), "{bad_json}");
+    }
+}

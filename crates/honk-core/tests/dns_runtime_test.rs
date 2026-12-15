@@ -192,6 +192,7 @@ fn config_for_upstream(address: std::net::SocketAddr, protocol: DnsProtocol) -> 
         protocol,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }];
     config.dns.cache.enabled = true;
     config.dns.cache.ttl = 300;

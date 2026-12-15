@@ -2256,6 +2256,7 @@ async fn build_failure_leaves_live_config_untouched() {
         protocol: honk_config::types::DnsProtocol::Udp,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }];
 
     let drain = DrainTracker::new();
@@ -4234,6 +4235,7 @@ async fn reload_retires_only_the_old_warm_generation_and_starts_the_new_one() {
         protocol: honk_config::types::DnsProtocol::Udp,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }];
     assert_eq!(
         cp.apply_runtime_config(bad, Default::default(), &DrainTracker::new())

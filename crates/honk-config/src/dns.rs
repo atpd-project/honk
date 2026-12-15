@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use ipnet::Ipv4Net;
@@ -352,8 +352,48 @@ impl DnsConfig {
     }
 }
 
+/// HTTP request method for DoH / DoH3 upstreams (RFC 8484).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum DohMethod {
+    #[default]
+    #[serde(alias = "post", alias = "Post")]
+    Post,
+    #[serde(alias = "get", alias = "Get")]
+    Get,
+}
+
+impl DohMethod {
+    pub fn is_post(&self) -> bool {
+        *self == Self::Post
+    }
+}
+
+pub(crate) const MANAGED_DOH_HEADERS: &[&str] = &[
+    "host",
+    "content-type",
+    "content-length",
+    "accept",
+    "connection",
+    "transfer-encoding",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+];
+
+fn deserialize_doh_headers<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut headers =
+        Option::<BTreeMap<String, String>>::deserialize(deserializer)?.unwrap_or_default();
+    crate::node::headers::normalize(&mut headers).map_err(serde::de::Error::custom)?;
+    Ok(headers)
+}
+
 /// A DNS upstream server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DnsUpstream {
     pub name: String,
     pub address: String,
@@ -368,6 +408,16 @@ pub struct DnsUpstream {
     /// node/group instead of a direct connection.
     #[serde(default)]
     pub outbound: Option<String>,
+    /// HTTP method (`POST` or `GET`) for DoH and DoH3 upstreams.
+    #[serde(default, skip_serializing_if = "DohMethod::is_post")]
+    pub method: DohMethod,
+    /// Custom HTTP request headers for DoH and DoH3 upstreams (normalized lowercase keys).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_doh_headers",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub headers: BTreeMap<String, String>,
 }
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -832,6 +882,7 @@ impl Default for DnsConfig {
                 protocol: DnsProtocol::Udp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             routing: DnsRouting::default(),
             strategy: DnsStrategy::Both,

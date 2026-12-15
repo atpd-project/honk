@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::dns::{
     DnsCond, DnsDomainMatcher, DnsRequestAction, DnsRequestRule, DnsResponseAction, DnsResponseRule,
@@ -1037,12 +1037,35 @@ fn translate_dns(value: Value) -> Result<Value, &'static str> {
             let Some((address, protocol)) = address else {
                 continue;
             };
-            upstreams.push(json!({
-                "name": tag,
-                "address": address,
-                "protocol": protocol,
-                "outbound": detour,
-            }));
+            let mut entry = serde_json::Map::new();
+            entry.insert("name".to_owned(), Value::String(tag));
+            entry.insert("address".to_owned(), Value::String(address));
+            entry.insert("protocol".to_owned(), Value::String(protocol.to_owned()));
+            if let Some(detour) = detour {
+                entry.insert("outbound".to_owned(), Value::String(detour));
+            }
+            if matches!(protocol, "doh" | "doh3") {
+                if let Some(method) = s.remove("method") {
+                    entry.insert("method".to_owned(), method);
+                }
+                if let Some(Value::Object(raw_headers)) = s.remove("headers") {
+                    let mut mapped = Map::new();
+                    for (k, v) in raw_headers {
+                        if let Some(s_val) = v.as_str() {
+                            mapped.insert(k, Value::String(s_val.to_owned()));
+                        } else if let Some(arr) = v.as_array()
+                            && arr.len() == 1
+                            && let Some(first) = arr[0].as_str()
+                        {
+                            mapped.insert(k, Value::String(first.to_owned()));
+                        } else {
+                            mapped.insert(k, v);
+                        }
+                    }
+                    entry.insert("headers".to_owned(), Value::Object(mapped));
+                }
+            }
+            upstreams.push(Value::Object(entry));
         }
     }
     dns.insert("upstream".to_owned(), Value::Array(upstreams));

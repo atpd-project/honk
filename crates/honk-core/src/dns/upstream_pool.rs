@@ -333,6 +333,7 @@ mod entries {
                 bootstrap_resolver,
                 strategy,
             )
+            .map(|endpoint| endpoint.with_doh_options(upstream.method, upstream.headers.clone()))
             .map_err(|error| {
                 anyhow::anyhow!(
                     "invalid upstream '{}' address '{}': {error}",

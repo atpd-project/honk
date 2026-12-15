@@ -22,6 +22,7 @@ fn wire_runtime(
         protocol,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }];
     let dns_router = Arc::new(DnsRouter::new_from_dns_config(&config.dns).unwrap());
     let pool = Arc::new(UpstreamPool::new(&config.dns.upstream, Arc::clone(&dns_router)).unwrap());

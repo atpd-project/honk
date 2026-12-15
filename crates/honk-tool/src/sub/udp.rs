@@ -71,6 +71,7 @@ pub(super) fn system_dns_resolver() -> Option<DnsResolver> {
             protocol: honk_config::types::DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }],
         ..Default::default()
     };

@@ -11,10 +11,10 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
     let independent = r#"{
         "route": {
             "rules": [
-                { "name": "r1", "domain": ["full:folded.test"], "network": ["icmp"], "outbound": "block" },
+                { "name": "r1", "domain": ["folded.test"], "network": ["icmp"], "outbound": "block" },
                 { "name": "r2", "ip_cidr": ["203.0.113.0/24"], "outbound": "block" },
                 { "name": "r3", "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 641 },
-                { "name": "r4", "domain": ["full:late.test"], "outbound": "proxy" }
+                { "name": "r4", "domain": ["late.test"], "outbound": "proxy" }
             ],
             "final": "block"
         }
@@ -22,7 +22,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
     let negated = r#"{
         "route": {
             "rules": [
-                { "name": "r1", "not": { "domain": ["full:late.test"] }, "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
+                { "name": "r1", "not": { "domain": ["late.test"] }, "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
             ],
             "final": "block"
         }
@@ -53,7 +53,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
             r#"{
                 "route": {
                     "rules": [
-                        { "name": "r1", "domain": ["full:late.test"], "outbound": "proxy" },
+                        { "name": "r1", "domain": ["late.test"], "outbound": "proxy" },
                         { "name": "r2", "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
                     ],
                     "final": "block"
@@ -70,7 +70,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
             r#"{
                 "route": {
                     "rules": [
-                        { "name": "r1", "domain": ["full:late.test"], "network": ["icmp"], "outbound": "block" }
+                        { "name": "r1", "domain": ["late.test"], "network": ["icmp"], "outbound": "block" }
                     ],
                     "final": "direct",
                     "default_mark": 655

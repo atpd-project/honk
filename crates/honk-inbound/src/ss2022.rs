@@ -151,6 +151,8 @@ pub(crate) async fn spawn(
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let key = Arc::new(Ss2022ServerKey::from_config(&cfg, cipher)?);
+    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
+    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mut handles = Vec::new();
 
     let tcp_listener = TcpListener::bind(listen).await?;
@@ -170,9 +172,30 @@ pub(crate) async fn spawn(
             let key = Arc::clone(&tcp_key);
             let router = Arc::clone(&tcp_router);
             let name = tcp_name.clone();
+            let server_transport = server_transport.clone();
             tokio::spawn(async move {
-                if let Err(err) = handle_tcp(stream, peer, &key, &name, router).await {
-                    debug!(inbound = %name, %peer, error = %err, "SS-2022 TCP client ended");
+                if matches!(server_transport, crate::transport::ServerTransport::Raw) {
+                    if let Err(err) = handle_tcp(stream, peer, &key, &name, mux_enabled, router).await
+                    {
+                        debug!(inbound = %name, %peer, error = %err, "SS-2022 TCP client ended");
+                    }
+                    return;
+                }
+                let handler_name = name.clone();
+                let handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+                    let key = Arc::clone(&key);
+                    let router = Arc::clone(&router);
+                    let name = handler_name.clone();
+                    Box::pin(async move {
+                        if let Err(err) =
+                            handle_tcp(logical, peer, &key, &name, mux_enabled, router).await
+                        {
+                            debug!(inbound = %name, %peer, error = %err, "SS-2022 TCP client ended");
+                        }
+                    })
+                });
+                if let Err(err) = server_transport.serve_connection(Box::new(stream), handler).await {
+                    debug!(inbound = %name, %peer, error = %err, "SS-2022 transport ended");
                 }
             });
         }
@@ -191,13 +214,17 @@ pub(crate) async fn spawn(
     Ok(handles)
 }
 
-async fn handle_tcp(
-    mut stream: TcpStream,
+async fn handle_tcp<S>(
+    mut stream: S,
     peer: SocketAddr,
     key: &Ss2022ServerKey,
     inbound_name: &str,
+    mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let key_len = key.cipher.key_len();
     let mut client_salt = vec![0u8; key_len];
     stream.read_exact(&mut client_salt).await?;
@@ -277,7 +304,6 @@ async fn handle_tcp(
         auth_user: (!user_name.is_empty()).then(|| user_name.to_owned()),
         src_addr: peer,
     };
-    let upstream = router.open_tcp(&meta, &target).await?;
     let mut server_salt = vec![0u8; key_len];
     rand::rng().fill(server_salt.as_mut_slice());
     let resp_subkey = derive_subkey(
@@ -288,6 +314,31 @@ async fn handle_tcp(
     );
     let resp_aead = AeadCtx::new_default_tag(&key.cipher.boring_alg(), &resp_subkey)
         .map_err(io::Error::other)?;
+
+    if mux_enabled && crate::mux::is_mux_target(&target) {
+        let (mux_side, ss_side) = tokio::io::duplex(256 * 1024);
+        let (u_read, u_write) = tokio::io::split(ss_side);
+        let mux_task = tokio::spawn(async move {
+            let _ = crate::mux::serve_mux_session(mux_side, meta, router).await;
+        });
+        let res = relay_ss2022_tcp(
+            stream,
+            u_read,
+            u_write,
+            initial_payload,
+            req_aead,
+            req_nonce,
+            resp_aead,
+            server_salt,
+            client_salt,
+            key_len,
+        )
+        .await;
+        mux_task.abort();
+        return res;
+    }
+
+    let upstream = router.open_tcp(&meta, &target).await?;
 
     if (*upstream).as_any().is::<TcpStream>() {
         let tcp = *upstream
@@ -327,8 +378,8 @@ async fn handle_tcp(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn relay_ss2022_tcp<R, W>(
-    stream: TcpStream,
+async fn relay_ss2022_tcp<S, R, W>(
+    stream: S,
     mut u_read: R,
     mut u_write: W,
     initial_payload: &[u8],
@@ -340,6 +391,7 @@ async fn relay_ss2022_tcp<R, W>(
     key_len: usize,
 ) -> io::Result<()>
 where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     R: tokio::io::AsyncRead + ChunkSource + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -347,7 +399,7 @@ where
         u_write.write_all(initial_payload).await?;
     }
 
-    let (c_r, mut c_write) = stream.into_split();
+    let (c_r, mut c_write) = tokio::io::split(stream);
 
     let c2u = crate::ss::relay_aead_c2u(c_r, u_write, req_aead, req_nonce, MAX_CHUNK, false);
 

@@ -91,10 +91,14 @@ pub async fn spawn(
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let kind = CipherKind::from_method(cfg.method.as_deref().unwrap_or(""))?;
-    let master_key = Arc::new(evp_bytes_to_key(
-        cfg.password.as_deref().unwrap_or(""),
-        kind.key_len(),
-    ));
+    let password = cfg
+        .password
+        .as_deref()
+        .or_else(|| cfg.users.first().map(|u| u.credential.as_str()))
+        .unwrap_or("");
+    let master_key = Arc::new(evp_bytes_to_key(password, kind.key_len()));
+    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
+    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mut tasks = Vec::new();
 
     // TCP listener
@@ -111,9 +115,32 @@ pub async fn spawn(
             let name = tcp_name.clone();
             let key = Arc::clone(&tcp_key);
             let router = Arc::clone(&tcp_router);
+            let server_transport = server_transport.clone();
             tokio::spawn(async move {
-                if let Err(err) = handle_tcp(stream, src_addr, &name, kind, &key, router).await {
-                    debug!(inbound = %name, %src_addr, error = %err, "SS TCP inbound error");
+                if matches!(server_transport, crate::transport::ServerTransport::Raw) {
+                    if let Err(err) =
+                        handle_tcp(stream, src_addr, &name, kind, &key, mux_enabled, router).await
+                    {
+                        debug!(inbound = %name, %src_addr, error = %err, "SS TCP inbound error");
+                    }
+                    return;
+                }
+                let handler_name = name.clone();
+                let handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+                    let key = Arc::clone(&key);
+                    let router = Arc::clone(&router);
+                    let name = handler_name.clone();
+                    Box::pin(async move {
+                        if let Err(err) =
+                            handle_tcp(logical, src_addr, &name, kind, &key, mux_enabled, router)
+                                .await
+                        {
+                            debug!(inbound = %name, %src_addr, error = %err, "SS TCP inbound error");
+                        }
+                    })
+                });
+                if let Err(err) = server_transport.serve_connection(Box::new(stream), handler).await {
+                    debug!(inbound = %name, %src_addr, error = %err, "SS transport error");
                 }
             });
         }
@@ -162,14 +189,18 @@ async fn read_aead_chunk<R: AsyncReadExt + Unpin>(
     Ok(true)
 }
 
-async fn handle_tcp(
-    mut stream: TcpStream,
+async fn handle_tcp<S>(
+    mut stream: S,
     src_addr: SocketAddr,
     name: &str,
     kind: CipherKind,
     master_key: &[u8],
+    mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let key_len = kind.key_len();
     let mut rx_salt = [0u8; 32];
     stream.read_exact(&mut rx_salt[..key_len]).await?;
@@ -190,15 +221,37 @@ async fn handle_tcp(
         auth_user: None,
         src_addr,
     };
-    let upstream = router.open_tcp(&meta, &target).await?;
     let mut tx_salt = [0u8; 32];
     rand::rng().fill(&mut tx_salt[..key_len]);
     let mut tx_subkey = [0u8; 32];
     derive_subkey(master_key, &tx_salt[..key_len], &mut tx_subkey[..key_len]);
     let tx_ctx = kind.new_ctx(&tx_subkey[..key_len])?;
     let tx_nonce = [0u8; NONCE_LEN];
-
     let initial_payload = &first_plain[consumed..];
+
+    if mux_enabled && crate::mux::is_mux_target(&target) {
+        let (mux_side, ss_side) = tokio::io::duplex(256 * 1024);
+        let (up_r, up_w) = tokio::io::split(ss_side);
+        let mux_task = tokio::spawn(async move {
+            let _ = crate::mux::serve_mux_session(mux_side, meta, router).await;
+        });
+        let res = relay_ss_tcp(
+            stream,
+            up_r,
+            up_w,
+            initial_payload,
+            rx_ctx,
+            rx_nonce,
+            tx_ctx,
+            tx_nonce,
+            &tx_salt[..key_len],
+        )
+        .await;
+        mux_task.abort();
+        return res;
+    }
+
+    let upstream = router.open_tcp(&meta, &target).await?;
     if (*upstream).as_any().is::<TcpStream>() {
         let tcp = *upstream
             .into_any()
@@ -324,8 +377,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn relay_ss_tcp<R, W>(
-    stream: TcpStream,
+async fn relay_ss_tcp<S, R, W>(
+    stream: S,
     mut up_r: R,
     mut up_w: W,
     initial_payload: &[u8],
@@ -336,6 +389,7 @@ async fn relay_ss_tcp<R, W>(
     tx_salt: &[u8],
 ) -> io::Result<()>
 where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     R: tokio::io::AsyncRead + ChunkSource + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -343,7 +397,7 @@ where
         up_w.write_all(initial_payload).await?;
     }
 
-    let (c_r, mut c_w) = stream.into_split();
+    let (c_r, mut c_w) = tokio::io::split(stream);
     c_w.write_all(tx_salt).await?;
 
     let c2u = relay_aead_c2u(c_r, up_w, rx_ctx, rx_nonce, MAX_CHUNK, true);

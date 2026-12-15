@@ -31,8 +31,9 @@ pub async fn spawn(
     if user_hashes.is_empty() {
         anyhow::bail!("trojan inbound requires at least one password/user");
     }
-    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "trojan")?
-        .ok_or_else(|| anyhow::anyhow!("trojan inbound requires TLS certificate and key"))?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "trojan")?;
+    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
+    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
     let listener = TcpListener::bind(listen).await?;
     let name = cfg.name.clone();
@@ -47,22 +48,39 @@ pub async fn spawn(
             };
             let _ = stream.set_nodelay(true);
             let tls_acceptor = tls_acceptor.clone();
+            let server_transport = server_transport.clone();
             let router = Arc::clone(&router);
             let user_hashes = Arc::clone(&user_hashes);
             let name = name.clone();
             tokio::spawn(async move {
-                match tls_acceptor.accept(stream).await {
-                    Ok(Some(tls_stream)) => {
+                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                    Some(acceptor) => match acceptor.accept(stream).await {
+                        Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),
+                        Ok(Some(crate::tls::AcceptedTlsStream::Reality(s))) => Box::new(s),
+                        Ok(None) => return,
+                        Err(err) => {
+                            debug!(inbound = %name, %peer, error = %err, "trojan TLS accept failed");
+                            return;
+                        }
+                    },
+                    None => Box::new(stream),
+                };
+                let handler_name = name.clone();
+                let handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+                    let user_hashes = Arc::clone(&user_hashes);
+                    let router = Arc::clone(&router);
+                    let name = handler_name.clone();
+                    Box::pin(async move {
                         if let Err(err) =
-                            handle_client(tls_stream, peer, &user_hashes, &name, router).await
+                            handle_client(logical, peer, &user_hashes, &name, mux_enabled, router)
+                                .await
                         {
                             debug!(inbound = %name, %peer, error = %err, "trojan client ended");
                         }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        debug!(inbound = %name, %peer, error = %err, "trojan TLS accept failed");
-                    }
+                    })
+                });
+                if let Err(err) = server_transport.serve_connection(carrier, handler).await {
+                    debug!(inbound = %name, %peer, error = %err, "trojan transport ended");
                 }
             });
         }
@@ -96,6 +114,7 @@ async fn handle_client<S>(
     peer: SocketAddr,
     user_hashes: &[(String, [u8; 56])],
     inbound_name: &str,
+    mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
 where
@@ -143,6 +162,9 @@ where
     };
 
     match cmd[0] {
+        CMD_CONNECT if mux_enabled && crate::mux::is_mux_target(&target) => {
+            crate::mux::serve_mux_session(stream, meta, router).await
+        }
         CMD_CONNECT => {
             let upstream = router.open_tcp(&meta, &target).await?;
             relay_bidirectional(stream, upstream, inbound_name).await;

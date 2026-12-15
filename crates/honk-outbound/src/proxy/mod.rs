@@ -11,6 +11,7 @@ pub mod http;
 pub mod hysteria2;
 pub mod masque;
 pub(crate) mod mux;
+pub use mux::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
 pub mod naive;
 pub(crate) mod obfs;
 pub mod shadow_tls;

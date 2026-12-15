@@ -5,6 +5,7 @@ mod direct;
 pub mod endpoint;
 mod hysteria2;
 mod mixed;
+mod mux;
 mod reality;
 mod redirect;
 mod shadow_tls;
@@ -16,6 +17,7 @@ mod ss;
 mod ss2022;
 mod tls;
 mod tproxy;
+mod transport;
 mod trojan;
 pub mod tun;
 mod vless;
@@ -382,6 +384,14 @@ pub(crate) struct CoalescedRead<S> {
     inner: S,
     pending_err: Option<io::Error>,
     eof: bool,
+}
+
+impl<S> std::fmt::Debug for CoalescedRead<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoalescedRead")
+            .field("eof", &self.eof)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S> CoalescedRead<S> {

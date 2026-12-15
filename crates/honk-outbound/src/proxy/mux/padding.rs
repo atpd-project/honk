@@ -7,11 +7,11 @@ use bytes::{Bytes, BytesMut};
 use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub(crate) const PADDED_RECORDS: u8 = 16;
+pub const PADDED_RECORDS: u8 = 16;
 const MAX_RECORD_DATA: usize = u16::MAX as usize;
-pub(crate) const SMUX_BACKEND: u8 = 0;
-pub(crate) const YAMUX_BACKEND: u8 = 1;
-pub(crate) const H2MUX_BACKEND: u8 = 2;
+pub const SMUX_BACKEND: u8 = 0;
+pub const YAMUX_BACKEND: u8 = 1;
+pub const H2MUX_BACKEND: u8 = 2;
 
 #[derive(Default)]
 struct PaddingReadState {
@@ -29,7 +29,7 @@ struct PaddingWriteState {
     offset: usize,
 }
 
-pub(crate) struct PaddingStream<S> {
+pub struct PaddingStream<S> {
     inner: S,
     enabled: bool,
     read: PaddingReadState,
@@ -45,7 +45,7 @@ impl<S> std::fmt::Debug for PaddingStream<S> {
 }
 
 impl<S> PaddingStream<S> {
-    pub(crate) fn new(inner: S, enabled: bool) -> Self {
+    pub fn new(inner: S, enabled: bool) -> Self {
         Self {
             inner,
             enabled,

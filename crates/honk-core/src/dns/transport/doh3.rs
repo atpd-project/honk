@@ -130,15 +130,19 @@ impl Doh3Client {
             let mut wire = raw_query.to_vec();
             let orig_id = force_dns_id_zero(&mut wire);
 
-            let request = build_doh_request(&self.dial.endpoint, None, "DoH3")?;
+            let is_get = self.dial.endpoint.method == honk_config::dns::DohMethod::Get;
+            let request = build_doh_request(&self.dial.endpoint, &wire, false, "DoH3")?;
             let mut stream = sender.send_request(request).await.map_err(|error| {
                 with_packet_cause(session.endpoint.packet(), error.into())
                     .context("DoH3 send_request")
             })?;
 
-            stream.send_data(Bytes::from(wire)).await.map_err(|error| {
-                with_packet_cause(session.endpoint.packet(), error.into()).context("DoH3 send_data")
-            })?;
+            if !is_get {
+                stream.send_data(Bytes::from(wire)).await.map_err(|error| {
+                    with_packet_cause(session.endpoint.packet(), error.into())
+                        .context("DoH3 send_data")
+                })?;
+            }
             stream.finish().await.map_err(|error| {
                 with_packet_cause(session.endpoint.packet(), error.into()).context("DoH3 finish")
             })?;
@@ -563,7 +567,7 @@ pub(super) mod tests {
             let mut sender = final_session.sender.lock().await.clone().unwrap();
             loop {
                 let request =
-                    super::build_doh_request(&client.dial.endpoint, None, "DoH3").unwrap();
+                    super::build_doh_request(&client.dial.endpoint, &[], false, "DoH3").unwrap();
                 match sender.send_request(request).await {
                     Err(h3::error::StreamError::RemoteClosing) => break,
                     Err(error) => panic!("unexpected H3 setup error: {error}"),

@@ -224,6 +224,7 @@ async fn resolver_new_wires_configured_stale_reply_ttl() {
             protocol: DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }],
         ..Default::default()
     };

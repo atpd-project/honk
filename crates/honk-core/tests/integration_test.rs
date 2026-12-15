@@ -30,6 +30,7 @@ fn test_dns_forwarder() -> Arc<dns::forwarder::DnsForwarder> {
                 protocol: honk_config::types::DnsProtocol::Udp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             router.clone(),
         )

@@ -4,7 +4,7 @@ use std::net::Ipv6Addr;
 use serde::{Deserialize, Serialize};
 
 mod ech;
-mod headers;
+pub(crate) mod headers;
 mod protocol;
 mod validation;
 mod vless;

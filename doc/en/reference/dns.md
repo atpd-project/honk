@@ -204,7 +204,7 @@ cloudflare_dot: 'tls://1.1.1.1:853?tls_server_name=cloudflare-dns.com'
 
 The parameter is removed from the dial address and overrides a hostname-derived value. The key is case-sensitive, its value is not percent-decoded, and the last non-empty occurrence wins. Other query pairs stay in the address. After a DoH or DoH3 path they become part of the request URI.
 
-DoH and DoH3 send `POST` requests with `application/dns-message`. The HTTP authority is the endpoint's host and port. `tls_server_name` changes only SNI and certificate validation, so an IP-literal DoH server must accept the IP as authority.
+DoH and DoH3 default to `POST` requests with `application/dns-message`, and also support `method: "GET"` (sending `?dns=<base64url>` queries) and custom HTTP `headers` (within the bounded header map contract; protocol-managed headers such as `host`, `content-type`, `content-length`, `accept`, and hop-by-hop headers are rejected). The HTTP authority is the endpoint's host and port. `tls_server_name` changes only SNI and certificate validation, so an IP-literal DoH server must accept the IP as authority.
 
 ### Outbound selection
 

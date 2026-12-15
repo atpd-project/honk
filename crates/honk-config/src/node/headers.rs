@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-pub(super) const MAX_HEADERS: usize = 64;
-pub(super) const MAX_HEADER_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_HEADERS: usize = 64;
+pub(crate) const MAX_HEADER_BYTES: usize = 16 * 1024;
 
 /// Insert one entry under its lowercase name, merging equal-value aliases.
-pub(super) fn merge(
+pub(crate) fn merge(
     headers: &mut BTreeMap<String, String>,
     name: String,
     value: String,
@@ -22,7 +22,7 @@ pub(super) fn merge(
 }
 
 /// Lowercase names before identity derivation, merging equal-value aliases.
-pub(super) fn normalize(headers: &mut BTreeMap<String, String>) -> Result<(), &'static str> {
+pub(crate) fn normalize(headers: &mut BTreeMap<String, String>) -> Result<(), &'static str> {
     let mut normalized = BTreeMap::new();
     for (name, value) in std::mem::take(headers) {
         merge(&mut normalized, name, value)?;
@@ -32,7 +32,7 @@ pub(super) fn normalize(headers: &mut BTreeMap<String, String>) -> Result<(), &'
 }
 
 /// Validate normalized names, values, and the transport's managed set.
-pub(super) fn validate(
+pub(crate) fn validate(
     headers: &BTreeMap<String, String>,
     managed: &[&str],
 ) -> Result<(), &'static str> {

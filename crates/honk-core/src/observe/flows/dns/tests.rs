@@ -52,6 +52,7 @@ async fn fixture() -> (
             protocol: DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -664,6 +665,7 @@ async fn tcp_wire_retry_keeps_distinct_lookup_ids_and_physical_parentage() {
                 protocol: DnsProtocol::Tcp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -894,6 +896,7 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
                         node.name.clone()
                     }
                 }),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -1077,6 +1080,7 @@ async fn truncated_udp_keeps_both_wire_lookups_and_tcp_fallback_reason() {
                 protocol: DnsProtocol::Udp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             ..Default::default()
         };

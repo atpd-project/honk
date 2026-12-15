@@ -53,6 +53,7 @@ fn config_for(address: SocketAddr) -> DnsConfig {
             protocol: DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }],
         ..Default::default()
     };

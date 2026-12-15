@@ -380,6 +380,7 @@ async fn non_raw_quic_capacity_precedes_real_trojan_bootstrap() {
                 protocol,
                 tls_server_name: Some("localhost".into()),
                 outbound: Some(node.name.clone()),
+                ..Default::default()
             })
             .collect::<Vec<_>>();
         let registry = Arc::new(crate::proxy::ProxyRegistry::default_resolver().unwrap());

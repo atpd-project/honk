@@ -217,6 +217,7 @@ async fn dns_and_downloads_share_current_prefix_failures_without_double_charging
                 protocol: DnsProtocol::Udp,
                 tls_server_name: None,
                 outbound: Some("control".into()),
+                ..Default::default()
             }],
             Arc::new(DnsRouter::new(&DnsRouting::default()).unwrap()),
             Some(registry),

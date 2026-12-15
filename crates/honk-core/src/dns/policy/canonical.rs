@@ -96,6 +96,7 @@ use std::collections::BTreeMap;
 
 use honk_config::dns::{
     DnsCond, DnsConfig, DnsDomainMatcher, DnsRequestAction, DnsResponseAction, DnsTagMatcher,
+    DohMethod,
 };
 use honk_config::types::DnsProtocol;
 
@@ -182,6 +183,25 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
         writer.byte(network.prefix_len());
         for octet in network.network().octets() {
             writer.byte(octet);
+        }
+    }
+    if config
+        .upstream
+        .iter()
+        .any(|upstream| upstream.method != DohMethod::Post || !upstream.headers.is_empty())
+    {
+        writer.byte(1);
+        writer.len(config.upstream.len())?;
+        for upstream in &config.upstream {
+            writer.byte(match upstream.method {
+                DohMethod::Post => 0,
+                DohMethod::Get => 1,
+            });
+            writer.len(upstream.headers.len())?;
+            for (name, value) in &upstream.headers {
+                writer.string(&lowercase(name, "DoH header name")?)?;
+                writer.string(value)?;
+            }
         }
     }
     Ok(writer.finish())

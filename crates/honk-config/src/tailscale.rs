@@ -210,21 +210,23 @@ fn is_valid_acl_tag(tag: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::parser::parse_dae_config;
+    use crate::Config;
     use crate::types::DnsProtocol;
 
     #[test]
     fn debug_output_redacts_auth_key() {
-        let cfg = parse_dae_config("tailscale {\n  ts0 {\n    auth_key: 'tskey-secret'\n  }\n}\n")
-            .expect("parse tailscale config");
+        let cfg =
+            Config::from_json_str(r#"{"tailscales":[{"name":"ts0","auth_key":"tskey-secret"}]}"#)
+                .expect("parse tailscale config");
         let shown = format!("{:?}", cfg.tailscales[0]);
         assert!(!shown.contains("tskey-secret"), "{shown}");
     }
 
     #[test]
     fn builtin_tailscale_node_passes_runtime_admission() {
-        let mut cfg = parse_dae_config("tailscale {\n  ts0 {\n    auth_key: 'tskey-x'\n  }\n}\n")
-            .expect("parse tailscale config");
+        let mut cfg =
+            Config::from_json_str(r#"{"tailscales":[{"name":"ts0","auth_key":"tskey-x"}]}"#)
+                .expect("parse tailscale config");
         cfg.ensure_builtin_nodes();
         crate::node::validate_node_collection(&cfg.nodes)
             .expect("the runtime registry admits configured tailscale instances");
@@ -232,29 +234,31 @@ mod tests {
 
     #[test]
     fn parses_tailscale_section_and_dns_scheme() {
-        let input = r#"
-            tailscale {
-                ts-home {
-                    control_url: 'https://controlplane.tailscale.com'
-                    auth_key: 'tskey-auth-123'
-                    hostname: 'honk-router'
-                    ephemeral: false
-                    accept_routes: true
-                    detour: 'direct'
-                }
-            }
-            dns {
-                upstream {
-                    ts: 'tailscale://ts-home'
-                }
-                routing {
-                    request {
-                        fallback: ts
+        let input = r#"{
+            "tailscales": [{
+                "name": "ts-home",
+                "control_url": "https://controlplane.tailscale.com",
+                "auth_key": "tskey-auth-123",
+                "hostname": "honk-router",
+                "ephemeral": false,
+                "accept_routes": true,
+                "detour": "direct"
+            }],
+            "dns": {
+                "upstream": [{
+                    "name": "ts",
+                    "address": "ts-home",
+                    "protocol": "tailscale"
+                }],
+                "routing": {
+                    "request": {
+                        "rules": [],
+                        "fallback": { "upstream": "ts" }
                     }
                 }
             }
-        "#;
-        let cfg = parse_dae_config(input).expect("parse tailscale config");
+        }"#;
+        let cfg = Config::from_json_str(input).expect("parse tailscale config");
         assert_eq!(cfg.tailscales.len(), 1);
         let ts = &cfg.tailscales[0];
         assert_eq!(ts.name, "ts-home");
@@ -273,46 +277,38 @@ mod tests {
 
     #[test]
     fn rejects_tailscale_name_collision_and_unknown_dns_target() {
-        let collision = r#"
-            node {
-                ts-home: 'socks5://127.0.0.1:1080'
-            }
-            tailscale {
-                ts-home {
-                    auth_key: 'tskey-auth-123'
-                }
-            }
-        "#;
-        let cfg = parse_dae_config(collision).unwrap();
+        let collision = r#"{
+            "nodes": [{ "name": "ts-home", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }],
+            "tailscales": [{ "name": "ts-home", "auth_key": "tskey-auth-123" }]
+        }"#;
+        let cfg = Config::from_json_str(collision).unwrap();
         assert!(cfg.validate().is_err());
 
-        let unknown_dns = r#"
-            dns {
-                upstream {
-                    ts: 'tailscale://missing'
-                }
-                routing {
-                    request {
-                        fallback: ts
+        let unknown_dns = r#"{
+            "dns": {
+                "upstream": [{ "name": "ts", "address": "missing", "protocol": "tailscale" }],
+                "routing": {
+                    "request": {
+                        "rules": [],
+                        "fallback": { "upstream": "ts" }
                     }
                 }
             }
-        "#;
-        let cfg2 = parse_dae_config(unknown_dns).unwrap();
+        }"#;
+        let cfg2 = Config::from_json_str(unknown_dns).unwrap();
         assert!(cfg2.validate().is_err());
     }
 
     #[test]
     fn parses_and_validates_exit_node_and_advertised_routes() {
-        let input = r#"
-            tailscale {
-                ts-home {
-                    exit_node: 'exit-jp'
-                    advertise_routes: '192.168.10.0/24, fd00:10::/64'
-                }
-            }
-        "#;
-        let cfg = parse_dae_config(input).unwrap();
+        let input = r#"{
+            "tailscales": [{
+                "name": "ts-home",
+                "exit_node": "exit-jp",
+                "advertise_routes": ["192.168.10.0/24", "fd00:10::/64"]
+            }]
+        }"#;
+        let cfg = Config::from_json_str(input).unwrap();
         cfg.validate().unwrap();
         let ts = &cfg.tailscales[0];
         assert_eq!(ts.exit_node.as_deref(), Some("exit-jp"));
@@ -324,46 +320,47 @@ mod tests {
             ]
         );
 
-        let both = r#"
-            tailscale {
-                ts-home {
-                    exit_node: 'exit-jp'
-                    advertise_exit_node: true
-                }
-            }
-        "#;
-        let err = parse_dae_config(both).unwrap().validate().unwrap_err();
+        let both = r#"{
+            "tailscales": [{
+                "name": "ts-home",
+                "exit_node": "exit-jp",
+                "advertise_exit_node": true
+            }]
+        }"#;
+        let err = Config::from_json_str(both).unwrap().validate().unwrap_err();
         assert!(err.to_string().contains("advertise_exit_node"), "{err}");
 
-        let bad_default = r#"
-            tailscale {
-                ts-home {
-                    advertise_routes: '0.0.0.0/0'
-                }
-            }
-        "#;
-        assert!(parse_dae_config(bad_default).unwrap().validate().is_err());
+        let bad_default = r#"{
+            "tailscales": [{
+                "name": "ts-home",
+                "advertise_routes": ["0.0.0.0/0"]
+            }]
+        }"#;
+        assert!(
+            Config::from_json_str(bad_default)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
 
-        let bad_cidr = r#"
-            tailscale {
-                ts-home {
-                    advertise_routes: 'not-a-cidr'
-                }
-            }
-        "#;
-        assert!(parse_dae_config(bad_cidr).is_err());
+        let bad_cidr = r#"{
+            "tailscales": [{
+                "name": "ts-home",
+                "advertise_routes": ["not-a-cidr"]
+            }]
+        }"#;
+        assert!(Config::from_json_str(bad_cidr).is_err());
     }
 
     #[test]
     fn parses_and_validates_advertise_tags() {
-        let input = r#"
-            tailscale {
-                ts-home {
-                    advertise_tags: 'tag:router, tag:exit-jp, tag:router'
-                }
-            }
-        "#;
-        let cfg = parse_dae_config(input).unwrap();
+        let input = r#"{
+            "tailscales": [{
+                "name": "ts-home",
+                "advertise_tags": ["tag:router", "tag:exit-jp"]
+            }]
+        }"#;
+        let cfg = Config::from_json_str(input).unwrap();
         cfg.validate().unwrap();
         assert_eq!(
             cfg.tailscales[0].advertise_tags,
@@ -371,10 +368,11 @@ mod tests {
         );
 
         for invalid in ["missing-prefix", "tag:", "tag:bad/slash", "tag:has space"] {
-            let bad =
-                format!("tailscale {{\n  ts-home {{\n    advertise_tags: '{invalid}'\n  }}\n}}\n");
+            let bad = format!(
+                r#"{{"tailscales":[{{"name":"ts-home","advertise_tags":["{invalid}"]}}]}}"#
+            );
             assert!(
-                parse_dae_config(&bad).unwrap().validate().is_err(),
+                Config::from_json_str(&bad).unwrap().validate().is_err(),
                 "tag '{invalid}' should be rejected"
             );
         }

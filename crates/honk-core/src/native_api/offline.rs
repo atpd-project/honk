@@ -13,7 +13,7 @@ use honk_config::diagnostic::{
     DetailedDiagnostic, SafeValue, SettingPath, SettingSegment, SourceRef, finish_attempt,
 };
 use honk_config::error::{DetailedConfigError, ErrorCategory};
-use honk_config::parser::{LoadedConfig, SourceLimits, SourceSnapshot};
+use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use crate::configuration::{DependencyReader, DependencySnapshot};
 use crate::control::ControlPlane;
@@ -254,7 +254,7 @@ fn capture_inner(
     // Match the runtime's exact choice: same-fetch active nodes win over cached candidates.
     crate::control::reload::rebase_subscription_nodes(active, &mut config);
     let config = config
-        .assemble(honk_config::parser::resolve_group_filters)
+        .assemble(honk_config::resolve_group_filters)
         .map_err(|mut error| {
             error.diagnostic.source = source.clone();
             error

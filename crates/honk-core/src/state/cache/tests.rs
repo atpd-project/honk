@@ -269,7 +269,7 @@ fn dns_rows_are_capped_by_evicting_the_earliest_expiry() {
 #[test]
 fn cache_writes_stop_at_the_budget_so_a_large_revision_still_commits() {
     use crate::native_api::store::db::DbStore;
-    use honk_config::parser::{SourceLimits, parse_dae_sources};
+    use honk_config::sources::{SourceLimits, parse_json_sources};
 
     let directory = tempfile::tempdir().unwrap();
     // 32 MiB ceiling: an 8 MiB budget for cache writes and 24 MiB for strict ones.
@@ -290,10 +290,10 @@ fn cache_writes_stop_at_the_budget_so_a_large_revision_still_commits() {
         db.write_dns(rows).unwrap();
     }
 
-    let entry = directory.path().join("etc/config.dae");
+    let entry = directory.path().join("etc/config.json");
     let store = DbStore::open(Arc::clone(&state), &entry).unwrap();
-    let initial = parse_dae_sources(
-        &[(entry.clone(), Arc::from("global {}\n"))],
+    let initial = parse_json_sources(
+        &[(entry.clone(), Arc::from("{}"))],
         SourceLimits::default(),
         &mut Vec::new(),
     )
@@ -303,9 +303,9 @@ fn cache_writes_stop_at_the_budget_so_a_large_revision_still_commits() {
     store
         .initialize(&initial, &none, &Default::default(), "startup")
         .unwrap();
-    // Just under 16 MiB of stored JSON once every quote is escaped.
-    let content = format!("global {{}}\n# {}\n", "\"".repeat(8_380_000));
-    let candidate = parse_dae_sources(
+    // Just under 16 MiB of stored JSON once every escaped quote is re-escaped.
+    let content = format!(r#"{{"_pad":"{}"}}"#, "\\\"".repeat(4_190_000));
+    let candidate = parse_json_sources(
         &[(entry.clone(), Arc::from(content.as_str()))],
         SourceLimits::default(),
         &mut Vec::new(),

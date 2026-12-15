@@ -12,12 +12,14 @@ fn selected_tcp_v4(cp: &ControlPlane, group: &str) -> uuid::Uuid {
 }
 
 fn explicit_block_config() -> Config {
-    let mut config = honk_config::parser::parse_dae_config(
-        "global { nfqueue_enable: false }
-         node {
-             front: 'socks5://127.0.0.1:1080'
-             land: 'socks5://127.0.0.1:1081'
-         }",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "global": { "nfqueue_enable": false },
+            "nodes": [
+                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 },
+                { "name": "land", "protocol": "socks5", "address": "127.0.0.1", "port": 1081 }
+            ]
+        }"#,
     )
     .unwrap();
     config.ensure_builtin_nodes();
@@ -60,19 +62,21 @@ async fn public_reload_with_unrelated_chain_keeps_empty_group_blocking() {
 
 #[tokio::test]
 async fn parsed_dae_implicit_group_keeps_all_eligible_nodes_after_chain_binding() {
-    let mut parsed = honk_config::parser::parse_dae_config(
-        "global { nfqueue_enable: false }
-         node {
-             front: 'socks5://127.0.0.1:1080'
-             land: 'socks5://127.0.0.1:1081'
-             via: front -> land
-         }
-         group { pool {
-             policy: fallback
-             final: block
-         } }",
+    let mut parsed = honk_config::Config::from_json_str(
+        r#"{
+            "global": { "nfqueue_enable": false },
+            "nodes": [
+                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 },
+                { "name": "land", "protocol": "socks5", "address": "127.0.0.1", "port": 1081 },
+                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"] }
+            ],
+            "groups": [
+                { "name": "pool", "policy": "fallback", "final_outbound": "block" }
+            ]
+        }"#,
     )
     .unwrap();
+    parsed.groups[0].own.implicit_all_nodes = true;
     assert!(parsed.groups[0].nodes.is_empty());
     parsed.ensure_builtin_nodes();
     let cp = crate::control::tests::support::control_plane(parsed);
@@ -101,10 +105,14 @@ async fn parsed_dae_implicit_group_keeps_all_eligible_nodes_after_chain_binding(
 async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapshots() {
     use crate::control::tests::support::{canonical_socks5, control_plane};
 
-    let mut config = honk_config::parser::parse_dae_config(
-        "global { nfqueue_enable: false }\ngroup { source { policy: select } }",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "global": { "nfqueue_enable": false },
+            "groups": [{ "name": "source", "policy": "selector" }]
+        }"#,
     )
     .unwrap();
+    config.groups[0].own.implicit_all_nodes = true;
     config.ensure_builtin_nodes();
     config.groups.push(Group {
         name: "explicit".into(),
@@ -179,11 +187,19 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     let target = listener.local_addr()?;
     let deadline = Duration::from_secs(5);
     let candidate = |entry: &str, exit| {
-        honk_config::parser::parse_dae_config(&format!(
-            "global {{ nfqueue_enable: false }}\nnode {{\n via: {entry} -> land\n {entry}: 'socks5://{}'\n land: 'socks5://{exit}'\n}}\ngroup {{ pool {{ filter: name(via) }} }}",
-            front.addr,
-        ))
-        .unwrap()
+        let raw = serde_json::json!({
+            "global": { "nfqueue_enable": false },
+            "nodes": [
+                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": [entry, "land"] },
+                { "name": entry, "protocol": "socks5", "address": front.addr.ip().to_string(), "port": front.addr.port() },
+                { "name": "land", "protocol": "socks5", "address": format!("{exit}").split(':').next().unwrap(), "port": exit.port() }
+            ],
+            "groups": [{ "name": "pool", "filters": ["name(via)"] }]
+        })
+        .to_string();
+        let mut cfg = honk_config::Config::from_json_str(&raw).unwrap();
+        honk_config::resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+        cfg
     };
 
     let cp = control_plane(candidate("front", land.addr));
@@ -285,10 +301,20 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
 
 #[tokio::test]
 async fn provider_chain_indexes_only_physical_hostnames_for_subtag() {
-    let config = honk_config::parser::parse_dae_config(
-        "global { nfqueue_enable: false }\nsubscription {\n P: 'https://sub.invalid/'\n}\n\
-         dns {\n upstream {\n  via: 'udp://192.0.2.53:53' -> direct\n }\n\
-         routing {\n  request {\n   subtag(P) -> via\n   fallback: via\n  }\n }\n}",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "global": { "nfqueue_enable": false },
+            "subscriptions": [{ "name": "P", "url": "https://sub.invalid/" }],
+            "dns": {
+                "upstream": [{ "name": "via", "address": "192.0.2.53:53", "protocol": "udp", "outbound": "direct" }],
+                "routing": {
+                    "request": {
+                        "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "P" }] }], "action": { "upstream": "via" } }],
+                        "fallback": { "upstream": "via" }
+                    }
+                }
+            }
+        }"#,
     )
     .unwrap();
     let provider = config.subscriptions[0].id;
@@ -336,8 +362,15 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
     let sub = subscription(11, "provider", None);
     let id = sub.id;
     let provider_nodes = |url| parse_subscription_content(&sub, url).unwrap();
-    let mut config = honk_config::parser::parse_dae_config(
-        "global { nfqueue_enable: false }\nnode {\n via: front -> land\n front: 'socks5://127.0.0.1:1080'\n}\n group { pool { filter: name(via) } }",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "global": { "nfqueue_enable": false },
+            "nodes": [
+                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"] },
+                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }
+            ],
+            "groups": [{ "name": "pool", "filters": ["name(via)"] }]
+        }"#,
     )
     .unwrap();
     config.subscriptions.push(sub.clone());
@@ -610,17 +643,19 @@ async fn public_provider_refresh_ignores_foreign_and_physical_membership_aliases
     let foreign = subscription(31, "foreign", None);
     let provider = subscription(32, "refresh", Some("refresh-ua"));
     let provider_id = provider.id;
-    let mut config = honk_config::parser::parse_dae_config(
-        "global { nfqueue_enable: false }
-         node {
-             front: 'socks5://127.0.0.1:1080'
-             land: 'socks5://127.0.0.1:1081'
-             stale: 'socks5://127.0.0.1:1083'
-             via: front -> land
-         }",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "global": { "nfqueue_enable": false },
+            "nodes": [
+                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 },
+                { "name": "land", "protocol": "socks5", "address": "127.0.0.1", "port": 1081 },
+                { "name": "stale", "protocol": "socks5", "address": "127.0.0.1", "port": 1083 },
+                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"] }
+            ]
+        }"#,
     )
     .unwrap()
-    .assemble(honk_config::parser::resolve_programmatic_groups)
+    .assemble(honk_config::resolve_programmatic_groups)
     .unwrap();
     let foreign_id = named_node(&config, "via").id;
     let stale_id = named_node(&config, "stale").id;

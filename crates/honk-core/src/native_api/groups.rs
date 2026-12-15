@@ -5,7 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use honk_config::{group::Group, parser::source_edit::GroupField};
+use honk_config::{group::Group, json_edit::GroupField};
 use honk_outbound::group::GroupMember;
 use serde_json::{Value, json};
 

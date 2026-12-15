@@ -50,9 +50,9 @@ pub(in crate::control) fn config_with_subscription_nodes(
             group.nodes.retain(|id| live.contains(id));
         }
         if preserve_membership {
-            honk_config::parser::resolve_programmatic_groups(groups, nodes, subscriptions);
+            honk_config::resolve_programmatic_groups(groups, nodes, subscriptions);
         } else {
-            honk_config::parser::resolve_group_filters(groups, nodes, subscriptions);
+            honk_config::resolve_group_filters(groups, nodes, subscriptions);
         }
     })
 }

@@ -168,7 +168,7 @@ impl ControlPlane {
     ) -> anyhow::Result<Self> {
         drop(dns_resolver);
         let config = if config.nodes.iter().any(|node| node.chain_hops().is_some()) {
-            config.assemble(honk_config::parser::resolve_programmatic_groups)?
+            config.assemble(honk_config::resolve_programmatic_groups)?
         } else {
             config
         };

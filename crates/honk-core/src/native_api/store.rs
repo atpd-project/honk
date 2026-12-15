@@ -1,4 +1,4 @@
-//! Where the coordinator reads and writes the `.dae` sources it administers.
+//! Where the coordinator reads and writes the JSON sources it administers.
 
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt as _;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use honk_config::Config;
 use honk_config::diagnostic::DetailedDiagnostic;
 use honk_config::error::DetailedConfigError;
-use honk_config::parser::{LoadedConfig, SourceLimits, SourceSnapshot};
+use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use super::ApiError;
 use super::config_write::{SourceFile, WriteError};
@@ -118,7 +118,7 @@ impl SourceStore {
         diagnostics: &mut Vec<DetailedDiagnostic>,
     ) -> Result<LoadedConfig, DetailedConfigError> {
         match self {
-            Self::File(entry) => Config::from_dae_file_with_sources(
+            Self::File(entry) => Config::from_json_file_with_sources(
                 entry,
                 overlay,
                 SourceLimits::DEFAULT,

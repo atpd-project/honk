@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use clap::{Args, Subcommand};
-use honk_config::parser::parse_dae_config;
+use honk_config::Config;
 use honk_core::state::{TailscalePublicKeySummary, inspect_tailscale_state};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -180,7 +180,7 @@ fn validate_instance_name(name: &str) -> anyhow::Result<()> {
 fn build_offline_report(config_path: &Path) -> anyhow::Result<OfflineReport> {
     let raw = std::fs::read_to_string(config_path)
         .with_context(|| format!("failed to read config {}", config_path.display()))?;
-    let cfg = parse_dae_config(&raw)
+    let cfg = Config::from_json_str(&raw)
         .with_context(|| format!("failed to parse config {}", config_path.display()))?;
     let data_dir = Path::new(&cfg.global.data_dir);
     let persisted = inspect_tailscale_state(data_dir)
@@ -520,28 +520,23 @@ mod tests {
     #[test]
     fn offline_report_omits_auth_key_and_formats_tags() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg_path = dir.path().join("config.dae");
+        let cfg_path = dir.path().join("config.json");
         let state_dir = dir.path().join("state-root");
         std::fs::create_dir_all(&state_dir).unwrap();
         std::fs::write(
             &cfg_path,
-            format!(
-                r#"
-                global {{
-                    data_dir: '{}'
-                }}
-                tailscale {{
-                    ts-work {{
-                        control_url: 'https://headscale.example.com'
-                        auth_key: 'tskey-auth-supersecret'
-                        hostname: 'honk-work'
-                        advertise_tags: 'tag:work, tag:exit'
-                    }}
-                }}
-                routing {{ fallback: direct }}
-                "#,
-                state_dir.display()
-            ),
+            serde_json::json!({
+                "global": { "data_dir": state_dir.display().to_string() },
+                "tailscales": [{
+                    "name": "ts-work",
+                    "control_url": "https://headscale.example.com",
+                    "auth_key": "tskey-auth-supersecret",
+                    "hostname": "honk-work",
+                    "advertise_tags": ["tag:work", "tag:exit"]
+                }],
+                "routing": { "default_outbound": "direct" }
+            })
+            .to_string(),
         )
         .unwrap();
 

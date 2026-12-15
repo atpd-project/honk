@@ -42,12 +42,80 @@ impl ParsedCase {
     /// `-> proxy(must)` with `default: block`, so a hit and a miss differ in
     /// both outbound and `must`.
     pub fn router(&self, sources: &GeoSourceSet) -> Router {
-        let config = honk_config::parser::parse_dae_config(&format!(
-            "routing {{\n{} -> proxy(must)\ndefault: block\n}}",
-            self.expression
-        ))
-        .unwrap_or_else(|error| panic!("{}: {error}", self.label));
-        Router::from_config_with_geo_sources(&config.routing, sources).unwrap()
+        let routing = honk_config::routing::RoutingConfig {
+            rules: vec![parse_rule_expression(&self.label, &self.expression)],
+            default_outbound: "block".to_owned(),
+            ..Default::default()
+        };
+        Router::from_config_with_geo_sources(&routing, sources).unwrap()
+    }
+}
+
+fn parse_rule_expression(name: &str, expression: &str) -> honk_config::routing::RoutingRule {
+    let mut condition = honk_config::routing::RoutingCondition::default();
+    for raw_term in expression.split("&&") {
+        let term = raw_term.trim();
+        let (negated, call) = match term.strip_prefix('!') {
+            Some(rest) => (true, rest.trim()),
+            None => (false, term),
+        };
+        let open = call.find('(').expect("predicate call opening paren");
+        assert!(call.ends_with(')'), "predicate call closing paren: {call}");
+        let func = call[..open].trim();
+        let args = call[open + 1..call.len() - 1]
+            .split(',')
+            .map(|arg| {
+                let s = arg.trim();
+                if s.len() >= 2
+                    && ((s.starts_with('\'') && s.ends_with('\''))
+                        || (s.starts_with('"') && s.ends_with('"')))
+                {
+                    s[1..s.len() - 1].to_owned()
+                } else {
+                    s.to_owned()
+                }
+            })
+            .collect::<Vec<_>>();
+        let target = if negated {
+            match func {
+                "domain" => &mut condition.not.domain,
+                "dip" => &mut condition.not.ip,
+                "sip" => &mut condition.not.source_ip,
+                "dport" => &mut condition.not.port,
+                "sport" => &mut condition.not.source_port,
+                "l4proto" => &mut condition.not.protocol,
+                "pname" => &mut condition.not.process_name,
+                "mac" => &mut condition.not.mac,
+                "ipversion" => &mut condition.not.ip_version,
+                "dscp" => &mut condition.not.dscp,
+                "clash_mode" => &mut condition.not.clash_mode,
+                other => panic!("unsupported rule predicate: {other}"),
+            }
+        } else {
+            match func {
+                "domain" => &mut condition.domain,
+                "dip" => &mut condition.ip,
+                "sip" => &mut condition.source_ip,
+                "dport" => &mut condition.port,
+                "sport" => &mut condition.source_port,
+                "l4proto" => &mut condition.protocol,
+                "pname" => &mut condition.process_name,
+                "mac" => &mut condition.mac,
+                "ipversion" => &mut condition.ip_version,
+                "dscp" => &mut condition.dscp,
+                "clash_mode" => &mut condition.clash_mode,
+                other => panic!("unsupported rule predicate: {other}"),
+            }
+        };
+        target.extend(args);
+    }
+    honk_config::routing::RoutingRule {
+        name: name.to_owned(),
+        condition,
+        outbound: honk_config::routing::RoutingOutbound::Simple("proxy".to_owned()),
+        priority: 0,
+        must: true,
+        mark: 0,
     }
 }
 

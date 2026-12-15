@@ -69,7 +69,7 @@ pub(super) fn read_import(
     if entry != database.entry() {
         return Err(denied().with_reason(WriteRefusal::ImportEntryChanged));
     }
-    let originals = Config::from_dae_file_with_sources(
+    let originals = Config::from_json_file_with_sources(
         entry,
         &HashMap::new(),
         SourceLimits::DEFAULT,

@@ -1,7 +1,7 @@
 //! Export, import and the revision list of the configuration db.
 
 use axum::http::{HeaderValue, header};
-use honk_config::parser::source_edit::{inline_sources, strip_listener_secrets};
+use honk_config::json_edit::{inline_sources, strip_listener_secrets};
 
 use super::*;
 
@@ -43,22 +43,18 @@ pub(in crate::native_api) async fn export(
         .clone()
         .with_config(&config)
         .mask(&inlined);
-    let body = if omitted {
-        format!("# listener secrets omitted\n{inlined}")
-    } else {
-        inlined
-    };
+    let body = inlined;
     let store = service.store_value();
     let filename = match store["revision"].as_i64() {
-        Some(revision) if store["recorded"] == true => format!("honk-r{revision}.dae"),
-        _ => "honk.dae".to_owned(),
+        Some(revision) if store["recorded"] == true => format!("honk-r{revision}.json"),
+        _ => "honk.json".to_owned(),
     };
     let etag = format!("\"{}\"", crate::configuration::digest(body.as_bytes()));
     let mut response = body.into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
+        HeaderValue::from_static("application/json; charset=utf-8"),
     );
     headers.insert(
         header::CONTENT_DISPOSITION,

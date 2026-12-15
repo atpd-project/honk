@@ -8,8 +8,31 @@ async fn trace_displays_configured_values_in_compiled_condition_order() {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("geosite.dat"), geosite("old.example")).unwrap();
         std::fs::write(directory.join("geoip.dat"), geoip(198)).unwrap();
-        files.insert("locked.dae", "routing {\n pname(curl) && !dport(53) && dip(192.0.2.0/24, geoip: test) && domain(keyword: example, geosite: test) -> block\n !domain(geosite: test) && !dip(geoip: test) -> direct\n}\n".into());
-    }).await;
+        files.insert(
+            "locked.json",
+            serde_json::to_string_pretty(&json!({
+                "routing": {
+                    "rules": [
+                        {
+                            "process_name": ["curl"],
+                            "not": {"port": ["53"]},
+                            "ip": ["192.0.2.0/24"],
+                            "geo_ip": ["test"],
+                            "domain_keyword": ["example"],
+                            "geosite": ["test"],
+                            "outbound": "block"
+                        },
+                        {
+                            "not": {"geosite": ["test"], "geo_ip": ["test"]},
+                            "outbound": "direct"
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        );
+    })
+    .await;
     let dictionary = fixture.get("/api/v1/rules").await;
     let trace = |domain| {
         fixture.request(Method::POST, "/api/v1/routing/trace").json(&json!({
@@ -76,8 +99,11 @@ async fn source_write_rejects_swapped_geo_readers_before_rename() {
     })
     .await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
+    let main = source(&before, &fixture.originals["main.json"]);
+    let candidate = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
     let (entered, resume) = fixture.pause_before_replace();
     let request = fixture.replace(main, &candidate);
     let mut requests = JoinSet::new();
@@ -101,8 +127,8 @@ async fn source_write_rejects_swapped_geo_readers_before_rename() {
     )
     .await;
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
-        fixture.originals["main.dae"]
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
+        fixture.originals["main.json"]
     );
     assert_eq!(fixture.get(CONFIG).await, before);
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);
@@ -374,16 +400,32 @@ async fn repeated_update_with_hosts_and_split_dns_assets_retains_available_metad
         setup(root, files, server.address);
         let hosts = root.join("state/hosts.rules");
         std::fs::write(&hosts, "full:host.example 192.0.2.9\n").unwrap();
-        let main = files.get_mut("main.dae").unwrap();
-        *main = main.replace(" dip(geoip: test) -> block\n", "");
-        *main = main.replace(
-            root.join("state").to_str().unwrap(),
-            root.join("state/../state").to_str().unwrap(),
-        );
-        main.push_str(&format!(
-            "dns {{\n use_host: '{}'\n routing {{\n request {{\n qname(geosite: test) -> reject\n fallback: asis\n }}\n response {{\n ip(geoip: test) -> reject\n fallback: accept\n }}\n }}\n}}\n", hosts.display(),
-        ));
-    }).await;
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["routing"]["rules"] = json!([{"geosite": ["test"], "outbound": "block"}]);
+        parsed["global"]["data_dir"] = json!(root.join("state/../state").to_str().unwrap());
+        parsed["dns"] = json!({
+            "use_host": [hosts.display().to_string()],
+            "routing": {
+                "request": {
+                    "rules": [{
+                        "conditions": [{"type": "qname", "matchers": [{"geosite": "test"}]}],
+                        "action": "reject"
+                    }],
+                    "fallback": "asis"
+                },
+                "response": {
+                    "rules": [{
+                        "conditions": [{"type": "ip", "geoip": ["test"]}],
+                        "action": "reject"
+                    }],
+                    "fallback": "accept"
+                }
+            }
+        });
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
+    })
+    .await;
     for _ in 0..2 {
         let operation = accepted(fixture.request(Method::POST, UPDATE).send().await.unwrap()).await;
         let terminal = fixture.terminal(&operation).await;
@@ -415,10 +457,10 @@ async fn cached_subscription_rows_are_fenced_without_filesystem_guards() {
     let server = AssetServer::new(geosite("new.example"), geoip(203), false).await;
     let fixture = Fixture::new_custom(Access::Admin, false, |root, files| {
         setup(root, files, server.address);
-        files
-            .get_mut("main.dae")
-            .unwrap()
-            .push_str("\nsubscription {\n cached: 'http://127.0.0.1:9/cached'\n}\n");
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["subscriptions"] = json!([{"name": "cached", "url": "http://127.0.0.1:9/cached"}]);
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let state = fixture.state.upgrade().unwrap();

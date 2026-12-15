@@ -98,7 +98,7 @@ impl HonkApiClient {
 }
 
 /// Redact secrets, Tailscale auth keys, passwords, and subscription URLs before exposing
-/// raw `.dae` configuration text or error snippets to an AI agent.
+/// raw configuration text or error snippets to an AI agent.
 pub fn redact_sensitive_lines(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for (idx, line) in input.lines().enumerate() {

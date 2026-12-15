@@ -18,40 +18,42 @@ use honk_ebpf_common::DaeParam;
 #[test]
 #[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]
 fn facts_ahead_of_long_process_chains_stay_within_the_verifier_budget() {
-    let config = honk_config::parser::parse_dae_config(
-        r#"
-        routing {
-            sip(198.18.81.2/32) && dip(198.18.80.2/32) && dport(15201) -> proxy(must)
-            sip(198.18.81.2/32) && dip(198.18.80.2/32) && dport(15202) -> proxy(must)
-            pname(dnsmasq, systemd-resolved) && l4proto(udp) && dport(53) -> block(must)
-            pname(mosdns, honk-subsribe, honk-tool) -> block(must)
-            pname(NetworkManager) -> block(must)
-            pname(systemd-networkd) -> block(must)
-            pname(systemd-resolved) -> block(must)
-            pname(dhcpcd) -> block(must)
-            mac(02:00:00:00:00:01, 02:00:00:00:00:02, 02:00:00:00:00:03, 02:00:00:00:00:04) -> block(must)
-            mac(02:00:00:00:00:05) -> block(must)
-            dscp(4) -> block(must)
-            pname(qbittorrent) -> block(must)
-            pname(iris) -> block(must)
-            pname(iris-meta) -> block(must)
-            pname(sing-box) -> block(must)
-            pname(mihomo) -> block(must)
-            pname(frpc) -> block(must)
-            pname(einat) -> block(must)
-            pname(qemu-system-x86) -> block(must)
-            pname(pacman) -> block(must)
-            mac(02:00:00:00:00:06) -> block(must)
-            sip(198.51.100.24/32) && !dport(53) -> block(must)
-            dip(10.0.0.0/8, 192.168.0.0/16) -> block(must)
-            domain(suffix: example.net, suffix: example.org) -> block
-            dport(14588) -> block(must)
-            dip(203.0.113.0/24) -> proxy
-            domain(suffix: example.com) -> proxy
-            dport(22, 80, 443, 8080) -> proxy
-            fallback: direct
-        }
-        "#,
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "routing": {
+                "rules": [
+                    { "name": "r1", "source_ip": ["198.18.81.2/32"], "ip": ["198.18.80.2/32"], "port": ["15201"], "outbound": "proxy", "must": true },
+                    { "name": "r2", "source_ip": ["198.18.81.2/32"], "ip": ["198.18.80.2/32"], "port": ["15202"], "outbound": "proxy", "must": true },
+                    { "name": "r3", "process_name": ["dnsmasq", "systemd-resolved"], "protocol": ["udp"], "port": ["53"], "outbound": "block", "must": true },
+                    { "name": "r4", "process_name": ["mosdns", "honk-subsribe", "honk-tool"], "outbound": "block", "must": true },
+                    { "name": "r5", "process_name": ["NetworkManager"], "outbound": "block", "must": true },
+                    { "name": "r6", "process_name": ["systemd-networkd"], "outbound": "block", "must": true },
+                    { "name": "r7", "process_name": ["systemd-resolved"], "outbound": "block", "must": true },
+                    { "name": "r8", "process_name": ["dhcpcd"], "outbound": "block", "must": true },
+                    { "name": "r9", "mac": ["02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03", "02:00:00:00:00:04"], "outbound": "block", "must": true },
+                    { "name": "r10", "mac": ["02:00:00:00:00:05"], "outbound": "block", "must": true },
+                    { "name": "r11", "dscp": ["4"], "outbound": "block", "must": true },
+                    { "name": "r12", "process_name": ["qbittorrent"], "outbound": "block", "must": true },
+                    { "name": "r13", "process_name": ["iris"], "outbound": "block", "must": true },
+                    { "name": "r14", "process_name": ["iris-meta"], "outbound": "block", "must": true },
+                    { "name": "r15", "process_name": ["sing-box"], "outbound": "block", "must": true },
+                    { "name": "r16", "process_name": ["mihomo"], "outbound": "block", "must": true },
+                    { "name": "r17", "process_name": ["frpc"], "outbound": "block", "must": true },
+                    { "name": "r18", "process_name": ["einat"], "outbound": "block", "must": true },
+                    { "name": "r19", "process_name": ["qemu-system-x86"], "outbound": "block", "must": true },
+                    { "name": "r20", "process_name": ["pacman"], "outbound": "block", "must": true },
+                    { "name": "r21", "mac": ["02:00:00:00:00:06"], "outbound": "block", "must": true },
+                    { "name": "r22", "source_ip": ["198.51.100.24/32"], "not": { "port": ["53"] }, "outbound": "block", "must": true },
+                    { "name": "r23", "ip": ["10.0.0.0/8", "192.168.0.0/16"], "outbound": "block", "must": true },
+                    { "name": "r24", "domain": ["suffix:example.net", "suffix:example.org"], "outbound": "block" },
+                    { "name": "r25", "port": ["14588"], "outbound": "block", "must": true },
+                    { "name": "r26", "ip": ["203.0.113.0/24"], "outbound": "proxy" },
+                    { "name": "r27", "domain": ["suffix:example.com"], "outbound": "proxy" },
+                    { "name": "r28", "port": ["22", "80", "443", "8080"], "outbound": "proxy" }
+                ],
+                "default_outbound": "direct"
+            }
+        }"#,
     )
     .unwrap();
     let router = Router::new(&config.routing.rules, "direct").unwrap();

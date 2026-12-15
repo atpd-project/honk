@@ -1,4 +1,4 @@
-//! Full `config.dae` routing rule engine for `honk-wintun` (Windows / standalone).
+//! Full JSON routing rule engine for `honk-wintun` (Windows / standalone).
 //!
 //! Supports:
 //! - Domain exact / suffix / keyword / regex matchers
@@ -623,22 +623,24 @@ fn parse_geoip_dat(mut buf: &[u8], wanted: &[String], out: &mut HashMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use honk_config::parser::parse_dae_config;
+    use honk_config::Config;
 
     #[test]
     fn routes_by_pname_domain_and_cidr() {
-        let dae = r#"
-node {
-    proxy_a: 'socks5://127.0.0.1:1080'
-}
-routing {
-    pname(curl) -> block
-    domain(suffix: openai.com) -> proxy_a
-    dip(10.0.0.0/8) -> direct
-    fallback: direct
-}
-"#;
-        let cfg = parse_dae_config(dae).expect("parse dae");
+        let json = r#"{
+            "nodes": [
+                { "name": "proxy_a", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }
+            ],
+            "routing": {
+                "rules": [
+                    { "name": "r1", "process_name": ["curl"], "outbound": "block" },
+                    { "name": "r2", "domain": ["suffix:openai.com"], "outbound": "proxy_a" },
+                    { "name": "r3", "ip": ["10.0.0.0/8"], "outbound": "direct" }
+                ],
+                "default_outbound": "direct"
+            }
+        }"#;
+        let cfg = Config::from_json_str(json).expect("parse json");
         let engine = StandaloneRuleEngine::from_config(&cfg, None);
         let src: SocketAddr = "127.0.0.1:50000".parse().unwrap();
 

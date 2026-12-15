@@ -295,9 +295,9 @@ fn a_bare_legacy_name_is_looked_up_in_the_current_directory() {
     assert_eq!(directory_of(Path::new("cache.db")), Path::new("."));
     assert_eq!(directory_of(Path::new("etc/cache.db")), Path::new("etc"));
     assert_eq!(directory_of(Path::new("/srv/cache.db")), Path::new("/srv"));
-    // `-c config.dae` has an empty parent, which the old resolver turns into
+    // `-c config.json` has an empty parent, which the old resolver turns into
     // the bare name.
-    let located = LegacyCache::locate(None, None, Path::new("config.dae").parent());
+    let located = LegacyCache::locate(None, None, Path::new("config.json").parent());
     assert!(
         located.path == Path::new("cache.db") || located.path.is_absolute(),
         "{}",

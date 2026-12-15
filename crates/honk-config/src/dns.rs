@@ -370,6 +370,14 @@ pub struct DnsUpstream {
     pub outbound: Option<String>,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// DNS routing configuration.
 ///
 /// Supports request/response rules and the legacy flat `rules` + `fallback`
@@ -378,10 +386,18 @@ pub struct DnsUpstream {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsRouting {
     /// New-style request routing rules.
-    #[serde(default, skip_serializing_if = "DnsRequestRouting::is_default")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "DnsRequestRouting::is_default"
+    )]
     pub request: DnsRequestRouting,
     /// New-style response routing rules.
-    #[serde(default, skip_serializing_if = "DnsResponseRouting::is_default")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "DnsResponseRouting::is_default"
+    )]
     pub response: DnsResponseRouting,
     /// Legacy flat rules; [`Self::effective_request`] selects them only when
     /// new-style request rules are absent.
@@ -422,7 +438,8 @@ pub struct DnsLegacyRule {
 }
 
 /// Request action: what to do with the DNS query.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DnsRequestAction {
     /// Drop the query — return empty success answer.
     Reject,
@@ -444,7 +461,8 @@ impl DnsRequestAction {
 }
 
 /// Response action: what to do with the DNS response.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DnsResponseAction {
     /// Accept the response as-is.
     #[default]
@@ -467,7 +485,8 @@ impl DnsResponseAction {
 }
 
 /// How to match a domain name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DnsDomainMatcher {
     /// Exact full-domain match.
     Full(String),
@@ -482,7 +501,8 @@ pub enum DnsDomainMatcher {
 }
 
 /// How to match a subscription tag, with group `subtag(...)` semantics.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DnsTagMatcher {
     /// Case-sensitive whole-tag match.
     Exact(String),
@@ -493,11 +513,13 @@ pub enum DnsTagMatcher {
 }
 
 /// One AND-ed condition. Matchers within the condition are OR-ed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum DnsCond {
     /// Match the query name.
     Qname {
         /// Negate this condition.
+        #[serde(default)]
         not: bool,
         /// Domain matchers (OR-ed within).
         matchers: Vec<DnsDomainMatcher>,
@@ -505,6 +527,7 @@ pub enum DnsCond {
     /// Match the query type.
     Qtype {
         /// Negate this condition.
+        #[serde(default)]
         not: bool,
         /// QTYPE values (OR-ed within).
         types: Vec<u16>,
@@ -512,6 +535,7 @@ pub enum DnsCond {
     /// Request only: match the client source address.
     Sip {
         /// Negate this condition.
+        #[serde(default)]
         not: bool,
         /// IP hosts or CIDRs (OR-ed within).
         cidrs: Vec<String>,
@@ -520,6 +544,7 @@ pub enum DnsCond {
     /// host is being resolved. Ordinary queries never match a rule holding it.
     Subtag {
         /// Negate this condition.
+        #[serde(default)]
         not: bool,
         /// Tag matchers (OR-ed within).
         tags: Vec<DnsTagMatcher>,
@@ -527,6 +552,7 @@ pub enum DnsCond {
     /// Request only: match the active Clash mode name (case-insensitive).
     ClashMode {
         /// Negate this condition.
+        #[serde(default)]
         not: bool,
         /// Mode names (OR-ed within).
         names: Vec<String>,
@@ -534,6 +560,7 @@ pub enum DnsCond {
     /// Response only: match the upstream that produced the answer.
     Upstream {
         /// Negate this condition.
+        #[serde(default)]
         not: bool,
         /// Upstream names (OR-ed within).
         names: Vec<String>,
@@ -541,10 +568,13 @@ pub enum DnsCond {
     /// Response only: match answer IPs.
     Ip {
         /// Negate this condition.
+        #[serde(default)]
         not: bool,
         /// CIDRs to match against.
+        #[serde(default)]
         cidrs: Vec<String>,
         /// GeoIP codes to expand.
+        #[serde(default)]
         geoip: Vec<String>,
     },
 }
@@ -552,7 +582,7 @@ pub enum DnsCond {
 /// A single request routing rule.
 ///
 /// All conditions are AND-ed; first matching rule wins.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsRequestRule {
     /// Conditions that must all be true.
     pub conditions: Vec<DnsCond>,
@@ -563,7 +593,7 @@ pub struct DnsRequestRule {
 /// A single response routing rule.
 ///
 /// All conditions are AND-ed; first matching rule wins.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsResponseRule {
     /// Conditions that must all be true.
     pub conditions: Vec<DnsCond>,
@@ -571,12 +601,18 @@ pub struct DnsResponseRule {
     pub action: DnsResponseAction,
 }
 
+fn default_dns_request_fallback() -> DnsRequestAction {
+    DnsRequestAction::Upstream("default".to_string())
+}
+
 /// Request routing: rules + fallback action.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsRequestRouting {
     /// Ordered list of rules.
+    #[serde(default)]
     pub rules: Vec<DnsRequestRule>,
     /// Fallback action when no rule matches. Default: `Upstream("default")`.
+    #[serde(default = "default_dns_request_fallback")]
     pub fallback: DnsRequestAction,
 }
 
@@ -584,17 +620,19 @@ impl Default for DnsRequestRouting {
     fn default() -> Self {
         Self {
             rules: vec![],
-            fallback: DnsRequestAction::Upstream("default".to_string()),
+            fallback: default_dns_request_fallback(),
         }
     }
 }
 
 /// Response routing: rules + fallback action.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsResponseRouting {
     /// Ordered list of rules.
+    #[serde(default)]
     pub rules: Vec<DnsResponseRule>,
     /// Fallback action when no rule matches. Default: `Accept`.
+    #[serde(default)]
     pub fallback: DnsResponseAction,
 }
 
@@ -617,52 +655,6 @@ impl DnsRequestRouting {
 impl DnsResponseRouting {
     fn is_default(&self) -> bool {
         self.rules.is_empty() && self.fallback == DnsResponseAction::Accept
-    }
-}
-
-impl Serialize for DnsRequestRouting {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !self.is_default() {
-            return Err(<S::Error as serde::ser::Error>::custom(
-                "dns.routing.request rules can only be written in dae syntax",
-            ));
-        }
-        serializer.serialize_unit()
-    }
-}
-
-impl<'de> Deserialize<'de> for DnsRequestRouting {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if Option::<serde::de::IgnoredAny>::deserialize(deserializer)?.is_none() {
-            Ok(Self::default())
-        } else {
-            Err(<D::Error as serde::de::Error>::custom(
-                "dns.routing.request rules are only supported in dae syntax",
-            ))
-        }
-    }
-}
-
-impl Serialize for DnsResponseRouting {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !self.is_default() {
-            return Err(<S::Error as serde::ser::Error>::custom(
-                "dns.routing.response rules can only be written in dae syntax",
-            ));
-        }
-        serializer.serialize_unit()
-    }
-}
-
-impl<'de> Deserialize<'de> for DnsResponseRouting {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if Option::<serde::de::IgnoredAny>::deserialize(deserializer)?.is_none() {
-            Ok(Self::default())
-        } else {
-            Err(<D::Error as serde::de::Error>::custom(
-                "dns.routing.response rules are only supported in dae syntax",
-            ))
-        }
     }
 }
 

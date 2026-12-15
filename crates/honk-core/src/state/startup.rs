@@ -300,16 +300,19 @@ mod state_claim_tests {
 
         for data_dir in [&empty, &running] {
             let config = directory.path().join(format!(
-                "{}.dae",
+                "{}.json",
                 data_dir.file_name().unwrap().to_string_lossy()
             ));
             std::fs::write(
                 &config,
-                format!(
-                    "global {{\n data_dir: '{}'\n store_subscribe: true\n}}\nsubscription {{\n '{}'\n}}\n",
-                    data_dir.display(),
-                    sub.url
-                ),
+                serde_json::json!({
+                    "global": {
+                        "data_dir": data_dir.display().to_string(),
+                        "store_subscribe": true
+                    },
+                    "subscriptions": [{ "name": "sub", "url": sub.url }]
+                })
+                .to_string(),
             )
             .unwrap();
             let cli = crate::Cli::parse_from([
@@ -394,14 +397,20 @@ mod state_claim_tests {
         let lock_path = directory.path().join("honk-core.lock");
         crate::TEST_INSTANCE_LOCK.with(|path| *path.borrow_mut() = Some(lock_path.clone()));
         let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = directory.path().join("config.dae");
+        let config = directory.path().join("config.json");
         std::fs::write(
             &config,
-            format!(
-                "global {{\n data_dir: '{}'\n}}\nexperimental {{\n native_api {{\n  enabled: true\n  listen: '{}'\n  allow_anonymous_loopback: true\n }}\n}}\n",
-                data_dir.display(),
-                occupied.local_addr().unwrap()
-            ),
+            serde_json::json!({
+                "global": { "data_dir": data_dir.display().to_string() },
+                "experimental": {
+                    "native_api": {
+                        "enabled": true,
+                        "listen": occupied.local_addr().unwrap().to_string(),
+                        "allow_anonymous_loopback": true
+                    }
+                }
+            })
+            .to_string(),
         )
         .unwrap();
         let cli =

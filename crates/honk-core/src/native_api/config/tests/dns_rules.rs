@@ -1,35 +1,61 @@
 use super::*;
 
-const MAIN_DNS: &str = "dns {
- upstream {
-  alidns: 'udp://223.5.5.5:53'
-  googledns: 'tcp+udp://8.8.8.8:53'
- }
- routing {
-  request {
-   qname(suffix: example.com) -> AliDNS # domestic
-   qname(omitted.example) ->
-   qtype(aaaa) -> reject
-  }
- }
+fn main_dns() -> Value {
+    json!({
+        "upstream": [
+            {"name": "alidns", "address": "223.5.5.5:53", "protocol": "udp"},
+            {"name": "googledns", "address": "8.8.8.8:53", "protocol": "tcp"}
+        ],
+        "routing": {
+            "request": {
+                "rules": [
+                    {
+                        "conditions": [{"type": "qname", "matchers": [{"suffix": "example.com"}]}],
+                        "action": {"upstream": "alidns"}
+                    },
+                    {
+                        "conditions": [{"type": "qtype", "types": [28]}],
+                        "action": "reject"
+                    }
+                ]
+            }
+        }
+    })
 }
-";
 
-const LOCKED_DNS: &str = "dns {
- routing {
-  request {
-   qname(keyword: internal) -> asis
-   fallback: googledns
-  }
-  response {
-   upstream(googledns) && ip(10.0.0.0/8) -> alidns
-  }
- }
+fn locked_dns() -> String {
+    serde_json::to_string_pretty(&json!({
+        "_note": "domestic",
+        "dns": {
+            "routing": {
+                "request": {
+                    "rules": [
+                        {
+                            "conditions": [{"type": "qname", "matchers": [{"keyword": "internal"}]}],
+                            "action": "asis"
+                        }
+                    ],
+                    "fallback": {"upstream": "googledns"}
+                },
+                "response": {
+                    "rules": [
+                        {
+                            "conditions": [
+                                {"type": "upstream", "names": ["googledns"]},
+                                {"type": "ip", "cidrs": ["10.0.0.0/8"]}
+                            ],
+                            "action": {"upstream": "alidns"}
+                        }
+                    ]
+                }
+            }
+        }
+    }))
+    .unwrap()
 }
-";
 
-/// The source row whose id the rule names, and the text at its line and column.
-fn at<'c>(config: &'c Value, rule: &Value) -> (&'c Value, &'c str) {
+/// The source row whose id the rule names, and its parsed JSON document.
+fn at<'c>(config: &'c Value, rule: &Value) -> (&'c Value, Value) {
     let source = &rule["source"];
     let row = config["sources"]
         .as_array()
@@ -37,23 +63,18 @@ fn at<'c>(config: &'c Value, rule: &Value) -> (&'c Value, &'c str) {
         .iter()
         .find(|row| row["id"] == source["source_id"])
         .unwrap();
-    let line = row["content"]
-        .as_str()
-        .unwrap()
-        .lines()
-        .nth(source["line"].as_u64().unwrap() as usize - 1)
-        .unwrap();
-    (
-        row,
-        &line[source["column"].as_u64().unwrap() as usize - 1..],
-    )
+    let doc: Value = serde_json::from_str(row["content"].as_str().unwrap()).unwrap();
+    (row, doc)
 }
 
 #[tokio::test]
 async fn dns_rules_list_both_lists_across_sources_with_spliceable_locations() {
     let fixture = Fixture::new_custom(Access::Metadata, false, |_, files| {
-        files.get_mut("main.dae").unwrap().push_str(MAIN_DNS);
-        files.insert("locked.dae", LOCKED_DNS.into());
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["dns"] = main_dns();
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
+        files.insert("locked.json", locked_dns());
     })
     .await;
     let capabilities = fixture.get("/api/v1/capabilities").await;
@@ -72,7 +93,6 @@ async fn dns_rules_list_both_lists_across_sources_with_spliceable_locations() {
             .map(|rule| (
                 rule["rule_id"].as_str().unwrap().strip_prefix(generation),
                 rule["index"].as_u64().unwrap(),
-                rule["expression"].as_str().unwrap(),
                 rule["action"].as_str().unwrap(),
                 rule["upstream"].as_str(),
                 rule["kind"].as_str().unwrap(),
@@ -82,52 +102,39 @@ async fn dns_rules_list_both_lists_across_sources_with_spliceable_locations() {
             (
                 Some(":dns_request:rule:0"),
                 0,
-                "qname(suffix: example.com) -> AliDNS",
                 "upstream",
                 Some("alidns"),
                 "rule"
             ),
-            (
-                Some(":dns_request:rule:1"),
-                1,
-                "qtype(aaaa) -> reject",
-                "reject",
-                None,
-                "rule"
-            ),
-            (
-                Some(":dns_request:rule:2"),
-                2,
-                "qname(keyword: internal) -> asis",
-                "asis",
-                None,
-                "rule"
-            ),
+            (Some(":dns_request:rule:1"), 1, "reject", None, "rule"),
+            (Some(":dns_request:rule:2"), 2, "asis", None, "rule"),
             (
                 Some(":dns_request:fallback"),
                 3,
-                "fallback: googledns",
                 "upstream",
                 Some("googledns"),
                 "fallback"
             ),
         ]
     );
-    for (rule, file, line, column) in [
-        (&rules["request"][0], "main.dae", 23, 4),
-        (&rules["request"][1], "main.dae", 25, 4),
-        (&rules["request"][2], "locked.dae", 4, 4),
-        (&rules["request"][3], "locked.dae", 5, 4),
-        (&rules["response"][0], "locked.dae", 8, 4),
+    for (rule, file) in [
+        (&rules["request"][0], "main.json"),
+        (&rules["request"][1], "main.json"),
+        (&rules["request"][2], "locked.json"),
+        (&rules["request"][3], "locked.json"),
+        (&rules["response"][0], "locked.json"),
     ] {
         assert_eq!(rule["source"]["file"], file, "{rule}");
-        assert_eq!(rule["source"]["line"], line, "{rule}");
-        assert_eq!(rule["source"]["column"], column, "{rule}");
-        let (row, text) = at(&config, rule);
+        assert_eq!(rule["source"]["line"], 1, "{rule}");
+        assert_eq!(rule["source"]["column"], 1, "{rule}");
+        let (row, doc) = at(&config, rule);
         assert_eq!(row["path"], file);
+        let expr: Value = serde_json::from_str(rule["expression"].as_str().unwrap()).unwrap();
+        let serialized_doc = serde_json::to_string(&doc).unwrap();
+        let serialized_expr = serde_json::to_string(&expr).unwrap();
         assert!(
-            text.starts_with(rule["expression"].as_str().unwrap()),
-            "{text:?} does not start with {rule}"
+            serialized_doc.contains(&serialized_expr),
+            "{serialized_doc} does not contain {serialized_expr}"
         );
     }
     assert_eq!(
@@ -136,7 +143,7 @@ async fn dns_rules_list_both_lists_across_sources_with_spliceable_locations() {
             {
                 "rule_id": format!("{generation}:dns_response:rule:0"),
                 "index": 0,
-                "expression": "upstream(googledns) && ip(10.0.0.0/8) -> alidns",
+                "expression": rules["response"][0]["expression"],
                 "action": "requery",
                 "upstream": "alidns",
                 "source": rules["response"][0]["source"],
@@ -157,7 +164,6 @@ async fn dns_rules_list_both_lists_across_sources_with_spliceable_locations() {
     for withheld in [
         SECRET,
         "domestic",
-        "omitted",
         fixture.directory.path().to_str().unwrap(),
     ] {
         assert!(!encoded.contains(withheld), "{withheld}");

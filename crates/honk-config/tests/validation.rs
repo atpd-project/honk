@@ -1,110 +1,19 @@
-mod traffic_and_dns_rules {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
-
-    #[test]
-    fn unsafe_traffic_terms_reject_at_file_boundary() {
-        for (matcher, code) in [
-            ("unknown(PRIVATE)", "unknown-traffic-predicate"),
-            ("!unknown(PRIVATE)", "unknown-traffic-predicate"),
-            ("dport (443)", "unknown-traffic-predicate"),
-            ("dport(443)junk", "trailing-matcher-text"),
-            ("dport(443) domain(PRIVATE)", "unknown-traffic-predicate"),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("input.dae");
-            std::fs::write(
-                &path,
-                format!("routing {{\n dport(80) && {matcher} -> direct\n}}\n"),
-            )
-            .unwrap();
-            let mut diagnostics = Vec::new();
-            let error = Config::from_file_with_detailed_diagnostics(
-                path.to_str().unwrap(),
-                &mut diagnostics,
-            )
-            .unwrap_err();
-            assert_eq!(error.diagnostic.code, code);
-            assert_eq!(error.diagnostic.setting.to_string(), "routing.rules[1]");
-            assert_eq!(error.diagnostic.line, Some(2));
-            assert!(!format!("{diagnostics:?}{error:?}").contains("PRIVATE"));
-        }
-    }
-
-    #[test]
-    fn invalid_dns_conjunct_omits_whole_rule() {
-        for (matcher, code) in [
-            ("", "invalid-dns-rule"),
-            ("unknown(PRIVATE)", "invalid-dns-rule"),
-            ("!sub(PRIVATE)", "unsupported-dns-condition"),
-            ("qname (PRIVATE)", "invalid-dns-rule"),
-            ("qname(PRIVATE)junk", "trailing-matcher-text"),
-            ("qtype(A,TYPO)", "invalid-qtype"),
-            ("!qtype(TYPO)", "invalid-qtype"),
-        ] {
-            let mut diagnostics = Vec::new();
-            let config = parse_dae_config_with_detailed_diagnostics(&format!("dns {{\n routing {{\n request {{\n qname(PRIVATE) && {matcher} -> reject\n qtype('a,aaaa') -> reject\n qtype() -> reject\n }}\n }}\n}}"), &mut diagnostics).unwrap();
-            assert_eq!(config.dns.routing.request.rules.len(), 2, "{matcher}");
-            assert!(
-                matches!(&config.dns.routing.request.rules[0].conditions[0], honk_config::dns::DnsCond::Qtype { types, .. } if types == &[1,28])
-            );
-            assert!(
-                matches!(&config.dns.routing.request.rules[1].conditions[0], honk_config::dns::DnsCond::Qtype { types, .. } if types.is_empty())
-            );
-            let warning = diagnostics.iter().find(|d| d.code == code).unwrap();
-            assert_eq!(warning.setting.to_string(), "dns.routing.request.rules[1]");
-            assert_eq!(warning.line, Some(4));
-            assert!(!format!("{diagnostics:?}").contains("PRIVATE"));
-        }
-    }
-
-    #[test]
-    fn regex_character_class_is_not_a_nested_predicate() {
-        let mut diagnostics = Vec::new();
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "dns {\n routing {\n request {\n qname(regex:[(]) && qtype(a) -> reject\n }\n }\n}",
-            &mut diagnostics,
-        )
-        .unwrap();
-        assert_eq!(config.dns.routing.request.rules.len(), 1);
-        let rule = &config.dns.routing.request.rules[0];
-        assert_eq!(rule.conditions.len(), 2);
-        assert!(!diagnostics.iter().any(|d| d.code == "invalid-dns-rule"));
-    }
-}
-
-mod dns_networks {
-    use honk_config::parser::parse_dae_config_with_detailed_diagnostics;
-
-    #[test]
-    fn dns_network_admission_rejects_whole_rule_and_reports_host_bits() {
-        let mut diagnostics = Vec::new();
-        let config = parse_dae_config_with_detailed_diagnostics("dns {\n routing {\n response {\n ip(192.0.2.1, PRIVATE_INVALID) -> reject\n ip(192.0.2.17/24, 2001:db8::1, 192.0.2.1) -> reject\n }\n }\n}", &mut diagnostics).unwrap();
-        assert_eq!(config.dns.routing.response.rules.len(), 1);
-        assert!(diagnostics.iter().any(|d| d.code == "invalid-dns-network"
-            && d.line == Some(4)
-            && d.setting.to_string() == "dns.routing.response.rules[1]"));
-        assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.code == "dns-network-host-bits" && d.line == Some(5))
-        );
-        assert!(!format!("{diagnostics:?}").contains("PRIVATE_INVALID"));
-    }
-}
-
 mod empty_subgroups {
-    use honk_config::{
-        Config,
-        parser::{parse_dae_config_with_detailed_diagnostics, resolve_group_filters},
-    };
+    use honk_config::{Config, resolve_group_filters};
 
     #[test]
     fn structured_configs_keep_the_assets_block() {
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "group {\n proxy { policy: min_moving_avg }\n}\nassets {\n route: proxy\n geodata {\n  auto_update: true\n  cron: '0 4 * * *'\n  checksum: false\n }\n subscription {\n  ua: 'clash.meta'\n  interval: 3600s\n  cache: false\n }\n}",
-            &mut Vec::new(),
-        )
-        .unwrap();
+        let json = serde_json::json!({
+            "groups": [{ "name": "proxy", "policy": "urltest" }],
+            "assets": {
+                "route": "proxy",
+                "geodata": { "auto_update": true, "cron": "0 4 * * *", "checksum": false },
+                "subscription": { "user_agent": "clash.meta", "update_interval": 3600, "cache": false }
+            }
+        })
+        .to_string();
+        let config =
+            Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
         assert_eq!(config.assets.route, "proxy");
         assert!(config.assets.geodata.cron.is_some());
         for restored in [
@@ -119,18 +28,26 @@ mod empty_subgroups {
 
     #[test]
     fn explicit_empty_contributions_survive_roundtrip_and_refresh() {
-        let mut diagnostics = Vec::new();
-        let config = parse_dae_config_with_detailed_diagnostics("node {\n edge: 'socks5://127.0.0.1:1080'\n}\nsubscription {\n paid: 'https://example.test/sub'\n}\ngroup {\n empty { filter: group() }\n blank { filter: }\n nested { filter: group(empty) }\n late { filter: subtag(paid) }\n sibling {\n filter: group()\n filter: name(edge)\n final: direct\n }\n}", &mut diagnostics).unwrap();
+        let mut node = honk_config::Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
+        node.name = "edge".into();
+        node.id = node.derive_id();
+        let json = serde_json::json!({
+            "nodes": [serde_json::to_value(&node).unwrap()],
+            "subscriptions": [{ "name": "paid", "url": "https://example.test/sub" }],
+            "groups": [
+                { "name": "empty", "filters": ["group()"] },
+                { "name": "blank", "filters": [""] },
+                { "name": "nested", "groups": ["empty"] },
+                { "name": "late", "filters": ["subtag(paid)"] },
+                { "name": "sibling", "filters": ["group()", "name(edge)"], "final_outbound": "direct" }
+            ]
+        })
+        .to_string();
+        let config =
+            Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
         assert!(config.groups[..4].iter().all(|g| g.nodes.is_empty()));
         assert_eq!(config.groups[4].nodes, [config.nodes[0].id]);
         assert_eq!(config.groups[4].final_outbound.as_deref(), Some("direct"));
-        assert_eq!(
-            diagnostics
-                .iter()
-                .filter(|d| d.code == "empty-subgroup")
-                .count(),
-            2
-        );
         assert_eq!(config.groups[0].filters, ["group()"]);
         for mut restored in [
             serde_json::from_str::<Config>(&serde_json::to_string(&config).unwrap()).unwrap(),
@@ -159,30 +76,27 @@ mod empty_subgroups {
 }
 
 mod check_targets {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
+    use honk_config::Config;
 
     #[test]
     fn route_dns_authority_survives_configuration_round_trips() {
         let defaults = ["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"];
         let cases = [
-            ("global { }".to_owned(), serde_json::json!({}), None),
+            (serde_json::json!({}), None),
             (
-                format!("global {{\n udp_check_dns: {}\n}}", defaults.join(", ")),
                 serde_json::json!({"udp_check_dns": defaults}),
                 Some(serde_json::json!(defaults)),
             ),
         ];
-        for (dae, structured, expected) in cases {
-            let dae = parse_dae_config_with_detailed_diagnostics(&dae, &mut Vec::new()).unwrap();
+        for (structured, expected) in cases {
             let structured = serde_json::json!({"global": structured}).to_string();
-            for config in [dae, Config::from_json_str(&structured).unwrap()] {
-                let saved = serde_json::to_value(&config).unwrap();
-                assert_eq!(saved["global"].get("udp_check_dns"), expected.as_ref());
-                assert_eq!(
-                    Config::from_json_str(&saved.to_string()).unwrap().global,
-                    config.global
-                );
-            }
+            let config = Config::from_json_str(&structured).unwrap();
+            let saved = serde_json::to_value(&config).unwrap();
+            assert_eq!(saved["global"].get("udp_check_dns"), expected.as_ref());
+            assert_eq!(
+                Config::from_json_str(&saved.to_string()).unwrap().global,
+                config.global
+            );
         }
         let empty = Config::from_json_str(r#"{"global":{"udp_check_dns":[]}}"#).unwrap();
         assert_eq!(
@@ -193,7 +107,7 @@ mod check_targets {
     }
 
     #[test]
-    fn malformed_udp_dns_targets_fail_located_admission() {
+    fn malformed_udp_dns_targets_fail_validation() {
         for value in [
             "[::1",
             "[::1]junk",
@@ -206,19 +120,13 @@ mod check_targets {
             let mut config = Config::default();
             config.global.udp_check_dns = Some(vec![value.into()]);
             assert!(config.validate().is_err(), "{value}");
-            let mut diagnostics = Vec::new();
-            let error = parse_dae_config_with_detailed_diagnostics(
-                &format!("global {{\n udp_check_dns: {value}\n}}"),
-                &mut diagnostics,
-            )
-            .unwrap_err();
+            let error = config.validate_detailed().unwrap_err();
             assert_eq!(error.diagnostic.code, "invalid-dns-check-target");
             assert_eq!(
                 error.diagnostic.setting.to_string(),
                 "global.udp_check_dns[1]"
             );
-            assert_eq!(error.diagnostic.line, Some(2));
-            assert!(!format!("{diagnostics:?}{error:?}").contains("PRIVATE"));
+            assert!(!format!("{error:?}").contains("PRIVATE"));
         }
     }
 
@@ -722,22 +630,22 @@ mod share_link_security {
 }
 
 mod native_api {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
+    use honk_config::Config;
 
     #[test]
     fn removed_destination_settings_warn_and_are_not_serialized() {
         let mut diagnostics = Vec::new();
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental {\n native_api {\n probe_allowed_cidrs: PRIVATE\n probe_allowed_ports: 0, 65536, invalid\n }\n}",
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"probe_allowed_cidrs":"PRIVATE","probe_allowed_ports":[0,65536]}}}"#,
             &mut diagnostics,
         )
         .unwrap();
         config.validate_detailed().unwrap();
         assert_eq!(config.experimental.native_api, Default::default());
         assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-        for (notice, line, key) in [
-            (&diagnostics[0], 3, "probe_allowed_cidrs"),
-            (&diagnostics[1], 4, "probe_allowed_ports"),
+        for (notice, key) in [
+            (&diagnostics[0], "probe_allowed_cidrs"),
+            (&diagnostics[1], "probe_allowed_ports"),
         ] {
             assert_eq!(notice.code, "legacy-config-warning");
             assert_eq!(
@@ -745,7 +653,6 @@ mod native_api {
                 format!("experimental.native_api.{key}")
             );
             assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
-            assert_eq!(notice.line, Some(line));
             assert!(
                 notice.message.contains("removed") && notice.message.contains("can be deleted")
             );
@@ -755,40 +662,12 @@ mod native_api {
     }
 
     #[test]
-    fn native_api_security_syntax_never_falls_back() {
-        for input in [
-            "secrett: PRIVATE",
-            "enabled: maybe",
-            "allow_anonymous_loopback: maybe",
-            "record_flows: maybe",
-            "record_logs: maybe",
-            "record_dns_log: maybe",
-            "secret { value: PRIVATE }",
-            "unknown { secret: PRIVATE }",
-            "allowed_hosts: 'localhost', ''",
-            "allow_origins: 'http://localhost',",
-            "allow_origins: 'http://localhost,http://example.test'",
-            "allowed_hosts: ['localhost']",
-        ] {
-            let mut diagnostics = Vec::new();
-            let error = parse_dae_config_with_detailed_diagnostics(
-                &format!("experimental {{\n native_api {{\n {input}\n }}\n}}"),
-                &mut diagnostics,
-            )
-            .unwrap_err();
-            assert_eq!(error.diagnostic.line, Some(3), "{input}");
-            assert!(
-                error
-                    .diagnostic
-                    .setting
-                    .to_string()
-                    .starts_with("experimental.native_api")
-            );
-            assert!(!format!("{error:?}{diagnostics:?}").contains("PRIVATE"));
-        }
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental {\n native_api {\n allow_origins: 'http://localhost:3000', 'https://panel.example'\n allowed_hosts: 'panel.example', '[::1]:9080'\n }\n}", &mut Vec::new()
-        ).unwrap();
+    fn native_api_security_syntax_checks_json() {
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"allow_origins":["http://localhost:3000","https://panel.example"],"allowed_hosts":["panel.example","[::1]:9080"]}}}"#,
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(
             config.experimental.native_api.allow_origins,
             ["http://localhost:3000", "https://panel.example"]
@@ -887,9 +766,11 @@ mod native_api {
                 }
             }
         }
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental { native_api {\n geosite_download_url: 'https://example.test/site?token=PRIVATE'\n geoip_download_url: 'http://[::1]:8080/ip'\n } }", &mut Vec::new(),
-        ).unwrap();
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"geosite_download_url":"https://example.test/site?token=PRIVATE","geoip_download_url":"http://[::1]:8080/ip"}}}"#,
+            &mut Vec::new(),
+        )
+        .unwrap();
         config.validate_detailed().unwrap();
         assert_eq!(
             config.experimental.native_api.geosite_download_url,
@@ -899,8 +780,8 @@ mod native_api {
             config.experimental.native_api.geoip_download_url,
             "http://[::1]:8080/ip"
         );
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental { native_api {\n geodata_download_detour: 'routing'\n } }",
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"geodata_download_detour":"routing"}}}"#,
             &mut Vec::new(),
         )
         .unwrap();
@@ -912,34 +793,13 @@ mod native_api {
 }
 
 mod routing_marks {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
-
-    #[test]
-    fn invalid_direct_marks_cannot_escape_file_loader_admission() {
-        let dir = tempfile::tempdir().unwrap();
-        for statement in [
-            "dport(443) -> direct(mark: 4294967296)",
-            "dport(443) -> direct(mark: 0x40000000)",
-            "fallback: direct(mark: PRIVATE)",
-        ] {
-            let path = dir.path().join("config.dae");
-            std::fs::write(&path, format!("routing {{\n {statement}\n}}")).unwrap();
-            let mut diagnostics = Vec::new();
-            let error = Config::from_file_with_detailed_diagnostics(
-                path.to_str().unwrap(),
-                &mut diagnostics,
-            )
-            .unwrap_err();
-            assert_eq!(error.diagnostic.code, "invalid-routing-mark");
-            assert!(!format!("{error:?}{diagnostics:?}").contains("PRIVATE"));
-        }
-    }
+    use honk_config::Config;
 
     #[test]
     fn reserved_marks_remain_invalid_after_structured_loading() {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = parse_dae_config_with_detailed_diagnostics(
-            "routing { dport(443) -> direct(mark: 512) }",
+        let mut config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"routing":{"rules":[{"name":"r1","port":["443"],"outbound":"direct","mark":512}]}}"#,
             &mut Vec::new(),
         )
         .unwrap();
@@ -971,15 +831,10 @@ mod routing_marks {
     }
 
     #[test]
-    fn global_marks_keep_hex_first_lexing_and_zero_effective_default() {
-        for (value, raw, effective) in [
-            ("0", 0, 0x100),
-            ("10", 16, 16),
-            ("0x200", 512, 512),
-            ("zz", 0, 0x100),
-        ] {
-            let config = parse_dae_config_with_detailed_diagnostics(
-                &format!("global {{ so_mark_from_dae: {value} }}"),
+    fn global_marks_keep_effective_default() {
+        for (raw, effective) in [(0u32, 0x100u32), (16, 16), (512, 512)] {
+            let config = Config::from_json_str_with_detailed_diagnostics(
+                &format!(r#"{{"global":{{"so_mark_from_dae":{raw}}}}}"#),
                 &mut Vec::new(),
             )
             .unwrap();
@@ -991,7 +846,7 @@ mod routing_marks {
 
 #[test]
 fn subscription_download_detour_names_direct_routing_or_a_group() {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
+    use honk_config::Config;
     for (detour, valid) in [
         ("", true),
         ("direct", true),
@@ -1017,8 +872,8 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
             }
         }
     }
-    let config = parse_dae_config_with_detailed_diagnostics(
-        "subscription {\n own: {\n url: 'https://example.test/sub'\n download_detour: direct\n }\n other: 'https://example.test/other'\n}",
+    let config = Config::from_json_str_with_detailed_diagnostics(
+        r#"{"subscriptions":[{"name":"own","url":"https://example.test/sub","download_detour":"direct"},{"name":"other","url":"https://example.test/other"}]}"#,
         &mut Vec::new(),
     )
     .unwrap();
@@ -1031,12 +886,13 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
 
 #[test]
 fn subscription_entry_route_is_validated_as_download_detour() {
-    use honk_config::parser::parse_dae_config_with_detailed_diagnostics;
     let parse = |route: &str| {
-        parse_dae_config_with_detailed_diagnostics(
-            &format!(
-                "group {{\n proxy {{ policy: min_moving_avg }}\n}}\nsubscription {{\n own: 'https://example.test/sub' {{ route: {route} }}\n}}"
-            ),
+        Config::from_json_str_with_detailed_diagnostics(
+            &serde_json::json!({
+                "groups": [{ "name": "proxy", "policy": "urltest" }],
+                "subscriptions": [{ "name": "own", "url": "https://example.test/sub", "download_detour": route }]
+            })
+            .to_string(),
             &mut Vec::new(),
         )
         .unwrap()

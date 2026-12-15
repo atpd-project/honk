@@ -1,4 +1,5 @@
-// Re-export Group and GroupPolicy from node module to keep them together
+// Re-export Group, GroupPolicy, and filter resolution helpers.
+pub use crate::group_filter::{resolve_group_filters, resolve_programmatic_groups};
 pub use crate::node::{Group, GroupPolicy, OwnOptions};
 
 /// Groups one selection path may cross: the root is at depth 0 and a group

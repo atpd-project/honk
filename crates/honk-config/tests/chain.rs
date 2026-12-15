@@ -1,22 +1,42 @@
-//! Proxy chain nodes: `node { name: a -> b }`.
+//! Proxy chain nodes: JSON `protocol: "chain"` with `hops`.
 
 use honk_config::Config;
 use honk_config::diagnostic::DetailedDiagnostic;
 use honk_config::node::{Group, Node, validate_node_collection};
-use honk_config::parser::{parse_dae_config_with_detailed_diagnostics, resolve_group_filters};
+use honk_config::resolve_group_filters;
 use honk_config::types::NodeProtocol;
 
 const SOCKS: &str = "socks5://127.0.0.1:1080";
 const SS: &str = "ss://YWVzLTEyOC1nY206cGFzcw@ss.example:8388";
 const TROJAN: &str = "trojan://secret@trojan.example:443";
 
-fn dae(nodes: &str) -> String {
-    format!("node {{\n{nodes}\n}}\nrouting {{\n fallback: direct\n}}\n")
+fn link_json(name: &str, link: &str) -> serde_json::Value {
+    let mut node = Node::from_share_link(link).unwrap();
+    node.name = name.to_owned();
+    node.id = node.derive_id();
+    serde_json::to_value(node).unwrap()
 }
 
-fn parse(nodes: &str) -> Result<(Config, Vec<DetailedDiagnostic>), Vec<DetailedDiagnostic>> {
+fn chain_json(name: &str, hops: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "protocol": "chain",
+        "address": "",
+        "port": 0,
+        "hops": hops,
+    })
+}
+
+fn parse(
+    nodes: Vec<serde_json::Value>,
+) -> Result<(Config, Vec<DetailedDiagnostic>), Vec<DetailedDiagnostic>> {
+    let raw = serde_json::json!({
+        "nodes": nodes,
+        "routing": { "default_outbound": "direct" },
+    })
+    .to_string();
     let mut diagnostics = Vec::new();
-    match parse_dae_config_with_detailed_diagnostics(&dae(nodes), &mut diagnostics) {
+    match Config::from_json_str_with_detailed_diagnostics(&raw, &mut diagnostics) {
         Ok(config) => Ok((config, diagnostics)),
         Err(_) => Err(diagnostics),
     }
@@ -36,9 +56,15 @@ fn chain_node(name: &str, hops: &[&str]) -> Node {
 
 #[test]
 fn two_to_four_hop_chains_parse_in_entry_to_exit_order() {
-    let (config, diagnostics) = parse(&format!(
-        " front: '{SOCKS}'\n mid: '{SS}'\n land: '{TROJAN}'\n spare: 'socks5://127.0.0.1:1081'\n via: front -> land\n far: front->mid -> land\n furthest: front -> mid -> spare -> land\n"
-    ))
+    let (config, diagnostics) = parse(vec![
+        link_json("front", SOCKS),
+        link_json("mid", SS),
+        link_json("land", TROJAN),
+        link_json("spare", "socks5://127.0.0.1:1081"),
+        chain_json("via", &["front", "land"]),
+        chain_json("far", &["front", "mid", "land"]),
+        chain_json("furthest", &["front", "mid", "spare", "land"]),
+    ])
     .unwrap();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let via = chain(&config, "via");
@@ -58,82 +84,40 @@ fn two_to_four_hop_chains_parse_in_entry_to_exit_order() {
 }
 
 #[test]
-fn quoted_hop_names_keep_spaces_colons_and_arrows() {
-    let (config, _) = parse(&format!(
-        " 'hk: east': '{SOCKS}'\n 'a->b': '{TROJAN}'\n 'via hk': 'hk: east' -> 'a->b'\n"
-    ))
-    .unwrap();
-    assert_eq!(
-        chain(&config, "via hk").chain_hops().unwrap(),
-        ["hk: east", "a->b"]
-    );
-}
-
-#[test]
-fn unquoted_hop_names_may_hold_colons_and_inner_spaces() {
-    let (config, _) = parse(&format!(
-        " 'front:8080': '{SOCKS}'\n 'hk east': '{TROJAN}'\n via: front:8080 -> hk east\n"
-    ))
-    .unwrap();
-    assert_eq!(
-        chain(&config, "via").chain_hops().unwrap(),
-        ["front:8080", "hk east"]
-    );
-}
-
-#[test]
-fn a_value_without_an_arrow_is_a_dropped_link_not_a_chain() {
-    let (config, diagnostics) = parse(&format!(" front: '{SOCKS}'\n via: front\n")).unwrap();
-    assert!(config.nodes.iter().all(|node| node.name != "via"));
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "invalid-node-entry"),
-        "{diagnostics:?}"
-    );
-}
-
-#[test]
-fn share_link_with_an_arrow_in_its_fragment_stays_a_link() {
-    let (config, _) = parse(&format!(" land: {TROJAN}#hk->jp\n")).unwrap();
-    assert_eq!(chain(&config, "land").protocol(), NodeProtocol::Trojan);
-}
-
-#[test]
 fn malformed_chains_are_rejected() {
-    for (nodes, setting, message) in [
+    for (entry, setting, message) in [
         (
-            " via: front ->\n",
+            chain_json("via", &["front", ""]),
             "nodes[1].hops",
             "chain hop names must not be empty",
         ),
         (
-            " via: -> front\n",
+            chain_json("via", &["", "front"]),
             "nodes[1].hops",
             "chain hop names must not be empty",
         ),
         (
-            " via: front -> via\n",
+            chain_json("via", &["front", "via"]),
             "nodes[1].hops",
             "chain node must not use itself as a hop",
         ),
         (
-            " via: a -> b -> c -> d -> e\n",
+            chain_json("via", &["a", "b", "c", "d", "e"]),
             "nodes[1].hops",
             "chain node allows at most four hops",
         ),
         (
-            " front -> land\n",
+            chain_json("", &["front", "land"]),
             "nodes[1].name",
             "node name must not be empty",
         ),
     ] {
-        let diagnostics = parse(nodes).expect_err(nodes);
+        let diagnostics = parse(vec![entry.clone()]).expect_err(&entry.to_string());
         assert!(
             diagnostics.iter().any(|diagnostic| diagnostic.terminal
                 && diagnostic.setting.to_string() == setting
                 && diagnostic.message == message),
-            "{nodes:?}: {diagnostics:?}"
+            "{entry}: {diagnostics:?}"
         );
     }
 }
@@ -171,31 +155,44 @@ fn checked_constructor_refuses_invalid_hops() {
 
 #[test]
 fn identity_follows_physical_contents_and_hop_order() {
-    let assemble = |source: String| {
-        parse(&source)
+    let assemble = |nodes: Vec<serde_json::Value>| {
+        parse(nodes)
             .unwrap()
             .0
             .assemble(resolve_group_filters)
             .unwrap()
     };
-    let original = assemble(format!(
-        " front: '{SOCKS}'\n land: '{TROJAN}'\n via: front -> land"
-    ));
-    let renamed_hop = assemble(format!(
-        " via: 'front|new' -> land\n land: '{TROJAN}'\n 'front|new': '{SOCKS}'"
-    ));
-    let renamed_chain = assemble(format!(
-        " front: '{SOCKS}'\n land: '{TROJAN}'\n renamed: front -> land"
-    ));
-    let reversed = assemble(format!(
-        " front: '{SOCKS}'\n land: '{TROJAN}'\n via: land -> front"
-    ));
-    let replaced = assemble(format!(
-        " front: '{SOCKS}'\n land: 'trojan://different@trojan.example:443'\n via: front -> land"
-    ));
-    let extended = assemble(format!(
-        " front: '{SOCKS}'\n mid: '{SS}'\n land: '{TROJAN}'\n via: front -> mid -> land"
-    ));
+    let original = assemble(vec![
+        link_json("front", SOCKS),
+        link_json("land", TROJAN),
+        chain_json("via", &["front", "land"]),
+    ]);
+    let renamed_hop = assemble(vec![
+        chain_json("via", &["front|new", "land"]),
+        link_json("land", TROJAN),
+        link_json("front|new", SOCKS),
+    ]);
+    let renamed_chain = assemble(vec![
+        link_json("front", SOCKS),
+        link_json("land", TROJAN),
+        chain_json("renamed", &["front", "land"]),
+    ]);
+    let reversed = assemble(vec![
+        link_json("front", SOCKS),
+        link_json("land", TROJAN),
+        chain_json("via", &["land", "front"]),
+    ]);
+    let replaced = assemble(vec![
+        link_json("front", SOCKS),
+        link_json("land", "trojan://different@trojan.example:443"),
+        chain_json("via", &["front", "land"]),
+    ]);
+    let extended = assemble(vec![
+        link_json("front", SOCKS),
+        link_json("mid", SS),
+        link_json("land", TROJAN),
+        chain_json("via", &["front", "mid", "land"]),
+    ]);
 
     let base = chain(&original, "via");
     assert!(!base.id.is_nil());
@@ -240,9 +237,11 @@ fn structured_formats_round_trip_hops() {
 
 #[test]
 fn structured_explicit_member_follows_the_rebound_chain_in_each_format() {
-    let (mut source, _) = parse(&format!(
-        " via: front -> land\n front: '{SOCKS}'\n land: '{TROJAN}'"
-    ))
+    let (mut source, _) = parse(vec![
+        chain_json("via", &["front", "land"]),
+        link_json("front", SOCKS),
+        link_json("land", TROJAN),
+    ])
     .unwrap();
     // Normalization must keep the two distinct source aliases distinct.
     let stored_chain = source.nodes[1].id;
@@ -282,9 +281,11 @@ fn structured_explicit_member_follows_the_rebound_chain_in_each_format() {
 
 #[test]
 fn structured_ambiguous_chain_alias_rejects_explicit_membership() {
-    let (mut source, _) = parse(&format!(
-        " via: front -> land\n front: '{SOCKS}'\n land: '{TROJAN}'"
-    ))
+    let (mut source, _) = parse(vec![
+        chain_json("via", &["front", "land"]),
+        link_json("front", SOCKS),
+        link_json("land", TROJAN),
+    ])
     .unwrap();
     let alias = source.nodes[1].id;
     source.nodes[0].id = alias;
@@ -320,7 +321,7 @@ mod assembled {
     const HY2: &str = "hysteria2://auth@hy2.example:443";
     const VISION: &str = "vless://00000000-0000-4000-8000-000000000001@vless.example:443?security=tls&flow=xtls-rprx-vision";
 
-    fn rejection(nodes: &str) -> DetailedDiagnostic {
+    fn rejection(nodes: Vec<serde_json::Value>) -> DetailedDiagnostic {
         let (config, _) = parse(nodes).unwrap();
         *config
             .assemble(resolve_group_filters)
@@ -331,9 +332,12 @@ mod assembled {
     #[test]
     fn valid_chains_pass_with_any_first_hop() {
         for front in [SOCKS, HY2, VISION] {
-            let (config, _) = parse(&format!(
-                " front: '{front}'\n mid: '{SS}'\n land: '{TROJAN}'\n via: front -> mid -> land\n"
-            ))
+            let (config, _) = parse(vec![
+                link_json("front", front),
+                link_json("mid", SS),
+                link_json("land", TROJAN),
+                chain_json("via", &["front", "mid", "land"]),
+            ])
             .unwrap();
             let config = config.assemble(resolve_group_filters).unwrap();
             config.validate_assembled().unwrap();
@@ -342,9 +346,12 @@ mod assembled {
 
     #[test]
     fn hops_resolve_to_node_ids_entry_first() {
-        let (config, _) = parse(&format!(
-            " via: land -> front\n front: '{SOCKS}'\n land: '{TROJAN}'\n back: front -> land\n"
-        ))
+        let (config, _) = parse(vec![
+            chain_json("via", &["land", "front"]),
+            link_json("front", SOCKS),
+            link_json("land", TROJAN),
+            chain_json("back", &["front", "land"]),
+        ])
         .unwrap();
         let config = config.assemble(resolve_group_filters).unwrap();
         let front = chain(&config, "front").id;
@@ -362,9 +369,11 @@ mod assembled {
 
     #[test]
     fn partial_collections_defer_multiple_chains_and_reject_final_duplicates() {
-        let (mut config, _) = parse(&format!(
-            " via: front -> land\n far: land -> front\n front: '{SOCKS}'"
-        ))
+        let (mut config, _) = parse(vec![
+            chain_json("via", &["front", "land"]),
+            chain_json("far", &["land", "front"]),
+            link_json("front", SOCKS),
+        ])
         .unwrap();
         config.validate_detailed().unwrap();
         assert!(chain(&config, "via").id.is_nil() && chain(&config, "far").id.is_nil());
@@ -391,9 +400,11 @@ mod assembled {
 
     #[test]
     fn direct_admission_rejects_stale_bound_and_serialized_hops() {
-        let (partial, _) = parse(&format!(
-            " via: front -> land\n front: '{SOCKS}'\n land: '{TROJAN}'"
-        ))
+        let (partial, _) = parse(vec![
+            chain_json("via", &["front", "land"]),
+            link_json("front", SOCKS),
+            link_json("land", TROJAN),
+        ])
         .unwrap();
         let bound = partial.assemble(resolve_group_filters).unwrap();
         validate_node_collection(&bound.nodes).unwrap();
@@ -417,40 +428,51 @@ mod assembled {
 
     #[test]
     fn missing_hop_is_rejected() {
-        let error = rejection(&format!(" front: '{SOCKS}'\n via: front -> land\n"));
+        let error = rejection(vec![
+            link_json("front", SOCKS),
+            chain_json("via", &["front", "land"]),
+        ]);
         assert_eq!(error.code, "invalid-chain-hop-reference");
         assert_eq!(error.setting.to_string(), "nodes[2].hops[2]");
     }
 
     #[test]
     fn duplicate_hop_name_is_rejected() {
-        let error = rejection(&format!(
-            " front: '{SOCKS}'\n land: '{TROJAN}'\n land: '{SS}'\n via: front -> land\n"
-        ));
+        let error = rejection(vec![
+            link_json("front", SOCKS),
+            link_json("land", TROJAN),
+            link_json("land", SS),
+            chain_json("via", &["front", "land"]),
+        ]);
         assert_eq!(error.code, "ambiguous-chain-hop-reference");
     }
 
     #[test]
     fn builtins_and_chains_cannot_be_hops() {
         for hops in [
-            "direct -> land",
-            "front -> block",
-            "inner -> land",
-            "front -> inner",
+            ["direct", "land"],
+            ["front", "block"],
+            ["inner", "land"],
+            ["front", "inner"],
         ] {
-            let error = rejection(&format!(
-                " front: '{SOCKS}'\n land: '{TROJAN}'\n inner: front -> land\n via: {hops}\n"
-            ));
-            assert_eq!(error.code, "unsupported-chain-hop", "{hops}");
+            let error = rejection(vec![
+                link_json("front", SOCKS),
+                link_json("land", TROJAN),
+                chain_json("inner", &["front", "land"]),
+                chain_json("via", &hops),
+            ]);
+            assert_eq!(error.code, "unsupported-chain-hop", "{hops:?}");
         }
     }
 
     #[test]
     fn later_hops_must_support_tunneled_dial() {
         for exit in [HY2, VISION, "anytls://secret@anytls.example:443"] {
-            let error = rejection(&format!(
-                " front: '{SOCKS}'\n land: '{exit}'\n via: front -> land\n"
-            ));
+            let error = rejection(vec![
+                link_json("front", SOCKS),
+                link_json("land", exit),
+                chain_json("via", &["front", "land"]),
+            ]);
             assert_eq!(error.code, "unsupported-chain-hop", "{exit}");
             assert_eq!(error.setting.to_string(), "nodes[3].hops[2]");
         }
@@ -470,10 +492,19 @@ mod assembled {
                 true,
             ),
         ] {
-            let nodes = format!(" peer: '{link}'\n socks: '{SOCKS}'\n");
-            let (front, _) = parse(&format!("{nodes} via: peer -> socks\n")).unwrap();
+            let (front, _) = parse(vec![
+                link_json("peer", link),
+                link_json("socks", SOCKS),
+                chain_json("via", &["peer", "socks"]),
+            ])
+            .unwrap();
             front.assemble(resolve_group_filters).unwrap();
-            let (exit, _) = parse(&format!("{nodes} via: socks -> peer\n")).unwrap();
+            let (exit, _) = parse(vec![
+                link_json("peer", link),
+                link_json("socks", SOCKS),
+                chain_json("via", &["socks", "peer"]),
+            ])
+            .unwrap();
             let result = exit.assemble(resolve_group_filters);
             if allowed_as_exit {
                 result.unwrap();

@@ -496,10 +496,10 @@ async fn configured_subscription_user_agent_reaches_fetch_request() {
             .await
             .unwrap();
     });
-    let config = honk_config::parser::parse_dae_config(&format!(
-            "subscription {{\nprovider: {{\nurl: 'http://{address}/sub'\nua: 'provider/2.0'\ninterval: 0\ndownload_detour: direct\n}}\n}}"
-        ))
-        .unwrap();
+    let config = honk_config::Config::from_json_str(&format!(
+        r#"{{"subscriptions":[{{"name":"provider","url":"http://{address}/sub","user_agent":"provider/2.0","update_interval":0,"download_detour":"direct"}}]}}"#
+    ))
+    .unwrap();
 
     let nodes = SubscriptionManager::new()
         .unwrap()

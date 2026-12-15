@@ -158,11 +158,7 @@ async fn c20_public_merge_rebuilds_filters_and_prunes_removed_direct_ids() {
         filters: vec!["subtag('provider')".into()],
         ..Default::default()
     });
-    honk_config::parser::resolve_group_filters(
-        &mut config.groups,
-        &config.nodes,
-        &config.subscriptions,
-    );
+    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
     let cp = control_plane(config);
 
     let replacement = canonical_socks5("provider-new", "192.0.2.11", 1080, Some(subscription_id));
@@ -302,11 +298,7 @@ async fn c20_startup_post_prepare_rejects_stale_node_identity() {
     let _supervisor = SubscriptionSupervisor::prepare(&mut config, None, Vec::new())
         .await
         .expect("post-prepare fixture");
-    honk_config::parser::resolve_group_filters(
-        &mut config.groups,
-        &config.nodes,
-        &config.subscriptions,
-    );
+    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
 
     let result = ControlPlane::new(
         config,

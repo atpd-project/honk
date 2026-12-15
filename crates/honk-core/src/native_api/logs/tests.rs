@@ -265,10 +265,10 @@ async fn actual_tracing_http_stream_withholds_untrusted_nested_messages_and_path
     tracing::dispatcher::with_default(&dispatch, || {
         tracing::error!(target: "honk_core::control::runtime",
             message = "Standalone DNS listener started", tcp = true, udp = false,
-            password = "secret-credential", private_path = "/home/private/config.dae",
+            password = "secret-credential", private_path = "/home/private/config.json",
             nested = ?Unformattable, error = %Unformattable);
         tracing::warn!(target: "honk_core::control::runtime", nested = ?Unformattable,
-            "token={} path={} nested={:?}", "secret-credential", "/home/private/config.dae", Unformattable);
+            "token={} path={} nested={:?}", "secret-credential", "/home/private/config.json", Unformattable);
         tracing::warn!(target: "foreign", message = "Standalone DNS listener started");
     });
     while received.matches("event: log\n").count() < 3 || !received.ends_with("\n\n") {

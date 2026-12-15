@@ -4,7 +4,7 @@ use super::support::{
 use crate::control::{
     ControlPlane, drain::DrainTracker, probers::UdpDnsProbeTarget, reload::sync_health_check_nodes,
 };
-use honk_config::{Config, node::Node, parser::parse_dae_config, types::NodeProtocol};
+use honk_config::{Config, node::Node, types::NodeProtocol};
 use honk_outbound::alive::{
     AliveDialerSet, HttpProbeOutcome, HttpProbeResult, HttpProber, IpVersion, ProbeDomain,
     UdpProber,
@@ -594,12 +594,20 @@ async fn udp_dns_resolution_and_transport_share_one_deadline() {
 }
 
 fn dae_urltest_config(tolerance_ms: u64) -> Config {
-    parse_dae_config(&format!(
-        "global {{\n    nfqueue_enable: false\n    check_tolerance: {tolerance_ms}ms\n}}\n\
-         node {{\n    a: 'socks5://127.0.0.1:1080'\n    b: 'socks5://127.0.0.1:1081'\n}}\n\
-         group {{\n    url {{\n        filter: name('a')\n        filter: name('b')\n        policy: urltest\n    }}\n}}\n"
-    ))
-    .expect("valid dae URLTest fixture")
+    let raw = serde_json::json!({
+        "global": { "nfqueue_enable": false, "check_tolerance_ms": tolerance_ms },
+        "nodes": [
+            { "name": "a", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 },
+            { "name": "b", "protocol": "socks5", "address": "127.0.0.1", "port": 1081 }
+        ],
+        "groups": [
+            { "name": "url", "filters": ["name('a')", "name('b')"], "policy": "urltest" }
+        ]
+    })
+    .to_string();
+    let mut cfg = Config::from_json_str(&raw).expect("valid JSON URLTest fixture");
+    honk_config::resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+    cfg
 }
 
 #[tokio::test]

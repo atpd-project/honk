@@ -267,7 +267,7 @@ impl ControlPlane {
         {
             match &diagnostic_update {
                 DiagnosticUpdate::Rebase { .. } => {
-                    new_config = new_config.assemble(honk_config::parser::resolve_group_filters)?;
+                    new_config = new_config.assemble(honk_config::resolve_group_filters)?;
                 }
                 DiagnosticUpdate::Replace(_)
                     if new_config
@@ -275,8 +275,7 @@ impl ControlPlane {
                         .iter()
                         .any(|node| node.chain_hops().is_some()) =>
                 {
-                    new_config =
-                        new_config.assemble(honk_config::parser::resolve_programmatic_groups)?;
+                    new_config = new_config.assemble(honk_config::resolve_programmatic_groups)?;
                 }
                 DiagnosticUpdate::Replace(_)
                 | DiagnosticUpdate::Preserve

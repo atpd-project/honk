@@ -1,7 +1,6 @@
 mod diagnostics;
 mod overlong;
 mod seed;
-pub(crate) use seed::CONFIG_FIELDS;
 pub use seed::ConfigSeed;
 use seed::RawConfigSeed;
 
@@ -839,26 +838,26 @@ impl Config {
         finish_attempt(result, diagnostics)
     }
 
-    /// Load a bounded dae candidate, retaining the exact consumed source bytes.
+    /// Load a bounded JSON candidate, retaining the exact consumed source bytes.
     /// Overlay paths must already be authorized by the caller.
-    pub fn from_dae_file_with_sources(
+    pub fn from_json_file_with_sources(
         path: &std::path::Path,
         overlay: &std::collections::HashMap<std::path::PathBuf, std::sync::Arc<str>>,
-        limits: crate::parser::SourceLimits,
+        limits: crate::sources::SourceLimits,
         diagnostics: &mut Vec<DetailedDiagnostic>,
-    ) -> Result<crate::parser::LoadedConfig, DetailedConfigError> {
-        crate::parser::load_dae_sources(path, overlay, limits, diagnostics)
+    ) -> Result<crate::sources::LoadedConfig, DetailedConfigError> {
+        crate::sources::load_json_sources(path, overlay, limits, diagnostics)
     }
 
-    /// Load a dae tree held entirely in memory; see
-    /// [`load_dae_sources_in_memory`](crate::parser::load_dae_sources_in_memory).
-    pub fn from_dae_sources_in_memory(
+    /// Load a JSON config tree held entirely in memory; see
+    /// [`load_json_sources_in_memory`](crate::sources::load_json_sources_in_memory).
+    pub fn from_json_sources_in_memory(
         path: &std::path::Path,
         sources: &std::collections::HashMap<std::path::PathBuf, std::sync::Arc<str>>,
-        limits: crate::parser::SourceLimits,
+        limits: crate::sources::SourceLimits,
         diagnostics: &mut Vec<DetailedDiagnostic>,
-    ) -> Result<crate::parser::LoadedConfig, DetailedConfigError> {
-        crate::parser::load_dae_sources_in_memory(path, sources, limits, diagnostics)
+    ) -> Result<crate::sources::LoadedConfig, DetailedConfigError> {
+        crate::sources::load_json_sources_in_memory(path, sources, limits, diagnostics)
     }
 
     fn load_file_attempt(
@@ -873,49 +872,38 @@ impl Config {
             .extension()
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase);
+        if ext.as_deref() == Some("dae") {
+            return Err(DetailedConfigError::new(
+                ErrorCategory::Parse,
+                "unsupported-config-format",
+                source,
+                SettingPath::new("config"),
+                "legacy .dae configuration format was removed; use JSON configuration",
+            ));
+        }
         let start = diagnostics.len();
         let formats: &[ConfigFormat] = match ext.as_deref() {
-            Some("json") => &[ConfigFormat::Json, ConfigFormat::Toml, ConfigFormat::Yaml],
             Some("yaml" | "yml") => &[ConfigFormat::Yaml, ConfigFormat::Toml, ConfigFormat::Json],
             Some("toml") => &[ConfigFormat::Toml, ConfigFormat::Yaml, ConfigFormat::Json],
-            _ => {
-                let mut semantic = false;
-                let result = crate::parser::parse_dae_config_file_attempt(
-                    path,
-                    Some(content.clone()),
-                    diagnostics,
-                    &mut semantic,
-                );
-                match result {
-                    Ok(config) => return Ok(config),
-                    Err(error) => {
-                        let stop = matches!(
-                            error.category,
-                            ErrorCategory::Include | ErrorCategory::UnsupportedPolicy
-                        );
-                        let mut error = error;
-                        // File-mode legacy callers historically received the last Parse error.
-                        if !stop && semantic {
-                            error.category = ErrorCategory::Parse;
-                        }
-                        if stop || semantic {
-                            return Err(error);
-                        }
-                        let mut diagnostic = *error.diagnostic;
-                        diagnostic.terminal = false;
-                        diagnostics.push(diagnostic);
-                    }
-                }
-                &[ConfigFormat::Toml, ConfigFormat::Yaml, ConfigFormat::Json]
-            }
+            _ => &[ConfigFormat::Json, ConfigFormat::Toml, ConfigFormat::Yaml],
         };
         for (index, format) in formats.iter().enumerate() {
             let attempt_start = diagnostics.len();
             let source = DiagnosticSources::new(Some(path.into())).root();
-            match parse_structured(&content, *format, diagnostics, source.clone()) {
+            let parsed = if matches!(format, ConfigFormat::Json) {
+                parse_json_str_detailed(&content, diagnostics, source.clone())
+            } else {
+                parse_structured(&content, *format, diagnostics, source.clone())
+            };
+            match parsed {
                 Ok(mut config) => {
                     diagnostics.drain(start..attempt_start);
                     config.derive_physical_node_ids(&source)?;
+                    crate::group_filter::resolve_programmatic_groups(
+                        &mut config.groups,
+                        &config.nodes,
+                        &config.subscriptions,
+                    );
                     return Ok(config);
                 }
                 Err(error) => {
@@ -957,15 +945,14 @@ impl Config {
         let content = match ext.as_deref() {
             Some("dae") => {
                 return Err(crate::ConfigError::Serialization(
-                    "refusing to rewrite .dae configuration: source formatting, comments, and includes cannot be preserved; edit the dae source directly or use .toml/.yaml/.json"
-                        .into(),
+                    "legacy .dae configuration format was removed; use .json".into(),
                 ));
             }
-            Some("json") => self.to_json_string()?,
             Some("yaml") | Some("yml") => serde_yaml::to_string(self)
                 .map_err(|e| crate::ConfigError::Serialization(e.to_string()))?,
-            _ => toml::to_string_pretty(self)
+            Some("toml") => toml::to_string_pretty(self)
                 .map_err(|e| crate::ConfigError::Serialization(e.to_string()))?,
+            _ => self.to_json_string()?,
         };
         std::fs::write(path, content)?;
         Ok(())
@@ -977,7 +964,7 @@ impl Config {
             .map_err(|e| crate::ConfigError::Serialization(e.to_string()))
     }
 
-    /// Parse a configuration from a JSON string.
+    /// Parse a configuration from a JSON string (canonical honk JSON or sing-box JSON).
     pub fn from_json_str(s: &str) -> Result<Self, crate::ConfigError> {
         let mut diagnostics = Vec::new();
         let result = Self::from_json_str_with_detailed_diagnostics(s, &mut diagnostics);
@@ -990,17 +977,26 @@ impl Config {
         diagnostics: &mut Vec<DetailedDiagnostic>,
     ) -> Result<Self, DetailedConfigError> {
         let source = DiagnosticSources::new(None).root();
-        let result = parse_structured(s, ConfigFormat::Json, diagnostics, source.clone()).and_then(
-            |mut config| {
+        let result =
+            parse_json_str_detailed(s, diagnostics, source.clone()).and_then(|mut config| {
                 config.derive_physical_node_ids(&source)?;
+                crate::group_filter::resolve_programmatic_groups(
+                    &mut config.groups,
+                    &config.nodes,
+                    &config.subscriptions,
+                );
                 Ok(config)
-            },
-        );
+            });
         finish_attempt(result, diagnostics)
     }
 
     /// Keep structured chain IDs as membership aliases until their hops bind.
     fn derive_physical_node_ids(&mut self, source: &SourceRef) -> Result<(), DetailedConfigError> {
+        for group in &mut self.groups {
+            if group.policy == crate::group::GroupPolicy::URLTest && !group.own.tolerance {
+                group.tolerance = self.global.check_tolerance_ms;
+            }
+        }
         for ts in &mut self.tailscales {
             ts.id = ts.derived_id();
         }
@@ -1927,6 +1923,83 @@ fn parse_structured(
     Ok(config)
 }
 
+pub(crate) fn parse_json_str_detailed(
+    content: &str,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: SourceRef,
+) -> Result<Config, DetailedConfigError> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(content)
+        && crate::sing_box_json::is_sing_box_root(&value)
+    {
+        return parse_json_value_detailed(value, diagnostics, source);
+    }
+    parse_structured(content, ConfigFormat::Json, diagnostics, source)
+}
+
+pub(crate) fn parse_json_value_detailed(
+    value: serde_json::Value,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: SourceRef,
+) -> Result<Config, DetailedConfigError> {
+    let value = if crate::sing_box_json::is_sing_box_root(&value) {
+        crate::sing_box_json::translate_root(value).map_err(|msg| {
+            DetailedConfigError::new(
+                ErrorCategory::Parse,
+                "invalid-sing-box-json",
+                source.clone(),
+                SettingPath::new("config"),
+                msg,
+            )
+        })?
+    } else {
+        value
+    };
+    let canonical_present = value
+        .get("global")
+        .and_then(|g| g.as_object())
+        .is_some_and(|g| g.contains_key("nfqueue_enable"));
+    let diagnostic_start = diagnostics.len();
+    let mut track = Track::new();
+    let seed = RawConfigSeed {
+        diagnostics,
+        source: source.clone(),
+    };
+    let mut config = seed
+        .deserialize(PathDeserializer::new(&value, &mut track))
+        .map_err(|error| {
+            if let Some(index) = diagnostics[diagnostic_start..]
+                .iter()
+                .position(|diagnostic| {
+                    diagnostic.terminal && diagnostic.severity == crate::diagnostic::Severity::Error
+                })
+            {
+                return DetailedConfigError {
+                    category: ErrorCategory::Validation,
+                    diagnostic: Box::new(diagnostics.remove(diagnostic_start + index)),
+                };
+            }
+            let location = DecodeLocation {
+                line: None,
+                byte_column: None,
+                span: None,
+                reason: Some(safe_json_reason(&error)),
+            };
+            structured_decode_error(source.clone(), track.path(), location)
+        })?;
+    config.apply_legacy_nfqueue(canonical_present);
+    config.derive_physical_node_ids(&source)?;
+    crate::group_filter::resolve_programmatic_groups(
+        &mut config.groups,
+        &config.nodes,
+        &config.subscriptions,
+    );
+    Ok(config)
+}
+
+pub(crate) fn safe_json_reason_pub(error: &serde_json::Error) -> &'static str {
+    safe_json_reason(error)
+}
+
 fn safe_json_reason(error: &serde_json::Error) -> &'static str {
     // Decoder prose is transient. Only these schema-defined reasons may escape.
     let text = error.to_string();
@@ -2650,5 +2723,40 @@ mod builtin_nodes_tests {
         assert!(many_ips.validate_detailed().is_err());
         many_ips.global.vpn_server_ip.pop();
         assert!(many_ips.validate_detailed().is_ok());
+    }
+
+    #[test]
+    fn nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent() {
+        let default_cfg = Config::from_json_str("{}").expect("empty config parses");
+        assert_eq!(
+            default_cfg.global.nfqueue_enable,
+            !cfg!(target_os = "android")
+        );
+
+        let explicit_on = Config::from_json_str(r#"{"global":{"nfqueue_enable":true}}"#)
+            .expect("explicit true parses");
+        assert!(explicit_on.global.nfqueue_enable);
+
+        let explicit_off = Config::from_json_str(r#"{"global":{"nfqueue_enable":false}}"#)
+            .expect("explicit false parses");
+        assert!(!explicit_off.global.nfqueue_enable);
+
+        let mut legacy_diags = Vec::new();
+        let legacy_on = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"udp_nfqueue":{"enabled":true}}}"#,
+            &mut legacy_diags,
+        )
+        .expect("legacy udp_nfqueue parses");
+        assert!(legacy_on.global.nfqueue_enable);
+        assert!(
+            !legacy_diags.is_empty(),
+            "legacy udp_nfqueue must emit a warning"
+        );
+
+        let canonical_wins = Config::from_json_str(
+            r#"{"global":{"nfqueue_enable":false},"experimental":{"udp_nfqueue":{"enabled":true}}}"#,
+        )
+        .expect("canonical + legacy parses");
+        assert!(!canonical_wins.global.nfqueue_enable);
     }
 }

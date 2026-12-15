@@ -666,16 +666,27 @@ async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_che
     config.global.bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
     config.global.udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
-    let dns = honk_config::parser::parse_dae_config(
-        "dns {
-            routing {
-                request {
-                    subtag(Original) -> original
-                    subtag(Target) -> target
-                    fallback: ordinary
+    let dns = Config::from_json_str(
+        &serde_json::json!({
+            "dns": {
+                "routing": {
+                    "request": {
+                        "rules": [
+                            {
+                                "conditions": [{"type": "subtag", "tags": [{"exact": "Original"}]}],
+                                "action": {"upstream": "original"}
+                            },
+                            {
+                                "conditions": [{"type": "subtag", "tags": [{"exact": "Target"}]}],
+                                "action": {"upstream": "target"}
+                            }
+                        ],
+                        "fallback": {"upstream": "ordinary"}
+                    }
                 }
             }
-        }",
+        })
+        .to_string(),
     )
     .unwrap()
     .dns;

@@ -14,8 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use honk_config::Config;
 use honk_config::diagnostic::{DetailedDiagnostic, DiagnosticSources, SettingPath};
 use honk_config::error::{DetailedConfigError, ErrorCategory};
-use honk_config::parser::source_edit::{inline_sources, restore_listener_secrets};
-use honk_config::parser::{LoadedConfig, SourceLimits, SourceSnapshot};
+use honk_config::json_edit::{inline_sources, restore_listener_secrets};
+use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -337,7 +337,7 @@ impl DbStore {
         secrets: &StoredSecrets,
         diagnostics: &mut Vec<DetailedDiagnostic>,
     ) -> Result<LoadedConfig, DetailedConfigError> {
-        let mut loaded = Config::from_dae_sources_in_memory(
+        let mut loaded = Config::from_json_sources_in_memory(
             &self.entry,
             sources,
             SourceLimits::DEFAULT,
@@ -638,7 +638,7 @@ pub(crate) fn export(data_dir: &Path, with_secrets: bool) -> Result<String, Stor
         .into_iter()
         .map(|source| (root.join(source.name), Arc::from(source.content)))
         .collect();
-    let loaded = Config::from_dae_sources_in_memory(
+    let loaded = Config::from_json_sources_in_memory(
         &entry,
         &sources,
         SourceLimits::DEFAULT,
@@ -867,7 +867,7 @@ fn valid_name(name: &Path) -> Result<(), StoreError> {
         || name
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
-        || name.extension().and_then(|value| value.to_str()) != Some("dae")
+        || name.extension().and_then(|value| value.to_str()) != Some("json")
     {
         return Err(StoreError::Invalid);
     }

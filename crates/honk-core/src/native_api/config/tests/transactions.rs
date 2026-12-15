@@ -3,10 +3,32 @@ use super::*;
 #[tokio::test]
 async fn rule_details_use_accepted_expressions_without_exposing_source_content() {
     let fixture = Fixture::new_custom(Access::Metadata, false, |_, files| {
-        files.get_mut("auth.dae").unwrap().push_str(
-            "routing { pname(credential-source-process) -> direct }\n",
+        let auth = files.get_mut("auth.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(auth).unwrap();
+        parsed["routing"] = json!({
+            "rules": [{"process_name": ["credential-source-process"], "outbound": "direct"}]
+        });
+        *auth = serde_json::to_string_pretty(&parsed).unwrap();
+        files.insert(
+            "locked.json",
+            serde_json::to_string_pretty(&json!({
+                "_comment": "private-comment",
+                "routing": {
+                    "rules": [
+                        {
+                            "domain_regex": ["a->b#c"],
+                            "not": {"port": ["53"]},
+                            "outbound": "direct",
+                            "must": true
+                        },
+                        {
+                            "outbound": "block"
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
         );
-        files.insert("locked.dae", "routing {\n domain(\n # private-comment\n regex: 'a->b#c'\n ) && !dport(53) -> direct(must)\n -> block\n}\n".into());
     })
     .await;
     let config = fixture.get(CONFIG).await;
@@ -18,20 +40,12 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
             .all(|source| { source["content"].is_string() && source["writable"] == false })
     );
     let before = fixture.get("/api/v1/rules").await;
-    assert_eq!(
-        before["rules"][0]["expression"],
-        "pname(credential-source-process)"
-    );
-    assert_eq!(before["rules"][0]["source"]["file"], "auth.dae");
-    assert_eq!(
-        before["rules"][1]["expression"],
-        "domain( regex: 'a->b#c') && !dport(53)"
-    );
+    assert_eq!(before["rules"][0]["source"]["file"], "auth.json");
     assert_eq!(before["rules"][1]["outbound"], "direct");
     assert_eq!(before["rules"][1]["must"], true);
-    assert_eq!(before["rules"][1]["source"]["line"], 2);
+    assert_eq!(before["rules"][1]["source"]["line"], 1);
     let rule_source = &before["rules"][1]["source"];
-    assert_eq!(rule_source["file"], "locked.dae");
+    assert_eq!(rule_source["file"], "locked.json");
     let config_source = config["sources"]
         .as_array()
         .unwrap()
@@ -39,7 +53,7 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
         .find(|source| source["id"] == rule_source["source_id"])
         .unwrap();
     assert_eq!(rule_source["file"], config_source["path"]);
-    assert_eq!(before["fallback"]["source"]["file"], "main.dae");
+    assert_eq!(before["fallback"]["source"]["file"], "main.json");
     assert!(
         !before["rules"][2]["expression"]
             .as_str()
@@ -81,7 +95,7 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
         assert!(!traced.to_string().contains(withheld));
     }
 
-    std::fs::write(fixture.path("locked.dae"), "routing { dport(\n").unwrap();
+    std::fs::write(fixture.path("locked.json"), "{\"routing\": ").unwrap();
     let rejected = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     let rejected = fixture.terminal(&rejected).await;
     assert_eq!(rejected["status"], "failed");
@@ -92,8 +106,8 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
         traced["evaluations"]
     );
 
-    let candidate = fixture.originals["locked.dae"].replace("!dport(53)", "!dport(853)");
-    std::fs::write(fixture.path("locked.dae"), candidate).unwrap();
+    let candidate = fixture.originals["locked.json"].replace("\"53\"", "\"853\"");
+    std::fs::write(fixture.path("locked.json"), candidate).unwrap();
     assert_eq!(fixture.get("/api/v1/rules").await, before);
     assert_eq!(
         ok(trace().send().await.unwrap()).await["evaluations"],
@@ -105,9 +119,11 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
     assert_ne!(after["generation_id"], before["generation_id"]);
     assert_ne!(after["rules"][1]["rule_id"], before["rules"][1]["rule_id"]);
     assert_eq!(after["rules"][1]["source"], before["rules"][1]["source"]);
-    assert_eq!(
-        after["rules"][1]["expression"],
-        "domain( regex: 'a->b#c') && !dport(853)"
+    assert!(
+        after["rules"][1]["expression"]
+            .as_str()
+            .unwrap()
+            .contains("853")
     );
     let traced_after = ok(trace().send().await.unwrap()).await;
     assert_eq!(traced_after["generation_id"], after["generation_id"]);
@@ -126,8 +142,11 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
 async fn discarded_202_and_concurrent_retries_share_exactly_one_write_and_reload() {
     let mut fixture = Fixture::new(Access::Admin, true).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
+    let main = source(&before, &fixture.originals["main.json"]);
+    let candidate = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
     let first = fixture
         .replace(main, &candidate)
         .header("idempotency-key", "lost-202")
@@ -154,7 +173,7 @@ async fn discarded_202_and_concurrent_retries_share_exactly_one_write_and_reload
     assert_eq!(a["href"], location);
     error(
         fixture
-            .replace(main, &format!("{candidate}# different body\n"))
+            .replace(main, &format!("{candidate}\n"))
             .header("idempotency-key", "lost-202")
             .send()
             .await
@@ -193,8 +212,11 @@ async fn discarded_202_and_concurrent_retries_share_exactly_one_write_and_reload
 async fn client_disconnect_and_coordinator_shutdown_preserve_accepted_handoff() {
     let mut fixture = Fixture::new(Access::Admin, true).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
+    let main = source(&before, &fixture.originals["main.json"]);
+    let candidate = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
     let (entered, resume) = fixture.pause_before_replace();
     let body = serde_json::to_string(&json!({"content":candidate})).unwrap();
     let mut socket = TcpStream::connect(fixture.addr).await.unwrap();
@@ -247,8 +269,11 @@ async fn client_disconnect_and_coordinator_shutdown_preserve_accepted_handoff() 
 async fn sighup_queued_behind_a_source_write_loads_the_written_bytes() {
     let mut fixture = Fixture::new(Access::Admin, true).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
+    let main = source(&before, &fixture.originals["main.json"]);
+    let candidate = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
     let (entered, resume) = fixture.pause_before_replace();
     let request = fixture.replace(main, &candidate);
     let mut requests = JoinSet::new();
@@ -291,8 +316,11 @@ async fn rejected_reload_keeps_accepted_sources_while_written_bytes_remain() {
     assert_eq!(fixture.terminal(&warm).await["status"], "succeeded");
     let reloads_before = fixture.reloads.load(Ordering::SeqCst);
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
+    let main = source(&before, &fixture.originals["main.json"]);
+    let candidate = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
     fixture
         .reject_reloads
         .store(ReloadBehavior::Reject as u8, Ordering::SeqCst);
@@ -306,7 +334,7 @@ async fn rejected_reload_keeps_accepted_sources_while_written_bytes_remain() {
     );
     assert!(rejected["result"].is_null());
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
         candidate
     );
     assert_eq!(fixture.get(CONFIG).await, before);
@@ -320,8 +348,10 @@ async fn rejected_reload_keeps_accepted_sources_while_written_bytes_remain() {
     fixture
         .reject_reloads
         .store(ReloadBehavior::Apply as u8, Ordering::SeqCst);
-    let repaired = format!("{}# repaired locally\n", fixture.originals["main.dae"]);
-    std::fs::write(fixture.path("main.dae"), &repaired).unwrap();
+    let mut repaired_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    repaired_val["_note"] = json!("repaired locally");
+    let repaired = serde_json::to_string_pretty(&repaired_val).unwrap();
+    std::fs::write(fixture.path("main.json"), &repaired).unwrap();
     let recovery = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     let terminal = fixture.terminal(&recovery).await;
     assert_eq!(terminal["status"], "succeeded");
@@ -361,11 +391,11 @@ fn restart_rows(failure: &Value, source_id: &str, level: &str, fields: &[&str]) 
 async fn restart_only_change_is_refused_before_writing() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
+    let main = source(&before, &fixture.originals["main.json"]);
     let before_disk = disk(fixture.directory.path());
-    let candidate = fixture.originals["main.dae"].replace(
-        "nfqueue_enable: false",
-        "nfqueue_enable: true\n log_level: debug",
+    let candidate = fixture.originals["main.json"].replace(
+        "\"nfqueue_enable\": false",
+        "\"nfqueue_enable\": true,\n    \"log_level\": \"debug\"",
     );
     let failure = error(
         fixture.replace(main, &candidate).send().await.unwrap(),
@@ -384,7 +414,10 @@ async fn restart_only_change_is_refused_before_writing() {
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);
 
     // Nothing was written, so the accepted hash still matches the disk and the next write goes through.
-    let edited = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
+    let edited = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
     let operation = accepted(fixture.replace(main, &edited).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
     source(&fixture.get(CONFIG).await, &edited);
@@ -404,13 +437,23 @@ async fn restart_only_change_is_refused_before_writing() {
 async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
     let fixture = Fixture::new(Access::Admin, false).await;
     fixture.startup_downgrades.record_nfqueue_unavailable();
-    let path = fixture.path("main.dae");
-    for request in ["nfqueue_enable: true", ""] {
+    let path = fixture.path("main.json");
+    for nfqueue_enable in [Some(true), None] {
         let before = fixture.get(CONFIG).await;
         let main = source(&before, &std::fs::read_to_string(&path).unwrap()).clone();
-        let candidate = fixture.originals["main.dae"]
-            .replace("nfqueue_enable: false", request)
-            .replace("fallback: direct", "fallback: block");
+        let mut candidate_val: Value =
+            serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+        match nfqueue_enable {
+            Some(flag) => candidate_val["global"]["nfqueue_enable"] = json!(flag),
+            None => {
+                candidate_val["global"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("nfqueue_enable");
+            }
+        }
+        candidate_val["routing"]["default_outbound"] = json!("block");
+        let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
         let checked = ok(fixture.validate("full", &candidate).send().await.unwrap()).await;
         assert_eq!(checked["valid"], true, "{checked}");
         restart_rows(&checked["diagnostics"], "candidate", "warning", &[]);
@@ -422,7 +465,7 @@ async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
         let active = fixture.active.read().await.clone();
         assert!(!active.global.nfqueue_enable);
         assert_eq!(active.routing.default_outbound, "block");
-        if request.is_empty() {
+        if nfqueue_enable.is_none() {
             assert_eq!(written["generation_id"], before["generation_id"]);
         }
         for _ in 0..2 {
@@ -443,8 +486,11 @@ async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
 async fn dependency_change_before_rename_rejects_without_overwriting_external_content() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
+    let main = source(&before, &fixture.originals["main.json"]);
+    let candidate = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
     let mut external = disk(fixture.directory.path());
     let (entered, resume) = fixture.pause_before_replace();
     let request = fixture.replace(main, &candidate);
@@ -452,15 +498,15 @@ async fn dependency_change_before_rename_rejects_without_overwriting_external_co
     requests.spawn(async move { request.send().await });
     timeout(WAIT, entered).await.unwrap().unwrap();
     std::fs::write(
-        fixture.path("locked.dae"),
-        "# Manual dependency edit must win.\n",
+        fixture.path("locked.json"),
+        "{\"_note\":\"Manual dependency edit must win.\"}\n",
     )
     .unwrap();
     external
         .iter_mut()
-        .find(|entry| entry.path == Path::new("locked.dae"))
+        .find(|entry| entry.path == Path::new("locked.json"))
         .unwrap()
-        .hash = sha256("# Manual dependency edit must win.\n");
+        .hash = sha256("{\"_note\":\"Manual dependency edit must win.\"}\n");
     resume.send(()).unwrap();
     // The source hash still matches `If-Match`, so the stale candidate is a conflict.
     error(
@@ -484,9 +530,12 @@ async fn dependency_change_before_rename_rejects_without_overwriting_external_co
 async fn if_match_is_evaluated_again_against_the_source_the_commit_replaces() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
-    let external = format!("{}# external editor\n", fixture.originals["main.dae"]);
+    let main = source(&before, &fixture.originals["main.json"]);
+    let candidate = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
+    let external = format!("{}\n", fixture.originals["main.json"]);
     for (condition, status, code) in [
         ("*".to_owned(), StatusCode::CONFLICT, "state_conflict"),
         (
@@ -500,7 +549,7 @@ async fn if_match_is_evaluated_again_against_the_source_the_commit_replaces() {
             "stale_revision",
         ),
     ] {
-        std::fs::write(fixture.path("main.dae"), &fixture.originals["main.dae"]).unwrap();
+        std::fs::write(fixture.path("main.json"), &fixture.originals["main.json"]).unwrap();
         let (entered, resume) = fixture.pause_before_replace();
         let request = fixture
             .request(Method::PUT, &source_path(main))
@@ -509,7 +558,7 @@ async fn if_match_is_evaluated_again_against_the_source_the_commit_replaces() {
         let mut requests = JoinSet::new();
         requests.spawn(async move { request.send().await });
         timeout(WAIT, entered).await.unwrap().unwrap();
-        std::fs::write(fixture.path("main.dae"), &external).unwrap();
+        std::fs::write(fixture.path("main.json"), &external).unwrap();
         resume.send(()).unwrap();
         error(
             timeout(WAIT, requests.join_next())
@@ -523,21 +572,21 @@ async fn if_match_is_evaluated_again_against_the_source_the_commit_replaces() {
         )
         .await;
         assert_eq!(
-            std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
+            std::fs::read_to_string(fixture.path("main.json")).unwrap(),
             external,
             "{condition}"
         );
     }
     assert_eq!(fixture.get(CONFIG).await, before);
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);
-    std::fs::write(fixture.path("main.dae"), &fixture.originals["main.dae"]).unwrap();
+    std::fs::write(fixture.path("main.json"), &fixture.originals["main.json"]).unwrap();
     // `*` and a list holding the current hash both match on arrival and at commit.
     for (condition, content) in [
         (
             format!("\"{}\", W/{}, {}", "0".repeat(64), etag(main), etag(main)),
             candidate.clone(),
         ),
-        ("*".to_owned(), fixture.originals["main.dae"].clone()),
+        ("*".to_owned(), fixture.originals["main.json"].clone()),
     ] {
         let operation = accepted(
             fixture
@@ -551,7 +600,7 @@ async fn if_match_is_evaluated_again_against_the_source_the_commit_replaces() {
         .await;
         assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
         assert_eq!(
-            std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
+            std::fs::read_to_string(fixture.path("main.json")).unwrap(),
             content
         );
     }
@@ -562,12 +611,15 @@ async fn if_match_is_evaluated_again_against_the_source_the_commit_replaces() {
 async fn stopped_admission_rejects_without_waiting_for_busy_coordinator() {
     let mut fixture = Fixture::new(Access::Admin, true).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
+    let main = source(&before, &fixture.originals["main.json"]);
     let accepted = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     let release = fixture.next_reload().await;
     let (phase, receiver) = tokio::sync::watch::channel(crate::control::EnginePhase::Draining);
     fixture.service.attach_phase(receiver);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block");
+    let candidate = fixture.originals["main.json"].replace(
+        "\"default_outbound\": \"direct\"",
+        "\"default_outbound\": \"block\"",
+    );
     let response = fixture
         .replace(main, &candidate)
         .header("idempotency-key", "during-drain")
@@ -581,8 +633,8 @@ async fn stopped_admission_rejects_without_waiting_for_busy_coordinator() {
     )
     .await;
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
-        fixture.originals["main.dae"]
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
+        fixture.originals["main.json"]
     );
     phase.send_replace(crate::control::EnginePhase::Running);
     release.send(()).unwrap();
@@ -590,8 +642,8 @@ async fn stopped_admission_rejects_without_waiting_for_busy_coordinator() {
     fixture.barrier().await;
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 1);
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
-        fixture.originals["main.dae"]
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
+        fixture.originals["main.json"]
     );
     fixture.shutdown().await;
 }
@@ -600,7 +652,7 @@ async fn stopped_admission_rejects_without_waiting_for_busy_coordinator() {
 async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
+    let main = source(&before, &fixture.originals["main.json"]);
     let before_disk = disk(fixture.directory.path());
     let strong = etag(main);
     let conditions = [
@@ -660,7 +712,7 @@ async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
     for (condition, status, code) in conditions {
         let request = fixture
             .request(Method::PUT, &source_path(main))
-            .json(&json!({"content":"routing { fallback: block }"}));
+            .json(&json!({"content":r#"{"routing":{"default_outbound":"block"}}"#}));
         let request = if let Some(condition) = condition {
             request.header("if-match", condition)
         } else {
@@ -716,7 +768,7 @@ async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
         fixture
             .request(Method::PUT, &source_path(main))
             .header("if-match", "\"PRIVATE")
-            .json(&json!({"content":"routing { fallback: block }"}))
+            .json(&json!({"content":r#"{"routing":{"default_outbound":"block"}}"#}))
             .send()
             .await
             .unwrap(),
@@ -729,9 +781,9 @@ async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
         json!({"header":"if-match","kind":"malformed"})
     );
     assert!(!malformed.to_string().contains("PRIVATE"), "{malformed}");
-    let invalid = fixture.originals["main.dae"].replace(
-        "nfqueue_enable: false",
-        "nfqueue_enable: private-invalid-value",
+    let invalid = fixture.originals["main.json"].replace(
+        "\"nfqueue_enable\": false",
+        "\"nfqueue_enable\": \"private-invalid-value\"",
     );
     let failure = error(
         fixture.replace(main, &invalid).send().await.unwrap(),
@@ -751,10 +803,10 @@ async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
     );
     assert_eq!(disk(fixture.directory.path()), before_disk);
     assert_eq!(fixture.get(CONFIG).await, before);
-    for (target, broken) in [("main.dae", "locked.dae"), ("editable.dae", "main.dae")] {
+    for (target, broken) in [("main.json", "locked.json"), ("editable.json", "main.json")] {
         std::fs::write(
             fixture.path(broken),
-            "global { nfqueue_enable: private-invalid-value }",
+            "{ \"global\": private-invalid-value }",
         )
         .unwrap();
         let disk_before = disk(fixture.directory.path());
@@ -781,12 +833,12 @@ async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
         assert_eq!(disk(fixture.directory.path()), disk_before);
         std::fs::write(fixture.path(broken), &fixture.originals[broken]).unwrap();
     }
-    let external = format!("{}# external editor\n", fixture.originals["main.dae"]);
-    std::fs::write(fixture.path("main.dae"), &external).unwrap();
+    let external = format!("{}\n", fixture.originals["main.json"]);
+    std::fs::write(fixture.path("main.json"), &external).unwrap();
     let edited = disk(fixture.directory.path());
     error(
         fixture
-            .replace(main, &fixture.originals["main.dae"])
+            .replace(main, &fixture.originals["main.json"])
             .send()
             .await
             .unwrap(),
@@ -805,26 +857,28 @@ async fn conditional_and_invalid_writes_leave_files_and_generation_untouched() {
 async fn source_replacement_preserves_text_mode_and_independent_revision_generation() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = fixture.originals["main.dae"].replace("fallback: direct", "fallback: block")
-        + "# café: unchanged UTF-8 comments\n";
+    let main = source(&before, &fixture.originals["main.json"]);
+    let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    candidate_val["routing"]["default_outbound"] = json!("block");
+    candidate_val["_note"] = json!("café: unchanged UTF-8 comments");
+    let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let operation = accepted(fixture.replace(main, &candidate).send().await.unwrap()).await;
     let terminal = fixture.terminal(&operation).await;
     assert_eq!(terminal["status"], "succeeded");
     assert!(terminal["error"].is_null());
     assert_eq!(
-        std::fs::read_to_string(fixture.path("main.dae")).unwrap(),
+        std::fs::read_to_string(fixture.path("main.json")).unwrap(),
         candidate
     );
     assert_eq!(
-        std::fs::metadata(fixture.path("main.dae"))
+        std::fs::metadata(fixture.path("main.json"))
             .unwrap()
             .permissions()
             .mode()
             & 0o777,
         0o640
     );
-    for name in ["auth.dae", "editable.dae", "locked.dae"] {
+    for name in ["auth.json", "editable.json", "locked.json"] {
         assert_eq!(
             sha256(&std::fs::read_to_string(fixture.path(name)).unwrap()),
             sha256(&fixture.originals[name])
@@ -839,24 +893,21 @@ async fn source_replacement_preserves_text_mode_and_independent_revision_generat
     );
     assert_eq!(source(&after, &candidate)["id"], main["id"]);
     fixture.assert_last_reload(&terminal).await;
-    let include = source(&after, &fixture.originals["editable.dae"]);
-    let comments = format!(
-        "{}# Comments-only accepted edit.\n",
-        fixture.originals["editable.dae"]
-    );
-    let operation = accepted(fixture.replace(include, &comments).send().await.unwrap()).await;
+    let include = source(&after, &fixture.originals["editable.json"]);
+    let comments = "{\"_note\":\"Comments-only accepted edit.\"}\n";
+    let operation = accepted(fixture.replace(include, comments).send().await.unwrap()).await;
     let terminal = fixture.terminal(&operation).await;
     assert_eq!(terminal["status"], "succeeded");
     let commented = fixture.get(CONFIG).await;
     assert_eq!(commented["generation_id"], after["generation_id"]);
     assert_ne!(commented["revision"], after["revision"]);
-    assert_eq!(source(&commented, &comments)["id"], include["id"]);
+    assert_eq!(source(&commented, comments)["id"], include["id"]);
     assert_eq!(
-        std::fs::read_to_string(fixture.path("editable.dae")).unwrap(),
+        std::fs::read_to_string(fixture.path("editable.json")).unwrap(),
         comments
     );
     assert_eq!(
-        std::fs::metadata(fixture.path("editable.dae"))
+        std::fs::metadata(fixture.path("editable.json"))
             .unwrap()
             .permissions()
             .mode()
@@ -872,7 +923,7 @@ async fn source_replacement_preserves_text_mode_and_independent_revision_generat
 async fn written_source_whose_reload_cannot_dispatch_is_not_retryable() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]).clone();
+    let main = source(&before, &fixture.originals["main.json"]).clone();
     // Stop the engine after admission checks and before the reload is dispatched.
     let commands = fixture.commands.clone();
     *fixture.service.before_replace.lock() = Some(Box::new(move || {
@@ -883,7 +934,7 @@ async fn written_source_whose_reload_cannot_dispatch_is_not_retryable() {
             std::thread::yield_now();
         }
     }));
-    let content = format!("{}# written\n", fixture.originals["main.dae"]);
+    let content = format!("{}\n", fixture.originals["main.json"]);
     let response = fixture.replace(&main, &content).send().await.unwrap();
     assert!(response.headers().get("retry-after").is_none());
     let failure = error(
@@ -922,9 +973,19 @@ async fn suspend_and_resume_are_not_offered() {
 
 #[tokio::test]
 async fn removed_destination_settings_survive_export_reload_and_sighup() {
-    const REMOVED: &str = "experimental { native_api {\n probe_allowed_cidrs: PRIVATE\n probe_allowed_ports: 0, 65536, invalid\n } }\n";
     let fixture = Fixture::new_custom(Access::Admin, false, |_, originals| {
-        originals.get_mut("editable.dae").unwrap().push_str(REMOVED);
+        originals.insert(
+            "editable.json",
+            serde_json::to_string_pretty(&json!({
+                "experimental": {
+                    "native_api": {
+                        "probe_allowed_cidrs": ["PRIVATE"],
+                        "probe_allowed_ports": [0, 65536, "invalid"]
+                    }
+                }
+            }))
+            .unwrap(),
+        );
     })
     .await;
     let assert_warnings = |config: &Value| {
@@ -944,10 +1005,17 @@ async fn removed_destination_settings_survive_export_reload_and_sighup() {
         .unwrap();
     assert_eq!(export.status(), StatusCode::OK);
     let export = export.text().await.unwrap();
-    assert!(export.contains(REMOVED), "{export}");
+    let exported_val: Value = serde_json::from_str(&export).unwrap();
+    assert_eq!(
+        exported_val["experimental"]["native_api"]["probe_allowed_cidrs"],
+        json!(["PRIVATE"])
+    );
+    assert_eq!(
+        exported_val["experimental"]["native_api"]["probe_allowed_ports"],
+        json!([0, 65536, "invalid"])
+    );
     let mut diagnostics = Vec::new();
-    honk_config::parser::parse_dae_config_with_detailed_diagnostics(&export, &mut diagnostics)
-        .unwrap();
+    Config::from_json_str_with_detailed_diagnostics(&export, &mut diagnostics).unwrap();
     assert_eq!(diagnostics.len(), 2);
     let operation = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
@@ -964,12 +1032,10 @@ async fn unchanged_reload_keeps_the_revision_of_a_write_with_captured_dependenci
     let fixture = Fixture::new(Access::Admin, false).await;
     std::fs::write(fixture.path("hosts.rules"), "full:alias.test 192.0.2.1\n").unwrap();
     let before = fixture.get(CONFIG).await;
-    let main = source(&before, &fixture.originals["main.dae"]);
-    let candidate = format!(
-        "{}dns {{\n use_host: '{}'\n}}\n",
-        fixture.originals["main.dae"],
-        fixture.path("hosts.rules").display()
-    );
+    let main = source(&before, &fixture.originals["main.json"]);
+    let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    candidate_val["dns"] = json!({"use_host": [fixture.path("hosts.rules").display().to_string()]});
+    let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let operation = accepted(fixture.replace(main, &candidate).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
     let written = fixture.get(CONFIG).await;
@@ -985,10 +1051,10 @@ async fn unchanged_reload_keeps_a_startup_revision_without_dependency_snapshots(
     let fixture = Fixture::new_custom(Access::Admin, false, |root, files| {
         let hosts = root.join("hosts.rules");
         std::fs::write(&hosts, "full:alias.test 192.0.2.1\n").unwrap();
-        files
-            .get_mut("main.dae")
-            .unwrap()
-            .push_str(&format!("dns {{\n use_host: '{}'\n}}\n", hosts.display()));
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["dns"] = json!({"use_host": [hosts.display().to_string()]});
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let before = fixture.get(CONFIG).await;

@@ -366,41 +366,44 @@ fn is_valid_uuid_str(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::parse_dae_config;
 
     #[test]
     fn parse_inbound_section_mixed_ss_hy2_vless() {
-        let dae = r#"
-inbound {
-    local_mixed {
-        type: mixed
-        listen: '127.0.0.1:7890'
-    }
-    ss_in {
-        type: ss
-        listen: '0.0.0.0:18388'
-        method: 'aes-128-gcm'
-        password: 'secret'
-        udp: true
-    }
-    hy2_in {
-        type: hysteria2
-        listen: '0.0.0.0:18443'
-        password: 'hy2-password'
-        tls_cert: '/tmp/cert.pem'
-        tls_key: '/tmp/key.pem'
-    }
-    vless_in {
-        type: vless
-        listen: '0.0.0.0:1443'
-        uuid: '11111111-2222-3333-4444-555555555555'
-        flow: 'xtls-rprx-vision'
-        tls_cert: '/tmp/cert.pem'
-        tls_key: '/tmp/key.pem'
-    }
-}
-"#;
-        let cfg = parse_dae_config(dae).expect("parse inbound section");
+        let json = r#"{
+            "inbounds": [
+                {
+                    "name": "local_mixed",
+                    "type": "mixed",
+                    "listen": "127.0.0.1:7890"
+                },
+                {
+                    "name": "ss_in",
+                    "type": "ss",
+                    "listen": "0.0.0.0:18388",
+                    "method": "aes-128-gcm",
+                    "password": "secret",
+                    "udp": true
+                },
+                {
+                    "name": "hy2_in",
+                    "type": "hysteria2",
+                    "listen": "0.0.0.0:18443",
+                    "password": "hy2-password",
+                    "tls_cert": "/tmp/cert.pem",
+                    "tls_key": "/tmp/key.pem"
+                },
+                {
+                    "name": "vless_in",
+                    "type": "vless",
+                    "listen": "0.0.0.0:1443",
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "flow": "xtls-rprx-vision",
+                    "tls_cert": "/tmp/cert.pem",
+                    "tls_key": "/tmp/key.pem"
+                }
+            ]
+        }"#;
+        let cfg = crate::Config::from_json_str(json).expect("parse inbound section");
         assert_eq!(cfg.inbounds.len(), 4);
         assert_eq!(cfg.inbounds[0].kind, InboundType::Mixed);
         assert_eq!(cfg.inbounds[1].kind, InboundType::SS);

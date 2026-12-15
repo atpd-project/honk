@@ -307,15 +307,24 @@ fn dns_rewrite_is_validated_without_replacing_original_output() {
 
 #[test]
 fn oversized_dictionary_reports_only_executed_evidence_loss() {
-    let mut source = String::from("routing {\n");
-    // Three conditions amortize retained row capacity without raising the dictionary budget.
-    for port in 1000..1065 {
-        source.push_str(&format!(
-            "dport({port}) && sport(40000) && l4proto(udp) -> direct(must)\n"
-        ));
-    }
-    source.push_str("fallback: block\n}\n");
-    let config = honk_config::parser::parse_dae_config(&source).unwrap();
+    let rules: Vec<_> = (1000..1065)
+        .map(|port| {
+            serde_json::json!({
+                "port": [port.to_string()],
+                "source_port": ["40000"],
+                "protocol": ["udp"],
+                "outbound": "direct",
+                "must": true,
+            })
+        })
+        .collect();
+    let config = honk_config::Config::from_json_str(
+        &serde_json::json!({
+            "routing": { "rules": rules, "default_outbound": "block" }
+        })
+        .to_string(),
+    )
+    .unwrap();
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let mut plan = RoutingPushPlan::compile(
         &router,
@@ -389,9 +398,15 @@ fn cached_unicode_source_truncation_remains_a_visible_flow_gap() {
     use std::sync::Arc;
 
     let name = format!("{}\u{1f600}", "x".repeat(503));
-    let config = honk_config::parser::parse_dae_config(&format!(
-        "routing {{\n pname('{name}') -> block\n fallback: direct\n}}\n"
-    ))
+    let config = honk_config::Config::from_json_str(
+        &serde_json::json!({
+            "routing": {
+                "rules": [{ "process_name": [name], "outbound": "block" }],
+                "default_outbound": "direct"
+            }
+        })
+        .to_string(),
+    )
     .unwrap();
     let router = Router::new(&config.routing.rules, "direct").unwrap();
     let mut plan = RoutingPushPlan::compile(
@@ -447,13 +462,21 @@ fn cached_unicode_source_truncation_remains_a_visible_flow_gap() {
     );
 }
 
-fn large_policy_fixture(source: &str) -> (Router, honk_config::Config, RoutingPushPlan) {
+fn large_policy_fixture(
+    rules: Vec<serde_json::Value>,
+) -> (Router, honk_config::Config, RoutingPushPlan) {
     let ids = HashMap::from([
         ("direct".into(), 0),
         ("block".into(), 1),
         ("proxy".into(), 2),
     ]);
-    let mut config = honk_config::parser::parse_dae_config(source).unwrap();
+    let mut config = honk_config::Config::from_json_str(
+        &serde_json::json!({
+            "routing": { "rules": rules, "default_outbound": "block" }
+        })
+        .to_string(),
+    )
+    .unwrap();
     config.groups.push(honk_config::group::Group {
         name: "proxy".into(),
         ..Default::default()
@@ -466,12 +489,10 @@ fn large_policy_fixture(source: &str) -> (Router, honk_config::Config, RoutingPu
 
 #[test]
 fn large_policies_fit_the_widened_dictionary_budgets() {
-    let mut source = String::from("routing {\n");
-    for port in 1000..1129 {
-        source.push_str(&format!("dport({port}) -> proxy(must)\n"));
-    }
-    source.push_str("fallback: block\n}\n");
-    let (router, config, plan) = large_policy_fixture(&source);
+    let rules: Vec<_> = (1000..1129)
+        .map(|port| serde_json::json!({ "port": [port.to_string()], "outbound": "proxy", "must": true }))
+        .collect();
+    let (router, config, plan) = large_policy_fixture(rules);
     // Short rules still fill all 256 trace slots: about 85 KB, above the former 64 KiB bound.
     assert!(KernelTraceDictionary::fits(&router, &config, &plan));
     let mut store = KernelTraceDictionaries::default();
@@ -488,17 +509,16 @@ fn large_policies_fit_the_widened_dictionary_budgets() {
 
 #[test]
 fn oversized_policy_is_still_rejected() {
-    let mut source = String::from("routing {\n");
     // One condition per rule, each text at the 512-byte display cap: far above 128 KiB in total.
-    for rule in 0..128u32 {
-        let ports = (0..100u32)
-            .map(|offset| (1000 + rule * 100 + offset).to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        source.push_str(&format!("dport({ports}) -> proxy(must)\n"));
-    }
-    source.push_str("fallback: block\n}\n");
-    let (router, config, plan) = large_policy_fixture(&source);
+    let rules: Vec<_> = (0..128u32)
+        .map(|rule| {
+            let ports: Vec<String> = (0..100u32)
+                .map(|offset| (1000 + rule * 100 + offset).to_string())
+                .collect();
+            serde_json::json!({ "port": ports, "outbound": "proxy", "must": true })
+        })
+        .collect();
+    let (router, config, plan) = large_policy_fixture(rules);
     assert!(plan.trace_layout().is_some());
     assert!(!KernelTraceDictionary::fits(&router, &config, &plan));
     assert!(KernelTraceDictionary::prepare("instance", 17, &router, &config, &plan).is_none());

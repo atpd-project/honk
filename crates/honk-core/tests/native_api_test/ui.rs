@@ -7,7 +7,7 @@ async fn ui_serves_only_its_directory_with_navigation_and_static_cache_policy() 
     std::fs::create_dir(ui.join("fonts")).unwrap();
     std::fs::create_dir(ui.join("icons")).unwrap();
     std::fs::write(
-        directory.path().join("private.dae"),
+        directory.path().join("private.json"),
         "private-config-marker",
     )
     .unwrap();
@@ -115,7 +115,7 @@ async fn ui_serves_only_its_directory_with_navigation_and_static_cache_policy() 
         "/ui/fonts/missing",
         "/ui/icons/missing",
         "/ui/assets/",
-        "/private.dae",
+        "/private.json",
         "/assets/app.js",
     ] {
         let response = app.client.get(app.url(path)).send().await.unwrap();
@@ -124,10 +124,10 @@ async fn ui_serves_only_its_directory_with_navigation_and_static_cache_policy() 
         assert!(!body.contains("hosting fixture only") && !body.contains("private-config-marker"));
     }
     for path in [
-        "/ui/../private.dae",
-        "/ui/%2e%2e/private.dae",
-        "/ui/%2E%2E%2Fprivate.dae",
-        "/ui/%2e%2e%5cprivate.dae",
+        "/ui/../private.json",
+        "/ui/%2e%2e/private.json",
+        "/ui/%2E%2E%2Fprivate.json",
+        "/ui/%2e%2e%5cprivate.json",
         "/ui/%00",
         "/ui/%FF",
         "/ui/%zz",

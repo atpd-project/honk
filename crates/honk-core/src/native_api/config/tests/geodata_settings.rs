@@ -301,12 +301,11 @@ async fn an_unrelated_activation_keeps_patched_urls() {
     .await)
     .await["geodata"]
         .clone();
-    let main = fixture.originals["main.dae"].replace(
-        "domain(geosite: test) -> block",
-        "domain(geosite: test) -> direct",
-    );
-    assert_ne!(main, fixture.originals["main.dae"]);
-    std::fs::write(fixture.path("main.dae"), main).unwrap();
+    let mut main_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    main_val["routing"]["rules"][0]["outbound"] = json!("direct");
+    let main = serde_json::to_string_pretty(&main_val).unwrap();
+    assert_ne!(main, fixture.originals["main.json"]);
+    std::fs::write(fixture.path("main.json"), main).unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&reload).await["status"], "succeeded");
     assert_eq!(route(&fixture, "old.example", "192.0.2.5").await, "direct");
@@ -359,9 +358,16 @@ async fn unavailable_cron_rejects_a_mixed_settings_patch_without_partial_changes
     }
     let fixture = Fixture::new_with_state(Access::Admin, |root, files| {
         setup_rules(root, files);
-        files.get_mut("main.dae").unwrap().push_str(
-            "assets { geodata { auto_update: false\n cron: '0 4 * * *'\n checksum: false\n } }\n",
-        );
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["assets"] = json!({
+            "geodata": {
+                "auto_update": false,
+                "cron": "0 4 * * *",
+                "checksum": false
+            }
+        });
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let db = fixture
@@ -437,15 +443,13 @@ async fn anonymous_callers_cannot_change_sources_and_read_urls_as_written() {
     const CLASH: &str = "clash{listener}secret";
     let fixture = Fixture::new_with_state(Access::Anonymous, |root, files| {
         setup_rules(root, files);
-        let auth = files.get_mut("auth.dae").unwrap();
-        *auth = auth.replace(
-            " native_api {",
-            &format!(" clash_api {{\n secret: '{CLASH}'\n }}\n native_api {{"),
-        );
-        *auth = auth.replace(
-            " allow_anonymous_loopback: true",
-            &format!(" allow_anonymous_loopback: true\n geosite_download_url: 'https://mirror.example/{CLASH}/geosite.dat?key=query-secret'"),
-        );
+        let auth = files.get_mut("auth.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(auth).unwrap();
+        parsed["experimental"]["clash_api"] = json!({"secret": CLASH});
+        parsed["experimental"]["native_api"]["geosite_download_url"] = json!(format!(
+            "https://mirror.example/{CLASH}/geosite.dat?key=query-secret"
+        ));
+        *auth = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let before = fixture.get(SETTINGS).await;
@@ -477,11 +481,29 @@ async fn settings_mask_an_overridden_listener_secret_in_urls() {
     const OVERRIDDEN: &str = "overridden-listener-token";
     let fixture = Fixture::new_with_state(Access::Admin, |root, files| {
         setup_rules(root, files);
-        let auth = files.get_mut("auth.dae").unwrap();
-        *auth = auth.replace(
-            &format!("secret: '{SECRET}'"),
-            &format!("secret: '{OVERRIDDEN}'\n secret: '{SECRET}'\n geosite_download_url: 'https://mirror.example/{OVERRIDDEN}/geosite.dat'"),
+        files.insert(
+            "auth-prev.json",
+            serde_json::to_string_pretty(&json!({
+                "experimental": {
+                    "native_api": {"secret": OVERRIDDEN}
+                }
+            }))
+            .unwrap(),
         );
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["include"] = json!([
+            "auth-prev.json",
+            "auth.json",
+            "editable.json",
+            "locked.json"
+        ]);
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
+        let auth = files.get_mut("auth.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(auth).unwrap();
+        parsed["experimental"]["native_api"]["geosite_download_url"] =
+            json!(format!("https://mirror.example/{OVERRIDDEN}/geosite.dat"));
+        *auth = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let settings = fixture.get(SETTINGS).await;

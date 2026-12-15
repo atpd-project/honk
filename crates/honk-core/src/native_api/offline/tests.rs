@@ -1,14 +1,21 @@
 use super::*;
 use std::collections::HashMap;
 
-pub(super) fn fixture(directory: &Path, extra: &str) -> LoadedConfig {
-    let path = directory.join("config.dae");
-    let text = format!(
-        "global {{ data_dir: '{}'\n nfqueue_enable: false\n dial_mode: ip }}\nrouting {{ fallback: direct }}\n{extra}",
-        directory.join("state").display(),
-    );
-    fs::write(&path, text).unwrap();
-    Config::from_dae_file_with_sources(
+pub(super) fn fixture(directory: &Path, extra: serde_json::Value) -> LoadedConfig {
+    let path = directory.join("config.json");
+    let mut root = serde_json::json!({
+        "global": {
+            "data_dir": directory.join("state").display().to_string(),
+            "nfqueue_enable": false,
+            "dial_mode": "ip"
+        },
+        "routing": {
+            "default_outbound": "direct"
+        }
+    });
+    honk_config::sources::merge_json_values(&mut root, extra);
+    fs::write(&path, serde_json::to_string_pretty(&root).unwrap()).unwrap();
+    Config::from_json_file_with_sources(
         &path,
         &HashMap::new(),
         SourceLimits::default(),
@@ -42,7 +49,10 @@ fn admit_with_limits(
 fn effective_root_overrides_requested_data_directory() {
     let temp = tempfile::tempdir().unwrap();
     let effective = tempfile::tempdir().unwrap();
-    let loaded = fixture(temp.path(), "dns { use_host: 'hosts.rules' }");
+    let loaded = fixture(
+        temp.path(),
+        serde_json::json!({"dns": {"use_host": "hosts.rules"}}),
+    );
     let active = loaded.config.clone();
     let requested = Path::new(&active.global.data_dir);
     fs::create_dir(requested).unwrap();
@@ -72,7 +82,7 @@ fn offline_admission_does_not_create_runtime_state_or_connect() {
     let temp = tempfile::tempdir().unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut loaded = fixture(temp.path(), "");
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
     let active = loaded.config.clone();
     let sources = loaded.sources.clone();
     let admitted = admit(loaded.clone(), &active).unwrap();
@@ -133,11 +143,14 @@ fn hosts_admission_charges_each_materialized_reference() {
     fs::write(&hosts, body).unwrap();
     let loaded = fixture(
         temp.path(),
-        &format!(
-            "dns {{ use_host: '{}'\n use_host: '{}/./hosts.rules' }}",
-            hosts.display(),
-            temp.path().display()
-        ),
+        serde_json::json!({
+            "dns": {
+                "use_host": [
+                    hosts.display().to_string(),
+                    format!("{}/./hosts.rules", temp.path().display()),
+                ]
+            }
+        }),
     );
     let active = loaded.config.clone();
     let size = loaded
@@ -198,20 +211,23 @@ fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
     fs::write(temp.path().join("hosts.rules"), body).unwrap();
     let loaded = fixture(
         temp.path(),
-        &format!(
-            "dns {{ use_host: '{}/hosts.rules'\n use_host: '{}/./hosts.rules' }}",
-            temp.path().display(),
-            temp.path().display(),
-        ),
+        serde_json::json!({
+            "dns": {
+                "use_host": [
+                    format!("{}/hosts.rules", temp.path().display()),
+                    format!("{}/./hosts.rules", temp.path().display()),
+                ]
+            }
+        }),
     );
     let active = loaded.config.clone();
-    let unused = "# submitted but not included\n";
+    let unused = "{\"global\":{\"log_level\":\"info\"}}\n";
     let submitted = [
         (
             loaded.sources[0].path.clone(),
             loaded.sources[0].content.clone(),
         ),
-        (temp.path().join("unused.dae"), Arc::from(unused)),
+        (temp.path().join("unused.json"), Arc::from(unused)),
     ];
     let exact = SourceLimits {
         max_bytes: loaded.sources[0].content.len() + unused.len() + 2 * body.len(),
@@ -270,11 +286,14 @@ fn revalidation_binds_ordered_host_aliases_to_their_targets() {
     std::os::unix::fs::symlink(&last, &last_reader).unwrap();
     let loaded = fixture(
         temp.path(),
-        &format!(
-            "dns {{ use_host: '{}'\n use_host: '{}' }}",
-            first_reader.display(),
-            last_reader.display(),
-        ),
+        serde_json::json!({
+            "dns": {
+                "use_host": [
+                    first_reader.display().to_string(),
+                    last_reader.display().to_string(),
+                ]
+            }
+        }),
     );
     let active = loaded.config.clone();
     let data_dir = Path::new(&active.global.data_dir);
@@ -334,20 +353,15 @@ fn geoip_dat(code: &str, count: u32) -> Vec<u8> {
 fn geodata_assets_are_hashed_but_stay_outside_the_source_budget() {
     let temp = tempfile::tempdir().unwrap();
     // The fixture's routing has no geo rule; validation must need geoip.dat.
-    fixture(temp.path(), "");
-    let path = temp.path().join("config.dae");
-    let text = fs::read_to_string(&path).unwrap().replace(
-        "routing { fallback: direct }",
-        "routing { dip(geoip: lab) -> direct\n fallback: direct }",
+    fixture(temp.path(), serde_json::json!({}));
+    let loaded = fixture(
+        temp.path(),
+        serde_json::json!({
+            "routing": {
+                "rules": [{ "geo_ip": ["lab"], "outbound": "direct" }]
+            }
+        }),
     );
-    fs::write(&path, &text).unwrap();
-    let loaded = Config::from_dae_file_with_sources(
-        &path,
-        &HashMap::new(),
-        SourceLimits::default(),
-        &mut Vec::new(),
-    )
-    .unwrap();
     let active = loaded.config.clone();
     let data_dir = PathBuf::from(&active.global.data_dir);
     fs::create_dir_all(&data_dir).unwrap();
@@ -392,7 +406,7 @@ fn repeated_aliases_cannot_retain_bodies_beyond_byte_or_source_limits() {
     let temp = tempfile::tempdir().unwrap();
     let body = "full:alias.test 192.0.2.1\n";
     fs::write(temp.path().join("hosts.rules"), body).unwrap();
-    let mut loaded = fixture(temp.path(), "");
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
     loaded.config.dns.hosts = (0..200)
         .map(|index| {
             format!(
@@ -459,7 +473,7 @@ fn external_hosts_require_active_authorization_including_symlink_targets() {
     std::os::unix::fs::symlink(&external, &alias).unwrap();
     let loaded = fixture(
         temp.path(),
-        &format!("dns {{ use_host: '{}' }}", alias.display()),
+        serde_json::json!({ "dns": { "use_host": alias.display().to_string() } }),
     );
     let mut active = loaded.config.clone();
     active.dns.hosts.clear();
@@ -496,7 +510,7 @@ fn cache_body(
 #[test]
 fn cached_subscriptions_remain_inside_source_budgets() {
     let temp = tempfile::tempdir().unwrap();
-    let mut loaded = fixture(temp.path(), "");
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
     let subscription = honk_config::subscription::Subscription {
         name: "bounded".into(),
         url: "https://example.invalid/nodes".into(),
@@ -564,14 +578,28 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir(temp.path().join("config.d")).unwrap();
     fs::write(
-        temp.path().join("config.d/providers.dae"),
-        "subscription {\n included: 'https://example.invalid/included'\n}\n",
+        temp.path().join("config.d/providers.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "subscriptions": [{ "name": "included", "url": "https://example.invalid/included" }]
+        }))
+        .unwrap(),
     )
     .unwrap();
-    let loaded = fixture(
+    let mut loaded = fixture(
         temp.path(),
-        "include {\n 'config.d/*.dae'\n}\nsubscription {\n entry: 'https://example.invalid/entry'\n}\n",
+        serde_json::json!({
+            "include": ["config.d/providers.json"],
+            "subscriptions": [{ "name": "entry", "url": "https://example.invalid/entry" }]
+        }),
     );
+    for sub in &mut loaded.config.subscriptions {
+        let source = if sub.name == "included" {
+            loaded.sources[1].source.clone()
+        } else {
+            loaded.sources[0].source.clone()
+        };
+        sub.source = Some(honk_config::subscription::DeclaringSource(source));
+    }
     let included = loaded
         .config
         .subscriptions
@@ -615,11 +643,20 @@ fn an_invalid_included_subscription_names_its_file() {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir(temp.path().join("config.d")).unwrap();
     fs::write(
-        temp.path().join("config.d/providers.dae"),
-        "subscription {\n included: 'ftp://example.invalid/nodes'\n}\n",
+        temp.path().join("config.d/providers.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "subscriptions": [{ "name": "included", "url": "ftp://example.invalid/nodes" }]
+        }))
+        .unwrap(),
     )
     .unwrap();
-    let loaded = fixture(temp.path(), "include {\n 'config.d/*.dae'\n}\n");
+    let mut loaded = fixture(
+        temp.path(),
+        serde_json::json!({ "include": ["config.d/providers.json"] }),
+    );
+    loaded.config.subscriptions[0].source = Some(honk_config::subscription::DeclaringSource(
+        loaded.sources[1].source.clone(),
+    ));
     let error = admit(loaded.clone(), &loaded.config).err().unwrap();
     assert_eq!(error.diagnostic.code, "invalid-config-value");
     let source = &error.diagnostic.source;
@@ -632,7 +669,7 @@ fn an_invalid_included_subscription_names_its_file() {
 #[test]
 fn cached_presence_and_rebased_active_semantics_are_both_required() {
     let temp = tempfile::tempdir().unwrap();
-    let mut loaded = fixture(temp.path(), "");
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
     let subscription = honk_config::subscription::Subscription {
         name: "provider".into(),
         url: "https://example.invalid/private-token".into(),
@@ -727,7 +764,14 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
     let temp = tempfile::tempdir().unwrap();
     let loaded = fixture(
         temp.path(),
-        "subscription { provider: 'https://example.invalid/feed' }\nnode {\n via: front -> land\n front: 'socks5://127.0.0.1:1080'\n}\ngroup { pool { filter: name(via) } }",
+        serde_json::json!({
+            "subscriptions": [{ "name": "provider", "url": "https://example.invalid/feed" }],
+            "nodes": [
+                { "name": "via", "protocol": "chain", "address": "", "port": 0, "hops": ["front", "land"] },
+                { "name": "front", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }
+            ],
+            "groups": [{ "name": "pool", "filters": ["name(via)"] }]
+        }),
     );
     let mut active = loaded.config.clone();
     let sub = loaded.config.subscriptions[0].clone();
@@ -759,7 +803,7 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
 fn revalidation_detects_a_new_higher_priority_dependency() {
     let working = std::env::current_dir().unwrap();
     let temp = tempfile::tempdir_in(&working).unwrap();
-    let mut loaded = fixture(temp.path(), "");
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
     let data_dir = PathBuf::from(&loaded.config.global.data_dir);
     fs::create_dir(&data_dir).unwrap();
     let lower = temp.path().join("hosts.rules");
@@ -785,10 +829,9 @@ fn revalidation_detects_a_new_higher_priority_dependency() {
 #[test]
 fn geodata_overlay_compiles_and_retains_verified_bytes_instead_of_disk() {
     let directory = tempfile::tempdir().unwrap();
-    let mut loaded = fixture(directory.path(), "");
-    loaded.config.routing = honk_config::parser::parse_dae_config_with_detailed_diagnostics(
-        "routing { dip(geoip: lab) -> block\n fallback: direct }",
-        &mut Vec::new(),
+    let mut loaded = fixture(directory.path(), serde_json::json!({}));
+    loaded.config.routing = Config::from_json_str(
+        r#"{"routing":{"rules":[{"geo_ip":["lab"],"outbound":"block"}],"default_outbound":"direct"}}"#,
     )
     .unwrap()
     .routing;
@@ -837,7 +880,7 @@ fn geodata_overlay_compiles_and_retains_verified_bytes_instead_of_disk() {
 #[test]
 fn a_stored_body_over_the_budget_is_refused_before_it_is_read() {
     let temp = tempfile::tempdir().unwrap();
-    let loaded = fixture(temp.path(), "");
+    let loaded = fixture(temp.path(), serde_json::json!({}));
     let mut capture = Capture::new(
         &loaded.sources,
         loaded.sources[0].path.parent(),

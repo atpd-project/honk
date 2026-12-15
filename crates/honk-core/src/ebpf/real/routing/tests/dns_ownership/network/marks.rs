@@ -113,12 +113,16 @@ fn direct_marks_route_native_lan_v4_v6_tcp_udp_and_cached_packets() {
     isolated(|| {
         let mut fixture = NetworkFixture::new(0);
         let targets = policy_targets(&fixture);
-        let config = honk_config::parser::parse_dae_config(
-            "routing {\n\
-                dscp(8) -> direct(must, mark: 0x200)\n\
-                dscp(16) -> direct(must)\n\
-                l4proto(tcp, udp) -> direct(mark: 0x200)\n\
-            }",
+        let config = honk_config::Config::from_json_str(
+            r#"{
+                "routing": {
+                    "rules": [
+                        { "name": "r1", "dscp": ["8"], "outbound": "direct", "must": true, "mark": 512 },
+                        { "name": "r2", "dscp": ["16"], "outbound": "direct", "must": true },
+                        { "name": "r3", "protocol": ["tcp", "udp"], "outbound": "direct", "mark": 512 }
+                    ]
+                }
+            }"#,
         )
         .unwrap();
         let plan = compile(&config.routing.rules);
@@ -519,10 +523,22 @@ fn wan_direct_udp_retirement_reselects_marks_on_the_same_tuple() {
                 .insert(&client, &identity, 0)
                 .unwrap();
                 let policy = |mark| {
-                    let must = if must { "must, " } else { "" };
-                    let config = honk_config::parser::parse_dae_config(&format!(
-                        "routing {{\n pname(mark-owner) -> direct({must}mark: {mark})\n fallback: block\n }}"
-                    )).unwrap();
+                    let config = honk_config::Config::from_json_str(
+                        &serde_json::json!({
+                            "routing": {
+                                "rules": [{
+                                    "name": "r1",
+                                    "process_name": ["mark-owner"],
+                                    "outbound": "direct",
+                                    "must": must,
+                                    "mark": mark
+                                }],
+                                "default_outbound": "block"
+                            }
+                        })
+                        .to_string(),
+                    )
+                    .unwrap();
                     let router = Router::from_config(&config.routing).unwrap();
                     RoutingPushPlan::compile(&router, &outbound_ids(), DialMode::Ip).unwrap()
                 };

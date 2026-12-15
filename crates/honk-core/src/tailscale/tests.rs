@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use honk_config::parser::parse_dae_config;
+use honk_config::Config;
 use honk_outbound::proxy::ProxyRegistry;
 use tempfile::tempdir;
 
@@ -13,19 +13,16 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     let dir = tempdir().unwrap();
     let state = Arc::new(StateDb::open(dir.path()).unwrap());
 
-    let cfg_v1_str = r#"
-        tailscale {
-            ts-home {
-                control_url: 'http://127.0.0.1:9'
-                hostname: 'honk-test'
-                advertise_tags: 'tag:honk, tag:exit'
-            }
-        }
-        routing {
-            fallback: ts-home
-        }
-    "#;
-    let mut cfg_v1 = parse_dae_config(cfg_v1_str).unwrap();
+    let cfg_v1_str = r#"{
+        "tailscales": [{
+            "name": "ts-home",
+            "control_url": "http://127.0.0.1:9",
+            "hostname": "honk-test",
+            "advertise_tags": ["tag:honk", "tag:exit"]
+        }],
+        "routing": { "default_outbound": "ts-home" }
+    }"#;
+    let mut cfg_v1 = Config::from_json_str(cfg_v1_str).unwrap();
     cfg_v1.ensure_builtin_nodes();
 
     let liveness_ticks = Arc::new(AtomicUsize::new(0));
@@ -75,20 +72,19 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
 
     // Simulate a routing-only reload: `tailscales` is unchanged so restart_required_changes is empty,
     // and the process-owned TailscaleManager keeps the exact same instance handle and NodeIdentity.
-    let cfg_v2_str = r#"
-        tailscale {
-            ts-home {
-                control_url: 'http://127.0.0.1:9'
-                hostname: 'honk-test'
-                advertise_tags: 'tag:honk, tag:exit'
-            }
+    let cfg_v2_str = r#"{
+        "tailscales": [{
+            "name": "ts-home",
+            "control_url": "http://127.0.0.1:9",
+            "hostname": "honk-test",
+            "advertise_tags": ["tag:honk", "tag:exit"]
+        }],
+        "routing": {
+            "rules": [{ "domain_suffix": ["ts.net"], "outbound": "ts-home" }],
+            "default_outbound": "direct"
         }
-        routing {
-            domain(suffix: ts.net) -> ts-home
-            fallback: direct
-        }
-    "#;
-    let mut cfg_v2 = parse_dae_config(cfg_v2_str).unwrap();
+    }"#;
+    let mut cfg_v2 = Config::from_json_str(cfg_v2_str).unwrap();
     cfg_v2.ensure_builtin_nodes();
     assert!(
         restart_required_fields(&cfg_v1, &cfg_v2, &Default::default(), &Default::default())
@@ -178,23 +174,13 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
     });
 
     let cfg_str = format!(
-        r#"
-        node {{
-            upstream: 'socks5://127.0.0.1:{socks_port}'
-        }}
-        tailscale {{
-            ts-home {{
-                control_url: 'http://127.0.0.1:9'
-                detour: 'upstream'
-                accept_routes: true
-            }}
-        }}
-        routing {{
-            fallback: direct
-        }}
-        "#
+        r#"{{
+            "nodes": [{{ "name": "upstream", "protocol": "socks5", "address": "127.0.0.1:{socks_port}", "host": "127.0.0.1", "port": {socks_port} }}],
+            "tailscales": [{{ "name": "ts-home", "control_url": "http://127.0.0.1:9", "detour": "upstream", "accept_routes": true }}],
+            "routing": {{ "default_outbound": "direct" }}
+        }}"#
     );
-    let cfg = parse_dae_config(&cfg_str).unwrap();
+    let cfg = Config::from_json_str(&cfg_str).unwrap();
     let router = Arc::new(tokio::sync::RwLock::new(
         crate::routing::Router::from_config(&cfg.routing).unwrap(),
     ));
@@ -322,16 +308,14 @@ async fn core_inbound_forwarder_follows_routing_rules() {
         stream.write_all(&payload).await.unwrap();
     });
 
-    let cfg = parse_dae_config(&format!(
-        r#"
-        node {{
-            upstream: 'socks5://127.0.0.1:{socks_port}'
-        }}
-        routing {{
-            dip(192.0.2.66) -> block
-            fallback: upstream
-        }}
-        "#
+    let cfg = Config::from_json_str(&format!(
+        r#"{{
+            "nodes": [{{ "name": "upstream", "protocol": "socks5", "address": "127.0.0.1:{socks_port}", "host": "127.0.0.1", "port": {socks_port} }}],
+            "routing": {{
+                "rules": [{{ "ip": ["192.0.2.66"], "outbound": "block" }}],
+                "default_outbound": "upstream"
+            }}
+        }}"#
     ))
     .unwrap();
     let forwarder = Arc::new(CoreInboundForwarder::new(
@@ -423,17 +407,11 @@ async fn core_inbound_forwarder_follows_routing_rules() {
 
 #[tokio::test]
 async fn detour_never_rides_a_tailscale_outbound() {
-    let mut cfg = parse_dae_config(
-        r#"
-        tailscale {
-            ts0 {
-                auth_key: 'tskey-a'
-            }
-        }
-        routing {
-            fallback: direct
-        }
-        "#,
+    let mut cfg = Config::from_json_str(
+        r#"{
+            "tailscales": [{ "name": "ts0", "auth_key": "tskey-a" }],
+            "routing": { "default_outbound": "direct" }
+        }"#,
     )
     .unwrap();
     cfg.ensure_builtin_nodes();
@@ -448,23 +426,23 @@ async fn detour_never_rides_a_tailscale_outbound() {
 
 #[tokio::test]
 async fn tailscale_manager_runtime_exit_node_and_missing_instance_errors() {
-    let mut cfg = parse_dae_config(
-        r#"
-        tailscale {
-            ts-work {
-                control_url: 'http://127.0.0.1:9'
-                advertise_tags: 'tag:laptop, tag:dns'
-                advertise_exit_node: true
-            }
-            ts-client {
-                control_url: 'http://127.0.0.1:9'
-                exit_node: 'old-exit'
-            }
-        }
-        routing {
-            fallback: direct
-        }
-        "#,
+    let mut cfg = Config::from_json_str(
+        r#"{
+            "tailscales": [
+                {
+                    "name": "ts-work",
+                    "control_url": "http://127.0.0.1:9",
+                    "advertise_tags": ["tag:laptop", "tag:dns"],
+                    "advertise_exit_node": true
+                },
+                {
+                    "name": "ts-client",
+                    "control_url": "http://127.0.0.1:9",
+                    "exit_node": "old-exit"
+                }
+            ],
+            "routing": { "default_outbound": "direct" }
+        }"#,
     )
     .unwrap();
     cfg.ensure_builtin_nodes();
@@ -505,18 +483,14 @@ async fn tailscale_manager_runtime_exit_node_and_missing_instance_errors() {
 
 #[test]
 fn routing_rules_naming_a_tailscale_instance_compile() {
-    let mut cfg = parse_dae_config(
-        r#"
-        tailscale {
-            ts-home {
-                control_url: 'http://127.0.0.1:9'
+    let mut cfg = Config::from_json_str(
+        r#"{
+            "tailscales": [{ "name": "ts-home", "control_url": "http://127.0.0.1:9" }],
+            "routing": {
+                "rules": [{ "domain_suffix": ["ts.net"], "outbound": "ts-home" }],
+                "default_outbound": "ts-home"
             }
-        }
-        routing {
-            domain(suffix: ts.net) -> ts-home
-            fallback: ts-home
-        }
-        "#,
+        }"#,
     )
     .unwrap();
     cfg.ensure_builtin_nodes();

@@ -199,32 +199,37 @@ impl EndpointConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::parse_dae_config;
 
     #[test]
     fn parse_endpoint_section_wireguard_and_masque() {
-        let dae = r#"
-endpoint {
-    wg_hub {
-        type: wireguard
-        listen: '0.0.0.0:51820'
-        local_address: '10.66.0.1/24, fd00:66::1/64'
-        private_key: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE='
-        peer: 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI='
-        mtu: 1420
-    }
-    masque_srv {
-        type: masque
-        listen: '0.0.0.0:8443'
-        local_address: '10.77.0.1/24'
-        tls_cert: '/tmp/cert.pem'
-        tls_key: '/tmp/key.pem'
-        username: 'alice'
-        password: 'secret'
-    }
-}
-"#;
-        let cfg = parse_dae_config(dae).expect("parse endpoint section");
+        let json = r#"{
+            "endpoints": [
+                {
+                    "name": "wg_hub",
+                    "type": "wireguard",
+                    "listen": "0.0.0.0:51820",
+                    "local_address": ["10.66.0.1/24", "fd00:66::1/64"],
+                    "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                    "peers": [
+                        {
+                            "public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+                        }
+                    ],
+                    "mtu": 1420
+                },
+                {
+                    "name": "masque_srv",
+                    "type": "masque",
+                    "listen": "0.0.0.0:8443",
+                    "local_address": ["10.77.0.1/24"],
+                    "tls_cert": "/tmp/cert.pem",
+                    "tls_key": "/tmp/key.pem",
+                    "username": "alice",
+                    "password": "secret"
+                }
+            ]
+        }"#;
+        let cfg = crate::Config::from_json_str(json).expect("parse endpoint section");
         assert_eq!(cfg.endpoints.len(), 2);
         assert_eq!(cfg.endpoints[0].kind, EndpointType::WireGuard);
         assert_eq!(cfg.endpoints[0].peers.len(), 1);

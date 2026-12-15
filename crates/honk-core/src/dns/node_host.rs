@@ -99,8 +99,21 @@ mod tests {
 
     #[test]
     fn indexes_named_hosts_of_subscription_nodes_under_a_subtag_rule() {
-        let mut config = honk_config::parser::parse_dae_config(
-            "subscription {\n MyAirport: 'https://sub.invalid/'\n Other: 'https://other.invalid/'\n}\ndns {\n upstream {\n  providerdoh: 'udp://192.0.2.53:53' -> direct\n }\n routing {\n  request {\n   subtag(MyAirport) -> providerdoh\n  }\n }\n}\n",
+        let mut config = honk_config::Config::from_json_str(
+            r#"{
+                "subscriptions": [
+                    { "name": "MyAirport", "url": "https://sub.invalid/" },
+                    { "name": "Other", "url": "https://other.invalid/" }
+                ],
+                "dns": {
+                    "upstream": [{ "name": "providerdoh", "address": "192.0.2.53:53", "protocol": "udp", "outbound": "direct" }],
+                    "routing": {
+                        "request": {
+                            "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
+                        }
+                    }
+                }
+            }"#,
         )
         .unwrap();
         let (airport, other) = (config.subscriptions[0].id, config.subscriptions[1].id);
@@ -131,8 +144,17 @@ mod tests {
 
     #[test]
     fn indexes_the_xhttp_download_host_of_a_subscription_node() {
-        let mut config = honk_config::parser::parse_dae_config(
-            "subscription {\n MyAirport: 'https://sub.invalid/'\n}\ndns {\n routing {\n  request {\n   subtag(MyAirport) -> providerdoh\n  }\n }\n}\n",
+        let mut config = honk_config::Config::from_json_str(
+            r#"{
+                "subscriptions": [{ "name": "MyAirport", "url": "https://sub.invalid/" }],
+                "dns": {
+                    "routing": {
+                        "request": {
+                            "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
+                        }
+                    }
+                }
+            }"#,
         )
         .unwrap();
         let mut link =
@@ -164,8 +186,22 @@ mod tests {
             }
         }
 
-        let dns = honk_config::parser::parse_dae_config(
-            "dns {\n routing {\n  request {\n   subtag(MyAirport) && qname(suffix: private.example) -> providerdoh\n  }\n }\n}\n",
+        let dns = honk_config::Config::from_json_str(
+            r#"{
+                "dns": {
+                    "routing": {
+                        "request": {
+                            "rules": [{
+                                "conditions": [
+                                    { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
+                                    { "type": "qname", "matchers": [{ "suffix": "private.example" }] }
+                                ],
+                                "action": { "upstream": "providerdoh" }
+                            }]
+                        }
+                    }
+                }
+            }"#,
         )
         .unwrap()
         .dns;
@@ -220,8 +256,17 @@ mod tests {
     ) {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), rules).unwrap();
-        let mut dns = honk_config::parser::parse_dae_config(
-            "dns {\n upstream {\n  providerdoh: 'udp://192.0.2.53:53' -> direct\n }\n routing {\n  request {\n   subtag(MyAirport) -> providerdoh\n  }\n }\n}\n",
+        let mut dns = honk_config::Config::from_json_str(
+            r#"{
+                "dns": {
+                    "upstream": [{ "name": "providerdoh", "address": "192.0.2.53:53", "protocol": "udp", "outbound": "direct" }],
+                    "routing": {
+                        "request": {
+                            "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "action": { "upstream": "providerdoh" } }]
+                        }
+                    }
+                }
+            }"#,
         )
         .unwrap()
         .dns;

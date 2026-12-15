@@ -8,7 +8,9 @@ use std::task::{Context, Poll};
 use anyhow::Context as _;
 use boring::ssl::{SslAcceptor, SslMethod, SslVerifyMode, SslVersion};
 use honk_config::inbound::{ClientAuthType, InboundConfig, InboundTlsConfig};
-use honk_outbound::quic::boring::{BoringQuicServerConfig, configure_server_pem_and_client_auth};
+use honk_outbound::quic::boring::{
+    BoringQuicServerConfig, ServerClientAuth, configure_server_pem_and_client_auth,
+};
 use honk_outbound::tls::FastTlsStream;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -100,7 +102,7 @@ impl ServerTlsAcceptor {
                     .ok_or_else(|| {
                         anyhow::anyhow!("{label} REALITY max_time_difference must be positive")
                     })?;
-                rcfg = rcfg.with_max_time_diff_secs(((ms + 999) / 1000) as i64);
+                rcfg = rcfg.with_max_time_diff_secs(ms.div_ceil(1000) as i64);
             }
             return Ok(Some(Self::Reality(Arc::new(rcfg))));
         }
@@ -118,9 +120,11 @@ impl ServerTlsAcceptor {
             &cert_pem,
             &key_pem,
             &alpn_refs,
-            client_ca.as_deref(),
-            verify_mode,
-            accept_any,
+            ServerClientAuth {
+                ca_pem: client_ca.as_deref(),
+                verify_mode,
+                accept_any,
+            },
             label,
         )?;
 
@@ -171,9 +175,11 @@ pub(crate) fn build_quic_server_config(
         &cert_pem,
         &key_pem,
         alpn,
-        client_ca.as_deref(),
-        verify_mode,
-        accept_any,
+        ServerClientAuth {
+            ca_pem: client_ca.as_deref(),
+            verify_mode,
+            accept_any,
+        },
     )
 }
 

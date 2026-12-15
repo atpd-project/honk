@@ -1179,6 +1179,24 @@ impl Config {
                 "check_interval must be a positive duration",
             ));
         }
+        if let Err(msg) = crate::node::parse_tls_fragment_length(&self.global.tls_fragment_length) {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("tls_fragment_length"),
+                "invalid-config-value",
+                msg,
+            ));
+        }
+        if let Err(msg) =
+            crate::node::parse_tls_fragment_interval_ms(&self.global.tls_fragment_interval)
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("tls_fragment_interval"),
+                "invalid-config-value",
+                msg,
+            ));
+        }
         if self.global.tproxy_mark != default_tproxy_mark() {
             return Err(config_validation_error(
                 source,
@@ -2287,6 +2305,25 @@ mod builtin_nodes_tests {
         config.global.dial_mode = "domain???".into();
         let error = config.validate().unwrap_err();
         assert!(error.to_string().contains("global.dial_mode"));
+    }
+
+    #[test]
+    fn test_validate_tls_fragment_globals() {
+        let mut ok = Config::default();
+        ok.global.tls_fragment = true;
+        ok.global.tls_fragment_length = "50-100".into();
+        ok.global.tls_fragment_interval = "10ms-20ms".into();
+        ok.validate().unwrap();
+
+        let mut bad_len = Config::default();
+        bad_len.global.tls_fragment_length = "100-50".into();
+        let err = bad_len.validate().unwrap_err();
+        assert!(err.to_string().contains("global.tls_fragment_length"));
+
+        let mut bad_interval = Config::default();
+        bad_interval.global.tls_fragment_interval = "bogus".into();
+        let err = bad_interval.validate().unwrap_err();
+        assert!(err.to_string().contains("global.tls_fragment_interval"));
     }
 
     #[test]

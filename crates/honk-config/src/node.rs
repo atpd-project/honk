@@ -617,6 +617,19 @@ impl Node {
                 .expect("TLS key exchange group strings are JSON serializable");
             id = uuid::Uuid::new_v5(&id, &kx);
         }
+        if let Some(tls) = self.tls().filter(|tls| {
+            tls.fragment || tls.record_fragment || tls.fragment_fallback_delay.is_some()
+        }) {
+            let delay_ms = tls.fragment_fallback_delay.as_deref().and_then(|raw| {
+                crate::node::parse_tls_fragment_fallback_delay_ms(raw)
+                    .ok()
+                    .flatten()
+            });
+            let frag =
+                serde_json::to_vec(&("tls-fragment", tls.fragment, delay_ms, tls.record_fragment))
+                    .expect("TLS fragment options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &frag);
+        }
         id
     }
 }

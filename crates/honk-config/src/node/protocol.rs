@@ -66,6 +66,9 @@ pub struct TlsOptions {
     pub pin_sha256: Option<String>,
     pub alpn: Vec<String>,
     pub key_exchange_groups: Vec<String>,
+    pub fragment: bool,
+    pub fragment_fallback_delay: Option<String>,
+    pub record_fragment: bool,
 }
 
 /// Normalize a supported TLS key-exchange group name.
@@ -259,6 +262,77 @@ impl TlsOptions {
                 )
             })
     }
+
+    pub(super) fn validate_fragment(&self) -> Result<(), ValidationFailure> {
+        if let Some(raw) = &self.fragment_fallback_delay {
+            parse_tls_fragment_fallback_delay_ms(raw).map_err(|message| {
+                ValidationFailure::new(Some("tls_fragment_fallback_delay"), message)
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Parse `global.tls_fragment_length` (`"50-100"` or `"64"`).
+pub fn parse_tls_fragment_length(raw: &str) -> Result<Option<(usize, usize)>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let (min_raw, max_raw) = match trimmed.split_once('-') {
+        Some((min, max)) => (min.trim(), max.trim()),
+        None => (trimmed, trimmed),
+    };
+    let min: usize = min_raw
+        .parse()
+        .map_err(|_| "tls_fragment_length must be a positive integer or min-max range")?;
+    let max: usize = max_raw
+        .parse()
+        .map_err(|_| "tls_fragment_length must be a positive integer or min-max range")?;
+    if min == 0 || max == 0 || max > u16::MAX as usize {
+        return Err("tls_fragment_length bounds must be between 1 and 65535");
+    }
+    if min > max {
+        return Err("tls_fragment_length min must not exceed max");
+    }
+    Ok(Some((min, max)))
+}
+
+/// Parse `global.tls_fragment_interval` (`"10-20"`, `"10ms-20ms"`, or `"10ms"`).
+pub fn parse_tls_fragment_interval_ms(raw: &str) -> Result<Option<(u64, u64)>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let (min_raw, max_raw) = match trimmed.split_once('-') {
+        Some((min, max)) => (min.trim(), max.trim()),
+        None => (trimmed, trimmed),
+    };
+    let min = crate::types::parse_duration_ms(min_raw)
+        .ok_or("tls_fragment_interval must be a duration or min-max range in ms/s")?;
+    let max = crate::types::parse_duration_ms(max_raw)
+        .ok_or("tls_fragment_interval must be a duration or min-max range in ms/s")?;
+    if max > u16::MAX as u64 {
+        return Err("tls_fragment_interval must not exceed 65535ms");
+    }
+    if min > max {
+        return Err("tls_fragment_interval min must not exceed max");
+    }
+    Ok(Some((min, max)))
+}
+
+/// Parse outbound `tls.fragment_fallback_delay` (`"500ms"`, `"0.5s"`, etc.).
+pub fn parse_tls_fragment_fallback_delay_ms(raw: &str) -> Result<Option<u64>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let ms = crate::types::parse_duration_ms(trimmed)
+        .ok_or("tls.fragment_fallback_delay must be a valid millisecond/second duration")?;
+    if ms > u16::MAX as u64 {
+        return Err("tls.fragment_fallback_delay must not exceed 65535ms");
+    }
+    Ok(Some(ms))
 }
 
 #[derive(Debug, Clone, PartialEq)]

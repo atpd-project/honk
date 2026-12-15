@@ -552,31 +552,33 @@ impl ControlPlaneHandle {
         let (original_dst, target_domain) = target;
         let pool = self.connection_pool.clone();
         let registry = self.proxy_registry.clone();
-        let generation = Arc::clone(runtime_generation);
-        let pool_feedback = score_reporter;
-        let pool_health_family = health_ipver;
-        let _ = runtime_generation.spawn_background(async move {
-            let (ready_capable, bare_capable) = registry
-                .find(node.protocol())
-                .map(|entry| {
-                    (
-                        (entry.descriptor.pool_ready_streams)(&node),
-                        (entry.descriptor.pool_bare_tcp)(&node),
-                    )
-                })
-                .unwrap_or((false, false));
-            if ready_capable {
-                let key = ConnectionPool::ready_key(
-                    generation.generation(),
-                    node.id,
-                    original_dst,
-                    target_domain.as_deref(),
-                );
-                // Only hot targets earn a speculative ready
-                // dial; a one-off flow gets none.
-                if !pool.note_target(generation.generation(), &key) {
-                    return;
-                }
+        let (ready_capable, bare_capable) = registry
+            .find(node.protocol())
+            .map(|entry| {
+                (
+                    (entry.descriptor.pool_ready_streams)(&node),
+                    (entry.descriptor.pool_bare_tcp)(&node),
+                )
+            })
+            .unwrap_or((false, false));
+
+        if ready_capable {
+            let key = ConnectionPool::ready_key(
+                runtime_generation.generation(),
+                node.id,
+                original_dst,
+                target_domain.as_deref(),
+            );
+            // Reserve hotness and capacity before spawning so full pools incur
+            // zero background task churn or dial_semaphore contention.
+            let Some(slot) = pool.try_begin_ready_replenish(runtime_generation.generation(), &key)
+            else {
+                return;
+            };
+            let generation = Arc::clone(runtime_generation);
+            let pool_feedback = score_reporter;
+            let pool_health_family = health_ipver;
+            let _ = runtime_generation.spawn_background(async move {
                 let pool_reporter = pool_feedback.map(|reporter| {
                     reporter.start_warmup(tcp_score_context(
                         original_dst,
@@ -605,7 +607,7 @@ impl ControlPlaneHandle {
                             reporter.setup_succeeded();
                             reporter.finish_setup_only();
                         }
-                        pool.deposit_ready(generation.generation(), &key, stream)
+                        pool.deposit_ready_with_slot(generation.generation(), &key, stream, slot)
                             .await;
                     }
                     Err(e) => {
@@ -621,14 +623,24 @@ impl ControlPlaneHandle {
                         );
                     }
                 }
-                return;
-            }
-            if !bare_capable {
-                // Multiplexed protocols pool whole sessions
-                // instead; a bare TCP is useless to them.
-                return;
-            }
-            let node_addr = format!("{}:{}", node.host(), node.port);
+            });
+            return;
+        }
+
+        if !bare_capable {
+            // Multiplexed protocols pool whole sessions
+            // instead; a bare TCP is useless to them.
+            return;
+        }
+
+        let node_addr = format!("{}:{}", node.host(), node.port);
+        let Some(slot) = pool.try_begin_bare_replenish(&node_addr) else {
+            return;
+        };
+        let generation = Arc::clone(runtime_generation);
+        let pool_feedback = score_reporter;
+        let pool_health_family = health_ipver;
+        let _ = runtime_generation.spawn_background(async move {
             let pool_reporter = pool_feedback.map(|reporter| {
                 reporter.start_warmup(crate::group::ScoreSelectionContext::aggregate(
                     SelectionNetwork::Tcp,
@@ -650,7 +662,7 @@ impl ControlPlaneHandle {
                         }
                         return;
                     }
-                    if pool.deposit_tcp(&node_addr, stream).await {
+                    if pool.deposit_tcp_with_slot(&node_addr, stream, slot).await {
                         if let Some(reporter) = &pool_reporter {
                             reporter.setup_succeeded();
                             reporter.finish_setup_only();

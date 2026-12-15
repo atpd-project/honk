@@ -8,6 +8,14 @@ on:
         required: false
         type: string
         default: ""
+      build_profile:
+        description: Cargo profile for honk binaries (release or release-perf)
+        required: false
+        type: choice
+        options:
+          - release
+          - release-perf
+        default: "release"
   push:
     branches: [dev]
     paths:
@@ -55,8 +63,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libclang-dev openssl strace
 
-      - name: Build unified honk binary (release)
-        run: cargo build --release -p honk-wintun --bin honk
+      - name: Build unified honk binary (${{ inputs.build_profile }})
+        run: cargo build --profile ${{ inputs.build_profile }} -p honk-wintun --bin honk
 
       - name: Resolve reF1nd/sing-box revision
         id: ref1nd
@@ -121,7 +129,7 @@ jobs:
           if [[ -n "$BENCH_PROTOCOLS" ]]; then
             proto_flags=(--protocols "$BENCH_PROTOCOLS")
           fi
-          python3 ci/unified-e2e-stress.py ./target/release/honk \
+          python3 ci/unified-e2e-stress.py ./target/${{ inputs.build_profile }}/honk \
             --sing-box ./sing-box \
             --shoes ./shoes \
             --json-out target/bench-server/report.json \
@@ -321,12 +329,12 @@ jobs:
         with:
           key: bench-server-windows-x86_64
 
-      - name: Build release honk.exe & run unit tests (shared release cache)
+      - name: Build ${{ inputs.build_profile }} honk.exe & run unit tests (shared release cache)
         shell: pwsh
         run: |
-          cargo build --release -p honk-wintun --bin honk
+          cargo build --profile ${{ inputs.build_profile }} -p honk-wintun --bin honk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release -p honk-wintun
+          cargo test --profile ${{ inputs.build_profile }} -p honk-wintun
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Windows E2E & speed comparison (honk.exe vs sing-box.exe)
@@ -339,7 +347,7 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:BENCH_PROTOCOLS)) {
             $protoArgs = @("--protocols", $env:BENCH_PROTOCOLS)
           }
-          python ci/windows-e2e-smoke.py .\target\release\honk.exe `
+          python ci/windows-e2e-smoke.py .\target\${{ inputs.build_profile }}\honk.exe `
             --sing-box "$env:SING_BOX_EXE" `
             --md-out target\bench-windows\summary.md `
             --json-out target\bench-windows\report.json `

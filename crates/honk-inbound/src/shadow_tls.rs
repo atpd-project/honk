@@ -18,7 +18,7 @@ use honk_config::inbound::InboundConfig;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -74,7 +74,7 @@ pub async fn spawn(cfg: InboundConfig, listen: SocketAddr) -> anyhow::Result<Joi
             .ok_or_else(|| anyhow::anyhow!("shadowtls inbound requires inner_dest"))?,
     );
 
-    let listener = TcpListener::bind(listen).await?;
+    let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
 
     Ok(tokio::spawn(async move {

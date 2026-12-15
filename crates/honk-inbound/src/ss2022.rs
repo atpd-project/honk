@@ -16,7 +16,9 @@ use honk_config::inbound::InboundConfig;
 use parking_lot::Mutex;
 use rand::RngExt as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+#[cfg(test)]
+use tokio::net::TcpListener;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -153,7 +155,7 @@ pub(crate) async fn spawn(
     let key = Arc::new(Ss2022ServerKey::from_config(&cfg, cipher)?);
     let mut handles = Vec::new();
 
-    let tcp_listener = TcpListener::bind(listen).await?;
+    let tcp_listener = crate::bind_tcp_listener(listen).await?;
     let tcp_key = Arc::clone(&key);
     let tcp_router = Arc::clone(&router);
     let tcp_name = cfg.name.clone();

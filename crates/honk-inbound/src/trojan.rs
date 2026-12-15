@@ -7,7 +7,6 @@ use std::sync::Arc;
 use honk_config::inbound::InboundConfig;
 use sha2::{Digest as _, Sha224};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -42,7 +41,7 @@ pub async fn spawn(
 
     let acceptor = Arc::new(crate::build_tls_acceptor(cert_path, key_path, "trojan")?);
 
-    let listener = TcpListener::bind(listen).await?;
+    let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
     Ok(tokio::spawn(async move {
         loop {

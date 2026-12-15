@@ -2038,6 +2038,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "regex",
  "sha2 0.11.3",
+ "tikv-jemallocator",
  "tokio",
  "tracing",
  "tracing-subscriber",

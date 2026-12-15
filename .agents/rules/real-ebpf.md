@@ -109,8 +109,8 @@ Keep every object map unpinned, including allocator maps; core owns explicit pin
 # Requires Linux kernel 6.12+, clang/llvm/libbpf headers, nightly + bpf-linker.
 # build.rs auto-builds the eBPF object on first build (~30s).
 cargo build --release -p honk-core --features ebpf
-sudo ./target/release/honk-core --config /etc/honk/config.dae          # embedded object
-sudo ./target/release/honk-core --config c.dae --bpf-object /path.o    # external object
+sudo ./target/release/honk-core --config /etc/honk/config.json         # embedded object
+sudo ./target/release/honk-core --config c.json --bpf-object /path.o   # external object
 ```
 
 NFQUEUE activation, mock/preflight fallback, and restart requirements: `configuration.md`.
@@ -118,7 +118,7 @@ NFQUEUE activation, mock/preflight fallback, and restart requirements: `configur
 Dev without kernel eBPF (unprivileged):
 
 ```bash
-cargo run --release -p honk-core -- --config config.min.dae --mock-ebpf
+cargo run --release -p honk-core -- --config config.min.json --mock-ebpf
 ```
 
 ### eBPF program standalone

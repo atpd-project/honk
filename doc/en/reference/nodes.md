@@ -908,7 +908,7 @@ node {
 
 honk connects to the entry's server as for any other proxy. Each later hop runs its handshake inside the stream opened by the preceding hops, and the exit connects to the destination. Groups select a chain through `filter` or the group's `final`, and routing rules reach it through a group.
 
-The entry syntax is a honk extension; see the [dialect reference](./dialect.md#node-and-subscription-entries).
+The entry syntax is a honk extension; see the [dialect reference](./dialect.md).
 
 | Input | Result |
 | --- | --- |

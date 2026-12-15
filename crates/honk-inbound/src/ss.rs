@@ -185,7 +185,9 @@ async fn handle_tcp(
     let (target, consumed) = decode_socks_addr_slice(&first_plain)?;
     let meta = InboundMeta {
         inbound_name: name.to_owned(),
+        inbound_type: "ss",
         protocol: "ss",
+        auth_user: None,
         src_addr,
     };
     let upstream = router.open_tcp(&meta, &target).await?;
@@ -512,7 +514,9 @@ async fn run_udp(
             None => {
                 let meta = InboundMeta {
                     inbound_name: name.clone(),
+                    inbound_type: "ss",
                     protocol: "ss-udp",
+                    auth_user: None,
                     src_addr: client_addr,
                 };
                 let Ok(t) = router.open_udp(&meta, &target).await else {

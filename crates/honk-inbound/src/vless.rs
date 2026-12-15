@@ -182,7 +182,9 @@ where
     let cmd = reader.read_u8().await?;
     let meta = InboundMeta {
         inbound_name: inbound_name.to_string(),
+        inbound_type: "vless",
         protocol: "vless",
+        auth_user: Some(matched_user.name.clone()),
         src_addr: peer,
     };
 

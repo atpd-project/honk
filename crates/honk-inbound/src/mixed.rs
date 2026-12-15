@@ -135,7 +135,9 @@ async fn handle_socks4(
 
     let meta = InboundMeta {
         inbound_name: name.to_owned(),
+        inbound_type: "mixed",
         protocol: if is_4a { "socks4a" } else { "socks4" },
+        auth_user: None,
         src_addr,
     };
     let upstream = match router.open_tcp(&meta, &target).await {
@@ -209,7 +211,9 @@ async fn handle_socks5(
             let target = read_socks_addr(&mut stream).await?;
             let meta = InboundMeta {
                 inbound_name: name.to_owned(),
+                inbound_type: "mixed",
                 protocol: "socks5",
+                auth_user: creds.map(|(u, _)| u.clone()),
                 src_addr,
             };
             let upstream = match router.open_tcp(&meta, &target).await {
@@ -227,7 +231,16 @@ async fn handle_socks5(
             relay_bidirectional(stream, upstream, name).await;
             Ok(())
         }
-        0x03 => handle_socks5_udp_associate(stream, src_addr, name, router).await,
+        0x03 => {
+            handle_socks5_udp_associate(
+                stream,
+                src_addr,
+                name,
+                creds.map(|(u, _)| u.clone()),
+                router,
+            )
+            .await
+        }
         _ => {
             stream
                 .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -244,6 +257,7 @@ async fn handle_socks5_udp_associate(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
+    auth_user: Option<String>,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
     let _client_hint = read_socks_addr(&mut stream).await?;
@@ -285,7 +299,9 @@ async fn handle_socks5_udp_associate(
                 } else {
                     let meta = InboundMeta {
                         inbound_name: name.to_owned(),
+                        inbound_type: "mixed",
                         protocol: "socks5-udp",
+                        auth_user: auth_user.clone(),
                         src_addr,
                     };
                     let Ok(t) = router.open_udp(&meta, &target).await else {
@@ -379,7 +395,9 @@ async fn handle_http(
 
     let meta = InboundMeta {
         inbound_name: name.to_owned(),
+        inbound_type: "mixed",
         protocol: "http",
+        auth_user: creds.map(|(u, _)| u.clone()),
         src_addr,
     };
 

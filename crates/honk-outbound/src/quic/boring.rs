@@ -839,6 +839,24 @@ pub fn configure_server_alpn(builder: &mut SslContextBuilder, alpn_protos: &[&[u
     }
 }
 
+/// Optional mTLS verification settings passed to [`configure_server_pem_and_client_auth`].
+#[derive(Clone, Copy)]
+pub struct ServerClientAuth<'a> {
+    pub ca_pem: Option<&'a [u8]>,
+    pub verify_mode: SslVerifyMode,
+    pub accept_any: bool,
+}
+
+impl Default for ServerClientAuth<'_> {
+    fn default() -> Self {
+        Self {
+            ca_pem: None,
+            verify_mode: SslVerifyMode::NONE,
+            accept_any: false,
+        }
+    }
+}
+
 /// Configure server certificate chain, private key, ALPN protocols, and optional
 /// mTLS client verification on any BoringSSL `SslContextBuilder`.
 pub fn configure_server_pem_and_client_auth(
@@ -846,9 +864,7 @@ pub fn configure_server_pem_and_client_auth(
     cert_pem: &[u8],
     key_pem: &[u8],
     alpn_protos: &[&[u8]],
-    client_ca_pem: Option<&[u8]>,
-    verify_mode: SslVerifyMode,
-    accept_any_client_cert: bool,
+    client_auth: ServerClientAuth<'_>,
     label: &str,
 ) -> anyhow::Result<()> {
     let certs = boring::x509::X509::stack_from_pem(cert_pem)
@@ -868,11 +884,12 @@ pub fn configure_server_pem_and_client_auth(
         .with_context(|| format!("{label} TLS certificate and private key do not match"))?;
 
     configure_server_alpn(builder, alpn_protos);
-    if verify_mode != SslVerifyMode::NONE {
-        if accept_any_client_cert {
-            builder.set_custom_verify_callback(verify_mode, |_ssl| Ok(()));
+    if client_auth.verify_mode != SslVerifyMode::NONE {
+        if client_auth.accept_any {
+            builder.set_custom_verify_callback(client_auth.verify_mode, |_ssl| Ok(()));
         } else {
-            let ca_pem = client_ca_pem
+            let ca_pem = client_auth
+                .ca_pem
                 .ok_or_else(|| anyhow::anyhow!("{label} TLS mTLS requires client CA PEM"))?;
             let mut store = boring::x509::store::X509StoreBuilder::new()?;
             for ca in boring::x509::X509::stack_from_pem(ca_pem)
@@ -881,7 +898,7 @@ pub fn configure_server_pem_and_client_auth(
                 store.add_cert(ca)?;
             }
             builder.set_verify_cert_store(store.build())?;
-            builder.set_verify(verify_mode);
+            builder.set_verify(client_auth.verify_mode);
         }
     }
     Ok(())
@@ -912,9 +929,7 @@ impl BoringQuicServerConfig {
             cert_pem,
             key_pem,
             alpn_protos,
-            None,
-            SslVerifyMode::NONE,
-            false,
+            ServerClientAuth::default(),
         )
     }
 
@@ -923,9 +938,7 @@ impl BoringQuicServerConfig {
         cert_pem: &[u8],
         key_pem: &[u8],
         alpn_protos: &[&[u8]],
-        client_ca_pem: Option<&[u8]>,
-        verify_mode: SslVerifyMode,
-        accept_any_client_cert: bool,
+        client_auth: ServerClientAuth<'_>,
     ) -> anyhow::Result<Self> {
         let mut builder = SslContextBuilder::new(SslMethod::tls())?;
         builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
@@ -935,9 +948,7 @@ impl BoringQuicServerConfig {
             cert_pem,
             key_pem,
             alpn_protos,
-            client_ca_pem,
-            verify_mode,
-            accept_any_client_cert,
+            client_auth,
             "QUIC",
         )?;
 

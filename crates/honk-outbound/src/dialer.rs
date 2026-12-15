@@ -81,6 +81,7 @@ impl OutboundDialer {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn socket_options(&self) -> &SocketDialOptions {
         &self.socket
     }
@@ -160,15 +161,20 @@ mod tests {
 
     #[test]
     fn from_node_resolves_mark_and_timeout_precedence() {
-        let mut node = Node::default();
-        node.mark = Some(100);
-        node.dialer.routing_mark = Some(200);
-        node.dialer.connect_timeout = Some("1500ms".into());
-        node.dialer.bind_interface = Some("lo".into());
-        node.dialer.inet4_bind_address = Some(Ipv4Addr::LOCALHOST);
-        node.dialer.tcp_fast_open = true;
-        node.dialer.tcp_multi_path = true;
-        node.dialer.udp_fragment = Some(false);
+        let node = Node {
+            mark: Some(100),
+            dialer: honk_config::node::DialerOptions {
+                routing_mark: Some(200),
+                connect_timeout: Some("1500ms".into()),
+                bind_interface: Some("lo".into()),
+                inet4_bind_address: Some(Ipv4Addr::LOCALHOST),
+                tcp_fast_open: true,
+                tcp_multi_path: true,
+                udp_fragment: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
         let dialer = OutboundDialer::from_node(&node, Duration::from_secs(5));
         assert_eq!(dialer.socket_options().mark, Some(200));

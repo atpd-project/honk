@@ -184,7 +184,15 @@ fn invalid_link(source: &SourceRef) -> DetailedConfigError {
 
 fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedConfigError> {
     let outbound = match url.scheme() {
-        "socks5" | "socks4" | "socks4a" => OutboundConfig::Socks5(Default::default()),
+        "socks5" => OutboundConfig::Socks5(Default::default()),
+        "socks4" => OutboundConfig::Socks5(crate::node::Socks5Config {
+            version: crate::node::SocksVersion::V4,
+            ..Default::default()
+        }),
+        "socks4a" => OutboundConfig::Socks5(crate::node::Socks5Config {
+            version: crate::node::SocksVersion::V4a,
+            ..Default::default()
+        }),
         "ss" => OutboundConfig::Shadowsocks(Default::default()),
         "trojan" => OutboundConfig::Trojan(Default::default()),
         "anytls" => OutboundConfig::AnyTls(Default::default()),

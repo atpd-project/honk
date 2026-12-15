@@ -271,6 +271,23 @@ impl Node {
                 }
                 return self.validate_protocol_inner();
             }
+            OutboundConfig::Socks5(config) => {
+                if !config.version.is_v5() && config.udp_over_tcp {
+                    return Err(invalid(
+                        Some("udp_over_tcp"),
+                        "SOCKS4/4a does not support udp_over_tcp",
+                    ));
+                }
+                if !config.version.is_v5()
+                    && config.password.as_deref().is_some_and(|p| !p.is_empty())
+                {
+                    return Err(invalid(
+                        Some("password"),
+                        "SOCKS4/4a supports username/userid only",
+                    ));
+                }
+                return self.validate_protocol_inner();
+            }
             OutboundConfig::Hysteria2(config) => {
                 if config
                     .port_hopping

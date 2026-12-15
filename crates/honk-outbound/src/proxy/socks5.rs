@@ -1,7 +1,7 @@
 //! SOCKS5 (RFC 1928) with no-auth and user/pass (RFC 1929) authentication.
 
 use async_trait::async_trait;
-use honk_config::node::Node;
+use honk_config::node::{Node, SocksVersion};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,6 +17,8 @@ use super::{
 };
 
 const SOCKS5_VERSION: u8 = 0x05;
+const SOCKS4_VERSION: u8 = 0x04;
+const SOCKS4_REPLY_GRANTED: u8 = 0x5A;
 const CMD_CONNECT: u8 = 0x01;
 const CMD_UDP_ASSOCIATE: u8 = 0x03;
 const ATYP_IPV4: u8 = 0x01;
@@ -292,6 +294,95 @@ impl Socks5Handler {
     /// Perform SOCKS5 UDP ASSOCIATE handshake (RFC 1928 Section 6).
     /// Returns the relay address where UDP datagrams should be sent.
     /// The TCP control connection must be kept alive for the UDP relay to work.
+    async fn socks4_handshake_with_timeout<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
+        stream: &mut S,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        userid: Option<&str>,
+        is_4a: bool,
+        connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<()> {
+        let user_bytes = userid.unwrap_or("").as_bytes();
+        if user_bytes.contains(&0) {
+            anyhow::bail!("SOCKS4: userid must not contain NUL byte");
+        }
+        let domain_bytes = if is_4a {
+            if let Some(domain) = target_domain {
+                if domain.len() > usize::from(u8::MAX) || domain.as_bytes().contains(&0) {
+                    anyhow::bail!("SOCKS4a: invalid domain target");
+                }
+                Some(domain.as_bytes())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let dst_ip = if domain_bytes.is_some() {
+            [0, 0, 0, 1]
+        } else {
+            match target {
+                SocketAddr::V4(v4) if !v4.ip().is_unspecified() => v4.ip().octets(),
+                SocketAddr::V4(_) if target_domain.is_some() => {
+                    let domain = target_domain.unwrap();
+                    tokio::time::timeout(
+                        connect_timeout,
+                        tokio::net::lookup_host((domain, target.port())),
+                    )
+                    .await
+                    .map_err(|_| anyhow::anyhow!("SOCKS4 target DNS lookup timed out"))??
+                    .find_map(|addr| match addr {
+                        SocketAddr::V4(v4) => Some(v4.ip().octets()),
+                        SocketAddr::V6(_) => None,
+                    })
+                    .ok_or_else(|| anyhow::anyhow!("SOCKS4 target resolved to no IPv4 address"))?
+                }
+                SocketAddr::V4(v4) => v4.ip().octets(),
+                SocketAddr::V6(_) => anyhow::bail!("SOCKS4 does not support IPv6 targets"),
+            }
+        };
+
+        let mut request =
+            Vec::with_capacity(9 + user_bytes.len() + domain_bytes.map_or(0, |d| d.len() + 1));
+        request.push(SOCKS4_VERSION);
+        request.push(CMD_CONNECT);
+        request.extend_from_slice(&target.port().to_be_bytes());
+        request.extend_from_slice(&dst_ip);
+        request.extend_from_slice(user_bytes);
+        request.push(0x00);
+        if let Some(domain) = domain_bytes {
+            request.extend_from_slice(domain);
+            request.push(0x00);
+        }
+
+        tokio::time::timeout(connect_timeout, async {
+            super::transport::write_request(&mut *stream, &request).await?;
+            let mut reply = [0u8; 8];
+            stream.read_exact(&mut reply).await?;
+            if reply[0] != 0x00 {
+                anyhow::bail!("SOCKS4: invalid reply version 0x{:02x}", reply[0]);
+            }
+            if reply[1] != SOCKS4_REPLY_GRANTED {
+                let reason = match reply[1] {
+                    0x5B => "request rejected or failed",
+                    0x5C => "client identd unreachable",
+                    0x5D => "client identd userid mismatch",
+                    _ => "unknown error",
+                };
+                let error = anyhow::anyhow!("SOCKS4: server replied {reason} (0x{:02x})", reply[1]);
+                return Err(if reply[1] == 0x5B {
+                    super::TargetFailure(error).into()
+                } else {
+                    error
+                });
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("SOCKS4 handshake timed out after {:?}", connect_timeout))?
+    }
+
     async fn udp_associate_with_timeout<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
         stream: &mut S,
         peer_ip: Option<std::net::IpAddr>,
@@ -770,15 +861,30 @@ impl TcpOutbound for Socks5Handler {
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
         let mut stream = Box::new(stream);
-        Self::handshake_with_timeout(
-            &mut stream,
-            target,
-            target_domain,
-            config.username.as_deref(),
-            config.password.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        match config.version {
+            SocksVersion::V5 => {
+                Self::handshake_with_timeout(
+                    &mut stream,
+                    target,
+                    target_domain,
+                    config.username.as_deref(),
+                    config.password.as_deref(),
+                    connect_timeout,
+                )
+                .await?;
+            }
+            SocksVersion::V4 | SocksVersion::V4a => {
+                Self::socks4_handshake_with_timeout(
+                    &mut stream,
+                    target,
+                    target_domain,
+                    config.username.as_deref(),
+                    config.version == SocksVersion::V4a,
+                    connect_timeout,
+                )
+                .await?;
+            }
+        }
         Ok(ProxyStream {
             stream,
             target_addr: target,
@@ -796,15 +902,30 @@ impl TcpOutbound for Socks5Handler {
     ) -> anyhow::Result<ProxyStream> {
         let config = runtime.node.socks5().unwrap();
         let mut carrier = carrier;
-        Self::handshake_with_timeout(
-            &mut carrier,
-            target,
-            target_domain,
-            config.username.as_deref(),
-            config.password.as_deref(),
-            options.connect_timeout,
-        )
-        .await?;
+        match config.version {
+            SocksVersion::V5 => {
+                Self::handshake_with_timeout(
+                    &mut carrier,
+                    target,
+                    target_domain,
+                    config.username.as_deref(),
+                    config.password.as_deref(),
+                    options.connect_timeout,
+                )
+                .await?;
+            }
+            SocksVersion::V4 | SocksVersion::V4a => {
+                Self::socks4_handshake_with_timeout(
+                    &mut carrier,
+                    target,
+                    target_domain,
+                    config.username.as_deref(),
+                    config.version == SocksVersion::V4a,
+                    options.connect_timeout,
+                )
+                .await?;
+            }
+        }
         Ok(ProxyStream {
             stream: carrier,
             target_addr: target,
@@ -824,7 +945,11 @@ impl SharedSourceOutbound for Socks5Handler {
         speculative: bool,
     ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
         let _ = speculative;
-        if runtime.node.socks5().unwrap().udp_over_tcp {
+        let config = runtime.node.socks5().unwrap();
+        if !config.version.is_v5() {
+            anyhow::bail!("SOCKS4/4a does not support UDP");
+        }
+        if config.udp_over_tcp {
             let transport = Self::open_uot_transport(
                 runtime.node.as_ref(),
                 target,
@@ -861,7 +986,11 @@ impl PacketOutbound for Socks5Handler {
         target_domain: Option<&str>,
         connect_timeout: std::time::Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        if node.socks5().unwrap().udp_over_tcp {
+        let config = node.socks5().unwrap();
+        if !config.version.is_v5() {
+            anyhow::bail!("SOCKS4/4a does not support UDP");
+        }
+        if config.udp_over_tcp {
             let transport =
                 Self::open_uot_transport(node, target, target_domain, connect_timeout).await?;
             crate::runtime::flow_observation::milestone(

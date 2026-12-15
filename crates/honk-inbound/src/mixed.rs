@@ -57,11 +57,97 @@ async fn handle_conn(
 ) -> io::Result<()> {
     let mut first = [0u8; 1];
     stream.peek(&mut first).await?;
-    if first[0] == 0x05 {
-        handle_socks5(stream, src_addr, name, creds, router).await
-    } else {
-        handle_http(stream, src_addr, name, creds, router).await
+    match first[0] {
+        0x05 => handle_socks5(stream, src_addr, name, creds, router).await,
+        0x04 => handle_socks4(stream, src_addr, name, creds, router).await,
+        _ => handle_http(stream, src_addr, name, creds, router).await,
     }
+}
+
+async fn read_nul_terminated(stream: &mut TcpStream, limit: usize) -> io::Result<String> {
+    let mut out = Vec::new();
+    loop {
+        let b = stream.read_u8().await?;
+        if b == 0 {
+            break;
+        }
+        if out.len() >= limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SOCKS4 string exceeds limit",
+            ));
+        }
+        out.push(b);
+    }
+    String::from_utf8(out).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8"))
+}
+
+async fn handle_socks4(
+    mut stream: TcpStream,
+    src_addr: SocketAddr,
+    name: &str,
+    creds: Option<&(String, String)>,
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()> {
+    let mut hdr = [0u8; 8];
+    stream.read_exact(&mut hdr).await?;
+    let [ver, cmd, port_hi, port_lo, ip0, ip1, ip2, ip3] = hdr;
+    let userid = read_nul_terminated(&mut stream, 512).await?;
+    let is_4a = ip0 == 0 && ip1 == 0 && ip2 == 0 && ip3 != 0;
+    let domain = if is_4a {
+        Some(read_nul_terminated(&mut stream, 255).await?)
+    } else {
+        None
+    };
+
+    if ver != 0x04 || cmd != 0x01 {
+        stream.write_all(&[0x00, 0x5B, 0, 0, 0, 0, 0, 0]).await?;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported SOCKS4 command or version",
+        ));
+    }
+
+    if let Some((want_u, want_p)) = creds
+        && (!want_p.is_empty() || userid != *want_u)
+    {
+        stream.write_all(&[0x00, 0x5D, 0, 0, 0, 0, 0, 0]).await?;
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SOCKS4 auth failed",
+        ));
+    }
+
+    let port = u16::from_be_bytes([port_hi, port_lo]);
+    let target = match domain {
+        Some(host) => {
+            if host.is_empty() {
+                stream.write_all(&[0x00, 0x5B, 0, 0, 0, 0, 0, 0]).await?;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "empty SOCKS4a domain",
+                ));
+            }
+            TargetAddr::Domain(host, port)
+        }
+        None => TargetAddr::Ip(SocketAddr::from(([ip0, ip1, ip2, ip3], port))),
+    };
+
+    let meta = InboundMeta {
+        inbound_name: name.to_owned(),
+        protocol: if is_4a { "socks4a" } else { "socks4" },
+        src_addr,
+    };
+    let upstream = match router.open_tcp(&meta, &target).await {
+        Ok(u) => u,
+        Err(e) => {
+            let _ = stream.write_all(&[0x00, 0x5B, 0, 0, 0, 0, 0, 0]).await;
+            return Err(e);
+        }
+    };
+    stream.write_all(&[0x00, 0x5A, 0, 0, 0, 0, 0, 0]).await?;
+    relay_bidirectional(stream, upstream, name).await;
+    Ok(())
 }
 
 async fn handle_socks5(

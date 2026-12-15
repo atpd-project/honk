@@ -793,8 +793,50 @@ impl ShadowsocksConfig {
     }
 }
 
+/// SOCKS wire protocol version for `socks5` nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SocksVersion {
+    #[default]
+    #[serde(rename = "5", alias = "v5", alias = "V5", alias = "socks5")]
+    V5,
+    #[serde(rename = "4", alias = "v4", alias = "V4", alias = "socks4")]
+    V4,
+    #[serde(
+        rename = "4a",
+        alias = "v4a",
+        alias = "V4a",
+        alias = "V4A",
+        alias = "socks4a"
+    )]
+    V4a,
+}
+
+impl SocksVersion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V5 => "5",
+            Self::V4 => "4",
+            Self::V4a => "4a",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "5" | "v5" | "socks5" => Some(Self::V5),
+            "4" | "v4" | "socks4" => Some(Self::V4),
+            "4a" | "v4a" | "socks4a" => Some(Self::V4a),
+            _ => None,
+        }
+    }
+
+    pub fn is_v5(self) -> bool {
+        self == Self::V5
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Socks5Config {
+    pub version: SocksVersion,
     pub username: Option<String>,
     pub password: Option<String>,
     pub udp_over_tcp: bool,
@@ -1458,10 +1500,17 @@ impl OutboundConfig {
                 config.uuid.as_deref().unwrap_or(""),
             ]),
             Self::Vless(config) => identity_join(&[config.uuid.as_deref().unwrap_or("")]),
-            Self::Socks5(config) => identity_join(&[
-                config.username.as_deref().unwrap_or(""),
-                config.password.as_deref().unwrap_or(""),
-            ]),
+            Self::Socks5(config) => {
+                let mut fp = identity_join(&[
+                    config.username.as_deref().unwrap_or(""),
+                    config.password.as_deref().unwrap_or(""),
+                ]);
+                if !config.version.is_v5() {
+                    fp.push_str("|socks:");
+                    fp.push_str(config.version.as_str());
+                }
+                fp
+            }
             Self::Http(config) => identity_join(&[
                 config.username.as_deref().unwrap_or(""),
                 config.password.as_deref().unwrap_or(""),

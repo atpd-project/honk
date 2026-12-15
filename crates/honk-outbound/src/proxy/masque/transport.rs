@@ -278,11 +278,10 @@ async fn connect_h3_inner(
     let (conn, endpoint) = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
         let dial_config = client_cfg.clone();
         let server_name = server_name.clone();
+        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
         async move {
-            let endpoint = match endpoint_mtu {
-                Some(mtu) => crate::quic::client_endpoint_with_mtu(server_addr.is_ipv6(), mtu)?,
-                None => crate::quic::client_endpoint(server_addr.is_ipv6())?,
-            };
+            let endpoint =
+                dialer.quic_endpoint(server_addr.is_ipv6(), endpoint_mtu.unwrap_or(1252))?;
             let connecting = endpoint.connect_with(dial_config, server_addr, &server_name)?;
             let conn = tokio::time::timeout(connect_timeout, connecting)
                 .await
@@ -567,8 +566,10 @@ async fn dial_tcp_with_alpn(
         )?;
         let addrs = resolve_remote_addrs(node).await?;
         let server_name = effective_server_name(node, config);
-        let tcp = crate::address_race::race_resolved_addrs(&addrs, |addr| async move {
-            crate::util::connect_proxy_addr(addr, connect_timeout).await
+        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
+        let tcp = crate::address_race::race_resolved_addrs(&addrs, |addr| {
+            let dialer = dialer.clone();
+            async move { dialer.connect_proxy_addr(addr).await }
         })
         .await
         .ok_or_else(|| anyhow::anyhow!("WARP MASQUE H2 resolved no addresses"))??;

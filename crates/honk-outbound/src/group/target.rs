@@ -113,7 +113,10 @@ impl OwnedTarget {
         use super::ScoreOutcome;
         use crate::proxy::DialFailureScope;
 
-        if !self.uses_route_evidence() && self.node.chain_hops().is_none() {
+        if !self.uses_route_evidence()
+            && self.node.chain_hops().is_none()
+            && self.node.resolved_detour_hops().is_none()
+        {
             return outcome;
         }
         if matches!(
@@ -121,6 +124,20 @@ impl OwnedTarget {
             ScoreOutcome::Cancelled | ScoreOutcome::Shutdown | ScoreOutcome::Rejected
         ) {
             return outcome;
+        }
+        if self.route().is_none()
+            && let Some(detour) = self.node.resolved_detour_hops()
+        {
+            return match crate::proxy::dial_failure_scope(cause) {
+                DialFailureScope::Target => ScoreOutcome::TargetFailure,
+                DialFailureScope::LocalRejection => ScoreOutcome::Rejected,
+                DialFailureScope::Hop(i) | DialFailureScope::Prefix(i) if i < detour.len() => {
+                    ScoreOutcome::RouteFailure
+                }
+                DialFailureScope::Hop(_)
+                | DialFailureScope::Prefix(_)
+                | DialFailureScope::Unattributed => outcome,
+            };
         }
         match crate::proxy::dial_failure_scope(cause) {
             DialFailureScope::Target => ScoreOutcome::TargetFailure,
@@ -143,12 +160,23 @@ impl OwnedTarget {
 
     /// Return a UUID only when the failure identifies its owner; a stage alone is not proof.
     pub fn failure_owner(&self, error: &anyhow::Error) -> Option<Uuid> {
-        if !self.uses_route_evidence() && self.node.chain_hops().is_none() {
+        if !self.uses_route_evidence()
+            && self.node.chain_hops().is_none()
+            && self.node.resolved_detour_hops().is_none()
+        {
             return Some(self.node.id);
         }
         match (dial_failure_scope(error.as_ref()), self.route()) {
             (DialFailureScope::Prefix(hop), Some(route)) if hop < route.leaf_hops() => {
                 Some(route.leaf())
+            }
+            (DialFailureScope::Hop(hop) | DialFailureScope::Prefix(hop), None)
+                if self
+                    .node
+                    .resolved_detour_hops()
+                    .is_some_and(|detour| hop < detour.len()) =>
+            {
+                self.node.resolved_detour_hops().map(|detour| detour[hop])
             }
             (DialFailureScope::Prefix(hop), None)
                 if self.node.chain_hops().is_some_and(|hops| hop < hops.len()) =>

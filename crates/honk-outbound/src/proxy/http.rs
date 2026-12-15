@@ -510,7 +510,9 @@ impl TcpOutbound for HttpProxyHandler {
     ) -> anyhow::Result<ProxyStream> {
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("HTTP CONNECT: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_proxy(&addr, connect_timeout).await?;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .connect_proxy_tcp(&addr)
+            .await?;
         self.dial_with_tcp(node, target, target_domain, stream, connect_timeout)
             .await
     }

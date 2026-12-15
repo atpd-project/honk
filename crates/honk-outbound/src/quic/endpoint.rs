@@ -89,6 +89,17 @@ pub fn client_endpoint_with_mtu(ipv6: bool, max_udp_payload_size: u16) -> io::Re
     client_endpoint_with_mtu_and_owner(ipv6, max_udp_payload_size, (), None)
 }
 
+/// [`client_endpoint_with_mtu`] binding its UDP socket via `dialer`.
+pub(crate) fn client_endpoint_with_dialer(
+    ipv6: bool,
+    max_udp_payload_size: u16,
+    dialer: &crate::dialer::OutboundDialer,
+) -> io::Result<Endpoint> {
+    use crate::dialer::Dialer as _;
+    let socket = dialer.bind_udp_std(ipv6)?;
+    client_endpoint_from_socket(socket, max_udp_payload_size, (), None)
+}
+
 fn client_endpoint_with_mtu_and_owner<T>(
     ipv6: bool,
     max_udp_payload_size: u16,
@@ -98,8 +109,20 @@ fn client_endpoint_with_mtu_and_owner<T>(
 where
     T: Send + Sync + 'static,
 {
-    let max_udp_payload_size = clamp_quic_payload_size(max_udp_payload_size);
     let socket = marked_udp_socket(ipv6)?;
+    client_endpoint_from_socket(socket, max_udp_payload_size, owner, runtime)
+}
+
+fn client_endpoint_from_socket<T>(
+    socket: std::net::UdpSocket,
+    max_udp_payload_size: u16,
+    owner: T,
+    runtime: Option<Arc<dyn quinn::Runtime>>,
+) -> io::Result<Endpoint>
+where
+    T: Send + Sync + 'static,
+{
+    let max_udp_payload_size = clamp_quic_payload_size(max_udp_payload_size);
     let runtime = runtime
         .or_else(quinn::default_runtime)
         .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;

@@ -410,9 +410,9 @@ impl GroupManager {
             }
         }
         let exits = exit::Exits::build(groups, nodes, &mut managed);
-        let has_chains = nodes
-            .iter()
-            .any(|node| node.resolved_chain_hops().is_some());
+        let has_chains = nodes.iter().any(|node| {
+            node.resolved_chain_hops().is_some() || node.resolved_detour_hops().is_some()
+        });
         let selector_choice = RwLock::new(SelectorStorage::new(exits.is_some() || has_chains));
         let mut manager = Self {
             exits,
@@ -444,7 +444,8 @@ impl GroupManager {
         if has_chains {
             for group in groups {
                 let udp_chain = manager.any_udp_leaf_in_group(&group.name, |node| {
-                    node.resolved_chain_hops().is_some() && manager.node_carries_udp(node)
+                    (node.resolved_chain_hops().is_some() || node.resolved_detour_hops().is_some())
+                        && manager.node_carries_udp(node)
                 });
                 if let Some(entry) = manager.groups.get_mut(&group.name) {
                     entry.udp_chain = udp_chain;
@@ -461,7 +462,9 @@ impl GroupManager {
             }
             let mut dependencies = HashSet::new();
             for node in nodes {
-                if let Some(hops) = node.resolved_chain_hops()
+                if let Some(hops) = node
+                    .resolved_chain_hops()
+                    .or_else(|| node.resolved_detour_hops())
                     && manager.node_carries_udp(node)
                 {
                     dependencies.insert(node.id);

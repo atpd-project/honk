@@ -871,6 +871,7 @@ fn same_node_config(a: &Node, b: &Node) -> bool {
         host,
         port,
         outbound,
+        dialer,
         mark,
         tags,
         subscription_id,
@@ -884,6 +885,7 @@ fn same_node_config(a: &Node, b: &Node) -> bool {
         && host == &b.host
         && port == &b.port
         && outbound == &b.outbound
+        && dialer == &b.dialer
         && mark == &b.mark
         && tags == &b.tags
         && subscription_id == &b.subscription_id

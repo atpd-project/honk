@@ -478,6 +478,11 @@ impl ProxyRegistry {
     ) -> anyhow::Result<ProxyStream> {
         match dial {
             DialRef::Node(node_id) => {
+                if let Some(route) = Self::detour_route(&generation, node_id) {
+                    return self
+                        .dial_route(generation, &route, target, target_domain, connect_timeout)
+                        .await;
+                }
                 self.dial_runtime(generation, node_id, target, target_domain, connect_timeout)
                     .await
             }
@@ -486,6 +491,15 @@ impl ProxyRegistry {
                     .await
             }
         }
+    }
+
+    fn detour_route(
+        generation: &crate::runtime::OutboundRuntimeRegistry,
+        node_id: uuid::Uuid,
+    ) -> Option<honk_config::route::Route> {
+        let runtime = generation.get_ref(&node_id)?;
+        let detour_hops = runtime.node.resolved_detour_hops()?;
+        honk_config::route::Route::from_detour(node_id, detour_hops)
     }
 
     /// After a fresh successful dial, whether its actual handler confirmed the target at open.
@@ -498,10 +512,15 @@ impl ProxyRegistry {
             return false;
         }
         match target {
-            DialRef::Node(id) => generation
-                .get_ref(&id)
-                .and_then(|runtime| self.find(runtime.node.protocol()))
-                .is_some_and(|entry| entry.tcp.confirms_target_on_open()),
+            DialRef::Node(id) => {
+                if let Some(route) = Self::detour_route(generation, id) {
+                    return self.confirms_target_on_open(generation, DialRef::Route(&route));
+                }
+                generation
+                    .get_ref(&id)
+                    .and_then(|runtime| self.find(runtime.node.protocol()))
+                    .is_some_and(|entry| entry.tcp.confirms_target_on_open())
+            }
             DialRef::Route(route) => {
                 let Some(chain) = &self.chain else {
                     return false;
@@ -757,6 +776,11 @@ impl ProxyRegistry {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        if let Some(route) = Self::detour_route(&generation, node_id) {
+            return self
+                .dial_udp_route(generation, &route, target, target_domain, connect_timeout)
+                .await;
+        }
         self.dial_generation(generation, node_id, |runtime, entry| {
             let packet = Arc::clone(Self::packet_for_runtime(&runtime, entry, target.port())?);
             Ok(async move {
@@ -806,6 +830,12 @@ impl ProxyRegistry {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<PreparedUdpTransport> {
+        if let Some(route) = Self::detour_route(&generation, node_id) {
+            return self
+                .dial_udp_route(generation, &route, target, target_domain, connect_timeout)
+                .await
+                .map(PreparedUdpTransport::ready);
+        }
         let (runtime, packet) = self.packet_runtime(&generation, node_id, target.port())?;
         let prepared = generation
             .scope_dials(runtime.scope_tasks(runtime.transport_quality().scope(
@@ -834,6 +864,9 @@ impl ProxyRegistry {
     /// one association only through an exit registered as a tunneled shared
     /// source; a chain without hops in its generation shares nothing.
     pub fn has_shared_source_for(&self, runtime: &crate::runtime::NodeRuntime) -> bool {
+        if runtime.node.resolved_detour_hops().is_some() {
+            return false;
+        }
         let protocol = runtime.node.protocol();
         if protocol != NodeProtocol::Chain {
             return self.has_shared_source(protocol);

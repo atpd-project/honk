@@ -277,10 +277,18 @@ impl GroupManager {
         if leaf.protocol() == NodeProtocol::Block {
             return Some(Composed::Direct);
         }
-        let leaf_hops = match leaf.protocol() {
-            NodeProtocol::Direct => &[][..],
-            NodeProtocol::Chain => leaf.resolved_chain_hops()?,
-            _ => std::slice::from_ref(&leaf.id),
+        let leaf_hops: std::borrow::Cow<'_, [Uuid]> = match leaf.protocol() {
+            NodeProtocol::Direct => std::borrow::Cow::Borrowed(&[][..]),
+            NodeProtocol::Chain => std::borrow::Cow::Borrowed(leaf.resolved_chain_hops()?),
+            _ => match leaf.resolved_detour_hops() {
+                Some(detour_hops) => {
+                    let mut hops = Vec::with_capacity(detour_hops.len() + 1);
+                    hops.extend_from_slice(detour_hops);
+                    hops.push(leaf.id);
+                    std::borrow::Cow::Owned(hops)
+                }
+                None => std::borrow::Cow::Borrowed(std::slice::from_ref(&leaf.id)),
+            },
         };
         let mut available = true;
         let edges = groups.filter_map(|group| match exits.by_group.get(group)? {
@@ -293,7 +301,7 @@ impl GroupManager {
                 None
             }
         });
-        let route = compose(leaf.id, leaf_hops, edges);
+        let route = compose(leaf.id, &leaf_hops, edges);
         available.then_some(route)
     }
 

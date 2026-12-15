@@ -1988,6 +1988,75 @@ async fn tunneled_udp_support_matches_the_config_table() {
     }
 }
 
+#[tokio::test]
+async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
+    let entry = socks5("front", "192.0.2.1", 443);
+    let mut land = node(
+        "land",
+        "land.example",
+        443,
+        OutboundConfig::Trojan(Default::default()),
+    );
+    land.dialer.detour = Some("front".into());
+    land.dialer.resolved_detour = Some(Arc::from([entry.id]));
+
+    let front_fake = FakeHop::default();
+    let mut land_fake = FakeHop::default();
+    land_fake.calls = Arc::clone(&front_fake.calls);
+    let (generation, _) =
+        OutboundRuntimeRegistry::build_reusing(&[entry.clone(), land.clone()], 1, None).unwrap();
+    let generation = Arc::new(generation);
+
+    let mut registry = ProxyRegistry::new();
+    registry.register(ProtocolEntry::new(
+        NodeProtocol::Socks5,
+        Arc::new(front_fake.clone()),
+    ));
+    let land_arc = Arc::new(land_fake);
+    registry.register(
+        ProtocolEntry::new(NodeProtocol::Trojan, land_arc.clone())
+            .with_packet(land_arc.clone())
+            .with_tunneled_packet(land_arc),
+    );
+    registry.register_chain();
+
+    let _stream = registry
+        .dial_ref(
+            Arc::clone(&generation),
+            DialRef::Node(land.id),
+            target(),
+            Some("example.com"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+
+    let calls = front_fake.take_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].node, "front");
+    assert_eq!(calls[0].carrier, DialCarrier::DirectTcp);
+    assert_eq!(calls[1].node, "land");
+    assert_eq!(calls[1].carrier, DialCarrier::TunneledStream);
+
+    let _udp = registry
+        .dial_udp_transport(
+            Arc::clone(&generation),
+            DialRef::Node(land.id),
+            target(),
+            Some("example.com"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+
+    let udp_calls = front_fake.take_calls();
+    assert_eq!(udp_calls.len(), 2);
+    assert_eq!(udp_calls[0].node, "front");
+    assert_eq!(udp_calls[0].carrier, DialCarrier::DirectTcp);
+    assert_eq!(udp_calls[1].node, "land");
+    assert_eq!(udp_calls[1].carrier, DialCarrier::TunneledPacket);
+}
+
 /// What the client wrote to `server` up to and including `payload`.
 async fn read_until_payload(server: &mut tokio::io::DuplexStream, payload: &[u8]) -> Vec<u8> {
     let mut wire = Vec::new();

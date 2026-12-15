@@ -689,7 +689,9 @@ impl TcpOutbound for ShadowTlsHandler {
             addr,
             node.tls_server_name()
         );
-        let tcp = crate::util::connect_proxy(&addr, connect_timeout).await?;
+        let tcp = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .connect_proxy_tcp(&addr)
+            .await?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );

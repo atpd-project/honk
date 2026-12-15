@@ -412,7 +412,10 @@ impl SnellHandler {
         }
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("Snell UDP: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        use crate::dialer::Dialer as _;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .dial_tcp(&addr)
+            .await?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
@@ -443,7 +446,10 @@ impl TcpOutbound for SnellHandler {
     ) -> anyhow::Result<ProxyStream> {
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("Snell: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        use crate::dialer::Dialer as _;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .dial_tcp(&addr)
+            .await?;
         self.dial_with_tcp(node, target, target_domain, stream, connect_timeout)
             .await
     }
@@ -537,7 +543,10 @@ impl TcpOutbound for SnellHandler {
 
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("Snell: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        use crate::dialer::Dialer as _;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .dial_tcp(&addr)
+            .await?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );

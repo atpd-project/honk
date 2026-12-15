@@ -410,7 +410,9 @@ impl GroupManager {
                 ..LeafWalk::REACHABLE
             },
             &mut |node| {
-                let hops = node.resolved_chain_hops();
+                let hops = node
+                    .resolved_chain_hops()
+                    .or_else(|| node.resolved_detour_hops());
                 if !entry.routes && (hops.is_none() || !self.node_carries_udp(node)) {
                     return false;
                 }

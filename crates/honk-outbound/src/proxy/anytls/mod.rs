@@ -1407,7 +1407,10 @@ async fn connect_transport(
 ) -> anyhow::Result<(BoxedReader, BoxedWriter, Vec<u8>)> {
     let password = node.anytls().unwrap().password.as_deref().unwrap_or("");
     let auth = authentication_payload(password, padding);
-    let tcp = crate::util::connect_outbound(addr, connect_timeout).await?;
+    use crate::dialer::Dialer as _;
+    let tcp = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+        .dial_tcp(addr)
+        .await?;
     let tcp = crate::transport_quality::tcp::ObservedTcp::new(tcp);
     debug!("AnyTLS: TCP connected to {}", addr);
 

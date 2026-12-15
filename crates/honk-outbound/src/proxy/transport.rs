@@ -292,7 +292,8 @@ async fn connect_quic_stream(
         let server_name = server_name.clone();
         let selection = selection.as_ref();
         async move {
-            let endpoint = crate::quic::client_endpoint(server_addr.is_ipv6())?;
+            let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
+            let endpoint = dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?;
             if let Some(selection) = selection {
                 selection.selected_ip(server_addr.ip());
             }
@@ -342,7 +343,9 @@ async fn connect_observed_tcp(
         }
         None => {
             let addr = format!("{}:{}", node.host(), node.port);
-            crate::util::connect_proxy(&addr, connect_timeout).await?
+            crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+                .connect_proxy_tcp(&addr)
+                .await?
         }
     };
     Ok(ObservedTcp::new(tcp))
@@ -440,7 +443,9 @@ pub(crate) async fn maybe_tls_wrap_concrete(
             }
             None => {
                 let addr = format!("{}:{}", node.host(), node.port);
-                crate::util::connect_proxy(&addr, connect_timeout).await
+                crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+                    .connect_proxy_tcp(&addr)
+                    .await
             }
         }
     };
@@ -478,9 +483,12 @@ pub(crate) async fn maybe_tls_wrap_concrete(
                             )
                             .into());
                         }
-                        let tcp =
-                            crate::util::connect_proxy_addr(peer, connect_timeout.min(remaining))
-                                .await?;
+                        let tcp = crate::dialer::OutboundDialer::from_node(
+                            node,
+                            connect_timeout.min(remaining),
+                        )
+                        .connect_proxy_addr(peer)
+                        .await?;
                         let tcp = ObservedTcp::new(tcp);
                         crate::reality::reality_connect_with_key_shares(
                             tcp, &reality, chrome, false, alpn,

@@ -467,7 +467,10 @@ impl MultiTargetTransport for SnellQuicProxyTransport {
                 {
                     state.quic_sockets.remove(&oldest_key);
                 }
-                let std_sock = crate::quic::marked_udp_socket(self.server_addr.is_ipv6())?;
+                use crate::dialer::Dialer as _;
+                let std_sock =
+                    crate::dialer::OutboundDialer::from_node(&self.node, self.connect_timeout)
+                        .bind_udp_std(self.server_addr.is_ipv6())?;
                 std_sock.connect(self.server_addr)?;
                 std_sock.set_nonblocking(true)?;
                 let socket = Arc::new(tokio::net::UdpSocket::from_std(std_sock)?);

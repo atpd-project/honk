@@ -101,13 +101,13 @@ fn legacy_fallbacks_name_the_field_and_expected_form_but_not_the_value() {
 fn parser_errors_name_the_entry_being_read() {
     for (input, code, setting) in [
         (
-            "group {\n PRIVATE_GROUP {\n  policy: honk\n }\n}\n",
-            "unsupported-policy",
+            r#"{"groups":[{"name":"PRIVATE_GROUP","policy":"honk"}]}"#,
+            "invalid-structured-config",
             "groups[1].policy",
         ),
         (
-            "group {\n first {\n  policy: selector\n }\n PRIVATE_GROUP {\n  icon: PRIVATE\n }\n}\n",
-            "invalid-config-value",
+            r#"{"groups":[{"name":"first","policy":"selector"},{"name":"PRIVATE_GROUP","icon":123}]}"#,
+            "invalid-structured-config",
             "groups[2].icon",
         ),
         (

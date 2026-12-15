@@ -15,7 +15,6 @@ fn structured_loaders_preserve_prefix_and_return_node_warnings() {
         ("json", serde_json::to_string(&root).unwrap()),
         ("yaml", serde_yaml::to_string(&root).unwrap()),
         ("toml", toml::to_string(&root).unwrap()),
-        ("dae", serde_json::to_string(&root).unwrap()),
     ];
     for (extension, text) in formats {
         let file = tempfile::Builder::new()
@@ -50,7 +49,6 @@ fn structured_loaders_ignore_removed_native_destination_keys_with_warnings() {
         ("json", serde_json::to_string(&root).unwrap()),
         ("yaml", serde_yaml::to_string(&root).unwrap()),
         ("toml", toml::to_string(&root).unwrap()),
-        ("dae", serde_json::to_string(&root).unwrap()),
     ] {
         let file = tempfile::Builder::new()
             .suffix(&format!(".{extension}"))

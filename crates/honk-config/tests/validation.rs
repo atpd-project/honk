@@ -8,7 +8,7 @@ mod empty_subgroups {
             "assets": {
                 "route": "proxy",
                 "geodata": { "auto_update": true, "cron": "0 4 * * *", "checksum": false },
-                "subscription": { "user_agent": "clash.meta", "update_interval": 3600, "cache": false }
+                "subscription": { "ua": "clash.meta", "interval": 3600, "cache": false }
             }
         })
         .to_string();

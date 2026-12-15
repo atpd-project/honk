@@ -42,6 +42,7 @@ impl DirectHandler {
     }
 
     /// A routed mark replaces, rather than augments, the global bypass mark.
+    #[cfg(test)]
     pub(crate) async fn dial_marked(
         target: SocketAddr,
         mark: Option<DirectMark>,

@@ -458,27 +458,6 @@ pub async fn connect_outbound(addr: &str, connect_timeout: Duration) -> io::Resu
     connect_marked(addr, Some(bypass_mark()), connect_timeout).await
 }
 
-/// Connect to a fresh proxy endpoint with socket failure provenance.
-pub(crate) async fn connect_proxy(addr: &str, connect_timeout: Duration) -> io::Result<TcpStream> {
-    let opts = SocketDialOptions {
-        mark: Some(bypass_mark()),
-        ..Default::default()
-    };
-    connect_with_options(addr, &opts, connect_timeout, true).await
-}
-
-/// Connect to an already-resolved proxy endpoint with socket failure provenance.
-pub(crate) async fn connect_proxy_addr(
-    addr: SocketAddr,
-    connect_timeout: Duration,
-) -> io::Result<TcpStream> {
-    let opts = SocketDialOptions {
-        mark: Some(bypass_mark()),
-        ..Default::default()
-    };
-    connect_addr_with_options(addr, &opts, connect_timeout, true).await
-}
-
 /// Bind a UDP socket with `SO_MARK` set so the local eBPF datapath treats it
 /// as control-plane traffic and does not re-route it (Go dae `SoMarkFromDae`
 /// parity).  Use for every UDP socket the control plane originates — proxy

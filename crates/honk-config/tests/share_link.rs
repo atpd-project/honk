@@ -134,6 +134,7 @@ fn serialization_golden_node() -> Node {
                 ..Default::default()
             },
         }),
+        dialer: Default::default(),
         mark: Some(7),
         tags: vec!["paid".into(), "hk".into()],
         subscription_id: Some(

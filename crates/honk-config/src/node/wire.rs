@@ -690,6 +690,15 @@ struct NodeMeta {
     server: Option<String>,
     server_port: Option<u16>,
     mark: Option<u32>,
+    detour: Option<String>,
+    bind_interface: Option<String>,
+    inet4_bind_address: Option<String>,
+    inet6_bind_address: Option<String>,
+    routing_mark: Option<u32>,
+    connect_timeout: Option<String>,
+    tcp_fast_open: bool,
+    tcp_multi_path: bool,
+    udp_fragment: Option<bool>,
     tags: Vec<String>,
     subscription_id: Option<uuid::Uuid>,
     group_id: Option<uuid::Uuid>,
@@ -723,6 +732,24 @@ macro_rules! outbound_de_struct {
             #[serde(default)]
             mark: Option<u32>,
             #[serde(default)]
+            detour: Option<String>,
+            #[serde(default)]
+            bind_interface: Option<String>,
+            #[serde(default)]
+            inet4_bind_address: Option<String>,
+            #[serde(default)]
+            inet6_bind_address: Option<String>,
+            #[serde(default)]
+            routing_mark: Option<u32>,
+            #[serde(default)]
+            connect_timeout: Option<String>,
+            #[serde(default)]
+            tcp_fast_open: bool,
+            #[serde(default)]
+            tcp_multi_path: bool,
+            #[serde(default)]
+            udp_fragment: Option<bool>,
+            #[serde(default)]
             tags: Vec<String>,
             #[serde(default)]
             subscription_id: Option<uuid::Uuid>,
@@ -742,6 +769,15 @@ macro_rules! outbound_de_struct {
                     server: self.server.take(),
                     server_port: self.server_port.take(),
                     mark: self.mark.take(),
+                    detour: self.detour.take(),
+                    bind_interface: self.bind_interface.take(),
+                    inet4_bind_address: self.inet4_bind_address.take(),
+                    inet6_bind_address: self.inet6_bind_address.take(),
+                    routing_mark: self.routing_mark.take(),
+                    connect_timeout: self.connect_timeout.take(),
+                    tcp_fast_open: self.tcp_fast_open,
+                    tcp_multi_path: self.tcp_multi_path,
+                    udp_fragment: self.udp_fragment.take(),
                     tags: std::mem::take(&mut self.tags),
                     subscription_id: self.subscription_id.take(),
                     group_id: self.group_id.take(),
@@ -1667,6 +1703,54 @@ impl OutboundWireDe {
             format_host_port(&host_str, port_num)
         };
 
+        let inet4_bind_address = meta
+            .inet4_bind_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| {
+                raw.parse::<std::net::Ipv4Addr>().map_err(|_| {
+                    semantic_error(
+                        source,
+                        setting.clone().field("inet4_bind_address"),
+                        "inet4_bind_address must be a valid IPv4 address",
+                    )
+                })
+            })
+            .transpose()?;
+        let inet6_bind_address = meta
+            .inet6_bind_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| {
+                raw.parse::<std::net::Ipv6Addr>().map_err(|_| {
+                    semantic_error(
+                        source,
+                        setting.clone().field("inet6_bind_address"),
+                        "inet6_bind_address must be a valid IPv6 address",
+                    )
+                })
+            })
+            .transpose()?;
+        let dialer = crate::node::DialerOptions {
+            detour: meta.detour.filter(|s| !s.trim().is_empty()),
+            bind_interface: meta
+                .bind_interface
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            inet4_bind_address,
+            inet6_bind_address,
+            routing_mark: meta.routing_mark,
+            connect_timeout: meta.connect_timeout.filter(|s| !s.trim().is_empty()),
+            tcp_fast_open: meta.tcp_fast_open,
+            tcp_multi_path: meta.tcp_multi_path,
+            udp_fragment: meta.udp_fragment,
+            resolved_detour: None,
+        };
+
         let mut node = Node {
             id: meta.id,
             name: meta.tag,
@@ -1674,6 +1758,7 @@ impl OutboundWireDe {
             host: host_str,
             port: port_num,
             outbound,
+            dialer,
             mark: meta.mark,
             tags: meta.tags,
             subscription_id: meta.subscription_id,
@@ -1792,6 +1877,24 @@ macro_rules! outbound_ser_struct {
             )*
             #[serde(skip_serializing_if = "Option::is_none")]
             mark: Option<u32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            detour: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            bind_interface: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            inet4_bind_address: Option<std::net::Ipv4Addr>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            inet6_bind_address: Option<std::net::Ipv6Addr>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            routing_mark: Option<u32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            connect_timeout: Option<&'a str>,
+            #[serde(skip_serializing_if = "is_false")]
+            tcp_fast_open: bool,
+            #[serde(skip_serializing_if = "is_false")]
+            tcp_multi_path: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            udp_fragment: Option<bool>,
             #[serde(skip_serializing_if = "slice_is_empty")]
             tags: &'a [String],
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -1813,6 +1916,15 @@ macro_rules! ser_outbound {
             server_port: $node.port,
             $( $field: $val, )*
             mark: $node.mark,
+            detour: $node.dialer.detour.as_deref(),
+            bind_interface: $node.dialer.bind_interface.as_deref(),
+            inet4_bind_address: $node.dialer.inet4_bind_address,
+            inet6_bind_address: $node.dialer.inet6_bind_address,
+            routing_mark: $node.dialer.routing_mark,
+            connect_timeout: $node.dialer.connect_timeout.as_deref(),
+            tcp_fast_open: $node.dialer.tcp_fast_open,
+            tcp_multi_path: $node.dialer.tcp_multi_path,
+            udp_fragment: $node.dialer.udp_fragment,
             tags: &$node.tags,
             subscription_id: $node.subscription_id,
             group_id: $node.group_id,

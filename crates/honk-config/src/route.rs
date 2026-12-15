@@ -38,6 +38,23 @@ impl Route {
         }
     }
 
+    /// Build a route for a node with an upstream `detour` chain (`[detour_hops..., leaf]`).
+    pub fn from_detour(leaf: Uuid, detour_hops: &[Uuid]) -> Option<Self> {
+        let total = detour_hops.len() + 1;
+        if detour_hops.is_empty() || total > MAX_CHAIN_HOPS {
+            return None;
+        }
+        let mut slots = [Uuid::nil(); MAX_CHAIN_HOPS];
+        slots[..detour_hops.len()].copy_from_slice(detour_hops);
+        slots[detour_hops.len()] = leaf;
+        Some(Self {
+            leaf,
+            hops: slots,
+            len: total as u8,
+            leaf_hops: total as u8,
+        })
+    }
+
     /// The group member this route was selected as.
     pub fn leaf(&self) -> Uuid {
         self.leaf

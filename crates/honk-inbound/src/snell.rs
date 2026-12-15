@@ -119,7 +119,9 @@ where
 
             let meta = InboundMeta {
                 inbound_name: inbound_name.to_owned(),
+                inbound_type: "snell",
                 protocol: "snell",
+                auth_user: None,
                 src_addr: peer,
             };
 

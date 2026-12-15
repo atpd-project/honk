@@ -140,7 +140,9 @@ impl L3Bridge {
                 tokio::spawn(async move {
                     let meta = InboundMeta {
                         inbound_name: name.clone(),
+                        inbound_type: protocol,
                         protocol,
+                        auth_user: None,
                         src_addr: conn.src,
                     };
                     let target = TargetAddr::Ip(conn.dst);
@@ -191,7 +193,9 @@ impl L3Bridge {
                     None => {
                         let meta = InboundMeta {
                             inbound_name: udp_name.clone(),
+                            inbound_type: protocol,
                             protocol,
+                            auth_user: None,
                             src_addr: pkt.src,
                         };
                         let target = TargetAddr::Ip(pkt.dst);

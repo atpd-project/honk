@@ -143,7 +143,9 @@ where
 
     let meta = InboundMeta {
         inbound_name: inbound_name.to_owned(),
+        inbound_type: "trojan",
         protocol: "trojan",
+        auth_user: Some(user_name.to_owned()),
         src_addr: peer,
     };
 

@@ -272,7 +272,9 @@ async fn handle_tcp(
 
     let meta = InboundMeta {
         inbound_name: inbound_name.to_owned(),
+        inbound_type: "ss",
         protocol: "ss-2022",
+        auth_user: (!user_name.is_empty()).then(|| user_name.to_owned()),
         src_addr: peer,
     };
     let upstream = router.open_tcp(&meta, &target).await?;
@@ -519,7 +521,7 @@ async fn run_udp_loop(
         let client_session_id = &sep_hdr[..8];
         let nonce: [u8; 12] = sep_hdr[4..16].try_into().unwrap();
 
-        let (user_psk, body_off) = if key.is_multi_user() {
+        let (user_psk, body_off, udp_user_name) = if key.is_multi_user() {
             let mut eih = [0u8; 16];
             eih.copy_from_slice(&buf[16..32]);
             let mut xored = eih;
@@ -529,12 +531,12 @@ async fn run_udp_loop(
             if aes_ecb_decrypt(&key.server_psk, &mut xored).is_err() {
                 continue;
             }
-            let Some((_, psk)) = key.users_by_hash.get(&xored) else {
+            let Some((user_name, psk)) = key.users_by_hash.get(&xored) else {
                 continue;
             };
-            (psk.as_slice(), 32)
+            (psk.as_slice(), 32, Some(user_name.as_str()))
         } else {
-            (key.server_psk.as_slice(), 16)
+            (key.server_psk.as_slice(), 16, None)
         };
 
         let subkey = derive_subkey(
@@ -586,7 +588,9 @@ async fn run_udp_loop(
         } else {
             let meta = InboundMeta {
                 inbound_name: inbound_name.clone(),
+                inbound_type: "ss",
                 protocol: "ss-2022-udp",
+                auth_user: udp_user_name.map(str::to_owned),
                 src_addr: peer,
             };
             let Ok(t) = router.open_udp(&meta, &target).await else {

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::io::IoSlice;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -142,11 +142,11 @@ async fn handle_connection(
         }
     });
 
-    let authenticated = Arc::new(AtomicBool::new(false));
+    let authed_user: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
 
     // Bidirectional streams: H3 auth and TCP 0x401 requests.
     let bi_conn = conn.clone();
-    let bi_auth = Arc::clone(&authenticated);
+    let bi_auth = Arc::clone(&authed_user);
     let bi_router = Arc::clone(&router);
     let bi_name = inbound_name.clone();
     let bi_task = tokio::spawn(async move {
@@ -170,9 +170,9 @@ async fn handle_connection(
     let next_pkt_id = Arc::new(AtomicU16::new(1));
 
     while let Ok(datagram) = conn.read_datagram().await {
-        if !authenticated.load(Ordering::Acquire) {
+        let Some(auth_user) = authed_user.get() else {
             continue;
-        }
+        };
         let Some((session_id, target, payload)) = decode_single_udp_datagram(&datagram) else {
             continue;
         };
@@ -184,7 +184,9 @@ async fn handle_connection(
             } else {
                 let meta = InboundMeta {
                     inbound_name: inbound_name.clone(),
+                    inbound_type: "hysteria2",
                     protocol: "hysteria2",
+                    auth_user: (!auth_user.is_empty()).then(|| auth_user.clone()),
                     src_addr: peer,
                 };
                 match router.open_udp(&meta, &target).await {
@@ -246,7 +248,7 @@ async fn handle_bi_stream(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     peer: SocketAddr,
-    authenticated: Arc<AtomicBool>,
+    authed_user: Arc<OnceLock<String>>,
     passwords: &[(String, String)],
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
@@ -256,10 +258,12 @@ async fn handle_bi_stream(
     };
     match frame_type {
         H3_FRAME_HEADERS => {
-            handle_auth_request(&mut send, &mut recv, authenticated, passwords).await;
+            handle_auth_request(&mut send, &mut recv, authed_user, passwords).await;
         }
-        FRAME_TYPE_TCP_REQUEST if authenticated.load(Ordering::Acquire) => {
-            handle_tcp_request(send, recv, peer, inbound_name, router).await;
+        FRAME_TYPE_TCP_REQUEST => {
+            if let Some(auth_user) = authed_user.get() {
+                handle_tcp_request(send, recv, peer, inbound_name, auth_user, router).await;
+            }
         }
         _ => {}
     }
@@ -268,7 +272,7 @@ async fn handle_bi_stream(
 async fn handle_auth_request(
     send: &mut quinn::SendStream,
     recv: &mut quinn::RecvStream,
-    authenticated: Arc<AtomicBool>,
+    authed_user_slot: Arc<OnceLock<String>>,
     passwords: &[(String, String)],
 ) {
     let Ok(len) = read_varint_stream(recv).await else {
@@ -303,7 +307,7 @@ async fn handle_auth_request(
     let authed = authed_user.is_some();
     if let Some(user_name) = authed_user {
         debug!(user = user_name, "hysteria2 user authenticated");
-        authenticated.store(true, Ordering::Release);
+        let _ = authed_user_slot.set(user_name.to_owned());
     }
     let status = if authed { "233" } else { "404" };
     let udp = if authed { "true" } else { "false" };
@@ -324,6 +328,7 @@ async fn handle_tcp_request(
     mut recv: quinn::RecvStream,
     peer: SocketAddr,
     inbound_name: &str,
+    auth_user: &str,
     router: Arc<dyn InboundRouter>,
 ) {
     let Ok(addr_len) = read_varint_stream(&mut recv).await else {
@@ -351,7 +356,9 @@ async fn handle_tcp_request(
 
     let meta = InboundMeta {
         inbound_name: inbound_name.to_string(),
+        inbound_type: "hysteria2",
         protocol: "hysteria2",
+        auth_user: (!auth_user.is_empty()).then(|| auth_user.to_owned()),
         src_addr: peer,
     };
 

@@ -138,7 +138,9 @@ mod platform {
                     tokio::spawn(async move {
                         let meta = InboundMeta {
                             inbound_name: name.clone(),
+                            inbound_type: "tun",
                             protocol: "wintun",
+                            auth_user: None,
                             src_addr: conn.src,
                         };
                         match router.open_tcp(&meta, &TargetAddr::Ip(conn.dst)).await {
@@ -196,7 +198,9 @@ mod platform {
                         None => {
                             let meta = InboundMeta {
                                 inbound_name: udp_name.clone(),
+                                inbound_type: "tun",
                                 protocol: "wintun",
+                                auth_user: None,
                                 src_addr: pkt.src,
                             };
                             let Ok(t) = udp_router.open_udp(&meta, &TargetAddr::Ip(pkt.dst)).await

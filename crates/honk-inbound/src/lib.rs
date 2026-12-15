@@ -54,7 +54,9 @@ impl TargetAddr {
 #[derive(Debug, Clone)]
 pub struct InboundMeta {
     pub inbound_name: String,
+    pub inbound_type: &'static str,
     pub protocol: &'static str,
+    pub auth_user: Option<String>,
     pub src_addr: SocketAddr,
 }
 

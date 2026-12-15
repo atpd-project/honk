@@ -70,6 +70,12 @@ struct WireCondition {
     dscp: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     clash_mode: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inbound: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inbound_type: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    auth_user: Vec<String>,
     #[serde(default, skip_serializing)]
     ip_is_private: bool,
 }
@@ -111,6 +117,9 @@ impl WireCondition {
             ip_version: c.ip_version.clone(),
             dscp: c.dscp.clone(),
             clash_mode: c.clash_mode.clone(),
+            inbound: c.inbound.clone(),
+            inbound_type: c.inbound_type.clone(),
+            auth_user: c.auth_user.clone(),
             ip_is_private: false,
         }
     }
@@ -134,6 +143,9 @@ impl WireCondition {
             ip_version: c.ip_version.clone(),
             dscp: c.dscp.clone(),
             clash_mode: c.clash_mode.clone(),
+            inbound: c.inbound.clone(),
+            inbound_type: c.inbound_type.clone(),
+            auth_user: c.auth_user.clone(),
             ip_is_private: false,
         }
     }
@@ -156,6 +168,9 @@ impl WireCondition {
             && self.ip_version.is_empty()
             && self.dscp.is_empty()
             && self.clash_mode.is_empty()
+            && self.inbound.is_empty()
+            && self.inbound_type.is_empty()
+            && self.auth_user.is_empty()
             && !self.ip_is_private
     }
 
@@ -181,6 +196,9 @@ impl WireCondition {
             ip_version: self.ip_version,
             dscp: self.dscp,
             clash_mode: self.clash_mode,
+            inbound: self.inbound,
+            inbound_type: self.inbound_type,
+            auth_user: self.auth_user,
             not: RoutingNotCondition::default(),
         }
     }
@@ -207,6 +225,9 @@ impl WireCondition {
             ip_version: self.ip_version,
             dscp: self.dscp,
             clash_mode: self.clash_mode,
+            inbound: self.inbound,
+            inbound_type: self.inbound_type,
+            auth_user: self.auth_user,
         }
     }
 }
@@ -364,6 +385,15 @@ pub struct RoutingCondition {
     /// Active Clash mode names (`clash_mode(...)`), matched case-insensitively.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clash_mode: Vec<String>,
+    /// Inbound listener tags (`inbound(...)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound: Vec<String>,
+    /// Inbound listener types (`inbound_type(...)`), matched case-insensitively.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound_type: Vec<String>,
+    /// Authenticated inbound user names (`auth_user(...)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_user: Vec<String>,
     /// Negated matchers (dae `!matcher(...)`): a rule matches iff every
     /// positive matcher matches and none of these do.
     #[serde(default)]
@@ -407,6 +437,12 @@ pub struct RoutingNotCondition {
     pub dscp: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clash_mode: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound_type: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_user: Vec<String>,
 }
 
 impl RoutingCondition {
@@ -428,6 +464,9 @@ impl RoutingCondition {
             ("ip_version", self.ip_version.as_slice()),
             ("dscp", self.dscp.as_slice()),
             ("clash_mode", self.clash_mode.as_slice()),
+            ("inbound", self.inbound.as_slice()),
+            ("inbound_type", self.inbound_type.as_slice()),
+            ("auth_user", self.auth_user.as_slice()),
         ]
         .into_iter()
         .filter(|(_, values)| !values.is_empty())
@@ -484,6 +523,8 @@ fn clash_api_rule_type(kind: &'static str) -> &'static str {
         "smac" => "src-mac",
         "ip_version" => "ip-version",
         "clash_mode" => "clash-mode",
+        "inbound_type" => "inbound-type",
+        "auth_user" => "auth-user",
         other => other,
     }
 }
@@ -640,5 +681,24 @@ mod tests {
     fn structured_complex_outbound_is_rejected() {
         let encoded = r#"{"type":"or","outbounds":["direct","proxy"]}"#;
         assert!(serde_json::from_str::<RoutingOutbound>(encoded).is_err());
+    }
+
+    #[test]
+    fn inbound_and_auth_user_conditions_round_trip() {
+        let raw = r#"{
+            "inbound": ["mixed-in"],
+            "inbound_type": ["mixed"],
+            "auth_user": ["alice"],
+            "not": { "auth_user": ["guest"] },
+            "outbound": "proxy"
+        }"#;
+        let rule: RoutingRule = serde_json::from_str(raw).unwrap();
+        assert_eq!(rule.condition.inbound, ["mixed-in"]);
+        assert_eq!(rule.condition.inbound_type, ["mixed"]);
+        assert_eq!(rule.condition.auth_user, ["alice"]);
+        assert_eq!(rule.condition.not.auth_user, ["guest"]);
+        let round: RoutingRule =
+            serde_json::from_str(&serde_json::to_string(&rule).unwrap()).unwrap();
+        assert_eq!(round, rule);
     }
 }

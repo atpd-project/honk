@@ -232,9 +232,60 @@ async fn handle_tcp(
     }
 }
 
-/// Read and decrypt Shadowsocks AEAD/2022 chunks from `c_r`, writing each read's
-/// plaintext to `up_w` in one `write_all`. The read buffer starts at one chunk and
-/// doubles up to 256 KiB only while reads fill it, so idle connections stay small.
+async fn write_vectored_spans<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    buf: &[u8],
+    spans: &[(usize, usize)],
+) -> io::Result<()> {
+    const MAX_IOV: usize = 32;
+    let mut idx = 0usize;
+    let mut off = 0usize;
+    while idx < spans.len() {
+        let (s, e) = spans[idx];
+        let cur_len = e - s;
+        if off == cur_len {
+            idx += 1;
+            off = 0;
+            continue;
+        }
+        let mut iovs: [io::IoSlice<'_>; MAX_IOV] = std::array::from_fn(|_| io::IoSlice::new(&[]));
+        let mut count = 0usize;
+        iovs[count] = io::IoSlice::new(&buf[s + off..e]);
+        count += 1;
+        for &(ns, ne) in &spans[idx + 1..] {
+            if count == MAX_IOV {
+                break;
+            }
+            if ne > ns {
+                iovs[count] = io::IoSlice::new(&buf[ns..ne]);
+                count += 1;
+            }
+        }
+        let n = writer.write_vectored(&iovs[..count]).await?;
+        if n == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        let mut rem = n;
+        while rem > 0 && idx < spans.len() {
+            let len = spans[idx].1 - spans[idx].0;
+            let avail = len - off;
+            if rem >= avail {
+                rem -= avail;
+                idx += 1;
+                off = 0;
+            } else {
+                off += rem;
+                rem = 0;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read and decrypt Shadowsocks AEAD/2022 chunks from `c_r`, writing decrypted
+/// chunks via vectored I/O when supported (or compacting into one `write_all`).
+/// The read buffer starts at one chunk and doubles up to 256 KiB only while
+/// reads fill it, so idle connections stay small.
 pub(crate) async fn relay_aead_c2u<R, W>(
     mut c_r: R,
     mut up_w: W,
@@ -251,12 +302,16 @@ where
     let chunk_max = 2 + TAG_LEN + len_mask + TAG_LEN;
     let mut rx_buf = Vec::with_capacity(chunk_max);
     let mut pending_len: Option<usize> = None;
+    let vectored = up_w.is_write_vectored();
+    let mut spans = [(0usize, 0usize); 32];
 
     loop {
         let mut eof = false;
         let mut rx_pos = 0usize;
-        // Plaintext is compacted to the front: each chunk yields fewer bytes than it consumes.
+        // Fallback path compacts plaintext to the front when vectored I/O is unavailable.
         let mut plain_end = 0usize;
+        let mut n_spans = 0usize;
+        let mut span_full = false;
         loop {
             let avail = rx_buf.len() - rx_pos;
             if let Some(payload_len) = pending_len {
@@ -269,10 +324,21 @@ where
                     io::Error::new(io::ErrorKind::InvalidData, "SS payload auth failed")
                 })?;
                 increment_nonce(&mut rx_nonce);
-                rx_buf.copy_within(rx_pos..rx_pos + payload_len, plain_end);
-                plain_end += payload_len;
+                if payload_len > 0 {
+                    if vectored {
+                        spans[n_spans] = (rx_pos, rx_pos + payload_len);
+                        n_spans += 1;
+                    } else {
+                        rx_buf.copy_within(rx_pos..rx_pos + payload_len, plain_end);
+                        plain_end += payload_len;
+                    }
+                }
                 rx_pos += need;
                 pending_len = None;
+                if vectored && n_spans == spans.len() {
+                    span_full = true;
+                    break;
+                }
             } else {
                 let need = 2 + TAG_LEN;
                 if avail < need {
@@ -295,13 +361,20 @@ where
             }
         }
 
-        if plain_end > 0 {
+        if vectored {
+            if n_spans > 0 {
+                write_vectored_spans(&mut up_w, &rx_buf, &spans[..n_spans]).await?;
+            }
+        } else if plain_end > 0 {
             up_w.write_all(&rx_buf[..plain_end]).await?;
         }
         if eof {
             break;
         }
         rx_buf.drain(..rx_pos);
+        if span_full {
+            continue;
+        }
         if rx_buf.capacity() - rx_buf.len() < chunk_max {
             rx_buf.reserve(chunk_max);
         }
@@ -756,5 +829,21 @@ mod tests {
         }
         assert_eq!(got, payload);
         assert_eq!(rx_nonce, tx_nonce);
+    }
+
+    #[tokio::test]
+    async fn relay_aead_c2u_flushes_across_vectored_span_batches() {
+        let ctx = test_ctx();
+        let mut nonce = [0u8; NONCE_LEN];
+        let payload: Vec<u8> = (0..(40 * 128)).map(|i| (i % 251) as u8).collect();
+        let mut wire = Vec::new();
+        for part in payload.chunks(128) {
+            seal_chunk(&ctx, &mut nonce, part, &mut wire);
+        }
+        legacy_terminator(&ctx, &mut nonce, &mut wire);
+
+        let (res, got) = run_relay(wire, 128 * 1024, MAX_CHUNK, true).await;
+        res.unwrap();
+        assert_eq!(got, payload);
     }
 }

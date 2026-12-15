@@ -62,6 +62,14 @@ on:
         required: false
         type: string
         default: ""
+      build_profile:
+        description: Cargo profile for honk binaries (release or release-perf)
+        required: false
+        type: choice
+        options:
+          - release
+          - release-perf
+        default: "release"
 
 permissions:
   contents: write
@@ -118,6 +126,7 @@ jobs:
                 MAX_ATTEMPTS="$max_attempts" \
                 IN_ARCHIVE="${{ inputs.archive_to_bench }}" \
                 IN_PROTOCOLS="${{ inputs.protocols }}" \
+                IN_BUILD_PROFILE="${{ inputs.build_profile }}" \
                 python3 -c '
           import json, os
           print(json.dumps({
@@ -134,6 +143,7 @@ jobs:
                   "max_attempts": os.environ["MAX_ATTEMPTS"],
                   "archive_to_bench": os.environ["IN_ARCHIVE"],
                   "protocols": os.environ["IN_PROTOCOLS"],
+                  "build_profile": os.environ["IN_BUILD_PROFILE"],
               },
           }))
           '
@@ -189,23 +199,26 @@ jobs:
           echo "SING_BOX_BIN=/opt/bench/bin/sing-box" >> "$GITHUB_ENV"
           /opt/bench/bin/sing-box version
 
-      - name: Build eBPF object and release honk-core & honk server
+      - name: Build eBPF object and ${{ inputs.build_profile }} honk-core & honk server
         if: steps.cloud-gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
+          profile="${{ inputs.build_profile }}"
+          [[ "$profile" =~ ^(release|release-perf)$ ]] || { echo "invalid build_profile: $profile"; exit 1; }
           (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
+          mkdir -p target/release
           if ldd --version 2>&1 | grep -qi musl; then
-            cargo build --release --target x86_64-unknown-linux-musl -p honk-core --bin honk-core \
+            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-core --bin honk-core \
               --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
-            cargo build --release --target x86_64-unknown-linux-musl -p honk-wintun --bin honk
-            mkdir -p target/release
-            cp target/x86_64-unknown-linux-musl/release/honk-core target/release/honk-core
-            cp target/x86_64-unknown-linux-musl/release/honk target/release/honk-server
+            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-wintun --bin honk
+            cp "target/x86_64-unknown-linux-musl/$profile/honk-core" target/release/honk-core
+            cp "target/x86_64-unknown-linux-musl/$profile/honk" target/release/honk-server
           else
-            cargo build --release -p honk-core --bin honk-core \
+            cargo build --profile "$profile" -p honk-core --bin honk-core \
               --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
-            cargo build --release -p honk-wintun --bin honk
-            cp target/release/honk target/release/honk-server
+            cargo build --profile "$profile" -p honk-wintun --bin honk
+            cp "target/$profile/honk-core" target/release/honk-core
+            cp "target/$profile/honk" target/release/honk-server
           fi
 
       - name: Prepare kernel networking & bpffs

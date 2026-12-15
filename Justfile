@@ -17,6 +17,14 @@ build:
 build-core:
     cargo build --release -p honk-core --features "ebpf"
 
+# Build all workspace crates with the max-throughput release-perf profile
+build-perf:
+    cargo build --profile release-perf
+
+# Build honk-core with eBPF and the max-throughput release-perf profile
+build-core-perf:
+    cargo build --profile release-perf -p honk-core --features "ebpf"
+
 # Build honk-core for VyOS/Debian (static musl, portable) inside Alpine 3.24.
 # The features argument adds to the crate defaults (clash-api,jemalloc,rprx),
 # so `just build-musl ebpf` is the clash-api-only shape; use build-musl-native

@@ -2875,3 +2875,30 @@ fn naive_share_links_parse_credentials_tls_padding_and_concurrency() {
     assert!(!cfg.padding_enabled());
     assert_eq!(cfg.insecure_concurrency, Some(4));
 }
+
+#[test]
+fn socks4_and_socks4a_preserve_version_distinct_identity_and_sing_box_mapping() {
+    use honk_config::node::SocksVersion;
+
+    let s4 = Node::from_share_link("socks4://alice@127.0.0.1:1080#s4").unwrap();
+    let s4a = Node::from_share_link("socks4a://alice@127.0.0.1:1080#s4a").unwrap();
+    let s5 = Node::from_share_link("socks5://alice@127.0.0.1:1080#s5").unwrap();
+    assert_eq!(s4.socks5().unwrap().version, SocksVersion::V4);
+    assert_eq!(s4a.socks5().unwrap().version, SocksVersion::V4a);
+    assert_eq!(s5.socks5().unwrap().version, SocksVersion::V5);
+    assert_ne!(s4.id, s4a.id);
+    assert_ne!(s4.id, s5.id);
+    assert_ne!(s4a.id, s5.id);
+
+    let sb = honk_config::Config::from_json_str(
+        &serde_json::json!({
+            "outbounds": [
+                { "type": "socks", "tag": "four", "server": "127.0.0.1", "server_port": 1080, "version": "4a", "username": "alice" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    sb.validate_detailed().unwrap();
+    assert_eq!(sb.nodes[0].socks5().unwrap().version, SocksVersion::V4a);
+}

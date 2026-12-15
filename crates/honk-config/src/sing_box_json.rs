@@ -691,6 +691,9 @@ fn translate_node(kind: String, obj: &mut Map<String, Value>) -> Result<Value, &
             }
         }
         "socks5" => {
+            if let Some(ver) = obj.remove("version") {
+                node.insert("socks_version".to_owned(), ver);
+            }
             if let Some(u) = obj.remove("username") {
                 node.insert("username".to_owned(), u);
             }

@@ -15,8 +15,8 @@ use crate::types::NodeProtocol;
 use super::{
     AnyTlsConfig, HttpConfig, Hysteria2Config, MasqueConfig, MultiplexOptions, NaiveConfig, Node,
     OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config,
-    StreamTransportOptions, TlsOptions, TrojanConfig, TrojanShadowsocksConfig, TuicConfig,
-    VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
+    SocksVersion, StreamTransportOptions, TlsOptions, TrojanConfig, TrojanShadowsocksConfig,
+    TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -87,6 +87,8 @@ struct FlatNode {
     username: Option<String>,
     #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
+    socks_version: Option<String>,
     #[serde(default)]
     encryption: Option<String>,
     #[serde(default)]
@@ -439,6 +441,10 @@ impl FlatNode {
                         | NodeProtocol::WireGuard
                 ),
             password
+        );
+        strip!(
+            self.socks_version.is_some() && self.protocol != NodeProtocol::Socks5,
+            socks_version
         );
         strip!(
             self.encryption.is_some()
@@ -976,11 +982,24 @@ impl FlatNode {
                     tls,
                 })
             }
-            NodeProtocol::Socks5 => OutboundConfig::Socks5(Socks5Config {
-                username: flat.username.take(),
-                password: flat.password.take(),
-                udp_over_tcp: flat.udp_over_tcp,
-            }),
+            NodeProtocol::Socks5 => {
+                let version = match flat.socks_version.take() {
+                    Some(raw) => SocksVersion::parse(&raw).ok_or_else(|| {
+                        semantic_error(
+                            source,
+                            setting.clone().field("socks_version"),
+                            "socks_version must be 4, 4a, or 5",
+                        )
+                    })?,
+                    None => SocksVersion::V5,
+                };
+                OutboundConfig::Socks5(Socks5Config {
+                    version,
+                    username: flat.username.take(),
+                    password: flat.password.take(),
+                    udp_over_tcp: flat.udp_over_tcp,
+                })
+            }
             NodeProtocol::Hysteria2 => OutboundConfig::Hysteria2(Hysteria2Config {
                 auth: flat.hy2_auth.take(),
                 obfs: flat.hy2_obfs.take(),
@@ -1188,6 +1207,8 @@ struct WireOptions<'a> {
     port: u16,
     username: Option<&'a str>,
     password: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    socks_version: Option<&'a str>,
     encryption: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vless_mode: Option<&'a str>,
@@ -1463,6 +1484,7 @@ impl<'a> WireOptions<'a> {
             OutboundConfig::Socks5(config) => {
                 wire.username = config.username.as_deref();
                 wire.password = config.password.as_deref();
+                wire.socks_version = (!config.version.is_v5()).then_some(config.version.as_str());
                 wire.udp_over_tcp = config.udp_over_tcp.then_some(true);
             }
             OutboundConfig::Hysteria2(config) => {

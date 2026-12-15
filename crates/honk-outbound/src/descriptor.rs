@@ -100,6 +100,10 @@ fn snell_pool_bare_tcp(node: &Node) -> bool {
     node.snell().and_then(|config| config.reuse) != Some(true)
 }
 
+fn socks_supports_udp(node: &Node) -> bool {
+    node.socks5().is_none_or(|config| config.version.is_v5())
+}
+
 /// Poolable only on the plain TCP transport: `dial()` completes the TLS
 /// handshake (if enabled) and writes the one-shot request header; Trojan
 /// defines no server handshake reply, so the stream is then a target-bound
@@ -154,7 +158,7 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     // stream is safe to pool and reuse directly.
     ProtocolDescriptor {
         protocol: NodeProtocol::Socks5,
-        supports_udp: always,
+        supports_udp: socks_supports_udp,
         pool_ready_streams: always,
         pool_bare_tcp: always,
         supports_warm: no_warm,

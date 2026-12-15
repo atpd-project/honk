@@ -631,7 +631,7 @@ mod tests {
         let mut exit = Node {
             id: uuid::Uuid::from_u128(2),
             name: "exit".into(),
-            outbound: honk_config::node::OutboundConfig::SS(Default::default()),
+            outbound: honk_config::node::OutboundConfig::Shadowsocks(Default::default()),
             ..Default::default()
         };
         assert!((descriptor(NodeProtocol::SS).pool_bare_tcp)(&exit));

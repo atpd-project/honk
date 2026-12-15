@@ -642,8 +642,14 @@ mod linux_tests {
             if !env_override {
                 assert!(gso, "unexpected default GSO policy for mtu {mtu}");
             }
-            let socket =
-                Hy2UdpSocket::new(false, obfs.then(|| Arc::clone(&cipher)), None, mtu).unwrap();
+            let socket = Hy2UdpSocket::new(
+                false,
+                obfs.then(|| Arc::clone(&cipher)),
+                None,
+                mtu,
+                &crate::dialer::OutboundDialer::default(),
+            )
+            .unwrap();
             let expected = if !env_override && kernel_max >= MAX_QUIC_GSO_SEGMENTS {
                 full_gso_expected
             } else {

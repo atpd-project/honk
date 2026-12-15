@@ -31,16 +31,8 @@ pub async fn spawn(
     if user_hashes.is_empty() {
         anyhow::bail!("trojan inbound requires at least one password/user");
     }
-    let cert_path = cfg
-        .tls_cert
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("trojan inbound requires tls_cert"))?;
-    let key_path = cfg
-        .tls_key
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("trojan inbound requires tls_key"))?;
-
-    let acceptor = Arc::new(crate::build_tls_acceptor(cert_path, key_path, "trojan")?);
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "trojan")?
+        .ok_or_else(|| anyhow::anyhow!("trojan inbound requires TLS certificate and key"))?;
 
     let listener = TcpListener::bind(listen).await?;
     let name = cfg.name.clone();
@@ -54,19 +46,20 @@ pub async fn spawn(
                 }
             };
             let _ = stream.set_nodelay(true);
-            let acceptor = Arc::clone(&acceptor);
+            let tls_acceptor = tls_acceptor.clone();
             let router = Arc::clone(&router);
             let user_hashes = Arc::clone(&user_hashes);
             let name = name.clone();
             tokio::spawn(async move {
-                match honk_outbound::tls::accept_fast_tcp(&acceptor, stream).await {
-                    Ok(tls_stream) => {
+                match tls_acceptor.accept(stream).await {
+                    Ok(Some(tls_stream)) => {
                         if let Err(err) =
                             handle_client(tls_stream, peer, &user_hashes, &name, router).await
                         {
                             debug!(inbound = %name, %peer, error = %err, "trojan client ended");
                         }
                     }
+                    Ok(None) => {}
                     Err(err) => {
                         debug!(inbound = %name, %peer, error = %err, "trojan TLS accept failed");
                     }

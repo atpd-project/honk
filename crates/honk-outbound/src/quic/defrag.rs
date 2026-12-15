@@ -17,7 +17,7 @@ struct DefragBuffer {
 /// Single-fragment payloads stay zero-copy in [`PacketPayload`]; multi-fragment
 /// payloads detach into compact owned buffers before queuing so shared receive
 /// slabs cannot bypass the per-session memory cap.
-pub(crate) trait DefragFragment: AsRef<[u8]> {
+pub trait DefragFragment: AsRef<[u8]> {
     fn into_owned_fragment(self) -> Vec<u8>;
 }
 
@@ -43,11 +43,11 @@ enum PacketPayloadInner<T> {
     },
 }
 
-pub(crate) struct PacketPayload<T>(PacketPayloadInner<T>);
+pub struct PacketPayload<T>(PacketPayloadInner<T>);
 
 impl<T: AsRef<[u8]>> PacketPayload<T> {
     #[inline]
-    pub(crate) fn copy_to(self, buf: &mut [u8]) -> Option<usize> {
+    pub fn copy_to(self, buf: &mut [u8]) -> Option<usize> {
         match self.0 {
             PacketPayloadInner::Single(data) => {
                 let data = data.as_ref();
@@ -55,6 +55,17 @@ impl<T: AsRef<[u8]>> PacketPayload<T> {
                 Some(data.len())
             }
             PacketPayloadInner::Fragmented { parts, len } => copy_fragmented(parts, len, buf),
+        }
+    }
+
+    pub fn into_vec(self) -> Vec<u8> {
+        match self.0 {
+            PacketPayloadInner::Single(data) => data.as_ref().to_vec(),
+            PacketPayloadInner::Fragmented { parts, len } => {
+                let mut out = vec![0u8; len];
+                let _ = copy_fragmented(parts, len, &mut out);
+                out
+            }
         }
     }
 }
@@ -83,14 +94,14 @@ fn normalize_peer(peer: SocketAddr) -> SocketAddr {
     }
 }
 
-pub(crate) struct Defragmenter {
+pub struct Defragmenter {
     map: HashMap<u64, DefragBuffer>,
     latest_packet: Option<u64>,
     max_payload: usize,
 }
 
 impl Defragmenter {
-    pub(crate) fn new(max_payload: usize) -> Self {
+    pub fn new(max_payload: usize) -> Self {
         Self {
             map: HashMap::new(),
             latest_packet: None,
@@ -124,7 +135,7 @@ impl Defragmenter {
     }
 
     #[inline]
-    pub(crate) fn feed<T: DefragFragment>(
+    pub fn feed<T: DefragFragment>(
         &mut self,
         packet_id: u16,
         frag_id: u8,

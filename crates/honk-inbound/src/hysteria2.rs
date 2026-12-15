@@ -1,31 +1,44 @@
 use std::collections::HashMap;
 use std::io::IoSlice;
 use std::net::SocketAddr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use boring::ssl::{SslConnector, SslMethod};
 use bytes::{Bytes, BytesMut};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::{Hysteria2MasqueradeConfig, InboundConfig};
 use honk_outbound::proxy::PacketTransport;
 use honk_outbound::proxy::hysteria2::codec::{
-    encode_udp_message, h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
-    random_padding, read_varint_stream, skip_bytes, write_varint,
+    BrutalConfig, Defragmenter, Hy2UdpSocket, MAX_UDP_SIZE, RawUdpDatagram, h3_headers_frame,
+    plan_udp_message, qpack_decode_field_section, qpack_encode_response_fields, random_padding,
+    read_varint_stream, skip_bytes, write_varint,
 };
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::{InboundMeta, InboundRouter, TargetAddr};
 
+const H3_FRAME_DATA: u64 = 0x00;
 const H3_FRAME_HEADERS: u64 = 0x01;
 const FRAME_TYPE_TCP_REQUEST: u64 = 0x401;
 const MAX_FIELD_SECTION: u64 = 64 * 1024;
 const MAX_ADDRESS_LENGTH: u64 = 2048;
 const MAX_PADDING_LENGTH: u64 = 4096;
+const MAX_MASQUERADE_BODY: usize = 2 * 1024 * 1024;
+
+#[derive(Clone)]
+struct Hy2ServerPolicy {
+    passwords: Arc<Vec<(String, String)>>,
+    cc_rx_header: Arc<str>,
+    masquerade: Option<Arc<Hysteria2MasqueradeConfig>>,
+}
 
 pub async fn spawn(
     cfg: InboundConfig,
@@ -42,6 +55,26 @@ pub async fn spawn(
         anyhow::bail!("hysteria2 inbound requires at least one password/user");
     }
 
+    let cc_rx_header: Arc<str> =
+        if cfg.ignore_client_bandwidth && cfg.up_mbps.is_none() && cfg.down_mbps.is_none() {
+            Arc::from("auto")
+        } else if let Some(mbps) = cfg.up_mbps.filter(|&v| v > 0) {
+            Arc::from((u64::from(mbps) * 1_000_000 / 8).to_string())
+        } else {
+            Arc::from("0")
+        };
+    let policy = Hy2ServerPolicy {
+        passwords,
+        cc_rx_header,
+        masquerade: cfg.masquerade.clone().map(Arc::new),
+    };
+    let obfs_pw: Option<Vec<u8>> = cfg
+        .obfs
+        .as_ref()
+        .filter(|o| o.kind.eq_ignore_ascii_case("salamander"))
+        .and_then(|o| o.password.as_deref())
+        .map(|s| s.as_bytes().to_vec());
+
     let crypto = crate::tls::build_quic_server_config(&cfg, "hysteria2", &[b"h3"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
@@ -57,9 +90,15 @@ pub async fn spawn(
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(1024 * 1024));
     transport.datagram_send_buffer_size(1024 * 1024);
-    let mut cubic = quinn::congestion::CubicConfig::default();
-    cubic.initial_window(256 * 1024);
-    transport.congestion_controller_factory(Arc::new(cubic));
+    if let Some(down) = cfg.down_mbps.filter(|&v| v > 0) {
+        transport.congestion_controller_factory(Arc::new(BrutalConfig::from_bps(
+            u64::from(down) * 1_000_000,
+        )));
+    } else {
+        let mut cubic = quinn::congestion::CubicConfig::default();
+        cubic.initial_window(256 * 1024);
+        transport.congestion_controller_factory(Arc::new(cubic));
+    }
 
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::new(transport));
@@ -75,22 +114,33 @@ pub async fn spawn(
     sock.set_nonblocking(true)?;
     sock.bind(&listen.into())?;
     let std_udp: std::net::UdpSocket = sock.into();
-    let endpoint = Endpoint::new(
-        EndpointConfig::default(),
-        Some(server_cfg),
-        std_udp,
-        Arc::new(quinn::TokioRuntime),
-    )?;
+    let endpoint = if let Some(pw) = obfs_pw.as_deref() {
+        let tokio_udp = tokio::net::UdpSocket::from_std(std_udp)?;
+        let wrapped = Hy2UdpSocket::wrap_bound(tokio_udp, Some(pw), 1452)?;
+        Endpoint::new_with_abstract_socket(
+            EndpointConfig::default(),
+            Some(server_cfg),
+            wrapped,
+            Arc::new(quinn::TokioRuntime),
+        )?
+    } else {
+        Endpoint::new(
+            EndpointConfig::default(),
+            Some(server_cfg),
+            std_udp,
+            Arc::new(quinn::TokioRuntime),
+        )?
+    };
     let name = cfg.name.clone();
     Ok(tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             let router = Arc::clone(&router);
-            let passwords = Arc::clone(&passwords);
+            let policy = policy.clone();
             let name = name.clone();
             tokio::spawn(async move {
                 match incoming.await {
                     Ok(conn) => {
-                        handle_connection(conn, passwords, name, router).await;
+                        handle_connection(conn, policy, name, router).await;
                     }
                     Err(err) => {
                         debug!(inbound = %name, error = %err, "hysteria2 QUIC handshake failed");
@@ -103,7 +153,7 @@ pub async fn spawn(
 
 async fn handle_connection(
     conn: quinn::Connection,
-    passwords: Arc<Vec<(String, String)>>,
+    policy: Hy2ServerPolicy,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
 ) {
@@ -135,37 +185,64 @@ async fn handle_connection(
 
     let authed_user: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
 
-    // Bidirectional streams: H3 auth and TCP 0x401 requests.
+    // Bidirectional streams: H3 auth / masquerade and TCP 0x401 requests.
     let bi_conn = conn.clone();
     let bi_auth = Arc::clone(&authed_user);
     let bi_router = Arc::clone(&router);
     let bi_name = inbound_name.clone();
+    let bi_policy = policy.clone();
     let bi_task = tokio::spawn(async move {
         while let Ok((send, recv)) = bi_conn.accept_bi().await {
             let auth = Arc::clone(&bi_auth);
-            let passwords = Arc::clone(&passwords);
+            let policy = bi_policy.clone();
             let router = Arc::clone(&bi_router);
             let name = bi_name.clone();
             tokio::spawn(async move {
-                handle_bi_stream(send, recv, peer, auth, &passwords, &name, router).await;
+                handle_bi_stream(send, recv, peer, auth, &policy, &name, router).await;
             });
         }
     });
 
-    // QUIC datagrams: Hysteria2 UDP sessions.
+    // QUIC datagrams: Hysteria2 UDP sessions with multi-fragment reassembly.
     struct UdpSession {
         transport: Arc<dyn PacketTransport>,
         reply_task: JoinHandle<()>,
     }
     let sessions: Arc<Mutex<HashMap<u32, UdpSession>>> = Arc::new(Mutex::new(HashMap::new()));
+    let mut defrags: HashMap<u32, Defragmenter> = HashMap::new();
     let next_pkt_id = Arc::new(AtomicU16::new(1));
+    let defrag_sentinel_peer = SocketAddr::from(([0, 0, 0, 0], 0));
 
     while let Ok(datagram) = conn.read_datagram().await {
         let Some(auth_user) = authed_user.get() else {
             continue;
         };
-        let Some((session_id, target, payload)) = decode_single_udp_datagram(&datagram) else {
+        let Some(raw) = RawUdpDatagram::decode(datagram) else {
             continue;
+        };
+        let Some(target) = parse_host_port(raw.addr_str()) else {
+            continue;
+        };
+        let session_id = raw.session_id;
+        let payload = if raw.frag_total == 1 && raw.frag_id == 0 {
+            raw.into_payload().to_vec()
+        } else {
+            if defrags.len() >= 512 && !defrags.contains_key(&session_id) {
+                defrags.clear();
+            }
+            let defrag = defrags
+                .entry(session_id)
+                .or_insert_with(|| Defragmenter::new(MAX_UDP_SIZE));
+            let Some((assembled, _)) = defrag.feed(
+                raw.packet_id,
+                raw.frag_id,
+                raw.frag_total,
+                Some(defrag_sentinel_peer),
+                raw.into_payload(),
+            ) else {
+                continue;
+            };
+            assembled.into_vec()
         };
 
         let transport = {
@@ -186,23 +263,27 @@ async fn handle_connection(
                         let conn_reply = conn.clone();
                         let pkt_counter = Arc::clone(&next_pkt_id);
                         let reply_task = tokio::spawn(async move {
-                            let mut buf = vec![0u8; 4096];
+                            let mut buf = vec![0u8; MAX_UDP_SIZE];
                             loop {
                                 let Ok((n, src)) = t_recv.recv_packet(&mut buf).await else {
                                     break;
                                 };
                                 let addr_str = src.to_string();
                                 let pkt_id = pkt_counter.fetch_add(1, Ordering::Relaxed);
-                                let frame = encode_udp_message(
+                                let max_dg = conn_reply.max_datagram_size().unwrap_or(1200);
+                                let Ok(frags) = plan_udp_message(
                                     session_id,
                                     pkt_id,
-                                    0,
-                                    1,
                                     &addr_str,
                                     &buf[..n],
-                                );
-                                if conn_reply.send_datagram(Bytes::from(frame)).is_err() {
-                                    break;
+                                    max_dg,
+                                ) else {
+                                    continue;
+                                };
+                                for frame in frags {
+                                    if conn_reply.send_datagram(Bytes::from(frame)).is_err() {
+                                        return;
+                                    }
                                 }
                             }
                         });
@@ -223,7 +304,7 @@ async fn handle_connection(
             }
         };
 
-        if let Err(err) = transport.send_packet(payload).await {
+        if let Err(err) = transport.send_packet(&payload).await {
             debug!(inbound = %inbound_name, %peer, error = %err, "hysteria2 UDP send_packet failed");
         }
     }
@@ -240,7 +321,7 @@ async fn handle_bi_stream(
     mut recv: quinn::RecvStream,
     peer: SocketAddr,
     authed_user: Arc<OnceLock<String>>,
-    passwords: &[(String, String)],
+    policy: &Hy2ServerPolicy,
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
 ) {
@@ -249,7 +330,7 @@ async fn handle_bi_stream(
     };
     match frame_type {
         H3_FRAME_HEADERS => {
-            handle_auth_request(&mut send, &mut recv, authed_user, passwords).await;
+            handle_http3_request(&mut send, &mut recv, authed_user, policy).await;
         }
         FRAME_TYPE_TCP_REQUEST => {
             if let Some(auth_user) = authed_user.get() {
@@ -260,11 +341,11 @@ async fn handle_bi_stream(
     }
 }
 
-async fn handle_auth_request(
+async fn handle_http3_request(
     send: &mut quinn::SendStream,
     recv: &mut quinn::RecvStream,
     authed_user_slot: Arc<OnceLock<String>>,
-    passwords: &[(String, String)],
+    policy: &Hy2ServerPolicy,
 ) {
     let Ok(len) = read_varint_stream(recv).await else {
         return;
@@ -285,33 +366,324 @@ async fn handle_auth_request(
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     };
-    let authed_user = if get(":method") == Some("POST") && get(":path") == Some("/auth") {
-        get("hysteria-auth").and_then(|presented| {
-            passwords
+    let method = get(":method").unwrap_or("GET");
+    let path = get(":path").unwrap_or("/");
+    let authority = get(":authority").or_else(|| get("host"));
+
+    if method == "POST"
+        && path == "/auth"
+        && let Some(user_name) = get("hysteria-auth").and_then(|presented| {
+            policy
+                .passwords
                 .iter()
                 .find(|(_, expected)| expected == presented)
                 .map(|(name, _)| name.as_str())
         })
-    } else {
-        None
-    };
-    let authed = authed_user.is_some();
-    if let Some(user_name) = authed_user {
+    {
         debug!(user = user_name, "hysteria2 user authenticated");
         let _ = authed_user_slot.set(user_name.to_owned());
+        let padding = random_padding(64, 512);
+        let section = qpack_encode_response_fields(&[
+            (":status", "233"),
+            ("hysteria-udp", "true"),
+            ("hysteria-cc-rx", policy.cc_rx_header.as_ref()),
+            ("hysteria-padding", &padding),
+            ("content-length", "0"),
+        ]);
+        let _ = send.write_all(&h3_headers_frame(&section)).await;
+        let _ = send.finish();
+        return;
     }
-    let status = if authed { "233" } else { "404" };
-    let udp = if authed { "true" } else { "false" };
-    let padding = random_padding(64, 512);
-    let section = qpack_encode_response_fields(&[
-        (":status", status),
-        ("hysteria-udp", udp),
-        ("hysteria-cc-rx", "0"),
-        ("hysteria-padding", &padding),
-        ("content-length", "0"),
-    ]);
+
+    if let Some(masq) = &policy.masquerade {
+        serve_masquerade(send, masq, method, path, authority, &fields).await;
+    } else {
+        let padding = random_padding(64, 512);
+        let section = qpack_encode_response_fields(&[
+            (":status", "404"),
+            ("hysteria-udp", "false"),
+            ("hysteria-cc-rx", "0"),
+            ("hysteria-padding", &padding),
+            ("content-length", "0"),
+        ]);
+        let _ = send.write_all(&h3_headers_frame(&section)).await;
+        let _ = send.finish();
+    }
+}
+
+fn h3_data_frame(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 8 + body.len());
+    write_varint(&mut out, H3_FRAME_DATA);
+    write_varint(&mut out, body.len() as u64);
+    out.extend_from_slice(body);
+    out
+}
+
+async fn write_h3_response(
+    send: &mut quinn::SendStream,
+    status: u16,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) {
+    let status_str = status.to_string();
+    let len_str = body.len().to_string();
+    let mut all = Vec::with_capacity(2 + headers.len());
+    all.push((":status", status_str.as_str()));
+    all.extend_from_slice(headers);
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+    {
+        all.push(("content-length", len_str.as_str()));
+    }
+    let section = qpack_encode_response_fields(&all);
     let _ = send.write_all(&h3_headers_frame(&section)).await;
+    if !body.is_empty() {
+        let _ = send.write_all(&h3_data_frame(body)).await;
+    }
     let _ = send.finish();
+}
+
+async fn serve_masquerade(
+    send: &mut quinn::SendStream,
+    masq: &Hysteria2MasqueradeConfig,
+    method: &str,
+    path: &str,
+    authority: Option<&str>,
+    req_headers: &[(String, String)],
+) {
+    match masq {
+        Hysteria2MasqueradeConfig::String {
+            status_code,
+            headers,
+            content,
+        } => {
+            let status = status_code.unwrap_or(200);
+            let lowered: Vec<(String, &str)> = headers
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.as_str()))
+                .collect();
+            let refs: Vec<(&str, &str)> = lowered.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            write_h3_response(send, status, &refs, content.as_bytes()).await;
+        }
+        Hysteria2MasqueradeConfig::File { directory } => {
+            if let Some(resolved) = resolve_safe_masq_file(Path::new(directory), path)
+                && let Ok(bytes) = tokio::fs::read(&resolved).await
+            {
+                let ctype = guess_content_type(&resolved);
+                write_h3_response(send, 200, &[("content-type", ctype)], &bytes).await;
+                return;
+            }
+            write_h3_response(send, 404, &[("content-type", "text/plain")], b"Not Found").await;
+        }
+        Hysteria2MasqueradeConfig::Proxy { url, rewrite_host } => {
+            match fetch_masquerade_proxy(url, *rewrite_host, method, path, authority, req_headers)
+                .await
+            {
+                Ok((status, resp_headers, body)) => {
+                    let refs: Vec<(&str, &str)> = resp_headers
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    write_h3_response(send, status, &refs, &body).await;
+                }
+                Err(err) => {
+                    debug!(error = %err, "hysteria2 masquerade reverse proxy failed");
+                    write_h3_response(send, 502, &[("content-type", "text/plain")], b"Bad Gateway")
+                        .await;
+                }
+            }
+        }
+    }
+}
+
+fn resolve_safe_masq_file(root: &Path, req_path: &str) -> Option<PathBuf> {
+    let raw_path = req_path.split(['?', '#']).next().unwrap_or("/");
+    let trimmed = raw_path.trim_start_matches('/');
+    if trimmed.contains('\0') {
+        return None;
+    }
+    let mut rel = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => rel.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    let canonical_root = std::fs::canonicalize(root).ok()?;
+    let mut candidate = canonical_root.join(&rel);
+    if candidate.is_dir() {
+        candidate.push("index.html");
+    }
+    let canonical_file = std::fs::canonicalize(&candidate).ok()?;
+    canonical_file
+        .starts_with(&canonical_root)
+        .then_some(canonical_file)
+}
+
+fn guess_content_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("svg") => "image/svg+xml",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn fetch_masquerade_proxy(
+    base_url: &str,
+    rewrite_host: bool,
+    method: &str,
+    req_path: &str,
+    authority: Option<&str>,
+    req_headers: &[(String, String)],
+) -> std::io::Result<(u16, Vec<(String, String)>, Vec<u8>)> {
+    let uri: http::Uri = base_url.parse().map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid masquerade proxy url: {e}"),
+        )
+    })?;
+    let is_https = uri
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("https"));
+    let host = uri
+        .host()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing host"))?;
+    let port = uri.port_u16().unwrap_or(if is_https { 443 } else { 80 });
+    let host_header = if uri.port_u16().is_some() {
+        format!("{host}:{port}")
+    } else {
+        host.to_owned()
+    };
+    let effective_host = if rewrite_host {
+        host_header.as_str()
+    } else {
+        authority.unwrap_or(host_header.as_str())
+    };
+    let clean_path = if req_path.starts_with('/') {
+        req_path
+    } else {
+        "/"
+    };
+    let safe_method = match method {
+        "GET" | "HEAD" | "POST" | "OPTIONS" => method,
+        _ => "GET",
+    };
+
+    let mut wire_req = format!("{safe_method} {clean_path} HTTP/1.1\r\nHost: {effective_host}\r\n");
+    for (k, v) in req_headers {
+        let kl = k.to_ascii_lowercase();
+        if kl.starts_with(':')
+            || matches!(
+                kl.as_str(),
+                "host" | "connection" | "transfer-encoding" | "content-length" | "accept-encoding"
+            )
+        {
+            continue;
+        }
+        if !v.contains(['\r', '\n']) {
+            wire_req.push_str(&format!("{k}: {v}\r\n"));
+        }
+    }
+    wire_req.push_str("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
+
+    let tcp = TcpStream::connect((host, port)).await?;
+    let _ = tcp.set_nodelay(true);
+    let mut raw = Vec::new();
+    if is_https {
+        let mut builder = SslConnector::builder(SslMethod::tls())
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        builder.set_default_verify_paths().ok();
+        let cfg = builder
+            .build()
+            .configure()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let mut tls = tokio_boring::connect(cfg, host, tcp)
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        tls.write_all(wire_req.as_bytes()).await?;
+        let mut limited = tls.take(MAX_MASQUERADE_BODY as u64 + 64 * 1024);
+        limited.read_to_end(&mut raw).await?;
+    } else {
+        let mut tcp = tcp;
+        tcp.write_all(wire_req.as_bytes()).await?;
+        let mut limited = tcp.take(MAX_MASQUERADE_BODY as u64 + 64 * 1024);
+        limited.read_to_end(&mut raw).await?;
+    }
+
+    let hdr_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed HTTP"))?;
+    let hdr_text = std::str::from_utf8(&raw[..hdr_end])
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "non-UTF8 headers"))?;
+    let mut lines = hdr_text.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(502);
+    let mut chunked = false;
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let vt = v.trim();
+            if kl == "transfer-encoding" && vt.eq_ignore_ascii_case("chunked") {
+                chunked = true;
+            }
+            if !matches!(
+                kl.as_str(),
+                "connection" | "keep-alive" | "transfer-encoding" | "upgrade"
+            ) {
+                headers.push((kl, vt.to_owned()));
+            }
+        }
+    }
+    let body_raw = &raw[hdr_end + 4..];
+    let body = if chunked {
+        decode_chunked_body(body_raw)
+    } else {
+        body_raw[..body_raw.len().min(MAX_MASQUERADE_BODY)].to_vec()
+    };
+    Ok((status, headers, body))
+}
+
+fn decode_chunked_body(mut data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(pos) = data.windows(2).position(|w| w == b"\r\n") {
+        let Ok(len_str) = std::str::from_utf8(&data[..pos]) else {
+            break;
+        };
+        let hex = len_str.split(';').next().unwrap_or("").trim();
+        let Ok(len) = usize::from_str_radix(hex, 16) else {
+            break;
+        };
+        data = &data[pos + 2..];
+        if len == 0 || data.len() < len || out.len() + len > MAX_MASQUERADE_BODY {
+            break;
+        }
+        out.extend_from_slice(&data[..len]);
+        data = if data.len() >= len + 2 {
+            &data[len + 2..]
+        } else {
+            &[]
+        };
+    }
+    out
 }
 
 async fn handle_tcp_request(
@@ -508,39 +880,6 @@ fn parse_host_port(addr: &str) -> Option<TargetAddr> {
     Some(TargetAddr::Domain(host.to_string(), port))
 }
 
-fn decode_single_udp_datagram(data: &[u8]) -> Option<(u32, TargetAddr, &[u8])> {
-    if data.len() < 9 {
-        return None;
-    }
-    let session_id = u32::from_be_bytes(data[0..4].try_into().ok()?);
-    let _packet_id = u16::from_be_bytes(data[4..6].try_into().ok()?);
-    let frag_id = data[6];
-    let frag_total = data[7];
-    if frag_total != 1 || frag_id != 0 {
-        return None;
-    }
-    let first = data[8];
-    let len_len = 1usize << (first >> 6);
-    if data.len() < 8 + len_len {
-        return None;
-    }
-    let mut addr_len = (first & 0x3f) as u64;
-    for &b in &data[9..8 + len_len] {
-        addr_len = (addr_len << 8) | b as u64;
-    }
-    if addr_len == 0 || addr_len > MAX_ADDRESS_LENGTH {
-        return None;
-    }
-    let start = 8 + len_len;
-    let end = start.checked_add(usize::try_from(addr_len).ok()?)?;
-    if data.len() <= end {
-        return None;
-    }
-    let addr_str = std::str::from_utf8(&data[start..end]).ok()?;
-    let target = parse_host_port(addr_str)?;
-    Some((session_id, target, &data[end..]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,5 +950,46 @@ mod tests {
         ];
         write_all_chunks(&mut writer, &chunks).await.unwrap();
         assert_eq!(&writer.out, b"hello world!");
+    }
+
+    #[test]
+    fn masquerade_file_path_traversal_is_blocked() {
+        let dir = std::env::temp_dir().join(format!("honk-hy2-masq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), b"ok").unwrap();
+
+        assert!(resolve_safe_masq_file(&dir, "/").is_some());
+        assert!(resolve_safe_masq_file(&dir, "/../etc/passwd").is_none());
+        assert!(resolve_safe_masq_file(&dir, "/index.html?x=1").is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fragmented_udp_datagrams_reassemble_and_plan() {
+        let payload = vec![0x5A; 2500];
+        let packets: Vec<Vec<u8>> = plan_udp_message(7, 42, "1.1.1.1:53", &payload, 900)
+            .unwrap()
+            .collect();
+        assert!(packets.len() >= 3);
+
+        let mut defrag = Defragmenter::new(MAX_UDP_SIZE);
+        let sentinel = SocketAddr::from(([0, 0, 0, 0], 0));
+        let mut assembled = None;
+        for pkt in packets {
+            let raw = RawUdpDatagram::decode(Bytes::from(pkt)).unwrap();
+            assert_eq!(raw.addr_str(), "1.1.1.1:53");
+            if let Some((buf, _)) = defrag.feed(
+                raw.packet_id,
+                raw.frag_id,
+                raw.frag_total,
+                Some(sentinel),
+                raw.into_payload(),
+            ) {
+                assembled = Some(buf.into_vec());
+            }
+        }
+        assert_eq!(assembled.as_deref(), Some(payload.as_slice()));
     }
 }

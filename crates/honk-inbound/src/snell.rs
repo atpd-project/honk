@@ -1,27 +1,112 @@
-//! Snell v4 & v6 TCP server inbound reusing `honk_outbound::proxy::snell::{v4::V4Conn, v6::V6Conn}`.
+//! Snell v4, v5 & v6 TCP + QUIC-proxy UDP server inbound.
 
+use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-
-use honk_config::inbound::InboundConfig;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
+use honk_config::inbound::{InboundConfig, InboundUser};
+use honk_outbound::proxy::PacketTransport;
 use honk_outbound::proxy::snell::protocol::{
-    COMMAND_CONNECT, COMMAND_CONNECT_V2, HEADER_VERSION, RESPONSE_ERROR, RESPONSE_PONG,
-    RESPONSE_TUNNEL, is_zero_chunk,
+    COMMAND_CONNECT, COMMAND_CONNECT_V2, COMMAND_UDP, COMMAND_UDP_FORWARD, HEADER_VERSION,
+    RESPONSE_ERROR, RESPONSE_PONG, RESPONSE_TUNNEL, is_zero_chunk,
 };
-use honk_outbound::proxy::snell::v4::V4Conn;
-use honk_outbound::proxy::snell::v6::{SnellV6Mode, V6Codec, V6Conn};
+use honk_outbound::proxy::snell::quic_proxy::{decode_quic_proxy_init, is_quic_looking};
+use honk_outbound::proxy::snell::v4::{MAX_PAYLOAD_LENGTH as V4_MAX_PAYLOAD, V4Conn};
+use honk_outbound::proxy::snell::v6::{
+    MAX_RECORD_PAYLOAD as V6_MAX_PAYLOAD, SnellV6Mode, V6Codec, V6Conn,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 const COMMAND_PING: u8 = 0;
+const QUIC_PROXY_MAX_SESSIONS: usize = 1024;
+const QUIC_PROXY_IDLE_TTL: Duration = Duration::from_secs(120);
+
+enum ServerSnellStream<S> {
+    V4(V4Conn<S>),
+    V6(V6Conn<S>),
+}
+
+impl<S> ServerSnellStream<S> {
+    fn max_packet_frame_len(&self) -> usize {
+        match self {
+            Self::V4(_) => V4_MAX_PAYLOAD,
+            Self::V6(_) => V6_MAX_PAYLOAD,
+        }
+    }
+
+    fn stage_packet_frame(&mut self, buf: &[u8]) -> io::Result<()> {
+        match self {
+            Self::V4(c) => c.stage_packet_frame(buf),
+            Self::V6(c) => c.stage_packet_frame(buf),
+        }
+    }
+
+    async fn write_packet_frame(&mut self, buf: &[u8]) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        self.stage_packet_frame(buf)?;
+        self.flush().await
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for ServerSnellStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::V4(c) => Pin::new(c).poll_read(cx, buf),
+            Self::V6(c) => Pin::new(c).poll_read(cx, buf),
+        }
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ServerSnellStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::V4(c) => Pin::new(c).poll_write(cx, buf),
+            Self::V6(c) => Pin::new(c).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::V4(c) => Pin::new(c).poll_flush(cx),
+            Self::V6(c) => Pin::new(c).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::V4(c) => Pin::new(c).poll_shutdown(cx),
+            Self::V6(c) => Pin::new(c).poll_shutdown(cx),
+        }
+    }
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 pub async fn spawn(
     cfg: InboundConfig,
@@ -38,10 +123,26 @@ pub async fn spawn(
     let v6_mode = SnellV6Mode::parse(cfg.snell_mode.as_deref().unwrap_or("")).ok_or_else(|| {
         anyhow::anyhow!("invalid snell_mode (expected default, unshaped, or unsafe-raw)")
     })?;
+    let users: Arc<Vec<InboundUser>> = Arc::new(cfg.users.clone());
     let listener = TcpListener::bind(listen).await?;
+    let udp_sock = if cfg.udp && cfg.quic_proxy && version >= 5 {
+        Some(Arc::new(UdpSocket::bind(listen).await?))
+    } else {
+        None
+    };
     let name = cfg.name.clone();
 
     Ok(tokio::spawn(async move {
+        let _udp_guard = udp_sock.map(|sock| {
+            let psk = Arc::clone(&psk);
+            let users = Arc::clone(&users);
+            let router = Arc::clone(&router);
+            let name = name.clone();
+            AbortOnDrop(tokio::spawn(async move {
+                run_quic_proxy_udp(sock, psk, users, name, router).await;
+            }))
+        });
+
         loop {
             let (stream, peer) = match listener.accept().await {
                 Ok(pair) => pair,
@@ -52,18 +153,17 @@ pub async fn spawn(
             };
             let _ = stream.set_nodelay(true);
             let psk = Arc::clone(&psk);
+            let users = Arc::clone(&users);
             let router = Arc::clone(&router);
             let name = name.clone();
             tokio::spawn(async move {
-                let res = if version == 6 {
+                let conn = if version == 6 {
                     let codec = V6Codec::new(v6_mode, &psk);
-                    let conn = V6Conn::new_stream(stream, psk, codec);
-                    handle_snell_stream(conn, peer, &name, router).await
+                    ServerSnellStream::V6(V6Conn::new(stream, psk, codec))
                 } else {
-                    let conn = V4Conn::new(stream, psk);
-                    handle_snell_stream(conn, peer, &name, router).await
+                    ServerSnellStream::V4(V4Conn::new(stream, psk))
                 };
-                if let Err(err) = res {
+                if let Err(err) = handle_snell_stream(conn, peer, &name, &users, router).await {
                     debug!(inbound = %name, %peer, error = %err, "snell client ended");
                 }
             });
@@ -71,10 +171,24 @@ pub async fn spawn(
     }))
 }
 
+fn resolve_snell_user(users: &[InboundUser], presented: &[u8]) -> io::Result<Option<String>> {
+    let text = std::str::from_utf8(presented)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid snell client_id UTF-8"))?;
+    if users.is_empty() {
+        return Ok((!text.is_empty()).then(|| text.to_owned()));
+    }
+    users
+        .iter()
+        .find(|u| u.credential == text || u.name == text)
+        .map(|u| Some(u.name.clone()))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "unknown snell userkey"))
+}
+
 async fn handle_snell_stream<S>(
-    mut conn: S,
+    mut conn: ServerSnellStream<S>,
     peer: SocketAddr,
     inbound_name: &str,
+    users: &[InboundUser],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
 where
@@ -90,10 +204,12 @@ where
     }
     let cmd = hdr[1];
     let client_id_len = hdr[2] as usize;
+    let mut client_id = Vec::new();
     if client_id_len > 0 {
-        let mut client_id = vec![0u8; client_id_len];
+        client_id.resize(client_id_len, 0);
         conn.read_exact(&mut client_id).await?;
     }
+    let auth_user = resolve_snell_user(users, &client_id)?;
 
     match cmd {
         COMMAND_PING => {
@@ -121,7 +237,7 @@ where
                 inbound_name: inbound_name.to_owned(),
                 inbound_type: "snell",
                 protocol: "snell",
-                auth_user: None,
+                auth_user,
                 src_addr: peer,
             };
 
@@ -132,24 +248,292 @@ where
                     relay_bidirectional(ZeroChunkEof::new(conn), upstream, inbound_name).await;
                     Ok(())
                 }
-                Err(err) => {
-                    let msg = err.to_string();
-                    let msg_bytes = &msg.as_bytes()[..msg.len().min(255)];
-                    let mut resp = Vec::with_capacity(3 + msg_bytes.len());
-                    resp.push(RESPONSE_ERROR);
-                    resp.push(1);
-                    resp.push(msg_bytes.len() as u8);
-                    resp.extend_from_slice(msg_bytes);
-                    let _ = conn.write_all(&resp).await;
-                    let _ = conn.flush().await;
-                    Err(err)
-                }
+                Err(err) => send_snell_error(&mut conn, err).await,
             }
+        }
+        COMMAND_UDP => {
+            conn.write_all(&[RESPONSE_TUNNEL]).await?;
+            conn.flush().await?;
+            let max_frame = conn.max_packet_frame_len();
+            handle_snell_udp_loop(conn, max_frame, peer, inbound_name, auth_user, router).await
         }
         _ => Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "unsupported snell command",
         )),
+    }
+}
+
+async fn send_snell_error<S>(conn: &mut ServerSnellStream<S>, err: io::Error) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let msg = err.to_string();
+    let msg_bytes = &msg.as_bytes()[..msg.len().min(255)];
+    let mut resp = Vec::with_capacity(3 + msg_bytes.len());
+    resp.push(RESPONSE_ERROR);
+    resp.push(1);
+    resp.push(msg_bytes.len() as u8);
+    resp.extend_from_slice(msg_bytes);
+    let _ = conn.write_all(&resp).await;
+    let _ = conn.flush().await;
+    Err(err)
+}
+
+async fn handle_snell_udp_loop<S>(
+    mut conn: ServerSnellStream<S>,
+    max_frame: usize,
+    peer: SocketAddr,
+    inbound_name: &str,
+    auth_user: Option<String>,
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (reply_tx, mut reply_rx) = mpsc::channel::<(SocketAddr, Vec<u8>)>(256);
+    let mut sessions: HashMap<TargetAddr, Arc<dyn PacketTransport>> = HashMap::new();
+    let mut reply_tasks: Vec<JoinHandle<()>> = Vec::new();
+    let mut frame_buf = vec![0u8; max_frame];
+    let meta = InboundMeta {
+        inbound_name: inbound_name.to_owned(),
+        inbound_type: "snell",
+        protocol: "snell",
+        auth_user,
+        src_addr: peer,
+    };
+
+    loop {
+        tokio::select! {
+            read_res = conn.read(&mut frame_buf) => {
+                let n = match read_res {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if is_zero_chunk(&e) => break,
+                    Err(e) => {
+                        for t in reply_tasks {
+                            t.abort();
+                        }
+                        return Err(e);
+                    }
+                };
+                let Some((target, payload)) = parse_udp_request_frame(&frame_buf[..n]) else {
+                    continue;
+                };
+                let transport = if let Some(t) = sessions.get(&target) {
+                    Arc::clone(t)
+                } else {
+                    let Ok(t) = router.open_udp(&meta, &target).await else {
+                        continue;
+                    };
+                    let t_recv = Arc::clone(&t);
+                    let tx = reply_tx.clone();
+                    reply_tasks.push(tokio::spawn(async move {
+                        let mut rbuf = vec![0u8; 65535];
+                        while let Ok((rn, src)) = t_recv.recv_packet(&mut rbuf).await {
+                            if tx.send((src, rbuf[..rn].to_vec())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                    sessions.insert(target, Arc::clone(&t));
+                    t
+                };
+                let _ = transport.send_packet(payload).await;
+            }
+            Some((src, payload)) = reply_rx.recv() => {
+                let encoded = encode_udp_response_frame(src, &payload);
+                if encoded.len() <= max_frame && conn.write_packet_frame(&encoded).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    for t in reply_tasks {
+        t.abort();
+    }
+    Ok(())
+}
+
+fn parse_udp_request_frame(frame: &[u8]) -> Option<(TargetAddr, &[u8])> {
+    if frame.len() < 5 || frame[0] != COMMAND_UDP_FORWARD {
+        return None;
+    }
+    let host_len = frame[1] as usize;
+    if host_len > 0 {
+        let port_start = 2 + host_len;
+        if frame.len() < port_start + 2 {
+            return None;
+        }
+        let host = std::str::from_utf8(&frame[2..port_start]).ok()?;
+        let port = u16::from_be_bytes([frame[port_start], frame[port_start + 1]]);
+        let target = match host.parse::<IpAddr>() {
+            Ok(ip) => TargetAddr::Ip(SocketAddr::new(ip, port)),
+            Err(_) => TargetAddr::Domain(host.to_owned(), port),
+        };
+        return Some((target, &frame[port_start + 2..]));
+    }
+    match frame[2] {
+        0x04 => {
+            if frame.len() < 9 {
+                return None;
+            }
+            let ip = Ipv4Addr::new(frame[3], frame[4], frame[5], frame[6]);
+            let port = u16::from_be_bytes([frame[7], frame[8]]);
+            Some((
+                TargetAddr::Ip(SocketAddr::new(IpAddr::V4(ip), port)),
+                &frame[9..],
+            ))
+        }
+        0x06 => {
+            if frame.len() < 21 {
+                return None;
+            }
+            let mut raw = [0u8; 16];
+            raw.copy_from_slice(&frame[3..19]);
+            let ip = Ipv6Addr::from(raw);
+            let port = u16::from_be_bytes([frame[19], frame[20]]);
+            Some((
+                TargetAddr::Ip(SocketAddr::new(IpAddr::V6(ip), port)),
+                &frame[21..],
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn encode_udp_response_frame(src: SocketAddr, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 16 + 2 + payload.len());
+    match src.ip() {
+        IpAddr::V4(v4) => {
+            out.push(0x04);
+            out.extend_from_slice(&v4.octets());
+        }
+        IpAddr::V6(v6) => {
+            out.push(0x06);
+            out.extend_from_slice(&v6.octets());
+        }
+    }
+    out.extend_from_slice(&src.port().to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+async fn run_quic_proxy_udp(
+    sock: Arc<UdpSocket>,
+    psk: Arc<[u8]>,
+    users: Arc<Vec<InboundUser>>,
+    inbound_name: String,
+    router: Arc<dyn InboundRouter>,
+) {
+    struct QuicSession {
+        target: TargetAddr,
+        transport: Arc<dyn PacketTransport>,
+        reply_task: JoinHandle<()>,
+        last_used: Instant,
+    }
+
+    let sessions: Arc<Mutex<HashMap<SocketAddr, QuicSession>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let mut buf = vec![0u8; 65535];
+
+    while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
+        let pkt = &buf[..n];
+        if n == 0 {
+            continue;
+        }
+        let now = Instant::now();
+        if is_quic_looking(pkt[0]) {
+            let transport = {
+                let mut guard = sessions.lock().await;
+                guard.get_mut(&peer).map(|s| {
+                    s.last_used = now;
+                    Arc::clone(&s.transport)
+                })
+            };
+            if let Some(t) = transport {
+                let _ = t.send_packet(pkt).await;
+            }
+            continue;
+        }
+
+        let Ok((host, port, user_key, quic_payload)) = decode_quic_proxy_init(&psk, pkt) else {
+            continue;
+        };
+        let Ok(auth_user) = resolve_snell_user(&users, &user_key) else {
+            continue;
+        };
+        let target = match host.parse::<IpAddr>() {
+            Ok(ip) => TargetAddr::Ip(SocketAddr::new(ip, port)),
+            Err(_) => TargetAddr::Domain(host, port),
+        };
+
+        let existing = {
+            let mut guard = sessions.lock().await;
+            if let Some(s) = guard.get_mut(&peer)
+                && s.target == target
+            {
+                s.last_used = now;
+                Some(Arc::clone(&s.transport))
+            } else {
+                None
+            }
+        };
+
+        let transport = if let Some(t) = existing {
+            t
+        } else {
+            let meta = InboundMeta {
+                inbound_name: inbound_name.clone(),
+                inbound_type: "snell",
+                protocol: "snell",
+                auth_user,
+                src_addr: peer,
+            };
+            let Ok(t) = router.open_udp(&meta, &target).await else {
+                continue;
+            };
+            let t_recv = Arc::clone(&t);
+            let sock_reply = Arc::clone(&sock);
+            let reply_task = tokio::spawn(async move {
+                let mut rbuf = vec![0u8; 65535];
+                while let Ok((rn, _)) = t_recv.recv_packet(&mut rbuf).await {
+                    if sock_reply.send_to(&rbuf[..rn], peer).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut guard = sessions.lock().await;
+            guard.retain(|_, s| now.duration_since(s.last_used) < QUIC_PROXY_IDLE_TTL);
+            if guard.len() >= QUIC_PROXY_MAX_SESSIONS
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, s)| s.last_used)
+                    .map(|(k, _)| *k)
+                && let Some(evicted) = guard.remove(&oldest)
+            {
+                evicted.reply_task.abort();
+            }
+            if let Some(replaced) = guard.insert(
+                peer,
+                QuicSession {
+                    target,
+                    transport: Arc::clone(&t),
+                    reply_task,
+                    last_used: now,
+                },
+            ) {
+                replaced.reply_task.abort();
+            }
+            t
+        };
+
+        let _ = transport.send_packet(&quic_payload).await;
+    }
+
+    for (_, s) in sessions.lock().await.drain() {
+        s.reply_task.abort();
     }
 }
 
@@ -218,6 +602,53 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ZeroChunkEof<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use honk_outbound::proxy::AsyncReadWrite;
+    use honk_outbound::proxy::snell::protocol::{Snell, write_udp_header_with_user};
+    use honk_outbound::proxy::snell::quic_proxy::encode_quic_proxy_init;
+    use std::sync::Mutex as StdMutex;
+
+    #[derive(Debug)]
+    struct EchoUdpTransport(Arc<UdpSocket>, SocketAddr);
+
+    #[async_trait]
+    impl PacketTransport for EchoUdpTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            self.1
+        }
+        async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
+            self.0.send_to(data, self.1).await.map(|_| ())
+        }
+        async fn recv_packet(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            self.0.recv_from(buf).await
+        }
+    }
+
+    struct SnellTestRouter {
+        echo_addr: SocketAddr,
+        last_user: StdMutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl InboundRouter for SnellTestRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn AsyncReadWrite>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "tcp unused"))
+        }
+
+        async fn open_udp(
+            &self,
+            meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn PacketTransport>> {
+            *self.last_user.lock().unwrap() = meta.auth_user.clone();
+            let sock = UdpSocket::bind("127.0.0.1:0").await?;
+            Ok(Arc::new(EchoUdpTransport(Arc::new(sock), self.echo_addr)))
+        }
+    }
 
     #[tokio::test]
     async fn zero_chunk_half_close_reads_as_eof_and_keeps_writes_open() {
@@ -242,5 +673,104 @@ mod tests {
         let mut reply = [0u8; 5];
         client.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"reply");
+    }
+
+    #[tokio::test]
+    async fn snell_v5_command_udp_and_quic_proxy_roundtrip() {
+        let udp_echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = udp_echo.local_addr().unwrap();
+        let echo_handle = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while let Ok((n, peer)) = udp_echo.recv_from(&mut buf).await {
+                let _ = udp_echo.send_to(&buf[..n], peer).await;
+            }
+        });
+
+        let router = Arc::new(SnellTestRouter {
+            echo_addr,
+            last_user: StdMutex::new(None),
+        });
+        let psk: Arc<[u8]> = Arc::from(b"snell-test-psk".as_slice());
+        let users = Arc::new(vec![InboundUser {
+            name: "alice".into(),
+            credential: "alice-key".into(),
+            flow: None,
+        }]);
+
+        // 1. Test COMMAND_UDP over encrypted V4/V5 stream.
+        let (c_io, s_io) = tokio::io::duplex(16 * 1024);
+        let srv_users = Arc::clone(&users);
+        let srv_router = Arc::clone(&router) as Arc<dyn InboundRouter>;
+        let srv_psk = Arc::clone(&psk);
+        let srv_task = tokio::spawn(async move {
+            let conn = ServerSnellStream::V4(V4Conn::new(s_io, srv_psk));
+            let _ = handle_snell_stream(
+                conn,
+                "127.0.0.1:1000".parse().unwrap(),
+                "snell-in",
+                &srv_users,
+                srv_router,
+            )
+            .await;
+        });
+
+        let mut client = Snell::new(c_io, Arc::clone(&psk));
+        write_udp_header_with_user(&mut client, Some("alice-key"))
+            .await
+            .unwrap();
+        client.read_reply().await.unwrap();
+        let mut uot = Vec::new();
+        uot.push(COMMAND_UDP_FORWARD);
+        uot.push(0);
+        uot.push(0x04);
+        uot.extend_from_slice(&match echo_addr.ip() {
+            IpAddr::V4(v4) => v4.octets(),
+            _ => unreachable!(),
+        });
+        uot.extend_from_slice(&echo_addr.port().to_be_bytes());
+        uot.extend_from_slice(b"snell-uot-ping");
+        client.write_packet_frame(&uot).await.unwrap();
+
+        let mut rbuf = [0u8; 256];
+        let n = client.read(&mut rbuf).await.unwrap();
+        assert_eq!(&rbuf[7..n], b"snell-uot-ping");
+        assert_eq!(router.last_user.lock().unwrap().as_deref(), Some("alice"));
+        drop(client);
+        let _ = srv_task.await;
+
+        // 2. Test v5/v6 quic_proxy Init + short-header packet relay.
+        let qp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let qp_addr = qp_sock.local_addr().unwrap();
+        let qp_task = tokio::spawn(run_quic_proxy_udp(
+            qp_sock,
+            Arc::clone(&psk),
+            users,
+            "snell-qp".into(),
+            router,
+        ));
+        let cli_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        cli_udp.connect(qp_addr).await.unwrap();
+
+        let init_payload = [0xc3u8, 0x00, 0x00, 0x00, 0x01, 0xAA, 0xBB];
+        let init = encode_quic_proxy_init(
+            &psk,
+            b"alice-key",
+            &echo_addr.ip().to_string(),
+            echo_addr.port(),
+            &init_payload,
+        )
+        .unwrap();
+        cli_udp.send(&init).await.unwrap();
+        let mut got = [0u8; 64];
+        let gn = cli_udp.recv(&mut got).await.unwrap();
+        assert_eq!(&got[..gn], &init_payload);
+
+        let short_pkt = [0x41u8, 0x11, 0x22, 0x33];
+        cli_udp.send(&short_pkt).await.unwrap();
+        let sn = cli_udp.recv(&mut got).await.unwrap();
+        assert_eq!(&got[..sn], &short_pkt);
+
+        qp_task.abort();
+        echo_handle.abort();
     }
 }

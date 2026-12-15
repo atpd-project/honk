@@ -31,11 +31,13 @@ use honk_config::node::{
     Node, decode_and_validate_ech_config_list, ech_discovery_name, validate_ech_config_list,
 };
 
+pub(crate) mod fragment;
 pub(crate) mod record13;
+pub use fragment::set_tls_fragment;
 pub use record13::{FastTlsStream, accept_fast_tcp, capture_tls13_keylog};
 
 /// TLS client stream produced by [`TlsConnector::connect`].
-pub type TlsStream<S> = tokio_boring::SslStream<S>;
+pub type TlsStream<S> = tokio_boring::SslStream<fragment::FragmentStream<S>>;
 
 /// Greedy-read wrapper for TLS streams.
 ///
@@ -353,9 +355,13 @@ pub struct TlsConnector {
     /// `ech_enabled` without a static config: discover via DNS HTTPS RR at
     /// connect time (best-effort, fail-open).
     ech_discovery: bool,
+    fragment: fragment::NodeFragmentPolicy,
 }
 
 impl TlsConnector {
+    fn fragment_policy(&self) -> fragment::FragmentPolicy {
+        self.fragment.merge(fragment::global_fragment_policy())
+    }
     /// Per-connection `Ssl` configuration: applies the parts of the Chrome
     /// profile that only exist per-SSL (permuted extensions, key shares,
     /// ALPS, ECH) — BoringSSL has no ctx-level API for these.
@@ -437,6 +443,7 @@ impl TlsConnector {
     {
         let (mut cfg, has_ech) = self.connect_configuration(domain).await?;
         let session_attempt = self.attach_session_ticket(&mut cfg, domain);
+        let stream = fragment::FragmentStream::new(stream, self.fragment_policy());
         match tokio_boring::connect(cfg, domain, stream).await {
             Ok(stream) => {
                 if has_ech {
@@ -487,7 +494,7 @@ impl TlsConnector {
     )> {
         let (mut cfg, has_ech) = self.connect_configuration(domain).await?;
         let session_attempt = self.attach_session_ticket(&mut cfg, domain);
-        match record13::connect_fast_config(cfg, domain, stream).await {
+        match record13::connect_fast_config(cfg, domain, stream, self.fragment_policy()).await {
             Ok((stream, alpn)) => {
                 if has_ech {
                     tracing::debug!(sni = domain, "TLS fast handshake completed");
@@ -1167,6 +1174,7 @@ pub(crate) fn build_connector_from_tls(
         custom_curves,
         ech_discovery: tls.uses_ech_discovery(),
         ech_config_list: ech_config_list.map(Arc::new),
+        fragment: fragment::NodeFragmentPolicy::from_tls_options(tls),
     })
 }
 
@@ -1206,6 +1214,7 @@ pub fn build_dns_connector(
         custom_curves: false,
         ech_config_list: None,
         ech_discovery: false,
+        fragment: fragment::NodeFragmentPolicy::default(),
     })
 }
 

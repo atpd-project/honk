@@ -74,7 +74,7 @@ impl DirectIo for ObservedTcp {
 impl<S: Send, T: Send> DirectIo for crate::proxy::RuntimeOwnedIo<S, T> {}
 impl DirectIo for crate::tls::FastTlsStream<ObservedTcp> {}
 
-impl DirectIo for tokio_boring::SslStream<ObservedTcp> {
+impl DirectIo for crate::tls::TlsStream<ObservedTcp> {
     const DIRECT_WRITE: bool = true;
 
     fn poll_direct_read(
@@ -86,7 +86,7 @@ impl DirectIo for tokio_boring::SslStream<ObservedTcp> {
         if self.ssl().pending() > 0 {
             return Some(AsyncRead::poll_read(self, cx, buf));
         }
-        Some(Pin::new(self.get_mut().get_mut()).poll_read(cx, buf))
+        Some(Pin::new(&mut **self.get_mut().get_mut()).poll_read(cx, buf))
     }
 
     fn poll_direct_write(
@@ -94,11 +94,11 @@ impl DirectIo for tokio_boring::SslStream<ObservedTcp> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(self.get_mut().get_mut()).poll_write(cx, buf)
+        Pin::new(&mut **self.get_mut().get_mut()).poll_write(cx, buf)
     }
 
     fn poll_direct_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(self.get_mut().get_mut()).poll_shutdown(cx)
+        Pin::new(&mut **self.get_mut().get_mut()).poll_shutdown(cx)
     }
 
     // Reads may still dispatch a fatal alert or flush a queued KeyUpdate

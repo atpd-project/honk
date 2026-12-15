@@ -1995,7 +1995,7 @@ fn inbound_inbound_type_and_auth_user_routing() {
                 inbound: vec!["mixed-in".into()],
                 inbound_type: vec!["mixed".into()],
                 auth_user: vec!["alice".into()],
-                not: RoutingNotCondition {
+                not: honk_config::routing::RoutingNotCondition {
                     auth_user: vec!["blocked".into()],
                     ..Default::default()
                 },

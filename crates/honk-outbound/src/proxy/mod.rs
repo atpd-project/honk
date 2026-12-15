@@ -302,7 +302,9 @@ impl ProxyStream {
         if let Some(batched) = any.downcast_ref::<crate::tls::TlsBatchStream>() {
             return Some(batched.get_ref().get_ref().as_fd());
         }
-        if let Some(fast) = any.downcast_ref::<crate::tls::FastTlsStream>() {
+        if let Some(fast) = any
+            .downcast_ref::<crate::tls::FastTlsStream<crate::transport_quality::tcp::ObservedTcp>>()
+        {
             return Some(fast.get_ref().as_fd());
         }
         None

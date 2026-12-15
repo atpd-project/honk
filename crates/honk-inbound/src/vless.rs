@@ -5,8 +5,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use anyhow::Context as _;
-use boring::ssl::{SslAcceptor, SslFiletype, SslMethod};
 use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
@@ -79,7 +77,7 @@ pub async fn spawn(
     };
 
     let tls_acceptor = match (&cfg.tls_cert, &cfg.tls_key) {
-        (Some(cert), Some(key)) => Some(Arc::new(build_tls_acceptor(cert, key)?)),
+        (Some(cert), Some(key)) => Some(Arc::new(crate::build_tls_acceptor(cert, key, "vless")?)),
         (None, None) => None,
         _ => anyhow::bail!("vless inbound requires both tls_cert and tls_key when TLS is enabled"),
     };
@@ -95,7 +93,6 @@ pub async fn spawn(
                     continue;
                 }
             };
-            let accepted = std::time::Instant::now();
             let _ = stream.set_nodelay(true);
             let router = Arc::clone(&router);
             let name = name.clone();
@@ -121,22 +118,9 @@ pub async fn spawn(
                 } else {
                     match tls_acceptor {
                         Some(acceptor) => {
-                            match tokio_boring::accept(
-                                &acceptor,
-                                crate::HandshakeBufferedStream::new(stream, accepted),
-                            )
-                            .await
-                            {
-                                Ok(mut tls_stream) => {
-                                    tls_stream.get_mut().finish_handshake();
-                                    handle_client(
-                                        crate::TlsCoalescedStream::new(tls_stream),
-                                        peer,
-                                        &users,
-                                        &name,
-                                        router,
-                                    )
-                                    .await
+                            match honk_outbound::tls::accept_fast_tcp(&acceptor, stream).await {
+                                Ok(tls_stream) => {
+                                    handle_client(tls_stream, peer, &users, &name, router).await
                                 }
                                 Err(err) => {
                                     debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
@@ -153,21 +137,6 @@ pub async fn spawn(
             });
         }
     }))
-}
-
-fn build_tls_acceptor(cert_path: &str, key_path: &str) -> anyhow::Result<SslAcceptor> {
-    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
-    builder.set_read_ahead(true);
-    builder
-        .set_certificate_chain_file(cert_path)
-        .with_context(|| format!("failed to load TLS certificate chain '{cert_path}'"))?;
-    builder
-        .set_private_key_file(key_path, SslFiletype::PEM)
-        .with_context(|| format!("failed to load TLS private key '{key_path}'"))?;
-    builder
-        .check_private_key()
-        .context("TLS certificate and private key do not match")?;
-    Ok(builder.build())
 }
 
 async fn handle_client<S>(

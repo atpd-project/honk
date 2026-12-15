@@ -197,6 +197,19 @@ async fn handle_tcp(
     let tx_nonce = [0u8; NONCE_LEN];
 
     let initial_payload = &first_plain[consumed..];
+    let max_slots = if matches!(kind, CipherKind::ChaCha20Poly1305) {
+        8
+    } else {
+        #[cfg(not(windows))]
+        {
+            READ_SLOTS
+        }
+        #[cfg(windows)]
+        {
+            1
+        }
+    };
+
     if (*upstream).as_any().is::<TcpStream>() {
         let tcp = *upstream
             .into_any()
@@ -213,6 +226,7 @@ async fn handle_tcp(
             tx_ctx,
             tx_nonce,
             &tx_salt[..key_len],
+            max_slots,
         )
         .await
     } else {
@@ -227,6 +241,7 @@ async fn handle_tcp(
             tx_ctx,
             tx_nonce,
             &tx_salt[..key_len],
+            max_slots,
         )
         .await
     }
@@ -405,6 +420,7 @@ async fn relay_ss_tcp<R, W>(
     tx_ctx: AeadCtx,
     mut tx_nonce: [u8; NONCE_LEN],
     tx_salt: &[u8],
+    #[cfg_attr(windows, allow(unused_variables))] max_slots: usize,
 ) -> io::Result<()>
 where
     R: tokio::io::AsyncRead + ChunkSource + Unpin,
@@ -433,18 +449,22 @@ where
                     let (chunks, _) = slot_buf.as_chunks_mut::<CHUNK_SLOT>();
                     let mut chunks = chunks.iter_mut();
                     let mut bufs: [io::IoSliceMut<'_>; READ_SLOTS] = std::array::from_fn(|_| {
-                        let slot = chunks.next().expect("slots == READ_SLOTS");
-                        io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
+                        chunks
+                            .next()
+                            .map(|slot| {
+                                io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
+                            })
+                            .unwrap_or_else(|| io::IoSliceMut::new(&mut []))
                     });
-                    up_r.read_slots(&mut bufs).await?
+                    up_r.read_slots(&mut bufs[..slots]).await?
                 };
                 if n == 0 {
                     break;
                 }
                 let wire = ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut slot_buf, n, MAX_CHUNK)?;
                 c_w.write_all(&slot_buf[..wire]).await?;
-                if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < READ_SLOTS {
-                    slots = READ_SLOTS;
+                if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < max_slots {
+                    slots = max_slots;
                     slot_buf.resize(slots * CHUNK_SLOT, 0);
                 }
             }

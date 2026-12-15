@@ -35,9 +35,10 @@ const MAX_CHUNK: usize = 0xFFFF;
 pub(super) const CHUNK_HDR: usize = 2 + TAG_LEN;
 /// One chunk in wire order: sealed length, payload, payload tag.
 const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
-/// sing-box reads the target with one `readv` across several chunk buffers.
+/// 2 × 64 KiB chunks (131,138 bytes wire) keeps working set inside per-core L2
+/// cache and aligns 1:1 with the honk-core 144 KiB relay buffer.
 #[cfg(not(windows))]
-const READ_SLOTS: usize = 4;
+const READ_SLOTS: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ss2022Cipher {

@@ -264,8 +264,41 @@ impl Drop for WindowsTimerResolution {
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Windows clients hit severe Hyper-V / IOCP cross-core lock and waker thrashing
+/// across all encrypted + QUIC paths on default multi-worker pools, so default
+/// Windows `honk.exe` to a single `current_thread` Tokio runtime unless
+/// `TOKIO_WORKER_THREADS` explicitly overrides it.
+fn parse_worker_threads(raw: Option<&str>) -> Option<usize> {
+    let parsed = raw
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0);
+    #[cfg(target_os = "windows")]
+    {
+        parsed.or(Some(1))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        parsed
+    }
+}
+
+fn build_tokio_runtime() -> io::Result<tokio::runtime::Runtime> {
+    let env_val = std::env::var("TOKIO_WORKER_THREADS").ok();
+    match parse_worker_threads(env_val.as_deref()) {
+        Some(1) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+        Some(n) => tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(n)
+            .enable_all()
+            .build(),
+        None => tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build(),
+    }
+}
+
+fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     let _timer_resolution = WindowsTimerResolution::acquire_1ms();
     tracing_subscriber::fmt()
@@ -275,6 +308,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let runtime = build_tokio_runtime()?;
+    runtime.block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let cfg = honk_config::parser::parse_dae_config_file(&cli.config)
         .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
@@ -334,4 +372,25 @@ async fn main() -> anyhow::Result<()> {
         inb.shutdown();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::parse_worker_threads;
+
+    #[test]
+    fn worker_threads_respects_override_and_platform_default() {
+        assert_eq!(parse_worker_threads(Some("4")), Some(4));
+        assert_eq!(parse_worker_threads(Some("1")), Some(1));
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(parse_worker_threads(None), Some(1));
+            assert_eq!(parse_worker_threads(Some("0")), Some(1));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert_eq!(parse_worker_threads(None), None);
+            assert_eq!(parse_worker_threads(Some("bad")), None);
+        }
+    }
 }

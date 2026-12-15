@@ -288,7 +288,7 @@ pub struct DnsConfig {
     /// Generation-pinned result of automatic inference; never serialized.
     #[serde(skip)]
     pub resolved_client_subnet: Option<Ipv4Net>,
-    #[serde(default)]
+    #[serde(default = "default_dns_upstreams")]
     pub upstream: Vec<DnsUpstream>,
     #[serde(default)]
     pub routing: DnsRouting,
@@ -867,6 +867,10 @@ impl Default for DnsCacheConfig {
             max_size: default_cache_size(),
         }
     }
+}
+
+fn default_dns_upstreams() -> Vec<DnsUpstream> {
+    DnsConfig::default().upstream
 }
 
 impl Default for DnsConfig {

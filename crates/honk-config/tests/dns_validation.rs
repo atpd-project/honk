@@ -467,7 +467,7 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
         serde_json::json!([{
             "name": "providerdoh",
             "address": "https://203.0.113.1/dns-query",
-            "protocol": "doh",
+            "protocol": "https",
             "outbound": "direct"
         }]),
         subtag_qname.clone(),
@@ -477,21 +477,21 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
 
     for (upstreams, rules, code, setting) in [
         (
-            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "doh" }]),
+            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https" }]),
             subtag_qname.clone(),
             "subtag-dns-upstream-route",
             "dns.routing.request.rules[1].action",
         ),
         (
-            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "doh", "outbound": "proxy" }]),
+            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "proxy" }]),
             subtag_qname.clone(),
             "subtag-dns-upstream-route",
             "dns.routing.request.rules[1].action",
         ),
         (
             serde_json::json!([
-                { "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "doh", "outbound": "direct" },
-                { "name": "providerdoh", "address": "https://203.0.113.2/dns-query", "protocol": "doh", "outbound": "proxy" }
+                { "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "direct" },
+                { "name": "providerdoh", "address": "https://203.0.113.2/dns-query", "protocol": "https", "outbound": "proxy" }
             ]),
             subtag_qname.clone(),
             "subtag-dns-upstream-route",
@@ -499,15 +499,15 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
         ),
         (
             serde_json::json!([
-                { "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "doh", "outbound": "proxy" },
-                { "name": "providerdoh", "address": "https://203.0.113.2/dns-query", "protocol": "doh", "outbound": "direct" }
+                { "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "proxy" },
+                { "name": "providerdoh", "address": "https://203.0.113.2/dns-query", "protocol": "https", "outbound": "direct" }
             ]),
             subtag_qname,
             "subtag-dns-upstream-route",
             "dns.routing.request.rules[1].action",
         ),
         (
-            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "doh", "outbound": "direct" }]),
+            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "direct" }]),
             serde_json::json!([{
                 "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }],
                 "action": "as_is"
@@ -516,7 +516,7 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
             "dns.routing.request.rules[1].action",
         ),
         (
-            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "doh", "outbound": "direct" }]),
+            serde_json::json!([{ "name": "providerdoh", "address": "https://203.0.113.1/dns-query", "protocol": "https", "outbound": "direct" }]),
             serde_json::json!([{
                 "conditions": [
                     { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
@@ -546,7 +546,7 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
                 "upstream": [{
                     "name": "cf",
                     "address": "https://1.1.1.1/dns-query",
-                    "protocol": "doh",
+                    "protocol": "https",
                     "method": "get",
                     "headers": { "User-Agent": "honk-test", "user-agent": "honk-test" }
                 }]
@@ -595,10 +595,10 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
             "dns": { "upstream": [{ "name": "u", "address": "8.8.8.8:53", "protocol": "udp", "method": "GET" }] }
         }),
         serde_json::json!({
-            "dns": { "upstream": [{ "name": "u", "address": "1.1.1.1:853", "protocol": "dot", "headers": { "x-a": "1" } }] }
+            "dns": { "upstream": [{ "name": "u", "address": "1.1.1.1:853", "protocol": "tls", "headers": { "x-a": "1" } }] }
         }),
         serde_json::json!({
-            "dns": { "upstream": [{ "name": "u", "address": "https://1.1.1.1/dns-query", "protocol": "doh", "headers": { "Content-Type": "text/plain" } }] }
+            "dns": { "upstream": [{ "name": "u", "address": "https://1.1.1.1/dns-query", "protocol": "https", "headers": { "Content-Type": "text/plain" } }] }
         }),
     ] {
         let cfg = Config::from_json_str(&bad_json.to_string()).unwrap();

@@ -2133,6 +2133,59 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
                     ]
                     .into_iter()
                     .find(|field| field == key),
+                    "global" => [
+                        "tproxy_port",
+                        "tproxy_mark",
+                        "tproxy_port_protect",
+                        "pprof_port",
+                        "so_mark_from_dae",
+                        "log_level",
+                        "log_file",
+                        "syslog_addr",
+                        "syslog_dns_enabled",
+                        "syslog_cee_enabled",
+                        "syslog_hostname",
+                        "syslog_app_name",
+                        "disable_waiting_network",
+                        "shutdown_wait_connections",
+                        "lan_interface",
+                        "wan_interface",
+                        "auto_config_kernel_parameter",
+                        "nfqueue_enable",
+                        "data_dir",
+                        "store_subscribe",
+                        "tcp_check_url",
+                        "tcp_check_http_method",
+                        "udp_check_dns",
+                        "check_interval_secs",
+                        "check_tolerance_ms",
+                        "dial_mode",
+                        "allow_insecure",
+                        "sniffing_timeout_ms",
+                        "tls_implementation",
+                        "utls_imitate",
+                        "tls_fragment",
+                        "tls_fragment_length",
+                        "tls_fragment_interval",
+                        "mptcp",
+                        "bootstrap_resolver",
+                        "fallback_resolver",
+                        "bandwidth_max_tx",
+                        "bandwidth_max_rx",
+                        "udphop_interval_secs",
+                        "connect_timeout_ms",
+                        "dns_resolve_timeout_ms",
+                        "relay_idle_timeout_secs",
+                        "preconnect_node_count",
+                        "udp_warm_node_count",
+                        "max_concurrent_dials",
+                        "vpn_server_ip",
+                        "vpn_server_port",
+                        "vpn_server_l4proto",
+                        "vpn_interface_address",
+                    ]
+                    .into_iter()
+                    .find(|field| field == key),
                     _ => None,
                 };
                 let Some(field) = field else {
@@ -2352,11 +2405,16 @@ mod builtin_nodes_tests {
     }
 
     #[test]
-    fn test_from_file_preserves_renamed_honk_policy_error() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "group {\n proxy {\n policy: honk\n }\n}").unwrap();
+    fn test_from_file_rejects_removed_honk_policy_in_json() {
+        let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+        std::fs::write(
+            file.path(),
+            r#"{"groups":[{"name":"proxy","policy":"honk"}]}"#,
+        )
+        .unwrap();
         let error = Config::from_file(file.path().to_str().unwrap()).unwrap_err();
-        assert!(matches!(error, crate::ConfigError::UnsupportedPolicy(_)));
+        assert!(matches!(error, crate::ConfigError::Parse(_)));
+        assert!(error.to_string().contains("groups[1].policy"), "{error}");
     }
 
     #[test]

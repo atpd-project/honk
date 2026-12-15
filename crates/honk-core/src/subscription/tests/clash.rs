@@ -181,8 +181,8 @@ fn clash_mtu_discovery_checks_protocol_and_boolean_aliases() {
             _ => panic!("{body}: {diagnostics:?}"),
         }
     };
-    for protocol in ["tuic", "juicity", "hysteria2", "vless", "socks5"] {
-        let quic = matches!(protocol, "tuic" | "juicity" | "hysteria2");
+    for protocol in ["tuic", "hysteria2", "vless", "socks5"] {
+        let quic = matches!(protocol, "tuic" | "hysteria2");
         for key in [
             "disable-mtu-discovery",
             "disable_mtu_discovery",
@@ -589,13 +589,6 @@ fn clash_imports_intrinsic_udp_nodes_but_rejects_false_restrictions() {
     port: 443
     uuid: 11111111-1111-4111-8111-111111111111
     udp: true
-  - name: juicity-udp
-    type: juicity
-    server: juicity.example
-    port: 443
-    uuid: 22222222-2222-4222-8222-222222222222
-    password: secret
-    udp: true
   - name: false-restriction
     type: socks5
     server: false.example
@@ -608,7 +601,7 @@ fn clash_imports_intrinsic_udp_nodes_but_rejects_false_restrictions() {
             .iter()
             .map(|node| node.name.as_str())
             .collect::<Vec<_>>(),
-        ["ss-udp", "socks-udp", "hy2-udp", "tuic-udp", "juicity-udp"]
+        ["ss-udp", "socks-udp", "hy2-udp", "tuic-udp"]
     );
 }
 
@@ -696,13 +689,6 @@ fn clash_accepts_fixed_h3_alpn_and_tuic_empty_password() {
     port: 443
     password: secret
     alpn: [h3]
-  - name: juicity-h3
-    type: juicity
-    server: juicity.example
-    port: 443
-    uuid: 11111111-1111-4111-8111-111111111111
-    password: secret
-    alpn: h3
   - name: tuic-absent-password
     type: tuic
     server: tuic.example
@@ -726,15 +712,10 @@ fn clash_accepts_fixed_h3_alpn_and_tuic_empty_password() {
             .iter()
             .map(|node| node.name.as_str())
             .collect::<Vec<_>>(),
-        [
-            "hy2-h3",
-            "juicity-h3",
-            "tuic-absent-password",
-            "tuic-empty-password"
-        ]
+        ["hy2-h3", "tuic-absent-password", "tuic-empty-password"]
     );
-    assert_eq!(nodes[2].tuic().unwrap().password, None);
-    assert_eq!(nodes[3].tuic().unwrap().password.as_deref(), Some(""));
+    assert_eq!(nodes[1].tuic().unwrap().password, None);
+    assert_eq!(nodes[2].tuic().unwrap().password.as_deref(), Some(""));
 }
 
 #[test]
@@ -826,7 +807,7 @@ fn clash_restores_fallback_names_and_lazy_ws_host_precedence() {
 }
 
 #[test]
-fn clash_accepts_explicit_native_vless_udp_and_rejects_nondefault_juicity_windows() {
+fn clash_accepts_explicit_native_vless_udp() {
     let yaml = r#"proxies:
   - name: native-from-xudp-false
     type: vless
@@ -850,25 +831,9 @@ fn clash_accepts_explicit_native_vless_udp_and_rejects_nondefault_juicity_window
     udp: true
     smux:
       enabled: false
-  - name: default-window
-    type: juicity
-    server: juic-good.example
-    port: 443
-    uuid: 44444444-4444-4444-8444-444444444444
-    password: secret
-    initial-stream-receive-window: 8388608
-    initial-conn-receive-window: "8388608"
-    mtu: 1400
-  - name: custom-window
-    type: juicity
-    server: juic-bad.example
-    port: 443
-    uuid: 55555555-5555-4555-8555-555555555555
-    password: secret
-    initial-stream-receive-window: 1234
 "#;
     let nodes = parse_clash_subscription(yaml, None).unwrap();
-    assert_eq!(nodes.len(), 4);
+    assert_eq!(nodes.len(), 3);
     assert_eq!(nodes[0].name, "native-from-xudp-false");
     assert_eq!(
         nodes[0].vless().unwrap().udp_encoding,
@@ -882,8 +847,6 @@ fn clash_accepts_explicit_native_vless_udp_and_rejects_nondefault_juicity_window
         nodes[2].vless().unwrap().udp_encoding,
         honk_config::node::VlessUdpEncoding::Xudp
     );
-    assert_eq!(nodes[3].name, "default-window");
-    assert_eq!(nodes[3].juicity().unwrap().quic.mtu, Some(1400));
 }
 
 const C07_CLASH_SERVERNAME_ALIASES: &str = r#"proxies:

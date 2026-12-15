@@ -13,11 +13,10 @@ use crate::options::vocab::{coalesce_equal, optional_flow, packet_network};
 use crate::types::NodeProtocol;
 
 use super::{
-    AnyTlsConfig, HttpConfig, Hysteria2Config, JuicityConfig, MasqueConfig, MultiplexOptions,
-    NaiveConfig, Node, OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig,
-    SnellConfig, Socks5Config, StreamTransportOptions, TlsOptions, TrojanConfig,
-    TrojanShadowsocksConfig, TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding,
-    VmessConfig, WireGuardConfig,
+    AnyTlsConfig, HttpConfig, Hysteria2Config, MasqueConfig, MultiplexOptions, NaiveConfig, Node,
+    OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config,
+    StreamTransportOptions, TlsOptions, TrojanConfig, TrojanShadowsocksConfig, TuicConfig,
+    VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -111,8 +110,6 @@ struct FlatNode {
     #[serde(default, deserialize_with = "deserialize_xhttp")]
     xhttp: Option<super::XhttpOptions>,
     #[serde(default)]
-    sudoku_mask: Option<super::SudokuMaskOptions>,
-    #[serde(default)]
     tls: Option<bool>,
     #[serde(default)]
     sni: Option<String>,
@@ -198,10 +195,6 @@ struct FlatNode {
     tuic_init_stream_recv_window: Option<u64>,
     #[serde(default)]
     tuic_init_conn_recv_window: Option<u64>,
-    #[serde(default)]
-    juicity_uuid: Option<String>,
-    #[serde(default)]
-    juicity_password: Option<String>,
     #[serde(default)]
     anytls_password: Option<String>,
     #[serde(default)]
@@ -326,18 +319,6 @@ impl FlatNode {
                     self.password.take(),
                 )?;
             }
-            NodeProtocol::Juicity => {
-                self.juicity_uuid = resolve(
-                    "juicity_uuid",
-                    self.juicity_uuid.take(),
-                    self.username.take(),
-                )?;
-                self.juicity_password = resolve(
-                    "juicity_password",
-                    self.juicity_password.take(),
-                    self.password.take(),
-                )?;
-            }
             NodeProtocol::AnyTLS => {
                 self.anytls_password = resolve(
                     "anytls_password",
@@ -371,7 +352,6 @@ impl FlatNode {
                 | NodeProtocol::VLess
                 | NodeProtocol::Hysteria2
                 | NodeProtocol::Tuic
-                | NodeProtocol::Juicity
                 | NodeProtocol::AnyTLS
                 | NodeProtocol::Http
                 | NodeProtocol::Naive
@@ -443,7 +423,6 @@ impl FlatNode {
                             | NodeProtocol::VLess
                             | NodeProtocol::Hysteria2
                             | NodeProtocol::Tuic
-                            | NodeProtocol::Juicity
                             | NodeProtocol::AnyTLS
                             | NodeProtocol::Masque
                     )),
@@ -580,15 +559,6 @@ impl FlatNode {
             ws_early_data_header
         );
         strip!(self.grpc_service.is_some() && !stream, grpc_service);
-        strip!(
-            self.sudoku_mask.is_some()
-                && !stream
-                && !matches!(
-                    self.protocol,
-                    NodeProtocol::Socks5 | NodeProtocol::Http | NodeProtocol::Snell
-                ),
-            sudoku_mask
-        );
 
         let hy2 = self.protocol == NodeProtocol::Hysteria2;
         strip!(self.hy2_auth.is_some() && !hy2, hy2_auth);
@@ -614,10 +584,7 @@ impl FlatNode {
             hy2_disable_mtu_discovery
         );
 
-        let quic = matches!(
-            self.protocol,
-            NodeProtocol::Hysteria2 | NodeProtocol::Tuic | NodeProtocol::Juicity
-        );
+        let quic = matches!(self.protocol, NodeProtocol::Hysteria2 | NodeProtocol::Tuic);
         strip!(self.tls_pin_sha256.is_some() && !tls, tls_pin_sha256);
         strip!(self.quic_mtu.is_some() && !quic, quic_mtu);
         strip!(
@@ -646,13 +613,6 @@ impl FlatNode {
         strip!(
             self.tuic_init_conn_recv_window.is_some() && !tuic,
             tuic_init_conn_recv_window
-        );
-
-        let juicity = self.protocol == NodeProtocol::Juicity;
-        strip!(self.juicity_uuid.is_some() && !juicity, juicity_uuid);
-        strip!(
-            self.juicity_password.is_some() && !juicity,
-            juicity_password
         );
 
         let anytls = self.protocol == NodeProtocol::AnyTLS;
@@ -802,7 +762,6 @@ impl FlatNode {
             ws_early_data_header: self.ws_early_data_header.take(),
             grpc_service: self.grpc_service.take(),
             xhttp: self.xhttp.take(),
-            sudoku_mask: self.sudoku_mask.take(),
         }
     }
 
@@ -1021,7 +980,6 @@ impl FlatNode {
                 username: flat.username.take(),
                 password: flat.password.take(),
                 udp_over_tcp: flat.udp_over_tcp,
-                sudoku_mask: flat.sudoku_mask.take(),
             }),
             NodeProtocol::Hysteria2 => OutboundConfig::Hysteria2(Hysteria2Config {
                 auth: flat.hy2_auth.take(),
@@ -1045,11 +1003,6 @@ impl FlatNode {
                 heartbeat_interval: flat.tuic_heartbeat_interval,
                 init_stream_recv_window: flat.tuic_init_stream_recv_window,
                 init_conn_recv_window: flat.tuic_init_conn_recv_window,
-                quic: flat.take_quic(),
-            }),
-            NodeProtocol::Juicity => OutboundConfig::Juicity(JuicityConfig {
-                uuid: flat.juicity_uuid.take(),
-                password: flat.juicity_password.take(),
                 quic: flat.take_quic(),
             }),
             NodeProtocol::AnyTLS => {
@@ -1089,7 +1042,6 @@ impl FlatNode {
                     obfs_host: flat.snell_obfs_host.take(),
                     obfs_uri: flat.snell_obfs_uri.take(),
                     quic_proxy: flat.snell_quic_proxy.unwrap_or(false),
-                    sudoku_mask: flat.sudoku_mask.take(),
                 })
             }
             NodeProtocol::Http => {
@@ -1101,7 +1053,6 @@ impl FlatNode {
                     headers: std::mem::take(&mut flat.http_headers),
                     http_version: flat.http_version.take(),
                     resolve_hostname: flat.http_resolve_hostname,
-                    sudoku_mask: flat.sudoku_mask.take(),
                 };
                 config.normalize().map_err(|(field, message)| {
                     semantic_error(source, setting.clone().field(field), message)
@@ -1255,8 +1206,6 @@ struct WireOptions<'a> {
     transport: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     xhttp: Option<&'a super::XhttpOptions>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sudoku_mask: Option<&'a super::SudokuMaskOptions>,
     tls: bool,
     sni: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1312,8 +1261,6 @@ struct WireOptions<'a> {
     tuic_heartbeat_interval: Option<u64>,
     tuic_init_stream_recv_window: Option<u64>,
     tuic_init_conn_recv_window: Option<u64>,
-    juicity_uuid: Option<&'a str>,
-    juicity_password: Option<&'a str>,
     anytls_password: Option<&'a str>,
     anytls_min_idle_session: Option<usize>,
     anytls_idle_session_check_interval: Option<u64>,
@@ -1432,7 +1379,6 @@ impl<'a> WireOptions<'a> {
         self.ws_early_data_header = transport.ws_early_data_header.as_deref();
         self.grpc_service = transport.grpc_service.as_deref();
         self.xhttp = transport.xhttp.as_ref();
-        self.sudoku_mask = transport.sudoku_mask.as_ref();
     }
 
     fn from_node(node: &'a Node) -> Self {
@@ -1518,7 +1464,6 @@ impl<'a> WireOptions<'a> {
                 wire.username = config.username.as_deref();
                 wire.password = config.password.as_deref();
                 wire.udp_over_tcp = config.udp_over_tcp.then_some(true);
-                wire.sudoku_mask = config.sudoku_mask.as_ref();
             }
             OutboundConfig::Hysteria2(config) => {
                 wire.username = config.auth.as_deref();
@@ -1547,12 +1492,6 @@ impl<'a> WireOptions<'a> {
                 wire.tuic_init_stream_recv_window = config.init_stream_recv_window;
                 wire.tuic_init_conn_recv_window = config.init_conn_recv_window;
             }
-            OutboundConfig::Juicity(config) => {
-                wire.username = config.uuid.as_deref();
-                wire.password = config.password.as_deref();
-                wire.juicity_uuid = config.uuid.as_deref();
-                wire.juicity_password = config.password.as_deref();
-            }
             OutboundConfig::AnyTls(config) => {
                 wire.username = config.password.as_deref();
                 wire.password = config.password.as_deref();
@@ -1578,7 +1517,6 @@ impl<'a> WireOptions<'a> {
                 wire.snell_obfs_uri = config.obfs_uri.as_deref();
                 wire.snell_quic_proxy = config.quic_proxy.then_some(true);
                 wire.network = config.network.as_deref();
-                wire.sudoku_mask = config.sudoku_mask.as_ref();
             }
             OutboundConfig::Http(config) => {
                 wire.username = config.username.as_deref();
@@ -1586,7 +1524,6 @@ impl<'a> WireOptions<'a> {
                 wire.http_headers = (!config.headers.is_empty()).then_some(&config.headers);
                 wire.http_version = config.http_version.as_deref();
                 wire.http_resolve_hostname = config.resolve_hostname.then_some(true);
-                wire.sudoku_mask = config.sudoku_mask.as_ref();
                 wire.set_tls(&config.tls);
             }
             OutboundConfig::Naive(config) => {

@@ -1623,7 +1623,6 @@ async fn tcp_proxy_protocols_pass_domain_without_local_resolution() -> anyhow::R
         NodeProtocol::VLess,
         NodeProtocol::Hysteria2,
         NodeProtocol::Tuic,
-        NodeProtocol::Juicity,
     ] {
         let name = protocol.as_str();
         let mut node = Node {
@@ -1641,9 +1640,6 @@ async fn tcp_proxy_protocols_pass_domain_without_local_resolution() -> anyhow::R
                 config.uuid = Some("12345678-1234-1234-1234-123456789abc".into());
             }
             honk_config::node::OutboundConfig::Tuic(config) => {
-                config.uuid = Some("12345678-1234-1234-1234-123456789abc".into());
-            }
-            honk_config::node::OutboundConfig::Juicity(config) => {
                 config.uuid = Some("12345678-1234-1234-1234-123456789abc".into());
             }
             _ => {}

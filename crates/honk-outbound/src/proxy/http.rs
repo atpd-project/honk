@@ -565,7 +565,6 @@ impl TcpOutbound for HttpProxyHandler {
             .http()
             .ok_or_else(|| anyhow::anyhow!("expected Http outbound config"))?;
         node.validate_protocol()?;
-        let carrier = super::sudoku_mask::wrap_if_configured(node, carrier)?;
         if node
             .tls()
             .is_some_and(|tls| tls.effective_reality_public_key().ok().flatten().is_some())

@@ -67,7 +67,6 @@ fn supports_tls(protocol: NodeProtocol) -> bool {
             | NodeProtocol::VLess
             | NodeProtocol::Hysteria2
             | NodeProtocol::Tuic
-            | NodeProtocol::Juicity
             | NodeProtocol::AnyTLS
             | NodeProtocol::Http
             | NodeProtocol::Naive
@@ -84,10 +83,7 @@ fn supports_stream(protocol: NodeProtocol) -> bool {
 }
 
 fn supports_quic(protocol: NodeProtocol) -> bool {
-    matches!(
-        protocol,
-        NodeProtocol::Hysteria2 | NodeProtocol::Tuic | NodeProtocol::Juicity
-    )
+    matches!(protocol, NodeProtocol::Hysteria2 | NodeProtocol::Tuic)
 }
 
 fn has_active(mapping: &Mapping, keys: &[&str]) -> bool {
@@ -132,8 +128,6 @@ fn protocol_from_name(proxy_type: &str) -> Result<NodeProtocol, &'static str> {
         Ok(NodeProtocol::Hysteria2)
     } else if proxy_type.eq_ignore_ascii_case("tuic") {
         Ok(NodeProtocol::Tuic)
-    } else if proxy_type.eq_ignore_ascii_case("juicity") {
-        Ok(NodeProtocol::Juicity)
     } else if proxy_type.eq_ignore_ascii_case("anytls") {
         Ok(NodeProtocol::AnyTLS)
     } else if proxy_type.eq_ignore_ascii_case("snell") {
@@ -352,7 +346,6 @@ fn validate_source(mapping: &Mapping) -> Result<ProxySource, &'static str> {
         NodeProtocol::Trojan
             | NodeProtocol::Hysteria2
             | NodeProtocol::Tuic
-            | NodeProtocol::Juicity
             | NodeProtocol::AnyTLS
             | NodeProtocol::Naive
             | NodeProtocol::ShadowTls
@@ -673,10 +666,6 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
             }
         }
         OutboundConfig::Tuic(config) => {
-            config.uuid = yaml_text_alias(mapping, &["uuid"])?.or(username);
-            config.password = password;
-        }
-        OutboundConfig::Juicity(config) => {
             config.uuid = yaml_text_alias(mapping, &["uuid"])?.or(username);
             config.password = password;
         }
@@ -1235,9 +1224,7 @@ fn apply_quic(
     tuic_default_alpn: Option<&str>,
 ) -> Result<(), &'static str> {
     let protocol = node.protocol();
-    if matches!(protocol, NodeProtocol::Hysteria2 | NodeProtocol::Juicity)
-        && yaml_value(mapping, "alpn").is_some_and(yaml_active)
-    {
+    if protocol == NodeProtocol::Hysteria2 && yaml_value(mapping, "alpn").is_some_and(yaml_active) {
         let alpn = yaml_list_alias(mapping, &["alpn"])?.unwrap_or_default();
         if !alpn.split(',').all(|value| value.trim() == "h3") {
             return Err("unsupported fixed QUIC ALPN");
@@ -1246,16 +1233,6 @@ fn apply_quic(
     let tuic_relay_mode = fields::tuic_relay_alias(mapping)?;
     if tuic_relay_mode.is_some() && protocol != NodeProtocol::Tuic {
         return Err("unsupported TUIC UDP relay mode");
-    }
-    if protocol == NodeProtocol::Juicity {
-        for keys in [STREAM_WINDOW_KEYS, CONN_WINDOW_KEYS] {
-            if has_active(mapping, keys)
-                && let Some(window) = yaml_u64_alias(mapping, keys)?
-                && !matches!(window, 0 | 8_388_608)
-            {
-                return Err("Juicity receive-window override is unsupported");
-            }
-        }
     }
 
     match &mut node.outbound {
@@ -1356,9 +1333,6 @@ fn validate_imported_node(node: &Node) -> Result<(), &'static str> {
             nonempty(config.encryption.as_ref())?;
         }
         OutboundConfig::Trojan(config) => {
-            nonempty(config.password.as_ref())?;
-        }
-        OutboundConfig::Juicity(config) => {
             nonempty(config.password.as_ref())?;
         }
         OutboundConfig::AnyTls(config) => {

@@ -537,7 +537,6 @@ pub struct WarmSnapshot {
     pub anytls_sessions: u64,
     pub vless_sessions: u64,
     pub tuic_clients: u64,
-    pub juicity_clients: u64,
     pub hysteria2_clients: u64,
 }
 
@@ -552,7 +551,6 @@ impl WarmSnapshot {
             NodeProtocol::AnyTLS => self.anytls_sessions += counts.sessions as u64,
             NodeProtocol::VLess => self.vless_sessions += counts.sessions as u64,
             NodeProtocol::Tuic => self.tuic_clients += counts.clients.unwrap_or(0) as u64,
-            NodeProtocol::Juicity => self.juicity_clients += counts.clients.unwrap_or(0) as u64,
             NodeProtocol::Hysteria2 => {
                 self.hysteria2_clients += counts.clients.unwrap_or(0) as u64;
             }

@@ -13,7 +13,7 @@ pub(super) fn fixture(directory: &Path, extra: serde_json::Value) -> LoadedConfi
             "default_outbound": "direct"
         }
     });
-    honk_config::sources::merge_json_values(&mut root, extra);
+    merge_json_patch(&mut root, extra);
     fs::write(&path, serde_json::to_string_pretty(&root).unwrap()).unwrap();
     Config::from_json_file_with_sources(
         &path,
@@ -22,6 +22,17 @@ pub(super) fn fixture(directory: &Path, extra: serde_json::Value) -> LoadedConfi
         &mut Vec::new(),
     )
     .unwrap()
+}
+
+fn merge_json_patch(base: &mut serde_json::Value, patch: serde_json::Value) {
+    match (base, patch) {
+        (serde_json::Value::Object(base_map), serde_json::Value::Object(patch_map)) => {
+            for (k, v) in patch_map {
+                merge_json_patch(base_map.entry(k).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (slot, value) => *slot = value,
+    }
 }
 
 pub(super) fn admit(

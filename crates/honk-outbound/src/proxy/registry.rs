@@ -10,7 +10,6 @@ use super::chain::ChainHandler;
 use super::direct::DirectHandler;
 use super::http::HttpProxyHandler;
 use super::hysteria2::Hysteria2Handler;
-use super::juicity::JuicityHandler;
 #[cfg(feature = "tailscale")]
 use super::masque::MasqueHandler;
 use super::naive::NaiveProxyHandler;
@@ -293,14 +292,6 @@ impl ProxyRegistry {
                 .with_packet(tuic.clone())
                 .with_warmable(tuic.clone())
                 .with_probeable(tuic),
-        );
-        let juicity = Arc::new(JuicityHandler::new());
-        registry.register(
-            ProtocolEntry::new(NodeProtocol::Juicity, juicity.clone())
-                .with_packet(juicity.clone())
-                .with_shared(juicity.clone())
-                .with_warmable(juicity.clone())
-                .with_probeable(juicity),
         );
         let http = Arc::new(HttpProxyHandler::new());
         registry.register(

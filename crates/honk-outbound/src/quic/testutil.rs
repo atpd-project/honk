@@ -1,5 +1,5 @@
 //! In-process QUIC test servers: self-signed certs plus endpoint builders
-//! shared by the TUIC and Juicity handler tests.
+//! shared by the TUIC handler tests.
 
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 //! BoringSSL-backed QUIC crypto for quinn-proto (`crypto::Session`).
 //!
-//! Replaces rustls inside QUIC handshakes so QUIC outbounds (TUIC, Juicity,
+//! Replaces rustls inside QUIC handshakes so QUIC outbounds (TUIC,
 //! Hysteria2, DoQ/DoH3) get the same BoringSSL ClientHello as the TCP path:
 //! real Chrome fingerprint and, crucially, ECH — rustls has no client ECH,
 //! and quiche exposes no per-connection ECH hook, which is why this backend
@@ -539,7 +539,7 @@ unsafe extern "C" fn on_new_session_cb(
 #[derive(Default)]
 pub struct BoringQuicOptions {
     /// ALPN protocol list in TLS wire format (length-prefixed entries),
-    /// e.g. `b"\x02h3"` for Hysteria2/Juicity.
+    /// e.g. `b"\x02h3"` for Hysteria2.
     pub alpn_wire: Vec<u8>,
     /// Skip all certificate verification.
     pub skip_cert_verify: bool,

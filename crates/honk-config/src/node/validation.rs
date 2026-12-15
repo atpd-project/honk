@@ -244,7 +244,6 @@ impl Node {
                 return self.validate_protocol_inner();
             }
             OutboundConfig::Tuic(config) => config.uuid.as_deref(),
-            OutboundConfig::Juicity(config) => config.uuid.as_deref(),
             OutboundConfig::Shadowsocks(config) => {
                 config
                     .validate_plugin()
@@ -425,36 +424,6 @@ impl Node {
             transport
                 .check()
                 .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
-            if transport.sudoku_mask.is_some() && self.vless().is_some_and(|v| v.is_vision()) {
-                return Err(ValidationFailure::new(
-                    Some("sudoku_mask"),
-                    "sudoku_mask cannot combine with VLESS Vision",
-                ));
-            }
-            if transport.sudoku_mask.is_some()
-                && self.is_xhttp()
-                && self
-                    .tls()
-                    .is_some_and(|tls| tls.alpn.iter().any(|protocol| protocol == "h3"))
-            {
-                return Err(ValidationFailure::new(
-                    Some("sudoku_mask"),
-                    "sudoku_mask requires TCP transport, cannot combine with XHTTP H3",
-                ));
-            }
-        }
-        if self.transport().is_none()
-            && let Some(sudoku) = self.sudoku_mask()
-        {
-            sudoku
-                .check()
-                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
-            if self.snell().is_some_and(|snell| snell.quic_proxy) {
-                return Err(ValidationFailure::new(
-                    Some("sudoku_mask"),
-                    "sudoku_mask requires TCP transport, cannot combine with Snell quic_proxy",
-                ));
-            }
         }
         if let Some(config) = self.vless() {
             config.validate_fields()?;

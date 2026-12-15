@@ -72,7 +72,7 @@ fn legacy_fallbacks_name_the_field_and_expected_form_but_not_the_value() {
         (
             honk_config::ConfigError::UnknownProtocol("PRIVATE".into()),
             "nodes.protocol",
-            "unknown node protocol; expected ss, trojan, vmess, vless, socks5, hysteria2, tuic, juicity, anytls, direct or block",
+            "unknown node protocol; expected ss, trojan, vmess, vless, socks5, hysteria2, tuic, anytls, direct or block",
         ),
         (
             honk_config::ConfigError::UnsupportedPolicy("PRIVATE".into()),

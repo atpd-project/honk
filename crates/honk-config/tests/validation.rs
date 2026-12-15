@@ -886,6 +886,7 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
 
 #[test]
 fn subscription_entry_route_is_validated_as_download_detour() {
+    use honk_config::Config;
     let parse = |route: &str| {
         Config::from_json_str_with_detailed_diagnostics(
             &serde_json::json!({

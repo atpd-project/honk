@@ -608,7 +608,6 @@ pub(super) fn apply_protocol(
                 .map(str::to_string);
             apply_quic(&mut config.quic, query);
         }
-        OutboundConfig::Juicity(config) => apply_quic(&mut config.quic, query),
         OutboundConfig::AnyTls(config) => {
             config.idle_session_check_interval = query
                 .get("idle_session_check_interval")

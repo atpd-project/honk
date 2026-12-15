@@ -109,7 +109,7 @@ pub enum ProtocolRuntime {
     /// Node-local VLESS path pools and source-association key.
     #[cfg(any(feature = "rprx", test))]
     Vless(VlessRuntime),
-    /// Type-erased TUIC, Juicity, or Hysteria2 client slot. Policy warm
+    /// Type-erased TUIC or Hysteria2 client slot. Policy warm
     /// ownership may release the cached client before generation retirement.
     Quic(QuicRuntime),
     /// Entry-first hop runtimes admitted together with this chain.
@@ -147,7 +147,7 @@ impl SnellRuntime {
 pub struct ChainRuntime(Box<[Arc<NodeRuntime>]>);
 
 /// A protocol client stored in [`QuicRuntime`]. Implemented by the
-/// TUIC/Juicity/Hysteria2 per-server clients so a terminating generation
+/// TUIC/Hysteria2 per-server clients so a terminating generation
 /// can force-close the shared connection without knowing the concrete type.
 #[async_trait::async_trait]
 pub trait QuicRuntimeClient: Send + Sync + 'static {

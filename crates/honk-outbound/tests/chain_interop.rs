@@ -48,7 +48,6 @@ enum Protocol {
     Hy2,
     Tuic,
     AnyTls,
-    Juicity,
 }
 
 impl Protocol {
@@ -66,19 +65,17 @@ impl Protocol {
             Self::Hy2 => "hy2",
             Self::Tuic => "tuic",
             Self::AnyTls => "anytls",
-            Self::Juicity => "juicity",
         }
     }
 
     fn udp_listener(self) -> bool {
-        matches!(self, Self::Hy2 | Self::Tuic | Self::Juicity)
+        matches!(self, Self::Hy2 | Self::Tuic)
     }
 }
 
 struct PeerBinaries {
     sing_box: PathBuf,
     xray: PathBuf,
-    juicity: PathBuf,
 }
 
 fn executable(variable: &str) -> Result<PathBuf> {
@@ -294,7 +291,6 @@ impl Hop {
             Hy2 => format!("hysteria2://{PASSWORD}@{endpoint}?{tls}"),
             Tuic => format!("tuic://{UUID}:{PASSWORD}@{endpoint}?{tls}&alpn=h3"),
             AnyTls => format!("anytls://{PASSWORD}@{endpoint}?{tls}"),
-            Juicity => format!("juicity://{UUID}:{PASSWORD}@{endpoint}?{tls}"),
         }
     }
 
@@ -412,14 +408,6 @@ impl Hop {
                 "network": "tcp", "ip": [host_prefix(next.addr.ip())], "port": next.addr.port(),
                 "outboundTag": "next"
             }] }
-        })
-    }
-
-    fn juicity(&self, credentials: &Credentials) -> Value {
-        json!({
-            "listen": self.listen.addr.to_string(), "users": { (UUID): PASSWORD },
-            "certificate": credentials.cert, "private_key": credentials.key,
-            "congestion_control": "cubic", "log_level": "info", "send_through": self.egress
         })
     }
 }
@@ -572,14 +560,12 @@ async fn route(
             Protocol::VlessGrpc | Protocol::VlessReality | Protocol::VlessXhttp => {
                 (&bins.xray, hop.xray(next, &credentials, mask))
             }
-            Protocol::Juicity => (&bins.juicity, hop.juicity(&credentials)),
             _ => (&bins.sing_box, hop.sing_box(next, &credentials)),
         };
         drop((reservation, mask_socket));
         let mut server = Server::start(bin, &directory.0, hop.protocol.name(), config)?;
         let udp_log = match hop.protocol {
             Protocol::Hy2 | Protocol::Tuic => Some("udp server started at "),
-            Protocol::Juicity => Some("Juicity server listening on "),
             _ => None,
         };
         server.wait_bound(hop.listen.addr, udp_log).await?;
@@ -627,14 +613,13 @@ async fn route(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires explicit pinned sing-box, Xray and juicity-server executables"]
+#[ignore = "requires explicit pinned sing-box and Xray executables"]
 async fn official_peers_carry_configured_tcp_chains() -> Result<()> {
     use Protocol::*;
 
     let bins = PeerBinaries {
         sing_box: executable("HONK_SING_BOX_BIN")?,
         xray: executable("HONK_XRAY_BIN")?,
-        juicity: executable("HONK_JUICITY_SERVER_BIN")?,
     };
     // This executable owns bootstrap state. Local resolution must fail so the
     // preceding proxy has to receive and resolve the alias.
@@ -648,7 +633,7 @@ async fn official_peers_carry_configured_tcp_chains() -> Result<()> {
         (&[Hy2, Ss2022, VmessWs, VlessGrpc][..], V4),
         (&[Tuic, Trojan, VlessReality][..], V4),
         (&[AnyTls, Socks][..], V6),
-        (&[Juicity, Ss][..], V4),
+        (&[Socks, Ss][..], V4),
         (&[VlessMux, Socks][..], V4),
         (&[VlessXhttp, Socks][..], V4),
     ] {

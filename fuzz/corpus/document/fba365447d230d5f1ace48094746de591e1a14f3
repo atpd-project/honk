@@ -46,8 +46,6 @@
   "tuic_alpn": null,
   "tuic_init_stream_recv_window": null,
   "tuic_init_conn_recv_window": null,
-  "juicity_uuid": null,
-  "juicity_password": null,
   "anytls_password": null,
   "anytls_min_idle_session": null,
   "anytls_idle_session_check_interval": null,

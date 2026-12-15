@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use stats_alloc::{Region, Stats};
 
 use super::{ConnectionInfo, GeoRequirements, GeoSourceSet, Router, SharedMatchers};

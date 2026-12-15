@@ -419,7 +419,7 @@ impl Socks5Handler {
         debug!("SOCKS5 UDP: connecting control channel to {}", addr);
         let control = crate::util::connect_outbound(&addr, connect_timeout).await?;
         let control_peer_ip = control.peer_addr().ok().map(|addr| addr.ip());
-        let mut control = super::sudoku_mask::wrap_if_configured(node, Box::new(control))?;
+        let mut control = Box::new(control);
         let config = node.socks5().unwrap();
         let relay_addr = Self::udp_associate_with_timeout(
             &mut *control,
@@ -452,7 +452,7 @@ impl Socks5Handler {
         let config = node.socks5().unwrap();
         let addr = format!("{}:{}", node.host(), node.port);
         let stream = crate::util::connect_proxy(&addr, connect_timeout).await?;
-        let mut stream = super::sudoku_mask::wrap_if_configured(node, Box::new(stream))?;
+        let mut stream = Box::new(stream);
         let uot_addr = SocketAddr::from(([0; 4], 0));
         Self::handshake_with_timeout(
             &mut stream,
@@ -769,7 +769,7 @@ impl TcpOutbound for Socks5Handler {
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
-        let mut stream = super::sudoku_mask::wrap_if_configured(node, Box::new(stream))?;
+        let mut stream = Box::new(stream);
         Self::handshake_with_timeout(
             &mut stream,
             target,
@@ -795,7 +795,7 @@ impl TcpOutbound for Socks5Handler {
         options: TunnelDialOptions,
     ) -> anyhow::Result<ProxyStream> {
         let config = runtime.node.socks5().unwrap();
-        let mut carrier = super::sudoku_mask::wrap_if_configured(&runtime.node, carrier)?;
+        let mut carrier = carrier;
         Self::handshake_with_timeout(
             &mut carrier,
             target,

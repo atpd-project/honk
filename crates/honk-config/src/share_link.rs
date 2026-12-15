@@ -1,7 +1,7 @@
 //! Share-link parsing: build a [`Node`] from a proxy share URI.
 //!
 //! Supports the common `scheme://` share-link formats (socks5, ss,
-//! trojan, anytls, vmess, vless, hysteria2/hy2, tuic, juicity).
+//! trojan, anytls, vmess, vless, hysteria2/hy2, tuic).
 //! Shadowsocks links follow SIP002: the userinfo is either
 //! `base64(method:password)` or plain `method:password` (the method itself
 //! may still be base64-encoded), the whole `method:password@host:port`
@@ -192,7 +192,6 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
         "vless" => OutboundConfig::Vless(Default::default()),
         "hysteria2" | "hysteria" | "hy2" => OutboundConfig::Hysteria2(Default::default()),
         "tuic" => OutboundConfig::Tuic(Default::default()),
-        "juicity" => OutboundConfig::Juicity(Default::default()),
         "http" => OutboundConfig::Http(Default::default()),
         "https" => OutboundConfig::Http(crate::node::HttpConfig {
             tls: crate::node::TlsOptions {
@@ -226,7 +225,7 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 "unknown-protocol",
                 source.clone(),
                 SettingPath::new("config").field("protocol"),
-                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, juicity, snell, http, https, naive, naive+https or masque",
+                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, snell, http, https, naive, naive+https or masque",
             ));
         }
     };
@@ -285,10 +284,6 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 };
             }
             OutboundConfig::Tuic(config) => {
-                config.uuid = username()?;
-                config.password = password()?;
-            }
-            OutboundConfig::Juicity(config) => {
                 config.uuid = username()?;
                 config.password = password()?;
             }

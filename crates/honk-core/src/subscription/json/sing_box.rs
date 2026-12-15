@@ -25,7 +25,6 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         "trojan" => NodeProtocol::Trojan,
         "hysteria2" | "hy2" => NodeProtocol::Hysteria2,
         "tuic" => NodeProtocol::Tuic,
-        "juicity" => NodeProtocol::Juicity,
         "anytls" => NodeProtocol::AnyTLS,
         "snell" => NodeProtocol::Snell,
         "http" => NodeProtocol::Http,
@@ -82,7 +81,6 @@ pub(super) fn normalize(value: Value) -> NodeResult {
         NodeProtocol::Trojan => normalize_trojan(source, proxy),
         NodeProtocol::Hysteria2 => normalize_hysteria2(source, proxy),
         NodeProtocol::Tuic => normalize_tuic(source, proxy),
-        NodeProtocol::Juicity => normalize_juicity(source, proxy),
         NodeProtocol::AnyTLS => normalize_anytls(source, proxy),
         NodeProtocol::Snell => normalize_snell(source, proxy),
         NodeProtocol::Http => normalize_http(source, proxy),
@@ -566,18 +564,6 @@ fn normalize_tuic(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'
             put(&mut proxy, "congestion-control", Value::String(congestion));
         }
     }
-    normalize_quic_fields(&mut source, &mut proxy)?;
-    normalize_tls(&mut source, &mut proxy)?;
-    Ok(proxy)
-}
-
-fn normalize_juicity(mut source: Mapping, mut proxy: Mapping) -> Result<Mapping, &'static str> {
-    move_credential_strings(
-        &mut source,
-        &mut proxy,
-        &[("uuid", "uuid"), ("password", "password")],
-    )?;
-    reject_packet_network(&mut source)?;
     normalize_quic_fields(&mut source, &mut proxy)?;
     normalize_tls(&mut source, &mut proxy)?;
     Ok(proxy)

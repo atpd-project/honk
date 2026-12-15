@@ -42,11 +42,9 @@ impl ParsedCase {
     /// `-> proxy(must)` with `default: block`, so a hit and a miss differ in
     /// both outbound and `must`.
     pub fn router(&self, sources: &GeoSourceSet) -> Router {
-        let routing = honk_config::routing::RoutingConfig {
-            rules: vec![parse_rule_expression(&self.label, &self.expression)],
-            default_outbound: "block".to_owned(),
-            ..Default::default()
-        };
+        let mut routing = honk_config::routing::RoutingConfig::default();
+        routing.rules = vec![parse_rule_expression(&self.label, &self.expression)];
+        routing.default_outbound = "block".to_owned();
         Router::from_config_with_geo_sources(&routing, sources).unwrap()
     }
 }

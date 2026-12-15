@@ -4,7 +4,7 @@
 //!
 //! Usage: proto_bench <share-link> <target-addr> [runs=5] [up_mb=256]
 //!   share-link:  any link accepted by `Node::from_share_link` (ss, trojan,
-//!                anytls, vmess, vless, hysteria2, tuic, juicity, socks5)
+//!                anytls, vmess, vless, hysteria2, tuic, socks5)
 //!   target-addr: host:port of the bench HTTP server (GET /big.bin,
 //!                POST /sink), e.g. 10.10.10.70:18080
 

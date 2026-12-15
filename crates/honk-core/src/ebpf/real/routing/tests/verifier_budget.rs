@@ -45,10 +45,10 @@ fn facts_ahead_of_long_process_chains_stay_within_the_verifier_budget() {
                     { "name": "r21", "mac": ["02:00:00:00:00:06"], "outbound": "block", "must": true },
                     { "name": "r22", "source_ip_cidr": ["198.51.100.24/32"], "not": { "port": ["53"] }, "outbound": "block", "must": true },
                     { "name": "r23", "ip_cidr": ["10.0.0.0/8", "192.168.0.0/16"], "outbound": "block", "must": true },
-                    { "name": "r24", "domain": ["suffix:example.net", "suffix:example.org"], "outbound": "block" },
+                    { "name": "r24", "domain_suffix": ["example.net", "example.org"], "outbound": "block" },
                     { "name": "r25", "port": ["14588"], "outbound": "block", "must": true },
                     { "name": "r26", "ip_cidr": ["203.0.113.0/24"], "outbound": "proxy" },
-                    { "name": "r27", "domain": ["suffix:example.com"], "outbound": "proxy" },
+                    { "name": "r27", "domain_suffix": ["example.com"], "outbound": "proxy" },
                     { "name": "r28", "port": ["22", "80", "443", "8080"], "outbound": "proxy" }
                 ],
                 "final": "direct"

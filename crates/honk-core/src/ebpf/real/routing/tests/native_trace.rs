@@ -44,8 +44,8 @@ fn branch_witness_keeps_port_order_missing_negation_and_consumed_domain_facts() 
                 "rules": [
                     { "name": "r1", "ip_cidr": ["203.0.113.0/24"], "port": ["80"], "outbound": "block", "must": true },
                     { "name": "r2", "source_ip_cidr": ["198.51.100.0/24"], "port": ["443"], "outbound": "block", "must": true },
-                    { "name": "r3", "domain": ["full:hit.test"], "port": ["443"], "not": { "source_ip_cidr": ["198.51.100.0/24"] }, "outbound": "proxy", "must": true },
-                    { "name": "r4", "not": { "domain": ["full:hit.test"], "source_ip_cidr": ["198.51.100.0/24"] }, "port": ["443"], "outbound": "direct", "must": true }
+                    { "name": "r3", "domain": ["hit.test"], "port": ["443"], "not": { "source_ip_cidr": ["198.51.100.0/24"] }, "outbound": "proxy", "must": true },
+                    { "name": "r4", "not": { "domain": ["hit.test"], "source_ip_cidr": ["198.51.100.0/24"] }, "port": ["443"], "outbound": "direct", "must": true }
                 ],
                 "final": "block"
             }

@@ -316,16 +316,28 @@ async fn failed_reload_reports_the_diagnostics_of_the_file_on_disk() {
 #[tokio::test]
 async fn failed_reload_keeps_the_error_rows_when_warnings_overflow_details() {
     let fixture = Fixture::new(Access::Admin, false).await;
+    let mut includes = Vec::new();
+    for index in 0..10 {
+        let name = format!("warn-{index}.json");
+        std::fs::write(
+            fixture.path(&name),
+            serde_json::to_string_pretty(&json!({
+                "experimental": {
+                    "native_api": {
+                        "probe_allowed_cidrs": [],
+                        "probe_allowed_ports": []
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        includes.push(name);
+    }
     std::fs::write(
         fixture.path("locked.json"),
         serde_json::to_string_pretty(&json!({
-            "experimental": {
-                "udp_nfqueue": { "enabled": true },
-                "native_api": {
-                    "probe_allowed_cidrs": [],
-                    "probe_allowed_ports": []
-                }
-            },
+            "include": includes,
             "outbounds": [{"tag": "broken", "type": "honk"}]
         }))
         .unwrap(),

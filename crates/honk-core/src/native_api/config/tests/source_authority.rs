@@ -452,10 +452,8 @@ async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
     fixture
         .reject_reloads
         .store(ReloadBehavior::Degraded as u8, Ordering::SeqCst);
-    let edited = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let edited =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     std::fs::write(fixture.path("main.json"), edited).unwrap();
     assert_eq!(reload().await["error"]["code"], "reload_degraded");
     assert_eq!(warnings(), vec![expected; 3].concat());

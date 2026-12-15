@@ -122,7 +122,7 @@ fn parse_entries(
             Ok(NormalizedEntry::Unsupported(reason)) => {
                 IndexedOutcome::unsupported(ordinal, path, reason)
             }
-            Err(error) => IndexedOutcome::parsed(ordinal, path, Err(error)),
+            Err(error) => IndexedOutcome::malformed_error(ordinal, path, error),
         };
         emit(outcome);
     }

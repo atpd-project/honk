@@ -101,11 +101,19 @@ impl IndexedOutcome {
     }
 
     fn malformed(ordinal: usize, path: &'static str, reason: &'static str) -> Self {
+        Self::malformed_error(ordinal, path, (None, reason))
+    }
+
+    fn malformed_error(
+        ordinal: usize,
+        path: &'static str,
+        error: (Option<&'static str>, &'static str),
+    ) -> Self {
         Self {
             ordinal,
             line: None,
             path,
-            kind: IndexedOutcomeKind::Malformed((None, reason)),
+            kind: IndexedOutcomeKind::Malformed(error),
         }
     }
 
@@ -737,6 +745,9 @@ fn parse_sip008_subscription(
 
 fn parse_structured_value(content: &str) -> Result<serde_yaml::Value, serde_yaml::Error> {
     let content = content.trim_start().trim_start_matches('\u{feff}');
+    if let Ok(json_value) = serde_json::from_str::<serde_json::Value>(content) {
+        return serde_yaml::to_value(json_value);
+    }
     serde_yaml::from_str(content)
 }
 
@@ -775,7 +786,7 @@ fn parse_structured_subscription(
     if let Ok(json_value) = serde_json::from_str::<serde_json::Value>(trimmed) {
         if let serde_json::Value::Object(ref root) = json_value
             && root.contains_key("proxies")
-            && let Ok(serde_yaml::Value::Mapping(yaml_root)) = serde_yaml::from_str(trimmed)
+            && let Ok(serde_yaml::Value::Mapping(yaml_root)) = serde_yaml::to_value(&json_value)
             && let Some(proxies) =
                 yaml_value(&yaml_root, "proxies").and_then(serde_yaml::Value::as_sequence)
         {

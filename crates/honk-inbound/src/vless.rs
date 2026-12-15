@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
-use crate::reality::{self, RealityAcceptResult, RealityServerConfig};
+use crate::tls::{AcceptedTlsStream, ServerTlsAcceptor};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 const VLESS_VERSION: u8 = 0;
@@ -65,22 +65,7 @@ pub async fn spawn(
     }
     let users = Arc::new(parsed_users);
 
-    let reality_cfg = match (&cfg.reality_dest, &cfg.reality_private_key) {
-        (Some(dest), Some(priv_key)) => Some(Arc::new(RealityServerConfig::new(
-            dest.clone(),
-            priv_key,
-            &cfg.reality_short_ids,
-            cfg.reality_server_names.clone(),
-        )?)),
-        (None, None) => None,
-        _ => anyhow::bail!("vless REALITY requires both reality_dest and reality_private_key"),
-    };
-
-    let tls_acceptor = match (&cfg.tls_cert, &cfg.tls_key) {
-        (Some(cert), Some(key)) => Some(Arc::new(crate::build_tls_acceptor(cert, key, "vless")?)),
-        (None, None) => None,
-        _ => anyhow::bail!("vless inbound requires both tls_cert and tls_key when TLS is enabled"),
-    };
+    let tls_acceptor = ServerTlsAcceptor::from_inbound_config(&cfg, "vless")?;
 
     let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
@@ -97,39 +82,23 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let name = name.clone();
             let tls_acceptor = tls_acceptor.clone();
-            let reality_cfg = reality_cfg.clone();
             let users = Arc::clone(&users);
             tokio::spawn(async move {
-                let res = if let Some(rcfg) = reality_cfg {
-                    match reality::accept(stream, &rcfg).await {
-                        Ok(RealityAcceptResult::Authenticated(tls_stream)) => {
-                            handle_client(
-                                crate::CoalescedRead::new(tls_stream),
-                                peer,
-                                &users,
-                                &name,
-                                router,
-                            )
-                            .await
+                let res = match tls_acceptor {
+                    Some(acceptor) => match acceptor.accept(stream).await {
+                        Ok(Some(AcceptedTlsStream::Standard(tls_stream))) => {
+                            handle_client(tls_stream, peer, &users, &name, router).await
                         }
-                        Ok(RealityAcceptResult::FallbackHandled) => Ok(()),
-                        Err(err) => Err(err),
-                    }
-                } else {
-                    match tls_acceptor {
-                        Some(acceptor) => {
-                            match honk_outbound::tls::accept_fast_tcp(&acceptor, stream).await {
-                                Ok(tls_stream) => {
-                                    handle_client(tls_stream, peer, &users, &name, router).await
-                                }
-                                Err(err) => {
-                                    debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
-                                    return;
-                                }
-                            }
+                        Ok(Some(AcceptedTlsStream::Reality(tls_stream))) => {
+                            handle_client(tls_stream, peer, &users, &name, router).await
                         }
-                        None => handle_client(stream, peer, &users, &name, router).await,
-                    }
+                        Ok(None) => Ok(()),
+                        Err(err) => {
+                            debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
+                            return;
+                        }
+                    },
+                    None => handle_client(stream, peer, &users, &name, router).await,
                 };
                 if let Err(err) = res {
                     debug!(inbound = %name, %peer, error = %err, "vless client ended");

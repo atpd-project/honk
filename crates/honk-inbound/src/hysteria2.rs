@@ -12,7 +12,6 @@ use honk_outbound::proxy::hysteria2::codec::{
     encode_udp_message, h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
     random_padding, read_varint_stream, skip_bytes, write_varint,
 };
-use honk_outbound::quic::boring::BoringQuicServerConfig;
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -33,14 +32,6 @@ pub async fn spawn(
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let cert_path = cfg
-        .tls_cert
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("hysteria2 inbound requires tls_cert"))?;
-    let key_path = cfg
-        .tls_key
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("hysteria2 inbound requires tls_key"))?;
     let passwords: Arc<Vec<(String, String)>> = Arc::new(
         cfg.effective_users()
             .into_iter()
@@ -51,7 +42,7 @@ pub async fn spawn(
         anyhow::bail!("hysteria2 inbound requires at least one password/user");
     }
 
-    let crypto = BoringQuicServerConfig::from_pem_files(cert_path, key_path, &[b"h3"])?;
+    let crypto = crate::tls::build_quic_server_config(&cfg, "hysteria2", &[b"h3"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(10)));

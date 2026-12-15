@@ -21,6 +21,9 @@ pub async fn spawn(
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
+    if cfg.tls.is_active() {
+        anyhow::bail!("mixed inbound does not support TLS listener yet");
+    }
     let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
     let creds = cfg

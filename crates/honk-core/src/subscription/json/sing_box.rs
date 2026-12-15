@@ -1230,19 +1230,32 @@ fn parse_tls(
     }
     let mut tuic_alpn = None;
     if let Some(alpn) = alpn.filter(|value| !value.is_null()) {
-        let items =
-            parse_string_or_list(&alpn, "sing-box TLS ALPN must be a string or string array")?;
-        if protocol == NodeProtocol::Hysteria2 {
-            if !items.is_empty() && !items.iter().all(|v| v == "h3") {
-                return Err("unsupported fixed QUIC ALPN");
+        if protocol == NodeProtocol::Tuic {
+            tuic_alpn = Some(match &alpn {
+                Value::String(s) => s.clone(),
+                Value::Array(items) => {
+                    let parts = items
+                        .iter()
+                        .map(|item| {
+                            item.as_str()
+                                .map(str::trim)
+                                .ok_or("sing-box TLS ALPN must be a string or string array")
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    parts.join(",")
+                }
+                _ => return Err("sing-box TLS ALPN must be a string or string array"),
+            });
+        } else {
+            let items =
+                parse_string_or_list(&alpn, "sing-box TLS ALPN must be a string or string array")?;
+            if protocol == NodeProtocol::Hysteria2 {
+                if !items.is_empty() && !items.iter().all(|v| v == "h3") {
+                    return Err("unsupported fixed QUIC ALPN");
+                }
+            } else if !is_quic {
+                out.alpn = items;
             }
-        } else if protocol == NodeProtocol::Tuic {
-            let joined = items.join(",");
-            if !joined.trim().is_empty() {
-                tuic_alpn = Some(joined);
-            }
-        } else if !is_quic {
-            out.alpn = items;
         }
     }
     if enabled && let Some(ech) = ech {

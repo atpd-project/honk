@@ -143,10 +143,8 @@ async fn discarded_202_and_concurrent_retries_share_exactly_one_write_and_reload
     let mut fixture = Fixture::new(Access::Admin, true).await;
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let first = fixture
         .replace(main, &candidate)
         .header("idempotency-key", "lost-202")
@@ -213,10 +211,8 @@ async fn client_disconnect_and_coordinator_shutdown_preserve_accepted_handoff() 
     let mut fixture = Fixture::new(Access::Admin, true).await;
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let (entered, resume) = fixture.pause_before_replace();
     let body = serde_json::to_string(&json!({"content":candidate})).unwrap();
     let mut socket = TcpStream::connect(fixture.addr).await.unwrap();
@@ -270,10 +266,8 @@ async fn sighup_queued_behind_a_source_write_loads_the_written_bytes() {
     let mut fixture = Fixture::new(Access::Admin, true).await;
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let (entered, resume) = fixture.pause_before_replace();
     let request = fixture.replace(main, &candidate);
     let mut requests = JoinSet::new();
@@ -317,10 +311,8 @@ async fn rejected_reload_keeps_accepted_sources_while_written_bytes_remain() {
     let reloads_before = fixture.reloads.load(Ordering::SeqCst);
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     fixture
         .reject_reloads
         .store(ReloadBehavior::Reject as u8, Ordering::SeqCst);
@@ -414,10 +406,8 @@ async fn restart_only_change_is_refused_before_writing() {
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);
 
     // Nothing was written, so the accepted hash still matches the disk and the next write goes through.
-    let edited = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let edited =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let operation = accepted(fixture.replace(main, &edited).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
     source(&fixture.get(CONFIG).await, &edited);
@@ -487,10 +477,8 @@ async fn dependency_change_before_rename_rejects_without_overwriting_external_co
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let mut external = disk(fixture.directory.path());
     let (entered, resume) = fixture.pause_before_replace();
     let request = fixture.replace(main, &candidate);
@@ -531,10 +519,8 @@ async fn if_match_is_evaluated_again_against_the_source_the_commit_replaces() {
     let fixture = Fixture::new(Access::Admin, false).await;
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let external = format!("{}\n", fixture.originals["main.json"]);
     for (condition, status, code) in [
         ("*".to_owned(), StatusCode::CONFLICT, "state_conflict"),
@@ -616,10 +602,8 @@ async fn stopped_admission_rejects_without_waiting_for_busy_coordinator() {
     let release = fixture.next_reload().await;
     let (phase, receiver) = tokio::sync::watch::channel(crate::control::EnginePhase::Draining);
     fixture.service.attach_phase(receiver);
-    let candidate = fixture.originals["main.json"].replace(
-        "\"default_outbound\": \"direct\"",
-        "\"default_outbound\": \"block\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": \"block\"");
     let response = fixture
         .replace(main, &candidate)
         .header("idempotency-key", "during-drain")

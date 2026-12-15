@@ -669,10 +669,7 @@ async fn failed_record_blocks_writes_until_head_is_activated_again() {
             .iter()
             .all(|row| row["read_only_reason"] == "store_blocked")
     );
-    let again = candidate.replace(
-        "\"default_outbound\": \"block\"",
-        "\"default_outbound\": \"direct\"",
-    );
+    let again = candidate.replace("\"final\": \"block\"", "\"final\": \"direct\"");
     let response = fixture.replace(running, &again).send().await.unwrap();
     let body = error(
         response,

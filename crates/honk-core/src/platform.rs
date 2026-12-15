@@ -390,15 +390,15 @@ mod tests {
     #[test]
     fn android_datapath_rejects_unsupported_routing_semantics() {
         let valid = honk_config::Config::from_json_str(
-            r#"{"global":{"wan_interface":["auto"],"lan_interface":["ap0"]},"routing":{"default_outbound":"direct"}}"#,
+            r#"{"global":{"wan_interface":["auto"],"lan_interface":["ap0"]},"route":{"final":"direct"}}"#,
         )
         .unwrap();
         validate_android_datapath_config(&valid, true).unwrap();
         for source in [
-            r#"{"routing":{"rules":[{"process_name":["app"],"outbound":"direct"}],"default_outbound":"direct"}}"#,
-            r#"{"routing":{"rules":[{"not":{"process_name":["app"]},"outbound":"direct"}],"default_outbound":"direct"}}"#,
-            r#"{"routing":{"default_outbound":"direct","default_mark":66}}"#,
-            r#"{"routing":{"rules":[{"ip":["1.1.1.1"],"outbound":"direct","mark":66}],"default_outbound":"direct"}}"#,
+            r#"{"route":{"rules":[{"process_name":["app"],"outbound":"direct"}],"final":"direct"}}"#,
+            r#"{"route":{"rules":[{"not":{"process_name":["app"]},"outbound":"direct"}],"final":"direct"}}"#,
+            r#"{"route":{"final":"direct","default_mark":66}}"#,
+            r#"{"route":{"rules":[{"ip_cidr":["1.1.1.1"],"outbound":"direct","mark":66}],"final":"direct"}}"#,
         ] {
             let config = honk_config::Config::from_json_str(source).unwrap();
             assert!(

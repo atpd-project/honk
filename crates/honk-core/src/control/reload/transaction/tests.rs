@@ -105,7 +105,7 @@ async fn supplied_geo_bytes_drive_reload_and_rejection_retains_live_metadata() {
     let mut config = honk_config::Config::from_json_str(
         r#"{
             "routing": {
-                "rules": [{ "name": "r1", "domain": ["geosite:lab"], "outbound": "block" }],
+                "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "block" }],
                 "default_outbound": "direct"
             },
             "dns": {
@@ -252,7 +252,7 @@ async fn shared_geoip_matchers_follow_reload_ownership() {
     let mut config = honk_config::Config::from_json_str(
         r#"{
             "routing": {
-                "rules": [{ "name": "r1", "ip": ["geoip:lab"], "outbound": "block" }],
+                "rules": [{ "name": "r1", "geo_ip": ["lab"], "outbound": "block" }],
                 "default_outbound": "direct"
             },
             "dns": {
@@ -419,7 +419,7 @@ async fn shared_geosite_matchers_follow_reload_ownership() {
     let mut config = honk_config::Config::from_json_str(
         r#"{
             "routing": {
-                "rules": [{ "name": "r1", "domain": ["geosite:lab"], "outbound": "block" }],
+                "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "block" }],
                 "default_outbound": "direct"
             },
             "dns": {

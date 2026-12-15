@@ -111,7 +111,7 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
     parsed["groups"] = serde_json::json!([{
         "name": "proxy",
         "filters": ["name(edge)"],
-        "policy": "select"
+        "policy": "selector"
     }]);
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
     let mut startup = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
@@ -152,7 +152,7 @@ fn stripped_roundtrip_keeps_declared_values_and_derived_node_identity() {
     let text = r#"{
         "nodes": [{ "name": "edge", "protocol": "socks5", "address": "127.0.0.1", "port": 1080 }],
         "subscriptions": [{ "name": "feed", "url": "http://127.0.0.1:9/feed" }],
-        "groups": [{ "name": "proxy", "filters": ["name(edge)"], "policy": "select" }]
+        "groups": [{ "name": "proxy", "filters": ["name(edge)"], "policy": "selector" }]
     }"#;
     let original = honk_config::Config::from_json_str(text).unwrap();
     let mut reparsed = honk_config::Config::from_json_str(text).unwrap();

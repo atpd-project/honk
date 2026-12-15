@@ -32,7 +32,7 @@ fn locked_dns() -> String {
                     "rules": [
                         {
                             "conditions": [{"type": "qname", "matchers": [{"keyword": "internal"}]}],
-                            "action": "asis"
+                            "action": "as_is"
                         }
                     ],
                     "fallback": {"upstream": "googledns"}

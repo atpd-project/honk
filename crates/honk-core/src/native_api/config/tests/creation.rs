@@ -4,7 +4,7 @@ use super::*;
 
 const SOURCES: &str = "/api/v1/config/sources";
 const NEW: &str = "config.d/proxies.json";
-const CONTENT: &str = "{}\n";
+const CONTENT: &str = "{\"_note\":\"proxies\"}\n";
 
 /// Adds `"config.d/*.json"` to `include` and the directory it names, in either tree.
 fn with_include(root: &Path, originals: &mut HashMap<&'static str, String>) {

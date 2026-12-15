@@ -1466,7 +1466,7 @@ mod scan_tests {
             GeoSourceSet::from_sources(capture_file(relative).unwrap(), GeoSource::Unused);
         std::fs::write(&path, b"no longer a geo database").unwrap();
         let config = honk_config::Config::from_json_str(
-            r#"{"routing":{"rules":[{"name":"r1","domain":["geosite:test"],"outbound":"block"}],"default_outbound":"direct"}}"#,
+            r#"{"routing":{"rules":[{"name":"r1","geosite":["test"],"outbound":"block"}],"default_outbound":"direct"}}"#,
         )
         .unwrap();
         let router = Router::from_config_with_geo_sources(&config.routing, &sources).unwrap();

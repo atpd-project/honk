@@ -397,7 +397,7 @@ async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
         parsed["include"]
             .as_array_mut()
             .unwrap()
-            .push(json!("extra/clash-listener-token.json"));
+            .push(json!("extra/*.json"));
         *main = serde_json::to_string_pretty(&parsed).unwrap();
         files.insert(
             "extra/clash-listener-token.json",
@@ -478,7 +478,7 @@ async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
         let auth = files.get_mut("auth.json").unwrap();
         let mut parsed: Value = serde_json::from_str(auth).unwrap();
         parsed["experimental"]["clash_api"] = json!({"secret": "clash-listener-token"});
-        parsed["_note"] = json!("old-clash-token copied here");
+        parsed["_note_auth"] = json!("old-clash-token copied here");
         *auth = serde_json::to_string_pretty(&parsed).unwrap();
         let main = files.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
@@ -487,12 +487,12 @@ async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
             "auth.json",
             "editable.json",
             "locked.json",
-            "clash-listener-token.json"
+            "clash-*.json"
         ]);
         *main = serde_json::to_string_pretty(&parsed).unwrap();
         files.insert(
             "clash-listener-token.json",
-            "{\"_note\":\"Ordinary included content.\"}\n".into(),
+            "{\"_note_ordinary\":\"Ordinary included content.\"}\n".into(),
         );
         let mut ordinary = honk_config::node::Node::from_share_link(
             "socks5://user:ordinary-password@192.0.2.1:1080",
@@ -503,7 +503,7 @@ async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
         files.insert(
             "locked.json",
             serde_json::to_string_pretty(&json!({
-                "_note": "overridden-listener-token copied across sources",
+                "_note_locked": "overridden-listener-token copied across sources",
                 "nodes": [ordinary]
             }))
             .unwrap(),
@@ -543,7 +543,7 @@ async fn mixed_listener_secrets_mask_values_and_keep_ordinary_content() {
     let path_only = source(&config, &fixture.originals["clash-listener-token.json"]);
     assert_eq!(
         path_only["content"],
-        "{\"_note\":\"Ordinary included content.\"}\n"
+        "{\"_note_ordinary\":\"Ordinary included content.\"}\n"
     );
     assert_eq!(path_only["path"], "<redacted>.json");
     let auth = source(&config, &fixture.originals["auth.json"]);

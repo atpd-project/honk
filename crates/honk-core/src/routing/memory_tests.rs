@@ -34,14 +34,14 @@ fn profile() -> honk_config::Config {
     for (idx, code) in GEOSITES.iter().enumerate() {
         rules.push(serde_json::json!({
             "name": format!("geo_{idx}"),
-            "domain": [format!("geosite:{code}")],
+            "geosite": [code],
             "outbound": "proxy"
         }));
     }
     for (chunk_idx, chunk) in (0..2164).collect::<Vec<_>>().chunks(100).enumerate() {
         let names: Vec<_> = chunk
             .iter()
-            .map(|i| format!("full:host{i}.example.com"))
+            .map(|i| format!("host{i}.example.com"))
             .collect();
         rules.push(serde_json::json!({
             "name": format!("full_{chunk_idx}"),
@@ -52,29 +52,29 @@ fn profile() -> honk_config::Config {
     for (chunk_idx, chunk) in (0..1164).collect::<Vec<_>>().chunks(100).enumerate() {
         let names: Vec<_> = chunk
             .iter()
-            .map(|i| format!("suffix:zone{i}.example.net"))
+            .map(|i| format!("zone{i}.example.net"))
             .collect();
         rules.push(serde_json::json!({
             "name": format!("suffix_{chunk_idx}"),
-            "domain": names,
+            "domain_suffix": names,
             "outbound": "direct"
         }));
     }
     for i in 0..29 {
         rules.push(serde_json::json!({
             "name": format!("regex_{i}"),
-            "domain": [format!("regex:^r[0-9]+-{i}\\.example\\.org$")],
+            "domain_regex": [format!("^r[0-9]+-{i}\\.example\\.org$")],
             "outbound": "direct"
         }));
     }
     rules.push(serde_json::json!({
         "name": "dip_tg",
-        "ip": ["geoip:telegram"],
+        "geo_ip": ["telegram"],
         "outbound": "proxy"
     }));
     rules.push(serde_json::json!({
         "name": "dip_cn",
-        "ip": ["geoip:cn", "geoip:private"],
+        "geo_ip": ["cn", "private"],
         "outbound": "direct"
     }));
 

@@ -1308,8 +1308,9 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     cp.native_owner = Some(Arc::clone(&native) as _);
     native.attach_for_test();
     cp.configuration = Some(Arc::clone(&native.configuration.sources));
-    let sources =
-        source_update("group { selected { filter: name(peer) } }\nrouting { fallback: direct }\n");
+    let sources = source_update(
+        r#"{"groups":[{"name":"selected","filters":["name(peer)"]}],"routing":{"default_outbound":"direct"}}"#,
+    );
     native
         .configuration
         .sources
@@ -1347,7 +1348,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
                 config: Box::new(candidate),
                 diagnostics: Vec::new(),
                 sources: Some(Arc::new(source_update(
-                    "group { selected { filter: name(peer)\n default: peer } }\n"
+                    r#"{"groups":[{"name":"selected","filters":["name(peer)"],"default":"peer"}]}"#,
                 ))),
                 expected_group_revision: Some(expected),
                 result,
@@ -1378,7 +1379,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     native.attach_for_test();
     cp.configuration = Some(Arc::clone(&native.configuration.sources));
     let mut authorizations = crate::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
-    let initial = source_update("routing { fallback: direct }\n");
+    let initial = source_update(r#"{"routing":{"default_outbound":"direct"}}"#);
     let first = cp
         .apply_sighup_config(
             config.clone(),
@@ -1392,7 +1393,8 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .unwrap();
     let generation = first.generation().unwrap();
     let before = native.configuration.snapshot().unwrap();
-    let changed = source_update("# updated comment\nrouting { fallback: direct }\n");
+    let changed =
+        source_update(r#"{"_note":"updated comment","routing":{"default_outbound":"direct"}}"#);
 
     assert_eq!(
         cp.apply_sighup_config(
@@ -1506,7 +1508,7 @@ async fn first_subscription_publication_invalidates_source_revision() {
             .await
             .unwrap();
     subscriptions.start(cp.command_sender());
-    let initial = source_update("routing { fallback: direct }\n");
+    let initial = source_update(r#"{"routing":{"default_outbound":"direct"}}"#);
     let owner = native
         .configuration
         .start(
@@ -1814,7 +1816,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     let drain = DrainTracker::new();
     let mut authorizations = crate::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
     #[cfg(feature = "native-api")]
-    let sources = source_update("# committed even when admission cannot reopen\n");
+    let sources = source_update(r#"{"_note":"committed even when admission cannot reopen"}"#);
     assert_eq!(
         cp.apply_sighup_config(
             score_reload_config(revision),

@@ -121,6 +121,15 @@ pub(crate) struct Decision {
     pub(crate) group: Option<String>,
 }
 
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub(crate) struct InboundRoutingContext<'a> {
+    pub(crate) inbound: &'a str,
+    pub(crate) inbound_type: &'a str,
+    pub(crate) auth_user: Option<&'a str>,
+    pub(crate) src_addr: SocketAddr,
+    pub(crate) protocol: &'static str,
+}
+
 fn parse_host_ip(host: &str) -> Option<IpAddr> {
     host.parse()
         .ok()
@@ -155,20 +164,20 @@ impl Outbounds<'_> {
         .await
     }
 
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
     pub(crate) async fn decide_inbound(
         &self,
-        meta: &honk_inbound::InboundMeta,
+        inbound_ctx: InboundRoutingContext<'_>,
         target: (&str, u16),
-        protocol: &'static str,
     ) -> anyhow::Result<Decision> {
         self.decide_with_inbound(
             None,
             "inbound",
-            &meta.inbound_name,
+            inbound_ctx.inbound,
             target,
             None,
             None,
-            Some((meta, protocol)),
+            Some(inbound_ctx),
         )
         .await
     }
@@ -182,7 +191,7 @@ impl Outbounds<'_> {
         (host, port): (&str, u16),
         original: Option<&ScoreContinuation>,
         strict_resolver: Option<&str>,
-        inbound_ctx: Option<(&honk_inbound::InboundMeta, &'static str)>,
+        inbound_ctx: Option<InboundRoutingContext<'_>>,
     ) -> anyhow::Result<Decision> {
         let host_ip = parse_host_ip(host);
         let resolved = match (host_ip, strict_resolver) {
@@ -201,13 +210,13 @@ impl Outbounds<'_> {
         let dst_ip = resolved_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let domain = host_ip.is_none().then(|| host.to_string());
         let (src_ip, src_port, protocol, inbound, inbound_type, auth_user) = match inbound_ctx {
-            Some((meta, proto)) => (
-                meta.src_addr.ip(),
-                meta.src_addr.port(),
-                proto,
-                Some(meta.inbound_name.clone()),
-                Some(meta.inbound_type.to_owned()),
-                meta.auth_user.clone(),
+            Some(ctx) => (
+                ctx.src_addr.ip(),
+                ctx.src_addr.port(),
+                ctx.protocol,
+                Some(ctx.inbound.to_owned()),
+                Some(ctx.inbound_type.to_owned()),
+                ctx.auth_user.map(str::to_owned),
             ),
             None => (
                 IpAddr::V4(Ipv4Addr::UNSPECIFIED),

@@ -79,7 +79,16 @@ impl InboundRouter for CoreInboundRouter {
         let decision = self
             .outbounds
             .outbounds()
-            .decide_inbound(meta, (&host, port), "tcp")
+            .decide_inbound(
+                crate::download_route::InboundRoutingContext {
+                    inbound: &meta.inbound_name,
+                    inbound_type: meta.inbound_type,
+                    auth_user: meta.auth_user.as_deref(),
+                    src_addr: meta.src_addr,
+                    protocol: "tcp",
+                },
+                (&host, port),
+            )
             .await
             .map_err(io::Error::other)?;
 
@@ -151,7 +160,16 @@ impl InboundRouter for CoreInboundRouter {
         let decision = self
             .outbounds
             .outbounds()
-            .decide_inbound(meta, (&host, port), "udp")
+            .decide_inbound(
+                crate::download_route::InboundRoutingContext {
+                    inbound: &meta.inbound_name,
+                    inbound_type: meta.inbound_type,
+                    auth_user: meta.auth_user.as_deref(),
+                    src_addr: meta.src_addr,
+                    protocol: "udp",
+                },
+                (&host, port),
+            )
             .await
             .map_err(io::Error::other)?;
 

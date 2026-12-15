@@ -610,7 +610,7 @@ mod tests {
     fn sample_client_hello(sni: &str) -> Vec<u8> {
         let host = sni.as_bytes();
         let sni_list_len = (1 + 2 + host.len()) as u16;
-        let sni_ext_len = (2 + sni_list_len) as u16;
+        let sni_ext_len = 2 + sni_list_len;
         let exts_len = 4 + sni_ext_len;
         let mut hs_body = Vec::new();
         hs_body.extend_from_slice(&[0x03, 0x03]); // TLS 1.2 legacy version
@@ -665,7 +665,7 @@ mod tests {
         while cursor < framed.len() {
             assert_eq!(framed[cursor], CONTENT_HANDSHAKE);
             let len = u16::from_be_bytes([framed[cursor + 3], framed[cursor + 4]]) as usize;
-            assert!(len >= 1 && len <= 12);
+            assert!((1..=12).contains(&len));
             reassembled.extend_from_slice(&framed[cursor + 5..cursor + 5 + len]);
             cursor += 5 + len;
             count += 1;

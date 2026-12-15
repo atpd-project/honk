@@ -631,15 +631,15 @@ mod tests {
         let mut exit = Node {
             id: uuid::Uuid::from_u128(2),
             name: "exit".into(),
-            outbound: honk_config::node::OutboundConfig::Shadowsocks(Default::default()),
+            outbound: honk_config::node::OutboundConfig::Trojan(Default::default()),
             ..Default::default()
         };
-        assert!((descriptor(NodeProtocol::SS).pool_bare_tcp)(&exit));
+        assert!((descriptor(NodeProtocol::Trojan).pool_bare_tcp)(&exit));
         assert!(node_carries_udp(&exit, |_| None));
 
         exit.dialer.detour = Some("front".into());
         exit.dialer.resolved_detour = Some(std::sync::Arc::from([front.id]));
-        assert!(!(descriptor(NodeProtocol::SS).pool_bare_tcp)(&exit));
+        assert!(!(descriptor(NodeProtocol::Trojan).pool_bare_tcp)(&exit));
         assert!(node_carries_udp(&exit, |id| (*id == front.id).then_some(&front)));
 
         let mut quic_front = front.clone();

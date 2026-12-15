@@ -1999,6 +1999,7 @@ async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
     );
     land.dialer.detour = Some("front".into());
     land.dialer.resolved_detour = Some(Arc::from([entry.id]));
+    land.id = land.derive_id();
 
     let front_fake = Arc::new(FakeHop::default());
     let shared_calls = Arc::clone(&front_fake.calls);

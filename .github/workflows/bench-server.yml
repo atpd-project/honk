@@ -15,7 +15,7 @@ on:
         options:
           - release
           - release-perf
-        default: "release"
+        default: "release-perf"
   push:
     branches: [dev]
     paths:
@@ -63,8 +63,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libclang-dev openssl strace
 
-      - name: Build unified honk binary (${{ inputs.build_profile || 'release' }})
-        run: cargo build --profile ${{ inputs.build_profile || 'release' }} -p honk-wintun --bin honk
+      - name: Build unified honk binary (${{ inputs.build_profile || 'release-perf' }})
+        run: cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-wintun --bin honk
 
       - name: Resolve reF1nd/sing-box revision
         id: ref1nd
@@ -129,7 +129,7 @@ jobs:
           if [[ -n "$BENCH_PROTOCOLS" ]]; then
             proto_flags=(--protocols "$BENCH_PROTOCOLS")
           fi
-          python3 ci/unified-e2e-stress.py ./target/${{ inputs.build_profile || 'release' }}/honk \
+          python3 ci/unified-e2e-stress.py ./target/${{ inputs.build_profile || 'release-perf' }}/honk \
             --sing-box ./sing-box \
             --shoes ./shoes \
             --json-out target/bench-server/report.json \
@@ -329,12 +329,12 @@ jobs:
         with:
           key: bench-server-windows-x86_64
 
-      - name: Build ${{ inputs.build_profile || 'release' }} honk.exe & run unit tests (shared release cache)
+      - name: Build ${{ inputs.build_profile || 'release-perf' }} honk.exe & run unit tests (shared release cache)
         shell: pwsh
         run: |
-          cargo build --profile ${{ inputs.build_profile || 'release' }} -p honk-wintun --bin honk
+          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-wintun --bin honk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --profile ${{ inputs.build_profile || 'release' }} -p honk-wintun
+          cargo test --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-wintun
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Windows E2E & speed comparison (honk.exe vs sing-box.exe)
@@ -347,7 +347,7 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:BENCH_PROTOCOLS)) {
             $protoArgs = @("--protocols", $env:BENCH_PROTOCOLS)
           }
-          python ci/windows-e2e-smoke.py .\target\${{ inputs.build_profile || 'release' }}\honk.exe `
+          python ci/windows-e2e-smoke.py .\target\${{ inputs.build_profile || 'release-perf' }}\honk.exe `
             --sing-box "$env:SING_BOX_EXE" `
             --md-out target\bench-windows\summary.md `
             --json-out target\bench-windows\report.json `

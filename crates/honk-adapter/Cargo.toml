@@ -1,0 +1,20 @@
+[package]
+name = "honk-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Orthogonal adapter interfaces (StartStage, Service, ServiceManager) mirroring sing-box/adapter"
+
+[lib]
+name = "honk_adapter"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+parking_lot.workspace = true
+tokio.workspace = true

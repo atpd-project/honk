@@ -1466,12 +1466,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy -p honk-wintun --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
+          cargo clippy -p honk-adapter -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run Windows honk-wintun, honk-platform, honk-router, honk-endpoint, honk-netstack & honk-tun unit tests
+      - name: Run Windows honk-wintun, honk-adapter, honk-platform, honk-router, honk-endpoint, honk-netstack & honk-tun unit tests
         shell: pwsh
         run: |
           cargo test -p honk-wintun --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p honk-adapter --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p honk-platform --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

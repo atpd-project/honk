@@ -1846,6 +1846,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-adapter"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "parking_lot 0.13.0",
+ "tokio",
+]
+
+[[package]]
 name = "honk-config"
 version = "0.1.0"
 dependencies = [
@@ -1970,6 +1980,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
+ "honk-adapter",
  "honk-config",
  "honk-inbound",
  "honk-outbound",

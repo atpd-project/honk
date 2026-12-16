@@ -18,6 +18,8 @@ pub enum InboundType {
     Hysteria2,
     /// VLESS TCP/UDP (optional TLS / REALITY) server.
     VLess,
+    /// VMess AEAD (`alterId=0`) TCP/UDP server.
+    Vmess,
     /// Trojan TLS TCP/UDP server.
     Trojan,
     /// AnyTLS v2 multiplexed TLS server.
@@ -47,6 +49,7 @@ impl InboundType {
             "ss" | "shadowsocks" => Some(Self::SS),
             "hysteria2" | "hy2" => Some(Self::Hysteria2),
             "vless" => Some(Self::VLess),
+            "vmess" => Some(Self::Vmess),
             "trojan" => Some(Self::Trojan),
             "anytls" => Some(Self::AnyTls),
             "tuic" => Some(Self::Tuic),
@@ -67,6 +70,7 @@ impl InboundType {
             Self::SS => "ss",
             Self::Hysteria2 => "hysteria2",
             Self::VLess => "vless",
+            Self::Vmess => "vmess",
             Self::Trojan => "trojan",
             Self::AnyTls => "anytls",
             Self::Tuic => "tuic",
@@ -1008,6 +1012,28 @@ define_inbound_wire! {
 }
 
 define_inbound_wire! {
+    struct VmessInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::node::wire::deser_transport_wire_opt",
+            serialize_with = "crate::node::wire::ser_transport_wire_opt"
+        )]
+        transport: Option<crate::node::StreamTransportOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiplex: Option<InboundMultiplexConfig>,
+    }
+}
+
+define_inbound_wire! {
     struct TrojanInboundWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<String>,
@@ -1171,6 +1197,8 @@ enum InboundWire {
     Hysteria2(Hysteria2InboundWire),
     #[serde(rename = "vless")]
     Vless(VlessInboundWire),
+    #[serde(rename = "vmess")]
+    Vmess(VmessInboundWire),
     #[serde(rename = "trojan")]
     Trojan(TrojanInboundWire),
     #[serde(rename = "anytls")]
@@ -1364,6 +1392,17 @@ impl Serialize for InboundConfig {
                 transport: self.transport.clone(),
                 multiplex: self.multiplex.clone(),
             }),
+            InboundType::Vmess => InboundWire::Vmess(VmessInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                uuid: self.uuid.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                tls,
+                transport: self.transport.clone(),
+                multiplex: self.multiplex.clone(),
+            }),
             InboundType::AnyTls => InboundWire::AnyTls(AnyTlsInboundWire {
                 tag: self.name.clone(),
                 listen: Some(self.listen.clone()),
@@ -1507,6 +1546,17 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.kind = InboundType::Trojan;
                 cfg.listen = resolve_listen(w.listen, w.listen_port)?;
                 cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                cfg.transport = w.transport;
+                cfg.multiplex = w.multiplex;
+                w.tls
+            }
+            InboundWire::Vmess(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Vmess;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.uuid = w.uuid;
                 cfg.users = w.users;
                 cfg.udp = w.udp;
                 cfg.transport = w.transport;
@@ -1890,6 +1940,15 @@ impl InboundConfig {
                 if self.effective_users().is_empty() {
                     return Err(format!(
                         "inbound '{}': trojan requires password or users",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::Vmess => {
+                if self.effective_users().is_empty() {
+                    return Err(format!(
+                        "inbound '{}': vmess requires uuid or users",
                         self.name
                     ));
                 }

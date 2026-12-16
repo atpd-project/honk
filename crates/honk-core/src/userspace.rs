@@ -61,6 +61,8 @@ impl std::fmt::Debug for RouteDecision {
 pub struct UserspaceRouter {
     router: Router,
     groups: GroupManager,
+    group_names: Vec<String>,
+    rule_summaries: Vec<(String, String, String)>,
     nodes: HashMap<String, Node>,
     endpoints: Arc<EndpointManager>,
     outbound_override: Option<String>,
@@ -87,6 +89,38 @@ impl UserspaceRouter {
         }
         let endpoints = Arc::new(EndpointManager::from_configs(&cfg.endpoints)?);
         let groups = GroupManager::new(&cfg.groups, &cfg.nodes);
+        let group_names: Vec<String> = cfg.groups.iter().map(|g| g.name.clone()).collect();
+        let rule_summaries: Vec<(String, String, String)> = cfg
+            .routing
+            .rules
+            .iter()
+            .map(|r| {
+                let kind = if !r.condition.domain_suffix.is_empty() {
+                    "DOMAIN-SUFFIX"
+                } else if !r.condition.domain.is_empty() {
+                    "DOMAIN"
+                } else if !r.condition.dst_ip.is_empty() {
+                    "IP-CIDR"
+                } else if !r.condition.rule_set.is_empty() {
+                    "RULE-SET"
+                } else if !r.condition.process_name.is_empty() {
+                    "PROCESS-NAME"
+                } else {
+                    "RULE"
+                };
+                let payload = r
+                    .condition
+                    .domain_suffix
+                    .first()
+                    .or_else(|| r.condition.domain.first())
+                    .or_else(|| r.condition.dst_ip.first())
+                    .or_else(|| r.condition.rule_set.first())
+                    .or_else(|| r.condition.process_name.first())
+                    .cloned()
+                    .unwrap_or_default();
+                (kind.to_owned(), payload, r.outbound.as_str().to_owned())
+            })
+            .collect();
         let needs_process_lookup = cfg.routing.rules.iter().any(|r| {
             !r.condition.process_name.is_empty()
                 || !r.condition.not.process_name.is_empty()
@@ -113,6 +147,8 @@ impl UserspaceRouter {
         Ok(Self {
             router,
             groups,
+            group_names,
+            rule_summaries,
             nodes,
             endpoints,
             outbound_override: outbound_override.map(str::to_owned),
@@ -146,6 +182,22 @@ impl UserspaceRouter {
 
     pub fn mode_state(&self) -> &SharedModeState {
         &self.mode
+    }
+
+    pub fn groups(&self) -> &GroupManager {
+        &self.groups
+    }
+
+    pub fn group_names(&self) -> &[String] {
+        &self.group_names
+    }
+
+    pub fn nodes(&self) -> &HashMap<String, Node> {
+        &self.nodes
+    }
+
+    pub fn rule_summaries(&self) -> &[(String, String, String)] {
+        &self.rule_summaries
     }
 
     fn resolve_fakeip_target(&self, target: &TargetAddr) -> Option<TargetAddr> {

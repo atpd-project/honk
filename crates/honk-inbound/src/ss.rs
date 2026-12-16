@@ -26,9 +26,7 @@ use crate::{InboundMeta, InboundRouter, TargetAddr};
 const MAX_CHUNK: usize = 0x3FFF;
 const TAG_LEN: usize = ss2022::TAG_LEN;
 const NONCE_LEN: usize = ss2022::NONCE_LEN;
-#[cfg(not(windows))]
 const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
-#[cfg(not(windows))]
 const READ_SLOTS: usize = 16;
 
 #[derive(Clone, Copy)]
@@ -200,14 +198,7 @@ async fn handle_tcp(
     let max_slots = if matches!(kind, CipherKind::ChaCha20Poly1305) {
         8
     } else {
-        #[cfg(not(windows))]
-        {
-            READ_SLOTS
-        }
-        #[cfg(windows)]
-        {
-            1
-        }
+        READ_SLOTS
     };
 
     if (*upstream).as_any().is::<TcpStream>() {
@@ -420,7 +411,7 @@ async fn relay_ss_tcp<R, W>(
     tx_ctx: AeadCtx,
     mut tx_nonce: [u8; NONCE_LEN],
     tx_salt: &[u8],
-    #[cfg_attr(windows, allow(unused_variables))] max_slots: usize,
+    max_slots: usize,
 ) -> io::Result<()>
 where
     R: tokio::io::AsyncRead + ChunkSource + Unpin,
@@ -435,100 +426,35 @@ where
 
     let c2u = relay_aead_c2u(c_r, up_w, rx_ctx, rx_nonce, MAX_CHUNK, true);
     let u2c = async move {
-        #[cfg(not(windows))]
-        {
-            let mut slots = 1;
-            let mut slot_buf = vec![0u8; CHUNK_SLOT];
-            loop {
-                let n = if slots == 1 {
-                    let mut bufs = [io::IoSliceMut::new(
-                        &mut slot_buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK],
-                    )];
-                    up_r.read_slots(&mut bufs).await?
-                } else {
-                    let (chunks, _) = slot_buf.as_chunks_mut::<CHUNK_SLOT>();
-                    let mut chunks = chunks.iter_mut();
-                    let mut bufs: [io::IoSliceMut<'_>; READ_SLOTS] = std::array::from_fn(|_| {
-                        chunks
-                            .next()
-                            .map(|slot| {
-                                io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
-                            })
-                            .unwrap_or_else(|| io::IoSliceMut::new(&mut []))
-                    });
-                    up_r.read_slots(&mut bufs[..slots]).await?
-                };
-                if n == 0 {
-                    break;
-                }
-                let wire = ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut slot_buf, n, MAX_CHUNK)?;
-                c_w.write_all(&slot_buf[..wire]).await?;
-                if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < max_slots {
-                    slots = max_slots;
-                    slot_buf.resize(slots * CHUNK_SLOT, 0);
-                }
+        let mut slots = 1;
+        let mut slot_buf = vec![0u8; CHUNK_SLOT];
+        loop {
+            let n = if slots == 1 {
+                let mut bufs = [io::IoSliceMut::new(
+                    &mut slot_buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK],
+                )];
+                up_r.read_slots(&mut bufs).await?
+            } else {
+                let (chunks, _) = slot_buf.as_chunks_mut::<CHUNK_SLOT>();
+                let mut chunks = chunks.iter_mut();
+                let mut bufs: [io::IoSliceMut<'_>; READ_SLOTS] = std::array::from_fn(|_| {
+                    chunks
+                        .next()
+                        .map(|slot| {
+                            io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
+                        })
+                        .unwrap_or_else(|| io::IoSliceMut::new(&mut []))
+                });
+                up_r.read_slots(&mut bufs[..slots]).await?
+            };
+            if n == 0 {
+                break;
             }
-        }
-        #[cfg(windows)]
-        {
-            const MAX_BATCH_CHUNKS: usize = 16;
-            const CHUNK_WIRE_OVERHEAD: usize = CHUNK_HDR + TAG_LEN;
-            let max_read = MAX_BATCH_CHUNKS * MAX_CHUNK;
-            let mut cur_read = MAX_CHUNK;
-            let mut buf = vec![0u8; CHUNK_HDR + MAX_CHUNK + TAG_LEN];
-            let mut batch_wire = Vec::new();
-            loop {
-                let n = if cur_read == MAX_CHUNK {
-                    up_r.read(&mut buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
-                        .await?
-                } else {
-                    up_r.read(&mut buf[..cur_read]).await?
-                };
-                if n == 0 {
-                    break;
-                }
-                if cur_read == MAX_CHUNK {
-                    buf[..2].copy_from_slice(&(n as u16).to_be_bytes());
-                    let (l_pt, rest) = buf.split_at_mut(2);
-                    let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
-                    tx_ctx
-                        .seal_in_place(&tx_nonce, l_pt, l_tag, b"")
-                        .map_err(io::Error::other)?;
-                    increment_nonce(&mut tx_nonce);
-                    let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
-                    tx_ctx
-                        .seal_in_place(&tx_nonce, b_pt, b_tag, b"")
-                        .map_err(io::Error::other)?;
-                    increment_nonce(&mut tx_nonce);
-                    c_w.write_all(&buf[..CHUNK_HDR + n + TAG_LEN]).await?;
-                    if n == MAX_CHUNK {
-                        cur_read = max_read;
-                        buf.resize(max_read, 0);
-                        batch_wire.resize(max_read + MAX_BATCH_CHUNKS * CHUNK_WIRE_OVERHEAD, 0);
-                    }
-                } else {
-                    let mut pos = 0usize;
-                    for slice in buf[..n].chunks(MAX_CHUNK) {
-                        let wire_len = CHUNK_WIRE_OVERHEAD + slice.len();
-                        let seg = &mut batch_wire[pos..pos + wire_len];
-                        seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
-                        let (l_pt, rest) = seg.split_at_mut(2);
-                        let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
-                        tx_ctx
-                            .seal_in_place(&tx_nonce, l_pt, l_tag, b"")
-                            .map_err(io::Error::other)?;
-                        increment_nonce(&mut tx_nonce);
-                        b_part[..slice.len()].copy_from_slice(slice);
-                        let (b_pt, b_tag) =
-                            b_part[..slice.len() + TAG_LEN].split_at_mut(slice.len());
-                        tx_ctx
-                            .seal_in_place(&tx_nonce, b_pt, b_tag, b"")
-                            .map_err(io::Error::other)?;
-                        increment_nonce(&mut tx_nonce);
-                        pos += wire_len;
-                    }
-                    c_w.write_all(&batch_wire[..pos]).await?;
-                }
+            let wire = ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut slot_buf, n, MAX_CHUNK)?;
+            c_w.write_all(&slot_buf[..wire]).await?;
+            if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < max_slots {
+                slots = max_slots;
+                slot_buf.resize(slots * CHUNK_SLOT, 0);
             }
         }
         let _ = c_w.shutdown().await;

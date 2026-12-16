@@ -61,12 +61,13 @@ const READ_BUFFER_SIZE: usize = 4 * 1024;
 /// consecutive records coalesce in userspace without per-record read syscalls.
 const STREAM_READ_BUFFER_SIZE: usize = 256 * 1024;
 
-/// Caller bytes taken per `poll_write`; matches `MAX_RECORD_PAYLOAD` so bulk
-/// transfers fill whole records before entering the staging buffer.
-const WRITE_CHUNK: usize = MAX_RECORD_PAYLOAD;
+/// Caller bytes taken per `poll_write`; two max records (~128 KiB) match
+/// `Tls13RecordStream::SEND_BATCH_PLAIN` so bulk transfers halve `WSASend`/
+/// `send()` syscalls while staying bounded.
+const WRITE_CHUNK: usize = 2 * MAX_RECORD_PAYLOAD;
 
 /// Staging budget before `poll_write` applies backpressure to its caller.
-const SEND_BUF_CAP: usize = WRITE_CHUNK + 8 * 1024;
+const SEND_BUF_CAP: usize = 256 * 1024;
 
 /// Record framing, as configured by the server's `mode` key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

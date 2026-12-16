@@ -1124,4 +1124,41 @@ fn poll_read_coalesces_bulk_chunks_and_preserves_trailing_errors() {
         Pin::new(&mut s3).poll_read(&mut cx, &mut rb3_after),
         Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::BrokenPipe
     ));
+
+    // 4. Split 64 KiB SS-2022 chunk across Pending completes in fast path without staging copy.
+    let (send4, recv4) = ciphers(&master, &[1; 16], &[2; 16]);
+    let (_, peer4) = ciphers(&master, &[1; 16], &[2; 16]);
+    let payload: Vec<u8> = (0..65_535usize).map(|i| (i % 251) as u8).collect();
+    let wire = seal_seq(&peer4, &[&payload]).remove(0);
+    let split_at = 40_000usize;
+    let mut s4 = SsStream::new(
+        ScriptedRead {
+            reads: VecDeque::from([
+                Poll::Ready(Ok(wire[..split_at].to_vec())),
+                Poll::Pending,
+                Poll::Ready(Ok(wire[split_at..].to_vec())),
+            ]),
+        },
+        send4,
+        vec![0u8; 12],
+        recv4,
+        vec![0u8; 12],
+    );
+    s4.is_2022 = true;
+    let mut out4 = vec![0u8; 288 * 1024];
+    let mut rb4 = tokio::io::ReadBuf::new(&mut out4);
+    assert!(matches!(
+        Pin::new(&mut s4).poll_read(&mut cx, &mut rb4),
+        Poll::Pending
+    ));
+    assert_eq!(s4.carry, split_at);
+    assert_eq!(s4.recv_pending_len, Some(payload.len() as u16));
+    let mut rb4_next = tokio::io::ReadBuf::new(&mut out4);
+    assert!(matches!(
+        Pin::new(&mut s4).poll_read(&mut cx, &mut rb4_next),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(rb4_next.filled(), payload.as_slice());
+    assert_eq!(s4.carry, 0);
+    assert_eq!(s4.plain_start, s4.plain_end);
 }

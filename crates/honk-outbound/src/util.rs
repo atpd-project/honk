@@ -15,6 +15,7 @@ pub use socket_registration::{
     SocketRegistrar, SocketRegistrationGuard, install_socket_registrar, register_socket,
 };
 
+#[cfg(not(target_os = "windows"))]
 const EINPROGRESS: i32 = libc::EINPROGRESS;
 
 /// A failed TCP connect to the proxy endpoint, before any proxy handshake.
@@ -213,6 +214,15 @@ async fn connect_marked_addr_inner(
             error
         }
     };
+    #[cfg(target_os = "windows")]
+    {
+        let tcp_sock = tokio::net::TcpSocket::from_std_stream(socket.into());
+        return tokio::time::timeout(connect_timeout, tcp_sock.connect(addr))
+            .await
+            .map_err(|_| connect_error(io::Error::new(io::ErrorKind::TimedOut, "connect timeout")))?
+            .map_err(connect_error);
+    }
+    #[cfg(not(target_os = "windows"))]
     match socket.connect(&addr.into()) {
         Ok(()) => {
             let std_stream: std::net::TcpStream = socket.into();

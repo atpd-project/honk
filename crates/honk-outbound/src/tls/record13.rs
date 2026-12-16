@@ -63,7 +63,7 @@ const SEND_BATCH_PLAIN: usize = 128 * 1024;
 const SEND_BUF_CAP: usize =
     256 * 1024 + (256 * 1024 / TLS_RECORD_MAX_PLAIN + 2) * TLS_RECORD_OVERHEAD;
 const RECV_BUF_INIT: usize = 8 * 1024;
-const RECV_BUF_BULK: usize = 64 * 1024 + 4096;
+const RECV_BUF_BULK: usize = 256 * 1024 + 4096;
 
 /// Rekey TX proactively well before the RFC 8446 AEAD record limit.
 const TX_REKEY_RECORD_LIMIT: u64 = 1u64 << 23;

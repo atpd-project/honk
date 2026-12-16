@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Alpine 3.24 static-musl benchmark image for atpd-project/honk (mirrors Alpine VM soft-router).
+# Alpine 3.24 static-musl benchmark image for atpd-project/honk-box (mirrors Alpine VM soft-router).
 
 FROM ubuntu:24.04 AS singbox-builder
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
@@ -230,5 +230,5 @@ RUN (wrk --version || true) \
     && nft --version \
     && python3 -c "import matplotlib, PIL"
 
-LABEL org.opencontainers.image.source="https://github.com/atpd-project/honk" \
+LABEL org.opencontainers.image.source="https://github.com/atpd-project/honk-box" \
       org.opencontainers.image.description="Alpine 3.24 static-musl benchmark environment for honk"

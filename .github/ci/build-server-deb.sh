@@ -60,7 +60,7 @@ install -m 0644 "$repo_root/README.zh.md" "$stage/usr/share/doc/honk-box-server/
 cat > "$stage/usr/share/doc/honk-box-server/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: honk-box-server
-Source: https://github.com/atpd-project/honk
+Source: https://github.com/atpd-project/honk-box
 
 Files: *
 Copyright: 2026 glassyiris <honk@catmint.cc> and honk-box contributors
@@ -79,8 +79,8 @@ Section: net
 Priority: optional
 Architecture: ${deb_arch}
 Installed-Size: ${installed_kb}
-Maintainer: atpd-project <https://github.com/atpd-project/honk>
-Homepage: https://github.com/atpd-project/honk
+Maintainer: atpd-project <https://github.com/atpd-project/honk-box>
+Homepage: https://github.com/atpd-project/honk-box
 Description: High-performance standalone honk-box proxy server
  Static musl userspace server binary (honk-box) and diagnostic toolbox (honk-tool)
  built with the release-perf profile for Linux amd64 and arm64 hosts.

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Self-maintained benchmark & stress-compare image for atpd-project/honk.
+# Self-maintained benchmark & stress-compare image for atpd-project/honk-box.
 # Multi-stage build keeps Go toolchain and build sources out of the final image.
 
 ARG UBUNTU_VERSION=24.04
@@ -185,5 +185,5 @@ RUN (wrk --version || true) \
     && nft --version \
     && python3 -c "import matplotlib, PIL"
 
-LABEL org.opencontainers.image.source="https://github.com/atpd-project/honk" \
+LABEL org.opencontainers.image.source="https://github.com/atpd-project/honk-box" \
       org.opencontainers.image.description="Prebuilt benchmark and stress-compare environment for honk"

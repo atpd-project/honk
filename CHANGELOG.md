@@ -6,23 +6,19 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 Entries live in [changes/](changes/) until release.
 
-## [0.1.0-beta.19] - 2026-12-15
+## [0.1.0-beta.19] - 2026-12-16
 
 ### Performance Highlights
 
-Verified head-to-head benchmark gains of `honk` (`release-perf` fat LTO) against `sing-box` and `shoes` on the release tip (`f4cc432f`):
+Verified head-to-head benchmark gains of `honk` (`release-perf` fat LTO) against `sing-box`, `concord`, and `shoes`:
 
-- **AWS Full-Protocol Stress Suite (Kernel `7.0.0-1018-aws`, 100% win across all 14 `honk` vs. `sing-box` eBPF/TUN pairwise comparisons)**:
-  - **Direct**: **131.099 Gbps** 8-stream TCP (+63.1% vs. `sing-box` eBPF `80.379`, +67.2% vs. TUN Go `78.431`), **192,014.1 RPS** HTTP Keep-Alive (`P99` **2.75 ms**), **25,449.0 RPS** HTTP CPS (3.27x `sing-box` eBPF `7,785.3`), **95,139.4 QPS** Direct DNS (2.52x `37,800.6`), and **52.2 MiB** Peak HWM (-53.8% vs. `113.02 MiB`).
-  - **SS-2022**: **31.185 Gbps** 8-stream upload (+54.5% vs. `sing-box` eBPF `20.191`), **85,249.8 RPS** HTTP KA, **13,608.1 RPS** HTTP CPS (+53.1% vs. `8,885.7`), and **60.34 MiB** Peak HWM (-33.5% vs. `90.74 MiB`).
-  - **SS-AEAD**: **30.442 Gbps** upload (+67.2% vs. `sing-box` eBPF `18.206`, +17.6% vs. `shoes` `25.896`), **23.321 Gbps** download (+12.4% vs. `shoes` `20.744`), **8,364.2 RPS** HTTP CPS (+54.6% vs. `shoes` `5,409.5`), and **55.13 MiB** Peak HWM (-36.9%).
-  - **VLESS+TLS**: **29.835 Gbps** upload (+59.5% vs. `sing-box` eBPF `18.702`, +29.0% vs. `shoes` `23.126`), **89,269.6 RPS** HTTP KA (`P99` **3.32 ms**, +13.1% vs. `sing-box`, +4.2% vs. `shoes`), **3,758.8 RPS** HTTP CPS (+77.9% vs. `sing-box` `2,113.4`), and **56.88 MiB** Peak HWM (-48.6% vs. `110.70 MiB`).
-  - **VLESS+Vision**: **25.217 Gbps** upload / **23.768 Gbps** download (+38.7% vs. `sing-box` eBPF, +17.5% / +6.3% vs. `shoes`), **84,844.1 RPS** HTTP KA (+8.0% vs. `sing-box`, +2.3% vs. `shoes`), and **67.81 MiB** Peak HWM (-40.4% vs. `113.71 MiB`).
-  - **Snell v6**: **22.289 Gbps** upload / **15.837 Gbps** download (+42.2% vs. `sing-box` eBPF, +18.4% DL vs. `shoes`), **6,113.1 RPS** HTTP CPS (+33.1% vs. `sing-box`, +161.8% vs. `shoes` `2,335.2`).
-  - **Hysteria2**: **6.165 Gbps** upload / **6.400 Gbps** download (+69.8% vs. `sing-box` eBPF `3.631`, +14.2% DL vs. `shoes` `5.606`), **78,434.1 RPS** HTTP KA (+14.7% vs. `sing-box`), and **16,365.9 RPS** HTTP CPS (+20.1% vs. `sing-box`, +4.9% vs. `shoes`).
+- **AWS 20G Full-Protocol Stress Suite (Kernel `7.0.0-1018-aws`, archived to `bench`)**:
+  - **vs. `sing-box` (eBPF & TUN Go)**: **42/42 (100%)** clean sweep — Direct **130.06 Gbps** 8-stream TCP at `0.2%` CPU, 8-stream proxy TCP `+37.0%` to `+116.0%`, Hysteria2 **6.49 Gbps** (`+79.7%`), and Peak HWM `-34.2%` to `-62.5%`.
+  - **vs. `concord` TUN (`concord-netstack`)**: **21/21 (100%)** clean sweep — 8-stream TCP `+49.4%` to `+137.9%`, HTTP RPS `+5.2%` to `+52.3%`, and Peak HWM `-2.6%` to `-22.4%`.
+  - **vs. `concord` TProxy**: 8-stream TCP **5W-1T-1L** (Direct `+106.2%`, Hysteria2 `+76.6%`, VLESS+TLS `+57.5%`, VLESS+Vision `+40.2%`, SS-AEAD `+8.8%`), Direct DNS QPS `+32.0%`, and HTTP CPS `2.62x`.
 - **Loopback E2E Throughput & Binary Footprint (Linux & Windows)**:
-  - **Linux (`AMD EPYC 7763`)**: **21/21** functional interop checks pass, **30/30** clean sweep vs. `sing-box` across all 10 protocols (1-Stream, 4-Stream, and `P50` latency), and **8/8** 4-Stream sweep vs. `shoes` (+9.4% to +41.6%, including `ss-aes256` **1787.9 MB/s** / +41.6%, `vless-plain` **2955.0 MB/s** / +13.5%, `ss-2022` **1822.9 MB/s** / +22.3%, `ss-chacha20` **1263.0 MB/s** / +20.2%, `vless-tls-vision` **1817.2 MB/s** / +22.6%, `trojan-tls` **1749.2 MB/s** / +22.5%, `snell-v6` **1087.1 MB/s** / +17.9%, `hysteria2` **338.0 MB/s** / +9.4%).
-  - **Windows Client (`AMD EPYC 9V45`, `honk.exe` 15.53 MiB vs. `sing-box.exe` 81.65 MiB)**: **11/11** functional pass, sub-millisecond end-to-end `P50` across `ss-chacha20` (**0.94 ms**), `vless-plain` (**0.94 ms**), `hysteria2` (**0.97 ms**), and `ss-2022` (**0.98 ms**), **1867.9 / 2217.6 MB/s** on `ss-2022` (+165.7% / +32.2%), **3985.8 MB/s** 4-Stream on `vless-plain` (+6.8%), and **1020.9 / 1393.9 MB/s** on `vless-tls-vision` (+45.2% / +16.5%).
+  - **Linux (`AMD EPYC 9V45`)**: **21/21** functional & fallback checks pass; **54/54 (100%)** clean sweep across dual-end vs. `sing-box` (**20/20**, `+24.6%` to `+301.0%`: `vless-plain` **4.51 / 5.95 GB/s**, `ss-2022-multi` **2.71 / 3.74 GB/s**, `trojan-tls` **2.88 / 3.61 GB/s**, `snell-v6` **2.46 / 3.36 GB/s**, `hysteria2` **819.4 / 793.4 MB/s**), server swap vs. `shoes` (**16/16**, `+6.0%` to `+149.9%`), and client swap vs. `concord` (**18/18**, `+1.8%` to `+74.2%`).
+  - **Windows Client (`AMD EPYC 7763`, `honk.exe` 15.60 MiB vs. `concord.exe` 43.03 MiB vs. `sing-box.exe` 79.46 MiB)**: **11/11** functional pass; **16/16 (100%)** vs. `sing-box.exe` (`+15.6%` to `+135.5%`: `vless-plain` **2.75 GB/s**, `hysteria2` **232.5 / 210.7 MB/s** `+58.4% / +31.9%`); **15/16** vs. `concord.exe` including **8/8** 4-Stream sweep (`hysteria2` `+63.3% / +52.6%`, `vless-plain` `+23.1% / +22.7%`, `snell-v6` `+105.4% / +15.8%`); `0.45–0.65 ms` connect / `1.46–1.60 ms` total `P50` across non-TLS and Hysteria2 protocols.
 
 ### Added
 
@@ -118,6 +114,9 @@ Verified head-to-head benchmark gains of `honk` (`release-perf` fat LTO) against
 - Optimize Hysteria2 UDP receive and send hot paths with zero-copy single-fragment datagram demux and defragmentation, single-lock receive state, and lazy fragmentation planning while keeping multi-fragment reassembly memory strictly bounded. (#571)
 - Precompute Salamander BLAKE2b-256 password prefix blocks and XOR payloads in 32-byte word chunks while redacting the password from debug output. (#571)
 - Enable Linux UDP GSO `sendmsg` (capped at 16 segments and 65,507 bytes per batch with automatic single-packet fallback) and `recvmmsg` batching on Hysteria2 Salamander and port-hopping sockets, and avoid port-hopping lock overhead when hopping is disabled. (#571)
+- Tune Windows QUIC/UDP socket receive and send buffers up to 8 MiB in `marked_udp_socket_with_mark`, coalesce ready Windows QUIC datagrams via `RecvMeta::stride` using `try_recv_from`, fast-path single-packet Windows sends via `try_send_to`, and use `ConnectEx` with a 512 KiB relay poll budget on Windows.
+- On Windows, Hysteria2 QUIC connections, their drivers and the relays of their streams run on one dedicated thread while other proxy relays keep the multi-threaded runtime; small Hysteria2 reads yield once so each relay write carries more packets.
+- Optimize TCP relay and cipher hot paths: 256 KiB coalesced reads and 128 KiB batched writes on Snell v6, Shadowsocks-2022 partial-read coalescing, 260 KiB TLS 1.3 record buffers, and Linux `splice(2)` with 256 KiB pipes for plain TCP streams with reply prefixes.
 - Snell v6 server connections read through a 256 KiB buffer and return consecutive records from one read, while datagram paths keep one record per read.
 - The Hysteria2 server uses Cubic congestion control instead of BBRv3, keeping its 256 KiB initial window.
 - Extended `honk-outbound`'s `record13` zero-BIO BoringSSL TLS 1.3 data plane to inbound TCP listeners (`VLESS+TLS`, `VLESS+Vision`, `Trojan`) via `honk_outbound::tls::accept_fast_tcp`, replacing `HandshakeBufferedStream` and `TlsCoalescedStream` while preserving TLS 1.2 fallback.

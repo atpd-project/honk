@@ -131,7 +131,7 @@ pub(super) enum DecodeError {
 
 pub(super) fn encode(key: &CacheKey, response: &[u8], expire_at_unix: u64) -> EncodedEntry {
     let key_bytes = encode_key(key);
-    let suffix = crate::configuration::digest(&key_bytes);
+    let suffix = crate::digest::digest(&key_bytes);
     let mut bytes = Vec::with_capacity(17 + key_bytes.len() + response.len());
     bytes.extend_from_slice(MAGIC);
     bytes.push(VERSION);
@@ -143,7 +143,7 @@ pub(super) fn encode(key: &CacheKey, response: &[u8], expire_at_unix: u64) -> En
 
 #[cfg(any(feature = "native-api", test))]
 pub(super) fn key_suffix(key: &CacheKey) -> String {
-    crate::configuration::digest(&encode_key(key))
+    crate::digest::digest(&encode_key(key))
 }
 
 #[cfg(any(feature = "native-api", test))]
@@ -176,7 +176,7 @@ pub(super) fn decode(
     let expire_at_unix = reader.u64()?;
     let key_bytes = reader.bytes()?;
     let response = reader.bytes()?.to_vec();
-    if !reader.is_empty() || crate::configuration::digest(key_bytes) != suffix {
+    if !reader.is_empty() || crate::digest::digest(key_bytes) != suffix {
         return Err(DecodeError::Collision);
     }
     let (query, policy, scope, operation) = decode_key(key_bytes, active_policy)?;

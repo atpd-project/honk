@@ -26,21 +26,35 @@ aya = { workspace = true, optional = true }
 aya-obj = { workspace = true, optional = true }
 aya-log = { workspace = true, optional = true }
 
-# Cross-platform core runtime & HTTP/TLS (shared across Linux, Windows, macOS, Android)
+# Cross-platform core runtime, DNS, HTTP/TLS (shared across Linux, Windows, macOS, Android)
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 boring.workspace = true
 bytes.workspace = true
+futures.workspace = true
+h2.workspace = true
+h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
+h3-quinn.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+ipnet.workspace = true
+lru.workspace = true
+parking_lot.workspace = true
 percent-encoding.workspace = true
+quinn.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+sha2.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-boring.workspace = true
 tracing.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 # Global jemalloc allocator lives in `crates/honk-box/src/main.rs`; `honk-core`
 # retains these feature names as no-ops for build-script compatibility.
@@ -65,28 +79,14 @@ aho-corasick.workspace = true
 chrono.workspace = true
 clap.workspace = true
 dashmap.workspace = true
-futures.workspace = true
-h2.workspace = true
-h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
-h3-quinn.workspace = true
 hkdf.workspace = true
-ipnet.workspace = true
 libc.workspace = true
-lru.workspace = true
 nix.workspace = true
-parking_lot.workspace = true
 pin-project-lite.workspace = true
-quinn.workspace = true
-rand.workspace = true
-regex.workspace = true
 rusqlite.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
-sha2.workspace = true
-socket2.workspace = true
 tracing-subscriber.workspace = true
-uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libsystemd.workspace = true
@@ -135,6 +135,10 @@ honk-router = { workspace = true, features = ["test-support"] }
 # Test utilities
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+
+[target.'cfg(not(unix))'.dev-dependencies]
+chrono.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 aya-ebpf-bindings.workspace = true

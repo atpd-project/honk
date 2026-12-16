@@ -24,6 +24,9 @@ use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::{ConnectionInfo, Router};
 use tokio::net::{TcpStream, UdpSocket};
 
+use crate::dns::fakeip::FakeIpStore;
+use crate::mode::{ModeState, SharedModeState};
+
 /// Optional platform hook resolving a client socket's owning process name.
 pub type ProcessLookupFn = Arc<dyn Fn(SocketAddr, bool) -> Option<String> + Send + Sync>;
 
@@ -36,7 +39,7 @@ pub enum RouteDecision {
 }
 
 /// Unified cross-platform userspace router (`honk-router` + `GroupManager` +
-/// `OutboundRuntimeRegistry`).
+/// `OutboundRuntimeRegistry` + `FakeIpStore` + `SharedModeState`).
 pub struct UserspaceRouter {
     router: Router,
     groups: GroupManager,
@@ -46,6 +49,8 @@ pub struct UserspaceRouter {
     process_lookup: Option<ProcessLookupFn>,
     registry: Arc<ProxyRegistry>,
     runtimes: Arc<OutboundRuntimeRegistry>,
+    fakeip: Option<Arc<FakeIpStore>>,
+    mode: SharedModeState,
     connect_timeout: Duration,
 }
 
@@ -72,6 +77,17 @@ impl UserspaceRouter {
         });
         let registry = Arc::new(ProxyRegistry::default_resolver()?);
         let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg.nodes)?);
+        let fakeip = cfg
+            .dns
+            .fakeip
+            .as_ref()
+            .map(|fakeip_cfg| FakeIpStore::open(fakeip_cfg.clone(), None));
+        let default_mode = cfg.experimental.clash_api.default_mode.as_str();
+        let default_global = cfg.routing.default_outbound.as_str();
+        let mode = Arc::new(parking_lot::RwLock::new(ModeState::new(
+            default_mode,
+            default_global,
+        )));
         Ok(Self {
             router,
             groups,
@@ -81,8 +97,26 @@ impl UserspaceRouter {
             process_lookup,
             registry,
             runtimes,
+            fakeip,
+            mode,
             connect_timeout: Duration::from_millis(cfg.global.connect_timeout_ms.max(1000)),
         })
+    }
+
+    pub fn fakeip_store(&self) -> Option<Arc<FakeIpStore>> {
+        self.fakeip.clone()
+    }
+
+    pub fn mode_state(&self) -> &SharedModeState {
+        &self.mode
+    }
+
+    fn resolve_fakeip_target(&self, target: &TargetAddr) -> Option<TargetAddr> {
+        let TargetAddr::Ip(addr) = target else {
+            return None;
+        };
+        let domain = self.fakeip.as_ref()?.lookup_domain(addr.ip())?;
+        Some(TargetAddr::Domain(domain, addr.port()))
     }
 
     pub fn decide(
@@ -103,6 +137,7 @@ impl UserspaceRouter {
                 trimmed.to_owned()
             }
         });
+        let mode_snapshot = self.mode.read().clone();
         let info = ConnectionInfo {
             domain: domain.map(str::to_owned),
             dst_ip: dst_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
@@ -111,16 +146,25 @@ impl UserspaceRouter {
             src_port: src_addr.port(),
             protocol,
             process_name: normalized_pname,
+            clash_mode: mode_snapshot.mode_id,
             ..Default::default()
         };
         let (action, matched) = self.router.route_action(&info);
-        let target = if matched.is_none()
+        let base_target = if matched.is_none()
             && let Some(ref over) = self.outbound_override
         {
             over.as_str()
         } else {
             action.outbound.as_str()
         };
+        let global_sel = mode_snapshot.global_selection();
+        let selection_resolvable = !global_sel.is_empty()
+            && (global_sel.eq_ignore_ascii_case("direct")
+                || global_sel.eq_ignore_ascii_case("block")
+                || self.nodes.contains_key(global_sel)
+                || self.groups.get_group_policy(global_sel).is_some());
+        let target =
+            mode_snapshot.override_outbound(base_target, action.must, selection_resolvable);
         let probe_domain = if protocol.eq_ignore_ascii_case("udp") {
             ProbeDomain::DataUdp
         } else {
@@ -130,7 +174,7 @@ impl UserspaceRouter {
             Some(IpAddr::V6(_)) => IpVersion::V6,
             _ => IpVersion::V4,
         };
-        self.resolve_outbound_name(target, probe_domain, ipver)
+        self.resolve_outbound_name(&target, probe_domain, ipver)
     }
 
     fn resolve_outbound_name(
@@ -166,6 +210,8 @@ impl InboundRouter for UserspaceRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        let fakeip_target = self.resolve_fakeip_target(target);
+        let effective_target = fakeip_target.as_ref().unwrap_or(target);
         let pname = if self.needs_process_lookup
             && let Some(ref lookup) = self.process_lookup
         {
@@ -173,20 +219,20 @@ impl InboundRouter for UserspaceRouter {
         } else {
             None
         };
-        let (domain, dst_ip) = match target {
+        let (domain, dst_ip) = match effective_target {
             TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
             TargetAddr::Ip(sock) => (None, Some(sock.ip())),
         };
         let node = match self.decide(
             domain,
             dst_ip,
-            target.port(),
+            effective_target.port(),
             meta.src_addr,
             "tcp",
             pname.as_deref(),
         ) {
             RouteDecision::Direct => {
-                let stream = match target {
+                let stream = match effective_target {
                     TargetAddr::Ip(addr) => TcpStream::connect(*addr).await?,
                     TargetAddr::Domain(host, port) => {
                         TcpStream::connect((host.as_str(), *port)).await?
@@ -203,7 +249,7 @@ impl InboundRouter for UserspaceRouter {
             }
             RouteDecision::Node(n) => *n,
         };
-        let (dial_addr, dial_domain): (SocketAddr, Option<&str>) = match target {
+        let (dial_addr, dial_domain): (SocketAddr, Option<&str>) = match effective_target {
             TargetAddr::Ip(sock) => (*sock, None),
             TargetAddr::Domain(host, port) => {
                 let addr = if matches!(
@@ -251,7 +297,9 @@ impl InboundRouter for UserspaceRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>> {
-        let (resolved, domain_opt) = match target {
+        let fakeip_target = self.resolve_fakeip_target(target);
+        let effective_target = fakeip_target.as_ref().unwrap_or(target);
+        let (resolved, domain_opt) = match effective_target {
             TargetAddr::Ip(addr) => (*addr, None),
             TargetAddr::Domain(host, port) => {
                 let addr = tokio::net::lookup_host((host.as_str(), *port))
@@ -305,6 +353,10 @@ impl InboundRouter for UserspaceRouter {
             )
             .await
             .map_err(io::Error::other)
+    }
+
+    fn handle_l3_icmp(&self, packet: &[u8]) -> Option<Vec<u8>> {
+        self.fakeip.as_ref()?.build_icmp_echo_reply(packet)
     }
 }
 
@@ -367,5 +419,35 @@ mod tests {
             ),
             RouteDecision::Direct
         ));
+
+        // Clash Direct mode overrides non-must proxy rules.
+        *router.mode_state().write() = ModeState::new("Direct", "g_proxy");
+        assert!(matches!(
+            router.decide(Some("api.anthropic.com"), None, 443, src, "tcp", None),
+            RouteDecision::Direct
+        ));
+    }
+
+    #[test]
+    fn fakeip_store_resolves_target_cross_platform() {
+        let json = r#"{
+            "dns": {
+                "servers": [
+                    { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/24" }
+                ]
+            },
+            "outbounds": [
+                { "tag": "direct", "type": "direct" }
+            ],
+            "route": { "final": "direct" }
+        }"#;
+        let cfg = Config::from_json_str(json).expect("parse json");
+        let router = UserspaceRouter::from_config(&cfg, None, None).expect("build router");
+        let store = router.fakeip_store().expect("fakeip enabled");
+        let ip = store.allocate("example.org", false).expect("allocate v4");
+        let resolved = router
+            .resolve_fakeip_target(&TargetAddr::Ip(SocketAddr::new(ip, 443)))
+            .expect("reverse lookup");
+        assert!(matches!(resolved, TargetAddr::Domain(d, 443) if d == "example.org"));
     }
 }

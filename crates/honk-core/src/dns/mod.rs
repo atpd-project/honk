@@ -14,7 +14,7 @@
 //! the control plane. It resolves through the same current [`DnsForwarder`]
 //! generation as intercepted and standalone client requests.
 
-#[cfg(feature = "dns-bench")]
+#[cfg(all(unix, feature = "dns-bench"))]
 pub mod bench_support;
 pub mod cache;
 pub(crate) mod ecs;
@@ -27,6 +27,7 @@ pub mod outcome;
 pub mod persist;
 pub mod planner;
 pub mod policy;
+#[cfg(unix)]
 pub(crate) mod projection;
 pub mod query;
 mod resolver;

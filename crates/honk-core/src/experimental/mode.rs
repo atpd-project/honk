@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
+#[cfg(unix)]
 use anyhow::Context;
+#[cfg(unix)]
 type SharedEbpfBackend = Arc<tokio::sync::RwLock<Box<dyn crate::ebpf::EbpfBackend>>>;
 
 /// Shared outbound mode; native targets retain identity rather than display names.
@@ -240,6 +242,7 @@ impl ModeState {
     }
 
     /// The mode-dependent part of the eBPF datapath policy.
+    #[cfg(unix)]
     pub fn direct_offload_mode_bits(&self) -> u32 {
         if self.is_global() {
             let direct = match &self.selection {
@@ -296,7 +299,7 @@ impl ModeState {
 }
 
 /// Apply a request under the command owner's reload lock and config read barrier.
-#[cfg(feature = "native-api")]
+#[cfg(all(unix, feature = "native-api"))]
 pub(crate) async fn apply_mode_request(
     config: &honk_config::Config,
     groups: &std::collections::HashMap<String, String>,
@@ -330,15 +333,17 @@ pub(crate) async fn apply_mode_request(
     })
 }
 
-#[cfg(all(test, feature = "native-api"))]
+#[cfg(all(unix, test, feature = "native-api"))]
 mod request_tests;
 
+#[cfg(unix)]
 #[derive(Clone)]
 pub struct DatapathFlagsHandle {
     inner: Arc<tokio::sync::Mutex<DatapathFlagsInner>>,
     mode_state: SharedModeState,
 }
 
+#[cfg(unix)]
 #[derive(Clone)]
 struct DatapathFlagsState {
     nfqueue_enabled: bool,
@@ -350,6 +355,7 @@ struct DatapathFlagsState {
     quiescence_failed: bool,
 }
 
+#[cfg(unix)]
 impl DatapathFlagsState {
     fn compose(&self, mode: &ModeState) -> u32 {
         let mut flags = mode.direct_offload_mode_bits()
@@ -373,12 +379,14 @@ impl DatapathFlagsState {
     }
 }
 
+#[cfg(unix)]
 enum Persistence {
     None,
     Mode,
     Global,
 }
 
+#[cfg(unix)]
 struct DatapathFlagsInner {
     backend: SharedEbpfBackend,
     mode_state: SharedModeState,
@@ -386,6 +394,7 @@ struct DatapathFlagsInner {
     state: DatapathFlagsState,
 }
 
+#[cfg(unix)]
 impl DatapathFlagsHandle {
     pub fn new(
         backend: SharedEbpfBackend,
@@ -670,12 +679,12 @@ impl DatapathFlagsHandle {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(all(unix, feature = "native-api"))]
 pub(crate) struct DatapathFlagsPublication<'a> {
     inner: tokio::sync::MutexGuard<'a, DatapathFlagsInner>,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(all(unix, feature = "native-api"))]
 impl DatapathFlagsPublication<'_> {
     /// No await or flags/backend acquisition; uses the already-owned publication backend.
     /// Failure leaves the previous mode/source intact. After routing-root commit the
@@ -704,7 +713,7 @@ impl DatapathFlagsPublication<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
 

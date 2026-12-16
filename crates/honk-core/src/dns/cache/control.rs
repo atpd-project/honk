@@ -82,7 +82,7 @@ impl DnsCacheService {
         let mut digest = Sha256::new();
         digest.update(self.identity_nonce.as_bytes());
         digest.update(revision.to_be_bytes());
-        crate::configuration::encode_digest(&digest.finalize())
+        crate::digest::encode_digest(&digest.finalize())
     }
 
     #[cfg(test)]

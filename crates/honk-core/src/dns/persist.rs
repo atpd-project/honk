@@ -410,5 +410,5 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

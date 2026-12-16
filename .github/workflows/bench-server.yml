@@ -294,6 +294,14 @@ jobs:
           .\target\${{ inputs.build_profile || 'release-perf' }}\honk.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Run Windows real Wintun (--tun) E2E
+        shell: pwsh
+        run: |
+          $binDir = ".\target\${{ inputs.build_profile || 'release-perf' }}"
+          Copy-Item "$env:HONK_WINTUN_DLL" "$binDir\wintun.dll" -Force
+          python ci/windows-tun-e2e.py "$binDir\honk.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Download prebuilt sing-box.exe and concord.exe
         shell: pwsh
         env:

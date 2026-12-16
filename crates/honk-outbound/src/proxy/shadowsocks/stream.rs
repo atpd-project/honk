@@ -11,13 +11,17 @@ use std::task::{Context, Poll};
 
 use crate::proxy::AsyncReadWrite;
 use crate::transport_quality::tcp::TcpPressure;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
+#[cfg(test)]
+use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
+#[cfg(test)]
+use super::seal_chunks_into;
 use super::{
     AeadCipher, CHUNK_MAX_LEN, CipherConf, RELAY_BATCH, decrypt_chunks_in_place, hkdf_sha1_derive,
-    seal_chunks_append, seal_chunks_into,
+    seal_chunks_append,
 };
 use crate::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
@@ -251,17 +255,6 @@ impl<T: SsTransport> SsStream<T> {
             self.pressure.observe(socket);
         }
     }
-
-    #[cfg_attr(windows, allow(dead_code))]
-    fn fail_read(&mut self, has_progress: bool, err: io::Error) -> Poll<io::Result<()>> {
-        self.recv_failed = true;
-        if has_progress {
-            self.pending_error = Some(err);
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Ready(Err(err))
-        }
-    }
 }
 
 impl<T: SsTransport> std::fmt::Debug for SsStream<T> {
@@ -318,140 +311,6 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             }
         }
 
-        #[cfg(not(windows))]
-        if self.is_2022
-            && self.plain_start == self.plain_end
-            && self.carry == 0
-            && self.recv_pending_len.is_none()
-            && out.remaining() >= 0xFFFF + self.tag_len()
-        {
-            // Zero-copy direct-decrypt fast path for SS-2022 on Unix (mirrors
-            // sing-shadowsocks Reader): read the 18-byte length chunk into a
-            // stack buffer, then read the exact payload+tag directly into the
-            // caller's buffer and decrypt in place — zero `copy_within`, zero
-            // carry save/restore, coalescing consecutive bulk chunks into `out`.
-            let this = self.as_mut().get_mut();
-            let tag_len = this.tag_len();
-            let len_field = 2 + tag_len;
-            let start_filled = out.filled().len();
-            loop {
-                let mut len_buf = [0u8; 18];
-                let mut len_filled = 0usize;
-                while len_filled < len_field {
-                    let read_half = this.read_half.as_mut().expect("prologue completed");
-                    let mut rb = ReadBuf::new(&mut len_buf[len_filled..len_field]);
-                    match Pin::new(read_half).poll_read(cx, &mut rb) {
-                        Poll::Ready(Ok(())) => {
-                            let n = rb.filled().len();
-                            if n == 0 {
-                                if len_filled > 0 {
-                                    let err = io::Error::new(
-                                        io::ErrorKind::UnexpectedEof,
-                                        "ss stream closed mid-chunk",
-                                    );
-                                    return this.fail_read(out.filled().len() > start_filled, err);
-                                }
-                                return Poll::Ready(Ok(()));
-                            }
-                            len_filled += n;
-                        }
-                        Poll::Ready(Err(e)) => {
-                            return this.fail_read(out.filled().len() > start_filled, e);
-                        }
-                        Poll::Pending => {
-                            if len_filled > 0 {
-                                this.ensure_recv_buf(len_filled);
-                                this.recv_buf[..len_filled].copy_from_slice(&len_buf[..len_filled]);
-                                this.carry = len_filled;
-                            }
-                            return if out.filled().len() > start_filled {
-                                Poll::Ready(Ok(()))
-                            } else {
-                                Poll::Pending
-                            };
-                        }
-                    }
-                }
-                let cipher = this.recv_cipher.as_ref().expect("prologue completed");
-                if let Err(e) = cipher.open_in_place(&this.recv_nonce, &mut len_buf[..len_field]) {
-                    let err = io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        crate::proxy::NodeFailure(anyhow::anyhow!(
-                            "decrypt length failed: {:?}",
-                            e
-                        )),
-                    );
-                    return this.fail_read(out.filled().len() > start_filled, err);
-                }
-                super::increment_nonce(&mut this.recv_nonce);
-                let len = u16::from_be_bytes([len_buf[0], len_buf[1]]) as usize;
-                let need = len + tag_len;
-
-                let dst = out.initialize_unfilled();
-                let mut filled = 0usize;
-                while filled < need {
-                    let read_half = this.read_half.as_mut().expect("prologue completed");
-                    let mut rb = ReadBuf::new(&mut dst[filled..need]);
-                    match Pin::new(read_half).poll_read(cx, &mut rb) {
-                        Poll::Ready(Ok(())) => {
-                            let n = rb.filled().len();
-                            if n == 0 {
-                                let err = io::Error::new(
-                                    io::ErrorKind::UnexpectedEof,
-                                    "ss stream closed mid-chunk",
-                                );
-                                return this.fail_read(out.filled().len() > start_filled, err);
-                            }
-                            filled += n;
-                        }
-                        Poll::Ready(Err(e)) => {
-                            return this.fail_read(out.filled().len() > start_filled, e);
-                        }
-                        Poll::Pending => {
-                            // Hand off to the staging path using the exact
-                            // `decrypt_chunks_in_place` invariant: `recv_buf`
-                            // holds the 18-byte length prefix followed by the
-                            // partial payload bytes, with `recv_pending_len`
-                            // recording the already-decrypted payload length.
-                            let carry = len_field + filled;
-                            this.ensure_recv_buf(carry);
-                            this.recv_buf[..len_field].copy_from_slice(&len_buf[..len_field]);
-                            if filled > 0 {
-                                this.recv_buf[len_field..carry].copy_from_slice(&dst[..filled]);
-                            }
-                            this.recv_pending_len = Some(len as u16);
-                            this.carry = carry;
-                            return if out.filled().len() > start_filled {
-                                Poll::Ready(Ok(()))
-                            } else {
-                                Poll::Pending
-                            };
-                        }
-                    }
-                }
-                let cipher = this.recv_cipher.as_ref().expect("prologue completed");
-                if let Err(e) = cipher.open_in_place(&this.recv_nonce, &mut dst[..need]) {
-                    let err = io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        crate::proxy::NodeFailure(anyhow::anyhow!(
-                            "decrypt payload failed: {:?}",
-                            e
-                        )),
-                    );
-                    return this.fail_read(out.filled().len() > start_filled, err);
-                }
-                super::increment_nonce(&mut this.recv_nonce);
-                this.peer_authenticated = true;
-                this.observe_pressure();
-                if len > 0 {
-                    out.advance(len);
-                    if len < BULK_COALESCE_MIN || out.remaining() < 0xFFFF + tag_len {
-                        return Poll::Ready(Ok(()));
-                    }
-                }
-            }
-        }
-
         if self.plain_start == self.plain_end && self.carry < out.remaining() {
             // Fast path (steady state): prepend any carried tail and read
             // batches straight into the caller's buffer, decrypting in place
@@ -469,6 +328,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             if rest > 0 {
                 dst[..rest].copy_from_slice(&this.recv_buf[..rest]);
             }
+            let mut carry_dirty = false;
             loop {
                 let n = {
                     let read_half = this.read_half.as_mut().expect("prologue completed");
@@ -486,6 +346,13 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                         Poll::Pending => {
                             if total_plain > 0 {
                                 break;
+                            }
+                            if carry_dirty {
+                                if rest > 0 {
+                                    this.ensure_recv_buf(rest);
+                                    this.recv_buf[..rest].copy_from_slice(&dst[..rest]);
+                                }
+                                this.carry = rest;
                             }
                             return Poll::Pending;
                         }
@@ -530,12 +397,23 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                         return Poll::Ready(Err(err));
                     }
                 };
+                carry_dirty = true;
                 total_plain += out_len;
                 rest = next_rest;
-                if out_len == 0
-                    || out_len < BULK_COALESCE_MIN
-                    || dst.len() - (total_plain + rest) < min_full_chunk
-                {
+                let room = dst.len() - (total_plain + rest);
+                if out_len == 0 {
+                    // Keep reading straight into `dst` when a large SS-2022
+                    // chunk spans multiple socket reads and fits in `dst`.
+                    let need_wire = match this.recv_pending_len {
+                        Some(pending) => pending as usize + 2 + 2 * tag_len,
+                        None => min_full_chunk,
+                    };
+                    if room == 0 || dst.len() - total_plain < need_wire {
+                        break;
+                    }
+                    continue;
+                }
+                if out_len < BULK_COALESCE_MIN || room < min_full_chunk {
                     break;
                 }
             }
@@ -930,6 +808,7 @@ impl Ss2022Prologue {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn write_all_sealed<W: AsyncWrite + Unpin + ?Sized>(
     inner: &mut W,
     cipher: &AeadCipher,

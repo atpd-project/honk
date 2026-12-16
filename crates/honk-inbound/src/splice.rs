@@ -15,9 +15,10 @@ use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
-const PIPE_SIZE: usize = 512 * 1024;
+const PIPE_SIZE: usize = 256 * 1024;
 const DEFAULT_PIPE_SIZE: usize = 64 * 1024;
 const PIPE_POOL_MAX: usize = 16;
+const MAX_COPY_BYTES_PER_YIELD: usize = 1024 * 1024;
 
 static PIPE_POOL: Mutex<Vec<Pipe>> = Mutex::new(Vec::new());
 
@@ -110,9 +111,14 @@ async fn pump_lazy(
         None => (None, 0),
     };
 
+    let mut copied = 0usize;
     let res: io::Result<()> = async {
         loop {
             if staged == 0 {
+                if copied >= MAX_COPY_BYTES_PER_YIELD {
+                    copied = 0;
+                    tokio::task::yield_now().await;
+                }
                 let pipe = match pipe_opt.as_ref() {
                     Some(p) => p,
                     None => {
@@ -152,6 +158,7 @@ async fn pump_lazy(
                 }) {
                     Ok(n) => {
                         staged -= n;
+                        copied += n;
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         dst.writable().await?;

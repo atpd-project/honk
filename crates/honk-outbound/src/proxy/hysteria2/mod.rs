@@ -248,6 +248,38 @@ struct Hy2TcpStream {
     response: Vec<u8>,
     body_offset: Option<usize>,
     observer: Option<crate::runtime::flow_observation::FlowObserver>,
+    #[cfg(windows)]
+    read_defer: ReadDefer,
+}
+
+/// Defers a read once after a small one. Each relay read becomes one
+/// loopback `send`, which is expensive on Windows; yielding past the I/O
+/// driver first lets the QUIC endpoint queue more packets per read.
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+struct ReadDefer {
+    last_read: usize,
+    deferred: bool,
+}
+
+#[cfg(any(windows, test))]
+impl ReadDefer {
+    const SMALL_READ: usize = 16 * 1024;
+
+    fn should_defer(&mut self) -> bool {
+        let defer = !self.deferred && self.last_read < Self::SMALL_READ;
+        self.deferred = defer;
+        defer
+    }
+
+    fn record(&mut self, n: usize) {
+        self.last_read = n;
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn is_tcp_stream(stream: &dyn super::AsyncReadWrite) -> bool {
+    stream.as_any().is::<Hy2TcpStream>()
 }
 
 impl Hy2TcpStream {
@@ -258,6 +290,8 @@ impl Hy2TcpStream {
             response: Vec::new(),
             body_offset: None,
             observer: crate::runtime::flow_observation::current(),
+            #[cfg(windows)]
+            read_defer: ReadDefer::default(),
         }
     }
 
@@ -346,6 +380,22 @@ impl AsyncRead for Hy2TcpStream {
                     return Poll::Ready(Ok(()));
                 }
                 self.response.clear();
+                #[cfg(windows)]
+                {
+                    if self.read_defer.should_defer() {
+                        // `yield_now` re-wakes only after the I/O driver runs.
+                        let mut yield_now = std::pin::pin!(tokio::task::yield_now());
+                        let _ = std::future::Future::poll(yield_now.as_mut(), cx);
+                        return Poll::Pending;
+                    }
+                    let before = output.filled().len();
+                    let res = AsyncRead::poll_read(Pin::new(&mut self.inner), cx, output);
+                    if res.is_ready() {
+                        self.read_defer.record(output.filled().len() - before);
+                    }
+                    return res;
+                }
+                #[cfg(not(windows))]
                 return AsyncRead::poll_read(Pin::new(&mut self.inner), cx, output);
             }
             if let Some(header_end) = self.parse_response()? {
@@ -774,6 +824,15 @@ impl Hysteria2Handler {
         let quic = quic.with_max_udp_payload_size(mtu);
         let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
         let quic = match (obfs_mode, hop) {
+            #[cfg(windows)]
+            (None, None) if !dialer.has_custom_socket_options() => {
+                quic.with_endpoint_factory(move |ipv6| {
+                    crate::quic::on_quic_thread(|runtime| {
+                        crate::quic::client_endpoint_with_runtime(ipv6, mtu, runtime)
+                    })
+                })
+            }
+            #[cfg(not(windows))]
             (None, None) if !dialer.has_custom_socket_options() => quic,
             (None, None) => quic.with_endpoint_factory(move |ipv6| dialer.quic_endpoint(ipv6, mtu)),
             (obfs, hop) => {

@@ -29,6 +29,56 @@ RUN echo "Building sing-box ${SINGBOX_REF} (${SINGBOX_COMMIT})" \
         -o /out/sing-box ./cmd/sing-box \
     && printf '%s\n' "${SINGBOX_REF}-${rev}" > /out/singbox.rev
 
+FROM docker.io/library/alpine:3.24 AS concord-builder
+ARG RUST_STABLE=1.100.0
+ARG CONCORD_REPO=https://github.com/concord-net/concord.git
+ARG CONCORD_REF=main
+ARG CONCORD_COMMIT=""
+RUN apk add --no-cache \
+    bash binutils build-base ca-certificates clang-dev cmake curl git llvm-dev llvm-libunwind-static perl pkgconfig
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    LIBCLANG_PATH=/usr/lib \
+    RUSTC_WRAPPER=/usr/local/bin/musl-host-rustc \
+    CARGO_TERM_COLOR=never \
+    CARGO_INCREMENTAL=0 \
+    PATH="/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+        "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-musl/rustup-init" \
+        -o /tmp/rustup-init \
+    && chmod +x /tmp/rustup-init \
+    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_STABLE}" \
+    && rm -f /tmp/rustup-init \
+    && printf '%s\n' \
+        '#!/bin/sh' \
+        'rustc=$1' \
+        'shift' \
+        'has_target=0' \
+        'has_crate=0' \
+        'for arg in "$@"; do' \
+        '    case "$arg" in' \
+        '        --target|--target=*) has_target=1 ;;' \
+        '        --crate-name) has_crate=1 ;;' \
+        '    esac' \
+        'done' \
+        'if [ "$has_crate" = 1 ] && [ "$has_target" = 0 ]; then' \
+        '    exec "$rustc" "$@" -C target-feature=-crt-static' \
+        'fi' \
+        'exec "$rustc" "$@"' \
+        > /usr/local/bin/musl-host-rustc \
+    && chmod 0755 /usr/local/bin/musl-host-rustc
+RUN echo "Building concord ${CONCORD_REF} (${CONCORD_COMMIT})" \
+    && git clone --depth 1 --branch "${CONCORD_REF}" "${CONCORD_REPO}" /src/concord \
+    && cd /src/concord \
+    && rev="$(git rev-parse --short HEAD)" \
+    && cargo build --release --locked --target x86_64-unknown-linux-musl -p concord-desktop --bin concord --features jemalloc \
+    && mkdir -p /out \
+    && cp target/x86_64-unknown-linux-musl/release/concord /out/concord \
+    && strip /out/concord || true \
+    && chmod 0755 /out/concord \
+    && printf '%s\n' "${CONCORD_REF}-${rev}" > /out/concord.rev
+
 FROM ubuntu:24.04 AS tools-fetcher
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ARG BPFTOOL_VERSION=7.5.0
@@ -141,6 +191,8 @@ COPY --from=tools-fetcher /out/shoes /opt/bench/bin/shoes
 COPY --from=tools-fetcher /out/meow /opt/bench/bin/meow
 COPY --from=singbox-builder /out/sing-box /opt/bench/bin/sing-box
 COPY --from=singbox-builder /out/singbox.rev /opt/bench/singbox.rev
+COPY --from=concord-builder /out/concord /opt/bench/bin/concord
+COPY --from=concord-builder /out/concord.rev /opt/bench/concord.rev
 
 RUN python3 - <<'PY'
 import hashlib, json, subprocess
@@ -163,6 +215,10 @@ manifest = {
         "rev": Path("/opt/bench/singbox.rev").read_text().strip(),
         "version": cmd(["/opt/bench/bin/sing-box", "version"]),
         "sha256": sha256("/opt/bench/bin/sing-box"),
+    },
+    "concord": {
+        "rev": Path("/opt/bench/concord.rev").read_text().strip(),
+        "sha256": sha256("/opt/bench/bin/concord"),
     },
 }
 Path("/opt/bench/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

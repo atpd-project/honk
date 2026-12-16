@@ -7,7 +7,6 @@ use std::sync::Arc;
 use honk_config::inbound::InboundConfig;
 use sha2::{Digest as _, Sha224};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -35,7 +34,7 @@ pub async fn spawn(
     let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
-    let listener = TcpListener::bind(listen).await?;
+    let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
     Ok(tokio::spawn(async move {
         loop {
@@ -110,7 +109,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn handle_client<S>(
-    mut stream: S,
+    stream: S,
     peer: SocketAddr,
     user_hashes: &[(String, [u8; 56])],
     inbound_name: &str,
@@ -120,8 +119,9 @@ async fn handle_client<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let mut reader = crate::HeadBuf::new(stream);
     let mut hash_buf = [0u8; 56];
-    stream.read_exact(&mut hash_buf).await?;
+    reader.read_exact(&mut hash_buf).await?;
     let Some((user_name, _)) = user_hashes
         .iter()
         .find(|(_, expected)| constant_time_eq(&hash_buf, expected))
@@ -134,7 +134,7 @@ where
     debug!(inbound = inbound_name, user = %user_name, %peer, "trojan user authenticated");
 
     let mut crlf = [0u8; 2];
-    stream.read_exact(&mut crlf).await?;
+    reader.read_exact(&mut crlf).await?;
     if crlf != *b"\r\n" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -143,9 +143,9 @@ where
     }
 
     let mut cmd = [0u8; 1];
-    stream.read_exact(&mut cmd).await?;
-    let target = read_socks_addr(&mut stream).await?;
-    stream.read_exact(&mut crlf).await?;
+    reader.read_exact(&mut cmd).await?;
+    let target = read_socks_addr(&mut reader).await?;
+    reader.read_exact(&mut crlf).await?;
     if crlf != *b"\r\n" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -166,13 +166,18 @@ where
             crate::mux::serve_mux_session(stream, meta, router).await
         }
         CMD_CONNECT => {
-            let upstream = router.open_tcp(&meta, &target).await?;
+            let mut upstream = router.open_tcp(&meta, &target).await?;
+            let (stream, head_buf, pos, len) = reader.into_parts();
+            if pos < len {
+                upstream.write_all(&head_buf[pos..len]).await?;
+            }
             relay_bidirectional(stream, upstream, inbound_name).await;
             Ok(())
         }
         CMD_UDP_ASSOCIATE => {
             let udp = router.open_udp(&meta, &target).await?;
-            let (mut reader, mut writer) = tokio::io::split(stream);
+            reader.finish_head();
+            let (mut reader, mut writer) = tokio::io::split(reader);
             let udp_recv = Arc::clone(&udp);
             let reply_task = tokio::spawn(async move {
                 let mut buf = vec![0u8; 65535];

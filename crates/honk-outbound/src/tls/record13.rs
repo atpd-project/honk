@@ -63,15 +63,39 @@ const SEND_BATCH_PLAIN: usize = 128 * 1024;
 const SEND_BUF_CAP: usize =
     256 * 1024 + (256 * 1024 / TLS_RECORD_MAX_PLAIN + 2) * TLS_RECORD_OVERHEAD;
 const RECV_BUF_INIT: usize = 8 * 1024;
-const RECV_BUF_BULK: usize = 64 * 1024 + 4096;
+const RECV_BUF_BULK: usize = 256 * 1024 + 4096;
 
 /// Rekey TX proactively well before the RFC 8446 AEAD record limit.
 const TX_REKEY_RECORD_LIMIT: u64 = 1u64 << 23;
 
+#[derive(Clone, Copy)]
+pub(super) struct SecretBuf {
+    bytes: [u8; 48],
+    len: u8,
+}
+
+impl Default for SecretBuf {
+    fn default() -> Self {
+        Self {
+            bytes: [0u8; 48],
+            len: 0,
+        }
+    }
+}
+
+impl std::ops::Deref for SecretBuf {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Tls13Secrets {
-    client_traffic_secret_0: Option<Vec<u8>>,
-    server_traffic_secret_0: Option<Vec<u8>>,
+    client_traffic_secret_0: Option<SecretBuf>,
+    server_traffic_secret_0: Option<SecretBuf>,
 }
 
 static TLS13_SECRETS_INDEX: LazyLock<Index<Ssl, Mutex<Tls13Secrets>>> =
@@ -110,16 +134,20 @@ pub fn capture_tls13_keylog(ssl: &SslRef, line: &str) {
     }
 }
 
-fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+fn decode_hex(hex: &str) -> Option<SecretBuf> {
     let bytes = hex.as_bytes();
-    if !bytes.len().is_multiple_of(2) {
+    let out_len = bytes.len() / 2;
+    if !bytes.len().is_multiple_of(2) || out_len > 48 {
         return None;
     }
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.as_chunks::<2>().0 {
+    let mut out = SecretBuf {
+        bytes: [0u8; 48],
+        len: out_len as u8,
+    };
+    for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
-        out.push((hi << 4) | lo);
+        out.bytes[i] = (hi << 4) | lo;
     }
     Some(out)
 }
@@ -219,9 +247,13 @@ impl Tls13Cipher {
         Ok((ctx, iv))
     }
 
-    fn next_traffic_secret(self, secret: &[u8]) -> io::Result<Vec<u8>> {
-        let mut next = vec![0u8; self.secret_len()];
-        self.hkdf_expand_label(secret, b"traffic upd", &mut next)?;
+    fn next_traffic_secret(self, secret: &[u8]) -> io::Result<SecretBuf> {
+        let len = self.secret_len();
+        let mut next = SecretBuf {
+            bytes: [0u8; 48],
+            len: len as u8,
+        };
+        self.hkdf_expand_label(secret, b"traffic upd", &mut next.bytes[..len])?;
         Ok(next)
     }
 }
@@ -592,11 +624,11 @@ impl<S> TicketSink<S> {
 pub struct Tls13RecordStream<S> {
     inner: S,
     cipher: Tls13Cipher,
-    tx_secret: Vec<u8>,
+    tx_secret: SecretBuf,
     tx_aead: AeadCtx,
     tx_iv: [u8; 12],
     tx_seq: u64,
-    rx_secret: Vec<u8>,
+    rx_secret: SecretBuf,
     rx_aead: AeadCtx,
     rx_iv: [u8; 12],
     rx_seq: u64,
@@ -632,8 +664,8 @@ impl<S> Tls13RecordStream<S> {
     fn new(
         inner: S,
         cipher: Tls13Cipher,
-        tx_secret: Vec<u8>,
-        rx_secret: Vec<u8>,
+        tx_secret: SecretBuf,
+        rx_secret: SecretBuf,
     ) -> io::Result<Self> {
         let (tx_aead, tx_iv) = cipher.derive_traffic_keys(&tx_secret)?;
         let (rx_aead, rx_iv) = cipher.derive_traffic_keys(&rx_secret)?;
@@ -1582,8 +1614,8 @@ fn promote_tls13_stream<S>(
             .ex_data(*TLS13_SECRETS_INDEX)
             .and_then(|slot| slot.lock().ok())
             .and_then(|s| {
-                let c = s.client_traffic_secret_0.clone()?;
-                let sv = s.server_traffic_secret_0.clone()?;
+                let c = s.client_traffic_secret_0?;
+                let sv = s.server_traffic_secret_0?;
                 if is_server {
                     Some((sv, c))
                 } else {

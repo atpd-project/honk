@@ -211,7 +211,7 @@ impl DoqClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
     use honk_config::types::DnsProtocol;

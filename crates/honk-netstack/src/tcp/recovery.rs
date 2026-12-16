@@ -163,6 +163,8 @@ impl Tcb {
         if !self.snd_una.gt(fin) {
             return;
         }
+        state.fin_acked = true;
+        wakes.add(state.wake_writer());
         match self.state {
             State::FinWait1 => {
                 self.state = State::FinWait2;

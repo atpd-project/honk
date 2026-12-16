@@ -2070,7 +2070,6 @@ dependencies = [
  "futures-util",
  "libc",
  "parking_lot 0.13.0",
- "ring",
  "socket2",
  "thiserror 2.0.21",
  "tokio",

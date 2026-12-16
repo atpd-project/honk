@@ -161,17 +161,6 @@ pub(crate) async fn maybe_tls_wrap(
     tcp: Option<TcpStream>,
     connect_timeout: std::time::Duration,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    if node
-        .transport()
-        .is_some_and(|transport| transport.transport == "quic")
-    {
-        anyhow::ensure!(
-            tcp.is_none(),
-            "node '{}': QUIC transport cannot reuse a supplied TCP stream",
-            node.name
-        );
-        return connect_quic_stream(node, connect_timeout).await;
-    }
     maybe_tls_wrap_with_alpn(node, tcp, connect_timeout)
         .await
         .map(|(stream, _)| stream)
@@ -182,6 +171,17 @@ pub(crate) async fn maybe_tls_wrap_with_alpn(
     tcp: Option<TcpStream>,
     connect_timeout: std::time::Duration,
 ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<Vec<u8>>)> {
+    if node
+        .transport()
+        .is_some_and(|transport| transport.transport == "quic")
+    {
+        anyhow::ensure!(
+            tcp.is_none(),
+            "node '{}': QUIC transport cannot reuse a supplied TCP stream",
+            node.name
+        );
+        return Ok((connect_quic_stream(node, connect_timeout).await?, None));
+    }
     match maybe_tls_wrap_fast(node, tcp, connect_timeout).await? {
         (MaybeFastTls::Fast(stream), alpn) => Ok((Box::new(stream), alpn)),
         (MaybeFastTls::Tls(stream), alpn) => {

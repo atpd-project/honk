@@ -205,6 +205,7 @@ pub(super) fn encode_capsule(capsule_type: u64, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Encode an RFC 9484 §5 `DATAGRAM` capsule carrying a raw IP packet (`Context ID = 0`).
+#[cfg(all(test, feature = "tailscale"))]
 pub(super) fn encode_datagram_capsule(packet: &[u8]) -> Vec<u8> {
     encode_datagram_capsule_with_context_id(packet, true)
 }

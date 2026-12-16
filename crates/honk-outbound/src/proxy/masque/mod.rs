@@ -262,6 +262,7 @@ mod live {
             let static_mode =
                 !configured_ips.is_empty() && cfg.address_mode.as_deref() == Some("static");
             let skip_wait = (cfg.warp || static_mode) && !configured_ips.is_empty();
+            let ignore_assigned = (cfg.warp || static_mode) && !configured_ips.is_empty();
             let deadline = if skip_wait {
                 tokio::time::Instant::now()
             } else if configured_ips.is_empty() {
@@ -321,17 +322,16 @@ mod live {
             let driver_closed = Arc::clone(&closed);
             let driver_notify = Arc::clone(&shutdown_notify);
 
-            let ignore_assigned = (cfg.warp || static_mode) && !local_ips.read().is_empty();
+            let assignable_local_ips = (!ignore_assigned).then(|| Arc::clone(&driver_ips));
             let driver_handle = crate::runtime::spawn_owned(async move {
                 Self::run_loop(
                     transport,
                     &mut sink_rx,
                     driver_ns,
-                    driver_ips,
+                    assignable_local_ips,
                     driver_routes,
                     driver_closed,
                     driver_notify,
-                    ignore_assigned,
                 )
                 .await;
             });
@@ -349,11 +349,10 @@ mod live {
             mut transport: MasqueTransport,
             sink_rx: &mut mpsc::Receiver<Vec<u8>>,
             netstack: Arc<ShardedNetstack>,
-            local_ips: Arc<RwLock<Vec<IpAddr>>>,
+            assignable_local_ips: Option<Arc<RwLock<Vec<IpAddr>>>>,
             routes: Arc<RwLock<Vec<AddressRange>>>,
             closed: Arc<AtomicBool>,
             shutdown_notify: Arc<Notify>,
-            ignore_assigned_addresses: bool,
         ) {
             loop {
                 tokio::select! {
@@ -375,7 +374,7 @@ mod live {
                                 }
                             }
                             SessionEvent::AssignedAddresses(addrs) => {
-                                if !ignore_assigned_addresses {
+                                if let Some(local_ips) = assignable_local_ips.as_ref() {
                                     let updated: Vec<IpAddr> = addrs
                                         .into_iter()
                                         .filter(|a| !a.ip.is_unspecified())

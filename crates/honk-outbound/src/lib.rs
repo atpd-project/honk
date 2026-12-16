@@ -24,6 +24,7 @@ mod shared_error;
 #[cfg(test)]
 mod test_support;
 pub mod tls;
+pub mod transport;
 pub mod transport_quality;
 pub(crate) mod tx_pipeline;
 pub mod urltest;

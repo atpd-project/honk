@@ -2001,6 +2001,7 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-inbound",
+ "honk-netstack",
  "honk-outbound",
  "honk-tailscale",
  "ipnet",
@@ -2064,9 +2065,12 @@ dependencies = [
 name = "honk-netstack"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "futures-util",
  "libc",
+ "parking_lot 0.13.0",
  "socket2",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -2187,6 +2191,7 @@ dependencies = [
  "crypto_box",
  "gotatun",
  "h2",
+ "honk-netstack",
  "http",
  "ipnet",
  "parking_lot 0.13.0",

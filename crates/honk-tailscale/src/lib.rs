@@ -8,7 +8,7 @@ pub mod disco;
 pub mod engine;
 pub mod filter;
 pub mod keys;
-pub mod netstack;
+pub use honk_netstack::sharded as netstack;
 mod tls;
 pub mod transport;
 pub mod wg;

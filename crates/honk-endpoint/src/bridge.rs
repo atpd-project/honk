@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use honk_inbound::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
-use honk_outbound::proxy::PacketTransport;
-use honk_tailscale::netstack::wire::{ipv4_header_checksum, l4_checksum};
-use honk_tailscale::netstack::{
+use honk_netstack::sharded::wire::{ipv4_header_checksum, l4_checksum};
+use honk_netstack::sharded::{
     InboundTcpConn, InboundUdpPacket, L3PacketSink, NetstackError, NetstackUdpSocket,
     ShardedNetstack,
 };
+use honk_outbound::proxy::PacketTransport;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;

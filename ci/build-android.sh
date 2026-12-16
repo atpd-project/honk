@@ -73,7 +73,7 @@ cargo build --locked --release -p honk-core \
   --features "$features" \
   --target "$target"
 
-if command -v cargo-clippy >/dev/null 2>&1 || cargo clippy --version >/dev/null 2>&1; then
+if [[ "${HONK_ANDROID_SKIP_CLIPPY:-0}" != "1" ]] && { command -v cargo-clippy >/dev/null 2>&1 || cargo clippy --version >/dev/null 2>&1; }; then
   cargo clippy --locked -p honk-core \
     --no-default-features \
     --features "$features" \

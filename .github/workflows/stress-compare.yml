@@ -1,4 +1,4 @@
-name: "Bench: Soft-Router Compare (honk vs sing-box)"
+name: "Bench: Soft-Router Compare (honk vs sing-box / concord)"
 
 on:
   workflow_dispatch:
@@ -82,7 +82,7 @@ concurrency:
 
 jobs:
   stress-compare:
-    name: honk vs sing-box stress comparison
+    name: honk vs sing-box / concord stress comparison
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     container:
@@ -217,7 +217,7 @@ jobs:
             cargo build --profile "$profile" -p honk-core --bin honk-core \
               --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
             cargo build --profile "$profile" -p honk-wintun --bin honk
-            cp "target/$profile/honk-core" target/release/honk-core
+            [ "$profile" = "release" ] || cp "target/$profile/honk-core" target/release/honk-core
             cp "target/$profile/honk" target/release/honk-server
           fi
 
@@ -248,6 +248,10 @@ jobs:
               shoes_flags="$shoes_flags --server-compare-only"
             fi
           fi
+          concord_flags=""
+          if [[ -x /opt/bench/bin/concord ]]; then
+            concord_flags="--concord-bin /opt/bench/bin/concord"
+          fi
           proto_flags=()
           if [[ -n "$BENCH_PROTOCOLS" ]]; then
             proto_flags=(--protocols "$BENCH_PROTOCOLS")
@@ -262,6 +266,7 @@ jobs:
             --max-conns "${{ inputs.max_conns }}" \
             $gvisor_flag \
             $shoes_flags \
+            $concord_flags \
             "${proto_flags[@]}"
           cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
 

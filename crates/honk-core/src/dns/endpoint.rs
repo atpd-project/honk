@@ -524,6 +524,7 @@ mod tests {
         assert_eq!(qtypes, [1, 28]);
         assert_ne!(peers[0], peers[1]);
         assert_eq!(budget.available_sockets(), 0);
+        #[cfg(unix)]
         for peer in &peers {
             let error = UdpSocket::bind(*peer).await.unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);

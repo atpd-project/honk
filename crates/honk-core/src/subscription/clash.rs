@@ -837,7 +837,8 @@ fn apply_shadowsocks_plugin(
     let lower_plugin = plugin.trim().to_ascii_lowercase();
     let is_obfs = matches!(lower_plugin.as_str(), "obfs" | "obfs-local" | "simple-obfs");
     let is_shadow_tls = matches!(lower_plugin.as_str(), "shadow-tls" | "shadowtls");
-    if !is_obfs && !is_shadow_tls {
+    let is_v2ray = lower_plugin == "v2ray-plugin";
+    if !is_obfs && !is_shadow_tls && !is_v2ray {
         return Err("proxy plugins are unsupported");
     }
     config.plugin = Some(plugin);
@@ -847,16 +848,96 @@ fn apply_shadowsocks_plugin(
         Some(serde_yaml::Value::Mapping(opts)) if is_shadow_tls => {
             Some(clash_shadow_tls_mapping_to_opts(opts)?)
         }
+        Some(serde_yaml::Value::Mapping(opts)) if is_v2ray => {
+            Some(clash_v2ray_plugin_mapping_to_opts(opts)?)
+        }
         Some(serde_yaml::Value::Mapping(opts)) => Some(clash_simple_obfs_mapping_to_opts(opts)?),
         Some(_) => return Err("plugin-opts must be a string or mapping"),
     };
     match config.resolve_plugin() {
-        Ok(ShadowsocksPlugin::SimpleObfs(_) | ShadowsocksPlugin::ShadowTls(_)) => Ok(()),
+        Ok(
+            ShadowsocksPlugin::SimpleObfs(_)
+            | ShadowsocksPlugin::ShadowTls(_)
+            | ShadowsocksPlugin::V2Ray(_),
+        ) => Ok(()),
         Ok(ShadowsocksPlugin::None | ShadowsocksPlugin::Unsupported) => {
             Err("proxy plugins are unsupported")
         }
         Err(reason) => Err(reason),
     }
+}
+
+fn clash_v2ray_plugin_mapping_to_opts(opts: &Mapping) -> Result<String, &'static str> {
+    let mut parts = Vec::new();
+    for (key, value) in opts {
+        let key = key.as_str().ok_or("plugin-opts key must be a string")?;
+        if matches!(value, serde_yaml::Value::Null) {
+            continue;
+        }
+        match key.trim().to_ascii_lowercase().as_str() {
+            "mode" => {
+                let text = yaml_text(value)?.ok_or("v2ray-plugin mode must be a string")?;
+                parts.push(format!("mode={}", text.trim()));
+            }
+            "host" => {
+                if let Some(text) = yaml_text(value)?
+                    && !text.trim().is_empty()
+                {
+                    parts.push(format!("host={}", text.trim()));
+                }
+            }
+            "path" => {
+                if let Some(text) = yaml_text(value)?
+                    && !text.trim().is_empty()
+                {
+                    parts.push(format!("path={}", text.trim()));
+                }
+            }
+            "tls" => {
+                let enabled = match value {
+                    serde_yaml::Value::Bool(b) => *b,
+                    _ => {
+                        let text = yaml_text(value)?.ok_or("v2ray-plugin tls must be a boolean")?;
+                        honk_config::options::vocab::verification_text(&text)
+                            .map_err(|_| "shadowsocks: invalid v2ray-plugin tls boolean")?
+                    }
+                };
+                if enabled {
+                    parts.push("tls".to_owned());
+                } else {
+                    parts.push("tls=false".to_owned());
+                }
+            }
+            "mux" => {
+                let enabled = match value {
+                    serde_yaml::Value::Bool(b) => {
+                        Some(if *b { "1".to_owned() } else { "0".to_owned() })
+                    }
+                    _ => yaml_text(value)?.map(|s| s.trim().to_owned()),
+                };
+                if let Some(val) = enabled.filter(|s| !s.is_empty()) {
+                    parts.push(format!("mux={val}"));
+                }
+            }
+            "cert" => {
+                if let Some(text) = yaml_text(value)?
+                    && !text.trim().is_empty()
+                {
+                    parts.push(format!("cert={}", text.trim()));
+                }
+            }
+            "certraw" => {
+                if let Some(text) = yaml_text(value)?
+                    && !text.trim().is_empty()
+                {
+                    parts.push(format!("certRaw={}", text.trim()));
+                }
+            }
+            "fast-open" | "loglevel" | "skip-cert-verify" => {}
+            _ => return Err("shadowsocks: unsupported v2ray-plugin option"),
+        }
+    }
+    Ok(parts.join(";"))
 }
 
 fn clash_shadow_tls_mapping_to_opts(opts: &Mapping) -> Result<String, &'static str> {

@@ -326,15 +326,15 @@ fn test_parse_subscription_skips_unsupported_proxy_plugins_and_admits_simple_obf
       mode: http
       host: mask.example
     udp: false
-  - name: v2ray
+  - name: unsupported-plugin
     type: ss
     server: ss2.example
     port: 8388
     cipher: aes-128-gcm
     password: secret
-    plugin: v2ray-plugin
+    plugin: kcptun
     plugin-opts:
-      mode: websocket
+      mode: fast
   - name: plain
     type: socks5
     server: 127.0.0.1
@@ -359,7 +359,7 @@ fn test_parse_subscription_skips_unsupported_proxy_plugins_and_admits_simple_obf
         &simple,
         concat!(
             "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=obfs-local%3Bobfs%3Dhttp&udp=0#obfs\n",
-            "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=v2ray-plugin%3Btls#v2ray\n",
+            "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=kcptun%3Btls#bad-plugin\n",
             "socks5://127.0.0.1:1080#plain"
         ),
     )

@@ -1406,9 +1406,9 @@ fn clash_imports_shadowsocks_simple_obfs_and_udp_restriction() {
     port: 8388
     cipher: aes-128-gcm
     password: secret
-    plugin: v2ray-plugin
+    plugin: kcptun
     plugin-opts:
-      mode: websocket
+      mode: fast
 "#;
     let nodes = parse_clash_subscription(yaml, None).unwrap();
     assert_eq!(nodes.len(), 1);

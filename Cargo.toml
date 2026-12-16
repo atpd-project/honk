@@ -39,6 +39,7 @@ honk-config = { path = "crates/honk-config" }
 honk-ebpf-common = { path = "crates/honk-ebpf-common" }
 honk-endpoint = { path = "crates/honk-endpoint" }
 honk-inbound = { path = "crates/honk-inbound" }
+honk-mcp = { path = "crates/honk-mcp" }
 honk-netstack = { path = "crates/honk-netstack" }
 honk-tun = { path = "crates/honk-tun" }
 honk-nfqueue = { path = "crates/honk-nfqueue" }

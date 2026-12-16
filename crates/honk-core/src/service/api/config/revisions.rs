@@ -11,7 +11,7 @@ struct Import {
     replace: bool,
 }
 
-pub(in crate::native_api) async fn export(
+pub(in crate::service::api) async fn export(
     state: &NativeState,
     uri: &Uri,
     id: &RequestId,
@@ -65,7 +65,7 @@ pub(in crate::native_api) async fn export(
     Ok(response)
 }
 
-pub(in crate::native_api) async fn revisions(
+pub(in crate::service::api) async fn revisions(
     state: &NativeState,
     uri: &Uri,
     id: &RequestId,
@@ -100,7 +100,7 @@ pub(in crate::native_api) async fn revisions(
     )
 }
 
-pub(in crate::native_api) async fn import(
+pub(in crate::service::api) async fn import(
     state: &NativeState,
     request: Request,
     id: &RequestId,
@@ -138,7 +138,7 @@ pub(in crate::native_api) async fn import(
     .await
 }
 
-pub(in crate::native_api) async fn activate(
+pub(in crate::service::api) async fn activate(
     state: &NativeState,
     request: Request,
     id: &RequestId,

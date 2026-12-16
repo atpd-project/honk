@@ -55,7 +55,7 @@ pub(super) struct DnsRuleList {
 /// A wire `action` and its `upstream`.
 type Action = (&'static str, Option<String>);
 
-pub(in crate::native_api) async fn serve(
+pub(in crate::service::api) async fn serve(
     state: &NativeState,
     uri: &Uri,
     id: &RequestId,

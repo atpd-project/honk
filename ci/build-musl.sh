@@ -14,7 +14,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: ci/build-musl.sh <honk-core|honk-tool|honk-box> [cargo build args...]
+usage: ci/build-musl.sh <honk-box|honk-tool> [cargo build args...]
 EOF
   exit 2
 }
@@ -24,9 +24,9 @@ pkg=$1
 shift
 
 case "$pkg" in
-  honk-core|honk-tool|honk-box) bin_name="$pkg" ;;
+  honk-tool|honk-box) bin_name="$pkg" ;;
   -h|--help) usage ;;
-  *) echo "error: unsupported package '$pkg' (expected honk-core, honk-tool, or honk-box)" >&2; usage ;;
+  *) echo "error: unsupported package '$pkg' (expected honk-box or honk-tool)" >&2; usage ;;
 esac
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -110,7 +110,7 @@ has_feature() {
 }
 
 # Pre-flight: eBPF object freshness, BTF presence, and exact toolchain pin.
-if [[ "$pkg" == "honk-core" ]] && has_feature ebpf; then
+if [[ "$pkg" == "honk-box" ]] && has_feature ebpf; then
   ebpf_crate="$repo_root/crates/honk-ebpf"
   ebpf_obj="$ebpf_crate/target/bpfel-unknown-none/release/honk-ebpf"
   ebpf_tc="${ebpf_obj}.toolchain"
@@ -147,7 +147,7 @@ fi
 
 # Pre-flight: doona standard + -lite sibling directories for native-ui.
 doona_args=()
-if [[ "$pkg" == "honk-core" ]] && has_feature native-ui; then
+if [[ "$pkg" == "honk-box" ]] && has_feature native-ui; then
   if [[ -z "${HONK_DOONA_DIR:-}" ]]; then
     echo "error: native-ui requires HONK_DOONA_DIR (run 'export HONK_DOONA_DIR=\$(ci/fetch-doona.sh)')" >&2
     exit 1

@@ -563,14 +563,14 @@ jobs:
           echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       # The shipping profile (opt-level s, fat LTO) on push; PRs use thin LTO +
       # 16 CGUs to cut link time ~3x while still exercising the release profile.
-      - name: Build honk-core (release)
+      - name: Build honk-box (release, core gateway)
         env:
           CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-        run: cargo build --release -p honk-core --bin honk-core
+        run: cargo build --release -p honk-box --bin honk-box --no-default-features --features core,clash-api,native-api,jemalloc,rprx,tailscale
       - name: Run DNS smoke
         env:
-          HONK_CORE_BIN: target/release/honk-core
+          HONK_CORE_BIN: target/release/honk-box
           HONK_SMOKE_REPORT: target/ci-report/dns-smoke.json
         run: |
           set -euo pipefail
@@ -580,7 +580,7 @@ jobs:
         if: always()
         env:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-          HONK_CORE_BIN: target/release/honk-core
+          HONK_CORE_BIN: target/release/honk-box
           JOB_STATUS: ${{ job.status }}
           MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}

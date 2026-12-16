@@ -23,6 +23,7 @@ server-inbounds = ["honk-inbound/server-inbounds"]
 jemalloc = ["dep:tikv-jemallocator"]
 # Full Linux/Android gateway engine backed by `honk-core`
 core = ["dep:honk-core"]
+server = ["core", "honk-core/server"]
 ebpf = ["core", "honk-core/ebpf"]
 rprx = ["core", "honk-core/rprx"]
 clash-api = ["core", "honk-core/clash-api"]
@@ -60,6 +61,11 @@ mimalloc = { version = "0.1", default-features = false }
 honk-core = { workspace = true, default-features = false, optional = true }
 libc.workspace = true
 tikv-jemallocator = { version = "0.7", optional = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["signal"] }
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

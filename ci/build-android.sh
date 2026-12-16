@@ -60,9 +60,14 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 
 cd "$repo_root"
 if [[ "${HONK_ANDROID_CLIPPY_ONLY:-0}" == "1" ]]; then
-  cargo clippy --locked -p honk-core \
+  cargo clippy --locked -p honk-core --lib \
     --no-default-features \
     --features "$features" \
+    --target "$target" \
+    -- -D warnings
+  cargo clippy --locked -p honk-box --bin honk-box \
+    --no-default-features \
+    --features "core,$features" \
     --target "$target" \
     -- -D warnings
   cargo clippy --locked \
@@ -73,20 +78,20 @@ if [[ "${HONK_ANDROID_CLIPPY_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-cargo build --locked --release -p honk-core \
+cargo build --locked --release -p honk-box --bin honk-box \
   --no-default-features \
-  --features "$features" \
+  --features "core,$features" \
   --target "$target"
 
 if [[ "${HONK_ANDROID_SKIP_CLIPPY:-0}" != "1" ]] && { command -v cargo-clippy >/dev/null 2>&1 || cargo clippy --version >/dev/null 2>&1; }; then
-  cargo clippy --locked -p honk-core \
+  cargo clippy --locked -p honk-box --bin honk-box \
     --no-default-features \
-    --features "$features" \
+    --features "core,$features" \
     --target "$target" \
     -- -D warnings
 fi
 
-binary="$repo_root/target/$target/release/honk-core"
+binary="$repo_root/target/$target/release/honk-box"
 [[ -x "$binary" ]] || { echo "error: missing Android binary $binary" >&2; exit 1; }
 
 header=$("$readelf" -h "$binary")

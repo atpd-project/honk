@@ -173,10 +173,10 @@ jobs:
             musl-ebpf-${{ matrix.arch }}-
             musl-server-${{ matrix.arch }}-
 
-      - name: Build static musl honk-core & honk-tool
+      - name: Build static musl honk-box & honk-tool
         run: |
           set -euo pipefail
-          ci/build-musl.sh honk-core --no-default-features --features "${LINUX_FEATURES}"
+          ci/build-musl.sh honk-box --no-default-features --features "core,${LINUX_FEATURES}"
           ci/build-musl.sh honk-tool
 
       - name: Package Linux musl archive
@@ -184,7 +184,7 @@ jobs:
           set -euo pipefail
           pkg="honk-box-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release/honk-core" "dist/${pkg}/honk-box"
+          install -m 0755 "target/${{ matrix.target }}/release/honk-box" "dist/${pkg}/honk-box"
           install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
           cp LICENSE README.md README.zh.md config.json config.min.json "dist/${pkg}/"
           {
@@ -421,14 +421,14 @@ jobs:
           readelf -S "$object" | grep -q '\.BTF'
           touch "$object" "${object}.toolchain"
 
-      - name: Build honk-core for Android arm64
+      - name: Build honk-box for Android arm64
         run: ci/build-android.sh
 
       - name: Package Android arm64 archive
         run: |
           set -euo pipefail
           mkdir -p dist/honk-box-android-arm64
-          install -m 0755 "target/${ANDROID_TARGET}/release/honk-core" dist/honk-box-android-arm64/honk-box
+          install -m 0755 "target/${ANDROID_TARGET}/release/honk-box" dist/honk-box-android-arm64/honk-box
           cp LICENSE README.md README.zh.md dist/honk-box-android-arm64/
           {
             echo "source_commit=${GITHUB_SHA}"

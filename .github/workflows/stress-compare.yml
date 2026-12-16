@@ -208,16 +208,16 @@ jobs:
           (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
           mkdir -p target/release
           if ldd --version 2>&1 | grep -qi musl; then
-            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-core --bin honk-core \
-              --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
+            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
+              --no-default-features --features core,ebpf,jemalloc,rprx,clash-api,native-api
+            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-core
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box
-            cp "target/x86_64-unknown-linux-musl/$profile/honk-core" target/release/honk-core
             cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
           else
-            cargo build --profile "$profile" -p honk-core --bin honk-core \
-              --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
+            cargo build --profile "$profile" -p honk-box --bin honk-box \
+              --no-default-features --features core,ebpf,jemalloc,rprx,clash-api,native-api
+            cp "target/$profile/honk-box" target/release/honk-core
             cargo build --profile "$profile" -p honk-box --bin honk-box
-            [ "$profile" = "release" ] || cp "target/$profile/honk-core" target/release/honk-core
             cp "target/$profile/honk-box" target/release/honk-server
           fi
 

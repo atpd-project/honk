@@ -184,6 +184,7 @@ impl<S, T> RuntimeOwnedIo<S, T> {
         }
     }
 
+    #[cfg(any(feature = "rprx", test))]
     pub(crate) fn into_parts(self) -> (S, T) {
         (self.inner, self._owner)
     }

@@ -372,7 +372,7 @@ fn interface_host_cidrs(iface: &str, default_interface: Option<&str>) -> Vec<Str
     #[cfg(not(unix))]
     {
         let _ = iface;
-        return Vec::new();
+        Vec::new()
     }
     #[cfg(unix)]
     {

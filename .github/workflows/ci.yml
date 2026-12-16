@@ -1485,6 +1485,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p honk-tun --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run Windows real Wintun (--tun) E2E smoke
+        shell: pwsh
+        run: |
+          $url = "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          $zip = "$env:RUNNER_TEMP\wintun.zip"
+          $dst = "$env:RUNNER_TEMP\wintun"
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51") {
+            throw "wintun.zip SHA-256 mismatch: $hash"
+          }
+          Expand-Archive -Path $zip -DestinationPath $dst -Force
+          $dll = "$dst\wintun\bin\amd64\wintun.dll"
+          $env:HONK_WINTUN_DLL = $dll
+          cargo build -p honk-wintun --bin honk --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $dll target\debug\wintun.dll -Force
+          python ci/windows-tun-e2e.py target\debug\honk.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-lint:
     name: Android clippy gate (arm64 + eBPF)

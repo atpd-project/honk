@@ -8,7 +8,7 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
 1. **综合性代理与网络内核**：基于 `honk-inbound`、`EndpointServer` 与 `honk-wintun`，统一支持出站（Outbound）、入站（Inbound）、双向 L3 Endpoint、透明代理与系统服务；模块分层全面参考 `sing-box` 实现模式。
 2. **彻底切换为纯 JSON 配置（PR 0A 已落地，一刀切移除 `.dae`）**：
    - 以 `sing-box` 兼容 JSON 与 `honk` 规范 JSON 作为**唯一原生配置格式**（`inbounds` / `endpoints` / `outbounds` / `route` / `dns` / `experimental` / `services` / `certificate_providers`），保留 `honk` 独有核心能力（`ebpf`、`Score`、`xhttp`、`snell`、`masque` WARP 等）。
-   - 已移除 `.dae` DSL 解析器、`tools/dae-parse/` 与 `.dae` 夹具，并将 [native_api/config.rs](crates/honk-core/src/native_api/config.rs)、`honk-tool` 与 `ci/` 烟雾/压测脚本全量迁移为 JSON。
+   - 已移除 `.dae` DSL 解析器、`tools/dae-parse/` 与 `.dae` 夹具，并将 [native_api/config.rs](crates/honk-core/src/service/api/config.rs)、`honk-tool` 与 `ci/` 烟雾/压测脚本全量迁移为 JSON。
 3. **保留 `Snell` 为主力协议，剔除过时淘汰与冷门非标协议（Won't-Do / Removed）**：
    - **主力协议重点保留**：完整保留并持续强化 `snell` v3–v6 出站、`quic_proxy`、Clash/sing-box 导入以及 v4/v6 入站（Phase 2 补齐 v5 与 v6 `quic_proxy` 入站）。
    - **已从代码与规划中移除/不做**：`juicity`、`sudoku_mask`、`shadowsocksr`、Shadowsocks 遗留流加密（`rc4-md5`、`aes-*-cfb`、`aes-*-ctr`、`chacha20-ietf`、`xchacha20`）、VMess 非 AEAD（`alterId > 0`）、`hysteria` v1、`shadowtls` v1/v2、`snell` v1/v2；配置导入遇到时直接报错拒绝。
@@ -53,7 +53,7 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
 1. **统一 `DnsRouter` IR**：支持 `action`（`route` / `route-options` / `reject` / `predefined` / `fakeip`）与 `response` 阶段重评估，由 `route.rules` 的 `hijack-dns` 动作触发接入。
 2. **FakeIP 地址池与持久化**：
    - IPv4（默认 `198.18.0.0/15`）与 IPv6（默认 `2001:2::/48`）双池，跳过网络/广播地址，池满回绕清理旧反向映射；并发分配使用 `inflight` singleflight 去重。
-   - 参考 `sing-box` `store.go` 采用 **1024 步长预留（`reservedStep`）** 降低写盘频率；在 [state.rs](crates/honk-core/src/state.rs) `honk.db` 新增 `fakeip_meta` 与 `fakeip_entries` 表，受 `experimental.cache_file.store_fakeip` 控制，Range 变更自动重置，同时接通 Clash API `/cache/fakeip/flush`。
+   - 参考 `sing-box` `store.go` 采用 **1024 步长预留（`reservedStep`）** 降低写盘频率；在 [state.rs](crates/honk-core/src/experimental/state.rs) `honk.db` 新增 `fakeip_meta` 与 `fakeip_entries` 表，受 `experimental.cache_file.store_fakeip` 控制，Range 变更自动重置，同时接通 Clash API `/cache/fakeip/flush`。
    - 多入口（`honk-inbound` / `tun` / eBPF / TProxy）路由前反查 FakeIP 注入真实域名，eBPF TC 与 `tun` 支持 `fakeip_icmp` 本地代答。
 
 ### 2.4 统一 `tun` Inbound（参考 `sing-box` `option/tun.go` + `protocol/tun`）

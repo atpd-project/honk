@@ -17,13 +17,13 @@ const MAX_FRAME_SIZE: usize = PADDING_HEADER_SIZE + u16::MAX as usize + MAX_PADD
 const NONINDEX_CHARS: &[u8] = b"!\"#$&'()*+,;<>?@X";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PaddingType {
+pub enum PaddingType {
     None = 0,
     Variant1 = 1,
 }
 
 impl PaddingType {
-    pub(super) fn from_u8(v: u8) -> Option<Self> {
+    pub fn from_u8(v: u8) -> Option<Self> {
         match v {
             0 => Some(Self::None),
             1 => Some(Self::Variant1),
@@ -32,7 +32,7 @@ impl PaddingType {
     }
 }
 
-pub(super) fn generate_padding_header() -> String {
+pub fn generate_padding_header() -> String {
     let mut rng = rand::rng();
     let len = rng.random_range(16..=32);
     let mut buf = Vec::with_capacity(len);
@@ -66,7 +66,7 @@ pub(super) fn negotiate_reply_padding(headers: &http::HeaderMap, requested: bool
 /// each direction with `[payload_len: u16be, padding_len: u8, payload, zeros]`,
 /// then switches to zero-overhead passthrough.
 #[derive(Debug)]
-pub(super) struct NaivePaddingStream<S> {
+pub struct NaivePaddingStream<S> {
     inner: S,
     padding_type: PaddingType,
     read_frames: usize,
@@ -81,7 +81,7 @@ pub(super) struct NaivePaddingStream<S> {
 }
 
 impl<S> NaivePaddingStream<S> {
-    pub(super) fn new(inner: S, padding_type: PaddingType) -> Self {
+    pub fn new(inner: S, padding_type: PaddingType) -> Self {
         Self {
             inner,
             padding_type,

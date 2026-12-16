@@ -10,6 +10,8 @@ mod mixed;
 #[cfg(feature = "server-inbounds")]
 mod mux;
 #[cfg(feature = "server-inbounds")]
+mod naive;
+#[cfg(feature = "server-inbounds")]
 mod reality;
 mod redirect;
 #[cfg(feature = "server-inbounds")]
@@ -161,6 +163,10 @@ impl InboundServer {
                     tasks.push(tuic::spawn(cfg, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
+                InboundType::Naive => {
+                    tasks.push(naive::spawn(cfg, listen, router).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::Snell => {
                     tasks.push(snell::spawn(cfg, listen, router).await?);
                 }
@@ -175,6 +181,7 @@ impl InboundServer {
                 | InboundType::Trojan
                 | InboundType::AnyTls
                 | InboundType::Tuic
+                | InboundType::Naive
                 | InboundType::Snell
                 | InboundType::ShadowTls => {
                     anyhow::bail!(

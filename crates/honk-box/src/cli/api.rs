@@ -2,24 +2,27 @@
 //! and `honk-box tools` network diagnostics (`connect`, `dns`).
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
 pub fn run_api(args: &[String]) -> Result<()> {
-    let mut endpoint =
-        std::env::var("HONK_API").unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
-    let mut secret = std::env::var("HONK_SECRET").unwrap_or_default();
+    let mut endpoint = std::env::var("BOX_API_URL")
+        .or_else(|_| std::env::var("HONK_API"))
+        .unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
+    let mut secret = std::env::var("BOX_API_SECRET")
+        .or_else(|_| std::env::var("HONK_SECRET"))
+        .unwrap_or_default();
     let mut positional = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-e" | "--endpoint" => {
+            "--url" | "-e" | "--endpoint" => {
                 i += 1;
                 let Some(v) = args.get(i) else {
-                    bail!("missing value after -e/--endpoint");
+                    bail!("missing value after --url/-e");
                 };
                 endpoint = v.clone();
             }
@@ -30,7 +33,18 @@ pub fn run_api(args: &[String]) -> Result<()> {
                 };
                 secret = v.clone();
             }
-            other => positional.push(other.to_owned()),
+            other => {
+                if let Some(v) = other
+                    .strip_prefix("--url=")
+                    .or_else(|| other.strip_prefix("--endpoint="))
+                {
+                    endpoint = v.to_owned();
+                } else if let Some(v) = other.strip_prefix("--secret=") {
+                    secret = v.to_owned();
+                } else {
+                    positional.push(other.to_owned());
+                }
+            }
         }
         i += 1;
     }
@@ -69,7 +83,20 @@ pub fn run_api(args: &[String]) -> Result<()> {
         "ebpf" => {
             #[cfg(all(unix, feature = "core"))]
             {
-                super::tool::run_ebpf(&positional[1..])
+                let sub = &positional[1..];
+                if sub.is_empty() || (sub.len() == 1 && sub[0] == "--deep") {
+                    let deep = sub.first().is_some_and(|s| s == "--deep");
+                    let info = serde_json::json!({
+                        "deep": deep,
+                        "pin_root_exists": std::path::Path::new("/sys/fs/bpf").exists(),
+                        "netns_daens_exists": std::path::Path::new("/var/run/netns/daens").exists(),
+                        "veth_dae0_exists": std::path::Path::new("/sys/class/net/dae0").exists(),
+                    });
+                    println!("{}", serde_json::to_string_pretty(&info)?);
+                    Ok(())
+                } else {
+                    super::tool::run_ebpf(sub)
+                }
             }
             #[cfg(not(all(unix, feature = "core")))]
             {
@@ -211,10 +238,69 @@ fn run_api_connection(endpoint: &str, secret: &str, args: &[String]) -> Result<(
 
 pub fn run_tools(args: &[String]) -> Result<()> {
     let Some(cmd) = args.first().map(String::as_str) else {
-        println!("Usage:\n  honk-box tools connect <host:port>\n  honk-box tools dns <domain>");
+        println!(
+            "Usage:\n  honk-box tools connect <host:port>\n  honk-box tools dns <domain>\n  honk-box tools fetch <http://url>\n  honk-box tools stun [host:port]"
+        );
         return Ok(());
     };
     match cmd {
+        "fetch" => {
+            let url = args
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("usage: honk-box tools fetch <http://url>"))?;
+            let stripped = url
+                .strip_prefix("http://")
+                .ok_or_else(|| anyhow::anyhow!("tools fetch supports plain http:// URLs"))?;
+            let (host_port, path) = match stripped.split_once('/') {
+                Some((h, p)) => (h, format!("/{p}")),
+                None => (stripped, "/".to_owned()),
+            };
+            let target = if host_port.contains(':') {
+                host_port.to_owned()
+            } else {
+                format!("{host_port}:80")
+            };
+            let start = Instant::now();
+            let body = http_request(&format!("http://{target}"), "", "GET", &path, None)?;
+            println!(
+                "Fetched {url} ({} bytes) in {:.2} ms",
+                body.len(),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            Ok(())
+        }
+        "stun" => {
+            let server = args
+                .get(1)
+                .map(String::as_str)
+                .unwrap_or("stun.l.google.com:19302");
+            let addr = server
+                .to_socket_addrs()
+                .with_context(|| format!("resolve STUN server {server}"))?
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("no address for STUN server {server}"))?;
+            let bind_addr: SocketAddr = match addr {
+                SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+                SocketAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+            };
+            let sock = UdpSocket::bind(bind_addr)?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            // RFC 5389 Binding Request (20 bytes): type 0x0001, len 0, magic cookie 0x2112A442, 12-byte txn ID.
+            let mut req = [0u8; 20];
+            req[0] = 0x00;
+            req[1] = 0x01;
+            req[4..8].copy_from_slice(&0x2112_A442u32.to_be_bytes());
+            req[8..20].copy_from_slice(b"honk-boxstun");
+            let start = Instant::now();
+            sock.send_to(&req, addr)?;
+            let mut resp = [0u8; 512];
+            let n = sock.recv(&mut resp).context("STUN response timed out")?;
+            let rtt_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let mapped = parse_stun_xor_mapped(&resp[..n])
+                .ok_or_else(|| anyhow::anyhow!("STUN response missing XOR-MAPPED-ADDRESS"))?;
+            println!("STUN {server}: mapped={mapped} rtt={rtt_ms:.2} ms");
+            Ok(())
+        }
         "connect" => {
             let target = args
                 .get(1)
@@ -253,13 +339,52 @@ pub fn run_tools(args: &[String]) -> Result<()> {
             );
             Ok(())
         }
-        other => bail!("unknown tools subcommand '{other}' (expected connect, dns)"),
+        other => bail!("unknown tools subcommand '{other}' (expected connect, dns, fetch, stun)"),
     }
+}
+
+fn parse_stun_xor_mapped(pkt: &[u8]) -> Option<SocketAddr> {
+    if pkt.len() < 20 {
+        return None;
+    }
+    let cookie = 0x2112_A442u32;
+    let mut off = 20;
+    while off + 4 <= pkt.len() {
+        let attr_type = u16::from_be_bytes([pkt[off], pkt[off + 1]]);
+        let attr_len = u16::from_be_bytes([pkt[off + 2], pkt[off + 3]]) as usize;
+        off += 4;
+        if off + attr_len > pkt.len() {
+            break;
+        }
+        // XOR-MAPPED-ADDRESS (0x0020) or MAPPED-ADDRESS (0x0001)
+        if attr_type == 0x0020 && attr_len >= 8 {
+            let family = pkt[off + 1];
+            let xport = u16::from_be_bytes([pkt[off + 2], pkt[off + 3]]) ^ (cookie >> 16) as u16;
+            if family == 0x01 {
+                let xip =
+                    u32::from_be_bytes([pkt[off + 4], pkt[off + 5], pkt[off + 6], pkt[off + 7]])
+                        ^ cookie;
+                return Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::from(xip)), xport));
+            } else if family == 0x02 && attr_len >= 20 {
+                let mut ip = [0u8; 16];
+                ip.copy_from_slice(&pkt[off + 4..off + 20]);
+                let mut mask = [0u8; 16];
+                mask[0..4].copy_from_slice(&cookie.to_be_bytes());
+                mask[4..16].copy_from_slice(&pkt[8..20]);
+                for (b, m) in ip.iter_mut().zip(mask.iter()) {
+                    *b ^= *m;
+                }
+                return Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), xport));
+            }
+        }
+        off += (attr_len + 3) & !3;
+    }
+    None
 }
 
 fn print_api_usage() {
     println!(
-        "Usage: honk-box api [-e http://127.0.0.1:9090] [-s <secret>] <command>\nCommands:\n  status | version | outbounds | reload\n  group <list|show|select|urltest>\n  mode <list|set>\n  connection <list|close>\n  ebpf [diagnose | <map-cmd>]\n  tailscale <status|set-exit-node|reauth>"
+        "Usage: honk-box api [--url http://127.0.0.1:9090] [--secret <secret>] <command>\nCommands:\n  status | version | outbounds | reload\n  group <list|show|select|urltest>\n  mode <list|set>\n  connection <list|close>\n  ebpf [--deep | diagnose | <map-cmd>]\n  tailscale <status|set-exit-node|reauth>"
     );
 }
 

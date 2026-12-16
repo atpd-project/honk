@@ -122,7 +122,7 @@ impl UserspaceRouter {
             action.outbound.as_str()
         };
         let probe_domain = if protocol.eq_ignore_ascii_case("udp") {
-            ProbeDomain::Udp
+            ProbeDomain::DataUdp
         } else {
             ProbeDomain::Tcp
         };
@@ -203,18 +203,6 @@ impl InboundRouter for UserspaceRouter {
             }
             RouteDecision::Node(n) => *n,
         };
-        let entry = self.registry.find(node.protocol()).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("unsupported outbound protocol {:?}", node.protocol()),
-            )
-        })?;
-        let tcp = entry.tcp.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("outbound {:?} does not support TCP", node.protocol()),
-            )
-        })?;
         let (dial_addr, dial_domain): (SocketAddr, Option<&str>) = match target {
             TargetAddr::Ip(sock) => (*sock, None),
             TargetAddr::Domain(host, port) => {
@@ -222,13 +210,13 @@ impl InboundRouter for UserspaceRouter {
                     node.protocol(),
                     NodeProtocol::Socks5
                         | NodeProtocol::Http
-                        | NodeProtocol::Vless
-                        | NodeProtocol::Vmess
+                        | NodeProtocol::VLess
+                        | NodeProtocol::VMess
                         | NodeProtocol::Trojan
-                        | NodeProtocol::Shadowsocks
+                        | NodeProtocol::SS
                         | NodeProtocol::Hysteria2
                         | NodeProtocol::Tuic
-                        | NodeProtocol::AnyTls
+                        | NodeProtocol::AnyTLS
                         | NodeProtocol::Snell
                         | NodeProtocol::Naive
                 ) {
@@ -244,22 +232,25 @@ impl InboundRouter for UserspaceRouter {
                 (addr, Some(host.as_str()))
             }
         };
-        if let Some(runtime) = self.runtimes.get(&node.id) {
-            tcp.dial_runtime(runtime, dial_addr, dial_domain, self.connect_timeout)
-                .await
-                .map_err(io::Error::other)
-        } else {
-            tcp.dial(&node, dial_addr, dial_domain, self.connect_timeout)
-                .await
-                .map_err(io::Error::other)
-        }
+        let proxy_stream = self
+            .registry
+            .dial_runtime(
+                Arc::clone(&self.runtimes),
+                node.id,
+                dial_addr,
+                dial_domain,
+                self.connect_timeout,
+            )
+            .await
+            .map_err(io::Error::other)?;
+        Ok(proxy_stream.stream)
     }
 
     async fn open_udp(
         &self,
         meta: &InboundMeta,
         target: &TargetAddr,
-    ) -> io::Result<Box<dyn PacketTransport>> {
+    ) -> io::Result<Arc<dyn PacketTransport>> {
         let (resolved, domain_opt) = match target {
             TargetAddr::Ip(addr) => (*addr, None),
             TargetAddr::Domain(host, port) => {
@@ -294,7 +285,7 @@ impl InboundRouter for UserspaceRouter {
                 };
                 let sock = UdpSocket::bind(bind_addr).await?;
                 sock.connect(resolved).await?;
-                return Ok(Box::new(UdpSocketTransport::new(sock, resolved)));
+                return Ok(Arc::new(UdpSocketTransport::new(Arc::new(sock), resolved)));
             }
             RouteDecision::Block => {
                 return Err(io::Error::new(
@@ -304,29 +295,16 @@ impl InboundRouter for UserspaceRouter {
             }
             RouteDecision::Node(n) => *n,
         };
-        let entry = self.registry.find(node.protocol()).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("unsupported outbound protocol {:?}", node.protocol()),
+        self.registry
+            .dial_udp_transport_runtime(
+                Arc::clone(&self.runtimes),
+                node.id,
+                resolved,
+                domain_opt,
+                self.connect_timeout,
             )
-        })?;
-        let packet = entry.packet.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("outbound {:?} does not support UDP", node.protocol()),
-            )
-        })?;
-        if let Some(runtime) = self.runtimes.get(&node.id) {
-            packet
-                .dial_udp_transport_runtime(runtime, resolved, domain_opt, self.connect_timeout)
-                .await
-                .map_err(io::Error::other)
-        } else {
-            packet
-                .dial_udp_transport(&node, resolved, domain_opt, self.connect_timeout)
-                .await
-                .map_err(io::Error::other)
-        }
+            .await
+            .map_err(io::Error::other)
     }
 }
 

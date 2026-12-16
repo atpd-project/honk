@@ -66,3 +66,43 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_level_future_runs_on_a_runtime_worker() {
+        let caller = std::thread::current().id();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let worker = block_on_worker(&runtime, async {
+            Ok::<_, anyhow::Error>(std::thread::current().id())
+        })
+        .unwrap();
+
+        assert_ne!(caller, worker);
+    }
+
+    #[test]
+    fn explicit_runtime_keeps_time_and_io_enabled() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let client = tokio::spawn(async move { tokio::net::TcpStream::connect(address).await });
+            let (_, peer) = listener.accept().await.unwrap();
+            assert_eq!(peer.ip(), address.ip());
+            client.await.unwrap().unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        });
+    }
+}

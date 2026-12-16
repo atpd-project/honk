@@ -9,11 +9,6 @@ repository.workspace = true
 name = "honk_core"
 path = "src/lib.rs"
 
-[[bin]]
-name = "honk-core"
-path = "src/main.rs"
-bench = false
-
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true

@@ -56,8 +56,8 @@ jobs:
         if: matrix.kind == 'linux-tun'
         run: |
           set -euo pipefail
-          cargo build -p honk-core --bin honk-core
-          sudo GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" python3 ci/linux-tun-e2e.py target/debug/honk-core
+          cargo build -p honk-box --bin honk-box --no-default-features --features core,server,clash-api,native-api,rprx
+          sudo GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" python3 ci/linux-tun-e2e.py target/debug/honk-box
       - name: Build & run Windows real Wintun (--tun) E2E
         if: matrix.kind == 'windows-wintun'
         shell: pwsh

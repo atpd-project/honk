@@ -322,10 +322,10 @@ jobs:
         with:
           key: release-windows-x86_64
 
-      - name: Build single-binary honk.exe
+      - name: Build single-binary honk.exe (client-only, no server-inbounds)
         shell: pwsh
         run: |
-          cargo build --profile release-perf -p honk-wintun --bin honk
+          cargo build --profile release-perf -p honk-wintun --bin honk --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\release-perf\honk.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -30,7 +30,8 @@ pub use utun::{UTUN_BATCH, UTUN_BATCH_FRAME, utun_recv_batch, utun_send_batch, u
 pub(crate) static SPAWN_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub mod packet {
-    pub const RECV_MAX: usize = 65_536;
+    /// Maximum datagrams received in a single UDP reply batch.
+    pub const RECV_MAX: usize = 32;
 }
 
 pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Send + Unpin {}

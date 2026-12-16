@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, testing]
     paths-ignore:
       - "ci/stress-compare.py"
       - "ci/unified-e2e-stress.py"
@@ -24,7 +24,7 @@ on:
       - ".github/workflows/reload-benchmark.yml"
       - ".github/workflows/weekly.yml"
   pull_request:
-    branches: [main, dev, android]
+    branches: [main, dev, testing, android]
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "ci/stress-compare.py"

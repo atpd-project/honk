@@ -22,6 +22,8 @@ pub enum InboundType {
     Trojan,
     /// AnyTLS v2 multiplexed TLS server.
     AnyTls,
+    /// TUIC v5 QUIC TCP/UDP server.
+    Tuic,
     /// Snell v4 / v6 TCP server.
     Snell,
     /// ShadowTLS v3 handshake-relay wrapper server.
@@ -45,6 +47,7 @@ impl InboundType {
             "vless" => Some(Self::VLess),
             "trojan" => Some(Self::Trojan),
             "anytls" => Some(Self::AnyTls),
+            "tuic" => Some(Self::Tuic),
             "snell" => Some(Self::Snell),
             "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
             "tun" => Some(Self::Tun),
@@ -63,6 +66,7 @@ impl InboundType {
             Self::VLess => "vless",
             Self::Trojan => "trojan",
             Self::AnyTls => "anytls",
+            Self::Tuic => "tuic",
             Self::Snell => "snell",
             Self::ShadowTls => "shadowtls",
             Self::Tun => "tun",
@@ -89,6 +93,26 @@ impl fmt::Debug for InboundUser {
             .field("name", &self.name)
             .field("credential", &"<redacted>")
             .field("flow", &self.flow)
+            .finish()
+    }
+}
+
+/// A TUIC v5 user entry carrying both UUID and password (matches sing-box `tuic` `users`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuicUser {
+    #[serde(default)]
+    pub name: String,
+    pub uuid: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+impl fmt::Debug for TuicUser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TuicUser")
+            .field("name", &self.name)
+            .field("uuid", &"<redacted>")
+            .field("password", &"<redacted>")
             .finish()
     }
 }
@@ -536,6 +560,14 @@ pub struct InboundConfig {
     pub quic_proxy: bool,
     /// AnyTLS server padding scheme lines (`padding_scheme`).
     pub padding_scheme: Vec<String>,
+    /// TUIC v5 multi-user credentials (`uuid` + `password`).
+    pub tuic_users: Vec<TuicUser>,
+    /// TUIC congestion control algorithm (`bbr`, `cubic`, `new_reno`).
+    pub congestion_control: Option<String>,
+    /// TUIC 0-RTT handshake enablement.
+    pub zero_rtt_handshake: bool,
+    /// TUIC heartbeat interval string (e.g. `"10s"`).
+    pub heartbeat: Option<String>,
 }
 
 /// Hysteria2 QUIC UDP obfuscation settings.
@@ -738,6 +770,10 @@ impl Default for InboundConfig {
             wildcard_sni: WildcardSni::Off,
             quic_proxy: false,
             padding_scheme: Vec::new(),
+            tuic_users: Vec::new(),
+            congestion_control: None,
+            zero_rtt_handshake: false,
+            heartbeat: None,
         }
     }
 }
@@ -1002,6 +1038,25 @@ define_inbound_wire! {
 }
 
 define_inbound_wire! {
+    struct TuicInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<TuicUser>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        congestion_control: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        zero_rtt_handshake: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
     struct SnellInboundWire {
         #[serde(default, alias = "psk", skip_serializing_if = "Option::is_none")]
         password: Option<String>,
@@ -1106,6 +1161,8 @@ enum InboundWire {
     Trojan(TrojanInboundWire),
     #[serde(rename = "anytls")]
     AnyTls(AnyTlsInboundWire),
+    #[serde(rename = "tuic")]
+    Tuic(TuicInboundWire),
     #[serde(rename = "snell")]
     Snell(SnellInboundWire),
     #[serde(rename = "shadowtls", alias = "shadow-tls")]
@@ -1300,6 +1357,18 @@ impl Serialize for InboundConfig {
                 padding_scheme: self.padding_scheme.clone(),
                 tls,
             }),
+            InboundType::Tuic => InboundWire::Tuic(TuicInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                uuid: self.uuid.clone(),
+                password: self.password.clone(),
+                users: self.tuic_users.clone(),
+                congestion_control: self.congestion_control.clone(),
+                zero_rtt_handshake: self.zero_rtt_handshake,
+                heartbeat: self.heartbeat.clone(),
+                tls,
+            }),
             InboundType::Snell => InboundWire::Snell(SnellInboundWire {
                 tag: self.name.clone(),
                 listen: Some(self.listen.clone()),
@@ -1428,6 +1497,18 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.password = w.password;
                 cfg.users = w.users;
                 cfg.padding_scheme = w.padding_scheme;
+                w.tls
+            }
+            InboundWire::Tuic(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Tuic;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.uuid = w.uuid;
+                cfg.password = w.password;
+                cfg.tuic_users = w.users;
+                cfg.congestion_control = w.congestion_control;
+                cfg.zero_rtt_handshake = w.zero_rtt_handshake;
+                cfg.heartbeat = w.heartbeat;
                 w.tls
             }
             InboundWire::Snell(w) => {
@@ -1788,6 +1869,16 @@ impl InboundConfig {
                 if self.effective_users().is_empty() {
                     return Err(format!(
                         "inbound '{}': anytls requires password or users",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::Tuic => {
+                let has_single = self.uuid.as_deref().is_some_and(|u| !u.trim().is_empty());
+                if !has_single && self.tuic_users.is_empty() {
+                    return Err(format!(
+                        "inbound '{}': tuic requires uuid or users",
                         self.name
                     ));
                 }

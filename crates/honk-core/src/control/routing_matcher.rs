@@ -565,7 +565,7 @@ impl RoutingPushPlan {
                     CompiledPredicate::Inbound(_)
                     | CompiledPredicate::InboundType(_)
                     | CompiledPredicate::AuthUser(_)
-                    | CompiledPredicate::RuleSet(_) => KernelPredicate::UserspaceOnly,
+                    | CompiledPredicate::RuleSet { .. } => KernelPredicate::UserspaceOnly,
                 };
                 conditions.push(KernelCondition {
                     not: condition.not,

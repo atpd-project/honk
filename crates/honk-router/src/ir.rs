@@ -37,8 +37,12 @@ pub enum CompiledPredicate {
     InboundType(Vec<String>),
     /// Authenticated inbound user names (userspace inbound traffic only).
     AuthUser(Vec<String>),
-    /// Native `sing-box` binary `.srs` rule-set matchers `(tag, compiled_srs)`.
-    RuleSet(Vec<(String, Arc<crate::srs::SrsRuleSet>)>),
+    /// Native `sing-box` binary `.srs` rule-set matchers `(tag, compiled_srs)` plus
+    /// `ip_cidr_match_source` modifier.
+    RuleSet {
+        sets: Vec<(String, Arc<crate::srs::SrsRuleSet>)>,
+        ip_cidr_match_source: bool,
+    },
 }
 
 /// Immutable IP matcher retaining the source nets for compiler lowering and a trie for lookup.

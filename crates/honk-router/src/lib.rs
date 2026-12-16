@@ -659,7 +659,10 @@ impl Router {
             CompiledPredicate::AuthUser(users) => input.auth_user.map(|auth_user| {
                 bounded_any::<BOUNDED, _>(users, deadline, |want| want == auth_user)
             }),
-            CompiledPredicate::RuleSet(sets) => {
+            CompiledPredicate::RuleSet {
+                sets,
+                ip_cidr_match_source,
+            } => {
                 let network = match protocol_value(input.protocol) {
                     1 => Some("tcp"),
                     2 => Some("udp"),
@@ -669,7 +672,11 @@ impl Router {
                     network,
                     domain: input.domain,
                     src_ip: input.src_ip,
-                    dst_ip: input.dst_ip,
+                    dst_ip: if *ip_cidr_match_source {
+                        input.src_ip
+                    } else {
+                        input.dst_ip
+                    },
                     src_port: input.src_port,
                     dst_port: input.dst_port,
                     process_name: input.process_name,
@@ -919,15 +926,27 @@ fn append_conditions(
             }
             resolved.push((tag.to_owned(), Arc::clone(set)));
         }
+        let ip_cidr_match_source = if not {
+            rule.condition.not.rule_set_ip_cidr_match_source
+        } else {
+            rule.condition.rule_set_ip_cidr_match_source
+        };
         if let Some(cidrs) = pure_ip_cidrs.filter(|c| !c.is_empty()) {
             conditions.push(CompiledCondition {
                 not,
-                predicate: CompiledPredicate::DestinationIp(shared.ip(cidrs)),
+                predicate: if ip_cidr_match_source {
+                    CompiledPredicate::SourceIp(shared.ip(cidrs))
+                } else {
+                    CompiledPredicate::DestinationIp(shared.ip(cidrs))
+                },
             });
         } else {
             conditions.push(CompiledCondition {
                 not,
-                predicate: CompiledPredicate::RuleSet(resolved),
+                predicate: CompiledPredicate::RuleSet {
+                    sets: resolved,
+                    ip_cidr_match_source,
+                },
             });
         }
     }

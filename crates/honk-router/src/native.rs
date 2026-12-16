@@ -168,7 +168,7 @@ pub(super) fn condition_display(
             CompiledPredicate::Inbound(_) => ("inbound", &[("", field!(inbound))]),
             CompiledPredicate::InboundType(_) => ("inbound_type", &[("", field!(inbound_type))]),
             CompiledPredicate::AuthUser(_) => ("auth_user", &[("", field!(auth_user))]),
-            CompiledPredicate::RuleSet(_) => ("rule_set", &[("", field!(rule_set))]),
+            CompiledPredicate::RuleSet { .. } => ("rule_set", &[("", field!(rule_set))]),
         };
         let mut display = String::new();
         if compiled.not {
@@ -315,7 +315,7 @@ pub fn missing_input(predicate: &CompiledPredicate) -> &'static str {
         CompiledPredicate::Inbound(_) => "inbound",
         CompiledPredicate::InboundType(_) => "inbound_type",
         CompiledPredicate::AuthUser(_) => "auth_user",
-        CompiledPredicate::RuleSet(_) => "rule_set",
+        CompiledPredicate::RuleSet { .. } => "rule_set",
     }
 }
 

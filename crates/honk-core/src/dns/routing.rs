@@ -337,7 +337,11 @@ mod compiler {
                         trie: shared.trie(nets),
                     })
                 }
-                DnsCond::RuleSet { not, tags } => {
+                DnsCond::RuleSet {
+                    not,
+                    tags,
+                    ip_cidr_accept_empty,
+                } => {
                     let mut sets = Vec::with_capacity(tags.len());
                     for tag in tags {
                         let Some(rs) = shared.rule_set(tag) else {
@@ -345,7 +349,11 @@ mod compiler {
                         };
                         sets.push(rs);
                     }
-                    Ok(CompiledCond::RuleSet { not: *not, sets })
+                    Ok(CompiledCond::RuleSet {
+                        not: *not,
+                        sets,
+                        ip_cidr_accept_empty: *ip_cidr_accept_empty,
+                    })
                 }
             })
             .collect()
@@ -492,6 +500,7 @@ mod matcher {
         RuleSet {
             not: bool,
             sets: Vec<Arc<honk_router::srs::SrsRuleSet>>,
+            ip_cidr_accept_empty: bool,
         },
     }
 
@@ -599,15 +608,23 @@ mod matcher {
                 CompiledCond::Ip { not, trie } => {
                     (value.answer_ips.iter().any(|ip| trie.matches(ip)), *not)
                 }
-                CompiledCond::RuleSet { not, sets } => {
+                CompiledCond::RuleSet {
+                    not,
+                    sets,
+                    ip_cidr_accept_empty,
+                } => {
                     let matched = if value.answer_ips.is_empty() {
-                        let input = honk_router::srs::SrsMatchInput {
-                            query_type: (value.qtype != 0).then_some(value.qtype),
-                            domain: Some(value.domain),
-                            src_ip: value.source_ip,
-                            ..Default::default()
-                        };
-                        sets.iter().any(|rs| rs.matches(&input))
+                        if *ip_cidr_accept_empty && !value.from_upstream.is_empty() {
+                            true
+                        } else {
+                            let input = honk_router::srs::SrsMatchInput {
+                                query_type: (value.qtype != 0).then_some(value.qtype),
+                                domain: Some(value.domain),
+                                src_ip: value.source_ip,
+                                ..Default::default()
+                            };
+                            sets.iter().any(|rs| rs.matches(&input))
+                        }
                     } else {
                         value.answer_ips.iter().any(|ip| {
                             let input = honk_router::srs::SrsMatchInput {

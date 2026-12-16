@@ -827,6 +827,12 @@ struct WireDnsRule {
     rule_set: Vec<String>,
     #[serde(
         default,
+        skip_serializing_if = "is_false",
+        alias = "rule_set_ipcidr_accept_empty"
+    )]
+    rule_set_ip_cidr_accept_empty: bool,
+    #[serde(
+        default,
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_qtype_list"
     )]
@@ -926,9 +932,15 @@ impl WireDnsRule {
                 out.query_type = types.clone();
             }
         } else if simple_rule_set {
-            if let DnsCond::RuleSet { not, tags } = &rule.conditions[0] {
+            if let DnsCond::RuleSet {
+                not,
+                tags,
+                ip_cidr_accept_empty,
+            } = &rule.conditions[0]
+            {
                 out.invert = *not;
                 out.rule_set = tags.clone();
+                out.rule_set_ip_cidr_accept_empty = *ip_cidr_accept_empty;
             }
         } else {
             out.conditions = rule.conditions.clone();
@@ -1005,6 +1017,7 @@ impl WireDnsRule {
                 out.push(DnsCond::RuleSet {
                     not: self.invert,
                     tags: self.rule_set,
+                    ip_cidr_accept_empty: self.rule_set_ip_cidr_accept_empty,
                 });
             }
             out
@@ -1522,6 +1535,9 @@ pub enum DnsCond {
         not: bool,
         /// Rule-set tags (OR-ed within).
         tags: Vec<String>,
+        /// Accept empty answer IP lists when evaluating `ip_cidr` in response rules.
+        #[serde(default)]
+        ip_cidr_accept_empty: bool,
     },
 }
 

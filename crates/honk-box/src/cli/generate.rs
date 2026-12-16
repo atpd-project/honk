@@ -59,12 +59,22 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("{hex}");
             Ok(())
         }
+        "warp-masque" => {
+            #[cfg(all(unix, feature = "core"))]
+            {
+                super::tool::run_warp_masque(&args[1..])
+            }
+            #[cfg(not(all(unix, feature = "core")))]
+            {
+                bail!("generate warp-masque requires honk-box built with --features core on Unix")
+            }
+        }
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
         }
         other => bail!(
-            "unknown generate target '{other}' (expected uuid, rand-base64, reality-keypair, wg-keypair, short-id)"
+            "unknown generate target '{other}' (expected uuid, rand-base64, reality-keypair, wg-keypair, short-id, warp-masque)"
         ),
     }
 }
@@ -77,6 +87,6 @@ fn fill_random(buf: &mut [u8]) -> Result<()> {
 
 fn print_usage() {
     println!(
-        "Usage:\n  honk-box generate uuid\n  honk-box generate rand-base64 <bytes>\n  honk-box generate reality-keypair\n  honk-box generate wg-keypair\n  honk-box generate short-id [1..8]"
+        "Usage:\n  honk-box generate uuid\n  honk-box generate rand-base64 <bytes>\n  honk-box generate reality-keypair\n  honk-box generate wg-keypair\n  honk-box generate short-id [1..8]\n  honk-box generate warp-masque [args...]"
     );
 }

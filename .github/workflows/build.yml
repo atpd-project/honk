@@ -173,11 +173,10 @@ jobs:
             musl-ebpf-${{ matrix.arch }}-
             musl-server-${{ matrix.arch }}-
 
-      - name: Build static musl honk-box & honk-tool
+      - name: Build static musl honk-box
         run: |
           set -euo pipefail
           ci/build-musl.sh honk-box --no-default-features --features "core,${LINUX_FEATURES}"
-          ci/build-musl.sh honk-tool
 
       - name: Package Linux musl archive
         run: |
@@ -185,14 +184,13 @@ jobs:
           pkg="honk-box-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
           install -m 0755 "target/${{ matrix.target }}/release/honk-box" "dist/${pkg}/honk-box"
-          install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
           cp LICENSE README.md README.zh.md config.json config.min.json "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${{ matrix.target }}"
             echo "features=${LINUX_FEATURES}"
           } > "dist/${pkg}/BUILD_INFO"
-          (cd "dist/${pkg}" && sha256sum honk-box honk-tool > SHA256SUMS)
+          (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           ls -lh "dist/${pkg}.tar.gz"
 
@@ -243,11 +241,10 @@ jobs:
             musl-server-${{ matrix.arch }}-
             musl-ebpf-${{ matrix.arch }}-
 
-      - name: Build static musl honk-box server (no eBPF, release-perf) & honk-tool
+      - name: Build static musl honk-box server (no eBPF, release-perf)
         run: |
           set -euo pipefail
           HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-box --bin honk-box
-          ci/build-musl.sh honk-tool
 
       - name: Package Linux Server musl archive & Debian package
         run: |
@@ -255,7 +252,6 @@ jobs:
           pkg="honk-box-server-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
           install -m 0755 "target/${{ matrix.target }}/release-perf/honk-box" "dist/${pkg}/honk-box"
-          install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
           cp LICENSE README.md README.zh.md config.min.json "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
@@ -263,11 +259,10 @@ jobs:
             echo "profile=release-perf"
             echo "mode=userspace-server-no-ebpf"
           } > "dist/${pkg}/BUILD_INFO"
-          (cd "dist/${pkg}" && sha256sum honk-box honk-tool > SHA256SUMS)
+          (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           bash .github/ci/build-server-deb.sh \
             "target/${{ matrix.target }}/release-perf/honk-box" \
-            "target/${{ matrix.target }}/release/honk-tool" \
             "${{ matrix.arch }}" \
             "dist/honk-box-server-linux-${{ matrix.arch }}.deb"
           ls -lh "dist/${pkg}.tar.gz" "dist/honk-box-server-linux-${{ matrix.arch }}.deb"

@@ -7,7 +7,6 @@ on:
     branches: [android]
     paths:
       - "crates/**"
-      - "!crates/honk-tool/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

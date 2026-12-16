@@ -66,6 +66,26 @@ pub fn run_api(args: &[String]) -> Result<()> {
         "group" => run_api_group(&endpoint, &secret, &positional[1..]),
         "mode" => run_api_mode(&endpoint, &secret, &positional[1..]),
         "connection" => run_api_connection(&endpoint, &secret, &positional[1..]),
+        "ebpf" => {
+            #[cfg(all(unix, feature = "core"))]
+            {
+                super::tool::run_ebpf(&positional[1..])
+            }
+            #[cfg(not(all(unix, feature = "core")))]
+            {
+                bail!("api ebpf requires honk-box built with --features core on Unix")
+            }
+        }
+        "tailscale" => {
+            #[cfg(all(unix, feature = "core"))]
+            {
+                super::tool::run_tailscale(&positional[1..])
+            }
+            #[cfg(not(all(unix, feature = "core")))]
+            {
+                bail!("api tailscale requires honk-box built with --features core on Unix")
+            }
+        }
         "reload" => {
             let body = http_request(&endpoint, &secret, "PUT", "/configs?force=true", Some("{}"))?;
             if body.trim().is_empty() {
@@ -239,7 +259,7 @@ pub fn run_tools(args: &[String]) -> Result<()> {
 
 fn print_api_usage() {
     println!(
-        "Usage: honk-box api [-e http://127.0.0.1:9090] [-s <secret>] <command>\nCommands:\n  status | version | outbounds | reload\n  group <list|show|select|urltest>\n  mode <list|set>\n  connection <list|close>"
+        "Usage: honk-box api [-e http://127.0.0.1:9090] [-s <secret>] <command>\nCommands:\n  status | version | outbounds | reload\n  group <list|show|select|urltest>\n  mode <list|set>\n  connection <list|close>\n  ebpf [diagnose | <map-cmd>]\n  tailscale <status|set-exit-node|reauth>"
     );
 }
 

@@ -22,7 +22,15 @@ server-inbounds = ["honk-inbound/server-inbounds"]
 # Route Rust allocations through jemalloc on Unix/musl builds
 jemalloc = ["dep:tikv-jemallocator"]
 # Full Linux/Android gateway engine backed by `honk-core`
-core = ["dep:honk-core"]
+core = [
+    "dep:honk-core",
+    "dep:honk-ebpf-common",
+    "dep:boring",
+    "dep:chrono",
+    "dep:reqwest",
+    "dep:serde",
+    "dep:url",
+]
 server = ["core", "honk-core/server"]
 ebpf = ["core", "honk-core/ebpf"]
 rprx = ["core", "honk-core/rprx"]
@@ -64,9 +72,15 @@ x25519-dalek.workspace = true
 mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
+boring = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 honk-core = { workspace = true, default-features = false, optional = true }
+honk-ebpf-common = { workspace = true, optional = true }
 libc.workspace = true
+reqwest = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 tikv-jemallocator = { version = "0.7", optional = true }
+url = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true, features = ["signal"] }

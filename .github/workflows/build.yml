@@ -243,10 +243,10 @@ jobs:
             musl-server-${{ matrix.arch }}-
             musl-ebpf-${{ matrix.arch }}-
 
-      - name: Build static musl honk server (no eBPF, release-perf) & honk-tool
+      - name: Build static musl honk-box server (no eBPF, release-perf) & honk-tool
         run: |
           set -euo pipefail
-          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-wintun --bin honk
+          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-box --bin honk-box
           ci/build-musl.sh honk-tool
 
       - name: Package Linux Server musl archive & Debian package
@@ -254,7 +254,7 @@ jobs:
           set -euo pipefail
           pkg="honk-box-server-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release-perf/honk" "dist/${pkg}/honk-box"
+          install -m 0755 "target/${{ matrix.target }}/release-perf/honk-box" "dist/${pkg}/honk-box"
           install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
           cp LICENSE README.md README.zh.md config.min.json "dist/${pkg}/"
           {
@@ -266,7 +266,7 @@ jobs:
           (cd "dist/${pkg}" && sha256sum honk-box honk-tool > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           bash .github/ci/build-server-deb.sh \
-            "target/${{ matrix.target }}/release-perf/honk" \
+            "target/${{ matrix.target }}/release-perf/honk-box" \
             "target/${{ matrix.target }}/release/honk-tool" \
             "${{ matrix.arch }}" \
             "dist/honk-box-server-linux-${{ matrix.arch }}.deb"
@@ -322,12 +322,12 @@ jobs:
         with:
           key: release-windows-x86_64
 
-      - name: Build single-binary honk.exe (client-only, no server-inbounds)
+      - name: Build single-binary honk-box.exe (client-only, no server-inbounds)
         shell: pwsh
         run: |
-          cargo build --profile release-perf -p honk-wintun --bin honk --no-default-features
+          cargo build --profile release-perf -p honk-box --bin honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\target\release-perf\honk.exe --version
+          .\target\release-perf\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows x86_64 zip
@@ -335,7 +335,7 @@ jobs:
         run: |
           $pkg = "dist\honk-box-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-          Copy-Item .\target\release-perf\honk.exe "$pkg\honk-box.exe"
+          Copy-Item .\target\release-perf\honk-box.exe "$pkg\honk-box.exe"
           Copy-Item LICENSE, README.md, README.zh.md, config.min.json $pkg
           @(
             "source_commit=$env:GITHUB_SHA"

@@ -210,15 +210,15 @@ jobs:
           if ldd --version 2>&1 | grep -qi musl; then
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-core --bin honk-core \
               --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
-            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-wintun --bin honk
+            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box
             cp "target/x86_64-unknown-linux-musl/$profile/honk-core" target/release/honk-core
-            cp "target/x86_64-unknown-linux-musl/$profile/honk" target/release/honk-server
+            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
           else
             cargo build --profile "$profile" -p honk-core --bin honk-core \
               --no-default-features --features ebpf,jemalloc,rprx,clash-api,native-api
-            cargo build --profile "$profile" -p honk-wintun --bin honk
+            cargo build --profile "$profile" -p honk-box --bin honk-box
             [ "$profile" = "release" ] || cp "target/$profile/honk-core" target/release/honk-core
-            cp "target/$profile/honk" target/release/honk-server
+            cp "target/$profile/honk-box" target/release/honk-server
           fi
 
       - name: Prepare kernel networking & bpffs

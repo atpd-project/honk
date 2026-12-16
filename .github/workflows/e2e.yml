@@ -73,8 +73,8 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath $dst -Force
           $dll = "$dst\wintun\bin\amd64\wintun.dll"
           $env:HONK_WINTUN_DLL = $dll
-          cargo build -p honk-wintun --bin honk --no-default-features
+          cargo build -p honk-box --bin honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item $dll target\debug\wintun.dll -Force
-          python ci/windows-tun-e2e.py target\debug\honk.exe
+          python ci/windows-tun-e2e.py target\debug\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

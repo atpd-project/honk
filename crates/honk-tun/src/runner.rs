@@ -339,6 +339,7 @@ async fn bring_up<D: Device>(
         broadcast: options.inet4_broadcast(),
         udp_timeout: options.udp_timeout,
         disable_icmp_forwarding: options.disable_icmp_forwarding,
+        max_icmp_inflight: 64,
         congestion,
         dns,
         stats: Arc::clone(&stats),

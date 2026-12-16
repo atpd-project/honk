@@ -176,6 +176,21 @@ impl ModeState {
         (self.mode, self.mode_id) = (mode, id);
     }
 
+    #[cfg(all(feature = "userspace", feature = "clash-api"))]
+    pub(crate) fn set_mode_str(&mut self, mode: &str) -> bool {
+        if let Some(resolved) = self.resolve(mode) {
+            self.set(resolved);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(all(feature = "userspace", feature = "clash-api"))]
+    pub(crate) fn set_global_name(&mut self, name: String) {
+        self.selection = Selection::Name(name);
+    }
+
     #[cfg(feature = "native-api")]
     pub(crate) fn is_native(&self) -> bool {
         matches!(self.selection, Selection::Target(_))

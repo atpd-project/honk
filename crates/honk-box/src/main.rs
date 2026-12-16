@@ -157,6 +157,15 @@ mod userspace_entry {
                 Arc::clone(&router),
             )));
         }
+        #[cfg(feature = "clash-api")]
+        if let Some(clash_api) =
+            honk_core::experimental::userspace_clash_api::UserspaceClashApiComponent::from_config(
+                &cfg,
+                Arc::clone(&userspace),
+            )
+        {
+            box_rt.register_component(Arc::new(clash_api));
+        }
         box_rt.start().await?;
 
         let wintun_bridge = if cli.tun {

@@ -12,7 +12,6 @@ path = "src/lib.rs"
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-ebpf-common.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
 honk-router.workspace = true
@@ -27,36 +26,20 @@ aya = { workspace = true, optional = true }
 aya-obj = { workspace = true, optional = true }
 aya-log = { workspace = true, optional = true }
 
-# Async runtime
-tokio.workspace = true
-async-trait.workspace = true
-futures.workspace = true
-
-# Serialization
-serde.workspace = true
-serde_json.workspace = true
-serde_yaml.workspace = true
-
-# Logging
-tracing.workspace = true
-tracing-subscriber.workspace = true
-
-# Error handling
-thiserror.workspace = true
+# Cross-platform core runtime & HTTP/TLS (shared across Linux, Windows, macOS, Android)
 anyhow.workspace = true
-
-# CLI
-clap.workspace = true
-
-# Networking
-url.workspace = true
+base64.workspace = true
+boring.workspace = true
+bytes.workspace = true
+http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-boring.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+tokio.workspace = true
 tokio-boring.workspace = true
-socket2.workspace = true
-bytes.workspace = true
-pin-project-lite.workspace = true
+tracing.workspace = true
+url.workspace = true
 
 # musl's stock malloc is slow under contention (visible as ~8% malloc+lock
 # time in perf); the `jemalloc` feature (default on) makes it the shipped
@@ -64,37 +47,6 @@ pin-project-lite.workspace = true
 # binary. The crate compiles jemalloc from C source with the `cc` crate;
 # static musl builds run natively inside the Alpine 3.24 builder image.
 tikv-jemallocator = { version = "0.7", optional = true }
-
-# Encoding
-base64.workspace = true
-percent-encoding.workspace = true
-aho-corasick.workspace = true
-
-# DNS transports (DoH H2 / DoQ / DoH3)
-h2.workspace = true
-http.workspace = true
-quinn.workspace = true
-# Distinguish endpoint loss from H3 response errors without parsing error text.
-h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
-h3-quinn.workspace = true
-
-# Persistence (state database)
-rusqlite.workspace = true
-
-# Misc
-chrono.workspace = true
-uuid.workspace = true
-regex.workspace = true
-ipnet.workspace = true
-rand.workspace = true
-lru.workspace = true
-libc.workspace = true
-parking_lot.workspace = true
-dashmap.workspace = true
-nix.workspace = true
-sha2.workspace = true
-aes-gcm.workspace = true
-hkdf.workspace = true
 
 # Independent HTTP APIs; only Clash needs WebSocket support.
 axum = { workspace = true, optional = true }
@@ -108,6 +60,37 @@ flate2 = { workspace = true, optional = true }
 
 # External UI auto-download (clash-api)
 zip = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+honk-ebpf-common.workspace = true
+aes-gcm.workspace = true
+aho-corasick.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+clap.workspace = true
+dashmap.workspace = true
+futures.workspace = true
+h2.workspace = true
+h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
+h3-quinn.workspace = true
+hkdf.workspace = true
+ipnet.workspace = true
+libc.workspace = true
+lru.workspace = true
+nix.workspace = true
+pin-project-lite.workspace = true
+quinn.workspace = true
+rand.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libsystemd.workspace = true
@@ -151,15 +134,17 @@ flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 honk-router = { workspace = true, features = ["test-support"] }
+# Test utilities
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
 aya-ebpf-bindings.workspace = true
 # Independent Shadowsocks AEAD key schedule in the full-cone fixtures.
 md-5.workspace = true
 sha1.workspace = true
 nix = { workspace = true, features = ["signal"] }
-# Test utilities
-tokio = { workspace = true, features = ["test-util"] }
 reqwest.workspace = true
-tempfile.workspace = true
 tokio-tungstenite.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

@@ -301,8 +301,11 @@ mod standalone {
 
     async fn async_main(args: Vec<String>) -> anyhow::Result<()> {
         let cli = Cli::parse_from(args);
-        let cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
+        let mut cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
+        honk_core::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
+            .await
+            .context("failed to prepare remote rule_sets")?;
 
         let router: Arc<dyn InboundRouter> = Arc::new(StandaloneRouter::from_config(
             &cfg,

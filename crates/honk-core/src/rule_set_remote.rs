@@ -467,6 +467,7 @@ fn file_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
 
 /// Parse a `sing-box` `update_interval` duration string (e.g. `"1d"`, `"24h"`,
 /// `"12h30m"`, `"30m"`), defaulting to 24 hours when empty.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn parse_update_interval(raw: &str) -> Duration {
     let s = raw.trim();
     if s.is_empty() {

@@ -1,3 +1,5 @@
+#![cfg_attr(not(unix), allow(dead_code))]
+
 //! The one HTTP/1.1 GET honk's own downloads make, over a socket that carries
 //! the process bypass mark before routing or over a stream the caller dialed.
 

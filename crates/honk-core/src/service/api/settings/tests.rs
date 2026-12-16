@@ -95,7 +95,7 @@ impl std::io::Write for Sink {
 fn a_runtime_level_reaches_console_and_file_until_activation() {
     use tracing_subscriber::{EnvFilter, prelude::*};
     if super::super::logs::tests::run_isolated(
-        "native_api::settings::tests::a_runtime_level_reaches_console_and_file_until_activation",
+        "service::api::settings::tests::a_runtime_level_reaches_console_and_file_until_activation",
     ) {
         return;
     }
@@ -152,7 +152,7 @@ fn a_runtime_level_reaches_console_and_file_until_activation() {
 #[test]
 fn weak_non_loopback_tokens_warn_once_per_activation_without_logging_the_secret() {
     if super::super::logs::tests::run_isolated(
-        "native_api::settings::tests::weak_non_loopback_tokens_warn_once_per_activation_without_logging_the_secret",
+        "service::api::settings::tests::weak_non_loopback_tokens_warn_once_per_activation_without_logging_the_secret",
     ) {
         return;
     }

@@ -202,7 +202,7 @@ enum Completion {
 async fn captured_chain_probes_use_and_close_private_physical_entry_sessions() {
     if crate::test_support::run_exact_in_child(
         "HONK_NATIVE_CHAIN_PIN_CHILD",
-        "native_api::probes::tests::chain::captured_chain_probes_use_and_close_private_physical_entry_sessions",
+        "service::api::probes::tests::chain::captured_chain_probes_use_and_close_private_physical_entry_sessions",
     ) {
         return;
     }

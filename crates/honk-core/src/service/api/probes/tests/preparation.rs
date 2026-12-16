@@ -152,7 +152,7 @@ async fn asis_dns_routing_falls_back_to_bootstrap_for_probe_targets() {
     // Control-plane setup also installs process-wide resolver hooks.
     if crate::test_support::run_exact_in_child(
         "HONK_PROBE_BOOTSTRAP_FALLBACK_CHILD",
-        "native_api::probes::tests::preparation::asis_dns_routing_falls_back_to_bootstrap_for_probe_targets",
+        "service::api::probes::tests::preparation::asis_dns_routing_falls_back_to_bootstrap_for_probe_targets",
     ) {
         return;
     }

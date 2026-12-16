@@ -717,22 +717,47 @@ fn load_srs_rule_sets(
         if map.contains_key(tag) {
             anyhow::bail!("duplicate route.rule_set tag '{tag}'");
         }
-        if !cfg.kind.eq_ignore_ascii_case("local") {
+        let loaded = if cfg.kind.eq_ignore_ascii_case("inline") {
+            srs::SrsRuleSet::from_inline_rules(&cfg.rules)?
+        } else if cfg.kind.eq_ignore_ascii_case("local") {
+            if cfg.path.trim().is_empty() {
+                anyhow::bail!("route.rule_set '{tag}': path must not be empty");
+            }
+            let path = std::path::Path::new(cfg.path.trim());
+            if cfg.format.eq_ignore_ascii_case("binary") {
+                srs::SrsRuleSet::from_file(path)?
+            } else if cfg.format.eq_ignore_ascii_case("source") {
+                let text = std::fs::read_to_string(path).map_err(|e| {
+                    anyhow::anyhow!("route.rule_set '{tag}': read {}: {e}", path.display())
+                })?;
+                srs::SrsRuleSet::from_source_json(&text)?
+            } else {
+                anyhow::bail!(
+                    "route.rule_set '{tag}': unsupported format '{}' (expected 'binary' or 'source')",
+                    cfg.format
+                );
+            }
+        } else if cfg.kind.eq_ignore_ascii_case("remote") {
+            if cfg.path.trim().is_empty() {
+                anyhow::bail!(
+                    "route.rule_set '{tag}': remote rule-set requires a cached local 'path' before router compilation"
+                );
+            }
+            let path = std::path::Path::new(cfg.path.trim());
+            if cfg.format.eq_ignore_ascii_case("source") {
+                let text = std::fs::read_to_string(path).map_err(|e| {
+                    anyhow::anyhow!("route.rule_set '{tag}': read cache {}: {e}", path.display())
+                })?;
+                srs::SrsRuleSet::from_source_json(&text)?
+            } else {
+                srs::SrsRuleSet::from_file(path)?
+            }
+        } else {
             anyhow::bail!(
-                "route.rule_set '{tag}': unsupported type '{}' (only local binary .srs files are supported)",
+                "route.rule_set '{tag}': unsupported type '{}' (expected 'local', 'inline', or 'remote')",
                 cfg.kind
             );
-        }
-        if !cfg.format.eq_ignore_ascii_case("binary") {
-            anyhow::bail!(
-                "route.rule_set '{tag}': unsupported format '{}' (expected 'binary' .srs)",
-                cfg.format
-            );
-        }
-        if cfg.path.trim().is_empty() {
-            anyhow::bail!("route.rule_set '{tag}': path must not be empty");
-        }
-        let loaded = srs::SrsRuleSet::from_file(std::path::Path::new(cfg.path.trim()))?;
+        };
         map.insert(tag.to_owned(), Arc::new(loaded));
     }
     Ok(map)
@@ -824,17 +849,32 @@ fn append_conditions(
     }
     if !rule_set_tags.is_empty() {
         let mut resolved = Vec::with_capacity(rule_set_tags.len());
+        let mut pure_ip_cidrs: Option<Vec<ipnet::IpNet>> = Some(Vec::new());
         for raw_tag in rule_set_tags {
             let tag = raw_tag.trim();
             let set = rule_sets.get(tag).ok_or_else(|| {
                 anyhow::anyhow!("unknown rule_set '{tag}' (declare it in route.rule_set)")
             })?;
+            if let Some(acc) = pure_ip_cidrs.as_mut() {
+                if let Some(cidrs) = set.pure_dst_ip_cidrs() {
+                    acc.extend(cidrs);
+                } else {
+                    pure_ip_cidrs = None;
+                }
+            }
             resolved.push((tag.to_owned(), Arc::clone(set)));
         }
-        conditions.push(CompiledCondition {
-            not,
-            predicate: CompiledPredicate::RuleSet(resolved),
-        });
+        if let Some(cidrs) = pure_ip_cidrs.filter(|c| !c.is_empty()) {
+            conditions.push(CompiledCondition {
+                not,
+                predicate: CompiledPredicate::DestinationIp(shared.ip(cidrs)),
+            });
+        } else {
+            conditions.push(CompiledCondition {
+                not,
+                predicate: CompiledPredicate::RuleSet(resolved),
+            });
+        }
     }
     if !domains.is_empty()
         || !domain_suffixes.is_empty()

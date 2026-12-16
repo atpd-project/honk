@@ -56,7 +56,7 @@ impl ProtocolRegistry {
     }
 }
 
-/// Three-stage component startup lifecycle mirroring `sing-box` `adapter.StartStage`.
+/// Four-stage component startup lifecycle mirroring `sing-box` `adapter.StartStage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartStage {
     /// Validate configuration and register tags before binding sockets or dialing.
@@ -65,10 +65,239 @@ pub enum StartStage {
     Start,
     /// Trigger active control-plane warm-ups once routers, DNS, and outbounds are live.
     PostStart,
+    /// Final post-ready hook invoked after all components have completed `PostStart`.
+    Started,
 }
 
 impl StartStage {
-    pub const ALL: [Self; 3] = [Self::Initialize, Self::Start, Self::PostStart];
+    pub const ALL: [Self; 4] = [
+        Self::Initialize,
+        Self::Start,
+        Self::PostStart,
+        Self::Started,
+    ];
+}
+
+/// Generic 4-stage lifecycle contract for runtime managers and components.
+#[async_trait::async_trait]
+pub trait Lifecycle: Send + Sync {
+    fn name(&self) -> &str;
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()>;
+    async fn close(&self) -> anyhow::Result<()>;
+}
+
+/// Named HTTP client configuration entry (`http_clients[]` in `sing-box`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpClientSpec {
+    pub tag: String,
+    pub detour: Option<String>,
+    pub disable_http3: bool,
+    pub timeout_ms: Option<u64>,
+    pub idle_timeout_ms: Option<u64>,
+}
+
+/// Manages named HTTP clients mirroring `sing-box/adapter/http.go` (`HTTPClientManager`).
+#[derive(Debug, Default, Clone)]
+pub struct HttpClientManager {
+    order: Vec<String>,
+    by_tag: HashMap<String, HttpClientSpec>,
+    default_tag: Option<String>,
+}
+
+impl HttpClientManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, spec: HttpClientSpec) -> anyhow::Result<()> {
+        if spec.tag.is_empty() {
+            anyhow::bail!("http_client tag must not be empty");
+        }
+        if self.by_tag.contains_key(&spec.tag) {
+            anyhow::bail!("duplicate http_client tag '{}'", spec.tag);
+        }
+        if self.default_tag.is_none() {
+            self.default_tag = Some(spec.tag.clone());
+        }
+        self.order.push(spec.tag.clone());
+        self.by_tag.insert(spec.tag.clone(), spec);
+        Ok(())
+    }
+
+    pub fn get(&self, tag: &str) -> Option<&HttpClientSpec> {
+        self.by_tag.get(tag)
+    }
+
+    pub fn default_client(&self) -> Option<&HttpClientSpec> {
+        self.default_tag.as_deref().and_then(|t| self.by_tag.get(t))
+    }
+
+    pub fn tags(&self) -> &[String] {
+        &self.order
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+}
+
+/// Pluggable certificate provider contract (`certificate_providers[]` in `sing-box`).
+#[async_trait::async_trait]
+pub trait CertificateProvider: Send + Sync {
+    fn tag(&self) -> &str;
+    fn kind(&self) -> &'static str;
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()>;
+    async fn close(&self) -> anyhow::Result<()>;
+}
+
+/// Manages registered [`CertificateProvider`] instances with atomic 4-stage lifecycle.
+#[derive(Default)]
+pub struct CertificateProviderManager {
+    order: Vec<String>,
+    by_tag: HashMap<String, Arc<dyn CertificateProvider>>,
+}
+
+impl CertificateProviderManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, provider: Arc<dyn CertificateProvider>) -> anyhow::Result<()> {
+        let tag = provider.tag().to_owned();
+        if tag.is_empty() {
+            anyhow::bail!("certificate_provider tag must not be empty");
+        }
+        if self.by_tag.contains_key(&tag) {
+            anyhow::bail!("duplicate certificate_provider tag '{tag}'");
+        }
+        self.order.push(tag.clone());
+        self.by_tag.insert(tag, provider);
+        Ok(())
+    }
+
+    pub fn get(&self, tag: &str) -> Option<Arc<dyn CertificateProvider>> {
+        self.by_tag.get(tag).cloned()
+    }
+
+    pub fn tags(&self) -> &[String] {
+        &self.order
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub async fn start_stage(&self, stage: StartStage) -> anyhow::Result<()> {
+        for tag in &self.order {
+            self.by_tag[tag].start(stage).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn start_all(&self) -> anyhow::Result<()> {
+        for stage in StartStage::ALL {
+            if let Err(err) = self.start_stage(stage).await {
+                let _ = self.close_all().await;
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn close_all(&self) -> anyhow::Result<()> {
+        for tag in self.order.iter().rev() {
+            if let Some(p) = self.by_tag.get(tag) {
+                let _ = p.close().await;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Pluggable outbound/subscription provider contract (`providers[]` in `sing-box`).
+#[async_trait::async_trait]
+pub trait Provider: Send + Sync {
+    fn tag(&self) -> &str;
+    fn kind(&self) -> &'static str;
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()>;
+    async fn update(&self) -> anyhow::Result<()>;
+    async fn close(&self) -> anyhow::Result<()>;
+}
+
+/// Manages registered [`Provider`] instances with atomic 4-stage lifecycle.
+#[derive(Default)]
+pub struct ProviderManager {
+    order: Vec<String>,
+    by_tag: HashMap<String, Arc<dyn Provider>>,
+}
+
+impl ProviderManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, provider: Arc<dyn Provider>) -> anyhow::Result<()> {
+        let tag = provider.tag().to_owned();
+        if tag.is_empty() {
+            anyhow::bail!("provider tag must not be empty");
+        }
+        if self.by_tag.contains_key(&tag) {
+            anyhow::bail!("duplicate provider tag '{tag}'");
+        }
+        self.order.push(tag.clone());
+        self.by_tag.insert(tag, provider);
+        Ok(())
+    }
+
+    pub fn get(&self, tag: &str) -> Option<Arc<dyn Provider>> {
+        self.by_tag.get(tag).cloned()
+    }
+
+    pub fn tags(&self) -> &[String] {
+        &self.order
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub async fn start_stage(&self, stage: StartStage) -> anyhow::Result<()> {
+        for tag in &self.order {
+            self.by_tag[tag].start(stage).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn start_all(&self) -> anyhow::Result<()> {
+        for stage in StartStage::ALL {
+            if let Err(err) = self.start_stage(stage).await {
+                let _ = self.close_all().await;
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn close_all(&self) -> anyhow::Result<()> {
+        for tag in self.order.iter().rev() {
+            if let Some(p) = self.by_tag.get(tag) {
+                let _ = p.close().await;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Pluggable background service contract (`services[]` in `sing-box` / `honk-box`).
@@ -179,6 +408,7 @@ mod tests {
                 StartStage::Initialize => "init",
                 StartStage::Start => "start",
                 StartStage::PostStart => "post",
+                StartStage::Started => "started",
             };
             self.log.lock().push((self.tag.clone(), label));
             if self.fail_on == Some(stage) {

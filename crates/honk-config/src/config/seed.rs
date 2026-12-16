@@ -143,9 +143,11 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 | Field::Ntp
                 | Field::Certificate
                 | Field::CertificateProviders
-                | Field::HttpClients
                 | Field::NetworkNamespaces => {
                     map.next_value::<serde::de::IgnoredAny>()?;
+                }
+                Field::HttpClients => {
+                    config.http_clients = map.next_value()?;
                 }
                 Field::Log => log_input = Some(map.next_value()?),
                 Field::Global => {
@@ -254,6 +256,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             tailscales,
             inbounds,
             endpoints,
+            http_clients: Vec::new(),
         };
         apply_log_and_route_hints(
             &mut config,

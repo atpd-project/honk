@@ -34,6 +34,20 @@ pub const BLOCK_NODE_ID: uuid::Uuid = uuid::Uuid::from_u128(0x00000000_0000_4000
 /// stay plain integers; `0` means disabled.
 pub const PRECONNECT_NODE_COUNT_AUTO: usize = usize::MAX;
 
+/// Named HTTP client configuration (`http_clients[]` in `sing-box`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HttpClientConfig {
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_http3: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_ms: Option<u64>,
+}
+
 /// Main honk configuration.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Config {
@@ -48,6 +62,7 @@ pub struct Config {
     pub tailscales: Vec<TailscaleConfig>,
     pub inbounds: Vec<crate::inbound::InboundConfig>,
     pub endpoints: Vec<crate::endpoint::EndpointConfig>,
+    pub http_clients: Vec<HttpClientConfig>,
 }
 
 #[derive(Serialize)]

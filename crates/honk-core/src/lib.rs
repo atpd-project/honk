@@ -16,6 +16,7 @@ mod audit;
 #[cfg(all(test, not(feature = "dns-syslog")))]
 #[path = "audit/inert_tests.rs"]
 mod audit_feature_tests;
+pub mod box_runtime;
 #[cfg(all(unix, feature = "clash-api"))]
 pub use experimental::clash_api;
 pub mod config_diagnostics;

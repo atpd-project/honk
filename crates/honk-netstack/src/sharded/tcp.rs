@@ -263,7 +263,7 @@ async fn run_shard(
                 let _ = stack.input(
                     view.src,
                     view.dst,
-                    view.payload,
+                    view.l4,
                     &mut egress,
                     |_local, _remote| {
                         if accept_passive {

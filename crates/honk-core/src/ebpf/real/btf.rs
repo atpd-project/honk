@@ -263,10 +263,6 @@ impl<'a> Btf<'a> {
         self.composite_member_offset(cursor, member_name, 0, Some(width))
     }
 
-    pub(super) fn member_offset(&self, type_name: &str, member_name: &str) -> Option<u32> {
-        self.member_offset_at(self.find_type(4, type_name)?, member_name)
-    }
-
     /// Offset of a complete, non-bitfield member of exactly `width` bytes.
     pub(super) fn sized_member_offset(
         &self,

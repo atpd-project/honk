@@ -41,6 +41,7 @@ impl Dae0Setup {
         self.link_kind
     }
 
+    #[cfg(test)]
     fn new(ifindex: u32, peer_ifindex: u32, peer_mac: [u8; 6]) -> anyhow::Result<Self> {
         Self::with_kind(ifindex, peer_ifindex, peer_mac, None)
     }

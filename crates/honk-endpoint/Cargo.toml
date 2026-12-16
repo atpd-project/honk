@@ -16,8 +16,10 @@ honk-inbound = { workspace = true, default-features = false }
 honk-outbound.workspace = true
 honk-tailscale.workspace = true
 anyhow.workspace = true
+async-trait.workspace = true
 base64.workspace = true
 bytes.workspace = true
+ipnet.workspace = true
 parking_lot.workspace = true
 quinn.workspace = true
 tokio.workspace = true

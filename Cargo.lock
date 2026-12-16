@@ -1851,12 +1851,14 @@ name = "honk-endpoint"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.23.1",
  "bytes",
  "honk-config",
  "honk-inbound",
  "honk-outbound",
  "honk-tailscale",
+ "ipnet",
  "parking_lot 0.13.0",
  "quinn",
  "tokio",

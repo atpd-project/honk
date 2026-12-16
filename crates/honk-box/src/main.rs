@@ -37,9 +37,9 @@ mod userspace_entry {
     use anyhow::Context as _;
     use clap::Parser;
     use honk_box::{WintunBridge, WintunConfig, collect_bypass_server_ips, lookup_process_name};
+    use honk_core::box_runtime::{BoxRuntime, EndpointComponent, InboundComponent};
     use honk_core::userspace::UserspaceRouter;
-    use honk_endpoint::EndpointServer;
-    use honk_inbound::{InboundRouter, InboundServer};
+    use honk_inbound::InboundRouter;
     use tracing::info;
 
     #[derive(Parser)]
@@ -117,23 +117,27 @@ mod userspace_entry {
             .await
             .context("failed to prepare remote rule_sets")?;
 
-        let router: Arc<dyn InboundRouter> = Arc::new(UserspaceRouter::from_config(
+        let userspace = Arc::new(UserspaceRouter::from_config(
             &cfg,
             cli.outbound.as_deref(),
             Some(Arc::new(lookup_process_name)),
         )?);
+        let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
 
-        let inbound_server = if cfg.inbounds.is_empty() {
-            None
-        } else {
-            Some(InboundServer::start(&cfg.inbounds, Arc::clone(&router)).await?)
-        };
-
-        let endpoint_server = if cfg.endpoints.is_empty() {
-            None
-        } else {
-            Some(EndpointServer::start(&cfg.endpoints, Arc::clone(&router)).await?)
-        };
+        let mut box_rt = BoxRuntime::from_config(&cfg)?;
+        if !cfg.inbounds.is_empty() {
+            box_rt.register_component(Arc::new(InboundComponent::new(
+                cfg.inbounds.clone(),
+                Arc::clone(&router),
+            )));
+        }
+        if !userspace.endpoints().is_empty() {
+            box_rt.register_component(Arc::new(EndpointComponent::new(
+                Arc::clone(userspace.endpoints()),
+                Arc::clone(&router),
+            )));
+        }
+        box_rt.start().await?;
 
         let wintun_bridge = if cli.tun {
             let bypass_ips = if cli.auto_route {
@@ -158,7 +162,7 @@ mod userspace_entry {
             inbounds = cfg.inbounds.len(),
             endpoints = cfg.endpoints.len(),
             tun = cli.tun,
-            "honk-box userspace runner started; press Ctrl-C to stop"
+            "honk-box unified BoxRuntime started; press Ctrl-C to stop"
         );
         tokio::signal::ctrl_c().await?;
         info!("Shutting down honk-box...");
@@ -166,12 +170,7 @@ mod userspace_entry {
         if let Some(tun) = wintun_bridge {
             tun.shutdown().await;
         }
-        if let Some(ep) = endpoint_server {
-            ep.shutdown();
-        }
-        if let Some(inb) = inbound_server {
-            inb.shutdown();
-        }
+        let _ = box_rt.close().await;
         Ok(())
     }
 

@@ -158,10 +158,19 @@ pub struct NativeServer {
 
 impl NativeServer {
     pub fn start(listener: TcpListener, state: Arc<NativeState>) -> Self {
+        let app_router = router(Arc::clone(&state));
+        Self::start_with_router(listener, state, app_router)
+    }
+
+    pub fn start_with_router(
+        listener: TcpListener,
+        state: Arc<NativeState>,
+        app_router: axum::Router,
+    ) -> Self {
         let (stop, receiver) = watch::channel(false);
         state.tracker.enable_native();
         let consumer = NativeConsumer(Arc::clone(&state.tracker));
-        let supervisor = tokio::spawn(supervise(listener, state, receiver, consumer));
+        let supervisor = tokio::spawn(supervise(listener, state, app_router, receiver, consumer));
         Self { stop, supervisor }
     }
 
@@ -393,10 +402,10 @@ where
 async fn supervise(
     listener: TcpListener,
     state: Arc<NativeState>,
+    router: axum::Router,
     mut stop: watch::Receiver<bool>,
     _consumer: NativeConsumer,
 ) {
-    let router = router(Arc::clone(&state));
     let observation = Arc::clone(&state.observation);
     let (sampler_stop, sampler_receiver) = watch::channel(false);
     let (connections_stop, connection_receiver) = watch::channel(false);

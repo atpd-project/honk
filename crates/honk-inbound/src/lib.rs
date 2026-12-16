@@ -2,7 +2,6 @@
 //! BoringSSL 5.2 + `quinn` stack as `honk-outbound`.
 
 mod direct;
-pub mod endpoint;
 #[cfg(feature = "server-inbounds")]
 mod hysteria2;
 mod mixed;
@@ -42,8 +41,6 @@ use honk_config::inbound::{InboundConfig, InboundType};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
-
-pub use endpoint::EndpointServer;
 
 /// Target address decoded from an inbound protocol handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -351,7 +348,7 @@ async fn relay_vless_plain_then_fast(
     }
 }
 
-pub(crate) async fn relay_bidirectional<A, B>(a: A, b: B, label: &str)
+pub async fn relay_bidirectional<A, B>(a: A, b: B, label: &str)
 where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,

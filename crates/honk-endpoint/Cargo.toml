@@ -1,0 +1,24 @@
+[package]
+name = "honk-endpoint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "honk_endpoint"
+path = "src/lib.rs"
+
+[dependencies]
+honk-config.workspace = true
+honk-inbound = { workspace = true, default-features = false }
+honk-outbound.workspace = true
+honk-tailscale.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+quinn.workspace = true
+tokio.workspace = true
+tracing.workspace = true

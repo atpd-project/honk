@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{debug, info};
 
-use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+use honk_inbound::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 const NETSTACK_SHARDS: usize = 4;
 const L3_QUEUE_CAP: usize = 1024;

@@ -12,7 +12,8 @@ use async_trait::async_trait;
 use clap::Parser;
 use honk_config::Config;
 use honk_config::types::NodeProtocol;
-use honk_inbound::{EndpointServer, InboundMeta, InboundRouter, InboundServer, TargetAddr};
+use honk_endpoint::EndpointServer;
+use honk_inbound::{InboundMeta, InboundRouter, InboundServer, TargetAddr};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_wintun::{

@@ -1874,7 +1874,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             let ep = if endpoints.is_empty() {
                 None
             } else {
-                Some(honk_inbound::EndpointServer::start(&endpoints, router).await?)
+                Some(honk_endpoint::EndpointServer::start(&endpoints, router).await?)
             };
             (inb, ep)
         }

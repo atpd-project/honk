@@ -1,0 +1,54 @@
+[package]
+name = "honk-tun"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-platform TUN devices, routes and stack driver (adapted from concord-tun v0.1.0+3, GPL-3.0)"
+
+[lib]
+name = "honk_tun"
+path = "src/lib.rs"
+doctest = false
+
+[features]
+testing = ["honk-netstack/testing"]
+
+[dependencies]
+honk-netstack.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+pin-project-lite.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tun-rs.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+route_manager.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Rpc",
+    "Win32_UI_Shell",
+] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+mio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rtnetlink.workspace = true

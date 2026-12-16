@@ -5,6 +5,7 @@ members = [
     "crates/honk-config",
     "crates/honk-ebpf-common",
     "crates/honk-netstack",
+    "crates/honk-tun",
     "crates/honk-nfqueue",
     "crates/honk-outbound",
     "crates/honk-inbound",
@@ -20,6 +21,7 @@ members = [
 exclude = [
     "crates/honk-ebpf",
     "fuzz",
+    "vendor/tun-rs",
 ]
 
 [workspace.package]
@@ -36,6 +38,7 @@ honk-ebpf-common = { path = "crates/honk-ebpf-common" }
 honk-endpoint = { path = "crates/honk-endpoint" }
 honk-inbound = { path = "crates/honk-inbound" }
 honk-netstack = { path = "crates/honk-netstack" }
+honk-tun = { path = "crates/honk-tun" }
 honk-nfqueue = { path = "crates/honk-nfqueue" }
 honk-outbound = { path = "crates/honk-outbound" }
 honk-platform = { path = "crates/honk-platform" }
@@ -44,6 +47,8 @@ honk-tailscale = { path = "crates/honk-tailscale" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+mio = { version = "1.1", features = ["os-poll", "os-ext", "net"] }
 async-trait = "0.1"
 futures = "0.3"
 futures-util = "0.3"
@@ -121,6 +126,11 @@ snow = { version = "0.10", default-features = false, features = ["ring-accelerat
 
 # Networking
 socket2 = { version = "0.6", features = ["all"] }
+tun-rs = { version = "=2.8.16", default-features = false, features = ["async_tokio"] }
+route_manager = "0.2.17"
+core-foundation = "0.10"
+rtnetlink = "0.24"
+windows-sys = "0.61"
 quinn = "0.11"
 quinn-proto = "0.11"
 h3 = "0.0.8"
@@ -185,7 +195,9 @@ chacha20 = { opt-level = 3 }
 chacha20poly1305 = { opt-level = 3 }
 ghash = { opt-level = 3 }
 honk-inbound = { opt-level = 2 }
+honk-netstack = { opt-level = 3 }
 honk-outbound = { opt-level = 2 }
+honk-tun = { opt-level = 2 }
 poly1305 = { opt-level = 3 }
 polyval = { opt-level = 3 }
 quinn = { opt-level = 3 }
@@ -258,4 +270,5 @@ mio = { git = "https://github.com/atpd-project/honk-mio", rev = "59a57386175f882
 tokio = { git = "https://github.com/atpd-project/honk-tokio", rev = "a1c0761aeebbccb294e4b7f963002691318e54de" }
 quinn = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
 quinn-proto = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
+tun-rs = { path = "vendor/tun-rs" }
 quinn-udp = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }

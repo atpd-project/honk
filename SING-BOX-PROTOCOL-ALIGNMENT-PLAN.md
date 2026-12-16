@@ -112,13 +112,13 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
    - 已完成 `crates/honk-endpoint` 独立 crate、`Endpoint` 双向 trait（`WireGuardEndpoint` 共享 `ShardedNetstack` 双向收发）与 3 阶段 `EndpointManager`（复用 `honk_adapter::StartStage`）。
    - 待跟进：将 `EndpointManager` 接入 `honk-core` / `honk-wintun` 出站路由表，并把 `TailscaleEngine` 统一收口为 `TailscaleEndpoint`。
 5. **性能微调与 Windows 压测重设计 Backlog（`beta.19` 后跟进，逐项状态）**：
-   - **[已完成] 测试拓扑铁律（废除 Windows 服务端压测，统一单机客户端对比协议）**：已彻底废除旧版 Windows-as-server 压测；所有基准压测统一归口到 `.github/workflows/bench-server.yml`（`platform: linux | windows | both`）：Linux 跑 `honk↔honk` / `concord` / `sing-box` / `shoes` 全协议对比，Windows 跑 `Windows Client Compare`（纯客户端 `honk.exe --no-default-features` vs `sing-box.exe` vs `concord.exe`，默认共享 `sing-box.exe` 服务端，也支持可选 `server_host` 指向外部 Linux 服务端）。同时 `ci.yml` 新增 `e2e-tun` Matrix（`E2E (Linux / TUN)` + `E2E (Windows / Wintun)`）实测双端真实 TUN 数据面。
+   - **[已完成] 测试拓扑铁律（废除 Windows 服务端压测，统一单机客户端对比协议）**：已彻底废除旧版 Windows-as-server 压测；所有基准压测统一归口到 `.github/workflows/bench-server.yml`（`platform: linux | windows | both`）：Linux 跑 `honk↔honk` / `concord` / `sing-box` / `shoes` 全协议对比，Windows 跑 `Windows Client Compare`（纯客户端 `honk.exe --no-default-features` vs `sing-box.exe` vs `concord.exe`，默认共享 `sing-box.exe` 服务端，也支持可选 `server_host` 指向外部 Linux 服务端）。同时新增独立按需 workflow `.github/workflows/e2e.yml`（`E2E (Linux / TUN)` + `E2E (Windows / Wintun)` Matrix）实测双端真实 TUN 数据面。
    - **[已完成] Windows `1ms` 定时器粒度 & 全 TCP 入站 `TCP_NODELAY`**：已将 `timeBeginPeriod(1)`/`timeEndPeriod(1)` RAII 守卫上收进 `honk-platform` 并在 `honk-wintun` 入口启用，同时补齐 `direct`/`redirect`/`tproxy` 的 `set_nodelay(true)`（`71dc17c0`）。
    - **[已定位 / 确认保留] TLS 握手延迟（`+0.8 ~ +2.3 ms`）**：来自 BoringSSL 5.2 Chrome uTLS 后量子 `X25519MLKEM768` 协商，属预期安全特性、不影响持续吞吐。
    - **[已核实已有快路径] Linux `vless-plain` 客户端 `splice(2)`**：`honk-inbound/src/lib.rs` 已启用 `relay_vless_plain_then_fast` → `splice(2)`，`beta.19` 终版 Linux 压测 54/54 全胜。
    - **[已核实底层 / 待跨机复测] Windows `ss-chacha20` 4S（Xeon `-14.9%`）**：已确认走 BoringSSL `EVP_AEAD_chacha20_poly1305`，待在 `Windows → Linux` 真实拓扑复测。
    - **[已核实底层 / 待跨机复测] Windows `trojan-tls` 1S（`-34.9%` / `-22.7%`）**：已确认走 `FastTlsStream::Record13`，待在 `Windows → Linux` 真实拓扑复测并视结果再做 Windows 侧 profile。
-6. **验收门禁（无退化铁律）**：Linux / Windows / Android 全端 CI 全绿（含 `e2e-tun` 双端真实 TUN Matrix）；在每个阶段性可压测节点触发 `bench-server.yml`（`platform: both` 覆盖 Linux 与 Windows Client Compare）/ AWS 20G `stress-compare.yml` 对照 `v0.1.0-beta.19` 基线逐项核对吞吐、延迟与内存（如实披露全部落后项），确认无退化再推进 `honk-box` 统一更名与 Phase 3。
+6. **验收门禁（无退化铁律）**：Linux / Windows / Android 全端 CI 全绿（含按需 `e2e.yml` 双端真实 TUN Matrix）；在每个阶段性可压测节点触发 `bench-server.yml`（`platform: both` 覆盖 Linux 与 Windows Client Compare）/ AWS 20G `stress-compare.yml` 对照 `v0.1.0-beta.19` 基线逐项核对吞吐、延迟与内存（如实披露全部落后项），确认无退化再推进 `honk-box` 统一更名与 Phase 3。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输
 1. **新增现代代理 Inbound（`server-inbounds` feature）**：

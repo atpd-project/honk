@@ -3,23 +3,34 @@
 
 mod direct;
 pub mod endpoint;
+#[cfg(feature = "server-inbounds")]
 mod hysteria2;
 mod mixed;
+#[cfg(feature = "server-inbounds")]
 mod mux;
+#[cfg(feature = "server-inbounds")]
 mod reality;
 mod redirect;
+#[cfg(feature = "server-inbounds")]
 mod shadow_tls;
+#[cfg(feature = "server-inbounds")]
 mod snell;
 mod socks_addr;
 #[cfg(target_os = "linux")]
 mod splice;
+#[cfg(feature = "server-inbounds")]
 mod ss;
+#[cfg(feature = "server-inbounds")]
 mod ss2022;
+#[cfg(feature = "server-inbounds")]
 mod tls;
 mod tproxy;
+#[cfg(feature = "server-inbounds")]
 mod transport;
+#[cfg(feature = "server-inbounds")]
 mod trojan;
 pub mod tun;
+#[cfg(feature = "server-inbounds")]
 mod vless;
 
 use std::io;
@@ -118,6 +129,7 @@ impl InboundServer {
                 InboundType::Mixed => {
                     tasks.push(mixed::spawn(cfg, listen, router).await?);
                 }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::SS => {
                     if let Some(cipher) =
                         cfg.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
@@ -127,20 +139,38 @@ impl InboundServer {
                         tasks.extend(ss::spawn(cfg, listen, router).await?);
                     }
                 }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::VLess => {
                     tasks.push(vless::spawn(cfg, listen, router).await?);
                 }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::Hysteria2 => {
                     tasks.push(hysteria2::spawn(cfg, listen, router).await?);
                 }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::Trojan => {
                     tasks.push(trojan::spawn(cfg, listen, router).await?);
                 }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::Snell => {
                     tasks.push(snell::spawn(cfg, listen, router).await?);
                 }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::ShadowTls => {
                     tasks.push(shadow_tls::spawn(cfg, listen).await?);
+                }
+                #[cfg(not(feature = "server-inbounds"))]
+                InboundType::SS
+                | InboundType::VLess
+                | InboundType::Hysteria2
+                | InboundType::Trojan
+                | InboundType::Snell
+                | InboundType::ShadowTls => {
+                    anyhow::bail!(
+                        "inbound '{}' (type '{}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)",
+                        cfg.name,
+                        cfg.kind.as_str()
+                    );
                 }
                 InboundType::Tun => unreachable!("handled before listen_addr"),
                 InboundType::Redirect => {
@@ -742,6 +772,7 @@ where
     .await
 }
 
+#[cfg(feature = "server-inbounds")]
 pub(crate) fn build_tls_acceptor(
     cert_path: &str,
     key_path: &str,

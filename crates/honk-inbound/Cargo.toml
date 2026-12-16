@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+default = ["server-inbounds"]
+server-inbounds = []
+
 [dependencies]
 honk-config.workspace = true
 honk-outbound.workspace = true

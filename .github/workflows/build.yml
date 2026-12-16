@@ -182,9 +182,9 @@ jobs:
       - name: Package Linux musl archive
         run: |
           set -euo pipefail
-          pkg="honk-linux-${{ matrix.arch }}-musl"
+          pkg="honk-box-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release/honk-core" "dist/${pkg}/honk-core"
+          install -m 0755 "target/${{ matrix.target }}/release/honk-core" "dist/${pkg}/honk-box"
           install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
           cp LICENSE README.md README.zh.md config.json config.min.json "dist/${pkg}/"
           {
@@ -192,15 +192,15 @@ jobs:
             echo "target=${{ matrix.target }}"
             echo "features=${LINUX_FEATURES}"
           } > "dist/${pkg}/BUILD_INFO"
-          (cd "dist/${pkg}" && sha256sum honk-core honk-tool > SHA256SUMS)
+          (cd "dist/${pkg}" && sha256sum honk-box honk-tool > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           ls -lh "dist/${pkg}.tar.gz"
 
       - name: Upload Linux musl artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-linux-${{ matrix.arch }}-musl
-          path: dist/honk-linux-${{ matrix.arch }}-musl.tar.gz
+          name: honk-box-linux-${{ matrix.arch }}-musl
+          path: dist/honk-box-linux-${{ matrix.arch }}-musl.tar.gz
           retention-days: 7
           if-no-files-found: error
 
@@ -252,9 +252,9 @@ jobs:
       - name: Package Linux Server musl archive & Debian package
         run: |
           set -euo pipefail
-          pkg="honk-server-linux-${{ matrix.arch }}-musl"
+          pkg="honk-box-server-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release-perf/honk" "dist/${pkg}/honk"
+          install -m 0755 "target/${{ matrix.target }}/release-perf/honk" "dist/${pkg}/honk-box"
           install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
           cp LICENSE README.md README.zh.md config.min.json "dist/${pkg}/"
           {
@@ -263,22 +263,22 @@ jobs:
             echo "profile=release-perf"
             echo "mode=userspace-server-no-ebpf"
           } > "dist/${pkg}/BUILD_INFO"
-          (cd "dist/${pkg}" && sha256sum honk honk-tool > SHA256SUMS)
+          (cd "dist/${pkg}" && sha256sum honk-box honk-tool > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           bash .github/ci/build-server-deb.sh \
             "target/${{ matrix.target }}/release-perf/honk" \
             "target/${{ matrix.target }}/release/honk-tool" \
             "${{ matrix.arch }}" \
-            "dist/honk-server-linux-${{ matrix.arch }}.deb"
-          ls -lh "dist/${pkg}.tar.gz" "dist/honk-server-linux-${{ matrix.arch }}.deb"
+            "dist/honk-box-server-linux-${{ matrix.arch }}.deb"
+          ls -lh "dist/${pkg}.tar.gz" "dist/honk-box-server-linux-${{ matrix.arch }}.deb"
 
       - name: Upload Linux Server musl & deb artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-server-linux-${{ matrix.arch }}-musl
+          name: honk-box-server-linux-${{ matrix.arch }}-musl
           path: |
-            dist/honk-server-linux-${{ matrix.arch }}-musl.tar.gz
-            dist/honk-server-linux-${{ matrix.arch }}.deb
+            dist/honk-box-server-linux-${{ matrix.arch }}-musl.tar.gz
+            dist/honk-box-server-linux-${{ matrix.arch }}.deb
           retention-days: 7
           if-no-files-found: error
 
@@ -333,25 +333,25 @@ jobs:
       - name: Package Windows x86_64 zip
         shell: pwsh
         run: |
-          $pkg = "dist\honk-windows-x86_64"
+          $pkg = "dist\honk-box-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-          Copy-Item .\target\release-perf\honk.exe "$pkg\honk.exe"
+          Copy-Item .\target\release-perf\honk.exe "$pkg\honk-box.exe"
           Copy-Item LICENSE, README.md, README.zh.md, config.min.json $pkg
           @(
             "source_commit=$env:GITHUB_SHA"
             "target=x86_64-pc-windows-msvc"
             "wintun_version=0.14.1"
           ) | Set-Content "$pkg\BUILD_INFO"
-          $h1 = (Get-FileHash "$pkg\honk.exe" -Algorithm SHA256).Hash.ToLower()
-          @("$h1  honk.exe") | Set-Content "$pkg\SHA256SUMS"
-          Compress-Archive -Path "$pkg\*" -DestinationPath "dist\honk-windows-x86_64.zip" -Force
-          Get-Item "dist\honk-windows-x86_64.zip" | Select-Object Name, Length
+          $h1 = (Get-FileHash "$pkg\honk-box.exe" -Algorithm SHA256).Hash.ToLower()
+          @("$h1  honk-box.exe") | Set-Content "$pkg\SHA256SUMS"
+          Compress-Archive -Path "$pkg\*" -DestinationPath "dist\honk-box-windows-x86_64.zip" -Force
+          Get-Item "dist\honk-box-windows-x86_64.zip" | Select-Object Name, Length
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-windows-x86_64
-          path: dist/honk-windows-x86_64.zip
+          name: honk-box-windows-x86_64
+          path: dist/honk-box-windows-x86_64.zip
           retention-days: 7
           if-no-files-found: error
 
@@ -427,24 +427,24 @@ jobs:
       - name: Package Android arm64 archive
         run: |
           set -euo pipefail
-          mkdir -p dist/honk-android-arm64
-          install -m 0755 "target/${ANDROID_TARGET}/release/honk-core" dist/honk-android-arm64/honk-core
-          cp LICENSE README.md README.zh.md dist/honk-android-arm64/
+          mkdir -p dist/honk-box-android-arm64
+          install -m 0755 "target/${ANDROID_TARGET}/release/honk-core" dist/honk-box-android-arm64/honk-box
+          cp LICENSE README.md README.zh.md dist/honk-box-android-arm64/
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${ANDROID_TARGET}"
             echo "android_ndk=${ANDROID_NDK_VERSION}"
             echo "android_api=${ANDROID_API_LEVEL}"
             echo "features=${HONK_ANDROID_FEATURES}"
-          } > dist/honk-android-arm64/BUILD_INFO
-          (cd dist/honk-android-arm64 && sha256sum honk-core > SHA256SUMS)
-          tar -czf dist/honk-android-arm64.tar.gz -C dist honk-android-arm64
-          ls -lh dist/honk-android-arm64.tar.gz
+          } > dist/honk-box-android-arm64/BUILD_INFO
+          (cd dist/honk-box-android-arm64 && sha256sum honk-box > SHA256SUMS)
+          tar -czf dist/honk-box-android-arm64.tar.gz -C dist honk-box-android-arm64
+          ls -lh dist/honk-box-android-arm64.tar.gz
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-android-arm64
-          path: dist/honk-android-arm64.tar.gz
+          name: honk-box-android-arm64
+          path: dist/honk-box-android-arm64.tar.gz
           retention-days: 7
           if-no-files-found: error

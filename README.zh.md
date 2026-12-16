@@ -1,8 +1,8 @@
 <div align="center">
 
-# honk
+# honk-box
 
-**用 Rust 编写的实验性 Linux 透明代理引擎。**
+**用 Rust 编写的高性能全平台通用代理平台（Linux eBPF / Windows Wintun / Android）。**
 
 **[文档](https://daeuniverse.org/zh-CN/honk/)** / **[网页界面示范](https://demo.daeuniverse.org/)** / **[下载](https://github.com/daeuniverse/honk/releases)**
 
@@ -14,7 +14,7 @@
 
 > **早期 alpha，不建议用于生产。** 可能发生破坏性变更，部分功能尚未完成，真实环境验证仍然有限。
 
-honk 的 eBPF 数据面和配置语法参考 dae 的设计，出站组与 Clash API 参考 sing-box 的设计。它是独立实现，并非任一项目的移植。
+`honk-box`（内部 Rust crate 保留 `honk-*` 命名）融合了 Linux/Android 的 TC eBPF 透明代理、跨平台高性能用户态 TUN/Netstack（`honk-tun` + `honk-netstack`），以及对齐 `sing-box` 的纯 JSON 配置体系、出站组与 Clash/Native API。它是独立实现，并非任一项目的移植。
 
 ## 功能概览
 

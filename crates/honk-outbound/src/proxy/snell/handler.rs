@@ -251,6 +251,15 @@ impl SnellHandler {
         node: &Node,
         stream: Box<dyn AsyncReadWrite>,
     ) -> anyhow::Result<(Snell<Box<dyn AsyncReadWrite>>, SnellVersion)> {
+        Self::build_snell_with_mode(node, stream, false)
+    }
+
+    fn build_snell_with_mode(
+        node: &Node,
+        stream: Box<dyn AsyncReadWrite>,
+        stream_mode: bool,
+    ) -> anyhow::Result<(Snell<Box<dyn AsyncReadWrite>>, SnellVersion)> {
+        let stream = crate::proxy::sudoku_mask::wrap_if_configured(node, stream)?;
         let config = node
             .snell()
             .ok_or_else(|| anyhow::anyhow!("missing snell config"))?;
@@ -311,7 +320,12 @@ impl SnellHandler {
             }
             SnellVersion::V4 | SnellVersion::V5 => Snell::new(stream, psk_bytes),
             SnellVersion::V6 => {
-                Snell::new_v6(stream, psk_bytes, V6Codec::new(mode, psk.as_bytes()))
+                let codec = V6Codec::new(mode, psk.as_bytes());
+                if stream_mode {
+                    Snell::new_v6_stream(stream, psk_bytes, codec)
+                } else {
+                    Snell::new_v6(stream, psk_bytes, codec)
+                }
             }
         };
         Ok((snell, version))
@@ -467,7 +481,7 @@ impl TcpOutbound for SnellHandler {
         );
 
         let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
-        let (mut snell, version) = Self::build_snell(node, boxed)?;
+        let (mut snell, version) = Self::build_snell_with_mode(node, boxed, true)?;
 
         let (host, port) = if let Some(domain) = target_domain {
             (domain.to_string(), target.port())
@@ -551,7 +565,7 @@ impl TcpOutbound for SnellHandler {
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
         let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
-        let (mut snell, _) = Self::build_snell(node, boxed)?;
+        let (mut snell, _) = Self::build_snell_with_mode(node, boxed, true)?;
         start_session(&mut snell, v6_request.as_deref(), &host, port, userkey).await?;
         Ok(into_stream(snell))
     }

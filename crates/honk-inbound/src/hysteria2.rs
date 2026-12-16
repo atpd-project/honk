@@ -873,7 +873,7 @@ async fn relay_quic_stream<R, W>(
         let _ = send.finish();
         Ok::<(), std::io::Error>(())
     };
-    let _ = tokio::try_join!(c2u, u2c);
+    let _ = tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await;
 }
 
 fn parse_host_port(addr: &str) -> Option<TargetAddr> {

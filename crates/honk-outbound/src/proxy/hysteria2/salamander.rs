@@ -849,20 +849,27 @@ pub(super) fn hy2_endpoint_factory_with_mode(
         ),
     });
     move |ipv6| {
-        let socket = Arc::new(Hy2UdpSocket::new_with_mode(
-            ipv6,
-            obfs.clone(),
-            hop.clone(),
-            mtu,
-            &dialer,
-        )?);
-        let runtime = quinn::default_runtime()
-            .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;
-        Endpoint::new_with_abstract_socket(
-            crate::quic::endpoint_config_with_mtu(mtu)?,
-            None,
-            socket,
-            runtime,
+        let build = |runtime| {
+            let socket = Arc::new(Hy2UdpSocket::new_with_mode(
+                ipv6,
+                obfs.clone(),
+                hop.clone(),
+                mtu,
+                &dialer,
+            )?);
+            Endpoint::new_with_abstract_socket(
+                crate::quic::endpoint_config_with_mtu(mtu)?,
+                None,
+                socket,
+                runtime,
+            )
+        };
+        #[cfg(windows)]
+        return crate::quic::on_quic_thread(build);
+        #[cfg(not(windows))]
+        build(
+            quinn::default_runtime()
+                .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?,
         )
     }
 }

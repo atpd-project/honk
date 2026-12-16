@@ -324,6 +324,18 @@ impl<S> Snell<S> {
         }
     }
 
+    pub fn new_v6_stream(inner: S, psk: Arc<[u8]>, codec: V6Codec) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        Self {
+            inner: SnellInner::V6(V6Conn::new_stream(inner, psk, codec)),
+            reply_consumed: false,
+            peer_half_closed: false,
+            frame_write_torn: false,
+        }
+    }
+
     /// v6: queue `request` to lead the next record, so it shares a record
     /// with the session's first payload bytes. Earlier versions write their
     /// request eagerly and reject this.
@@ -1177,5 +1189,35 @@ mod tests {
         let oversize = vec![0u8; V6_MAX_RECORD_PAYLOAD + 1];
         let err = client.write_packet_frame(&oversize).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn new_v6_stream_roundtrips_bulk_payload() {
+        let (a, b) = tokio::io::duplex(1 << 18);
+        let psk: Arc<[u8]> = Arc::from(b"test-psk".as_slice());
+        let codec = V6Codec::new(super::super::v6::SnellV6Mode::Default, &psk);
+        let mut client = Snell::new_v6_stream(a, Arc::clone(&psk), codec.clone());
+        let mut server = V6Conn::new_stream(b, psk, codec);
+
+        let payload = vec![0x5au8; 160 * 1024];
+        let expected = payload.clone();
+        let writer = tokio::spawn(async move {
+            server.write_all(&[RESPONSE_TUNNEL]).await.unwrap();
+            server.write_all(&payload).await.unwrap();
+            server.flush().await.unwrap();
+            server.shutdown().await.unwrap();
+        });
+
+        let mut received = vec![0u8; expected.len()];
+        let mut read = 0;
+        while read < received.len() {
+            let n = tokio::io::AsyncReadExt::read(&mut client, &mut received[read..])
+                .await
+                .unwrap();
+            assert!(n > 0);
+            read += n;
+        }
+        writer.await.unwrap();
+        assert_eq!(received, expected);
     }
 }

@@ -37,6 +37,8 @@ pub use endpoint::{
     client_endpoint, client_endpoint_with_mtu, client_endpoint_with_owner_and_tasks,
     marked_udp_socket,
 };
+#[cfg(windows)]
+pub(crate) use endpoint::{client_endpoint_with_runtime, on_quic_thread, quic_thread};
 pub use metrics::{
     QuicConnectionMonitor, QuicStatsSnapshot, monitor_quic_connection, quic_stats_snapshot,
     record_quic_path_stall, record_quic_send_timeout,

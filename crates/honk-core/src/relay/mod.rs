@@ -333,10 +333,10 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RelayIo<S> {
 /// [`splice::DRAIN_DEADLINE`] for why the drain must be bounded.
 const DRAIN_DEADLINE: std::time::Duration = splice::DRAIN_DEADLINE;
 
-// 4 × max AEAD/TLS chunk (0x3FFF = 16,383) = 65,532 (~64 KiB):
-// batches 4 full records per syscall while keeping single-stream encrypt-before-write
-// bubbles 4× smaller so kernel TCP pipelining overlaps with userspace crypto.
-const RELAY_BUF_SIZE: usize = 8 * 0x3fff;
+// 144 KiB = 147,456 bytes: fits two maximum SS-2022 AEAD wire chunks
+// (2 × 65,569 = 131,138 bytes) plus carry headroom, avoiding a per-chunk
+// extra copy in SsStream::poll_read while keeping single-stream bubbles bounded.
+const RELAY_BUF_SIZE: usize = 144 * 1024;
 // Idle and chatty flows keep this small buffer; one saturated read marks a
 // bulk flow, which uses the full frame size until an idle check window passes.
 const RELAY_BUF_MIN: usize = 4 * 1024;

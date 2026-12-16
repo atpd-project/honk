@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use rand::RngExt;
 use sha1::Sha1;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -26,9 +26,7 @@ use crate::{InboundMeta, InboundRouter, TargetAddr};
 const MAX_CHUNK: usize = 0x3FFF;
 const TAG_LEN: usize = ss2022::TAG_LEN;
 const NONCE_LEN: usize = ss2022::NONCE_LEN;
-#[cfg(not(windows))]
 const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
-#[cfg(not(windows))]
 const READ_SLOTS: usize = 16;
 
 #[derive(Clone, Copy)]
@@ -102,7 +100,7 @@ pub async fn spawn(
     let mut tasks = Vec::new();
 
     // TCP listener
-    let tcp_listener = TcpListener::bind(listen).await?;
+    let tcp_listener = crate::bind_tcp_listener(listen).await?;
     let tcp_name = cfg.name.clone();
     let tcp_key = Arc::clone(&master_key);
     let tcp_router = Arc::clone(&router);
@@ -228,6 +226,11 @@ where
     let tx_ctx = kind.new_ctx(&tx_subkey[..key_len])?;
     let tx_nonce = [0u8; NONCE_LEN];
     let initial_payload = &first_plain[consumed..];
+    let max_slots = if matches!(kind, CipherKind::ChaCha20Poly1305) {
+        8
+    } else {
+        READ_SLOTS
+    };
 
     if mux_enabled && crate::mux::is_mux_target(&target) {
         let (mux_side, ss_side) = tokio::io::duplex(256 * 1024);
@@ -245,6 +248,7 @@ where
             tx_ctx,
             tx_nonce,
             &tx_salt[..key_len],
+            max_slots,
         )
         .await;
         mux_task.abort();
@@ -268,6 +272,7 @@ where
             tx_ctx,
             tx_nonce,
             &tx_salt[..key_len],
+            max_slots,
         )
         .await
     } else {
@@ -282,14 +287,66 @@ where
             tx_ctx,
             tx_nonce,
             &tx_salt[..key_len],
+            max_slots,
         )
         .await
     }
 }
 
-/// Read and decrypt Shadowsocks AEAD/2022 chunks from `c_r`, writing each read's
-/// plaintext to `up_w` in one `write_all`. The read buffer starts at one chunk and
-/// doubles up to 256 KiB only while reads fill it, so idle connections stay small.
+async fn write_vectored_spans<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    buf: &[u8],
+    spans: &[(usize, usize)],
+) -> io::Result<()> {
+    const MAX_IOV: usize = 32;
+    let mut idx = 0usize;
+    let mut off = 0usize;
+    while idx < spans.len() {
+        let (s, e) = spans[idx];
+        let cur_len = e - s;
+        if off == cur_len {
+            idx += 1;
+            off = 0;
+            continue;
+        }
+        let mut iovs: [io::IoSlice<'_>; MAX_IOV] = std::array::from_fn(|_| io::IoSlice::new(&[]));
+        let mut count = 0usize;
+        iovs[count] = io::IoSlice::new(&buf[s + off..e]);
+        count += 1;
+        for &(ns, ne) in &spans[idx + 1..] {
+            if count == MAX_IOV {
+                break;
+            }
+            if ne > ns {
+                iovs[count] = io::IoSlice::new(&buf[ns..ne]);
+                count += 1;
+            }
+        }
+        let n = writer.write_vectored(&iovs[..count]).await?;
+        if n == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        let mut rem = n;
+        while rem > 0 && idx < spans.len() {
+            let len = spans[idx].1 - spans[idx].0;
+            let avail = len - off;
+            if rem >= avail {
+                rem -= avail;
+                idx += 1;
+                off = 0;
+            } else {
+                off += rem;
+                rem = 0;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read and decrypt Shadowsocks AEAD/2022 chunks from `c_r`, writing decrypted
+/// chunks via vectored I/O when supported (or compacting into one `write_all`).
+/// The read buffer starts at one chunk and doubles up to 256 KiB only while
+/// reads fill it, so idle connections stay small.
 pub(crate) async fn relay_aead_c2u<R, W>(
     mut c_r: R,
     mut up_w: W,
@@ -306,12 +363,16 @@ where
     let chunk_max = 2 + TAG_LEN + len_mask + TAG_LEN;
     let mut rx_buf = Vec::with_capacity(chunk_max);
     let mut pending_len: Option<usize> = None;
+    let vectored = up_w.is_write_vectored();
+    let mut spans = [(0usize, 0usize); 32];
 
     loop {
         let mut eof = false;
         let mut rx_pos = 0usize;
-        // Plaintext is compacted to the front: each chunk yields fewer bytes than it consumes.
+        // Fallback path compacts plaintext to the front when vectored I/O is unavailable.
         let mut plain_end = 0usize;
+        let mut n_spans = 0usize;
+        let mut span_full = false;
         loop {
             let avail = rx_buf.len() - rx_pos;
             if let Some(payload_len) = pending_len {
@@ -324,10 +385,21 @@ where
                     io::Error::new(io::ErrorKind::InvalidData, "SS payload auth failed")
                 })?;
                 increment_nonce(&mut rx_nonce);
-                rx_buf.copy_within(rx_pos..rx_pos + payload_len, plain_end);
-                plain_end += payload_len;
+                if payload_len > 0 {
+                    if vectored {
+                        spans[n_spans] = (rx_pos, rx_pos + payload_len);
+                        n_spans += 1;
+                    } else {
+                        rx_buf.copy_within(rx_pos..rx_pos + payload_len, plain_end);
+                        plain_end += payload_len;
+                    }
+                }
                 rx_pos += need;
                 pending_len = None;
+                if vectored && n_spans == spans.len() {
+                    span_full = true;
+                    break;
+                }
             } else {
                 let need = 2 + TAG_LEN;
                 if avail < need {
@@ -350,13 +422,20 @@ where
             }
         }
 
-        if plain_end > 0 {
+        if vectored {
+            if n_spans > 0 {
+                write_vectored_spans(&mut up_w, &rx_buf, &spans[..n_spans]).await?;
+            }
+        } else if plain_end > 0 {
             up_w.write_all(&rx_buf[..plain_end]).await?;
         }
         if eof {
             break;
         }
         rx_buf.drain(..rx_pos);
+        if span_full {
+            continue;
+        }
         if rx_buf.capacity() - rx_buf.len() < chunk_max {
             rx_buf.reserve(chunk_max);
         }
@@ -387,6 +466,7 @@ async fn relay_ss_tcp<S, R, W>(
     tx_ctx: AeadCtx,
     mut tx_nonce: [u8; NONCE_LEN],
     tx_salt: &[u8],
+    max_slots: usize,
 ) -> io::Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -402,96 +482,35 @@ where
 
     let c2u = relay_aead_c2u(c_r, up_w, rx_ctx, rx_nonce, MAX_CHUNK, true);
     let u2c = async move {
-        #[cfg(not(windows))]
-        {
-            let mut slots = 1;
-            let mut slot_buf = vec![0u8; CHUNK_SLOT];
-            loop {
-                let n = if slots == 1 {
-                    let mut bufs = [io::IoSliceMut::new(
-                        &mut slot_buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK],
-                    )];
-                    up_r.read_slots(&mut bufs).await?
-                } else {
-                    let (chunks, _) = slot_buf.as_chunks_mut::<CHUNK_SLOT>();
-                    let mut chunks = chunks.iter_mut();
-                    let mut bufs: [io::IoSliceMut<'_>; READ_SLOTS] = std::array::from_fn(|_| {
-                        let slot = chunks.next().expect("slots == READ_SLOTS");
-                        io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
-                    });
-                    up_r.read_slots(&mut bufs).await?
-                };
-                if n == 0 {
-                    break;
-                }
-                let wire = ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut slot_buf, n, MAX_CHUNK)?;
-                c_w.write_all(&slot_buf[..wire]).await?;
-                if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < READ_SLOTS {
-                    slots = READ_SLOTS;
-                    slot_buf.resize(slots * CHUNK_SLOT, 0);
-                }
+        let mut slots = 1;
+        let mut slot_buf = vec![0u8; CHUNK_SLOT];
+        loop {
+            let n = if slots == 1 {
+                let mut bufs = [io::IoSliceMut::new(
+                    &mut slot_buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK],
+                )];
+                up_r.read_slots(&mut bufs).await?
+            } else {
+                let (chunks, _) = slot_buf.as_chunks_mut::<CHUNK_SLOT>();
+                let mut chunks = chunks.iter_mut();
+                let mut bufs: [io::IoSliceMut<'_>; READ_SLOTS] = std::array::from_fn(|_| {
+                    chunks
+                        .next()
+                        .map(|slot| {
+                            io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
+                        })
+                        .unwrap_or_else(|| io::IoSliceMut::new(&mut []))
+                });
+                up_r.read_slots(&mut bufs[..slots]).await?
+            };
+            if n == 0 {
+                break;
             }
-        }
-        #[cfg(windows)]
-        {
-            const MAX_BATCH_CHUNKS: usize = 16;
-            const CHUNK_WIRE_OVERHEAD: usize = CHUNK_HDR + TAG_LEN;
-            let max_read = MAX_BATCH_CHUNKS * MAX_CHUNK;
-            let mut cur_read = MAX_CHUNK;
-            let mut buf = vec![0u8; CHUNK_HDR + MAX_CHUNK + TAG_LEN];
-            let mut batch_wire = Vec::new();
-            loop {
-                let n = if cur_read == MAX_CHUNK {
-                    up_r.read(&mut buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
-                        .await?
-                } else {
-                    up_r.read(&mut buf[..cur_read]).await?
-                };
-                if n == 0 {
-                    break;
-                }
-                if cur_read == MAX_CHUNK {
-                    buf[..2].copy_from_slice(&(n as u16).to_be_bytes());
-                    let (l_pt, rest) = buf.split_at_mut(2);
-                    let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
-                    tx_ctx
-                        .seal_in_place(&tx_nonce, l_pt, l_tag, b"")
-                        .map_err(io::Error::other)?;
-                    increment_nonce(&mut tx_nonce);
-                    let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
-                    tx_ctx
-                        .seal_in_place(&tx_nonce, b_pt, b_tag, b"")
-                        .map_err(io::Error::other)?;
-                    increment_nonce(&mut tx_nonce);
-                    c_w.write_all(&buf[..CHUNK_HDR + n + TAG_LEN]).await?;
-                    if n == MAX_CHUNK {
-                        cur_read = max_read;
-                        buf.resize(max_read, 0);
-                        batch_wire.resize(max_read + MAX_BATCH_CHUNKS * CHUNK_WIRE_OVERHEAD, 0);
-                    }
-                } else {
-                    let mut pos = 0usize;
-                    for slice in buf[..n].chunks(MAX_CHUNK) {
-                        let wire_len = CHUNK_WIRE_OVERHEAD + slice.len();
-                        let seg = &mut batch_wire[pos..pos + wire_len];
-                        seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
-                        let (l_pt, rest) = seg.split_at_mut(2);
-                        let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
-                        tx_ctx
-                            .seal_in_place(&tx_nonce, l_pt, l_tag, b"")
-                            .map_err(io::Error::other)?;
-                        increment_nonce(&mut tx_nonce);
-                        b_part[..slice.len()].copy_from_slice(slice);
-                        let (b_pt, b_tag) =
-                            b_part[..slice.len() + TAG_LEN].split_at_mut(slice.len());
-                        tx_ctx
-                            .seal_in_place(&tx_nonce, b_pt, b_tag, b"")
-                            .map_err(io::Error::other)?;
-                        increment_nonce(&mut tx_nonce);
-                        pos += wire_len;
-                    }
-                    c_w.write_all(&batch_wire[..pos]).await?;
-                }
+            let wire = ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut slot_buf, n, MAX_CHUNK)?;
+            c_w.write_all(&slot_buf[..wire]).await?;
+            if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < max_slots {
+                slots = max_slots;
+                slot_buf.resize(slots * CHUNK_SLOT, 0);
             }
         }
         let _ = c_w.shutdown().await;
@@ -814,5 +833,21 @@ mod tests {
         }
         assert_eq!(got, payload);
         assert_eq!(rx_nonce, tx_nonce);
+    }
+
+    #[tokio::test]
+    async fn relay_aead_c2u_flushes_across_vectored_span_batches() {
+        let ctx = test_ctx();
+        let mut nonce = [0u8; NONCE_LEN];
+        let payload: Vec<u8> = (0..(40 * 128)).map(|i| (i % 251) as u8).collect();
+        let mut wire = Vec::new();
+        for part in payload.chunks(128) {
+            seal_chunk(&ctx, &mut nonce, part, &mut wire);
+        }
+        legacy_terminator(&ctx, &mut nonce, &mut wire);
+
+        let (res, got) = run_relay(wire, 128 * 1024, MAX_CHUNK, true).await;
+        res.unwrap();
+        assert_eq!(got, payload);
     }
 }

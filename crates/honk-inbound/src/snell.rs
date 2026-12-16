@@ -20,7 +20,7 @@ use honk_outbound::proxy::snell::v6::{
     MAX_RECORD_PAYLOAD as V6_MAX_PAYLOAD, SnellV6Mode, V6Codec, V6Conn,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -124,7 +124,7 @@ pub async fn spawn(
         anyhow::anyhow!("invalid snell_mode (expected default, unshaped, or unsafe-raw)")
     })?;
     let users: Arc<Vec<InboundUser>> = Arc::new(cfg.users.clone());
-    let listener = TcpListener::bind(listen).await?;
+    let listener = crate::bind_tcp_listener(listen).await?;
     let udp_sock = if cfg.udp && cfg.quic_proxy && version >= 5 {
         Some(Arc::new(UdpSocket::bind(listen).await?))
     } else {

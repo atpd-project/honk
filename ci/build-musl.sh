@@ -6,6 +6,7 @@
 #   ci/build-musl.sh honk-tool [cargo build args...]
 #
 # Environment overrides:
+#   HONK_CARGO_PROFILE         Cargo profile to build (default: release; supported: release, release-perf)
 #   HONK_CONTAINER_ENGINE      Container CLI to use (default: docker, fallback: podman)
 #   HONK_MUSL_BUILDER_IMAGE    Prebuilt builder image tag (default: auto-built from ci/musl-builder.Dockerfile)
 #   HONK_DOONA_DIR             Absolute path to standard doona dir (required with native-ui; expects <dir>-lite sibling)
@@ -44,6 +45,15 @@ case "$(uname -m)" in
     ;;
   *)
     echo "error: unsupported host architecture '$(uname -m)' (expected x86_64 or aarch64)" >&2
+    exit 2
+    ;;
+esac
+
+cargo_profile="${HONK_CARGO_PROFILE:-release}"
+case "$cargo_profile" in
+  release|release-perf) ;;
+  *)
+    echo "error: unsupported HONK_CARGO_PROFILE '$cargo_profile' (expected release or release-perf)" >&2
     exit 2
     ;;
 esac
@@ -253,6 +263,7 @@ fi
   -e "HONK_PKG=$pkg" \
   -e "HONK_BIN=$bin_name" \
   -e "HONK_TARGET=$target" \
+  -e "HONK_CARGO_PROFILE=$cargo_profile" \
   "$image" \
   sh -eu -c '
     if [ -n "$HONK_HOST_REV" ]; then
@@ -262,8 +273,8 @@ fi
         exit 1
       fi
     fi
-    cargo build --release -p "$HONK_PKG" --target "$HONK_TARGET" "$@"
-    bin="target/$HONK_TARGET/release/$HONK_BIN"
+    cargo build --profile "$HONK_CARGO_PROFILE" -p "$HONK_PKG" --target "$HONK_TARGET" "$@"
+    bin="target/$HONK_TARGET/$HONK_CARGO_PROFILE/$HONK_BIN"
     if readelf -l "$bin" | grep -q INTERP; then
       echo "error: $bin is dynamically linked (PT_INTERP present)" >&2
       readelf -l "$bin" | grep INTERP >&2
@@ -276,7 +287,7 @@ fi
     fi
   ' -- "$@"
 
-bin="$repo_root/target/$target/release/$bin_name"
+bin="$repo_root/target/$target/$cargo_profile/$bin_name"
 actual_version=$("$bin" --version)
 if [[ "$pkg" != "honk-wintun" && -n "$expected_version" && "$actual_version" != "$bin_name $expected_version" ]]; then
   echo "error: unexpected --version output: got '$actual_version', expected '$bin_name $expected_version'" >&2

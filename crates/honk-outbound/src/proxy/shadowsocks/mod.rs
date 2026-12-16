@@ -430,13 +430,26 @@ pub(super) async fn start_legacy_aead_stream<T: stream::SsTransport>(
     let mut send_subkey = vec![0u8; conf.key_len];
     hkdf_sha1_derive(&master_key, &send_salt, &mut send_subkey);
     let send_cipher = AeadCipher::new(method, &send_subkey)?;
-    server.write_all(&send_salt).await?;
+    let mut prologue = Vec::with_capacity(
+        conf.salt_len
+            + if initial_payload.is_empty() {
+                0
+            } else {
+                initial_payload.len() + 64
+            },
+    );
+    prologue.extend_from_slice(&send_salt);
 
     let mut send_nonce = vec![0u8; conf.nonce_len];
     if !initial_payload.is_empty() {
-        stream::write_all_sealed(&mut server, &send_cipher, &mut send_nonce, initial_payload)
-            .await?;
+        seal_chunks_append(
+            &send_cipher,
+            &mut send_nonce,
+            initial_payload,
+            &mut prologue,
+        )?;
     }
+    server.write_all(&prologue).await?;
     server.flush().await?;
 
     let prologue = stream::LegacyPrologue {
@@ -1410,6 +1423,7 @@ pub(crate) const RELAY_BATCH: usize = 16 * CHUNK_MAX_LEN;
 
 /// Seal `payload` as Shadowsocks chunks into `out` (cleared first). One
 /// allocation-free pass in steady state.
+#[cfg(test)]
 pub(crate) fn seal_chunks_into(
     cipher: &AeadCipher,
     nonce: &mut [u8],

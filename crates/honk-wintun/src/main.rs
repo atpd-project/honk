@@ -28,6 +28,12 @@ use tracing::info;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+/// Windows UCRT HeapAlloc adds per-allocation overhead on high-rate QUIC `Bytes`
+/// slices and small proxy buffers; mimalloc eliminates CRT heap lock/LFH cost.
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(
     name = "honk",
@@ -237,8 +243,59 @@ impl InboundRouter for StandaloneRouter {
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+#[cfg(target_os = "windows")]
+struct WindowsTimerResolution(u32);
+
+#[cfg(target_os = "windows")]
+impl WindowsTimerResolution {
+    fn acquire_1ms() -> Option<Self> {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(period_ms: u32) -> u32;
+        }
+        // SAFETY: Requests 1 ms timer resolution for this process on Windows 10+.
+        (unsafe { timeBeginPeriod(1) } == 0).then_some(Self(1))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsTimerResolution {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeEndPeriod(period_ms: u32) -> u32;
+        }
+        // SAFETY: Paired with a successful `timeBeginPeriod(self.0)` in `acquire_1ms`.
+        let _ = unsafe { timeEndPeriod(self.0) };
+    }
+}
+
+/// Parse optional `TOKIO_WORKER_THREADS` override (`None` / invalid / `0` uses
+/// Tokio's default multi-thread worker pool across available CPUs).
+fn parse_worker_threads(raw: Option<&str>) -> Option<usize> {
+    raw.and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+}
+
+fn build_tokio_runtime() -> io::Result<tokio::runtime::Runtime> {
+    let env_val = std::env::var("TOKIO_WORKER_THREADS").ok();
+    match parse_worker_threads(env_val.as_deref()) {
+        Some(1) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+        Some(n) => tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(n)
+            .enable_all()
+            .build(),
+        None => tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build(),
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "windows")]
+    let _timer_resolution = WindowsTimerResolution::acquire_1ms();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -246,6 +303,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let runtime = build_tokio_runtime()?;
+    runtime.block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
         .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
@@ -305,4 +367,18 @@ async fn main() -> anyhow::Result<()> {
         inb.shutdown();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::parse_worker_threads;
+
+    #[test]
+    fn worker_threads_respects_override_and_platform_default() {
+        assert_eq!(parse_worker_threads(Some("4")), Some(4));
+        assert_eq!(parse_worker_threads(Some("1")), Some(1));
+        assert_eq!(parse_worker_threads(None), None);
+        assert_eq!(parse_worker_threads(Some("0")), None);
+        assert_eq!(parse_worker_threads(Some("bad")), None);
+    }
 }

@@ -1842,10 +1842,13 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "boring",
  "bytes",
+ "chrono",
  "clap",
  "honk-config",
  "honk-core",
+ "honk-ebpf-common",
  "honk-endpoint",
  "honk-inbound",
  "honk-outbound",
@@ -1858,7 +1861,9 @@ dependencies = [
  "nix 0.32.0",
  "parking_lot 0.13.0",
  "regex",
+ "reqwest",
  "ring",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
@@ -1867,6 +1872,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "x25519-dalek",
 ]
@@ -2206,30 +2212,6 @@ dependencies = [
  "url",
  "webpki-root-certs",
  "x25519-dalek",
-]
-
-[[package]]
-name = "honk-tool"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "boring",
- "chrono",
- "clap",
- "honk-config",
- "honk-core",
- "honk-ebpf-common",
- "honk-outbound",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing-subscriber",
- "url",
- "uuid",
 ]
 
 [[package]]

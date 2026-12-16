@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Package static musl `honk` server + `honk-tool` into a Debian `.deb` archive.
-# Usage: build-server-deb.sh <honk-bin> <honk-tool-bin> <arch: x86_64|aarch64> <out-deb> [version]
+# Package static musl `honk-box` server into a Debian `.deb` archive.
+# Usage: build-server-deb.sh <honk-box-bin> <arch: x86_64|aarch64> <out-deb> [version]
 set -euo pipefail
 
-honk_bin=${1:?usage: build-server-deb.sh <honk-bin> <honk-tool-bin> <x86_64|aarch64> <out-deb> [version]}
-tool_bin=${2:?usage: build-server-deb.sh <honk-bin> <honk-tool-bin> <x86_64|aarch64> <out-deb> [version]}
-arch=${3:?usage: build-server-deb.sh <honk-bin> <honk-tool-bin> <x86_64|aarch64> <out-deb> [version]}
-out_deb=${4:?usage: build-server-deb.sh <honk-bin> <honk-tool-bin> <x86_64|aarch64> <out-deb> [version]}
-raw_version=${5:-}
+honk_bin=${1:?usage: build-server-deb.sh <honk-box-bin> <x86_64|aarch64> <out-deb> [version]}
+arch=${2:?usage: build-server-deb.sh <honk-box-bin> <x86_64|aarch64> <out-deb> [version]}
+out_deb=${3:?usage: build-server-deb.sh <honk-box-bin> <x86_64|aarch64> <out-deb> [version]}
+raw_version=${4:-}
 
 case "$arch" in
   x86_64) deb_arch=amd64 ;;
@@ -19,7 +18,6 @@ case "$arch" in
 esac
 
 test -f "$honk_bin"
-test -f "$tool_bin"
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=$(cd -- "$script_dir/../.." && pwd -P)
@@ -51,7 +49,6 @@ mkdir -p \
   "$stage/usr/share/doc/honk-box-server"
 
 install -m 0755 "$honk_bin" "$stage/usr/bin/honk-box"
-install -m 0755 "$tool_bin" "$stage/usr/bin/honk-tool"
 install -m 0644 "$repo_root/install/honk-server.service" "$stage/usr/lib/systemd/system/honk-box-server.service"
 install -m 0644 "$repo_root/config.min.json" "$stage/etc/honk-box/server.json"
 install -m 0644 "$repo_root/README.md" "$stage/usr/share/doc/honk-box-server/README.md"
@@ -82,7 +79,7 @@ Installed-Size: ${installed_kb}
 Maintainer: atpd-project <https://github.com/atpd-project/honk-box>
 Homepage: https://github.com/atpd-project/honk-box
 Description: High-performance standalone honk-box proxy server
- Static musl userspace server binary (honk-box) and diagnostic toolbox (honk-tool)
+ Static musl userspace server binary (honk-box) with unified management CLI
  built with the release-perf profile for Linux amd64 and arm64 hosts.
 EOF
 chmod 0644 "$stage/DEBIAN/control"

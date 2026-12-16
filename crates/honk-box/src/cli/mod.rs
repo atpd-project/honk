@@ -13,6 +13,8 @@
 mod api;
 mod generate;
 mod rule_set;
+#[cfg(all(unix, feature = "core"))]
+pub(super) mod tool;
 
 use std::path::{Path, PathBuf};
 

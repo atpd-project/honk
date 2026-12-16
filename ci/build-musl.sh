@@ -14,7 +14,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: ci/build-musl.sh <honk-box|honk-tool> [cargo build args...]
+usage: ci/build-musl.sh honk-box [cargo build args...]
 EOF
   exit 2
 }
@@ -24,9 +24,9 @@ pkg=$1
 shift
 
 case "$pkg" in
-  honk-tool|honk-box) bin_name="$pkg" ;;
+  honk-box) bin_name="$pkg" ;;
   -h|--help) usage ;;
-  *) echo "error: unsupported package '$pkg' (expected honk-box or honk-tool)" >&2; usage ;;
+  *) echo "error: unsupported package '$pkg' (expected honk-box)" >&2; usage ;;
 esac
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)

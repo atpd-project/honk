@@ -612,6 +612,7 @@ impl StatsManager {
     /// unmarked warm node counts as traffic-warmed) plus retained
     /// sessions/clients per session protocol. Marks of nodes that went
     /// cold are dropped here, so attribution never outlives the resource.
+    #[cfg(unix)]
     pub fn warm_snapshot(
         &self,
         generation: &honk_outbound::runtime::OutboundRuntimeRegistry,

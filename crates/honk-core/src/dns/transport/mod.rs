@@ -45,6 +45,7 @@ fn is_valid_response(query: &[u8], response: &[u8]) -> bool {
         .is_ok_and(|query| crate::dns::response::ResponseTemplate::check(&query, response).is_ok())
 }
 
+#[cfg(unix)]
 pub(crate) use budget::DEFAULT_DNS_SOCKET_LIMIT;
 pub use budget::DnsSocketBudget;
 pub(crate) use budget::IdlePressureRelease;
@@ -56,6 +57,7 @@ pub use doh3::Doh3Client;
 pub use doq::DoqClient;
 pub use dot::DotPool;
 pub use framing::{exchange_length_prefixed, force_dns_id_zero, restore_dns_id};
+#[cfg(unix)]
 pub(crate) use framing::{read_length_prefixed_into, write_length_prefixed};
 pub(crate) use lifecycle::LifecycleSlot;
 pub use tcp_pool::TcpPool;

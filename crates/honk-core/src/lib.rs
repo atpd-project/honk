@@ -41,6 +41,15 @@ pub mod experimental;
 pub mod inbound;
 #[cfg(unix)]
 mod logging;
+#[cfg(not(unix))]
+pub(crate) mod logging {
+    macro_rules! warn_throttled {
+        ($($arg:tt)*) => {
+            tracing::warn!($($arg)*);
+        };
+    }
+    pub(crate) use warn_throttled;
+}
 pub(crate) mod marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;
@@ -77,7 +86,7 @@ pub mod tailscale;
 pub mod userspace;
 
 #[cfg(not(unix))]
-pub use honk_outbound::proxy;
+pub use honk_outbound::{group, proxy};
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
 

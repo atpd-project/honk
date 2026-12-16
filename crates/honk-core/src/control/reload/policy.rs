@@ -185,7 +185,7 @@ pub(crate) fn restart_required_changes(
     if old_global.vpn_server_bypass != new_global.vpn_server_bypass {
         changed.push(field!("global.vpn_server_bypass"));
     }
-    if old.mcp != new.mcp {
+    if current.mcp != candidate.mcp {
         changed.push(field!("services.mcp"));
     }
 

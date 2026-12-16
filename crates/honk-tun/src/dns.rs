@@ -62,6 +62,15 @@ impl DnsMatcher {
             .iter()
             .any(|rule| *rule == dst || (rule.ip().is_unspecified() && dst.port() == 53))
     }
+
+    /// Returns true when `ip` matches an explicit (non-unspecified) DNS hijack address
+    /// such as a virtual TUN DNS IP (`172.19.0.2`). Used to reply to ICMP echo locally
+    /// instead of forwarding upstream (reF1nd/sing-tun `5316d4b5`).
+    pub fn matches_explicit_ip(&self, ip: IpAddr) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| !rule.ip().is_unspecified() && rule.ip() == ip)
+    }
 }
 
 pub(crate) async fn answer_udp(hijack: &dyn DnsHijack, query: &[u8]) -> Option<Vec<u8>> {
@@ -134,6 +143,13 @@ mod tests {
     #[test]
     fn an_unspecified_rule_matches_53_whatever_its_own_port() {
         assert!(matcher(&["any:5353"]).matches("8.8.8.8:53".parse().unwrap()));
+    }
+
+    #[test]
+    fn explicit_ip_distinguishes_virtual_dns_from_wildcard() {
+        let m = DnsMatcher::parse(["any:53", "198.18.0.2:53"]).unwrap();
+        assert!(m.matches_explicit_ip("198.18.0.2".parse().unwrap()));
+        assert!(!m.matches_explicit_ip("8.8.8.8".parse().unwrap()));
     }
 
     #[test]

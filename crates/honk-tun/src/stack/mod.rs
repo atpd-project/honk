@@ -130,6 +130,9 @@ pub struct StackOptions {
     pub broadcast: Option<IpAddr>,
     pub udp_timeout: Duration,
     pub disable_icmp_forwarding: bool,
+    /// Maximum concurrent in-flight ICMP echo forwards before falling back to local reply
+    /// (prevents unbounded ICMP socket/task leaks, cf. reF1nd/sing-tun `87b44c01`).
+    pub max_icmp_inflight: usize,
     pub congestion: Congestion,
     pub dns: Option<Arc<DnsConfig>>,
     pub stats: Arc<StackStats>,
@@ -146,6 +149,7 @@ impl StackOptions {
             broadcast: None,
             udp_timeout: crate::options::UDP_TIMEOUT,
             disable_icmp_forwarding: false,
+            max_icmp_inflight: 64,
             congestion: Congestion::Cubic,
             dns: None,
             stats: Arc::default(),

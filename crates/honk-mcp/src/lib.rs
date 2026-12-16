@@ -16,7 +16,7 @@ pub const PROTOCOL_VERSION: &str = "2024-11-05";
 /// CLI options for running the MCP stdio server (shared by `honk-mcp` and `honk-core mcp`).
 #[derive(Debug, Clone, Args)]
 pub struct McpArgs {
-    /// Path to TOML config file (defaults to ~/.config/honk-mcp/config.toml if present).
+    /// Path to JSON or TOML config file (defaults to ~/.config/honk-mcp/config.json or config.toml if present).
     #[arg(long, env = "HONK_MCP_CONFIG")]
     pub config: Option<PathBuf>,
 

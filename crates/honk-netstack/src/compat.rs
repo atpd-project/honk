@@ -103,6 +103,11 @@ impl OwnedTcp {
         &self.stream
     }
 
+    /// A duplicate may close before the original during a concurrent reset.
+    pub fn share_guard(&self, stream: TcpStream) -> Self {
+        Self::new(stream, self.guard.clone())
+    }
+
     pub fn into_std(self) -> io::Result<(std::net::TcpStream, Option<Arc<dyn Send + Sync>>)> {
         Ok((self.stream.into_std()?, self.guard))
     }

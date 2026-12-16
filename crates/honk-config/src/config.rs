@@ -1760,6 +1760,153 @@ impl Config {
                 ));
             }
         }
+        let mut seen_inbounds = std::collections::HashSet::new();
+        for (index, inbound) in self.inbounds.iter().enumerate() {
+            if let Err(msg) = inbound.validate() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("inbounds").index(index + 1),
+                    "invalid-inbound",
+                    msg,
+                ));
+            }
+            if !seen_inbounds.insert(inbound.name.as_str()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("inbounds").index(index + 1).field("tag"),
+                    "duplicate-inbound-tag",
+                    "duplicate inbound tag",
+                ));
+            }
+        }
+        let mut seen_endpoints = std::collections::HashSet::new();
+        for (index, ep) in self.endpoints.iter().enumerate() {
+            if let Err(msg) = ep.validate() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("endpoints").index(index + 1),
+                    "invalid-endpoint",
+                    msg,
+                ));
+            }
+            if !seen_endpoints.insert(ep.name.as_str()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("endpoints").index(index + 1).field("tag"),
+                    "duplicate-endpoint-tag",
+                    "duplicate endpoint tag",
+                ));
+            }
+        }
+        let mut seen_http_clients = std::collections::HashSet::new();
+        for (index, client) in self.http_clients.iter().enumerate() {
+            if client.tag.trim().is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("http_clients")
+                        .index(index + 1)
+                        .field("tag"),
+                    "invalid-config-value",
+                    "http_client tag must not be empty",
+                ));
+            }
+            if !seen_http_clients.insert(client.tag.as_str()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("http_clients")
+                        .index(index + 1)
+                        .field("tag"),
+                    "duplicate-http-client-tag",
+                    "duplicate http_client tag",
+                ));
+            }
+            if let Some(detour) = client.detour.as_deref()
+                && !detour.is_empty()
+                && detour != Self::BUILTIN_DIRECT_NODE
+                && !is_config_node(detour)
+                && !self.groups.iter().any(|g| g.name == detour)
+                && !seen_endpoints.contains(detour)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("http_clients")
+                        .index(index + 1)
+                        .field("detour"),
+                    "unknown-http-client-detour",
+                    "http_client detour references an undeclared outbound, group, or endpoint",
+                ));
+            }
+        }
+        let mut seen_rule_sets = std::collections::HashSet::new();
+        for (index, rs) in self.routing.rule_set.iter().enumerate() {
+            if rs.tag.trim().is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route")
+                        .field("rule_set")
+                        .index(index + 1)
+                        .field("tag"),
+                    "invalid-config-value",
+                    "rule_set tag must not be empty",
+                ));
+            }
+            if !seen_rule_sets.insert(rs.tag.as_str()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route")
+                        .field("rule_set")
+                        .index(index + 1)
+                        .field("tag"),
+                    "duplicate-rule-set-tag",
+                    "duplicate rule_set tag",
+                ));
+            }
+        }
+        for (index, rule) in self.routing.rules.iter().enumerate() {
+            for tag in rule
+                .condition
+                .rule_set
+                .iter()
+                .chain(rule.condition.not.rule_set.iter())
+            {
+                if !seen_rule_sets.contains(tag.as_str()) {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("route")
+                            .field("rules")
+                            .index(index + 1)
+                            .field("rule_set"),
+                        "unknown-rule-set",
+                        "route rule references an undeclared rule_set tag",
+                    ));
+                }
+            }
+        }
+        for (section, rules) in [
+            ("request", &self.dns.request.rules),
+            ("response", &self.dns.response.rules),
+        ] {
+            for (index, rule) in rules.iter().enumerate() {
+                for cond in &rule.conditions {
+                    if let crate::dns::DnsCond::RuleSet { tags, .. } = cond {
+                        for tag in tags {
+                            if !seen_rule_sets.contains(tag.as_str()) {
+                                return Err(config_validation_error(
+                                    source,
+                                    SettingPath::new("dns")
+                                        .field(section)
+                                        .field("rules")
+                                        .index(index + 1)
+                                        .field("rule_set"),
+                                    "unknown-rule-set",
+                                    "DNS rule references an undeclared rule_set tag",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2886,5 +3033,54 @@ mod builtin_nodes_tests {
             Config::from_json_str(r#"{"experimental":{"udp_nfqueue":{"enabled":true}}}"#).is_err(),
             "removed legacy experimental.udp_nfqueue must be rejected"
         );
+    }
+
+    #[test]
+    fn validates_duplicate_tags_and_rule_set_cross_references() {
+        // Duplicate inbound tag rejected
+        let dup_in = Config::from_json_str(
+            r#"{
+                "inbounds": [
+                    { "type": "mixed", "tag": "m1", "listen": "127.0.0.1", "listen_port": 1080 },
+                    { "type": "mixed", "tag": "m1", "listen": "127.0.0.1", "listen_port": 1081 }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(dup_in.validate_detailed().is_err());
+
+        // Unknown route.rules[].rule_set rejected
+        let bad_route_rs = Config::from_json_str(
+            r#"{
+                "route": {
+                    "rules": [{ "rule_set": ["missing-rs"], "outbound": "direct" }],
+                    "final": "direct"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(bad_route_rs.validate_detailed().is_err());
+
+        // Unknown dns.rules[].rule_set rejected
+        let bad_dns_rs = Config::from_json_str(
+            r#"{
+                "dns": {
+                    "servers": [{ "tag": "cf", "type": "udp", "server": "1.1.1.1" }],
+                    "rules": [{ "rule_set": ["missing-rs"], "server": "cf" }],
+                    "final": "cf"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(bad_dns_rs.validate_detailed().is_err());
+
+        // Unknown http_clients[].detour rejected
+        let bad_http = Config::from_json_str(
+            r#"{
+                "http_clients": [{ "tag": "h1", "detour": "no-such-node" }]
+            }"#,
+        )
+        .unwrap();
+        assert!(bad_http.validate_detailed().is_err());
     }
 }

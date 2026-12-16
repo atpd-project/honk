@@ -18,7 +18,7 @@ pub(super) mod tool;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use honk_config::Config;
 
 /// Result of pre-dispatching `argv`:
@@ -254,10 +254,47 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
     let text = serde_json::to_string(&merged)?;
     let config = Config::from_json_str(&text).map_err(|e| anyhow::anyhow!("{e}"))?;
     config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    // Dry-run outbound reference check (sing-box `check` parity).
+    let is_valid_outbound = |name: &str| {
+        let trimmed = name.trim();
+        trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("direct")
+            || trimmed.eq_ignore_ascii_case("must_direct")
+            || trimmed.eq_ignore_ascii_case("block")
+            || config.nodes.iter().any(|n| n.name == trimmed)
+            || config.groups.iter().any(|g| g.name == trimmed)
+            || config.endpoints.iter().any(|e| e.name == trimmed)
+            || config.tailscales.iter().any(|t| t.name == trimmed)
+    };
+    for (idx, rule) in config.routing.rules.iter().enumerate() {
+        if !is_valid_outbound(&rule.outbound) {
+            bail!(
+                "route.rules[{}].outbound '{}' references an undeclared outbound, group, or endpoint",
+                idx + 1,
+                rule.outbound
+            );
+        }
+    }
+    if !is_valid_outbound(&config.routing.default_outbound) {
+        bail!(
+            "route.final '{}' references an undeclared outbound, group, or endpoint",
+            config.routing.default_outbound
+        );
+    }
+
+    // Dry-run compile router + local `.srs`/source rule-sets + BoxRuntime managers.
+    honk_router::Router::from_config(&config.routing)
+        .map_err(|e| anyhow::anyhow!("route compilation failed: {e}"))?;
+    honk_core::box_runtime::BoxRuntime::from_config(&config)
+        .map_err(|e| anyhow::anyhow!("runtime assembly check failed: {e}"))?;
+
     println!(
-        "OK: {} outbound node(s), {} group(s), {} route rule(s), {} rule_set(s)",
+        "OK: {} inbound(s), {} outbound node(s), {} group(s), {} endpoint(s), {} route rule(s), {} rule_set(s)",
+        config.inbounds.len(),
         config.nodes.len(),
         config.groups.len(),
+        config.endpoints.len(),
         config.routing.rules.len(),
         config.routing.rule_set.len()
     );

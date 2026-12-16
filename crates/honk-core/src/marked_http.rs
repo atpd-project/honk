@@ -24,6 +24,30 @@ type Stream = Box<dyn AsyncReadWrite>;
 pub(crate) type Response = http::Response<ResponseBody>;
 
 /// A download failure, with its stable output stage and original cause.
+/// Resolve an optional named `http_clients[]` entry or fall back to the default client spec.
+#[allow(dead_code)]
+pub(crate) fn resolve_client_spec<'a>(
+    manager: &'a honk_adapter::HttpClientManager,
+    tag: Option<&str>,
+) -> Option<&'a honk_adapter::HttpClientSpec> {
+    match tag.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(name) => manager.get(name),
+        None => manager.default_client(),
+    }
+}
+
+/// Derive a bounded HTTP request timeout from an [`honk_adapter::HttpClientSpec`].
+#[allow(dead_code)]
+pub(crate) fn timeout_for_spec(
+    spec: &honk_adapter::HttpClientSpec,
+    default_timeout: Duration,
+) -> Duration {
+    spec.timeout_ms
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(default_timeout)
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{stage}")]
 pub(crate) struct Error {

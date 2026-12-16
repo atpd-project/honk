@@ -1800,7 +1800,21 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let box_rt = {
         let config_handle = control_plane.config_handle();
         let cfg_snapshot = config_handle.read().await.clone();
-        if cfg_snapshot.inbounds.is_empty() && cfg_snapshot.endpoints.is_empty() {
+        let has_tailscale_endpoints = {
+            #[cfg(feature = "tailscale")]
+            {
+                tailscale_manager.is_some() && !cfg_snapshot.tailscales.is_empty()
+            }
+            #[cfg(not(feature = "tailscale"))]
+            {
+                false
+            }
+        };
+        if cfg_snapshot.inbounds.is_empty()
+            && cfg_snapshot.endpoints.is_empty()
+            && cfg_snapshot.subscriptions.is_empty()
+            && !has_tailscale_endpoints
+        {
             None
         } else {
             let shared_outbounds = download_route::SharedOutbounds {
@@ -1815,18 +1829,51 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                     .with_dns_service(control_plane.dns_service()),
             );
             let mut rt = box_runtime::BoxRuntime::from_config(&cfg_snapshot)?;
+            for sub in &cfg_snapshot.subscriptions {
+                if !sub.name.trim().is_empty() {
+                    let _ = rt.providers.register(Arc::new(
+                        box_runtime::SubscriptionProviderAdapter::new(sub.name.clone(), sub.url.clone()),
+                    ));
+                }
+            }
             if !cfg_snapshot.inbounds.is_empty() {
                 rt.register_component(Arc::new(box_runtime::InboundComponent::new(
                     cfg_snapshot.inbounds.clone(),
                     Arc::clone(&router),
                 )));
             }
-            if !cfg_snapshot.endpoints.is_empty() {
-                let ep_mgr = Arc::new(honk_endpoint::EndpointManager::from_configs(
-                    &cfg_snapshot.endpoints,
-                )?);
+            let mut ep_mgr = honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
+            #[cfg(feature = "tailscale")]
+            if let Some(ts_mgr) = &tailscale_manager {
+                for ts in &cfg_snapshot.tailscales {
+                    if let Some(handle) = ts_mgr.get(&ts.name)
+                        && ep_mgr.get(&ts.name).is_none()
+                    {
+                        let ep = honk_endpoint::TailscaleEndpoint::new(
+                            honk_config::endpoint::EndpointConfig {
+                                name: ts.name.clone(),
+                                kind: honk_config::endpoint::EndpointType::Tailscale,
+                                listen: String::new(),
+                                local_address: Vec::new(),
+                                private_key: None,
+                                peers: Vec::new(),
+                                mtu: None,
+                                advertise_routes: Vec::new(),
+                                tls_cert: None,
+                                tls_key: None,
+                                path: None,
+                                username: None,
+                                password: None,
+                            },
+                        );
+                        ep.attach_handle(handle);
+                        let _ = ep_mgr.register(Arc::new(ep));
+                    }
+                }
+            }
+            if !ep_mgr.is_empty() {
                 rt.register_component(Arc::new(box_runtime::EndpointComponent::new(
-                    ep_mgr,
+                    Arc::new(ep_mgr),
                     Arc::clone(&router),
                 )));
             }

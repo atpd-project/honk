@@ -201,6 +201,46 @@ impl Lifecycle for EndpointComponent {
     }
 }
 
+/// [`honk_adapter::Provider`] adapter registering configured outbound
+/// subscriptions inside [`BoxRuntime::providers`].
+pub struct SubscriptionProviderAdapter {
+    tag: String,
+    url: String,
+}
+
+impl SubscriptionProviderAdapter {
+    pub fn new(tag: String, url: String) -> Self {
+        Self { tag, url }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+#[async_trait::async_trait]
+impl honk_adapter::Provider for SubscriptionProviderAdapter {
+    fn tag(&self) -> &str {
+        &self.tag
+    }
+
+    fn kind(&self) -> &'static str {
+        "remote"
+    }
+
+    async fn start(&self, _stage: StartStage) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn update(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

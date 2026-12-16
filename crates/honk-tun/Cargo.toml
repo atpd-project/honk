@@ -52,3 +52,6 @@ mio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rtnetlink.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

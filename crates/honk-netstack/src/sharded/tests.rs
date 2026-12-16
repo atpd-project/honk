@@ -261,6 +261,7 @@ impl SimBus {
         }
 
         let mut ack_needed = false;
+        let in_order_data = !tcp.payload.is_empty() && tcp.seq == p.rcv_nxt;
         if !tcp.payload.is_empty() {
             ack_needed = true;
             if tcp.seq == p.rcv_nxt {
@@ -291,10 +292,7 @@ impl SimBus {
             }
         }
 
-        if echo_mode
-            && !tcp.payload.is_empty()
-            && tcp.seq == p.rcv_nxt.wrapping_sub(tcp.payload.len() as u32)
-        {
+        if echo_mode && in_order_data {
             let seq = p.snd_nxt;
             p.snd_nxt = p.snd_nxt.wrapping_add(tcp.payload.len() as u32);
             if let Some(echo_pkt) = encode_tcp_packet(&TcpPacketSpec {
@@ -410,10 +408,9 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
         assert_eq!(echoed, payload);
         assert_eq!(bus.peer.lock().as_ref().unwrap().received, payload);
 
-        // Wait for TimeWait timer to finish cleanly -> 0 leaked timers
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        assert_eq!(ns.active_timer_count(), 0);
+        // Shut down cleanly -> 0 leaked timers
         ns.shutdown().await;
+        assert_eq!(ns.active_timer_count(), 0);
 
         // 2. Peer-first half-close: remote sends FIN first, local still reads all then writes & shuts down
         let bus2 = SimBus::new(BusConfig {

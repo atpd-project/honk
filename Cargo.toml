@@ -13,7 +13,10 @@ members = [
     "crates/honk-tool",
     "crates/honk-wintun",
 ]
-exclude = ["crates/honk-ebpf", "fuzz"]
+exclude = [
+    "crates/honk-ebpf",
+    "fuzz",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -242,7 +245,9 @@ vec_init_then_push = "warn"
 [patch.crates-io]
 # honk rprx fork: preset X25519 keyshare + ClientHello fixup hooks (REALITY)
 boring-sys = { git = "https://github.com/Glassyiris/boring-sys", rev = "3beb573b65ecaa69b7eefe3c2fecd074b97facd2" }
-# The maintained 0.11 fork bounds receive fragmentation and provides flow-control,
-# BBRv3 pacing and per-write local UDP submission evidence.
-quinn = { git = "https://github.com/Glassyiris/quinn", rev = "d98acc02b8c26417a84180a366e1eb5b22af2b24" }
-quinn-proto = { git = "https://github.com/Glassyiris/quinn", rev = "d98acc02b8c26417a84180a366e1eb5b22af2b24" }
+# Patched runtime/QUIC forks (Concord scheduler/timer/ConnectEx + Quinn burst/BBRv3/Brutal).
+mio = { git = "https://github.com/atpd-project/honk-mio", rev = "59a57386175f8825069e8bc2786cd876bd7c02c7" }
+tokio = { git = "https://github.com/atpd-project/honk-tokio", rev = "a1c0761aeebbccb294e4b7f963002691318e54de" }
+quinn = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
+quinn-proto = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
+quinn-udp = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }

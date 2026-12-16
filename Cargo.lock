@@ -2703,11 +2703,11 @@ dependencies = [
 [[package]]
 name = "mio"
 version = "1.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
+source = "git+https://github.com/atpd-project/honk-mio?rev=59a57386175f8825069e8bc2786cd876bd7c02c7#59a57386175f8825069e8bc2786cd876bd7c02c7"
 dependencies = [
  "libc",
  "wasi",
+ "windows-link",
  "windows-sys 0.61.2",
 ]
 
@@ -3175,7 +3175,7 @@ dependencies = [
 [[package]]
 name = "quinn"
 version = "0.11.12"
-source = "git+https://github.com/Glassyiris/quinn?rev=d98acc02b8c26417a84180a366e1eb5b22af2b24#d98acc02b8c26417a84180a366e1eb5b22af2b24"
+source = "git+https://github.com/atpd-project/honk-quinn?rev=27248df1aa5791dbbff85ed1d7e3eb427921ebc2#27248df1aa5791dbbff85ed1d7e3eb427921ebc2"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -3195,7 +3195,7 @@ dependencies = [
 [[package]]
 name = "quinn-proto"
 version = "0.11.19"
-source = "git+https://github.com/Glassyiris/quinn?rev=d98acc02b8c26417a84180a366e1eb5b22af2b24#d98acc02b8c26417a84180a366e1eb5b22af2b24"
+source = "git+https://github.com/atpd-project/honk-quinn?rev=27248df1aa5791dbbff85ed1d7e3eb427921ebc2#27248df1aa5791dbbff85ed1d7e3eb427921ebc2"
 dependencies = [
  "bytes",
  "fastbloom",
@@ -3218,7 +3218,7 @@ dependencies = [
 [[package]]
 name = "quinn-udp"
 version = "0.5.16"
-source = "git+https://github.com/Glassyiris/quinn?rev=d98acc02b8c26417a84180a366e1eb5b22af2b24#d98acc02b8c26417a84180a366e1eb5b22af2b24"
+source = "git+https://github.com/atpd-project/honk-quinn?rev=27248df1aa5791dbbff85ed1d7e3eb427921ebc2#27248df1aa5791dbbff85ed1d7e3eb427921ebc2"
 dependencies = [
  "cfg_aliases",
  "libc",
@@ -4222,8 +4222,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tokio"
 version = "1.54.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+source = "git+https://github.com/atpd-project/honk-tokio?rev=a1c0761aeebbccb294e4b7f963002691318e54de#a1c0761aeebbccb294e4b7f963002691318e54de"
 dependencies = [
  "bytes",
  "libc",

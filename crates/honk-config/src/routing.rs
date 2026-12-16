@@ -133,6 +133,12 @@ struct WireCondition {
         deserialize_with = "deser_string_or_list"
     )]
     rule_set: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        alias = "rule_set_ipcidr_match_source"
+    )]
+    rule_set_ip_cidr_match_source: bool,
     #[serde(default, skip_serializing)]
     ip_is_private: bool,
     #[serde(default, skip_serializing)]
@@ -225,6 +231,7 @@ impl WireCondition {
             inbound_type: c.inbound_type.clone(),
             auth_user: c.auth_user.clone(),
             rule_set: c.rule_set.clone(),
+            rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
             source_ip_is_private: false,
         }
@@ -256,6 +263,7 @@ impl WireCondition {
             inbound_type: c.inbound_type.clone(),
             auth_user: c.auth_user.clone(),
             rule_set: c.rule_set.clone(),
+            rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
             source_ip_is_private: false,
         }
@@ -332,6 +340,7 @@ impl WireCondition {
             inbound_type: self.inbound_type,
             auth_user: self.auth_user,
             rule_set: self.rule_set,
+            rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
             not: RoutingNotCondition::default(),
         }
     }
@@ -359,6 +368,7 @@ impl WireCondition {
             inbound_type: self.inbound_type,
             auth_user: self.auth_user,
             rule_set: self.rule_set,
+            rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
         }
     }
 }
@@ -528,6 +538,9 @@ pub struct RoutingCondition {
     /// `sing-box` rule-set tags (`rule_set: ["geosite-cn", ...]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
+    /// Match `ip_cidr` inside referenced `rule_set`s against source IP instead of destination IP.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rule_set_ip_cidr_match_source: bool,
     /// Negated matchers (dae `!matcher(...)`): a rule matches iff every
     /// positive matcher matches and none of these do.
     #[serde(default)]
@@ -579,6 +592,8 @@ pub struct RoutingNotCondition {
     pub auth_user: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rule_set_ip_cidr_match_source: bool,
 }
 
 impl RoutingCondition {

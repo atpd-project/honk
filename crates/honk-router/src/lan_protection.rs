@@ -32,7 +32,7 @@ impl Router {
                         | CompiledPredicate::Inbound(_)
                         | CompiledPredicate::InboundType(_)
                         | CompiledPredicate::AuthUser(_)
-                        | CompiledPredicate::RuleSet(_) => None,
+                        | CompiledPredicate::RuleSet { .. } => None,
                     };
                     match matched.map(|matched| matched != condition.not) {
                         Some(false) => continue 'rules,

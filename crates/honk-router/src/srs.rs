@@ -2119,4 +2119,85 @@ mod tests {
             "direct"
         );
     }
+
+    #[test]
+    fn decodes_official_sing_box_compiled_srs_fixtures_and_match_source() {
+        // Generated directly by `/usr/bin/sing-box rule-set compile`.
+        const OFFICIAL_PURE_IP_SRS: &[u8] = &[
+            83, 82, 83, 2, 120, 218, 98, 100, 96, 99, 100, 128, 0, 102, 22, 46, 6, 6, 6, 22, 174,
+            255, 255, 255, 179, 28, 51, 78, 97, 0, 17, 255, 5, 20, 24, 121, 119, 48, 32, 1, 176,
+            192, 127, 100, 192, 0, 8, 0, 0, 255, 255, 198, 135, 21, 197,
+        ];
+        const OFFICIAL_MIXED_SRS: &[u8] = &[
+            83, 82, 83, 2, 120, 218, 98, 98, 96, 98, 96, 100, 96, 96, 96, 113, 98, 96, 96, 96, 218,
+            26, 181, 106, 213, 170, 85, 43, 86, 49, 64, 128, 148, 82, 110, 126, 178, 94, 114, 106,
+            102, 102, 78, 98, 65, 65, 94, 126, 110, 106, 81, 98, 65, 70, 69, 126, 73, 42, 87, 158,
+            94, 98, 9, 87, 114, 98, 69, 234, 127, 6, 70, 6, 38, 6, 102, 70, 150, 228, 252, 162,
+            130, 255, 12, 12, 156, 76, 140, 187, 21, 126, 255, 103, 96, 0, 4, 0, 0, 255, 255, 10,
+            211, 25, 37,
+        ];
+
+        let ip_rs = SrsRuleSet::from_bytes(OFFICIAL_PURE_IP_SRS).expect("decode official pure IP");
+        assert!(ip_rs.pure_dst_ip_cidrs().is_some_and(|v| v.len() == 3));
+        assert!(ip_rs.matches(&SrsMatchInput {
+            dst_ip: Some("198.51.100.42".parse().unwrap()),
+            ..Default::default()
+        }));
+        assert!(ip_rs.matches(&SrsMatchInput {
+            dst_ip: Some("2001:db8::1".parse().unwrap()),
+            ..Default::default()
+        }));
+        assert!(!ip_rs.matches(&SrsMatchInput {
+            dst_ip: Some("8.8.8.8".parse().unwrap()),
+            ..Default::default()
+        }));
+
+        let mix_rs = SrsRuleSet::from_bytes(OFFICIAL_MIXED_SRS).expect("decode official mixed");
+        assert!(mix_rs.matches(&SrsMatchInput {
+            domain: Some("exact.example.com"),
+            ..Default::default()
+        }));
+        assert!(mix_rs.matches(&SrsMatchInput {
+            domain: Some("api.anthropic.com"),
+            ..Default::default()
+        }));
+        assert!(mix_rs.matches(&SrsMatchInput {
+            domain: Some("git.corp.local"),
+            dst_port: Some(8443),
+            ..Default::default()
+        }));
+        assert!(!mix_rs.matches(&SrsMatchInput {
+            domain: Some("git.corp.local"),
+            dst_port: Some(80),
+            ..Default::default()
+        }));
+
+        // Verify `rule_set_ip_cidr_match_source: true` lowers pure-IP `.srs` to `SourceIp` LPM.
+        let dir = tempfile::tempdir().unwrap();
+        let ip_path = dir.path().join("official-ip.srs");
+        std::fs::write(&ip_path, OFFICIAL_PURE_IP_SRS).unwrap();
+        let routing: honk_config::routing::RoutingConfig = serde_json::from_value(serde_json::json!({
+            "rule_set": [
+                { "tag": "src-nets", "type": "local", "format": "binary", "path": ip_path.to_str().unwrap() }
+            ],
+            "rules": [
+                { "rule_set": "src-nets", "rule_set_ip_cidr_match_source": true, "outbound": "direct" }
+            ],
+            "final": "proxy"
+        }))
+        .unwrap();
+        let router = crate::Router::from_config(&routing).unwrap();
+        assert!(matches!(
+            router.compiled_routes()[0].conditions[0].predicate,
+            crate::ir::CompiledPredicate::SourceIp(_)
+        ));
+        assert_eq!(
+            router.route(&crate::ConnectionInfo {
+                src_ip: "198.51.100.7".parse().unwrap(),
+                dst_ip: "1.1.1.1".parse().unwrap(),
+                ..Default::default()
+            }),
+            "direct"
+        );
+    }
 }

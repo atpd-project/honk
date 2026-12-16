@@ -148,8 +148,11 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
             encoder.tag(13);
             encoder.list(users, |encoder, user| encoder.string(user));
         }
-        CompiledPredicate::RuleSet(sets) => {
-            encoder.tag(14);
+        CompiledPredicate::RuleSet {
+            sets,
+            ip_cidr_match_source,
+        } => {
+            encoder.tag(if *ip_cidr_match_source { 15 } else { 14 });
             encoder.list(sets, |encoder, (tag, _)| encoder.string(tag));
         }
     }

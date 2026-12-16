@@ -63,6 +63,7 @@ pub struct Config {
     pub inbounds: Vec<crate::inbound::InboundConfig>,
     pub endpoints: Vec<crate::endpoint::EndpointConfig>,
     pub http_clients: Vec<HttpClientConfig>,
+    pub mcp: Option<crate::experimental::McpServiceConfig>,
 }
 
 #[derive(Serialize)]
@@ -1922,6 +1923,17 @@ impl Config {
                 }
             }
         }
+        if let Some(mcp) = &self.mcp {
+            mcp.validate_detailed(source)?;
+            if mcp.enabled && mcp.listen.is_empty() && !self.experimental.native_api.enabled {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("services").field("mcp").field("listen"),
+                    "invalid-config-value",
+                    "MCP service without listen requires services[type=api] / native_api to be enabled",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -3097,5 +3109,48 @@ mod builtin_nodes_tests {
         )
         .unwrap();
         assert!(bad_http.validate_detailed().is_err());
+
+        // Standalone services[type=mcp] parsing and fail-closed validation
+        let mcp_ok = Config::from_json_str(
+            r#"{
+                "services": [{
+                    "type": "mcp",
+                    "tag": "mcp-ro",
+                    "listen": "127.0.0.1:9092",
+                    "path": "/mcp",
+                    "read_only": true
+                }]
+            }"#,
+        )
+        .unwrap();
+        let mcp = mcp_ok.mcp.as_ref().expect("mcp parsed");
+        assert!(mcp.enabled);
+        assert!(mcp.read_only);
+        assert!(mcp.deny_public);
+        assert!(mcp_ok.validate_detailed().is_ok());
+
+        // Non-loopback MCP without secret rejected (fail-closed)
+        let mcp_no_secret = Config::from_json_str(
+            r#"{
+                "services": [{
+                    "type": "mcp",
+                    "listen": "0.0.0.0:9092"
+                }]
+            }"#,
+        )
+        .unwrap();
+        assert!(mcp_no_secret.validate_detailed().is_err());
+
+        // MCP without listen requires native_api enabled
+        let mcp_no_api = Config::from_json_str(
+            r#"{
+                "services": [{
+                    "type": "mcp",
+                    "path": "/mcp"
+                }]
+            }"#,
+        )
+        .unwrap();
+        assert!(mcp_no_api.validate_detailed().is_err());
     }
 }

@@ -185,6 +185,9 @@ pub(crate) fn restart_required_changes(
     if old_global.vpn_server_bypass != new_global.vpn_server_bypass {
         changed.push(field!("global.vpn_server_bypass"));
     }
+    if old.mcp != new.mcp {
+        changed.push(field!("services.mcp"));
+    }
 
     let old_api = &current.experimental.clash_api;
     let new_api = &candidate.experimental.clash_api;

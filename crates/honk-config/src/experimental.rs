@@ -135,6 +135,125 @@ impl CacheFileConfig {
     }
 }
 
+fn default_mcp_tag() -> String {
+    "mcp".to_string()
+}
+
+fn default_mcp_path() -> String {
+    "/mcp".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Independent opt-in MCP Streamable HTTP service (`services[type="mcp"]`).
+/// All settings require a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpServiceConfig {
+    #[serde(default = "default_mcp_tag")]
+    pub tag: String,
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional standalone listen address (`ip:port`). When empty, mounts onto the
+    /// Native API listener at `path`.
+    #[serde(default)]
+    pub listen: String,
+    #[serde(default = "default_mcp_path")]
+    pub path: String,
+    /// Bearer token for authenticating MCP requests. Required when `listen` is
+    /// non-loopback or `allow_tailscale` is true.
+    #[serde(default)]
+    pub secret: String,
+    /// When true, only read-only diagnostic tools are exposed and callable.
+    #[serde(default)]
+    pub read_only: bool,
+    /// Allow inbound WireGuard-authenticated Tailscale peers to reach this MCP listener.
+    #[serde(default)]
+    pub allow_tailscale: bool,
+    /// Reject TCP connections from globally routable public IP addresses.
+    #[serde(default = "default_true")]
+    pub deny_public: bool,
+}
+
+impl Default for McpServiceConfig {
+    fn default() -> Self {
+        Self {
+            tag: default_mcp_tag(),
+            enabled: false,
+            listen: String::new(),
+            path: default_mcp_path(),
+            secret: String::new(),
+            read_only: false,
+            allow_tailscale: false,
+            deny_public: true,
+        }
+    }
+}
+
+impl McpServiceConfig {
+    pub(crate) fn validate_detailed(
+        &self,
+        source: &crate::diagnostic::SourceRef,
+    ) -> Result<(), crate::error::DetailedConfigError> {
+        use crate::diagnostic::SettingPath;
+        use crate::error::{DetailedConfigError, ErrorCategory};
+
+        let err = |field: &'static str, msg: &'static str| {
+            DetailedConfigError::new(
+                ErrorCategory::Validation,
+                "invalid-config-value",
+                source.clone(),
+                SettingPath::new("services").field("mcp").field(field),
+                msg,
+            )
+        };
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.tag.trim().is_empty() {
+            return Err(err("tag", "MCP service tag must not be empty"));
+        }
+        if !self.path.starts_with('/')
+            || self.path.len() < 2
+            || self
+                .path
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b == b'?' || b == b'#')
+        {
+            return Err(err(
+                "path",
+                "MCP path must start with '/' and contain no whitespace, query, or fragment",
+            ));
+        }
+        if !self.listen.is_empty() {
+            let addr: std::net::SocketAddr = self.listen.parse().map_err(|_| {
+                err(
+                    "listen",
+                    "MCP listen must be a valid ip:port socket address",
+                )
+            })?;
+            if addr.port() == 0 {
+                return Err(err("listen", "MCP listen port must be nonzero"));
+            }
+            if !addr.ip().is_loopback() && self.secret.is_empty() {
+                return Err(err(
+                    "secret",
+                    "MCP non-loopback listen requires a non-empty secret",
+                ));
+            }
+        }
+        if self.allow_tailscale && self.secret.is_empty() {
+            return Err(err(
+                "secret",
+                "MCP allow_tailscale requires a non-empty secret",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Independent, opt-in native HTTP API. All settings require a restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

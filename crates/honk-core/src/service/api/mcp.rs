@@ -140,7 +140,22 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
             )
         }
         "ping" => json_rpc_result(id, json!({})),
-        "tools/list" => json_rpc_result(id, json!({ "tools": list_tools_json() })),
+        "tools/list" => {
+            let read_only = state.mcp.as_ref().is_some_and(|m| m.read_only);
+            let tools = if read_only {
+                list_tools_json()
+                    .into_iter()
+                    .filter(|t| {
+                        t.get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_read_only_tool)
+                    })
+                    .collect()
+            } else {
+                list_tools_json()
+            };
+            json_rpc_result(id, json!({ "tools": tools }))
+        }
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -148,7 +163,15 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match dispatch_tool(state, req_id, tool_name, &arguments).await {
+            let read_only = state.mcp.as_ref().is_some_and(|m| m.read_only);
+            let outcome = if read_only && !is_read_only_tool(tool_name) {
+                Err(format!(
+                    "tool '{tool_name}' is disabled because services[type=mcp].read_only is true"
+                ))
+            } else {
+                dispatch_tool(state, req_id, tool_name, &arguments).await
+            };
+            match outcome {
                 Ok(result) => {
                     let text = serde_json::to_string_pretty(&result)
                         .unwrap_or_else(|_| result.to_string());
@@ -173,6 +196,39 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
     };
 
     Some(reply)
+}
+
+/// Fail-closed allowlist of read-only diagnostic MCP tools permitted when
+/// `services[type="mcp"].read_only` is true.
+fn is_read_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "get_status"
+            | "get_datapath_diagnostics"
+            | "get_tailscale_status"
+            | "list_groups"
+            | "get_group"
+            | "list_connections"
+            | "get_dns_logs"
+            | "trace_route"
+            | "get_logs"
+            | "get_config"
+            | "validate_config"
+            | "list_config_revisions"
+            | "list_providers"
+            | "list_nodes"
+            | "get_node"
+            | "list_rules"
+            | "list_dns_rules"
+            | "query_dns"
+            | "list_dns_cache"
+            | "list_flows"
+            | "get_flow"
+            | "get_memory"
+            | "get_outbounds"
+            | "get_runtime_settings"
+            | "get_operation"
+    )
 }
 
 fn json_rpc_result(id: Value, result: Value) -> Value {

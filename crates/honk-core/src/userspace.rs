@@ -25,8 +25,10 @@ use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::{ConnectionInfo, Router};
 use tokio::net::{TcpStream, UdpSocket};
 
+use crate::connection_tracker::ConnectionTracker;
 use crate::dns::fakeip::FakeIpStore;
 use crate::mode::{ModeState, SharedModeState};
+use crate::stats::StatsManager;
 
 /// Optional platform hook resolving a client socket's owning process name.
 pub type ProcessLookupFn = Arc<dyn Fn(SocketAddr, bool) -> Option<String> + Send + Sync>;
@@ -65,6 +67,8 @@ pub struct UserspaceRouter {
     runtimes: Arc<OutboundRuntimeRegistry>,
     fakeip: Option<Arc<FakeIpStore>>,
     mode: SharedModeState,
+    tracker: Arc<ConnectionTracker>,
+    stats: Arc<StatsManager>,
     connect_timeout: Duration,
 }
 
@@ -115,12 +119,22 @@ impl UserspaceRouter {
             runtimes,
             fakeip,
             mode,
+            tracker: Arc::new(ConnectionTracker::new()),
+            stats: Arc::new(StatsManager::new()),
             connect_timeout: Duration::from_millis(cfg.global.connect_timeout_ms.max(1000)),
         })
     }
 
     pub fn endpoints(&self) -> &Arc<EndpointManager> {
         &self.endpoints
+    }
+
+    pub fn connection_tracker(&self) -> &Arc<ConnectionTracker> {
+        &self.tracker
+    }
+
+    pub fn stats(&self) -> &Arc<StatsManager> {
+        &self.stats
     }
 
     pub fn fakeip_store(&self) -> Option<Arc<FakeIpStore>> {

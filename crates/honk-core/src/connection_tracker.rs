@@ -96,6 +96,7 @@ impl Drop for CloseCompletion {
 
 pub(crate) enum CloseAction {
     Tcp,
+    #[cfg(unix)]
     Udp {
         pool: std::sync::Weak<crate::control::udp_endpoint::UdpEndpointPool>,
         client: SocketAddr,
@@ -480,6 +481,7 @@ impl ConnectionTracker {
             return CloseRequest::Immediate(CloseOutcome::Gone);
         }
         let owner = selected.owner.expect("claimed transport owner");
+        #[cfg(unix)]
         if let CloseAction::Udp {
             pool,
             client,

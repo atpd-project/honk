@@ -22,6 +22,7 @@ use crate::subscription::SubscriptionSupervisorHandle;
 /// The native listener and, once started, the configuration coordinator.
 pub(crate) struct NativeRuntime {
     server: NativeServer,
+    mcp_server: Option<NativeServer>,
     observation: Arc<NativeObservation>,
     /// The coordinator's shutdown; its type is private to `config`.
     stop_configuration: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
@@ -60,10 +61,34 @@ impl NativeRuntime {
         let logs = &observation.logs;
         logs.attach_engine_level(engine_level);
         log_binding.bind(Arc::downgrade(logs));
-        let server = NativeServer::start(listener, Arc::new(state));
+        let state = Arc::new(state);
+        let server = NativeServer::start(listener, Arc::clone(&state));
+        let mcp_server = if let Some(mcp_cfg) = state
+            .mcp
+            .as_ref()
+            .filter(|m| m.enabled && !m.listen.is_empty())
+        {
+            let mcp_listener = tokio::net::TcpListener::bind(&mcp_cfg.listen)
+                .await
+                .map_err(|_| anyhow::anyhow!("standalone MCP listener bind failed"))?;
+            let mcp_addr = mcp_listener.local_addr()?;
+            let mcp_router = super::mcp_only_router(Arc::clone(&state));
+            let srv = NativeServer::start_with_router(mcp_listener, Arc::clone(&state), mcp_router);
+            info!(
+                target: "honk_core",
+                listen = %mcp_addr,
+                path = %mcp_cfg.path,
+                read_only = mcp_cfg.read_only,
+                message = "standalone MCP listener ready"
+            );
+            Some(srv)
+        } else {
+            None
+        };
         info!(target: "honk_core", %listen, message = "native API listener ready");
         Ok(Self {
             server,
+            mcp_server,
             observation,
             stop_configuration: None,
         })
@@ -112,15 +137,22 @@ impl NativeRuntime {
 
     /// Stops the coordinator, publishes a failed run, then stops the listener.
     pub(crate) async fn shutdown(native: Option<Self>, control_plane: &ControlPlane, failed: bool) {
-        let (server, stop_configuration) = match native {
-            Some(native) => (Some(native.server), native.stop_configuration),
-            None => (None, None),
+        let (server, mcp_server, stop_configuration) = match native {
+            Some(native) => (
+                Some(native.server),
+                native.mcp_server,
+                native.stop_configuration,
+            ),
+            None => (None, None, None),
         };
         if let Some(stop) = stop_configuration {
             stop.await;
         }
         if failed {
             control_plane.publish_phase(EnginePhase::Failed);
+        }
+        if let Some(mcp_server) = mcp_server {
+            mcp_server.shutdown().await;
         }
         if let Some(server) = server {
             server.shutdown().await;

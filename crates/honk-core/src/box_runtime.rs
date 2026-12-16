@@ -99,6 +99,108 @@ impl BoxRuntime {
     }
 }
 
+/// [`Lifecycle`] adapter hosting `honk_inbound::InboundServer` inside [`BoxRuntime`].
+#[cfg(feature = "userspace")]
+pub struct InboundComponent {
+    inbounds: Vec<honk_config::inbound::InboundConfig>,
+    router: Arc<dyn honk_inbound::InboundRouter>,
+    server: parking_lot::Mutex<Option<honk_inbound::InboundServer>>,
+}
+
+#[cfg(feature = "userspace")]
+impl InboundComponent {
+    pub fn new(
+        inbounds: Vec<honk_config::inbound::InboundConfig>,
+        router: Arc<dyn honk_inbound::InboundRouter>,
+    ) -> Self {
+        Self {
+            inbounds,
+            router,
+            server: parking_lot::Mutex::new(None),
+        }
+    }
+}
+
+#[cfg(feature = "userspace")]
+#[async_trait::async_trait]
+impl Lifecycle for InboundComponent {
+    fn name(&self) -> &str {
+        "inbounds"
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        match stage {
+            StartStage::Initialize => {
+                for cfg in &self.inbounds {
+                    cfg.validate().map_err(anyhow::Error::msg)?;
+                }
+                Ok(())
+            }
+            StartStage::Start => {
+                if !self.inbounds.is_empty() {
+                    let srv = honk_inbound::InboundServer::start(
+                        &self.inbounds,
+                        Arc::clone(&self.router),
+                    )
+                    .await?;
+                    *self.server.lock() = Some(srv);
+                }
+                Ok(())
+            }
+            StartStage::PostStart | StartStage::Started => Ok(()),
+        }
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        if let Some(srv) = self.server.lock().take() {
+            srv.shutdown();
+        }
+        Ok(())
+    }
+}
+
+/// [`Lifecycle`] adapter hosting `honk_endpoint::EndpointManager` inside [`BoxRuntime`].
+#[cfg(feature = "userspace")]
+pub struct EndpointComponent {
+    manager: Arc<honk_endpoint::EndpointManager>,
+    router: Arc<dyn honk_inbound::InboundRouter>,
+}
+
+#[cfg(feature = "userspace")]
+impl EndpointComponent {
+    pub fn new(
+        manager: Arc<honk_endpoint::EndpointManager>,
+        router: Arc<dyn honk_inbound::InboundRouter>,
+    ) -> Self {
+        Self { manager, router }
+    }
+
+    pub fn manager(&self) -> &Arc<honk_endpoint::EndpointManager> {
+        &self.manager
+    }
+}
+
+#[cfg(feature = "userspace")]
+#[async_trait::async_trait]
+impl Lifecycle for EndpointComponent {
+    fn name(&self) -> &str {
+        "endpoints"
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        for tag in self.manager.tags() {
+            if let Some(ep) = self.manager.get(tag) {
+                ep.start(stage, Arc::clone(&self.router)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        self.manager.close_all().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

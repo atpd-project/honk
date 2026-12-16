@@ -23,7 +23,6 @@ pub use experimental::clash_api;
 pub mod config_diagnostics;
 #[cfg(unix)]
 pub(crate) mod configuration;
-#[cfg(unix)]
 pub mod connection_tracker;
 #[cfg(unix)]
 pub mod control;

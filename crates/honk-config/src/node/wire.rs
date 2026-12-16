@@ -376,6 +376,17 @@ struct WsTransportWire {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct HttpTransportWire {
+    path: Option<String>,
+    #[serde(deserialize_with = "deser_strict_json_value_opt")]
+    host: Option<serde_json::Value>,
+    method: Option<String>,
+    #[serde(deserialize_with = "deser_strict_headers")]
+    headers: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct GrpcTransportWire {
     service_name: Option<String>,
 }
@@ -419,6 +430,7 @@ enum TransportWire {
     #[serde(alias = "")]
     Tcp(TcpTransportWire),
     Ws(WsTransportWire),
+    Http(HttpTransportWire),
     HttpUpgrade(WsTransportWire),
     Grpc(GrpcTransportWire),
     Quic(TcpTransportWire),
@@ -447,10 +459,23 @@ struct GrpcTransportWireSer<'a> {
 }
 
 #[derive(Serialize)]
+struct HttpTransportWireSer<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    headers: &'a BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum TransportWireSer<'a> {
     Tcp,
     Ws(WsTransportWireSer<'a>),
+    Http(HttpTransportWireSer<'a>),
     HttpUpgrade(WsTransportWireSer<'a>),
     Grpc(GrpcTransportWireSer<'a>),
     Quic,
@@ -466,6 +491,7 @@ impl<'a> TransportWireSer<'a> {
             || t.ws_max_early_data > 0
             || t.ws_early_data_header.is_some()
             || t.grpc_service.is_some()
+            || t.http_method.is_some()
             || t.xhttp.is_some();
         if !active {
             return None;
@@ -479,6 +505,12 @@ impl<'a> TransportWireSer<'a> {
         };
         Some(match t.transport.as_str() {
             "ws" => Self::Ws(ws_ser()),
+            "http" => Self::Http(HttpTransportWireSer {
+                path: t.ws_path.as_deref(),
+                host: t.ws_host.as_deref(),
+                method: t.http_method.as_deref(),
+                headers: &t.ws_headers,
+            }),
             "httpupgrade" => Self::HttpUpgrade(ws_ser()),
             "grpc" => Self::Grpc(GrpcTransportWireSer {
                 service_name: t.grpc_service.as_deref(),
@@ -503,6 +535,18 @@ impl TransportWire {
         match self {
             Self::Tcp(_) => Ok(StreamTransportOptions::default()),
             Self::Ws(ws) => ws.into_options("ws", source, setting),
+            Self::Http(http) => {
+                let mut opts = WsTransportWire {
+                    path: http.path,
+                    host: http.host,
+                    headers: http.headers,
+                    max_early_data: None,
+                    early_data_header_name: None,
+                }
+                .into_options("http", source, setting)?;
+                opts.http_method = http.method;
+                Ok(opts)
+            }
             Self::HttpUpgrade(ws) => ws.into_options("httpupgrade", source, setting),
             Self::Grpc(grpc) => Ok(StreamTransportOptions {
                 transport: "grpc".to_owned(),
@@ -1039,6 +1083,10 @@ outbound_de_struct! {
         #[serde(default)]
         http_version: Option<String>,
         #[serde(default)]
+        disable_version_fallback: Option<bool>,
+        #[serde(default)]
+        h3_congestion_control: Option<String>,
+        #[serde(default)]
         resolve_hostname: Option<bool>,
         #[serde(default)]
         tls: Option<WireTls>,
@@ -1061,6 +1109,10 @@ outbound_de_struct! {
         padding: Option<bool>,
         #[serde(default)]
         udp_over_tcp: Option<serde_json::Value>,
+        #[serde(default)]
+        quic: Option<bool>,
+        #[serde(default)]
+        quic_congestion_control: Option<String>,
         #[serde(default)]
         tls: Option<WireTls>,
     }
@@ -1122,6 +1174,14 @@ outbound_de_struct! {
         version: Option<serde_json::Value>,
         #[serde(default)]
         disable_version_fallback: Option<bool>,
+        #[serde(default)]
+        http2_connect_mode: Option<String>,
+        #[serde(default)]
+        capsule_include_context_id: Option<bool>,
+        #[serde(default)]
+        address_mode: Option<String>,
+        #[serde(default)]
+        advertise_routes: Option<Vec<String>>,
         #[serde(default, alias = "initial_packet_size")]
         mtu: Option<u16>,
         #[serde(default)]
@@ -1515,6 +1575,7 @@ impl OutboundWireDe {
                         Some(0) => None,
                         Some(1) => Some("http/1.1".to_owned()),
                         Some(2) => Some("h2".to_owned()),
+                        Some(3) => Some("h3".to_owned()),
                         _ => {
                             return Err(semantic_error(
                                 source,
@@ -1539,6 +1600,8 @@ impl OutboundWireDe {
                     tls: c.tls.map(WireTls::into_options).unwrap_or_default(),
                     headers,
                     http_version: version,
+                    disable_version_fallback: c.disable_version_fallback.unwrap_or(false),
+                    h3_congestion_control: c.h3_congestion_control,
                     resolve_hostname: c.resolve_hostname.unwrap_or(false),
                 };
                 config.normalize().map_err(|(field, message)| {
@@ -1567,6 +1630,8 @@ impl OutboundWireDe {
                     insecure_concurrency: c.insecure_concurrency,
                     padding: c.padding,
                     udp_over_tcp: parse_uot(c.udp_over_tcp, source, setting)?,
+                    quic: c.quic.unwrap_or(false),
+                    quic_congestion_control: c.quic_congestion_control,
                 };
                 config.normalize().map_err(|(field, message)| {
                     semantic_error(source, setting.clone().field(field), message)
@@ -1699,6 +1764,10 @@ impl OutboundWireDe {
                     headers,
                     version,
                     disable_version_fallback: c.disable_version_fallback.unwrap_or(false),
+                    http2_connect_mode: c.http2_connect_mode,
+                    capsule_include_context_id: c.capsule_include_context_id,
+                    address_mode: c.address_mode,
+                    advertise_routes: c.advertise_routes.unwrap_or_default(),
                     mtu: c.mtu,
                     congestion: c.congestion_control,
                     warp: c.warp.unwrap_or(false),
@@ -2172,6 +2241,10 @@ outbound_ser_struct! {
         #[serde(skip_serializing_if = "Option::is_none")]
         http_version: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        disable_version_fallback: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        h3_congestion_control: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         resolve_hostname: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tls: Option<WireTls>,
@@ -2192,6 +2265,10 @@ outbound_ser_struct! {
         padding: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         udp_over_tcp: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        quic: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        quic_congestion_control: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tls: Option<WireTls>,
     }
@@ -2247,6 +2324,14 @@ outbound_ser_struct! {
         version: Option<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
         disable_version_fallback: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        http2_connect_mode: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        capsule_include_context_id: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        address_mode: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        advertise_routes: Option<&'a [String]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         mtu: Option<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2443,6 +2528,8 @@ impl<'a> OutboundWireSer<'a> {
                 password: c.password.as_deref(),
                 headers: (!c.headers.is_empty()).then_some(&c.headers),
                 http_version: c.http_version.as_deref(),
+                disable_version_fallback: c.disable_version_fallback.then_some(true),
+                h3_congestion_control: c.h3_congestion_control.as_deref(),
                 resolve_hostname: c.resolve_hostname.then_some(true),
                 tls: WireTls::from_options(&c.tls, None),
             )),
@@ -2455,6 +2542,8 @@ impl<'a> OutboundWireSer<'a> {
                 insecure_concurrency: c.insecure_concurrency,
                 padding: c.padding,
                 udp_over_tcp: c.udp_over_tcp.then_some(true),
+                quic: c.quic.then_some(true),
+                quic_congestion_control: c.quic_congestion_control.as_deref(),
                 tls: WireTls::from_options(&c.tls, None),
             )),
             OutboundConfig::ShadowTls(c) => Self::ShadowTls(ser_outbound!(
@@ -2487,6 +2576,10 @@ impl<'a> OutboundWireSer<'a> {
                 headers: (!c.headers.is_empty()).then_some(&c.headers),
                 version: c.version,
                 disable_version_fallback: c.disable_version_fallback.then_some(true),
+                http2_connect_mode: c.http2_connect_mode.as_deref(),
+                capsule_include_context_id: c.capsule_include_context_id,
+                address_mode: c.address_mode.as_deref(),
+                advertise_routes: (!c.advertise_routes.is_empty()).then_some(&c.advertise_routes),
                 mtu: c.mtu,
                 congestion_control: c.congestion.as_deref(),
                 warp: c.warp.then_some(true),

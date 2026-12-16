@@ -57,6 +57,7 @@ pub fn stream_transport(value: &str) -> Result<&'static str, &'static str> {
     match value {
         "" | "tcp" => Ok("tcp"),
         "ws" => Ok("ws"),
+        "http" => Ok("http"),
         "grpc" => Ok("grpc"),
         "httpupgrade" => Ok("httpupgrade"),
         _ => Err("unsupported stream transport"),
@@ -213,7 +214,8 @@ pub fn http_version(value: &str) -> Result<Option<&'static str>, &'static str> {
         "" | "auto" => Ok(None),
         "1" | "1.1" | "http1" | "http/1.1" => Ok(Some("http/1.1")),
         "2" | "h2" | "http2" => Ok(Some("h2")),
-        _ => Err("HTTP proxy version must be auto, http/1.1, or h2"),
+        "3" | "h3" | "http3" => Ok(Some("h3")),
+        _ => Err("HTTP proxy version must be auto, http/1.1, h2, or h3"),
     }
 }
 

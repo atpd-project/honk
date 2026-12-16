@@ -1589,3 +1589,78 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
     let mut cyclic_nodes = vec![cycle, exit];
     assert!(super::bind_node_collection(&mut cyclic_nodes).is_err());
 }
+
+#[test]
+fn test_phase_2_2_http_h3_naive_quic_http_transport_and_masque_options() {
+    let raw = r#"[
+        {
+            "tag": "http-h3",
+            "type": "http",
+            "server": "127.0.0.1",
+            "server_port": 443,
+            "version": 3,
+            "disable_version_fallback": true,
+            "h3_congestion_control": "bbr",
+            "tls": { "enabled": true, "server_name": "example.com" }
+        },
+        {
+            "tag": "naive-quic",
+            "type": "naive",
+            "server": "127.0.0.1",
+            "server_port": 443,
+            "username": "u",
+            "password": "p",
+            "quic": true,
+            "quic_congestion_control": "bbr2",
+            "tls": { "enabled": true, "server_name": "example.com" }
+        },
+        {
+            "tag": "vless-http",
+            "type": "vless",
+            "server": "127.0.0.1",
+            "server_port": 80,
+            "uuid": "00000000-0000-4000-8000-000000000001",
+            "transport": {
+                "type": "http",
+                "host": ["cdn.example.com"],
+                "path": "/stream",
+                "method": "PUT",
+                "headers": { "X-Custom": "1" }
+            }
+        },
+        {
+            "tag": "masque-ext",
+            "type": "masque",
+            "server": "127.0.0.1",
+            "server_port": 443,
+            "version": 2,
+            "http2_connect_mode": "plain",
+            "capsule_include_context_id": false,
+            "address": ["10.99.0.2/32"],
+            "address_mode": "request",
+            "advertise_routes": ["10.0.0.0/8"],
+            "tls": { "enabled": true }
+        }
+    ]"#;
+    let nodes: Vec<Node> = serde_json::from_str(raw).expect("parse phase 2.2 nodes");
+    for n in &nodes {
+        n.validate().expect("valid phase 2.2 node");
+        let serialized = serde_json::to_string(n).expect("serialize");
+        let reparsed: Node = serde_json::from_str(&serialized).expect("reparse");
+        assert_eq!(reparsed.derive_id(), n.derive_id());
+    }
+    assert_eq!(nodes[0].http().unwrap().http_version.as_deref(), Some("h3"));
+    assert!(nodes[0].http().unwrap().disable_version_fallback);
+    assert_eq!(
+        nodes[1].naive().unwrap().quic_congestion_control.as_deref(),
+        Some("bbr")
+    );
+    assert!(nodes[1].naive().unwrap().quic);
+    assert_eq!(
+        nodes[2].transport().unwrap().http_method.as_deref(),
+        Some("PUT")
+    );
+    assert!(nodes[3].masque().unwrap().is_plain_h2_connect());
+    assert!(!nodes[3].masque().unwrap().includes_capsule_context_id());
+    assert!(nodes[3].masque().unwrap().requests_static_addresses());
+}

@@ -216,9 +216,14 @@ def main() -> int:
                     "type": "socks",
                     "server": "127.0.0.1",
                     "server_port": socks_port,
-                }
+                },
+                {
+                    "tag": "proxy",
+                    "type": "selector",
+                    "filters": ["name('socks-echo')"],
+                },
             ],
-            "route": {"final": "socks-echo"},
+            "route": {"final": "proxy"},
         }
         cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 

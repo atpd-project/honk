@@ -1,0 +1,80 @@
+name: "E2E: Real TUN Datapath (Linux & Windows)"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: e2e-tun-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-tun:
+    name: E2E (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux / TUN
+            os: ubuntu-latest
+            kind: linux-tun
+          - label: Windows / Wintun
+            os: windows-latest
+            kind: windows-wintun
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        shell: bash
+        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: e2e-tun-${{ matrix.kind }}-${{ steps.toolchain.outputs.stable }}
+          cache-on-failure: true
+      - name: Install Linux boring-sys build deps
+        if: matrix.kind == 'linux-tun'
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build mold clang iproute2 iputils-ping
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          arch_upper=$(uname -m | tr '[:lower:]' '[:upper:]')
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Build & run Linux real /dev/net/tun E2E
+        if: matrix.kind == 'linux-tun'
+        run: |
+          set -euo pipefail
+          cargo build -p honk-core --bin honk-core
+          sudo GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" python3 ci/linux-tun-e2e.py target/debug/honk-core
+      - name: Build & run Windows real Wintun (--tun) E2E
+        if: matrix.kind == 'windows-wintun'
+        shell: pwsh
+        run: |
+          $url = "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          $zip = "$env:RUNNER_TEMP\wintun.zip"
+          $dst = "$env:RUNNER_TEMP\wintun"
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51") {
+            throw "wintun.zip SHA-256 mismatch: $hash"
+          }
+          Expand-Archive -Path $zip -DestinationPath $dst -Force
+          $dll = "$dst\wintun\bin\amd64\wintun.dll"
+          $env:HONK_WINTUN_DLL = $dll
+          cargo build -p honk-wintun --bin honk --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $dll target\debug\wintun.dll -Force
+          python ci/windows-tun-e2e.py target\debug\honk.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

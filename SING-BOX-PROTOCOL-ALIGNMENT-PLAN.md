@@ -101,14 +101,19 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
    - 门禁：`ci.yml`、`android.yml` 与 `bench-server.yml` 全端零回归、零编译警告。
 2. **Crate 边界与 Feature-Gate 拆分（对标 `concord` 模块化分层）**：
    - 从 `honk-core` 拆出 `honk-platform`（socket/route/ConnectEx/UDP batch/OS 差异隔离）、`honk-dns`（独立 DNS 引擎）、`honk-router`（规则/SRS/FakeIP）；
-   - 正式落地 `default`（客户端核心）与 `server-inbounds` / `services` / `ebpf` / `vpn-endpoints` 隔离，守住 Windows/Android 客户端体积（`< 16 MiB`）。
+   - 正式落地 `default`（客户端核心）与 `server-inbounds` / `services` / `ebpf` / `vpn-endpoints` 隔离，守住 Windows/Android 客户端体积（`< 16 MiB`）：
+     - `honk-inbound` 按「客户端必备本地入口（`mixed`/`http`/`socks5` + TUN）」与「代理协议服务端（`server-inbounds`：`ss`/`ss-2022`/`vless`/`trojan`/`hysteria2`/`snell` 等）」编译期拆离；Windows / Android 客户端发布包默认关闭 `server-inbounds`，Linux 服务端/软路由默认开启（单机 Windows loopback E2E 按需加 `--features server-inbounds` 或由外部 Linux 服务端替代）。
 3. **统一 TUN 与 Netstack（`tun-rs` + `concord-netstack`）**：
    - 吸收 [honk-wintun](crates/honk-wintun/src/lib.rs) 到统一多平台 TUN 层（`tun-rs` 覆盖 Windows/macOS/Linux/Android）；
    - 接入 `concord-netstack` 承载桌面与移动端用户态 TCP/IP 栈，与 Linux 软路由 eBPF（130 Gbps）形成双引擎互补。
 4. **Endpoint 统一配置与运行时抽象**：
    - 对齐 `sing-box` 顶层 `endpoints[]` 契约（统一双向端点生命周期、路由挂载与出站/入站复用）；
    - 将 `wireguard`、`honk-tailscale`、`masque`/WARP 统一收口到 `Endpoint` trait 与纯 JSON `endpoints[]` 配置块，为 Phase 4（Tailscale 深化）与 Phase 5（`vpn-endpoints`）提供即插即用底座。
-5. **验收门禁**：Linux / Windows / Android 全端 CI + `bench-server.yml` + AWS 20G `stress-compare.yml` 回归归档至 `bench`。
+5. **Windows 性能微调与跨机压测 Backlog（`beta.19` 后跟进）**：
+   - **Windows `ss-chacha20` 4-Stream（`-14.9%` vs `concord`，Intel Xeon 8573C）**：评估将 ChaCha20-Poly1305 AEAD 切至 BoringSSL `EVP_AEAD_chacha20_poly1305`（利用 AVX-512 汇编加速）。
+   - **Windows 延迟偶发 `5–15 ms` 毛刺**：排查 Windows 默认 `15.625 ms` 时钟粒度（`timeBeginPeriod(1)` / TCP delayed-ACK）影响。
+   - **真实拓扑跨机压测（按需）**：补充 `Windows Client → Linux Server`（含 `honk-wintun` / `tun-rs` TUN 路径）双机压测 workflow，彻底消除 Windows 服务端与同机 4 核争抢失真。
+6. **验收门禁**：Linux / Windows / Android 全端 CI + `bench-server.yml` + AWS 20G `stress-compare.yml` 回归归档至 `bench`。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输
 1. **新增现代代理 Inbound（`server-inbounds` feature）**：

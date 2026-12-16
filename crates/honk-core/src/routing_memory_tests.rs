@@ -7,7 +7,7 @@ use crate::routing::{ConnectionInfo, GeoRequirements, GeoSourceSet, Router, Shar
 use crate::test_support::{GLOBAL, run_exact_in_child};
 
 const CHILD: &str = "HONK_ROUTING_MEMORY_CHILD";
-const NAME: &str = "routing::memory_tests::android_profile_matchers_stay_within_heap_budget";
+const NAME: &str = "routing_memory_tests::android_profile_matchers_stay_within_heap_budget";
 
 /// The geosite selectors of the Android profile whose device footprint
 /// motivated this budget, plus inline rules of the same shape and size.

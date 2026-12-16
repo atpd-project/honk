@@ -30,6 +30,9 @@ use crate::dns::fakeip::FakeIpStore;
 use crate::mode::{ModeState, SharedModeState};
 use crate::stats::StatsManager;
 
+/// Update the global WAN egress interface used by bypass-marked outbound sockets.
+pub use honk_outbound::util::set_wan_device;
+
 /// Optional platform hook resolving a client socket's owning process name.
 pub type ProcessLookupFn = Arc<dyn Fn(SocketAddr, bool) -> Option<String> + Send + Sync>;
 

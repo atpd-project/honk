@@ -1,3 +1,6 @@
+pub mod interface;
+pub use interface::{DefaultInterface, DefaultInterfaceMonitor, detect_default_interface};
+
 #[cfg(unix)]
 use anyhow::Context as _;
 #[cfg(unix)]

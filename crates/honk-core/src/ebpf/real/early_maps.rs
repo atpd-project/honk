@@ -144,7 +144,7 @@ impl EarlyPins {
 
     pub(super) fn configure<'a>(&'a self, loader: &mut aya::EbpfLoader<'a>) {
         for (name, path) in &self.0 {
-            loader.map_pin_path(*name, path);
+            loader.map_pin_path(name, path);
         }
     }
 }

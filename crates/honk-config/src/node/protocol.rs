@@ -422,6 +422,8 @@ pub struct StreamTransportOptions {
     /// HTTP header carrying base64url early data (e.g. `sec-websocket-protocol`), or `None` for URI path mode.
     pub ws_early_data_header: Option<String>,
     pub grpc_service: Option<String>,
+    /// HTTP stream transport method (`PUT`/`GET`/`POST`, empty = `PUT` per V2Ray HTTP).
+    pub http_method: Option<String>,
     pub xhttp: Option<super::XhttpOptions>,
 }
 
@@ -435,6 +437,7 @@ impl Default for StreamTransportOptions {
             ws_max_early_data: 0,
             ws_early_data_header: None,
             grpc_service: None,
+            http_method: None,
             xhttp: None,
         }
     }
@@ -507,6 +510,11 @@ impl StreamTransportOptions {
             .ws_early_data_header
             .take()
             .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        self.http_method = self
+            .http_method
+            .take()
+            .map(|value| value.trim().to_ascii_uppercase())
             .filter(|value| !value.is_empty());
         headers::normalize(&mut self.ws_headers).map_err(|message| ("ws_headers", message))?;
         self.check()
@@ -583,14 +591,25 @@ impl StreamTransportOptions {
             ));
         }
         if !self.ws_headers.is_empty() {
-            if !matches!(kind, "ws" | "httpupgrade") {
+            if !matches!(kind, "ws" | "httpupgrade" | "http") {
                 return Err((
                     "ws_headers",
-                    "WebSocket headers require WebSocket or HTTPUpgrade transport",
+                    "headers require WebSocket, HTTPUpgrade, or HTTP transport",
                 ));
             }
             headers::validate(&self.ws_headers, Self::MANAGED_WS_HEADERS)
                 .map_err(|message| ("ws_headers", message))?;
+        }
+        if let Some(method) = self.http_method.as_deref() {
+            if kind != "http" {
+                return Err(("transport", "http method requires HTTP transport"));
+            }
+            if !matches!(
+                method,
+                "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS"
+            ) {
+                return Err(("transport", "unsupported HTTP transport method"));
+            }
         }
         if self.ws_max_early_data > 0 || self.ws_early_data_header.is_some() {
             if kind != "ws" {
@@ -1069,6 +1088,26 @@ pub struct AnyTlsConfig {
     pub tls: TlsOptions,
 }
 
+fn normalize_quic_congestion(
+    raw: Option<String>,
+    field: &'static str,
+    allow_bbr2: bool,
+) -> Result<Option<String>, (&'static str, &'static str)> {
+    let Some(val) = raw
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty())
+    else {
+        return Ok(None);
+    };
+    match val.as_str() {
+        "cubic" => Ok(Some("cubic".to_owned())),
+        "bbr" => Ok(Some("bbr".to_owned())),
+        "bbr2" if allow_bbr2 => Ok(Some("bbr".to_owned())),
+        "new_reno" | "newreno" | "new-reno" | "reno" => Ok(Some("new_reno".to_owned())),
+        _ => Err((field, "congestion control must be cubic, bbr, or new_reno")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HttpConfig {
     pub username: Option<String>,
@@ -1076,6 +1115,8 @@ pub struct HttpConfig {
     pub tls: TlsOptions,
     pub headers: BTreeMap<String, String>,
     pub http_version: Option<String>,
+    pub disable_version_fallback: bool,
+    pub h3_congestion_control: Option<String>,
     pub resolve_hostname: bool,
 }
 
@@ -1088,6 +1129,11 @@ impl HttpConfig {
                 .map(str::to_owned),
             None => None,
         };
+        self.h3_congestion_control = normalize_quic_congestion(
+            self.h3_congestion_control.take(),
+            "h3_congestion_control",
+            false,
+        )?;
         Ok(())
     }
 
@@ -1105,11 +1151,22 @@ impl HttpConfig {
         )
         .map_err(|msg| ("http_headers", msg))?;
         if let Some(version) = self.http_version.as_deref()
-            && !matches!(version, "http/1.1" | "h2")
+            && !matches!(version, "http/1.1" | "h2" | "h3")
         {
             return Err((
                 "http_version",
                 "HTTP proxy version must be normalized before validation",
+            ));
+        }
+        if self.http_version.as_deref() == Some("h3") && !self.tls.enabled {
+            return Err(("tls", "HTTP/3 proxy requires enabled TLS"));
+        }
+        if let Some(cc) = self.h3_congestion_control.as_deref()
+            && !matches!(cc, "cubic" | "bbr" | "new_reno")
+        {
+            return Err((
+                "h3_congestion_control",
+                "HTTP/3 congestion control must be cubic, bbr, or new_reno",
             ));
         }
         Ok(())
@@ -1125,11 +1182,19 @@ pub struct NaiveConfig {
     pub insecure_concurrency: Option<u8>,
     pub padding: Option<bool>,
     pub udp_over_tcp: bool,
+    pub quic: bool,
+    pub quic_congestion_control: Option<String>,
 }
 
 impl NaiveConfig {
     pub fn normalize(&mut self) -> Result<(), (&'static str, &'static str)> {
-        headers::normalize(&mut self.headers).map_err(|msg| ("naive_headers", msg))
+        headers::normalize(&mut self.headers).map_err(|msg| ("naive_headers", msg))?;
+        self.quic_congestion_control = normalize_quic_congestion(
+            self.quic_congestion_control.take(),
+            "quic_congestion_control",
+            true,
+        )?;
+        Ok(())
     }
 
     pub fn padding_enabled(&self) -> bool {
@@ -1156,6 +1221,14 @@ impl NaiveConfig {
             return Err((
                 "naive_insecure_concurrency",
                 "NaiveProxy insecure_concurrency must be at least 1",
+            ));
+        }
+        if let Some(cc) = self.quic_congestion_control.as_deref()
+            && !matches!(cc, "cubic" | "bbr" | "new_reno")
+        {
+            return Err((
+                "quic_congestion_control",
+                "NaiveProxy QUIC congestion control must be bbr, cubic, or new_reno",
             ));
         }
         Ok(())
@@ -1197,6 +1270,10 @@ pub struct MasqueConfig {
     pub headers: BTreeMap<String, String>,
     pub version: Option<u8>,
     pub disable_version_fallback: bool,
+    pub http2_connect_mode: Option<String>,
+    pub capsule_include_context_id: Option<bool>,
+    pub address_mode: Option<String>,
+    pub advertise_routes: Vec<String>,
     pub mtu: Option<u16>,
     pub congestion: Option<String>,
     pub warp: bool,
@@ -1213,6 +1290,22 @@ impl MasqueConfig {
 
     pub fn effective_mtu(&self) -> u16 {
         self.mtu.unwrap_or(1280)
+    }
+
+    pub fn is_plain_h2_connect(&self) -> bool {
+        self.http2_connect_mode.as_deref() == Some("plain")
+    }
+
+    pub fn includes_capsule_context_id(&self) -> bool {
+        self.capsule_include_context_id.unwrap_or(true)
+    }
+
+    pub fn requests_static_addresses(&self) -> bool {
+        match self.address_mode.as_deref() {
+            Some("request") => true,
+            Some("static") => false,
+            _ => !self.warp && !self.local_address.is_empty(),
+        }
     }
 
     pub fn effective_path(&self) -> String {
@@ -1244,21 +1337,40 @@ impl MasqueConfig {
             .take()
             .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty());
-        self.congestion = match self
-            .congestion
+        self.congestion =
+            normalize_quic_congestion(self.congestion.take(), "masque_congestion", false)?;
+        self.http2_connect_mode = match self
+            .http2_connect_mode
             .take()
-            .map(|c| c.trim().to_ascii_lowercase())
-            .filter(|c| !c.is_empty())
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| !m.is_empty())
             .as_deref()
         {
-            Some("cubic") => Some("cubic".to_owned()),
-            Some("bbr") => Some("bbr".to_owned()),
-            Some("new_reno" | "newreno" | "new-reno") => Some("new_reno".to_owned()),
+            Some("extended") => Some("extended".to_owned()),
+            Some("plain") => Some("plain".to_owned()),
             Some(other) => {
-                self.congestion = Some(other.to_owned());
+                self.http2_connect_mode = Some(other.to_owned());
                 return Err((
-                    "masque_congestion",
-                    "MASQUE congestion control must be cubic, bbr, or new_reno",
+                    "http2_connect_mode",
+                    "MASQUE http2_connect_mode must be extended or plain",
+                ));
+            }
+            None => None,
+        };
+        self.address_mode = match self
+            .address_mode
+            .take()
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| !m.is_empty())
+            .as_deref()
+        {
+            Some("static") => Some("static".to_owned()),
+            Some("request") => Some("request".to_owned()),
+            Some(other) => {
+                self.address_mode = Some(other.to_owned());
+                return Err((
+                    "address_mode",
+                    "MASQUE address_mode must be static or request",
                 ));
             }
             None => None,
@@ -1335,6 +1447,35 @@ impl MasqueConfig {
             return Err((
                 "masque_private_key",
                 "WARP MASQUE requires masque_private_key (ECDSA P-256 PKCS#8 base64 or PEM)",
+            ));
+        }
+        if let Some(mode) = self.http2_connect_mode.as_deref()
+            && !matches!(mode, "extended" | "plain")
+        {
+            return Err((
+                "http2_connect_mode",
+                "MASQUE http2_connect_mode must be extended or plain",
+            ));
+        }
+        if let Some(mode) = self.address_mode.as_deref() {
+            if !matches!(mode, "static" | "request") {
+                return Err((
+                    "address_mode",
+                    "MASQUE address_mode must be static or request",
+                ));
+            }
+            if self.local_address.is_empty() {
+                return Err(("address_mode", "MASQUE address_mode requires local_address"));
+            }
+        }
+        if self
+            .advertise_routes
+            .iter()
+            .any(|cidr| cidr.trim().parse::<ipnet::IpNet>().is_err())
+        {
+            return Err((
+                "advertise_routes",
+                "MASQUE advertise_routes entries must be valid CIDR prefixes",
             ));
         }
         Ok(())
@@ -1772,6 +1913,10 @@ impl OutboundConfig {
                     fingerprint.push_str(&identity_field(header));
                 }
             }
+            if let Some(method) = &transport.http_method {
+                fingerprint.push_str("|http-method:");
+                fingerprint.push_str(&identity_field(method));
+            }
         }
         if let Self::Snell(config) = self {
             if let Some(cipher) = config.cipher.as_deref().filter(|c| *c != "aes-128-gcm") {
@@ -1906,6 +2051,13 @@ impl OutboundConfig {
             if config.resolve_hostname {
                 fingerprint.push_str("|http-resolve:1");
             }
+            if config.disable_version_fallback {
+                fingerprint.push_str("|http-nofb:1");
+            }
+            if let Some(cc) = config.h3_congestion_control.as_deref() {
+                fingerprint.push_str("|http-h3cc:");
+                fingerprint.push_str(cc);
+            }
         }
         if let Self::Naive(config) = self {
             if !config.headers.is_empty() {
@@ -1920,6 +2072,13 @@ impl OutboundConfig {
             }
             if !config.padding_enabled() {
                 fingerprint.push_str("|naive-pad:0");
+            }
+            if config.quic {
+                fingerprint.push_str("|naive-quic:1");
+            }
+            if let Some(cc) = config.quic_congestion_control.as_deref() {
+                fingerprint.push_str("|naive-qcc:");
+                fingerprint.push_str(cc);
             }
         }
         if let Self::ShadowTls(config) = self {
@@ -1984,6 +2143,21 @@ impl OutboundConfig {
             if let Some(network) = config.network.as_deref() {
                 fingerprint.push_str("|masque-net:");
                 fingerprint.push_str(network);
+            }
+            if let Some(mode) = config.http2_connect_mode.as_deref() {
+                fingerprint.push_str("|masque-h2mode:");
+                fingerprint.push_str(mode);
+            }
+            if !config.includes_capsule_context_id() {
+                fingerprint.push_str("|masque-ctxid:0");
+            }
+            if let Some(mode) = config.address_mode.as_deref() {
+                fingerprint.push_str("|masque-addrmode:");
+                fingerprint.push_str(mode);
+            }
+            if !config.advertise_routes.is_empty() {
+                fingerprint.push_str("|masque-advroutes:");
+                fingerprint.push_str(&config.advertise_routes.join(","));
             }
             if !config.headers.is_empty() {
                 fingerprint.push_str("|masque-headers:");

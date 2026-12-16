@@ -20,6 +20,8 @@ pub enum InboundType {
     VLess,
     /// Trojan TLS TCP/UDP server.
     Trojan,
+    /// AnyTLS v2 multiplexed TLS server.
+    AnyTls,
     /// Snell v4 / v6 TCP server.
     Snell,
     /// ShadowTLS v3 handshake-relay wrapper server.
@@ -42,6 +44,7 @@ impl InboundType {
             "hysteria2" | "hy2" => Some(Self::Hysteria2),
             "vless" => Some(Self::VLess),
             "trojan" => Some(Self::Trojan),
+            "anytls" => Some(Self::AnyTls),
             "snell" => Some(Self::Snell),
             "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
             "tun" => Some(Self::Tun),
@@ -59,6 +62,7 @@ impl InboundType {
             Self::Hysteria2 => "hysteria2",
             Self::VLess => "vless",
             Self::Trojan => "trojan",
+            Self::AnyTls => "anytls",
             Self::Snell => "snell",
             Self::ShadowTls => "shadowtls",
             Self::Tun => "tun",
@@ -530,6 +534,8 @@ pub struct InboundConfig {
     pub wildcard_sni: WildcardSni,
     /// Snell v5/v6 raw QUIC UDP proxy listener enablement.
     pub quic_proxy: bool,
+    /// AnyTLS server padding scheme lines (`padding_scheme`).
+    pub padding_scheme: Vec<String>,
 }
 
 /// Hysteria2 QUIC UDP obfuscation settings.
@@ -731,6 +737,7 @@ impl Default for InboundConfig {
             strict_mode: false,
             wildcard_sni: WildcardSni::Off,
             quic_proxy: false,
+            padding_scheme: Vec::new(),
         }
     }
 }
@@ -982,6 +989,19 @@ define_inbound_wire! {
 }
 
 define_inbound_wire! {
+    struct AnyTlsInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        padding_scheme: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
     struct SnellInboundWire {
         #[serde(default, alias = "psk", skip_serializing_if = "Option::is_none")]
         password: Option<String>,
@@ -1084,6 +1104,8 @@ enum InboundWire {
     Vless(VlessInboundWire),
     #[serde(rename = "trojan")]
     Trojan(TrojanInboundWire),
+    #[serde(rename = "anytls")]
+    AnyTls(AnyTlsInboundWire),
     #[serde(rename = "snell")]
     Snell(SnellInboundWire),
     #[serde(rename = "shadowtls", alias = "shadow-tls")]
@@ -1269,6 +1291,15 @@ impl Serialize for InboundConfig {
                 transport: self.transport.clone(),
                 multiplex: self.multiplex.clone(),
             }),
+            InboundType::AnyTls => InboundWire::AnyTls(AnyTlsInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                users: self.users.clone(),
+                padding_scheme: self.padding_scheme.clone(),
+                tls,
+            }),
             InboundType::Snell => InboundWire::Snell(SnellInboundWire {
                 tag: self.name.clone(),
                 listen: Some(self.listen.clone()),
@@ -1388,6 +1419,15 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.udp = w.udp;
                 cfg.transport = w.transport;
                 cfg.multiplex = w.multiplex;
+                w.tls
+            }
+            InboundWire::AnyTls(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::AnyTls;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.padding_scheme = w.padding_scheme;
                 w.tls
             }
             InboundWire::Snell(w) => {
@@ -1739,6 +1779,15 @@ impl InboundConfig {
                 if self.effective_users().is_empty() {
                     return Err(format!(
                         "inbound '{}': trojan requires password or users",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::AnyTls => {
+                if self.effective_users().is_empty() {
+                    return Err(format!(
+                        "inbound '{}': anytls requires password or users",
                         self.name
                     ));
                 }

@@ -1,6 +1,8 @@
 //! `honk-inbound`: Multi-protocol proxy server listeners built on the same
 //! BoringSSL 5.2 + `quinn` stack as `honk-outbound`.
 
+#[cfg(feature = "server-inbounds")]
+mod anytls;
 mod direct;
 #[cfg(feature = "server-inbounds")]
 mod hysteria2;
@@ -149,6 +151,10 @@ impl InboundServer {
                     tasks.push(trojan::spawn(cfg, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
+                InboundType::AnyTls => {
+                    tasks.push(anytls::spawn(cfg, listen, router).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::Snell => {
                     tasks.push(snell::spawn(cfg, listen, router).await?);
                 }
@@ -161,6 +167,7 @@ impl InboundServer {
                 | InboundType::VLess
                 | InboundType::Hysteria2
                 | InboundType::Trojan
+                | InboundType::AnyTls
                 | InboundType::Snell
                 | InboundType::ShadowTls => {
                     anyhow::bail!(

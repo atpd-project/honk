@@ -1762,12 +1762,12 @@ impl Config {
         }
         let mut seen_inbounds = std::collections::HashSet::new();
         for (index, inbound) in self.inbounds.iter().enumerate() {
-            if let Err(msg) = inbound.validate() {
+            if inbound.validate().is_err() {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("inbounds").index(index + 1),
                     "invalid-inbound",
-                    msg,
+                    "invalid inbound configuration",
                 ));
             }
             if !seen_inbounds.insert(inbound.name.as_str()) {
@@ -1781,12 +1781,12 @@ impl Config {
         }
         let mut seen_endpoints = std::collections::HashSet::new();
         for (index, ep) in self.endpoints.iter().enumerate() {
-            if let Err(msg) = ep.validate() {
+            if ep.validate().is_err() {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("endpoints").index(index + 1),
                     "invalid-endpoint",
-                    msg,
+                    "invalid endpoint configuration",
                 ));
             }
             if !seen_endpoints.insert(ep.name.as_str()) {
@@ -1883,8 +1883,8 @@ impl Config {
             }
         }
         for (section, rules) in [
-            ("request", &self.dns.request.rules),
-            ("response", &self.dns.response.rules),
+            ("request", &self.dns.routing.request.rules),
+            ("response", &self.dns.routing.response.rules),
         ] {
             for (index, rule) in rules.iter().enumerate() {
                 for cond in &rule.conditions {
@@ -2151,7 +2151,7 @@ fn parse_json_str_direct(
             byte_column: (error.column() != 0).then_some(error.column()),
             reason: Some(safe_json_reason(&error)),
         });
-    let mut config = match result {
+    let config = match result {
         Ok(config) => config,
         Err(location) => {
             if let Some(index) = diagnostics[diagnostic_start..]

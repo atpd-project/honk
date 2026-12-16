@@ -24,6 +24,8 @@ pub enum InboundType {
     AnyTls,
     /// TUIC v5 QUIC TCP/UDP server.
     Tuic,
+    /// NaiveProxy HTTP/2 CONNECT + Variant 1 padding server.
+    Naive,
     /// Snell v4 / v6 TCP server.
     Snell,
     /// ShadowTLS v3 handshake-relay wrapper server.
@@ -48,6 +50,7 @@ impl InboundType {
             "trojan" => Some(Self::Trojan),
             "anytls" => Some(Self::AnyTls),
             "tuic" => Some(Self::Tuic),
+            "naive" => Some(Self::Naive),
             "snell" => Some(Self::Snell),
             "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
             "tun" => Some(Self::Tun),
@@ -67,6 +70,7 @@ impl InboundType {
             Self::Trojan => "trojan",
             Self::AnyTls => "anytls",
             Self::Tuic => "tuic",
+            Self::Naive => "naive",
             Self::Snell => "snell",
             Self::ShadowTls => "shadowtls",
             Self::Tun => "tun",
@@ -80,6 +84,7 @@ impl InboundType {
 /// A named user credential entry for multi-user inbounds (modeled after sing-box `users`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundUser {
+    #[serde(alias = "username")]
     pub name: String,
     #[serde(alias = "password", alias = "uuid")]
     pub credential: String,
@@ -1057,6 +1062,15 @@ define_inbound_wire! {
 }
 
 define_inbound_wire! {
+    struct NaiveInboundWire {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
     struct SnellInboundWire {
         #[serde(default, alias = "psk", skip_serializing_if = "Option::is_none")]
         password: Option<String>,
@@ -1163,6 +1177,8 @@ enum InboundWire {
     AnyTls(AnyTlsInboundWire),
     #[serde(rename = "tuic")]
     Tuic(TuicInboundWire),
+    #[serde(rename = "naive")]
+    Naive(NaiveInboundWire),
     #[serde(rename = "snell")]
     Snell(SnellInboundWire),
     #[serde(rename = "shadowtls", alias = "shadow-tls")]
@@ -1369,6 +1385,13 @@ impl Serialize for InboundConfig {
                 heartbeat: self.heartbeat.clone(),
                 tls,
             }),
+            InboundType::Naive => InboundWire::Naive(NaiveInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                users: self.users.clone(),
+                tls,
+            }),
             InboundType::Snell => InboundWire::Snell(SnellInboundWire {
                 tag: self.name.clone(),
                 listen: Some(self.listen.clone()),
@@ -1509,6 +1532,13 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.congestion_control = w.congestion_control;
                 cfg.zero_rtt_handshake = w.zero_rtt_handshake;
                 cfg.heartbeat = w.heartbeat;
+                w.tls
+            }
+            InboundWire::Naive(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Naive;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.users = w.users;
                 w.tls
             }
             InboundWire::Snell(w) => {
@@ -1881,6 +1911,12 @@ impl InboundConfig {
                         "inbound '{}': tuic requires uuid or users",
                         self.name
                     ));
+                }
+                Ok(())
+            }
+            InboundType::Naive => {
+                if self.effective_users().is_empty() {
+                    return Err(format!("inbound '{}': naive requires users", self.name));
                 }
                 Ok(())
             }

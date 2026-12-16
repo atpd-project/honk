@@ -25,6 +25,7 @@ use super::{
 };
 
 mod padding;
+pub use padding::{NaivePaddingStream, PaddingType, generate_padding_header};
 #[cfg(test)]
 mod tests;
 

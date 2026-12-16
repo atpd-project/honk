@@ -86,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           common=(--locked -p honk-core --lib --no-default-features)
-          platform_tests=$(cargo test "${common[@]}" platform::tests -- --list --format terse)
+          platform_tests=$(cargo test --locked -p honk-platform --lib tests -- --list --format terse)
           grep -q ': test$' <<< "$platform_tests"
           for test in \
             dns::response::tests::accepts_case_insensitive_question_name_in_response \
@@ -99,7 +99,7 @@ jobs:
             listing=$(cargo test "${common[@]}" "$test" -- --exact --list --format terse)
             grep -qx "$test: test" <<< "$listing"
           done
-          cargo test --locked -p honk-core --lib --no-default-features platform::tests -- --test-threads=1
+          cargo test --locked -p honk-platform --lib tests -- --test-threads=1
           cargo test --locked -p honk-core --lib --no-default-features \
             dns::response::tests::accepts_case_insensitive_question_name_in_response -- --exact
           cargo test --locked -p honk-core --lib --no-default-features \

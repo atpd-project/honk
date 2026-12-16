@@ -1,0 +1,21 @@
+[package]
+name = "honk-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "honk_platform"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+honk-config.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+nix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

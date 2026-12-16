@@ -18,6 +18,7 @@ bench = false
 honk-config.workspace = true
 honk-ebpf-common.workspace = true
 honk-outbound.workspace = true
+honk-platform.workspace = true
 honk-inbound = { workspace = true, optional = true }
 honk-nfqueue = { workspace = true, optional = true }
 honk-tailscale = { workspace = true, optional = true }

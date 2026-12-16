@@ -1465,12 +1465,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy -p honk-wintun --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy -p honk-inbound -p honk-outbound --lib -- -D warnings
+          cargo clippy -p honk-inbound -p honk-outbound -p honk-platform --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run Windows honk-wintun unit tests
+      - name: Run Windows honk-wintun & honk-platform unit tests
         shell: pwsh
         run: |
           cargo test -p honk-wintun --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p honk-platform --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-lint:

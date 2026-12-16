@@ -2230,6 +2230,40 @@ mod tests {
         let mut bad_direct = cfg.inbounds[3].clone();
         bad_direct.override_port = Some(0);
         assert!(bad_direct.validate().is_err());
+
+        // Reject invalid dns_mode and congestion values.
+        let mut bad_dns_mode = cfg.inbounds[0].clone();
+        bad_dns_mode.tun.as_mut().unwrap().dns_mode = Some("bogus".into());
+        assert!(bad_dns_mode.validate().is_err());
+
+        let mut bad_cc = cfg.inbounds[0].clone();
+        bad_cc.tun.as_mut().unwrap().congestion = Some("vegas".into());
+        assert!(bad_cc.validate().is_err());
+
+        // Legacy sing-box inet4/6_route_* fields normalize into route_address / route_exclude_address.
+        let legacy_json = r#"{
+            "inbounds": [
+                {
+                    "tag": "tun-legacy",
+                    "type": "tun",
+                    "inet4_address": "172.19.0.1/30",
+                    "inet6_address": "fdfe:dcba:9876::1/126",
+                    "inet4_route_address": ["0.0.0.0/1", "128.0.0.0/1"],
+                    "inet6_route_address": "::/1",
+                    "inet4_route_exclude_address": "192.168.0.0/16",
+                    "inet6_route_exclude_address": ["fc00::/7"]
+                }
+            ]
+        }"#;
+        let legacy = crate::Config::from_json_str(legacy_json).expect("parse legacy tun");
+        let tun = legacy.inbounds[0].tun.as_ref().expect("tun options");
+        assert_eq!(tun.address, vec!["172.19.0.1/30", "fdfe:dcba:9876::1/126"]);
+        assert_eq!(tun.route_address, vec!["0.0.0.0/1", "128.0.0.0/1", "::/1"]);
+        assert_eq!(
+            tun.route_exclude_address,
+            vec!["192.168.0.0/16", "fc00::/7"]
+        );
+        legacy.inbounds[0].validate().expect("valid legacy tun");
     }
 
     #[test]

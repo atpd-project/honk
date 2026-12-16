@@ -116,8 +116,11 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
    - **[已完成] Windows `1ms` 定时器粒度 & 全 TCP 入站 `TCP_NODELAY`**：已将 `timeBeginPeriod(1)`/`timeEndPeriod(1)` RAII 守卫上收进 `honk-platform` 并在 `honk-wintun` 入口启用，同时补齐 `direct`/`redirect`/`tproxy` 的 `set_nodelay(true)`（`71dc17c0`）。
    - **[已定位 / 确认保留] TLS 握手延迟（`+0.8 ~ +2.3 ms`）**：来自 BoringSSL 5.2 Chrome uTLS 后量子 `X25519MLKEM768` 协商，属预期安全特性、不影响持续吞吐。
    - **[已核实已有快路径] Linux `vless-plain` 客户端 `splice(2)`**：`honk-inbound/src/lib.rs` 已启用 `relay_vless_plain_then_fast` → `splice(2)`，`beta.19` 终版 Linux 压测 54/54 全胜。
-   - **[已核实底层 / 待跨机复测] Windows `ss-chacha20` 4S（Xeon `-14.9%`）**：已确认走 BoringSSL `EVP_AEAD_chacha20_poly1305`，待在 `Windows → Linux` 真实拓扑复测。
-   - **[已核实底层 / 待跨机复测] Windows `trojan-tls` 1S（`-34.9%` / `-22.7%`）**：已确认走 `FastTlsStream::Record13`，待在 `Windows → Linux` 真实拓扑复测并视结果再做 Windows 侧 profile。
+   - **[已完成] Windows `ss-chacha20` 4S & `trojan-tls` 1S 复测反转（Run `49774767403`，同 EPYC 7763 + 共享 `sing-box` 服务端）**：`ss-chacha20` 4S 对 `sing-box` 由 `-14.9%` 反转为 `+15.7%`（1S `+71.2%`），`trojan-tls` 1S 对 `sing-box` `+51.7%`、对 `concord` 由 `-7.7%` 反转为 `+11.8%`；同 CPU 纵向对比 4S 7/8 提升、1S 6/8 提升。
+   - **[下次发版前待查] Phase 2.5 基准对照遗留观察项（`49774767403` / `49771325160`）**：
+     1. Windows `trojan-tls` p50 延迟较同 CPU 基线 `49721514350` 上涨 `+1.50 ms`（`4.99 → 6.49 ms`，而 `vless-tls-vision` 稳定在 `5.00 → 4.98 ms`），需排查握手/建连路径或 `sing-box 1.15` 服务端差异；
+     2. Windows 3 个低开销协议客户端 CPU 耗时小幅上升：`vless-plain` `0.293 → 0.342 ms/MB`（`+16.7%`）、`snell-v6` `1.147 → 1.270`（`+10.7%`）、`ss-2022` `1.074 → 1.172`（`+9.1%`）；
+     3. Linux `ss-2022-multi`（1S `-28.4pp` / 4S `-12.1pp`）与 `snell-v6`（1S `-60.5pp` / 4S `-15.5pp`）对 `sing-box` 相对领先收窄，下次同机复测确认是否为 `EPYC 9V74` vs `9V45` 差异或 `sing-box 1.15` 提速。
 6. **验收门禁（无退化铁律）**：Linux / Windows / Android 全端 CI 全绿（含按需 `e2e.yml` 双端真实 TUN Matrix）；在每个阶段性可压测节点触发 `bench-server.yml`（`platform: both` 覆盖 Linux 与 Windows Client Compare）/ AWS 20G `stress-compare.yml` 对照 `v0.1.0-beta.19` 基线逐项核对吞吐、延迟与内存（如实披露全部落后项），确认无退化再推进 `honk-box` 统一更名与 Phase 3。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输

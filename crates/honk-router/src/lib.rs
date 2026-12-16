@@ -16,6 +16,7 @@ mod lpm;
 
 #[cfg(feature = "native-api")]
 pub mod native;
+pub mod srs;
 pub use domain::{CompactDomainSet, CompiledRegexSet, GeositeMatcher};
 use domain::{DomainMatcher, DomainRegistry};
 #[cfg(feature = "native-api")]

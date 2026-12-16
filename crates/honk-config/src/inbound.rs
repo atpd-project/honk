@@ -1865,27 +1865,27 @@ impl InboundConfig {
                         self.name
                     ));
                 }
-                if let Some(dns_mode) = &tun.dns_mode {
-                    if !matches!(
+                if let Some(dns_mode) = &tun.dns_mode
+                    && !matches!(
                         dns_mode.trim().to_ascii_lowercase().as_str(),
                         "disabled" | "native" | "hijack"
-                    ) {
-                        return Err(format!(
-                            "inbound '{}': invalid tun.dns_mode '{}' (expected disabled|native|hijack)",
-                            self.name, dns_mode
-                        ));
-                    }
+                    )
+                {
+                    return Err(format!(
+                        "inbound '{}': invalid tun.dns_mode '{}' (expected disabled|native|hijack)",
+                        self.name, dns_mode
+                    ));
                 }
-                if let Some(congestion) = &tun.congestion {
-                    if !matches!(
+                if let Some(congestion) = &tun.congestion
+                    && !matches!(
                         congestion.trim().to_ascii_lowercase().as_str(),
                         "cubic" | "reno" | "bbr"
-                    ) {
-                        return Err(format!(
-                            "inbound '{}': invalid tun.congestion '{}' (expected cubic|reno|bbr)",
-                            self.name, congestion
-                        ));
-                    }
+                    )
+                {
+                    return Err(format!(
+                        "inbound '{}': invalid tun.congestion '{}' (expected cubic|reno|bbr)",
+                        self.name, congestion
+                    ));
                 }
                 if let Some(fd) = tun.fd
                     && fd < 0

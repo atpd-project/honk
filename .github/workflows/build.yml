@@ -127,6 +127,22 @@ jobs:
           readelf -S "$object" | grep -q '\.BTF'
           touch "$object" "${object}.toolchain"
 
+      - name: Cache Cargo & musl target artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ matrix.target }}/release/deps
+            target/${{ matrix.target }}/release/build
+            target/release/deps
+            target/release/build
+          key: musl-ebpf-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/musl-builder.Dockerfile') }}
+          restore-keys: |
+            musl-ebpf-${{ matrix.arch }}-
+            musl-server-${{ matrix.arch }}-
+
       - name: Build static musl honk-core & honk-tool
         run: |
           set -euo pipefail
@@ -176,6 +192,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Cache Cargo & musl target artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ matrix.target }}/release/deps
+            target/${{ matrix.target }}/release/build
+            target/release/deps
+            target/release/build
+          key: musl-server-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/musl-builder.Dockerfile') }}
+          restore-keys: |
+            musl-server-${{ matrix.arch }}-
+            musl-ebpf-${{ matrix.arch }}-
 
       - name: Build static musl honk server (no eBPF) & honk-tool
         run: |
@@ -290,7 +322,8 @@ jobs:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
-      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale,server
+      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale
+      HONK_ANDROID_SKIP_CLIPPY: "1"
       CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

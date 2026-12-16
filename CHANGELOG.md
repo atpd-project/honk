@@ -399,8 +399,8 @@ Summarised from the [release notes](https://github.com/daeuniverse/honk/releases
 - Shared UDP sources survive malformed SOCKS5, Trojan and Juicity datagrams.
 - QUIC session tickets honour `skip_cert_verify`, and a reload restores warm carriers and probes.
 
-[Unreleased]: https://github.com/atpd-project/honk/compare/v0.1.0-beta.19...HEAD
-[0.1.0-beta.19]: https://github.com/atpd-project/honk/compare/v0.1.0-beta.18...v0.1.0-beta.19
+[Unreleased]: https://github.com/atpd-project/honk-box/compare/v0.1.0-beta.19...HEAD
+[0.1.0-beta.19]: https://github.com/atpd-project/honk-box/compare/v0.1.0-beta.18...v0.1.0-beta.19
 [0.1.0-beta.7]: https://github.com/daeuniverse/honk/compare/v0.1.0-beta.6...v0.1.0-beta.7
 [0.1.0-beta.6]: https://github.com/daeuniverse/honk/compare/v0.1.0-beta.5...v0.1.0-beta.6
 [0.1.0-beta.5]: https://github.com/daeuniverse/honk/compare/v0.1.0-beta.4...v0.1.0-beta.5

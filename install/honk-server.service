@@ -1,6 +1,6 @@
 [Unit]
 Description=honk-box Standalone Proxy Server Service
-Documentation=https://github.com/atpd-project/honk
+Documentation=https://github.com/atpd-project/honk-box
 After=network-online.target systemd-sysctl.service
 Wants=network-online.target
 StartLimitIntervalSec=300

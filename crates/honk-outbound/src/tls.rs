@@ -306,6 +306,16 @@ pub(crate) const CHROME_CURVES: &str = "X25519MLKEM768:X25519:P-256:P-384";
 pub(crate) const CHROME_ALPN_WIRE: &[u8] = b"\x02h2\x08http/1.1";
 const HTTP11_ALPN_WIRE: &[u8] = b"\x08http/1.1";
 
+const FIREFOX_SIGALGS: &str = "ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:\
+     ecdsa_secp521r1_sha512:rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:\
+     rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512";
+const FIREFOX_CURVES: &str = "X25519MLKEM768:X25519:P-256:P-384:P-521";
+const SAFARI_SIGALGS: &str = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
+     ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:\
+     rsa_pss_rsae_sha512:rsa_pkcs1_sha512";
+const SAFARI_CURVES: &str = "X25519:P-256:P-384:P-521";
+const CLASSICAL_CURVES: &str = "X25519:P-256:P-384";
+
 /// Chrome's TLS 1.2 cipher list (TLS 1.3 ciphers are implicit and always
 /// lead). Order is irrelevant to JA4 (it sorts), the set is not.
 pub(crate) const CHROME_CIPHER_LIST: &str = "ECDHE-ECDSA-AES128-GCM-SHA256:\
@@ -341,6 +351,168 @@ impl CertificateCompressor for BrotliCertCompression {
     }
 }
 
+/// ClientHello browser fingerprint profile (BoringSSL emulation).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum UtlsProfile {
+    #[default]
+    None,
+    Chrome {
+        new_alps: bool,
+    },
+    Firefox,
+    Edge {
+        new_alps: bool,
+    },
+    Safari,
+    Android,
+    Browser360,
+    Qq,
+    Randomized,
+}
+
+impl UtlsProfile {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.is_empty() || lower == "chrome" || lower == "chrome_auto" {
+            return Some(Self::Chrome { new_alps: false });
+        }
+        if lower.starts_with("chrome_") || lower.starts_with("chrome-") {
+            return Some(Self::Chrome {
+                new_alps: version_uses_new_alps(&lower, "chrome"),
+            });
+        }
+        if lower == "firefox" || lower.starts_with("firefox_") || lower.starts_with("firefox-") {
+            return Some(Self::Firefox);
+        }
+        if lower == "edge" || lower.starts_with("edge_") || lower.starts_with("edge-") {
+            return Some(Self::Edge {
+                new_alps: version_uses_new_alps(&lower, "edge"),
+            });
+        }
+        if lower == "safari"
+            || lower == "ios"
+            || lower.starts_with("safari_")
+            || lower.starts_with("safari-")
+            || lower.starts_with("ios_")
+            || lower.starts_with("ios-")
+        {
+            return Some(Self::Safari);
+        }
+        if lower == "android" || lower.starts_with("android_") || lower.starts_with("android-") {
+            return Some(Self::Android);
+        }
+        if lower == "360" {
+            return Some(Self::Browser360);
+        }
+        if lower == "qq" {
+            return Some(Self::Qq);
+        }
+        if lower == "random" {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let idx = (COUNTER.fetch_add(1, Ordering::Relaxed) % 4) as usize;
+            return Some(
+                [
+                    Self::Chrome { new_alps: true },
+                    Self::Firefox,
+                    Self::Edge { new_alps: true },
+                    Self::Safari,
+                ][idx],
+            );
+        }
+        if lower == "randomized" {
+            return Some(Self::Randomized);
+        }
+        None
+    }
+
+    pub(crate) fn is_enabled(self) -> bool {
+        self != Self::None
+    }
+
+    pub(crate) fn uses_alps(self) -> bool {
+        matches!(
+            self,
+            Self::Chrome { .. } | Self::Edge { .. } | Self::Randomized
+        )
+    }
+
+    pub(crate) fn uses_new_alps(self) -> bool {
+        matches!(
+            self,
+            Self::Chrome { new_alps: true } | Self::Edge { new_alps: true } | Self::Randomized
+        )
+    }
+
+    pub(crate) fn apply_ctx(self, builder: &mut SslContextBuilder) -> anyhow::Result<()> {
+        match self {
+            Self::None => Ok(()),
+            Self::Chrome { .. } | Self::Edge { .. } | Self::Randomized => apply_chrome_ctx(builder),
+            Self::Firefox => {
+                builder.set_grease_enabled(false);
+                builder.set_sigalgs_list(FIREFOX_SIGALGS)?;
+                builder.set_curves_list(FIREFOX_CURVES)?;
+                Ok(())
+            }
+            Self::Safari => {
+                builder.set_grease_enabled(true);
+                builder.set_sigalgs_list(SAFARI_SIGALGS)?;
+                builder.set_curves_list(SAFARI_CURVES)?;
+                Ok(())
+            }
+            Self::Android | Self::Browser360 | Self::Qq => {
+                builder.set_grease_enabled(true);
+                builder.set_sigalgs_list(CHROME_SIGALGS)?;
+                builder.set_curves_list(CLASSICAL_CURVES)?;
+                builder.add_certificate_compression_algorithm(BrotliCertCompression)?;
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn apply_ssl(
+        self,
+        ssl: &mut SslRef,
+        custom_curves: bool,
+        alps: bool,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::None => Ok(()),
+            Self::Chrome { .. } | Self::Edge { .. } | Self::Randomized => {
+                ssl.set_permute_extensions(true);
+                if !custom_curves {
+                    set_chrome_key_shares_ssl_ref(ssl)?;
+                }
+                ssl.set_enable_ech_grease(true);
+                if alps {
+                    add_alps_ssl_ref(ssl, self.uses_new_alps())?;
+                }
+                Ok(())
+            }
+            Self::Firefox => {
+                if !custom_curves {
+                    set_chrome_key_shares_ssl_ref(ssl)?;
+                }
+                ssl.set_enable_ech_grease(true);
+                Ok(())
+            }
+            Self::Safari => {
+                if !custom_curves {
+                    set_x25519_key_share_ssl_ref(ssl)?;
+                }
+                Ok(())
+            }
+            Self::Android | Self::Browser360 | Self::Qq => {
+                ssl.set_permute_extensions(true);
+                if !custom_curves {
+                    set_x25519_key_share_ssl_ref(ssl)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// BoringSSL connector carrying per-node ECH settings and the global
 /// fingerprint mode. Clone-cheap (Arc inside); build once per node.
 #[derive(Clone, Debug)]
@@ -348,9 +520,10 @@ pub struct TlsConnector {
     connector: SslConnector,
     ctx_id: u64,
     resumable: bool,
-    chrome: bool,
+    utls: UtlsProfile,
     alps: bool,
     custom_curves: bool,
+    disable_sni: bool,
     ech_config_list: Option<Arc<Vec<u8>>>,
     /// `ech_enabled` without a static config: discover via DNS HTTPS RR at
     /// connect time (best-effort, fail-open).
@@ -362,21 +535,17 @@ impl TlsConnector {
     fn fragment_policy(&self) -> fragment::FragmentPolicy {
         self.fragment.merge(fragment::global_fragment_policy())
     }
-    /// Per-connection `Ssl` configuration: applies the parts of the Chrome
+    /// Per-connection `Ssl` configuration: applies the parts of the browser
     /// profile that only exist per-SSL (permuted extensions, key shares,
-    /// ALPS, ECH) — BoringSSL has no ctx-level API for these.
+    /// ALPS, ECH) plus `disable_sni` — BoringSSL has no ctx-level API for these.
     pub(crate) fn configuration(&self, ech: Option<&[u8]>) -> anyhow::Result<ConnectConfiguration> {
         let mut cfg = self.connector.configure()?;
-        if self.chrome {
-            cfg.set_permute_extensions(true);
-            if !self.custom_curves {
-                set_chrome_key_shares_ssl_ref(&cfg)?;
-            }
-            // BoringSSL sends ECH GREASE only when no supported ECHConfig is selected.
-            cfg.set_enable_ech_grease(true);
-            if self.alps {
-                add_chrome_alps(&mut cfg)?;
-            }
+        if self.disable_sni {
+            cfg.set_use_server_name_indication(false);
+        }
+        if self.utls.is_enabled() {
+            self.utls
+                .apply_ssl(&mut cfg, self.custom_curves, self.alps)?;
         }
         if let Some(list) = ech {
             cfg.set_ech_config_list(list)?;
@@ -396,7 +565,7 @@ impl TlsConnector {
 
     #[cfg(test)]
     pub(crate) fn is_chrome(&self) -> bool {
-        self.chrome
+        self.utls.is_enabled()
     }
 
     pub(crate) async fn connect_configuration(
@@ -548,11 +717,18 @@ pub(crate) fn set_chrome_key_shares_ssl_ref(ssl: &boring::ssl::SslRef) -> anyhow
     Ok(())
 }
 
-/// Add h2 ALPS. `chrome_133`+ profiles use codepoint `0x44cd`;
-/// `chrome_auto` and earlier Chrome versions keep `0x4469` compatibility.
-pub(crate) fn add_chrome_alps(cfg: &mut ConnectConfiguration) -> anyhow::Result<()> {
-    let use_new = USE_NEW_ALPS.load(Ordering::Acquire);
-    let ssl: &boring::ssl::SslRef = cfg;
+fn set_x25519_key_share_ssl_ref(ssl: &boring::ssl::SslRef) -> anyhow::Result<()> {
+    let shares = [SSL_GROUP_X25519];
+    let ok = unsafe {
+        boring_sys::SSL_set1_client_key_shares(ssl.as_ptr(), shares.as_ptr(), shares.len())
+    };
+    if ok != 1 {
+        return Err(ErrorStack::get()).context("SSL_set1_client_key_shares");
+    }
+    Ok(())
+}
+
+fn add_alps_ssl_ref(ssl: &boring::ssl::SslRef, use_new: bool) -> anyhow::Result<()> {
     let ok = unsafe {
         boring_sys::SSL_set_alps_use_new_codepoint(ssl.as_ptr(), i32::from(use_new));
         boring_sys::SSL_add_application_settings(
@@ -567,6 +743,13 @@ pub(crate) fn add_chrome_alps(cfg: &mut ConnectConfiguration) -> anyhow::Result<
         return Err(ErrorStack::get()).context("SSL_add_application_settings");
     }
     Ok(())
+}
+
+/// Add h2 ALPS. `chrome_133`+ profiles use codepoint `0x44cd`;
+/// `chrome_auto` and earlier Chrome versions keep `0x4469` compatibility.
+pub(crate) fn add_chrome_alps(cfg: &mut ConnectConfiguration) -> anyhow::Result<()> {
+    let use_new = USE_NEW_ALPS.load(Ordering::Acquire);
+    add_alps_ssl_ref(cfg, use_new)
 }
 
 /// Mozilla root CAs (full DER certs) loaded into a BoringSSL store.
@@ -654,14 +837,71 @@ pub fn validate_connector_config_with_ech_reader(
             node.name
         );
     }
+    if let Some(tls) = node.tls() {
+        let min_v = tls
+            .min_version
+            .as_deref()
+            .map(parse_ssl_version)
+            .transpose()?;
+        let max_v = tls
+            .max_version
+            .as_deref()
+            .map(parse_ssl_version)
+            .transpose()?;
+        if let (Some(min_raw), Some(max_raw)) =
+            (tls.min_version.as_deref(), tls.max_version.as_deref())
+            && honk_config::node::parse_tls_version_code(min_raw)
+                > honk_config::node::parse_tls_version_code(max_raw)
+        {
+            anyhow::bail!(
+                "node '{}': TLS min_version cannot exceed max_version",
+                node.name
+            );
+        }
+        let _ = (min_v, max_v);
+        boring_cipher_list(&tls.cipher_suites)?;
+        if let Some(fp) = tls.utls_fingerprint.as_deref()
+            && UtlsProfile::parse(fp).is_none()
+        {
+            anyhow::bail!("node '{}': unsupported uTLS fingerprint '{fp}'", node.name);
+        }
+        if let Some(ca_pem) = load_pem_bundle(
+            &node.name,
+            &tls.certificate,
+            tls.certificate_path.as_deref(),
+            "certificate",
+        )? {
+            build_custom_ca_store(&ca_pem)?;
+        }
+        let client_cert = load_pem_bundle(
+            &node.name,
+            &tls.client_certificate,
+            tls.client_certificate_path.as_deref(),
+            "client_certificate",
+        )?;
+        let client_key = load_pem_bundle(
+            &node.name,
+            &tls.client_key,
+            tls.client_key_path.as_deref(),
+            "client_key",
+        )?;
+        if client_cert.is_some() != client_key.is_some() {
+            anyhow::bail!(
+                "node '{}': TLS mTLS requires both client_certificate and client_key",
+                node.name
+            );
+        }
+    }
     Ok(())
 }
 
 static USE_CHROME_TLS: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
 static USE_NEW_ALPS: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
+static GLOBAL_UTLS_PROFILE: LazyLock<parking_lot::RwLock<UtlsProfile>> =
+    LazyLock::new(|| parking_lot::RwLock::new(UtlsProfile::Chrome { new_alps: false }));
 
-fn chrome_uses_new_alps(imitate: &str) -> bool {
-    let Some(rest) = imitate.strip_prefix("chrome") else {
+fn version_uses_new_alps(imitate: &str, prefix: &str) -> bool {
+    let Some(rest) = imitate.strip_prefix(prefix) else {
         return false;
     };
     let rest = rest.trim_start_matches(['_', '-']);
@@ -678,32 +918,41 @@ fn chrome_uses_new_alps(imitate: &str) -> bool {
 pub fn set_tls_mode(implementation: &str) {
     let chrome = implementation.eq_ignore_ascii_case("utls");
     USE_CHROME_TLS.store(chrome, Ordering::Release);
-    tracing::info!(
-        "TLS mode: {} (Chrome fingerprint={})",
-        implementation,
-        chrome
-    );
+    tracing::info!("TLS mode: {} (uTLS fingerprint={})", implementation, chrome);
 }
 
 /// Called from ControlPlane startup with GlobalConfig.utls_imitate.
-///
-/// Only the Chrome profile exists today (`chrome_133`+ also switches h2 ALPS to
-/// the `0x44cd` codepoint); any non-Chrome value warns and falls back to it.
 pub fn set_utls_imitate(imitate: &str) {
     let requested = imitate.trim();
-    USE_NEW_ALPS.store(chrome_uses_new_alps(requested), Ordering::Release);
-    if requested.is_empty() || requested.starts_with("chrome") {
-        return;
+    match UtlsProfile::parse(requested) {
+        Some(profile) => {
+            USE_NEW_ALPS.store(profile.uses_new_alps(), Ordering::Release);
+            *GLOBAL_UTLS_PROFILE.write() = profile;
+        }
+        None => {
+            USE_NEW_ALPS.store(false, Ordering::Release);
+            *GLOBAL_UTLS_PROFILE.write() = UtlsProfile::Chrome { new_alps: false };
+            tracing::warn!(
+                "utls_imitate '{}' is unrecognized; falling back to Chrome profile",
+                requested
+            );
+        }
     }
-    tracing::warn!(
-        "utls_imitate '{}' is not implemented; only the Chrome profile is available, using it",
-        requested
-    );
 }
 
-/// Chrome fingerprint active (global `tls_implementation: utls`).
+/// uTLS fingerprint active (global `tls_implementation: utls`).
 pub fn chrome_mode() -> bool {
     USE_CHROME_TLS.load(Ordering::Acquire)
+}
+
+pub(crate) fn effective_utls_profile(per_node: Option<&str>) -> anyhow::Result<UtlsProfile> {
+    if let Some(fp) = per_node.map(str::trim).filter(|s| !s.is_empty()) {
+        UtlsProfile::parse(fp).ok_or_else(|| anyhow::anyhow!("unsupported uTLS fingerprint '{fp}'"))
+    } else if chrome_mode() {
+        Ok(*GLOBAL_UTLS_PROFILE.read())
+    } else {
+        Ok(UtlsProfile::None)
+    }
 }
 
 /// Process-wide cache for DNS-discovered ECHConfigLists (RFC 9460 HTTPS RR).
@@ -820,7 +1069,12 @@ struct ConnectorKey {
     pin: Option<[u8; 32]>,
     alpn: Option<Vec<u8>>,
     curves: Option<String>,
-    chrome: bool,
+    min_version: Option<u8>,
+    max_version: Option<u8>,
+    cipher_list: Option<String>,
+    ca_hash: Option<[u8; 32]>,
+    client_identity_hash: Option<[u8; 32]>,
+    utls: UtlsProfile,
 }
 
 /// Shapes only multiply with distinct pins or ALPN overrides; past this the
@@ -1089,6 +1343,128 @@ pub(crate) fn boring_curves_list(groups: &[String]) -> anyhow::Result<Option<Str
     Ok(Some(names.join(":")))
 }
 
+pub(crate) fn parse_ssl_version(raw: &str) -> anyhow::Result<SslVersion> {
+    match raw.trim() {
+        "1.0" => Ok(SslVersion::TLS1),
+        "1.1" => Ok(SslVersion::TLS1_1),
+        "1.2" => Ok(SslVersion::TLS1_2),
+        "1.3" => Ok(SslVersion::TLS1_3),
+        other => {
+            anyhow::bail!("unsupported TLS version '{other}' (expected 1.0, 1.1, 1.2, or 1.3)")
+        }
+    }
+}
+
+pub(crate) fn boring_cipher_list(suites: &[String]) -> anyhow::Result<Option<String>> {
+    if suites.is_empty() {
+        return Ok(None);
+    }
+    let mut tls12 = Vec::new();
+    for raw in suites {
+        let Some(canonical) = honk_config::node::canonical_tls_cipher_suite(raw) else {
+            anyhow::bail!("unsupported TLS cipher suite '{raw}'");
+        };
+        let mapped = match canonical {
+            "TLS_RSA_WITH_AES_128_CBC_SHA" => Some("AES128-SHA"),
+            "TLS_RSA_WITH_AES_256_CBC_SHA" => Some("AES256-SHA"),
+            "TLS_RSA_WITH_AES_128_GCM_SHA256" => Some("AES128-GCM-SHA256"),
+            "TLS_RSA_WITH_AES_256_GCM_SHA384" => Some("AES256-GCM-SHA384"),
+            "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA" => Some("ECDHE-ECDSA-AES128-SHA"),
+            "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA" => Some("ECDHE-ECDSA-AES256-SHA"),
+            "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA" => Some("ECDHE-RSA-AES128-SHA"),
+            "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA" => Some("ECDHE-RSA-AES256-SHA"),
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256" => Some("ECDHE-ECDSA-AES128-GCM-SHA256"),
+            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384" => Some("ECDHE-ECDSA-AES256-GCM-SHA384"),
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" => Some("ECDHE-RSA-AES128-GCM-SHA256"),
+            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" => Some("ECDHE-RSA-AES256-GCM-SHA384"),
+            "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256" => {
+                Some("ECDHE-ECDSA-CHACHA20-POLY1305")
+            }
+            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256" => Some("ECDHE-RSA-CHACHA20-POLY1305"),
+            // TLS 1.3 cipher suites are always managed by BoringSSL's TLS 1.3 suite list.
+            "TLS_AES_128_GCM_SHA256"
+            | "TLS_AES_256_GCM_SHA384"
+            | "TLS_CHACHA20_POLY1305_SHA256" => None,
+            _ => unreachable!("canonical_tls_cipher_suite returned unknown suite"),
+        };
+        if let Some(name) = mapped
+            && !tls12.contains(&name)
+        {
+            tls12.push(name);
+        }
+    }
+    Ok((!tls12.is_empty()).then(|| tls12.join(":")))
+}
+
+pub(crate) fn load_pem_bundle(
+    name: &str,
+    inline: &[String],
+    path: Option<&str>,
+    label: &str,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    if inline.is_empty() && path.is_none() {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    if !inline.is_empty() {
+        out.extend_from_slice(inline.join("\n").as_bytes());
+        out.push(b'\n');
+    }
+    if let Some(p) = path {
+        let resolved = honk_config::paths::resolve_dependency_path(p);
+        let bytes = std::fs::read(&resolved)
+            .with_context(|| format!("node '{name}': read TLS {label} {}", resolved.display()))?;
+        out.extend_from_slice(&bytes);
+        out.push(b'\n');
+    }
+    Ok(Some(out))
+}
+
+pub(crate) fn build_custom_ca_store(pem: &[u8]) -> anyhow::Result<boring::x509::store::X509Store> {
+    let certs = X509::stack_from_pem(pem).context("invalid custom TLS CA certificate PEM")?;
+    anyhow::ensure!(
+        !certs.is_empty(),
+        "custom TLS CA certificate PEM contains no certificates"
+    );
+    let mut builder = X509StoreBuilder::new()?;
+    for cert in certs {
+        builder.add_cert(cert)?;
+    }
+    Ok(builder.build())
+}
+
+pub(crate) fn apply_client_identity(
+    builder: &mut SslContextBuilder,
+    cert_pem: &[u8],
+    key_pem: &[u8],
+) -> anyhow::Result<()> {
+    let certs = X509::stack_from_pem(cert_pem).context("invalid mTLS client certificate PEM")?;
+    anyhow::ensure!(
+        !certs.is_empty(),
+        "mTLS client certificate PEM contains no certificates"
+    );
+    let pkey = boring::pkey::PKey::private_key_from_pem(key_pem)
+        .context("invalid mTLS client private key PEM")?;
+    builder.set_certificate(&certs[0])?;
+    for extra in &certs[1..] {
+        builder.add_extra_chain_cert(extra.clone())?;
+    }
+    builder.set_private_key(&pkey)?;
+    builder
+        .check_private_key()
+        .context("mTLS client certificate and private key do not match")?;
+    Ok(())
+}
+
+fn sha256_bytes(parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finalize().into()
+}
+
 pub(crate) fn build_connector_from_tls(
     name: &str,
     tls: &honk_config::node::TlsOptions,
@@ -1097,7 +1473,8 @@ pub(crate) fn build_connector_from_tls(
     h2_only: bool,
     read_ahead: bool,
 ) -> anyhow::Result<TlsConnector> {
-    let chrome = chrome_mode();
+    let utls = effective_utls_profile(tls.utls_fingerprint.as_deref())?;
+    let chrome = utls.is_enabled();
     let pin = match tls.pin_sha256.as_deref() {
         Some(s) => Some(parse_pin_sha256(s).ok_or_else(|| {
             // pinSHA256 is a security assertion: an unparseable pin
@@ -1105,6 +1482,64 @@ pub(crate) fn build_connector_from_tls(
             anyhow::anyhow!("node '{name}': invalid tls_pin_sha256 (expected 64 hex chars)",)
         })?),
         None => None,
+    };
+    let min_version_code = match tls.min_version.as_deref() {
+        Some(raw) => Some(
+            honk_config::node::parse_tls_version_code(raw).ok_or_else(|| {
+                anyhow::anyhow!("node '{name}': unsupported TLS min_version '{raw}'")
+            })?,
+        ),
+        None => None,
+    };
+    let max_version_code = match tls.max_version.as_deref() {
+        Some(raw) => Some(
+            honk_config::node::parse_tls_version_code(raw).ok_or_else(|| {
+                anyhow::anyhow!("node '{name}': unsupported TLS max_version '{raw}'")
+            })?,
+        ),
+        None => None,
+    };
+    if let (Some(min_v), Some(max_v)) = (min_version_code, max_version_code)
+        && min_v > max_v
+    {
+        anyhow::bail!("node '{name}': TLS min_version cannot exceed max_version");
+    }
+    let min_ssl_version = tls
+        .min_version
+        .as_deref()
+        .map(parse_ssl_version)
+        .transpose()?;
+    let max_ssl_version = tls
+        .max_version
+        .as_deref()
+        .map(parse_ssl_version)
+        .transpose()?;
+    let cipher_list = boring_cipher_list(&tls.cipher_suites)?;
+    let ca_pem = load_pem_bundle(
+        name,
+        &tls.certificate,
+        tls.certificate_path.as_deref(),
+        "certificate",
+    )?;
+    let client_cert_pem = load_pem_bundle(
+        name,
+        &tls.client_certificate,
+        tls.client_certificate_path.as_deref(),
+        "client_certificate",
+    )?;
+    let client_key_pem = load_pem_bundle(
+        name,
+        &tls.client_key,
+        tls.client_key_path.as_deref(),
+        "client_key",
+    )?;
+    if client_cert_pem.is_some() != client_key_pem.is_some() {
+        anyhow::bail!("node '{name}': TLS mTLS requires both client_certificate and client_key");
+    }
+    let ca_hash = ca_pem.as_deref().map(|bytes| sha256_bytes(&[bytes]));
+    let client_identity_hash = match (&client_cert_pem, &client_key_pem) {
+        (Some(cert), Some(key)) => Some(sha256_bytes(&[cert, b"\0", key])),
+        _ => None,
     };
     let custom_alpn = if tls.alpn.is_empty() {
         None
@@ -1116,7 +1551,7 @@ pub(crate) fn build_connector_from_tls(
         }
         Some(wire)
     };
-    let alps = chrome
+    let alps = utls.uses_alps()
         && if tls.alpn.is_empty() {
             !http1_only
         } else {
@@ -1142,19 +1577,41 @@ pub(crate) fn build_connector_from_tls(
         pin,
         alpn: alpn_wire.map(<[u8]>::to_vec),
         curves: curves.clone(),
-        chrome,
+        min_version: min_version_code,
+        max_version: max_version_code,
+        cipher_list: cipher_list.clone(),
+        ca_hash,
+        client_identity_hash,
+        utls,
     };
     let resumable = pin.is_none();
     let (connector, ctx_id) = shared_connector(key, || {
         let mut builder = base_builder(skip_verify, read_ahead)?;
+        if let Some(min_v) = min_ssl_version {
+            builder.set_min_proto_version(Some(min_v))?;
+        }
+        if let Some(max_v) = max_ssl_version {
+            builder.set_max_proto_version(Some(max_v))?;
+        }
         if let Some(pin) = pin {
             builder.set_session_cache_mode(SslSessionCacheMode::OFF);
             builder.set_custom_verify_callback(SslVerifyMode::PEER, pin_sha256_custom_verify(pin));
         } else {
+            if let Some(ref pem) = ca_pem
+                && !skip_verify
+            {
+                builder.set_cert_store(build_custom_ca_store(pem)?);
+            }
             enable_client_session_cache(&mut builder);
         }
-        if chrome {
-            apply_chrome_ctx(&mut builder)?;
+        if let (Some(cert_pem), Some(key_pem)) = (&client_cert_pem, &client_key_pem) {
+            apply_client_identity(&mut builder, cert_pem, key_pem)?;
+        }
+        if utls.is_enabled() {
+            utls.apply_ctx(&mut builder)?;
+        }
+        if let Some(ref ciphers) = cipher_list {
+            builder.set_cipher_list(ciphers)?;
         }
         if let Some(ref curves_list) = curves {
             builder.set_curves_list(curves_list)?;
@@ -1169,9 +1626,10 @@ pub(crate) fn build_connector_from_tls(
         connector,
         ctx_id,
         resumable,
-        chrome,
+        utls,
         alps,
         custom_curves,
+        disable_sni: tls.disable_sni,
         ech_discovery: tls.uses_ech_discovery(),
         ech_config_list: ech_config_list.map(Arc::new),
         fragment: fragment::NodeFragmentPolicy::from_tls_options(tls),
@@ -1179,12 +1637,12 @@ pub(crate) fn build_connector_from_tls(
 }
 
 /// BoringSSL connector for DNS upstreams (DoT/DoH): caller-chosen ALPN,
-/// webpki verification, the global Chrome fingerprint mode applies.
+/// webpki verification, the global uTLS fingerprint mode applies.
 pub fn build_dns_connector(
     skip_cert_verify: bool,
     alpn_wire: &[u8],
 ) -> anyhow::Result<TlsConnector> {
-    let chrome = chrome_mode();
+    let utls = effective_utls_profile(None)?;
     let key = ConnectorKey {
         reality: false,
         skip_verify: skip_cert_verify,
@@ -1192,13 +1650,18 @@ pub fn build_dns_connector(
         pin: None,
         alpn: (!alpn_wire.is_empty()).then(|| alpn_wire.to_vec()),
         curves: None,
-        chrome,
+        min_version: None,
+        max_version: None,
+        cipher_list: None,
+        ca_hash: None,
+        client_identity_hash: None,
+        utls,
     };
     let (connector, ctx_id) = shared_connector(key, || {
         let mut builder = base_builder(skip_cert_verify, true)?;
         enable_client_session_cache(&mut builder);
-        if chrome {
-            apply_chrome_ctx(&mut builder)?;
+        if utls.is_enabled() {
+            utls.apply_ctx(&mut builder)?;
         }
         if !alpn_wire.is_empty() {
             builder.set_alpn_protos(alpn_wire)?;
@@ -1209,9 +1672,10 @@ pub fn build_dns_connector(
         connector,
         ctx_id,
         resumable: true,
-        chrome,
-        alps: chrome && alpn_wire.windows(3).any(|proto| proto == b"\x02h2"),
+        utls,
+        alps: utls.uses_alps() && alpn_wire.windows(3).any(|proto| proto == b"\x02h2"),
         custom_curves: false,
+        disable_sni: false,
         ech_config_list: None,
         ech_discovery: false,
         fragment: fragment::NodeFragmentPolicy::default(),
@@ -1246,6 +1710,13 @@ mod batch_read_tests;
 /// `reality::verify_server_certificate`. Chrome mode configures the ctx-level
 /// emulation fields. REALITY callers never restore a cached SSL session.
 pub fn build_reality_connector(chrome: bool) -> anyhow::Result<SslConnector> {
+    let utls = if chrome {
+        UtlsProfile::Chrome {
+            new_alps: USE_NEW_ALPS.load(Ordering::Acquire),
+        }
+    } else {
+        UtlsProfile::None
+    };
     let key = ConnectorKey {
         reality: true,
         skip_verify: true,
@@ -1253,7 +1724,12 @@ pub fn build_reality_connector(chrome: bool) -> anyhow::Result<SslConnector> {
         pin: None,
         alpn: None,
         curves: None,
-        chrome,
+        min_version: None,
+        max_version: None,
+        cipher_list: None,
+        ca_hash: None,
+        client_identity_hash: None,
+        utls,
     };
     shared_connector(key, || {
         let mut builder = base_builder(true, false)?;

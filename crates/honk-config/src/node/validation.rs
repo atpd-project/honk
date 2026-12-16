@@ -640,6 +640,7 @@ impl Node {
         tls.validate_alpn()?;
         tls.validate_key_exchange_groups()?;
         tls.validate_fragment()?;
+        tls.validate_client_options()?;
         let reality = tls
             .effective_reality_public_key()
             .map_err(|message| ValidationFailure::new(Some("reality_public_key"), message))?

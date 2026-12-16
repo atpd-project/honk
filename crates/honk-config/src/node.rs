@@ -260,6 +260,7 @@ impl Node {
         if let Some(tls) = self.tls_mut() {
             tls.normalize_reality();
             tls.normalize_key_exchange_groups();
+            tls.normalize_client_options();
         }
         if let Some(transport) = self.transport_mut() {
             transport.normalize()?;
@@ -642,6 +643,24 @@ impl Node {
                 serde_json::to_vec(&("tls-fragment", tls.fragment, delay_ms, tls.record_fragment))
                     .expect("TLS fragment options are JSON serializable");
             id = uuid::Uuid::new_v5(&id, &frag);
+        }
+        if let Some(tls) = self.tls().filter(|tls| tls.has_client_options()) {
+            let client = serde_json::to_vec(&(
+                "tls-client",
+                tls.disable_sni,
+                &tls.min_version,
+                &tls.max_version,
+                &tls.cipher_suites,
+                &tls.certificate,
+                &tls.certificate_path,
+                &tls.client_certificate,
+                &tls.client_certificate_path,
+                &tls.client_key,
+                &tls.client_key_path,
+                &tls.utls_fingerprint,
+            ))
+            .expect("TLS client options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &client);
         }
         if !self.dialer.is_empty() {
             let dialer = serde_json::to_vec(&(

@@ -683,16 +683,51 @@ pub async fn client_config(
             })
         })
         .transpose()?;
+    let utls_profile = crate::tls::effective_utls_profile(tls.utls_fingerprint.as_deref())?;
+    let ca_pem = crate::tls::load_pem_bundle(
+        &node.name,
+        &tls.certificate,
+        tls.certificate_path.as_deref(),
+        "certificate",
+    )?;
+    let (client_cert_pem, client_key_pem) = match (options.client_cert_pem, options.client_key_pem)
+    {
+        (Some(cert), Some(key)) => (Some(cert), Some(key)),
+        _ => {
+            let cert = crate::tls::load_pem_bundle(
+                &node.name,
+                &tls.client_certificate,
+                tls.client_certificate_path.as_deref(),
+                "client_certificate",
+            )?;
+            let key = crate::tls::load_pem_bundle(
+                &node.name,
+                &tls.client_key,
+                tls.client_key_path.as_deref(),
+                "client_key",
+            )?;
+            if cert.is_some() != key.is_some() {
+                anyhow::bail!(
+                    "node '{}': TLS mTLS requires both client_certificate and client_key",
+                    node.name
+                );
+            }
+            (cert, key)
+        }
+    };
     let crypto =
         crate::quic::boring::BoringQuicClientConfig::new(crate::quic::boring::BoringQuicOptions {
             alpn_wire,
             skip_cert_verify: tls.skip_cert_verify,
-            chrome: crate::tls::chrome_mode(),
+            disable_sni: tls.disable_sni,
+            chrome: utls_profile.is_enabled(),
+            utls_profile: Some(utls_profile),
             ech_config_list: ech,
             pin_sha256,
             pin_spki_sha256: options.pin_spki_sha256,
-            client_cert_pem: options.client_cert_pem,
-            client_key_pem: options.client_key_pem,
+            ca_pem,
+            client_cert_pem,
+            client_key_pem,
             key_exchange_groups: tls.key_exchange_groups.clone(),
             ticket_key: Some(format!(
                 "{}|{}|{}|{}",

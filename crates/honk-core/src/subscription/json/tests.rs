@@ -1012,3 +1012,57 @@ fn sing_box_imports_phase_2_3b_options() {
     assert_eq!(hy.obfs_gecko_min_packet_size, Some(400));
     assert_eq!(hy.obfs_gecko_max_packet_size, Some(1000));
 }
+
+#[test]
+fn sing_box_json_imports_phase23c_tls_client_options() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{
+          "outbounds": [
+            {
+              "type": "trojan",
+              "tag": "trojan-tls-full",
+              "server": "trojan.example",
+              "server_port": 443,
+              "password": "secret",
+              "tls": {
+                "enabled": true,
+                "server_name": "cdn.example",
+                "disable_sni": true,
+                "min_version": "1.2",
+                "max_version": "1.3",
+                "cipher_suites": ["TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "TLS_AES_128_GCM_SHA256"],
+                "certificate": ["-----BEGIN CERTIFICATE-----", "AAAA", "-----END CERTIFICATE-----"],
+                "client_certificate": "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----",
+                "client_key": "-----BEGIN PRIVATE KEY-----\nCCCC\n-----END PRIVATE KEY-----",
+                "utls": {
+                  "enabled": true,
+                  "fingerprint": "firefox"
+                }
+              }
+            }
+          ]
+        }"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 1);
+    let tls = nodes[0].tls().unwrap();
+    assert!(tls.enabled);
+    assert!(tls.disable_sni);
+    assert_eq!(tls.sni.as_deref(), Some("cdn.example"));
+    assert_eq!(tls.min_version.as_deref(), Some("1.2"));
+    assert_eq!(tls.max_version.as_deref(), Some("1.3"));
+    assert_eq!(
+        tls.cipher_suites,
+        vec![
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            "TLS_AES_128_GCM_SHA256"
+        ]
+    );
+    assert_eq!(tls.certificate.len(), 3);
+    assert_eq!(tls.client_certificate.len(), 1);
+    assert_eq!(tls.client_key.len(), 1);
+    assert_eq!(tls.utls_fingerprint.as_deref(), Some("firefox"));
+}

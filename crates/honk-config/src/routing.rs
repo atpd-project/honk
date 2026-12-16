@@ -76,8 +76,30 @@ struct WireCondition {
     inbound_type: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     auth_user: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    rule_set: Vec<String>,
     #[serde(default, skip_serializing)]
     ip_is_private: bool,
+}
+
+fn deser_string_or_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Ok(vec![s]),
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|v| match v {
+                serde_json::Value::String(s) => Ok(s),
+                _ => Err(serde::de::Error::custom("rule_set entries must be strings")),
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom(
+            "rule_set must be a string or array of strings",
+        )),
+    }
 }
 
 fn deser_scalar_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -120,6 +142,7 @@ impl WireCondition {
             inbound: c.inbound.clone(),
             inbound_type: c.inbound_type.clone(),
             auth_user: c.auth_user.clone(),
+            rule_set: c.rule_set.clone(),
             ip_is_private: false,
         }
     }
@@ -146,6 +169,7 @@ impl WireCondition {
             inbound: c.inbound.clone(),
             inbound_type: c.inbound_type.clone(),
             auth_user: c.auth_user.clone(),
+            rule_set: c.rule_set.clone(),
             ip_is_private: false,
         }
     }
@@ -171,6 +195,7 @@ impl WireCondition {
             && self.inbound.is_empty()
             && self.inbound_type.is_empty()
             && self.auth_user.is_empty()
+            && self.rule_set.is_empty()
             && !self.ip_is_private
     }
 
@@ -199,6 +224,7 @@ impl WireCondition {
             inbound: self.inbound,
             inbound_type: self.inbound_type,
             auth_user: self.auth_user,
+            rule_set: self.rule_set,
             not: RoutingNotCondition::default(),
         }
     }
@@ -228,6 +254,7 @@ impl WireCondition {
             inbound: self.inbound,
             inbound_type: self.inbound_type,
             auth_user: self.auth_user,
+            rule_set: self.rule_set,
         }
     }
 }
@@ -394,6 +421,9 @@ pub struct RoutingCondition {
     /// Authenticated inbound user names (`auth_user(...)`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_user: Vec<String>,
+    /// `sing-box` rule-set tags (`rule_set: ["geosite-cn", ...]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_set: Vec<String>,
     /// Negated matchers (dae `!matcher(...)`): a rule matches iff every
     /// positive matcher matches and none of these do.
     #[serde(default)]
@@ -443,6 +473,8 @@ pub struct RoutingNotCondition {
     pub inbound_type: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_user: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_set: Vec<String>,
 }
 
 impl RoutingCondition {
@@ -467,6 +499,7 @@ impl RoutingCondition {
             ("inbound", self.inbound.as_slice()),
             ("inbound_type", self.inbound_type.as_slice()),
             ("auth_user", self.auth_user.as_slice()),
+            ("rule_set", self.rule_set.as_slice()),
         ]
         .into_iter()
         .filter(|(_, values)| !values.is_empty())
@@ -525,6 +558,7 @@ fn clash_api_rule_type(kind: &'static str) -> &'static str {
         "clash_mode" => "clash-mode",
         "inbound_type" => "inbound-type",
         "auth_user" => "auth-user",
+        "rule_set" => "rule-set",
         other => other,
     }
 }
@@ -545,11 +579,39 @@ impl RoutingOutbound {
     }
 }
 
+/// `sing-box`-compatible rule-set entry under `route.rule_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RuleSetConfig {
+    pub tag: String,
+    #[serde(rename = "type", default = "default_rule_set_type")]
+    pub kind: String,
+    #[serde(default = "default_rule_set_format")]
+    pub format: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub download_detour: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub update_interval: String,
+}
+
+fn default_rule_set_type() -> String {
+    "local".to_string()
+}
+
+fn default_rule_set_format() -> String {
+    "binary".to_string()
+}
+
 /// Routing configuration (`"route"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutingConfig {
     /// Routing rules
     pub rules: Vec<RoutingRule>,
+    /// Declared `sing-box` rule-sets (`.srs` binary or source) referenced by `rule_set` matchers.
+    pub rule_set: Vec<RuleSetConfig>,
     /// Default outbound when no rules match
     pub default_outbound: String,
     /// Makes the fallback action terminal, like a matched `must` rule.
@@ -564,6 +626,8 @@ pub struct RoutingConfig {
 struct WireRouting {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rules: Vec<WireRule>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rule_set: Vec<RuleSetConfig>,
     #[serde(rename = "final", default = "default_outbound")]
     final_outbound: String,
     #[serde(skip_serializing_if = "is_false")]
@@ -576,6 +640,7 @@ impl Serialize for RoutingConfig {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         WireRouting {
             rules: self.rules.iter().map(WireRule::from_rule).collect(),
+            rule_set: self.rule_set.clone(),
             final_outbound: self.default_outbound.clone(),
             default_must: self.default_must,
             default_mark: self.default_mark,
@@ -597,6 +662,7 @@ impl<'de> Deserialize<'de> for RoutingConfig {
         }
         Ok(Self {
             rules,
+            rule_set: wire.rule_set,
             default_outbound: wire.final_outbound,
             default_must: wire.default_must,
             default_mark: wire.default_mark,
@@ -613,6 +679,7 @@ impl Default for RoutingConfig {
     fn default() -> Self {
         Self {
             rules: vec![],
+            rule_set: vec![],
             default_outbound: "direct".to_string(),
             default_must: false,
             default_mark: 0,
@@ -700,5 +767,34 @@ mod tests {
         let round: RoutingRule =
             serde_json::from_str(&serde_json::to_string(&rule).unwrap()).unwrap();
         assert_eq!(round, rule);
+    }
+
+    #[test]
+    fn singbox_rule_set_route_round_trips() {
+        let raw = r#"{
+            "rule_set": [
+                {
+                    "tag": "geosite-cn",
+                    "type": "local",
+                    "format": "binary",
+                    "path": "/etc/honk-box/geosite-cn.srs"
+                }
+            ],
+            "rules": [
+                {
+                    "rule_set": "geosite-cn",
+                    "outbound": "direct"
+                }
+            ],
+            "final": "proxy"
+        }"#;
+        let routing: RoutingConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(routing.rule_set.len(), 1);
+        assert_eq!(routing.rule_set[0].tag, "geosite-cn");
+        assert_eq!(routing.rule_set[0].format, "binary");
+        assert_eq!(routing.rules[0].condition.rule_set, ["geosite-cn"]);
+        let round: RoutingConfig =
+            serde_json::from_str(&serde_json::to_string(&routing).unwrap()).unwrap();
+        assert_eq!(round, routing);
     }
 }

@@ -31,7 +31,8 @@ impl Router {
                         | CompiledPredicate::ClashMode(_)
                         | CompiledPredicate::Inbound(_)
                         | CompiledPredicate::InboundType(_)
-                        | CompiledPredicate::AuthUser(_) => None,
+                        | CompiledPredicate::AuthUser(_)
+                        | CompiledPredicate::RuleSet(_) => None,
                     };
                     match matched.map(|matched| matched != condition.not) {
                         Some(false) => continue 'rules,

@@ -162,6 +162,24 @@ def verify_tcp_echo(target_ip: str, target_port: int, payload_bytes: int = 512 *
     finally:
         sock.close()
     print(f"[PASS] TCP echo through Wintun ({payload_bytes} bytes, sha256={expected_sha[:12]})")
+    return expected_sha[:12]
+
+
+def write_summary(rows: list[tuple[str, str, str]]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    lines = [
+        "### E2E (Windows / Wintun)",
+        "",
+        "| Check | Status | Detail |",
+        "| --- | --- | --- |",
+    ]
+    for name, status, detail in rows:
+        lines.append(f"| {name} | {status} | {detail} |")
+    lines.append("")
+    with open(summary_path, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines))
 
 
 def main() -> int:
@@ -218,18 +236,25 @@ def main() -> int:
             env=env,
         )
 
+        rows: list[tuple[str, str, str]] = []
         try:
             wait_for_adapter(args.adapter, timeout_s=20.0)
             print(f"[PASS] Wintun adapter '{args.adapter}' is Up")
+            rows.append(("Wintun adapter bring-up", "PASS", f"`{args.adapter}` (`{args.tun_ip}/24`) Up"))
             time.sleep(0.5)
             verify_icmp_echo(args.peer_ip)
-            verify_tcp_echo(args.peer_ip, 8080, payload_bytes=512 * 1024)
+            rows.append(("ICMP echo (in-subnet peer)", "PASS", f"`ping {args.peer_ip}` replied"))
+            sha12 = verify_tcp_echo(args.peer_ip, 8080, payload_bytes=512 * 1024)
             if handled["count"] < 1:
                 raise RuntimeError("SOCKS5 echo server handled 0 connections")
+            rows.append(("TCP 512 KiB echo via SOCKS5", "PASS", f"sha256=`{sha12}`, conns={handled['count']}"))
             print(f"[PASS] All Windows Wintun E2E checks passed (socks5_conns={handled['count']})")
+            write_summary(rows)
             return 0
         except Exception as exc:
             print(f"[FAIL] Windows Wintun E2E failed: {exc}", file=sys.stderr)
+            rows.append(("Windows Wintun E2E", "FAIL", str(exc)))
+            write_summary(rows)
             log_file.flush()
             try:
                 print("=== honk.exe log ===", file=sys.stderr)

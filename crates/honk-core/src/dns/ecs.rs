@@ -1,14 +1,19 @@
-use std::io::{self, IoSliceMut};
+use std::io;
+#[cfg(unix)]
+use std::io::IoSliceMut;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::ops::Range;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use honk_config::dns::{DnsClientSubnet, DnsConfig};
 use ipnet::Ipv4Net;
+#[cfg(unix)]
 use nix::sys::socket::{
     ControlMessageOwned, MsgFlags, SockaddrStorage, recvmsg, setsockopt, sockopt,
 };
+#[cfg(unix)]
 use tokio::io::Interest;
 use tracing::{debug, info, warn};
 
@@ -18,10 +23,15 @@ const ECS_OPTION_CODE: u16 = 8;
 const OPT_RECORD_TYPE: u16 = 41;
 const DEFAULT_EDNS_PAYLOAD: u16 = 1232;
 const PROBE_PORT: u16 = 33434;
+#[cfg(unix)]
 const PROBES_PER_TTL: u16 = 3;
+#[cfg(unix)]
 const ICMP_TIME_EXCEEDED: u8 = 11;
+#[cfg(unix)]
 const ICMP_TTL_EXCEEDED: u8 = 0;
+#[cfg(unix)]
 const MAX_PROBE_TTL: u32 = 12;
+#[cfg(unix)]
 const HOP_TIMEOUT: Duration = Duration::from_millis(150);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -72,6 +82,7 @@ pub(crate) async fn resolve_client_subnet(config: &mut DnsConfig) {
     }
 }
 
+#[cfg(unix)]
 async fn first_public_hop(target: Ipv4Addr) -> io::Result<Option<Ipv4Addr>> {
     let route_socket = probe_socket(target, PROBE_PORT)?;
     if let SocketAddr::V4(local) = route_socket.local_addr()?
@@ -97,6 +108,20 @@ async fn first_public_hop(target: Ipv4Addr) -> io::Result<Option<Ipv4Addr>> {
     Ok(None)
 }
 
+#[cfg(not(unix))]
+async fn first_public_hop(target: Ipv4Addr) -> io::Result<Option<Ipv4Addr>> {
+    let route_socket =
+        std::net::UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))?;
+    route_socket.connect(SocketAddrV4::new(target, PROBE_PORT))?;
+    if let SocketAddr::V4(local) = route_socket.local_addr()?
+        && is_public_ipv4(*local.ip())
+    {
+        return Ok(Some(*local.ip()));
+    }
+    Ok(None)
+}
+
+#[cfg(unix)]
 fn probe_socket(target: Ipv4Addr, port: u16) -> io::Result<std::net::UdpSocket> {
     let socket = honk_outbound::util::marked_udp_socket(SocketAddr::V4(SocketAddrV4::new(
         Ipv4Addr::UNSPECIFIED,
@@ -107,6 +132,7 @@ fn probe_socket(target: Ipv4Addr, port: u16) -> io::Result<std::net::UdpSocket> 
     Ok(socket)
 }
 
+#[cfg(unix)]
 async fn probe_hop(target: Ipv4Addr, port: u16, ttl: u32) -> io::Result<Option<HopReply>> {
     let socket = probe_socket(target, port)?;
     socket.set_ttl(ttl)?;
@@ -125,12 +151,14 @@ async fn probe_hop(target: Ipv4Addr, port: u16, ttl: u32) -> io::Result<Option<H
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HopReply {
     Public(Ipv4Addr),
     Other,
 }
 
+#[cfg(unix)]
 fn recv_hop(fd: std::os::fd::RawFd) -> io::Result<HopReply> {
     let mut payload = [0_u8; 1];
     let mut iov = [IoSliceMut::new(&mut payload)];

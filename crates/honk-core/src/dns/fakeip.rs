@@ -444,6 +444,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn allocates_persists_wraps_and_flushes() {
         let dir = tempfile::tempdir().unwrap();

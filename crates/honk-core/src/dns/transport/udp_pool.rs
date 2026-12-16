@@ -82,10 +82,19 @@ enum Received {
     ErrorQuote(usize, Option<io::Error>),
 }
 
+#[cfg(unix)]
 fn socket_failed(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
         Some(libc::EBADF | libc::ENOTSOCK | libc::EINVAL | libc::EIO)
+    )
+}
+
+#[cfg(not(unix))]
+fn socket_failed(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
     )
 }
 
@@ -552,6 +561,7 @@ mod tests {
         query
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn oversized_query_returns_the_send_error_without_waiting_for_reply() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -702,6 +712,7 @@ mod tests {
         }).await.expect("packet-local error exchange stalled");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn fatal_socket_error_fails_all_waiters_and_future_queries() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();

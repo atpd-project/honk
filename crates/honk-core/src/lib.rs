@@ -11,15 +11,13 @@
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
 //!   Clash/Native APIs, and control plane.
 
-#[cfg(unix)]
 #[cfg_attr(not(feature = "dns-syslog"), path = "audit/inert.rs")]
 mod audit;
-#[cfg(all(unix, test, not(feature = "dns-syslog")))]
+#[cfg(all(test, not(feature = "dns-syslog")))]
 #[path = "audit/inert_tests.rs"]
 mod audit_feature_tests;
 #[cfg(all(unix, feature = "clash-api"))]
 pub use experimental::clash_api;
-#[cfg(unix)]
 pub mod config_diagnostics;
 #[cfg(unix)]
 pub(crate) mod configuration;
@@ -31,13 +29,12 @@ pub mod control;
 pub mod daens;
 #[cfg(unix)]
 pub(crate) mod degradations;
-#[cfg(unix)]
+pub(crate) mod digest;
 pub mod dns;
 #[cfg(unix)]
 pub(crate) mod download_route;
 #[cfg(unix)]
 pub mod ebpf;
-#[cfg(unix)]
 pub mod experimental;
 #[cfg(all(unix, feature = "server"))]
 pub mod inbound;
@@ -45,13 +42,11 @@ pub mod inbound;
 mod logging;
 pub(crate) mod marked_http;
 pub mod rule_set_remote;
-#[cfg(unix)]
 pub use experimental::mode;
 #[cfg(all(unix, feature = "native-api"))]
 pub use service::api as native_api;
 #[cfg(all(unix, feature = "ebpf"))]
 pub(crate) mod netlink;
-#[cfg(unix)]
 #[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
 pub(crate) mod observe;
 pub use honk_platform as platform;
@@ -69,9 +64,7 @@ mod routing_tests;
 #[cfg(unix)]
 pub mod service;
 pub mod sniffing;
-#[cfg(unix)]
 pub use experimental::state;
-#[cfg(unix)]
 pub mod stats;
 #[cfg(unix)]
 pub mod subscription;

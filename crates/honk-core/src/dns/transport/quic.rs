@@ -475,7 +475,9 @@ mod packet_cause_tests {
         async fn send_packet(&self, _data: &[u8]) -> io::Result<()> {
             Err(io::Error::new(
                 io::ErrorKind::ConnectionReset,
-                NodeFailure(io::Error::from_raw_os_error(libc::ECONNRESET).into()),
+                NodeFailure(
+                    io::Error::new(io::ErrorKind::ConnectionReset, "connection reset").into(),
+                ),
             ))
         }
 

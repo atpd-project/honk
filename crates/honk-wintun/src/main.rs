@@ -270,22 +270,11 @@ impl Drop for WindowsTimerResolution {
     }
 }
 
-/// Windows clients hit severe Hyper-V / IOCP cross-core lock and waker thrashing
-/// across all encrypted + QUIC paths on default multi-worker pools, so default
-/// Windows `honk.exe` to a single `current_thread` Tokio runtime unless
-/// `TOKIO_WORKER_THREADS` explicitly overrides it.
+/// Parse optional `TOKIO_WORKER_THREADS` override (`None` / invalid / `0` uses
+/// Tokio's default multi-thread worker pool across available CPUs).
 fn parse_worker_threads(raw: Option<&str>) -> Option<usize> {
-    let parsed = raw
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|&n| n > 0);
-    #[cfg(target_os = "windows")]
-    {
-        parsed.or(Some(1))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        parsed
-    }
+    raw.and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
 }
 
 fn build_tokio_runtime() -> io::Result<tokio::runtime::Runtime> {
@@ -388,15 +377,8 @@ mod runtime_tests {
     fn worker_threads_respects_override_and_platform_default() {
         assert_eq!(parse_worker_threads(Some("4")), Some(4));
         assert_eq!(parse_worker_threads(Some("1")), Some(1));
-        #[cfg(target_os = "windows")]
-        {
-            assert_eq!(parse_worker_threads(None), Some(1));
-            assert_eq!(parse_worker_threads(Some("0")), Some(1));
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert_eq!(parse_worker_threads(None), None);
-            assert_eq!(parse_worker_threads(Some("bad")), None);
-        }
+        assert_eq!(parse_worker_threads(None), None);
+        assert_eq!(parse_worker_threads(Some("0")), None);
+        assert_eq!(parse_worker_threads(Some("bad")), None);
     }
 }

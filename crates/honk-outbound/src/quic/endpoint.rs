@@ -120,6 +120,79 @@ where
     )
 }
 
+/// Windows runs Hysteria2 endpoints, their connection drivers and the relays
+/// of their streams on one dedicated `current_thread` runtime: quinn's
+/// per-connection lock and wakeups bouncing across worker threads cost 40-60%
+/// of 4-stream throughput there.
+#[cfg(windows)]
+pub(crate) fn quic_thread() -> &'static tokio::runtime::Handle {
+    static HANDLE: std::sync::LazyLock<tokio::runtime::Handle> = std::sync::LazyLock::new(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build QUIC runtime");
+        let handle = runtime.handle().clone();
+        std::thread::Builder::new()
+            .name("honk-quic".into())
+            .spawn(move || runtime.block_on(std::future::pending::<()>()))
+            .expect("spawn QUIC runtime thread");
+        handle
+    });
+    &HANDLE
+}
+
+/// Builds an endpoint on [`quic_thread`]: `build` creates its socket there and
+/// gets a runtime that keeps quinn's later tasks and timers there too.
+#[cfg(windows)]
+pub(crate) fn on_quic_thread(
+    build: impl FnOnce(Arc<dyn quinn::Runtime>) -> io::Result<Endpoint>,
+) -> io::Result<Endpoint> {
+    let _enter = quic_thread().enter();
+    let runtime = quinn::default_runtime()
+        .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;
+    build(Arc::new(QuicThreadRuntime(runtime)))
+}
+
+/// [`client_endpoint_with_mtu`] driven by `runtime`.
+#[cfg(windows)]
+pub(crate) fn client_endpoint_with_runtime(
+    ipv6: bool,
+    max_udp_payload_size: u16,
+    runtime: Arc<dyn quinn::Runtime>,
+) -> io::Result<Endpoint> {
+    client_endpoint_with_mtu_and_owner(ipv6, max_udp_payload_size, (), Some(runtime))
+}
+
+/// Enters [`quic_thread`] so tasks, timers and sockets quinn creates land on it.
+#[cfg(windows)]
+#[derive(Debug)]
+struct QuicThreadRuntime(Arc<dyn quinn::Runtime>);
+
+#[cfg(windows)]
+impl quinn::Runtime for QuicThreadRuntime {
+    fn new_timer(&self, deadline: std::time::Instant) -> Pin<Box<dyn quinn::AsyncTimer>> {
+        let _enter = quic_thread().enter();
+        self.0.new_timer(deadline)
+    }
+
+    fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        let _enter = quic_thread().enter();
+        self.0.spawn(future);
+    }
+
+    fn wrap_udp_socket(
+        &self,
+        socket: std::net::UdpSocket,
+    ) -> io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
+        let _enter = quic_thread().enter();
+        self.0.wrap_udp_socket(socket)
+    }
+
+    fn now(&self) -> std::time::Instant {
+        self.0.now()
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct OwnedTaskRuntime {
     inner: Arc<dyn quinn::Runtime>,

@@ -273,6 +273,11 @@ impl ReadDefer {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn is_tcp_stream(stream: &dyn super::AsyncReadWrite) -> bool {
+    stream.as_any().is::<Hy2TcpStream>()
+}
+
 impl Hy2TcpStream {
     fn new(inner: crate::quic::QuicBiStream, addr: &str) -> Self {
         Self {
@@ -787,6 +792,13 @@ impl Hysteria2Handler {
         let mtu = hy2.quic.mtu.unwrap_or(default_mtu);
         let quic = quic.with_max_udp_payload_size(mtu);
         let quic = match (obfs, hop) {
+            #[cfg(windows)]
+            (None, None) => quic.with_endpoint_factory(move |ipv6| {
+                crate::quic::on_quic_thread(|runtime| {
+                    crate::quic::client_endpoint_with_runtime(ipv6, mtu, runtime)
+                })
+            }),
+            #[cfg(not(windows))]
             (None, None) => quic,
             (obfs, hop) => {
                 quic.with_endpoint_factory(hy2_endpoint_factory(obfs.map(str::as_bytes), hop, mtu))

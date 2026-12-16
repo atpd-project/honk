@@ -524,14 +524,21 @@ pub(super) fn hy2_endpoint_factory(
 ) -> impl Fn(bool) -> io::Result<Endpoint> + Send + Sync + use<> {
     let obfs = obfs.map(|password| Arc::new(Cipher::new(password)));
     move |ipv6| {
-        let socket = Arc::new(Hy2UdpSocket::new(ipv6, obfs.clone(), hop.clone(), mtu)?);
-        let runtime = quinn::default_runtime()
-            .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;
-        Endpoint::new_with_abstract_socket(
-            crate::quic::endpoint_config_with_mtu(mtu)?,
-            None,
-            socket,
-            runtime,
+        let build = |runtime| {
+            let socket = Arc::new(Hy2UdpSocket::new(ipv6, obfs.clone(), hop.clone(), mtu)?);
+            Endpoint::new_with_abstract_socket(
+                crate::quic::endpoint_config_with_mtu(mtu)?,
+                None,
+                socket,
+                runtime,
+            )
+        };
+        #[cfg(windows)]
+        return crate::quic::on_quic_thread(build);
+        #[cfg(not(windows))]
+        build(
+            quinn::default_runtime()
+                .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?,
         )
     }
 }

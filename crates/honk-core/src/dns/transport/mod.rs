@@ -49,7 +49,7 @@ fn is_valid_response(query: &[u8], response: &[u8]) -> bool {
 pub(crate) use budget::DEFAULT_DNS_SOCKET_LIMIT;
 pub use budget::DnsSocketBudget;
 pub(crate) use budget::IdlePressureRelease;
-#[cfg(test)]
+#[cfg(all(unix, test))]
 pub(crate) use budget::MAX_EXTRA_UDP_SOCKETS;
 pub use dial::{DialContext, ProxyDial};
 pub use doh::DohClient;

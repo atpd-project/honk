@@ -260,7 +260,7 @@ pub(super) async fn quic_connect_endpoint(
 
 #[cfg(all(test, feature = "native-api"))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod direct_endpoint_tests {
     use super::*;
     use crate::dns::transport::tests_proto::{insecure_quic_config, quic_server_endpoint};
@@ -456,7 +456,7 @@ mod direct_endpoint_tests {
         endpoints.close().await;
     }
 }
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod packet_cause_tests {
     use super::*;
     use honk_outbound::group::ScoreOutcome;

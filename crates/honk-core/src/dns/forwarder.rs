@@ -882,7 +882,7 @@ pub(crate) async fn udp_dns_probe_exchange(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 pub(crate) use tests::make_nxdomain_response;
 
 #[cfg(all(unix, test))]

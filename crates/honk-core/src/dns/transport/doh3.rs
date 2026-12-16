@@ -306,7 +306,7 @@ impl Doh3Client {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 pub(super) mod tests {
     use super::super::{
         DnsMessageBody, DnsMessageTooLarge, MAX_DNS_MESSAGE_SIZE, exchange_with_retry,

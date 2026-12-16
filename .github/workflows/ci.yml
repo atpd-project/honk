@@ -1465,9 +1465,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy -p honk-wintun --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy -p honk-inbound -p honk-endpoint -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
+          cargo clippy -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run Windows honk-wintun, honk-platform, honk-router & honk-endpoint unit tests
+      - name: Run Windows honk-wintun, honk-platform, honk-router, honk-endpoint & honk-netstack unit tests
         shell: pwsh
         run: |
           cargo test -p honk-wintun --no-default-features
@@ -1477,6 +1477,8 @@ jobs:
           cargo test -p honk-router --lib -- --skip test_geosite_ --skip test_geoip_private_route
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p honk-endpoint --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p honk-netstack --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-lint:

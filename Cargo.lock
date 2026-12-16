@@ -1916,6 +1916,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-netstack"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "libc",
+ "socket2",
+ "tokio",
+]
+
+[[package]]
 name = "honk-nfqueue"
 version = "0.1.0"
 dependencies = [

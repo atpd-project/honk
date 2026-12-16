@@ -327,7 +327,7 @@ async fn a_refused_write_logs_its_reason_on_the_request_line() {
     use tracing_subscriber::layer::SubscriberExt as _;
     // Callsite interest is process-wide; other tests' dispatchers would race this one.
     if crate::native_api::logs::tests::run_isolated(
-        "native_api::config::tests::source_authority::a_refused_write_logs_its_reason_on_the_request_line",
+        "service::api::config::tests::source_authority::a_refused_write_logs_its_reason_on_the_request_line",
     ) {
         return;
     }
@@ -377,7 +377,7 @@ async fn a_refused_write_logs_its_reason_on_the_request_line() {
 async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
     use tracing_subscriber::layer::SubscriberExt as _;
     if crate::native_api::logs::tests::run_isolated(
-        "native_api::config::tests::source_authority::a_listener_secret_in_source_text_warns_once_per_accepted_reload",
+        "service::api::config::tests::source_authority::a_listener_secret_in_source_text_warns_once_per_accepted_reload",
     ) {
         return;
     }
@@ -668,7 +668,7 @@ async fn connection_projection_masks_listener_values_without_losing_flow_referen
 fn every_secret_bearing_accepted_source_warns_even_when_writes_are_disabled() {
     use tracing_subscriber::layer::SubscriberExt as _;
     if crate::native_api::logs::tests::run_isolated(
-        "native_api::config::tests::source_authority::every_secret_bearing_accepted_source_warns_even_when_writes_are_disabled",
+        "service::api::config::tests::source_authority::every_secret_bearing_accepted_source_warns_even_when_writes_are_disabled",
     ) {
         return;
     }

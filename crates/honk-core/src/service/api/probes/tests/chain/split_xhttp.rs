@@ -15,7 +15,7 @@ const NEW_DOWNLOAD: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const APP_PORT: u16 = 8080;
 const EXIT_PORT: u16 = 1080;
 
-const TEST_PREFIX: &str = "native_api::probes::tests::chain::split_xhttp";
+const TEST_PREFIX: &str = "service::api::probes::tests::chain::split_xhttp";
 
 struct SplitDns(IpAddr);
 

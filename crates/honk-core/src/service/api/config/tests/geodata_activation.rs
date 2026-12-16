@@ -144,7 +144,7 @@ async fn identical_bytes_over_a_changed_loaded_file_are_not_a_success() {
 #[tokio::test]
 async fn an_update_follows_a_reload_over_an_externally_edited_dependency() {
     if crate::native_api::logs::tests::run_isolated(
-        "native_api::config::tests::geodata_activation::an_update_follows_a_reload_over_an_externally_edited_dependency",
+        "service::api::config::tests::geodata_activation::an_update_follows_a_reload_over_an_externally_edited_dependency",
     ) {
         return;
     }
@@ -184,7 +184,7 @@ async fn an_update_follows_a_reload_over_an_externally_edited_dependency() {
 #[tokio::test]
 async fn a_reload_keeps_runtime_admission_when_a_geo_asset_cannot_be_captured() {
     if crate::native_api::logs::tests::run_isolated(
-        "native_api::config::tests::geodata_activation::a_reload_keeps_runtime_admission_when_a_geo_asset_cannot_be_captured",
+        "service::api::config::tests::geodata_activation::a_reload_keeps_runtime_admission_when_a_geo_asset_cannot_be_captured",
     ) {
         return;
     }

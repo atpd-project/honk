@@ -97,7 +97,7 @@ fn assert_expired(store: &Arc<LogStore>, query: &str, cursor: &str) {
 #[tokio::test(start_paused = true)]
 async fn tracing_retains_during_grace_and_resume_ready_cannot_skip_replay() {
     if run_isolated(
-        "native_api::logs::tests::tracing_retains_during_grace_and_resume_ready_cannot_skip_replay",
+        "service::api::logs::tests::tracing_retains_during_grace_and_resume_ready_cannot_skip_replay",
     ) {
         return;
     }
@@ -219,7 +219,7 @@ impl fmt::Display for Unformattable {
 #[tokio::test]
 async fn actual_tracing_http_stream_withholds_untrusted_nested_messages_and_paths() {
     if run_isolated(
-        "native_api::logs::tests::actual_tracing_http_stream_withholds_untrusted_nested_messages_and_paths",
+        "service::api::logs::tests::actual_tracing_http_stream_withholds_untrusted_nested_messages_and_paths",
     ) {
         return;
     }
@@ -309,7 +309,7 @@ async fn actual_tracing_http_stream_withholds_untrusted_nested_messages_and_path
 async fn disabled_capture_skips_field_evaluation_and_dynamic_level_is_independent() {
     use std::sync::atomic::AtomicUsize;
     if run_isolated(
-        "native_api::logs::tests::disabled_capture_skips_field_evaluation_and_dynamic_level_is_independent",
+        "service::api::logs::tests::disabled_capture_skips_field_evaluation_and_dynamic_level_is_independent",
     ) {
         return;
     }
@@ -371,7 +371,7 @@ async fn disabled_capture_skips_field_evaluation_and_dynamic_level_is_independen
 #[tokio::test]
 async fn shrink_expires_evicted_cursors_and_queued_or_replaying_consumers() {
     if run_isolated(
-        "native_api::logs::tests::shrink_expires_evicted_cursors_and_queued_or_replaying_consumers",
+        "service::api::logs::tests::shrink_expires_evicted_cursors_and_queued_or_replaying_consumers",
     ) {
         return;
     }
@@ -409,7 +409,7 @@ async fn shrink_expires_evicted_cursors_and_queued_or_replaying_consumers() {
 #[tokio::test(start_paused = true)]
 async fn log_expiry_heartbeat_capacity_and_overflow_use_shared_stream_rules() {
     if run_isolated(
-        "native_api::logs::tests::log_expiry_heartbeat_capacity_and_overflow_use_shared_stream_rules",
+        "service::api::logs::tests::log_expiry_heartbeat_capacity_and_overflow_use_shared_stream_rules",
     ) {
         return;
     }
@@ -497,7 +497,7 @@ fn native_server_failures_are_admitted_at_their_emitting_module() {
 #[tokio::test]
 async fn only_a_request_line_with_a_known_refusal_reason_is_admitted() {
     if run_isolated(
-        "native_api::logs::tests::only_a_request_line_with_a_known_refusal_reason_is_admitted",
+        "service::api::logs::tests::only_a_request_line_with_a_known_refusal_reason_is_admitted",
     ) {
         return;
     }
@@ -549,7 +549,7 @@ async fn only_a_request_line_with_a_known_refusal_reason_is_admitted() {
 
 #[tokio::test]
 async fn quinn_endpoint_errors_are_not_captured() {
-    if run_isolated("native_api::logs::tests::quinn_endpoint_errors_are_not_captured") {
+    if run_isolated("service::api::logs::tests::quinn_endpoint_errors_are_not_captured") {
         return;
     }
     let owner = super::super::observation::NativeObservation::new(&honk_config::Config::default());
@@ -596,7 +596,7 @@ fn listener_ready_is_admitted_only_at_its_pinned_target() {
 #[tokio::test]
 async fn audited_runtime_and_routed_connection_events_project_safely() {
     if run_isolated(
-        "native_api::logs::tests::audited_runtime_and_routed_connection_events_project_safely",
+        "service::api::logs::tests::audited_runtime_and_routed_connection_events_project_safely",
     ) {
         return;
     }

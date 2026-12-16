@@ -1,6 +1,7 @@
 //! `honk-box api` runtime control CLI (Clash/Native API over HTTP/1.1)
 //! and `honk-box tools` network diagnostics (`connect`, `dns`).
 
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
@@ -404,7 +405,7 @@ fn encode_segment(s: &str) -> String {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out
@@ -439,7 +440,7 @@ fn http_request(
         payload.len()
     );
     if !secret.is_empty() {
-        req.push_str(&format!("Authorization: Bearer {secret}\r\n"));
+        let _ = write!(req, "Authorization: Bearer {secret}\r\n");
     }
     req.push_str("\r\n");
     req.push_str(payload);

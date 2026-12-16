@@ -2,6 +2,8 @@
 //! `rand`, `rand-base64`, `uuid`, `reality-keypair`, `wg-keypair`,
 //! `ech-keypair`, `tls-keypair`, `warp-wireguard`, `warp-masque`, `short-id`.
 
+use std::fmt::Write as _;
+
 use anyhow::{Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -203,12 +205,14 @@ fn cmd_tls_keypair(args: &[String]) -> Result<()> {
         builder.set_subject_name(&name)?;
         builder.set_issuer_name(&name)?;
         builder.set_pubkey(&pkey)?;
-        builder.set_not_before(&Asn1Time::days_from_now(0)?)?;
-        builder.set_not_after(&Asn1Time::days_from_now(months.saturating_mul(30).max(1))?)?;
+        let not_before = Asn1Time::days_from_now(0)?;
+        let not_after = Asn1Time::days_from_now(months.saturating_mul(30).max(1))?;
+        builder.set_not_before(&not_before)?;
+        builder.set_not_after(&not_after)?;
         let san = SubjectAlternativeName::new()
             .dns(server_name)
             .build(&builder.x509v3_context(None, None))?;
-        builder.append_extension(san)?;
+        builder.append_extension(&san)?;
         builder.sign(&pkey, MessageDigest::sha256())?;
 
         let cert_pem = String::from_utf8(builder.build().to_pem()?)?;
@@ -271,7 +275,7 @@ fn encode_pem(label: &str, der: &[u8]) -> String {
         out.push_str(std::str::from_utf8(chunk).unwrap_or(""));
         out.push('\n');
     }
-    out.push_str(&format!("-----END {label}-----"));
+    let _ = write!(out, "-----END {label}-----");
     out
 }
 

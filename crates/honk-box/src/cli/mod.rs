@@ -18,7 +18,7 @@ pub(super) mod tool;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use honk_config::Config;
 
 /// Result of pre-dispatching `argv`:
@@ -299,6 +299,7 @@ fn cmd_merge(global: &GlobalOpts, args: &[String]) -> Result<()> {
 }
 
 fn cmd_version() {
+    #[allow(clippy::vec_init_then_push)]
     let mut tags: Vec<&str> = Vec::new();
     #[cfg(feature = "core")]
     tags.push("core");

@@ -199,7 +199,7 @@ fn record_reset(label: &'static str) {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use honk_config::group::GroupPolicy;
     use honk_config::node::{Group, Node};

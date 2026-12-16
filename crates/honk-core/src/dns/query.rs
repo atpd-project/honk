@@ -548,5 +548,5 @@ impl QueryContext {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

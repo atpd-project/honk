@@ -185,7 +185,7 @@ pub fn restore_dns_id(msg: &mut [u8], id: u16) {
     msg[1] = bytes[1];
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
 

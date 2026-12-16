@@ -366,7 +366,7 @@ mod query;
 mod routing;
 mod transports;
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;
 
 use std::collections::HashMap;

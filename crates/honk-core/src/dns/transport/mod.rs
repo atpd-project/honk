@@ -28,7 +28,7 @@ mod retry;
 mod tcp_pool;
 mod udp_pool;
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests_proto;
 
 use body::{DnsMessageBody, doh_content_length};

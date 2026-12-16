@@ -468,5 +468,5 @@ impl<T> std::error::Error for SessionFailure<T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

@@ -24,39 +24,78 @@ pub struct RoutingRule {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct WireCondition {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     domain: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     domain_suffix: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     domain_keyword: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     domain_regex: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     ip_cidr: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     source_ip_cidr: Vec<String>,
     #[serde(
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_scalar_list"
     )]
     port: Vec<String>,
+    #[serde(default, skip_serializing, deserialize_with = "deser_string_or_list")]
+    port_range: Vec<String>,
     #[serde(
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_scalar_list"
     )]
     source_port: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing, deserialize_with = "deser_string_or_list")]
+    source_port_range: Vec<String>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     protocol: Vec<String>,
-    #[serde(default, skip_serializing)]
+    #[serde(default, skip_serializing, deserialize_with = "deser_string_or_list")]
     network: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     process_name: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     mac: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing, deserialize_with = "deser_string_or_list")]
+    source_mac_address: Vec<String>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     geoip: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     geosite: Vec<String>,
     #[serde(
         skip_serializing_if = "Vec::is_empty",
@@ -68,13 +107,25 @@ struct WireCondition {
         deserialize_with = "deser_scalar_list"
     )]
     dscp: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     clash_mode: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     inbound: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     inbound_type: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     auth_user: Vec<String>,
     #[serde(
         default,
@@ -84,6 +135,24 @@ struct WireCondition {
     rule_set: Vec<String>,
     #[serde(default, skip_serializing)]
     ip_is_private: bool,
+    #[serde(default, skip_serializing)]
+    source_ip_is_private: bool,
+}
+
+const PRIVATE_IP_CIDRS: &[&str] = &[
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+];
+
+fn normalize_port_range(raw: String) -> String {
+    raw.trim().replace(':', "-")
 }
 
 fn deser_string_or_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -93,30 +162,40 @@ fn deser_string_or_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<St
             .into_iter()
             .map(|v| match v {
                 serde_json::Value::String(s) => Ok(s),
-                _ => Err(serde::de::Error::custom("rule_set entries must be strings")),
+                _ => Err(serde::de::Error::custom(
+                    "rule condition entries must be strings",
+                )),
             })
             .collect(),
         _ => Err(serde::de::Error::custom(
-            "rule_set must be a string or array of strings",
+            "rule condition must be a string or array of strings",
         )),
     }
 }
 
 fn deser_scalar_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    let items = Vec::<serde_json::Value>::deserialize(d)?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        match item {
-            serde_json::Value::String(s) => out.push(s),
-            serde_json::Value::Number(n) => out.push(n.to_string()),
-            _ => {
-                return Err(serde::de::Error::custom(
-                    "rule condition entries must be strings or integers",
-                ));
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Ok(vec![s]),
+        serde_json::Value::Number(n) => Ok(vec![n.to_string()]),
+        serde_json::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    serde_json::Value::String(s) => out.push(s),
+                    serde_json::Value::Number(n) => out.push(n.to_string()),
+                    _ => {
+                        return Err(serde::de::Error::custom(
+                            "rule condition entries must be strings or integers",
+                        ));
+                    }
+                }
             }
+            Ok(out)
         }
+        _ => Err(serde::de::Error::custom(
+            "rule condition must be a string, integer, or array",
+        )),
     }
-    Ok(out)
 }
 
 impl WireCondition {
@@ -129,11 +208,14 @@ impl WireCondition {
             ip_cidr: c.ip.clone(),
             source_ip_cidr: c.source_ip.clone(),
             port: c.port.clone(),
+            port_range: Vec::new(),
             source_port: c.source_port.clone(),
+            source_port_range: Vec::new(),
             protocol: c.protocol.clone(),
             network: Vec::new(),
             process_name: c.process_name.clone(),
             mac: c.mac.clone(),
+            source_mac_address: Vec::new(),
             geoip: c.geo_ip.clone(),
             geosite: c.geosite.clone(),
             ip_version: c.ip_version.clone(),
@@ -144,6 +226,7 @@ impl WireCondition {
             auth_user: c.auth_user.clone(),
             rule_set: c.rule_set.clone(),
             ip_is_private: false,
+            source_ip_is_private: false,
         }
     }
 
@@ -156,11 +239,14 @@ impl WireCondition {
             ip_cidr: c.ip.clone(),
             source_ip_cidr: c.source_ip.clone(),
             port: c.port.clone(),
+            port_range: Vec::new(),
             source_port: c.source_port.clone(),
+            source_port_range: Vec::new(),
             protocol: c.protocol.clone(),
             network: Vec::new(),
             process_name: c.process_name.clone(),
             mac: c.mac.clone(),
+            source_mac_address: Vec::new(),
             geoip: c.geo_ip.clone(),
             geosite: c.geosite.clone(),
             ip_version: c.ip_version.clone(),
@@ -171,6 +257,7 @@ impl WireCondition {
             auth_user: c.auth_user.clone(),
             rule_set: c.rule_set.clone(),
             ip_is_private: false,
+            source_ip_is_private: false,
         }
     }
 
@@ -182,11 +269,14 @@ impl WireCondition {
             && self.ip_cidr.is_empty()
             && self.source_ip_cidr.is_empty()
             && self.port.is_empty()
+            && self.port_range.is_empty()
             && self.source_port.is_empty()
+            && self.source_port_range.is_empty()
             && self.protocol.is_empty()
             && self.network.is_empty()
             && self.process_name.is_empty()
             && self.mac.is_empty()
+            && self.source_mac_address.is_empty()
             && self.geoip.is_empty()
             && self.geosite.is_empty()
             && self.ip_version.is_empty()
@@ -197,13 +287,30 @@ impl WireCondition {
             && self.auth_user.is_empty()
             && self.rule_set.is_empty()
             && !self.ip_is_private
+            && !self.source_ip_is_private
     }
 
-    fn into_positive(mut self) -> RoutingCondition {
-        self.protocol.extend(self.network);
+    fn normalize_sing_box_fields(&mut self) {
+        self.protocol.extend(self.network.drain(..));
+        self.port
+            .extend(self.port_range.drain(..).map(normalize_port_range));
+        self.source_port
+            .extend(self.source_port_range.drain(..).map(normalize_port_range));
+        self.mac.extend(self.source_mac_address.drain(..));
         if self.ip_is_private && !self.geoip.iter().any(|g| g == "private") {
             self.geoip.push("private".to_owned());
         }
+        if self.source_ip_is_private {
+            for cidr in PRIVATE_IP_CIDRS {
+                if !self.source_ip_cidr.iter().any(|c| c == cidr) {
+                    self.source_ip_cidr.push((*cidr).to_owned());
+                }
+            }
+        }
+    }
+
+    fn into_positive(mut self) -> RoutingCondition {
+        self.normalize_sing_box_fields();
         RoutingCondition {
             domain: self.domain,
             domain_suffix: self.domain_suffix,
@@ -230,10 +337,7 @@ impl WireCondition {
     }
 
     fn into_not(mut self) -> RoutingNotCondition {
-        self.protocol.extend(self.network);
-        if self.ip_is_private && !self.geoip.iter().any(|g| g == "private") {
-            self.geoip.push("private".to_owned());
-        }
+        self.normalize_sing_box_fields();
         RoutingNotCondition {
             domain: self.domain,
             domain_suffix: self.domain_suffix,
@@ -330,7 +434,7 @@ impl WireRule {
             (Some(out), _) => out,
             (None, Some("reject")) => RoutingOutbound::Simple("block".to_owned()),
             (None, Some("direct")) => RoutingOutbound::Simple("direct".to_owned()),
-            (None, Some("sniff" | "resolve" | "hijack-dns")) => {
+            (None, Some("sniff" | "resolve" | "hijack-dns" | "route-options")) => {
                 return Ok(ParsedWireRule::ActionOnly);
             }
             (None, Some(_)) => return Err("unsupported route rule action"),

@@ -777,19 +777,47 @@ impl WireDnsServer {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct WireDnsRule {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     domain: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     domain_suffix: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     domain_keyword: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     domain_regex: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     geosite: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     source_ip_cidr: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     clash_mode: Vec<String>,
     #[serde(
         default,
@@ -826,27 +854,24 @@ fn deser_string_or_vec<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Str
     }
 }
 
-fn deser_qtype_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
-    let raw = Vec::<serde_json::Value>::deserialize(d)?;
-    let mut out = Vec::with_capacity(raw.len());
-    for v in raw {
-        match v {
-            serde_json::Value::Number(n) => {
-                let qt = n
-                    .as_u64()
-                    .and_then(|x| u16::try_from(x).ok())
-                    .ok_or_else(|| serde::de::Error::custom("invalid qtype number"))?;
-                out.push(qt);
-            }
-            serde_json::Value::String(s) => {
-                let qt = parse_qtype_token(&s)
-                    .ok_or_else(|| serde::de::Error::custom("invalid qtype token"))?;
-                out.push(qt);
-            }
-            _ => return Err(serde::de::Error::custom("qtype must be integer or string")),
+fn parse_qtype_value<E: serde::de::Error>(v: serde_json::Value) -> Result<u16, E> {
+    match v {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|x| u16::try_from(x).ok())
+            .ok_or_else(|| E::custom("invalid qtype number")),
+        serde_json::Value::String(s) => {
+            parse_qtype_token(&s).ok_or_else(|| E::custom("invalid qtype token"))
         }
+        _ => Err(E::custom("qtype must be integer or string")),
     }
-    Ok(out)
+}
+
+fn deser_qtype_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Array(raw) => raw.into_iter().map(parse_qtype_value).collect(),
+        single => Ok(vec![parse_qtype_value(single)?]),
+    }
 }
 
 fn is_false(v: &bool) -> bool {

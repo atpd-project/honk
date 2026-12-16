@@ -18,9 +18,13 @@ fn vpn_bypass_gate_wan_egress_semantics() {
         let (mut backend, _, _listeners) = publish(&rules);
 
         let mut config = honk_config::Config::default();
-        config.global.vpn_server_ip = vec!["198.51.100.0/24".to_string()];
-        config.global.vpn_server_port = vec!["4500".to_string()];
-        config.global.vpn_server_l4proto = vec!["tcp".to_string(), "udp".to_string()];
+        config.global.vpn_server_bypass = honk_config::config::VpnServerBypassConfig {
+            enabled: true,
+            ip_cidr: vec!["198.51.100.0/24".to_string()],
+            port: vec![4500],
+            network: vec!["tcp".to_string(), "udp".to_string()],
+            ..Default::default()
+        };
         config.global.wan_interface = vec!["eth0".to_string()];
         backend
             .populate_vpn_gate(&config.global.vpn_server_bypass().unwrap().unwrap())
@@ -126,9 +130,13 @@ fn vpn_bypass_udp_flow_re_decision_after_retirement() {
         let (mut backend, _, _listeners) = publish(&rules);
 
         let mut config = honk_config::Config::default();
-        config.global.vpn_server_ip = vec!["198.51.100.0/24".to_string()];
-        config.global.vpn_server_port = vec!["4500".to_string()];
-        config.global.vpn_server_l4proto = vec!["udp".to_string()];
+        config.global.vpn_server_bypass = honk_config::config::VpnServerBypassConfig {
+            enabled: true,
+            ip_cidr: vec!["198.51.100.0/24".to_string()],
+            port: vec![4500],
+            network: vec!["udp".to_string()],
+            ..Default::default()
+        };
         config.global.wan_interface = vec!["eth0".to_string()];
         let gate = config.global.vpn_server_bypass().unwrap().unwrap();
         backend.populate_vpn_gate(&gate).unwrap();

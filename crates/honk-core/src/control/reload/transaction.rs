@@ -683,7 +683,7 @@ impl ControlPlane {
                 .initialize(
                     false,
                     false,
-                    !current_config.global.vpn_server_ip.is_empty(),
+                    current_config.global.vpn_server_bypass.enabled,
                 )
                 .await
             {

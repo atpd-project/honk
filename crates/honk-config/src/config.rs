@@ -276,14 +276,100 @@ pub struct GlobalConfig {
     /// built-in direct/block dials are exempt.
     #[serde(default = "default_max_concurrent_dials")]
     pub max_concurrent_dials: usize,
-    #[serde(default)]
-    pub vpn_server_ip: Vec<String>,
-    #[serde(default)]
-    pub vpn_server_port: Vec<String>,
-    #[serde(default)]
-    pub vpn_server_l4proto: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "VpnServerBypassConfig::is_empty")]
+    pub vpn_server_bypass: VpnServerBypassConfig,
+}
+
+fn deser_listable_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::String(s) => Ok(vec![s]),
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| serde::de::Error::custom("expected string"))
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom(
+            "expected string or array of strings",
+        )),
+    }
+}
+
+fn deser_listable_u16<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::Number(n) => {
+            let v = n
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| serde::de::Error::custom("expected u16 port"))?;
+            Ok(vec![v])
+        }
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or_else(|| serde::de::Error::custom("expected u16 port"))
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom(
+            "expected u16 port or array of ports",
+        )),
+    }
+}
+
+/// External VPN server bypass gate configuration (`vpn_server_bypass`),
+/// aligned with `sing-box` `EBPFVPNServerBypassOptions`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VpnServerBypassConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_string"
+    )]
+    pub network: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_string"
+    )]
+    pub ip_cidr: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_u16"
+    )]
+    pub port: Vec<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_string"
+    )]
+    pub port_range: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_string"
+    )]
     pub vpn_interface_address: Vec<String>,
+}
+
+impl VpnServerBypassConfig {
+    pub fn is_empty(&self) -> bool {
+        !self.enabled
+            && self.network.is_empty()
+            && self.ip_cidr.is_empty()
+            && self.port.is_empty()
+            && self.port_range.is_empty()
+            && self.vpn_interface_address.is_empty()
+    }
 }
 
 /// Parsed `vpn_server_*` gate settings shared by validation and the datapath.
@@ -324,66 +410,93 @@ impl GlobalConfig {
                 })
                 .collect::<Result<Vec<_>, _>>()
         };
-        let g = self;
-        if g.vpn_server_ip.is_empty() {
-            for (field, values) in [
-                ("vpn_server_port", &g.vpn_server_port),
-                ("vpn_server_l4proto", &g.vpn_server_l4proto),
-                ("vpn_interface_address", &g.vpn_interface_address),
-            ] {
-                if !values.is_empty() {
-                    return Err((field, "requires vpn_server_ip"));
-                }
-            }
+        let cfg = &self.vpn_server_bypass;
+        if !cfg.enabled {
             return Ok(None);
         }
-        if g.wan_interface.iter().all(|iface| iface.trim().is_empty()) {
+        if self
+            .wan_interface
+            .iter()
+            .all(|iface| iface.trim().is_empty())
+        {
             return Err((
                 "wan_interface",
-                "is required when vpn_server_ip is configured",
+                "is required when vpn_server_bypass.enabled is true",
             ));
         }
-        let ip = nets("vpn_server_ip", &g.vpn_server_ip)?;
+        if cfg.ip_cidr.is_empty() {
+            return Err((
+                "vpn_server_bypass.ip_cidr",
+                "is required when vpn_server_bypass.enabled is true",
+            ));
+        }
+        let ip = nets("vpn_server_bypass.ip_cidr", &cfg.ip_cidr)?;
         if ip.iter().any(|net| net.prefix_len() == 0) {
-            return Err(("vpn_server_ip", "cannot be a default route (/0)"));
+            return Err((
+                "vpn_server_bypass.ip_cidr",
+                "cannot be a default route (/0)",
+            ));
         }
         if ip.len() > VPN_SERVER_IP_CAPACITY {
-            return Err(("vpn_server_ip", "has more than 4096 entries"));
+            return Err(("vpn_server_bypass.ip_cidr", "has more than 4096 entries"));
         }
-        if g.vpn_server_port.is_empty() {
+        if cfg.port.is_empty() && cfg.port_range.is_empty() {
             return Err((
-                "vpn_server_port",
-                "is required when vpn_server_ip is configured",
+                "vpn_server_bypass.port",
+                "at least one port or port_range is required when vpn_server_bypass.enabled is true",
             ));
         }
-        let mut ports = Vec::new();
-        for value in &g.vpn_server_port {
+        let mut ports = Vec::with_capacity(cfg.port.len() + cfg.port_range.len());
+        for &p in &cfg.port {
+            if p == 0 {
+                return Err(("vpn_server_bypass.port", "must be within 1-65535"));
+            }
+            if p == 53 {
+                return Err((
+                    "vpn_server_bypass.port",
+                    "cannot include port 53 (DNS hijacking takes precedence)",
+                ));
+            }
+            ports.push((p, p));
+        }
+        for value in &cfg.port_range {
             let value = value.trim();
-            let (start, end) = value.split_once('-').unwrap_or((value, value));
-            let (Ok(start), Ok(end)) = (start.trim().parse::<u16>(), end.trim().parse::<u16>())
+            let (start_s, end_s) = value
+                .split_once(':')
+                .or_else(|| value.split_once('-'))
+                .ok_or((
+                    "vpn_server_bypass.port_range",
+                    "must contain start:end or start-end ranges",
+                ))?;
+            let (Ok(start), Ok(end)) = (start_s.trim().parse::<u16>(), end_s.trim().parse::<u16>())
             else {
-                return Err(("vpn_server_port", "must contain ports or start-end ranges"));
+                return Err((
+                    "vpn_server_bypass.port_range",
+                    "must contain valid u16 start:end ranges",
+                ));
             };
             if start == 0 || start > end {
                 return Err((
-                    "vpn_server_port",
+                    "vpn_server_bypass.port_range",
                     "must be within 1-65535 with start <= end",
                 ));
             }
             if (start..=end).contains(&53) {
                 return Err((
-                    "vpn_server_port",
+                    "vpn_server_bypass.port_range",
                     "cannot include port 53 (DNS hijacking takes precedence)",
                 ));
             }
             ports.push((start, end));
         }
         let mut protocols = Vec::new();
-        for value in &g.vpn_server_l4proto {
+        for value in &cfg.network {
             let protocol = match value.trim().to_ascii_lowercase().as_str() {
                 "tcp" => 6,
                 "udp" => 17,
-                _ => return Err(("vpn_server_l4proto", "only accepts tcp and udp")),
+                _ => {
+                    return Err(("vpn_server_bypass.network", "only accepts tcp and udp"));
+                }
             };
             if !protocols.contains(&protocol) {
                 protocols.push(protocol);
@@ -399,7 +512,7 @@ impl GlobalConfig {
             .len();
         if distinct_ports * protocols.len() > VPN_SERVER_PORT_CAPACITY {
             return Err((
-                "vpn_server_port",
+                "vpn_server_bypass.port",
                 "expands to more than 4096 port/protocol entries",
             ));
         }
@@ -407,7 +520,10 @@ impl GlobalConfig {
             ip,
             ports,
             protocols,
-            interface_address: nets("vpn_interface_address", &g.vpn_interface_address)?,
+            interface_address: nets(
+                "vpn_server_bypass.vpn_interface_address",
+                &cfg.vpn_interface_address,
+            )?,
         }))
     }
 
@@ -696,10 +812,7 @@ impl Default for GlobalConfig {
             preconnect_node_count: default_preconnect_node_count(),
             udp_warm_node_count: default_udp_warm_node_count(),
             max_concurrent_dials: default_max_concurrent_dials(),
-            vpn_server_ip: Vec::new(),
-            vpn_server_port: Vec::new(),
-            vpn_server_l4proto: Vec::new(),
-            vpn_interface_address: Vec::new(),
+            vpn_server_bypass: VpnServerBypassConfig::default(),
         }
     }
 }
@@ -2113,10 +2226,7 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
                         "preconnect_node_count",
                         "udp_warm_node_count",
                         "max_concurrent_dials",
-                        "vpn_server_ip",
-                        "vpn_server_port",
-                        "vpn_server_l4proto",
-                        "vpn_interface_address",
+                        "vpn_server_bypass",
                     ]
                     .into_iter()
                     .find(|field| field == key),
@@ -2642,37 +2752,86 @@ mod builtin_nodes_tests {
     fn test_vpn_bypass_validation() {
         let mut config = Config::default();
         config.global.wan_interface = vec!["eth0".into()];
-        config.global.vpn_server_ip = vec!["198.51.100.1".into(), "2001:db8::/32".into()];
-        config.global.vpn_server_port = vec!["4500".into(), "5000-5010".into()];
-        config.global.vpn_server_l4proto = vec!["udp".into(), "tcp".into()];
-        config.global.vpn_interface_address = vec!["10.0.0.1/32".into()];
+        config.global.vpn_server_bypass = VpnServerBypassConfig {
+            enabled: true,
+            network: vec!["udp".into(), "tcp".into()],
+            ip_cidr: vec!["198.51.100.1".into(), "2001:db8::/32".into()],
+            port: vec![4500],
+            port_range: vec!["5000:5010".into()],
+            vpn_interface_address: vec!["10.0.0.1/32".into()],
+        };
         assert!(config.validate_detailed().is_ok());
+
+        // JSON parsing via inbounds[type=ebpf] with Listable scalars/arrays
+        let parsed = Config::from_json_str(
+            r#"{
+                "inbounds": [{
+                    "type": "ebpf",
+                    "tag": "ebpf-in",
+                    "wan_interface": ["eth0"],
+                    "vpn_server_bypass": {
+                        "enabled": true,
+                        "network": "udp",
+                        "ip_cidr": "198.51.100.1/32",
+                        "port": 4500,
+                        "port_range": "5000:5010",
+                        "vpn_interface_address": "10.0.0.1/32"
+                    }
+                }]
+            }"#,
+        )
+        .expect("vpn_server_bypass parses");
+        assert!(parsed.global.vpn_server_bypass.enabled);
+        assert!(parsed.validate_detailed().is_ok());
+
+        // Removed flat keys must be strictly rejected
+        assert!(
+            Config::from_json_str(
+                r#"{"inbounds":[{"type":"ebpf","wan_interface":["eth0"],"vpn_server_ip":["198.51.100.1"]}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            Config::from_json_str(
+                r#"{"inbounds":[{"type":"ebpf","wan_interface":["eth0"],"vpn_server_l4proto":["udp"]}]}"#
+            )
+            .is_err()
+        );
+
+        // Disabled gate returns Ok(None) even with fields present
+        let mut disabled = config.clone();
+        disabled.global.vpn_server_bypass.enabled = false;
+        assert!(disabled.global.vpn_server_bypass().unwrap().is_none());
 
         // Default route rejected
         let mut bad_ip = config.clone();
-        bad_ip.global.vpn_server_ip = vec!["0.0.0.0/0".into()];
+        bad_ip.global.vpn_server_bypass.ip_cidr = vec!["0.0.0.0/0".into()];
         assert!(bad_ip.validate_detailed().is_err());
-        bad_ip.global.vpn_server_ip = vec!["::/0".into()];
+        bad_ip.global.vpn_server_bypass.ip_cidr = vec!["::/0".into()];
         assert!(bad_ip.validate_detailed().is_err());
 
         // Invalid IP rejected
         let mut bad_ip2 = config.clone();
-        bad_ip2.global.vpn_server_ip = vec!["not_an_ip".into()];
+        bad_ip2.global.vpn_server_bypass.ip_cidr = vec!["not_an_ip".into()];
         assert!(bad_ip2.validate_detailed().is_err());
 
         // Port 53 rejected
         let mut bad_port = config.clone();
-        bad_port.global.vpn_server_port = vec!["53".into()];
+        bad_port.global.vpn_server_bypass.port = vec![53];
+        bad_port.global.vpn_server_bypass.port_range.clear();
         assert!(bad_port.validate_detailed().is_err());
-        bad_port.global.vpn_server_port = vec!["50-60".into()];
+        bad_port.global.vpn_server_bypass.port.clear();
+        bad_port.global.vpn_server_bypass.port_range = vec!["50:60".into()];
         assert!(bad_port.validate_detailed().is_err());
 
         // Port 0 rejected
-        bad_port.global.vpn_server_port = vec!["0".into()];
+        bad_port.global.vpn_server_bypass.port = vec![0];
+        bad_port.global.vpn_server_bypass.port_range.clear();
         assert!(bad_port.validate_detailed().is_err());
 
         // Port range start > end rejected
-        bad_port.global.vpn_server_port = vec!["100-50".into()];
+        bad_port.global.vpn_server_bypass.port.clear();
+        bad_port.global.vpn_server_bypass.port_range = vec!["100:50".into()];
         assert!(bad_port.validate_detailed().is_err());
 
         // Missing wan_interface rejected
@@ -2680,39 +2839,30 @@ mod builtin_nodes_tests {
         bad_wan.global.wan_interface.clear();
         assert!(bad_wan.validate_detailed().is_err());
 
-        // Missing port rejected
+        // Missing port & port_range rejected
         let mut no_port = config.clone();
-        no_port.global.vpn_server_port.clear();
+        no_port.global.vpn_server_bypass.port.clear();
+        no_port.global.vpn_server_bypass.port_range.clear();
         assert!(no_port.validate_detailed().is_err());
 
-        // Invalid l4proto rejected
+        // Invalid network rejected
         let mut bad_proto = config.clone();
-        bad_proto.global.vpn_server_l4proto = vec!["icmp".into()];
+        bad_proto.global.vpn_server_bypass.network = vec!["icmp".into()];
         assert!(bad_proto.validate_detailed().is_err());
-
-        // Port/proto without vpn_server_ip rejected
-        let mut no_ip = Config::default();
-        no_ip.global.vpn_server_port = vec!["4500".into()];
-        assert!(no_ip.validate_detailed().is_err());
-        let mut no_ip2 = Config::default();
-        no_ip2.global.vpn_server_l4proto = vec!["udp".into()];
-        assert!(no_ip2.validate_detailed().is_err());
-        let mut no_ip3 = Config::default();
-        no_ip3.global.vpn_interface_address = vec!["10.0.0.1/32".into()];
-        assert!(no_ip3.validate_detailed().is_err());
 
         // Over 4096 entries rejected
         let mut big = config.clone();
-        big.global.vpn_server_l4proto.clear(); // default: both tcp and udp = 2
-        big.global.vpn_server_port = vec!["1-2049".into()]; // 2049 * 2 = 4098 > 4096
+        big.global.vpn_server_bypass.network.clear(); // default: both tcp and udp = 2
+        big.global.vpn_server_bypass.port.clear();
+        big.global.vpn_server_bypass.port_range = vec!["1:2049".into()]; // 2049 * 2 = 4098 > 4096
         assert!(big.validate_detailed().is_err());
 
         let mut many_ips = config.clone();
-        many_ips.global.vpn_server_ip = (0..4097u32)
+        many_ips.global.vpn_server_bypass.ip_cidr = (0..4097u32)
             .map(|i| std::net::Ipv4Addr::from(0x0a00_0000 + i).to_string())
             .collect();
         assert!(many_ips.validate_detailed().is_err());
-        many_ips.global.vpn_server_ip.pop();
+        many_ips.global.vpn_server_bypass.ip_cidr.pop();
         assert!(many_ips.validate_detailed().is_ok());
     }
 

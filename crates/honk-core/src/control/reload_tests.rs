@@ -101,32 +101,39 @@ fn udp_nfqueue_toggle_requires_restart() {
 fn vpn_server_bypass_settings_stay_restart_required() {
     let current = Config::default();
 
+    let mut enabled = current.clone();
+    enabled.global.vpn_server_bypass.enabled = true;
+    assert_eq!(
+        restart_required_changes(&current, &enabled),
+        vec!["global.vpn_server_bypass"]
+    );
+
     let mut ip = current.clone();
-    ip.global.vpn_server_ip = vec!["198.51.100.1".to_string()];
+    ip.global.vpn_server_bypass.ip_cidr = vec!["198.51.100.1".to_string()];
     assert_eq!(
         restart_required_changes(&current, &ip),
-        vec!["global.vpn_server_ip"]
+        vec!["global.vpn_server_bypass"]
     );
 
     let mut port = current.clone();
-    port.global.vpn_server_port = vec!["4500".to_string()];
+    port.global.vpn_server_bypass.port = vec![4500];
     assert_eq!(
         restart_required_changes(&current, &port),
-        vec!["global.vpn_server_port"]
+        vec!["global.vpn_server_bypass"]
     );
 
     let mut proto = current.clone();
-    proto.global.vpn_server_l4proto = vec!["udp".to_string()];
+    proto.global.vpn_server_bypass.network = vec!["udp".to_string()];
     assert_eq!(
         restart_required_changes(&current, &proto),
-        vec!["global.vpn_server_l4proto"]
+        vec!["global.vpn_server_bypass"]
     );
 
     let mut iface_addr = current.clone();
-    iface_addr.global.vpn_interface_address = vec!["10.0.0.1/32".to_string()];
+    iface_addr.global.vpn_server_bypass.vpn_interface_address = vec!["10.0.0.1/32".to_string()];
     assert_eq!(
         restart_required_changes(&current, &iface_addr),
-        vec!["global.vpn_interface_address"]
+        vec!["global.vpn_server_bypass"]
     );
 }
 

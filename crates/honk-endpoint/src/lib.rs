@@ -177,16 +177,16 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> anyhow::Result<ProxyStream> {
-            anyhow::bail!("dummy router")
+        ) -> std::io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+            Err(std::io::Error::other("dummy router"))
         }
 
         async fn open_udp(
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-            anyhow::bail!("dummy router")
+        ) -> std::io::Result<Arc<dyn PacketTransport>> {
+            Err(std::io::Error::other("dummy router"))
         }
     }
 

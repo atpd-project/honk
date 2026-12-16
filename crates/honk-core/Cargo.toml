@@ -42,12 +42,8 @@ tokio-boring.workspace = true
 tracing.workspace = true
 url.workspace = true
 
-# musl's stock malloc is slow under contention (visible as ~8% malloc+lock
-# time in perf); the `jemalloc` feature (default on) makes it the shipped
-# binary's allocator. Build without default features for a stock-malloc
-# binary. The crate compiles jemalloc from C source with the `cc` crate;
-# static musl builds run natively inside the Alpine 3.24 builder image.
-tikv-jemallocator = { version = "0.7", optional = true }
+# Global jemalloc allocator lives in `crates/honk-box/src/main.rs`; `honk-core`
+# retains these feature names as no-ops for build-script compatibility.
 
 # Independent HTTP APIs; only Clash needs WebSocket support.
 axum = { workspace = true, optional = true }
@@ -115,10 +111,10 @@ clash-api = ["dep:axum", "axum/ws", "dep:tower-http", "dep:zip"]
 native-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:hmac", "dep:serde_path_to_error", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # Embed pinned doona from HONK_DOONA_DIR and doona lite from its -lite sibling.
 native-ui = ["native-api", "dep:brotli", "dep:flate2"]
-# Route the shipped binary's allocations through jemalloc (see main.rs)
-jemalloc = ["dep:tikv-jemallocator"]
-# Enable jemalloc runtime statistics (e.g. `_RJEM_MALLOC_CONF=stats_print:true`)
-jemalloc-stats = ["jemalloc", "tikv-jemallocator/stats"]
+# Compatibility no-op; global allocator lives in `crates/honk-box`.
+jemalloc = []
+# Compatibility no-op; global allocator lives in `crates/honk-box`.
+jemalloc-stats = ["jemalloc"]
 # VLESS / VMess proxy handlers (xtls-rprx-vision flow support)
 rprx = ["honk-outbound/rprx"]
 # Compile optional client DNS syslog auditing.

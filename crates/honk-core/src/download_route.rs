@@ -119,6 +119,10 @@ impl<'a> Detour<'a> {
 pub(crate) struct Decision {
     pub(crate) route: Route,
     pub(crate) group: Option<String>,
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub(crate) outbound_tag: String,
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub(crate) rule_desc: String,
 }
 
 #[cfg_attr(not(feature = "server"), allow(dead_code))]
@@ -312,7 +316,12 @@ impl Outbounds<'_> {
                         anyhow::bail!("{purpose}: detour outbound '{outbound}' not found");
                     }
                     None => {
-                        warn!("Outbound '{}' not found, falling back to direct", outbound);
+                        let is_endpoint = inbound_ctx.is_some()
+                            && (config.endpoints.iter().any(|e| e.name == outbound)
+                                || config.tailscales.iter().any(|t| t.name == outbound));
+                        if !is_endpoint {
+                            warn!("Outbound '{}' not found, falling back to direct", outbound);
+                        }
                         Config::builtin_direct_node()
                     }
                 };
@@ -359,7 +368,12 @@ impl Outbounds<'_> {
             },
             "{purpose} routed"
         );
-        Ok(Decision { route, group })
+        Ok(Decision {
+            route,
+            group,
+            outbound_tag: outbound,
+            rule_desc: rule.unwrap_or_else(|| "Fallback".to_owned()),
+        })
     }
 }
 

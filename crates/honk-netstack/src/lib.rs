@@ -1,4 +1,7 @@
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
+)]
 
 pub mod compat;
 pub use compat::{Attached, CONGESTION_CONTROLLERS, DirectIo, OwnedTcp, SocketObserver, pressure};

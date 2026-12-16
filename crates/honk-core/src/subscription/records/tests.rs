@@ -797,7 +797,7 @@ fn record_imports_shadowsocks_simple_obfs_and_udp_restriction() {
 
     assert!(
         parse_records_subscription(
-            "bad-plugin = ss, 1.2.3.4, 8388, encrypt-method=aes-128-gcm, password=secret, plugin=v2ray-plugin, plugin-opts=tls",
+            "bad-plugin = ss, 1.2.3.4, 8388, encrypt-method=aes-128-gcm, password=secret, plugin=kcptun, plugin-opts=tls",
             None,
         )
         .is_err()

@@ -939,8 +939,8 @@ async fn test_ss_network_tcp_disables_udp_and_rejects_unsupported_plugin() {
     );
 
     let mut unsupported = legacy_node("127.0.0.1:8388".parse().unwrap(), "aes-128-gcm");
-    unsupported.shadowsocks_mut().unwrap().plugin = Some("v2ray-plugin".into());
-    unsupported.shadowsocks_mut().unwrap().plugin_opts = Some("tls".into());
+    unsupported.shadowsocks_mut().unwrap().plugin = Some("kcptun".into());
+    unsupported.shadowsocks_mut().unwrap().plugin_opts = Some("mode=fast".into());
     assert!(
         ShadowsocksHandler::new()
             .dial(&unsupported, TCP_TARGET.parse().unwrap(), None, STEP)
@@ -975,4 +975,201 @@ async fn ss_ws_and_uot_round_trip() {
     proxy.stream.write_all(b"hi").await.unwrap();
     drop(proxy);
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn ss_aes192_and_xchacha20_tcp_and_udp_roundtrip() {
+    use tokio::io::AsyncReadExt;
+    async fn read_ss_chunk(
+        sock: &mut tokio::net::TcpStream,
+        cipher: &AeadCipher,
+        nonce: &mut [u8],
+    ) -> Vec<u8> {
+        let mut len_buf = [0u8; 2 + 16];
+        sock.read_exact(&mut len_buf).await.unwrap();
+        let n = cipher.open_in_place(nonce, &mut len_buf).unwrap();
+        assert_eq!(n, 2);
+        increment_nonce(nonce);
+        let plen = u16::from_be_bytes([len_buf[0], len_buf[1]]) as usize;
+        let mut pay = vec![0u8; plen + 16];
+        sock.read_exact(&mut pay).await.unwrap();
+        let pn = cipher.open_in_place(nonce, &mut pay).unwrap();
+        increment_nonce(nonce);
+        pay.truncate(pn);
+        pay
+    }
+    for method in ["aes-192-gcm", "xchacha20-ietf-poly1305"] {
+        let udp_crypto = LegacyUdpCrypto::new(method, PASSWORD).unwrap();
+        let socks =
+            crate::proxy::addr::encode_address("198.51.100.7:5353".parse().unwrap(), None).unwrap();
+        let sealed = udp_crypto.seal(&socks, b"udp-echo-payload").unwrap();
+        let opened = udp_crypto.open(&sealed).unwrap();
+        assert_eq!(opened.payload(), b"udp-echo-payload");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let method_owned = method.to_owned();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let conf = CipherConf::for_method(&method_owned).unwrap();
+            let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+            let mut c2s_salt = vec![0u8; conf.salt_len];
+            sock.read_exact(&mut c2s_salt).await.unwrap();
+            let mut c2s_subkey = vec![0u8; conf.key_len];
+            hkdf_sha1_derive(&master, &c2s_salt, &mut c2s_subkey);
+            let c2s = AeadCipher::new(&method_owned, &c2s_subkey).unwrap();
+            let mut c2s_nonce = vec![0u8; conf.nonce_len];
+            let target_addr = read_ss_chunk(&mut sock, &c2s, &mut c2s_nonce).await;
+            assert!(!target_addr.is_empty());
+            let first = read_ss_chunk(&mut sock, &c2s, &mut c2s_nonce).await;
+            assert_eq!(&first, b"ping-new-cipher");
+
+            let s2c_salt = vec![0x5Au8; conf.salt_len];
+            let mut s2c_subkey = vec![0u8; conf.key_len];
+            hkdf_sha1_derive(&master, &s2c_salt, &mut s2c_subkey);
+            let s2c = AeadCipher::new(&method_owned, &s2c_subkey).unwrap();
+            let mut s2c_nonce = vec![0u8; conf.nonce_len];
+            sock.write_all(&s2c_salt).await.unwrap();
+            let mut reply = Vec::new();
+            seal_chunks_into(&s2c, &mut s2c_nonce, b"pong-new-cipher", &mut reply).unwrap();
+            sock.write_all(&reply).await.unwrap();
+            sock.shutdown().await.unwrap();
+        });
+
+        let node = legacy_node(addr, method);
+        let mut stream = ShadowsocksHandler::new()
+            .dial(&node, TCP_TARGET.parse().unwrap(), None, STEP)
+            .await
+            .unwrap();
+        stream.stream.write_all(b"ping-new-cipher").await.unwrap();
+        stream.stream.flush().await.unwrap();
+        let mut out = [0u8; 15];
+        stream.stream.read_exact(&mut out).await.unwrap();
+        assert_eq!(&out, b"pong-new-cipher");
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn ss_v2ray_plugin_websocket_with_and_without_mux_roundtrip() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::Message;
+
+    for mux in [0u16, 1u16] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let (mut ws_tx, mut ws_rx) = ws.split();
+            let mut wire = Vec::new();
+            let extract_ss = |raw: &[u8]| -> Option<Vec<u8>> {
+                if mux == 0 {
+                    return (raw.len() >= 101).then(|| raw.to_vec());
+                }
+                let mut cur = raw;
+                let mut out = Vec::new();
+                while cur.len() >= 2 {
+                    let meta_len = u16::from_be_bytes([cur[0], cur[1]]) as usize;
+                    if cur.len() < 2 + meta_len {
+                        return None;
+                    }
+                    let status = cur[4];
+                    let options = cur[5];
+                    cur = &cur[2 + meta_len..];
+                    if (options & 0x01) != 0 {
+                        if cur.len() < 2 {
+                            return None;
+                        }
+                        let data_len = u16::from_be_bytes([cur[0], cur[1]]) as usize;
+                        if cur.len() < 2 + data_len {
+                            return None;
+                        }
+                        out.extend_from_slice(&cur[2..2 + data_len]);
+                        cur = &cur[2 + data_len..];
+                    }
+                    if status == 0x01 {
+                        assert!(!out.is_empty() || cur.len() >= 6);
+                    }
+                }
+                (out.len() >= 101).then_some(out)
+            };
+            let ss_c2s = loop {
+                let Some(Ok(Message::Binary(bin))) = ws_rx.next().await else {
+                    panic!("mux={mux}: ws closed early with {} bytes", wire.len());
+                };
+                wire.extend_from_slice(&bin);
+                if let Some(ss) = extract_ss(&wire) {
+                    break ss;
+                }
+            };
+
+            let conf = CipherConf::for_method("aes-128-gcm").unwrap();
+            let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+            let c2s_salt = &ss_c2s[..conf.salt_len];
+            let mut c2s_subkey = vec![0u8; conf.key_len];
+            hkdf_sha1_derive(&master, c2s_salt, &mut c2s_subkey);
+            let c2s = AeadCipher::new("aes-128-gcm", &c2s_subkey).unwrap();
+            let mut c2s_nonce = vec![0u8; conf.nonce_len];
+            let mut rem = ss_c2s[conf.salt_len..].to_vec();
+            let mut read_enc = |buf: &mut Vec<u8>| {
+                let mut len_part = buf[..2 + 16].to_vec();
+                let n = c2s.open_in_place(&c2s_nonce, &mut len_part).unwrap();
+                assert_eq!(n, 2);
+                increment_nonce(&mut c2s_nonce);
+                let plen = u16::from_be_bytes([len_part[0], len_part[1]]) as usize;
+                let mut pay = buf[2 + 16..2 + 16 + plen + 16].to_vec();
+                let pn = c2s.open_in_place(&c2s_nonce, &mut pay).unwrap();
+                increment_nonce(&mut c2s_nonce);
+                *buf = buf[2 + 16 + plen + 16..].to_vec();
+                pay[..pn].to_vec()
+            };
+            let _target_hdr = read_enc(&mut rem);
+            let msg = read_enc(&mut rem);
+            assert_eq!(&msg, b"v2ray-ping");
+
+            let s2c_salt = vec![0x33u8; conf.salt_len];
+            let mut s2c_subkey = vec![0u8; conf.key_len];
+            hkdf_sha1_derive(&master, &s2c_salt, &mut s2c_subkey);
+            let s2c = AeadCipher::new("aes-128-gcm", &s2c_subkey).unwrap();
+            let mut s2c_nonce = vec![0u8; conf.nonce_len];
+            let mut ss_reply = s2c_salt;
+            seal_chunks_append(&s2c, &mut s2c_nonce, b"v2ray-pong", &mut ss_reply).unwrap();
+
+            let out_bytes = if mux > 0 {
+                let mut m = vec![0x00, 0x04, 0x00, 0x01, 0x02, 0x01];
+                m.extend_from_slice(&(ss_reply.len() as u16).to_be_bytes());
+                m.extend_from_slice(&ss_reply);
+                m.extend_from_slice(&[0x00, 0x04, 0x00, 0x01, 0x03, 0x00]); // STATUS_END
+                m
+            } else {
+                ss_reply
+            };
+            ws_tx.send(Message::Binary(out_bytes.into())).await.unwrap();
+            let _ = ws_tx.send(Message::Close(None)).await;
+        });
+
+        let mut node = legacy_node(addr, "aes-128-gcm");
+        let ss = node.shadowsocks_mut().unwrap();
+        ss.plugin = Some("v2ray-plugin".into());
+        ss.plugin_opts = Some(format!("mode=websocket;host=cdn.test;path=/ssws;mux={mux}"));
+        node.id = node.derive_id();
+
+        let mut proxy = ShadowsocksHandler::new()
+            .dial(&node, TCP_TARGET.parse().unwrap(), None, STEP)
+            .await
+            .unwrap();
+        proxy.stream.write_all(b"v2ray-ping").await.unwrap();
+        proxy.stream.flush().await.unwrap();
+        let mut out = [0u8; 10];
+        proxy
+            .stream
+            .read_exact(&mut out)
+            .await
+            .unwrap_or_else(|e| panic!("mux={mux} read failed: {e:?}"));
+        assert_eq!(&out, b"v2ray-pong");
+        server.await.unwrap();
+    }
 }

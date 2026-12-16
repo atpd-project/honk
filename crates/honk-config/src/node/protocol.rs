@@ -685,11 +685,38 @@ pub struct ShadowTlsPluginConfig {
     pub host: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2RayPluginMode {
+    Websocket,
+    Quic,
+}
+
+impl V2RayPluginMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Websocket => "websocket",
+            Self::Quic => "quic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V2RayPluginConfig {
+    pub mode: V2RayPluginMode,
+    pub host: Option<String>,
+    pub path: Option<String>,
+    pub tls: bool,
+    pub mux: u16,
+    pub cert_path: Option<String>,
+    pub cert_raw: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShadowsocksPlugin {
     None,
     SimpleObfs(SimpleObfsConfig),
     ShadowTls(ShadowTlsPluginConfig),
+    V2Ray(V2RayPluginConfig),
     Unsupported,
 }
 
@@ -884,6 +911,108 @@ impl ShadowsocksConfig {
                 host,
             }));
         }
+        if plugin_lower == "v2ray-plugin" {
+            let mut mode: Option<V2RayPluginMode> = None;
+            let mut host: Option<String> = None;
+            let mut path: Option<String> = None;
+            let mut tls = false;
+            let mut mux: Option<u16> = None;
+            let mut cert_path: Option<String> = None;
+            let mut cert_raw: Option<String> = None;
+            if let Some(opts) = opts {
+                for part in opts
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                {
+                    let Some((key, value)) = part.split_once('=') else {
+                        match part.to_ascii_lowercase().as_str() {
+                            "tls" => tls = true,
+                            "fast-open" | "server" => {}
+                            _ => {
+                                return Err(
+                                    "shadowsocks: invalid v2ray-plugin option; expected key=value or tls",
+                                );
+                            }
+                        }
+                        continue;
+                    };
+                    let value = value.trim();
+                    match key.trim().to_ascii_lowercase().as_str() {
+                        "mode" => {
+                            let parsed = match value.to_ascii_lowercase().as_str() {
+                                "websocket" | "ws" => V2RayPluginMode::Websocket,
+                                "quic" => V2RayPluginMode::Quic,
+                                _ => {
+                                    return Err(
+                                        "shadowsocks: v2ray-plugin mode must be websocket or quic",
+                                    );
+                                }
+                            };
+                            if mode.is_some_and(|existing| existing != parsed) {
+                                return Err("shadowsocks: conflicting v2ray-plugin modes");
+                            }
+                            mode = Some(parsed);
+                        }
+                        "host" => {
+                            if !value.is_empty() {
+                                if !is_valid_obfs_host(value) {
+                                    return Err("shadowsocks: invalid v2ray-plugin host");
+                                }
+                                if host.as_deref().is_some_and(|existing| existing != value) {
+                                    return Err("shadowsocks: conflicting v2ray-plugin hosts");
+                                }
+                                host = Some(value.to_string());
+                            }
+                        }
+                        "path" => {
+                            if !value.is_empty() {
+                                if path.as_deref().is_some_and(|existing| existing != value) {
+                                    return Err("shadowsocks: conflicting v2ray-plugin paths");
+                                }
+                                path = Some(value.to_string());
+                            }
+                        }
+                        "tls" => {
+                            tls = crate::options::vocab::verification_text(value)
+                                .map_err(|_| "shadowsocks: invalid v2ray-plugin tls boolean")?;
+                        }
+                        "mux" => {
+                            let parsed = value
+                                .parse::<u16>()
+                                .map_err(|_| "shadowsocks: invalid v2ray-plugin mux value")?;
+                            mux = Some(parsed);
+                        }
+                        "cert" => {
+                            if !value.is_empty() {
+                                cert_path = Some(value.to_string());
+                            }
+                        }
+                        "certraw" => {
+                            if !value.is_empty() {
+                                cert_raw = Some(value.to_string());
+                            }
+                        }
+                        "loglevel" | "fast-open" | "server" => {}
+                        _ => return Err("shadowsocks: unsupported v2ray-plugin option"),
+                    }
+                }
+            }
+            let mode = mode.unwrap_or(V2RayPluginMode::Websocket);
+            let mux = mux.unwrap_or(match mode {
+                V2RayPluginMode::Websocket => 1,
+                V2RayPluginMode::Quic => 0,
+            });
+            return Ok(ShadowsocksPlugin::V2Ray(V2RayPluginConfig {
+                mode,
+                host,
+                path,
+                tls,
+                mux,
+                cert_path,
+                cert_raw,
+            }));
+        }
         if !matches!(plugin_lower.as_str(), "obfs" | "obfs-local" | "simple-obfs") {
             return Ok(ShadowsocksPlugin::Unsupported);
         }
@@ -940,6 +1069,7 @@ impl ShadowsocksConfig {
             ShadowsocksPlugin::SimpleObfs(config) => Ok(Some(config)),
             ShadowsocksPlugin::None
             | ShadowsocksPlugin::ShadowTls(_)
+            | ShadowsocksPlugin::V2Ray(_)
             | ShadowsocksPlugin::Unsupported => Ok(None),
         }
     }
@@ -949,6 +1079,17 @@ impl ShadowsocksConfig {
             ShadowsocksPlugin::ShadowTls(config) => Ok(Some(config)),
             ShadowsocksPlugin::None
             | ShadowsocksPlugin::SimpleObfs(_)
+            | ShadowsocksPlugin::V2Ray(_)
+            | ShadowsocksPlugin::Unsupported => Ok(None),
+        }
+    }
+
+    pub fn v2ray_plugin(&self) -> Result<Option<V2RayPluginConfig>, &'static str> {
+        match self.resolve_plugin()? {
+            ShadowsocksPlugin::V2Ray(config) => Ok(Some(config)),
+            ShadowsocksPlugin::None
+            | ShadowsocksPlugin::SimpleObfs(_)
+            | ShadowsocksPlugin::ShadowTls(_)
             | ShadowsocksPlugin::Unsupported => Ok(None),
         }
     }

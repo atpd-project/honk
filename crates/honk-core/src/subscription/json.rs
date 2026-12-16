@@ -181,7 +181,8 @@ pub(super) fn validate_ss_plugin(config: &ShadowsocksConfig) -> Result<(), &'sta
     match config.resolve_plugin()? {
         ShadowsocksPlugin::None
         | ShadowsocksPlugin::SimpleObfs(_)
-        | ShadowsocksPlugin::ShadowTls(_) => Ok(()),
+        | ShadowsocksPlugin::ShadowTls(_)
+        | ShadowsocksPlugin::V2Ray(_) => Ok(()),
         ShadowsocksPlugin::Unsupported => Err("proxy plugins are unsupported"),
     }
 }

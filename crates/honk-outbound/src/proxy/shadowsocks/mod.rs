@@ -27,6 +27,7 @@
 
 mod aead2022;
 mod stream;
+mod v2ray_plugin;
 
 use async_trait::async_trait;
 use hkdf::Hkdf;
@@ -74,33 +75,31 @@ pub(crate) struct CipherConf {
 
 impl CipherConf {
     pub(crate) fn for_method(method: &str) -> anyhow::Result<Self> {
-        let key_len = match method.to_lowercase().as_str() {
-            "aes-128-gcm" | "2022-blake3-aes-128-gcm" => 16,
+        let (key_len, salt_len, nonce_len) = match method.to_lowercase().as_str() {
+            "aes-128-gcm" | "2022-blake3-aes-128-gcm" => (16, 16, 12),
+            "aes-192-gcm" => (24, 24, 12),
             "aes-256-gcm"
             | "chacha20-ietf-poly1305"
             | "chacha20-poly1305"
             | "2022-blake3-aes-256-gcm"
-            | "2022-blake3-chacha20-poly1305" => 32,
+            | "2022-blake3-chacha20-poly1305" => (32, 32, 12),
+            "xchacha20-ietf-poly1305" | "xchacha20-poly1305" => (32, 32, 24),
             _ => anyhow::bail!("unsupported Shadowsocks cipher: {}", method),
         };
         Ok(Self {
             key_len,
-            salt_len: key_len,
-            nonce_len: 12,
+            salt_len,
+            nonce_len,
             tag_len: 16,
         })
     }
 }
 
-/// Owned AEAD cipher enum so we can avoid trait-object gymnastics.
-///
-/// AES-GCM and ChaCha20-Poly1305 go through **BoringSSL** (`AeadCtx`):
-/// RustCrypto's `aes-gcm` measured 0.4–0.5 GB/s on AES-NI hardware vs
-/// BoringSSL's 3.3–6.7 GB/s (benches/ss_aead.rs) — a 7–18× gap that made
-/// SS2022 single-core-bound. Only XChaCha20-Poly1305 (no BoringSSL
-/// equivalent) stays on RustCrypto.
+type Aes192GcmInner = aes_gcm::AesGcm<aes::Aes192, aes_gcm::aead::consts::U12>;
+
 pub(crate) enum AeadCipher {
     Aes128Gcm(boring::aead::AeadCtx),
+    Aes192Gcm(Box<Aes192GcmInner>),
     Aes256Gcm(boring::aead::AeadCtx),
     ChaCha20Poly1305(boring::aead::AeadCtx),
     XChaCha20Poly1305(Box<chacha20poly1305::XChaCha20Poly1305>),
@@ -111,13 +110,48 @@ fn aead_err(_: boring::error::ErrorStack) -> aes_gcm::aead::Error {
     aes_gcm::aead::Error
 }
 
+fn rustcrypto_seal_with_aad_into<C: aes_gcm::aead::AeadInOut>(
+    cipher: &C,
+    nonce: &[u8],
+    plaintext: &[u8],
+    aad: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), aes_gcm::aead::Error> {
+    out.extend_from_slice(plaintext);
+    let start = out.len() - plaintext.len();
+    let nonce: &aes_gcm::aead::Nonce<C> = nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
+    let tag = cipher.encrypt_inout_detached(
+        nonce,
+        aad,
+        aes_gcm::aead::inout::InOutBuf::from(&mut out[start..]),
+    )?;
+    out.extend_from_slice(&tag);
+    Ok(())
+}
+
+fn rustcrypto_open_with_aad_in_place<C: aes_gcm::aead::AeadInOut>(
+    cipher: &C,
+    nonce: &[u8],
+    ct: &mut [u8],
+    tag: &[u8],
+    aad: &[u8],
+) -> Result<(), aes_gcm::aead::Error> {
+    let nonce: &aes_gcm::aead::Nonce<C> = nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
+    let tag: &aes_gcm::aead::Tag<C> = tag.try_into().map_err(|_| aes_gcm::aead::Error)?;
+    cipher.decrypt_inout_detached(nonce, aad, aes_gcm::aead::inout::InOutBuf::from(ct), tag)
+}
+
 impl AeadCipher {
     pub(crate) fn new(method: &str, key: &[u8]) -> anyhow::Result<Self> {
+        use aes_gcm::aead::KeyInit as _;
         use boring::aead::Algorithm;
         match method.to_lowercase().as_str() {
             "aes-128-gcm" | "2022-blake3-aes-128-gcm" => Ok(AeadCipher::Aes128Gcm(
                 boring::aead::AeadCtx::new_default_tag(&Algorithm::aes_128_gcm(), key)?,
             )),
+            "aes-192-gcm" => Ok(AeadCipher::Aes192Gcm(Box::new(
+                Aes192GcmInner::new_from_slice(key)?,
+            ))),
             "aes-256-gcm" | "2022-blake3-aes-256-gcm" => Ok(AeadCipher::Aes256Gcm(
                 boring::aead::AeadCtx::new_default_tag(&Algorithm::aes_256_gcm(), key)?,
             )),
@@ -126,6 +160,7 @@ impl AeadCipher {
                     boring::aead::AeadCtx::new_default_tag(&Algorithm::chacha20_poly1305(), key)?,
                 ))
             }
+            "xchacha20-ietf-poly1305" | "xchacha20-poly1305" => Self::new_xchacha20(key),
             _ => anyhow::bail!("unsupported Shadowsocks cipher: {}", method),
         }
     }
@@ -165,6 +200,11 @@ impl AeadCipher {
                 self.seal_into(nonce, plaintext, &mut out)?;
                 Ok(out)
             }
+            AeadCipher::Aes192Gcm(c) => {
+                let nonce: &aes_gcm::aead::Nonce<Aes192GcmInner> =
+                    nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
+                c.encrypt(nonce, plaintext)
+            }
             AeadCipher::XChaCha20Poly1305(c) => {
                 let nonce: &chacha20poly1305::XNonce =
                     nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
@@ -187,6 +227,11 @@ impl AeadCipher {
                 let n = self.open_in_place(nonce, &mut buf)?;
                 buf.truncate(n);
                 Ok(buf)
+            }
+            AeadCipher::Aes192Gcm(c) => {
+                let nonce: &aes_gcm::aead::Nonce<Aes192GcmInner> =
+                    nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
+                c.decrypt(nonce, ciphertext)
             }
             AeadCipher::XChaCha20Poly1305(c) => {
                 let nonce: &chacha20poly1305::XNonce =
@@ -218,19 +263,11 @@ impl AeadCipher {
             AeadCipher::Aes128Gcm(c)
             | AeadCipher::Aes256Gcm(c)
             | AeadCipher::ChaCha20Poly1305(c) => boring_seal_into(c, nonce, plaintext, aad, out),
+            AeadCipher::Aes192Gcm(c) => {
+                rustcrypto_seal_with_aad_into(c.as_ref(), nonce, plaintext, aad, out)
+            }
             AeadCipher::XChaCha20Poly1305(c) => {
-                use aes_gcm::aead::AeadInOut;
-                out.extend_from_slice(plaintext);
-                let start = out.len() - plaintext.len();
-                let nonce: &chacha20poly1305::XNonce =
-                    nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
-                let tag = c.encrypt_inout_detached(
-                    nonce,
-                    aad,
-                    aes_gcm::aead::inout::InOutBuf::from(&mut out[start..]),
-                )?;
-                out.extend_from_slice(&tag);
-                Ok(())
+                rustcrypto_seal_with_aad_into(c.as_ref(), nonce, plaintext, aad, out)
             }
         }
     }
@@ -262,21 +299,53 @@ impl AeadCipher {
             | AeadCipher::ChaCha20Poly1305(c) => {
                 c.open_in_place(nonce, ct, tag, aad).map_err(aead_err)?;
             }
+            AeadCipher::Aes192Gcm(c) => {
+                rustcrypto_open_with_aad_in_place(c.as_ref(), nonce, ct, tag, aad)?;
+            }
             AeadCipher::XChaCha20Poly1305(c) => {
-                use aes_gcm::aead::AeadInOut;
-                let nonce: &chacha20poly1305::XNonce =
-                    nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
-                let tag: &chacha20poly1305::aead::Tag<chacha20poly1305::XChaCha20Poly1305> =
-                    (&*tag).try_into().map_err(|_| aes_gcm::aead::Error)?;
-                c.decrypt_inout_detached(
-                    nonce,
-                    aad,
-                    aes_gcm::aead::inout::InOutBuf::from(&mut *ct),
-                    tag,
-                )?;
+                rustcrypto_open_with_aad_in_place(c.as_ref(), nonce, ct, tag, aad)?;
             }
         }
         Ok(buf.len() - tag_len)
+    }
+
+    fn seal_in_place(
+        &self,
+        nonce: &[u8],
+        plaintext_in_out: &mut [u8],
+        tag_out: &mut [u8],
+    ) -> Result<(), aes_gcm::aead::Error> {
+        use aes_gcm::aead::AeadInOut;
+        match self {
+            AeadCipher::Aes128Gcm(c)
+            | AeadCipher::Aes256Gcm(c)
+            | AeadCipher::ChaCha20Poly1305(c) => c
+                .seal_in_place(nonce, plaintext_in_out, tag_out, b"")
+                .map(|_| ())
+                .map_err(aead_err),
+            AeadCipher::Aes192Gcm(c) => {
+                let nonce: &aes_gcm::aead::Nonce<Aes192GcmInner> =
+                    nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
+                let tag = c.encrypt_inout_detached(
+                    nonce,
+                    b"",
+                    aes_gcm::aead::inout::InOutBuf::from(plaintext_in_out),
+                )?;
+                tag_out.copy_from_slice(&tag);
+                Ok(())
+            }
+            AeadCipher::XChaCha20Poly1305(c) => {
+                let nonce: &chacha20poly1305::XNonce =
+                    nonce.try_into().map_err(|_| aes_gcm::aead::Error)?;
+                let tag = c.encrypt_inout_detached(
+                    nonce,
+                    b"",
+                    aes_gcm::aead::inout::InOutBuf::from(plaintext_in_out),
+                )?;
+                tag_out.copy_from_slice(&tag);
+                Ok(())
+            }
+        }
     }
 
     fn tag_len(&self) -> usize {
@@ -334,6 +403,7 @@ impl fmt::Debug for AeadCipher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AeadCipher::Aes128Gcm(_) => f.write_str("Aes128Gcm"),
+            AeadCipher::Aes192Gcm(_) => f.write_str("Aes192Gcm"),
             AeadCipher::Aes256Gcm(_) => f.write_str("Aes256Gcm"),
             AeadCipher::ChaCha20Poly1305(_) => f.write_str("ChaCha20Poly1305"),
             AeadCipher::XChaCha20Poly1305(_) => f.write_str("XChaCha20Poly1305"),
@@ -460,6 +530,21 @@ impl ShadowsocksHandler {
         let config = node.shadowsocks().unwrap();
         Self::validate_dial_config(config)?;
         let handler = ShadowsocksHandler::new();
+        if let Ok(ShadowsocksPlugin::V2Ray(v2ray)) = config.resolve_plugin()
+            && v2ray.mode == honk_config::node::V2RayPluginMode::Quic
+        {
+            anyhow::ensure!(
+                tcp.is_none(),
+                "Shadowsocks v2ray-plugin mode=quic cannot reuse a supplied TCP stream"
+            );
+            let method = config.encryption.as_deref().unwrap_or("aes-128-gcm");
+            let password = config.password.as_deref().unwrap_or("");
+            let header = addr::encode_address(target, target_domain)?;
+            let wrapped = v2ray_plugin::dial_quic_stream(node, &v2ray, connect_timeout).await?;
+            return handler
+                .start_relay(method, password, wrapped, header, target, target_domain)
+                .await;
+        }
         if Self::uses_transport_wrap(node) {
             let (carrier, preparation) =
                 super::transport::prepare_transport(node, runtime, tcp, connect_timeout).await?;
@@ -645,6 +730,17 @@ impl ShadowsocksHandler {
                     Box::new(server),
                     host,
                     &shadow_tls.password,
+                    connect_timeout,
+                )
+                .await?;
+                self.start_relay(method, password, wrapped, header, target, target_domain)
+                    .await
+            }
+            ShadowsocksPlugin::V2Ray(v2ray) => {
+                let wrapped = v2ray_plugin::wrap_websocket_stream(
+                    node,
+                    Box::new(server),
+                    &v2ray,
                     connect_timeout,
                 )
                 .await?;
@@ -1429,48 +1525,19 @@ pub(crate) fn increment_nonce(nonce: &mut [u8]) {
     }
 }
 
-#[derive(Clone, Copy)]
-enum LegacyCipherKind {
-    Aes128Gcm,
-    Aes256Gcm,
-    ChaCha20Poly1305,
-}
-
-impl LegacyCipherKind {
-    fn from_method(method: &str) -> anyhow::Result<Self> {
-        match method.to_lowercase().as_str() {
-            "aes-128-gcm" => Ok(Self::Aes128Gcm),
-            "aes-256-gcm" => Ok(Self::Aes256Gcm),
-            "chacha20-ietf-poly1305" | "chacha20-poly1305" => Ok(Self::ChaCha20Poly1305),
-            _ => anyhow::bail!("unsupported Shadowsocks cipher: {}", method),
-        }
-    }
-
-    fn new_ctx(self, key: &[u8]) -> anyhow::Result<boring::aead::AeadCtx> {
-        use boring::aead::Algorithm;
-        let algorithm = match self {
-            Self::Aes128Gcm => Algorithm::aes_128_gcm(),
-            Self::Aes256Gcm => Algorithm::aes_256_gcm(),
-            Self::ChaCha20Poly1305 => Algorithm::chacha20_poly1305(),
-        };
-        Ok(boring::aead::AeadCtx::new_default_tag(&algorithm, key)?)
-    }
-}
-
 /// Legacy AEAD UDP encapsulation: `salt | AEAD(subkey)(addr | payload)`
 /// with a fresh random salt and an all-zero nonce per datagram.
 pub(crate) struct LegacyUdpCrypto {
-    kind: LegacyCipherKind,
+    method: String,
     master_key: Vec<u8>,
     conf: CipherConf,
 }
 
 impl LegacyUdpCrypto {
     pub(crate) fn new(method: &str, password: &str) -> anyhow::Result<Self> {
-        let kind = LegacyCipherKind::from_method(method)?;
         let conf = CipherConf::for_method(method)?;
         Ok(Self {
-            kind,
+            method: method.to_owned(),
             master_key: ShadowsocksHandler::master_key(password, conf.key_len),
             conf,
         })
@@ -1496,15 +1563,16 @@ impl LegacyUdpCrypto {
         let subkey = &mut subkey[..self.conf.key_len];
         hkdf_sha1_derive(&self.master_key, salt, subkey);
 
-        let ctx = self.kind.new_ctx(subkey)?;
+        let cipher = AeadCipher::new(&self.method, subkey)?;
         out.extend_from_slice(salt);
         out.extend_from_slice(socks);
         out.extend_from_slice(payload);
         out.resize(start + salt_len + body_len + tag_len, 0);
 
         let (body, tag) = out[start + salt_len..].split_at_mut(body_len);
-        const ZERO_NONCE: [u8; 12] = [0u8; 12];
-        ctx.seal_in_place(&ZERO_NONCE[..self.conf.nonce_len], body, tag, b"")
+        const ZERO_NONCE: [u8; 24] = [0u8; 24];
+        cipher
+            .seal_in_place(&ZERO_NONCE[..self.conf.nonce_len], body, tag)
             .map_err(|e| anyhow::anyhow!("seal UDP packet failed: {:?}", e))?;
         Ok(())
     }
@@ -1527,12 +1595,10 @@ impl LegacyUdpCrypto {
         let subkey = &mut subkey[..self.conf.key_len];
         hkdf_sha1_derive(&self.master_key, salt, subkey);
 
-        let ctx = self.kind.new_ctx(subkey)?;
+        let cipher = AeadCipher::new(&self.method, subkey)?;
         let mut body = ciphertext.to_vec();
-        let ct_len = body.len() - self.conf.tag_len;
-        let (ct, tag) = body.split_at_mut(ct_len);
-        let nonce = [0u8; 12];
-        ctx.open_in_place(&nonce[..self.conf.nonce_len], ct, tag, b"")
+        let ct_len = cipher
+            .open_in_place(&[0u8; 24][..self.conf.nonce_len], &mut body)
             .map_err(|e| anyhow::anyhow!("open UDP packet failed: {:?}", e))?;
         body.truncate(ct_len);
         UdpDatagram::new(body, 0)

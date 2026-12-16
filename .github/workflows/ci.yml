@@ -4,9 +4,12 @@ on:
   push:
     branches: [main, dev, testing]
     paths-ignore:
+      - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
       - "ci/stress-compare.py"
       - "ci/unified-e2e-stress.py"
       - "ci/windows-e2e-smoke.py"
+      - "ci/linux-tun-e2e.py"
+      - "ci/windows-tun-e2e.py"
       - "ci/nfqueue-bench.py"
       - "ci/build-android.sh"
       - "ci/test-android-*"
@@ -16,6 +19,7 @@ on:
       - ".github/ci/test-android-*"
       - ".github/workflows/bench-*.yml"
       - ".github/workflows/build.yml"
+      - ".github/workflows/e2e.yml"
       - ".github/workflows/release.yml"
       - ".github/workflows/stress-compare.yml"
       - ".github/workflows/nfqueue-bench.yml"
@@ -27,9 +31,12 @@ on:
     branches: [main, dev, testing, android]
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
+      - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
       - "ci/stress-compare.py"
       - "ci/unified-e2e-stress.py"
       - "ci/windows-e2e-smoke.py"
+      - "ci/linux-tun-e2e.py"
+      - "ci/windows-tun-e2e.py"
       - "ci/nfqueue-bench.py"
       - "ci/build-android.sh"
       - "ci/test-android-*"
@@ -39,6 +46,7 @@ on:
       - ".github/ci/test-android-*"
       - ".github/workflows/bench-*.yml"
       - ".github/workflows/build.yml"
+      - ".github/workflows/e2e.yml"
       - ".github/workflows/release.yml"
       - ".github/workflows/stress-compare.yml"
       - ".github/workflows/nfqueue-bench.yml"
@@ -102,13 +110,13 @@ jobs:
               - 'Cargo.lock'
               - 'config.json'
               - 'config.min.json'
-              - 'ci/**'
-              - '!ci/stress-compare.py'
-              - '!ci/unified-e2e-stress.py'
-              - '!ci/nfqueue-bench.py'
-              - '!ci/build-android.sh'
-              - '!ci/test-android-*'
-              - '!ci/android-ebpf-*'
+              - 'ci/dns-smoke.py'
+              - 'ci/dns-ci.sh'
+              - 'ci/outbound-ci.sh'
+              - 'ci/clash-ci.sh'
+              - 'ci/run-exact-ignored-tests.sh'
+              - 'ci/verifier-log-shim.c'
+              - 'ci/android-ndk-toolchain.cmake'
               - '.github/ci/pins.env'
               - '.github/workflows/ci.yml'
               - 'Justfile'

@@ -638,7 +638,7 @@ pub(in crate::proxy) const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 /// every QUIC datagram and silently swallows the ones it wins — the
 /// longest-waiting reader wins, which deterministically eats the first
 /// datagram after connect.
-pub(super) fn client_preface() -> Vec<u8> {
+pub(in crate::proxy) fn client_preface() -> Vec<u8> {
     let mut payload = Vec::new();
     for (id, value) in [
         (H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, 0),

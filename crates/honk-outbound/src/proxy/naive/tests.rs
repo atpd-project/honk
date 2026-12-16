@@ -331,7 +331,7 @@ async fn naive_padding_empty_write_and_runtime_reaps_unretained_idle() {
     node.id = node.derive_id();
     let rt = NaiveRuntime::from_node(&node);
     let session = establish_h2_session(Box::new(a)).await.unwrap();
-    rt.insert(session);
+    rt.insert(NaivePoolEntry::H2(session));
     assert_eq!(rt.live_session_count(), 1);
     rt.set_warm_retained(true);
     assert_eq!(rt.reap_unretained_idle(), 0);
@@ -470,5 +470,91 @@ async fn naive_uot_v2_round_trips_and_fails_closed_when_disabled() {
     }
     drop(runtime);
     drop(owner);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn naive_quic_h3_connect_and_padding_roundtrip() {
+    use crate::proxy::http::H3ConnectStream;
+    use crate::proxy::hysteria2::h3::{
+        H3_FRAME_SETTINGS, H3_STREAM_CONTROL, h3_headers_frame, qpack_decode_field_section,
+        qpack_encode_request_fields,
+    };
+    use crate::proxy::hysteria2::wire::{read_varint_stream, write_varint};
+
+    let (endpoint, addr) = crate::quic::testutil::server_endpoint(&[b"h3"], false).unwrap();
+    let server = tokio::spawn(async move {
+        let conn = endpoint.accept().await.unwrap().await.unwrap();
+        let mut ctrl = conn.open_uni().await.unwrap();
+        let mut settings = Vec::new();
+        write_varint(&mut settings, H3_STREAM_CONTROL);
+        write_varint(&mut settings, H3_FRAME_SETTINGS);
+        write_varint(&mut settings, 0);
+        ctrl.write_all(&settings).await.unwrap();
+
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        assert_eq!(read_varint_stream(&mut recv).await.unwrap(), 0x01);
+        let len = read_varint_stream(&mut recv).await.unwrap();
+        let mut raw = vec![0u8; len as usize];
+        recv.read_exact(&mut raw).await.unwrap();
+        let fields = qpack_decode_field_section(&raw).unwrap();
+        assert!(fields.iter().any(|(k, v)| k == ":method" && v == "CONNECT"));
+        assert!(
+            fields
+                .iter()
+                .any(|(k, v)| k == "proxy-authorization" && v.starts_with("Basic "))
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|(k, v)| k == "padding-type-request" && v == "1, 0")
+        );
+
+        let resp_sec = qpack_encode_request_fields(&[
+            (":status", "200"),
+            ("padding-type-reply", "1"),
+            ("padding", "padded"),
+        ]);
+        send.write_all(&h3_headers_frame(&resp_sec)).await.unwrap();
+
+        let h3_stream = H3ConnectStream::new(send, recv, None);
+        let mut padded = NaivePaddingStream::new(h3_stream, PaddingType::Variant1);
+        let mut buf = [0u8; 10];
+        padded.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"quic-hello");
+        padded.write_all(b"quic-reply").await.unwrap();
+        padded.flush().await.unwrap();
+        padded.shutdown().await.unwrap();
+        drop(ctrl);
+        conn.closed().await;
+    });
+
+    let node = naive_node(
+        addr.port(),
+        NaiveConfig {
+            username: Some("alice".into()),
+            password: Some("secret".into()),
+            quic: true,
+            quic_congestion_control: Some("bbr".into()),
+            tls: TlsOptions {
+                enabled: true,
+                sni: Some("localhost".into()),
+                skip_cert_verify: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
+    let mut stream = NaiveProxyHandler::new()
+        .dial(&node, target, Some("quic.test"), Duration::from_secs(5))
+        .await
+        .unwrap();
+    stream.stream.write_all(b"quic-hello").await.unwrap();
+    stream.stream.flush().await.unwrap();
+    let mut out = [0u8; 10];
+    stream.stream.read_exact(&mut out).await.unwrap();
+    assert_eq!(&out, b"quic-reply");
+    drop(stream);
     server.await.unwrap();
 }

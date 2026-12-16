@@ -73,8 +73,8 @@ pub(crate) async fn wrap_transport(
             _owner: owner,
         }));
     }
-    let stream = maybe_tls_wrap(node, tcp, connect_timeout).await?;
-    wrap_after_tls(node, stream).await
+    let (stream, alpn) = maybe_tls_wrap_with_alpn(node, tcp, connect_timeout).await?;
+    wrap_after_tls_with_alpn(node, stream, alpn.as_deref()).await
 }
 
 /// Reuse the node-owned physical H2 pool, not a pool of logical protocol streams.
@@ -114,9 +114,9 @@ pub(crate) async fn prepare_transport_runtime(
         let (stream, preparation) = xhttp.prepare(runtime, tcp, connect_timeout).await?;
         return Ok((stream, TransportPreparation(Some(preparation))));
     }
-    let stream = maybe_tls_wrap(&runtime.node, tcp, connect_timeout).await?;
+    let (stream, alpn) = maybe_tls_wrap_with_alpn(&runtime.node, tcp, connect_timeout).await?;
     Ok((
-        wrap_after_tls(&runtime.node, stream).await?,
+        wrap_after_tls_with_alpn(&runtime.node, stream, alpn.as_deref()).await?,
         TransportPreparation::none(),
     ))
 }
@@ -125,6 +125,14 @@ pub(crate) async fn wrap_after_tls(
     node: &Node,
     stream: Box<dyn AsyncReadWrite>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    wrap_after_tls_with_alpn(node, stream, None).await
+}
+
+pub(crate) async fn wrap_after_tls_with_alpn(
+    node: &Node,
+    stream: Box<dyn AsyncReadWrite>,
+    alpn: Option<&[u8]>,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     match node.transport().unwrap().transport.as_str() {
         "" | "tcp" | "quic" => Ok(stream), // raw TCP/TLS or QUIC stream already established
         #[cfg(feature = "rprx")]
@@ -132,12 +140,13 @@ pub(crate) async fn wrap_after_tls(
             wrap_ws(node, ws_close_wire::WsCloseWire::new(stream), false).await
         }
         "ws" => wrap_ws(node, stream, false).await,
+        "http" => wrap_http(node, stream, alpn).await,
         "httpupgrade" => wrap_httpupgrade(node, stream).await,
         "grpc" => wrap_grpc(node, stream).await,
         // Unknown transport must not silently degrade to raw TCP — a
         // mistyped transport means a different protocol than intended.
         other => anyhow::bail!(
-            "node '{}': unsupported transport '{}' (expected tcp/ws/httpupgrade/grpc; xhttp requires its runtime)",
+            "node '{}': unsupported transport '{}' (expected tcp/ws/http/httpupgrade/grpc; xhttp requires its runtime)",
             node.name,
             other
         ),
@@ -974,6 +983,98 @@ async fn wrap_httpupgrade(
         "HTTPUpgrade response missing Upgrade: websocket / Connection: Upgrade"
     );
 
+    Ok(Box::new(PrependStream {
+        head: head.trailing,
+        inner: stream,
+    }))
+}
+
+/// Upgrade an already-connected TCP/TLS stream via V2Ray HTTP/1.1 or HTTP/2 stream transport.
+async fn wrap_http(
+    node: &Node,
+    mut stream: Box<dyn AsyncReadWrite>,
+    alpn: Option<&[u8]>,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    use tokio::io::AsyncWriteExt;
+
+    let transport = node.transport().unwrap();
+    let method = transport.http_method.as_deref().unwrap_or("PUT");
+    let raw_path = transport.ws_path.as_deref().unwrap_or("/");
+    let slash = if raw_path.starts_with('/') { "" } else { "/" };
+    let target = format!("{slash}{raw_path}");
+    let encoded_target = encode_uri_path(&target).to_string();
+    let default_host = bracket_ipv6_host(node.host(), false);
+    let authority = transport
+        .ws_host
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map_or(default_host, |name| bracket_ipv6_host(name, false));
+
+    let tls_enabled = node.tls().is_some_and(|t| t.enabled);
+    let use_h2 = alpn == Some(b"h2")
+        || (alpn.is_none()
+            && node
+                .tls()
+                .is_some_and(|t| t.enabled && t.alpn.iter().any(|a| a == "h2")));
+
+    if use_h2 {
+        let (tracked, flush_state) = super::http::H2FlushTrackIo::new(stream);
+        let (mut client, connection) = h2::client::handshake(tracked).await?;
+        let flush_driver = Arc::clone(&flush_state);
+        let driver = crate::runtime::spawn_owned(async move {
+            let _guard = super::http::H2FlushDriverGuard(flush_driver);
+            let _ = connection.await;
+        })
+        .ok_or_else(|| anyhow::anyhow!("HTTP transport H2 driver task owner is closed"))?;
+        let mut abort_guard = super::http::AbortOnDrop(Some(driver));
+        futures_util::future::poll_fn(|cx| client.poll_ready(cx)).await?;
+
+        let scheme = if tls_enabled { "https" } else { "http" };
+        let uri = format!("{scheme}://{authority}{encoded_target}");
+        let mut builder = http::Request::builder()
+            .method(method)
+            .version(http::Version::HTTP_2)
+            .uri(uri.as_str());
+        for (name, value) in &transport.ws_headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        let req = builder.body(()).map_err(anyhow::Error::from)?;
+        let (resp_fut, send) = client.send_request(req, false)?;
+        let resp = resp_fut.await?;
+        anyhow::ensure!(
+            resp.status().is_success(),
+            "HTTP/2 transport rejected with status {}",
+            resp.status().as_u16()
+        );
+        return Ok(Box::new(super::http::H2ConnectStream::new(
+            send,
+            resp.into_body(),
+            Some(flush_state),
+            abort_guard.0.take(),
+        )));
+    }
+
+    let mut req = format!("{method} {encoded_target} HTTP/1.1\r\nHost: {authority}\r\n");
+    for (name, value) in &transport.ws_headers {
+        anyhow::ensure!(
+            !name.contains(['\r', '\n']) && !value.contains(['\r', '\n']),
+            "HTTP transport header contains CR/LF"
+        );
+        req.push_str(name);
+        req.push_str(": ");
+        req.push_str(value);
+        req.push_str("\r\n");
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await?;
+    stream.flush().await?;
+
+    let head = read_http1_head(&mut stream, "HTTP transport").await?;
+    anyhow::ensure!(
+        (200..300).contains(&head.status_code),
+        "HTTP transport rejected with status {}",
+        head.status_code
+    );
     Ok(Box::new(PrependStream {
         head: head.trailing,
         inner: stream,

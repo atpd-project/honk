@@ -259,7 +259,9 @@ mod live {
             let mut initial_routes: Vec<AddressRange> = Vec::new();
             let mut prebuffered_packets: Vec<Vec<u8>> = Vec::new();
 
-            let skip_wait = cfg.warp && !configured_ips.is_empty();
+            let static_mode =
+                !configured_ips.is_empty() && cfg.address_mode.as_deref() == Some("static");
+            let skip_wait = (cfg.warp || static_mode) && !configured_ips.is_empty();
             let deadline = if skip_wait {
                 tokio::time::Instant::now()
             } else if configured_ips.is_empty() {
@@ -319,6 +321,7 @@ mod live {
             let driver_closed = Arc::clone(&closed);
             let driver_notify = Arc::clone(&shutdown_notify);
 
+            let ignore_assigned = (cfg.warp || static_mode) && !local_ips.read().is_empty();
             let driver_handle = crate::runtime::spawn_owned(async move {
                 Self::run_loop(
                     transport,
@@ -328,6 +331,7 @@ mod live {
                     driver_routes,
                     driver_closed,
                     driver_notify,
+                    ignore_assigned,
                 )
                 .await;
             });
@@ -349,6 +353,7 @@ mod live {
             routes: Arc<RwLock<Vec<AddressRange>>>,
             closed: Arc<AtomicBool>,
             shutdown_notify: Arc<Notify>,
+            ignore_assigned_addresses: bool,
         ) {
             loop {
                 tokio::select! {
@@ -370,13 +375,15 @@ mod live {
                                 }
                             }
                             SessionEvent::AssignedAddresses(addrs) => {
-                                let updated: Vec<IpAddr> = addrs
-                                    .into_iter()
-                                    .filter(|a| !a.ip.is_unspecified())
-                                    .map(|a| a.ip)
-                                    .collect();
-                                if !updated.is_empty() {
-                                    *local_ips.write() = updated;
+                                if !ignore_assigned_addresses {
+                                    let updated: Vec<IpAddr> = addrs
+                                        .into_iter()
+                                        .filter(|a| !a.ip.is_unspecified())
+                                        .map(|a| a.ip)
+                                        .collect();
+                                    if !updated.is_empty() {
+                                        *local_ips.write() = updated;
+                                    }
                                 }
                             }
                             SessionEvent::Routes(new_routes) => {

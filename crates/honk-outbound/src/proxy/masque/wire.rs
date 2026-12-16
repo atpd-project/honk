@@ -136,15 +136,27 @@ pub(super) fn read_varint_slice(buf: &mut &[u8]) -> Option<(u64, usize)> {
     Some((val, len))
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct CapsuleDecoder {
     buf: BytesMut,
+    include_context_id: bool,
+}
+
+impl Default for CapsuleDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CapsuleDecoder {
     pub(super) fn new() -> Self {
+        Self::with_context_id(true)
+    }
+
+    pub(super) fn with_context_id(include_context_id: bool) -> Self {
         Self {
             buf: BytesMut::new(),
+            include_context_id,
         }
     }
 
@@ -180,7 +192,7 @@ impl CapsuleDecoder {
         let header_len = self.buf.len() - cursor.len();
         self.buf.advance(header_len);
         let payload = self.buf.split_to(len).to_vec();
-        decode_capsule(capsule_type, payload).map(Some)
+        decode_capsule(capsule_type, payload, self.include_context_id).map(Some)
     }
 }
 
@@ -194,6 +206,16 @@ pub(super) fn encode_capsule(capsule_type: u64, payload: &[u8]) -> Vec<u8> {
 
 /// Encode an RFC 9484 §5 `DATAGRAM` capsule carrying a raw IP packet (`Context ID = 0`).
 pub(super) fn encode_datagram_capsule(packet: &[u8]) -> Vec<u8> {
+    encode_datagram_capsule_with_context_id(packet, true)
+}
+
+pub(super) fn encode_datagram_capsule_with_context_id(
+    packet: &[u8],
+    include_context_id: bool,
+) -> Vec<u8> {
+    if !include_context_id {
+        return encode_capsule(CAPSULE_DATAGRAM, packet);
+    }
     let payload_len = 1 + packet.len();
     let mut out = Vec::with_capacity(16 + payload_len);
     write_varint(&mut out, CAPSULE_DATAGRAM);
@@ -238,9 +260,37 @@ pub(super) fn encode_address_request(items: &[AssignedAddress]) -> Vec<u8> {
     encode_capsule(CAPSULE_ADDRESS_REQUEST, &payload)
 }
 
-fn decode_capsule(capsule_type: u64, payload: Vec<u8>) -> io::Result<Capsule> {
+pub(super) fn encode_route_advertisement(ranges: &[AddressRange]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(ranges.len() * 34);
+    for range in ranges {
+        match (range.start, range.end) {
+            (IpAddr::V4(s), IpAddr::V4(e)) => {
+                payload.push(4);
+                payload.extend_from_slice(&s.octets());
+                payload.extend_from_slice(&e.octets());
+            }
+            (IpAddr::V6(s), IpAddr::V6(e)) => {
+                payload.push(6);
+                payload.extend_from_slice(&s.octets());
+                payload.extend_from_slice(&e.octets());
+            }
+            _ => continue,
+        }
+        payload.push(range.ip_protocol);
+    }
+    encode_capsule(CAPSULE_ROUTE_ADVERTISEMENT, &payload)
+}
+
+fn decode_capsule(
+    capsule_type: u64,
+    payload: Vec<u8>,
+    include_context_id: bool,
+) -> io::Result<Capsule> {
     match capsule_type {
         CAPSULE_DATAGRAM => {
+            if !include_context_id {
+                return Ok(Capsule::Datagram(payload));
+            }
             let mut cursor = payload.as_slice();
             let (context_id, _) = read_varint_slice(&mut cursor).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "DATAGRAM: missing context_id")
@@ -469,4 +519,41 @@ pub(super) fn routes_contain(routes: &[AddressRange], dst: IpAddr, l4_proto: u8)
                 _ => false,
             }
     })
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn route_advertisement_and_datagram_context_id_roundtrip() {
+        let ranges = vec![
+            AddressRange {
+                start: IpAddr::V4(Ipv4Addr::new(10, 99, 0, 0)),
+                end: IpAddr::V4(Ipv4Addr::new(10, 99, 0, 255)),
+                ip_protocol: 0,
+            },
+            AddressRange {
+                start: IpAddr::V6("fd99::".parse().unwrap()),
+                end: IpAddr::V6("fd99::ffff".parse().unwrap()),
+                ip_protocol: 17,
+            },
+        ];
+        let encoded = encode_route_advertisement(&ranges);
+        let mut decoder = CapsuleDecoder::new();
+        decoder.feed(&encoded).unwrap();
+        assert_eq!(
+            decoder.next_capsule().unwrap(),
+            Some(Capsule::RouteAdvertisement(ranges))
+        );
+
+        let pkt = b"\x45\x00\x00\x14";
+        let raw_cap = encode_datagram_capsule_with_context_id(pkt, false);
+        let mut raw_decoder = CapsuleDecoder::with_context_id(false);
+        raw_decoder.feed(&raw_cap).unwrap();
+        assert_eq!(
+            raw_decoder.next_capsule().unwrap(),
+            Some(Capsule::Datagram(pkt.to_vec()))
+        );
+    }
 }

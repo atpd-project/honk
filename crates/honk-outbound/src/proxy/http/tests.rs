@@ -370,3 +370,145 @@ async fn h2_connect_shutdown_flushes_end_stream_before_immediate_drop() {
     let received = server.await.unwrap();
     assert_eq!(received, b"payload-before-drop");
 }
+
+#[tokio::test]
+async fn http3_connect_roundtrip_and_disable_version_fallback() {
+    use crate::proxy::hysteria2::h3::{
+        H3_FRAME_SETTINGS, H3_STREAM_CONTROL, qpack_decode_field_section,
+    };
+    use crate::proxy::hysteria2::wire::read_varint_stream;
+
+    let (endpoint, addr) = crate::quic::testutil::server_endpoint(&[b"h3"], false).unwrap();
+    let server = tokio::spawn(async move {
+        let conn = endpoint.accept().await.unwrap().await.unwrap();
+        let mut ctrl = conn.open_uni().await.unwrap();
+        let mut settings = Vec::new();
+        write_varint(&mut settings, H3_STREAM_CONTROL);
+        write_varint(&mut settings, H3_FRAME_SETTINGS);
+        write_varint(&mut settings, 0);
+        ctrl.write_all(&settings).await.unwrap();
+
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        assert_eq!(read_varint_stream(&mut recv).await.unwrap(), 0x01);
+        let len = read_varint_stream(&mut recv).await.unwrap();
+        let mut raw = vec![0u8; len as usize];
+        recv.read_exact(&mut raw).await.unwrap();
+        let fields = qpack_decode_field_section(&raw).unwrap();
+        assert!(fields.iter().any(|(k, v)| k == ":method" && v == "CONNECT"));
+        assert!(
+            fields
+                .iter()
+                .any(|(k, v)| k == ":authority" && v == "h3.example:443")
+        );
+
+        let resp_sec = qpack_encode_request_fields(&[(":status", "200")]);
+        send.write_all(&h3_headers_frame(&resp_sec)).await.unwrap();
+
+        let mut h3_stream = H3ConnectStream::new(send, recv, None);
+        let mut got = [0u8; 7];
+        h3_stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"h3-ping");
+        h3_stream.write_all(b"h3-pong").await.unwrap();
+        h3_stream.flush().await.unwrap();
+        h3_stream.shutdown().await.unwrap();
+        drop(ctrl);
+        conn.closed().await;
+    });
+
+    let node = http_node(
+        addr.port(),
+        HttpConfig {
+            http_version: Some("h3".into()),
+            h3_congestion_control: Some("bbr".into()),
+            disable_version_fallback: true,
+            tls: TlsOptions {
+                enabled: true,
+                sni: Some("localhost".into()),
+                skip_cert_verify: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
+    let mut stream = HttpProxyHandler::new()
+        .dial(&node, target, Some("h3.example"), Duration::from_secs(5))
+        .await
+        .unwrap();
+    stream.stream.write_all(b"h3-ping").await.unwrap();
+    stream.stream.flush().await.unwrap();
+    let mut reply = [0u8; 7];
+    stream.stream.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"h3-pong");
+    drop(stream);
+    server.await.unwrap();
+
+    // When UDP/QUIC is closed on a TCP listener port, disable_version_fallback rejects fallback
+    // while fallback-enabled dials succeed via TCP HTTP/1.1.
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_port = tcp_listener.local_addr().unwrap().port();
+    let acceptor = tls_acceptor(vec![b"http/1.1".to_vec()]);
+    let tcp_server = tokio::spawn(async move {
+        let (tcp, _) = tcp_listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = tls.read(&mut buf).await.unwrap();
+        tls.write_all(b"HTTP/1.1 200 Connection established\r\n\r\nh1-fallback")
+            .await
+            .unwrap();
+    });
+
+    let locked_node = http_node(
+        tcp_port,
+        HttpConfig {
+            http_version: Some("h3".into()),
+            disable_version_fallback: true,
+            tls: TlsOptions {
+                enabled: true,
+                sni: Some("localhost".into()),
+                skip_cert_verify: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert!(
+        HttpProxyHandler::new()
+            .dial(
+                &locked_node,
+                target,
+                Some("fallback.test"),
+                Duration::from_millis(350)
+            )
+            .await
+            .is_err()
+    );
+
+    let fallback_node = http_node(
+        tcp_port,
+        HttpConfig {
+            http_version: Some("h3".into()),
+            disable_version_fallback: false,
+            tls: TlsOptions {
+                enabled: true,
+                sni: Some("localhost".into()),
+                skip_cert_verify: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut fallback_stream = HttpProxyHandler::new()
+        .dial(
+            &fallback_node,
+            target,
+            Some("fallback.test"),
+            Duration::from_millis(350),
+        )
+        .await
+        .unwrap();
+    let mut fb = [0u8; 11];
+    fallback_stream.stream.read_exact(&mut fb).await.unwrap();
+    assert_eq!(&fb, b"h1-fallback");
+    tcp_server.await.unwrap();
+}

@@ -472,6 +472,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 pub(crate) async fn copy_one_way_adaptive<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -484,6 +485,7 @@ where
 
 /// Inline stack/future head pre-reader avoiding a `512 B` heap `BufReader` and
 /// `Vec` copy on every accepted VLESS/Trojan connection.
+#[cfg(feature = "server-inbounds")]
 pub(crate) struct HeadBuf<S> {
     inner: S,
     buf: [u8; 512],
@@ -492,6 +494,7 @@ pub(crate) struct HeadBuf<S> {
     bypass: bool,
 }
 
+#[cfg(feature = "server-inbounds")]
 impl<S> HeadBuf<S> {
     pub(crate) fn new(inner: S) -> Self {
         Self {
@@ -516,6 +519,7 @@ impl<S> HeadBuf<S> {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HeadBuf<S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
@@ -548,6 +552,7 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HeadBuf<S> {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HeadBuf<S> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
@@ -800,12 +805,14 @@ pub(crate) fn build_tls_acceptor(
 ///
 /// Only loops when a full 16 KiB record is returned so small HTTP keep-alive
 /// requests never pay an extra `WouldBlock` poll.
+#[cfg(feature = "server-inbounds")]
 pub(crate) struct CoalescedRead<S> {
     inner: S,
     pending_err: Option<io::Error>,
     eof: bool,
 }
 
+#[cfg(feature = "server-inbounds")]
 impl<S> std::fmt::Debug for CoalescedRead<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CoalescedRead")
@@ -814,6 +821,7 @@ impl<S> std::fmt::Debug for CoalescedRead<S> {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 impl<S> CoalescedRead<S> {
     pub(crate) fn new(inner: S) -> Self {
         Self {
@@ -824,6 +832,7 @@ impl<S> CoalescedRead<S> {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CoalescedRead<S> {
     #[inline]
     fn poll_read(
@@ -874,6 +883,7 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CoalescedRead<S> 
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for CoalescedRead<S> {
     #[inline]
     fn poll_write(

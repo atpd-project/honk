@@ -215,8 +215,8 @@ where
             if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
                 tls.set_one_record_per_read(false);
             }
-            let leftover = reader.buffer().to_vec();
-            let mut stream = reader.into_inner();
+            let (mut stream, head_buf, pos, len) = reader.into_parts();
+            let leftover = head_buf[pos..len].to_vec();
             stream.write_all(&[VLESS_VERSION, 0x00]).await?;
             stream.flush().await?;
             crate::mux::serve_mux_session(

@@ -15,23 +15,9 @@ mod bridge;
 pub mod masque;
 pub mod wireguard;
 
+pub use honk_adapter::StartStage as EndpointStartStage;
 pub use masque::MasqueEndpoint;
 pub use wireguard::WireGuardEndpoint;
-
-/// Three-stage endpoint startup lifecycle mirroring `sing-box` `adapter.Endpoint`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndpointStartStage {
-    /// Validate configuration and register tags before binding sockets.
-    Initialize,
-    /// Bind listening sockets and start L3 netstacks.
-    Start,
-    /// Trigger control-plane warm-ups once routers and outbounds are live.
-    PostStart,
-}
-
-impl EndpointStartStage {
-    pub const ALL: [Self; 3] = [Self::Initialize, Self::Start, Self::PostStart];
-}
 
 /// Unified bidirectional L3 endpoint adapter.
 #[async_trait::async_trait]

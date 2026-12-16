@@ -2,6 +2,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/honk-adapter",
     "crates/honk-config",
     "crates/honk-ebpf-common",
     "crates/honk-netstack",
@@ -33,6 +34,7 @@ authors = ["glassyiris <honk@catmint.cc> and honk contributors"]
 
 [workspace.dependencies]
 # Internal
+honk-adapter = { path = "crates/honk-adapter" }
 honk-config = { path = "crates/honk-config" }
 honk-ebpf-common = { path = "crates/honk-ebpf-common" }
 honk-endpoint = { path = "crates/honk-endpoint" }

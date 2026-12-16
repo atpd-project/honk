@@ -11,6 +11,7 @@ name = "honk_endpoint"
 path = "src/lib.rs"
 
 [dependencies]
+honk-adapter.workspace = true
 honk-config.workspace = true
 honk-inbound = { workspace = true, default-features = false }
 honk-outbound.workspace = true

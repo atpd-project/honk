@@ -291,3 +291,50 @@ jobs:
             fuzz/*.log
           retention-days: 30
           if-no-files-found: error
+
+  fork-upstream-drift:
+    name: Patched fork upstream drift check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare pinned fork crate versions against crates.io
+        run: |
+          python3 - <<'PY'
+          import json, os, tomllib, urllib.request
+
+          TRACKED = ("mio", "tokio", "quinn", "quinn-proto", "quinn-udp")
+          with open("Cargo.lock", "rb") as f:
+              lock = tomllib.load(f)
+
+          pinned = {}
+          for pkg in lock.get("package", []):
+              name = pkg.get("name")
+              src = pkg.get("source", "")
+              if name in TRACKED and src.startswith("git+https://github.com/atpd-project/honk-"):
+                  pinned[name] = (pkg["version"], src)
+
+          rows = ["| Crate | Pinned Fork Version | crates.io Latest | Status |", "| :--- | :--- | :--- | :--- |"]
+          drifted = []
+          for name in TRACKED:
+              cur, src = pinned.get(name, ("missing", ""))
+              req = urllib.request.Request(
+                  f"https://crates.io/api/v1/crates/{name}",
+                  headers={"User-Agent": "atpd-project-honk-weekly-drift-check"},
+              )
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  latest = json.loads(resp.read())["crate"]["max_stable_version"]
+              if cur != latest:
+                  status = "UPSTREAM NEWER"
+                  drifted.append(f"{name}: fork={cur}, upstream={latest}")
+                  print(f"::warning::Patched fork drift: {name} pinned at {cur}, crates.io latest is {latest}")
+              else:
+                  status = "up-to-date"
+              rows.append(f"| `{name}` | `{cur}` | `{latest}` | {status} |")
+
+          summary = "### Patched Fork Upstream Drift\n\n" + "\n".join(rows) + "\n"
+          print(summary)
+          if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write(summary)
+          PY

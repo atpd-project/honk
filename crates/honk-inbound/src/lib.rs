@@ -312,10 +312,10 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
 {
     let (mut a, mut b) = {
         use std::any::{Any, TypeId};
+        use tokio::io::AsyncWriteExt;
         use tokio::net::TcpStream;
 
-        if reply_prefix.is_empty()
-            && TypeId::of::<A>() == TypeId::of::<TcpStream>()
+        if TypeId::of::<A>() == TypeId::of::<TcpStream>()
             && TypeId::of::<B>() == TypeId::of::<Box<dyn AsyncReadWrite>>()
         {
             let boxed_b = *(Box::new(b) as Box<dyn Any>)
@@ -323,14 +323,33 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
                 .expect("checked TypeId");
             match honk_outbound::proxy::try_unwrap_plain_tcp(boxed_b) {
                 Ok((tcp_b, _guard)) => {
-                    let tcp_a = *(Box::new(a) as Box<dyn Any>)
+                    let mut tcp_a = *(Box::new(a) as Box<dyn Any>)
                         .downcast::<TcpStream>()
                         .expect("checked TypeId");
+                    if !reply_prefix.is_empty()
+                        && let Err(err) = tcp_a.write_all(reply_prefix).await
+                    {
+                        warn!(
+                            inbound = label,
+                            error = %err,
+                            "inbound TCP reply prefix write failed"
+                        );
+                        return;
+                    }
                     relay_plain_tcp(tcp_a, tcp_b, label).await;
                     return;
                 }
                 Err(boxed_b) => {
-                    if honk_outbound::proxy::is_plain_vless_tcp(&*boxed_b) {
+                    if let Some(runtime) = honk_outbound::proxy::relay_runtime(&*boxed_b) {
+                        let tcp_a = *(Box::new(a) as Box<dyn Any>)
+                            .downcast::<TcpStream>()
+                            .expect("checked TypeId");
+                        relay_on_runtime(runtime, tcp_a, boxed_b, reply_prefix, label).await;
+                        return;
+                    }
+                    if reply_prefix.is_empty()
+                        && honk_outbound::proxy::is_plain_vless_tcp(&*boxed_b)
+                    {
                         let tcp_a = *(Box::new(a) as Box<dyn Any>)
                             .downcast::<TcpStream>()
                             .expect("checked TypeId");
@@ -353,6 +372,45 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
             .await
     {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
+    }
+}
+
+/// Relays on `runtime` instead of the caller's, moving the inbound socket's
+/// registration there; aborting the caller aborts the relay.
+async fn relay_on_runtime(
+    runtime: tokio::runtime::Handle,
+    a: tokio::net::TcpStream,
+    mut b: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+    reply_prefix: &[u8],
+    label: &str,
+) {
+    let a = match a.into_std() {
+        Ok(a) => a,
+        Err(err) => {
+            warn!(inbound = label, error = %err, "inbound TCP relay handoff failed");
+            return;
+        }
+    };
+    let reply_prefix = reply_prefix.to_vec();
+    let task = runtime.spawn(async move {
+        let mut a = tokio::net::TcpStream::from_std(a)?;
+        tokio::task::coop::unconstrained(adaptive_copy_bidirectional(&mut a, &mut b, &reply_prefix))
+            .await
+    });
+    let _abort = AbortOnDrop(task.abort_handle());
+    match task.await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => warn!(inbound = label, error = %err, "inbound TCP relay ended with error"),
+        Err(err) if err.is_cancelled() => {}
+        Err(err) => warn!(inbound = label, error = %err, "inbound TCP relay task failed"),
+    }
+}
+
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -460,6 +518,9 @@ const RELAY_BUF_MIN: usize = 4 * 1024;
 // 288 KiB = 294,912 bytes: fits four max SS-2022 wire chunks (4 × 65,569 = 262,276 bytes)
 // plus carry headroom so steady-state reads avoid ~65 KiB tail double-copy.
 const RELAY_BUF_MAX: usize = 288 * 1024;
+#[cfg(target_os = "windows")]
+const RELAY_POLL_BUDGET: usize = 512 * 1024;
+#[cfg(not(target_os = "windows"))]
 const RELAY_POLL_BUDGET: usize = 4 * 1024 * 1024;
 
 #[allow(clippy::large_enum_variant)]
@@ -869,6 +930,137 @@ mod adaptive_relay_tests {
         cli_end.read_to_end(&mut resp).await.unwrap();
         assert_eq!(&resp, b"\x00\x00pong");
         relay.await.unwrap();
+    }
+
+    /// A `current_thread` runtime on its own thread, like the Windows QUIC thread.
+    fn side_runtime() -> (
+        tokio::runtime::Handle,
+        tokio::sync::oneshot::Sender<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = runtime.handle().clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = runtime.block_on(stopped);
+        });
+        (handle, stop, thread)
+    }
+
+    async fn tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, accepted) =
+            tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
+        (client.unwrap(), accepted.unwrap().0)
+    }
+
+    /// Records the thread that last read the upstream side.
+    #[derive(Debug)]
+    struct ThreadProbe {
+        inner: tokio::io::DuplexStream,
+        read_on: std::sync::Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
+    }
+
+    impl tokio::io::AsyncRead for ThreadProbe {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            *self.read_on.lock().unwrap() = Some(std::thread::current().id());
+            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ThreadProbe {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_on_runtime_relays_intact_on_the_target_runtime() {
+        let (handle, stop, thread) = side_runtime();
+        let side_thread = thread.thread().id();
+        let (mut client, inbound) = tcp_pair().await;
+        let (up_srv, mut up_end) = tokio::io::duplex(64 * 1024);
+        let read_on = std::sync::Arc::default();
+        let probe = ThreadProbe {
+            inner: up_srv,
+            read_on: std::sync::Arc::clone(&read_on),
+        };
+        let relay = tokio::spawn(async move {
+            relay_on_runtime(handle, inbound, Box::new(probe), &[0x00, 0x00], "handoff").await;
+        });
+
+        client.write_all(b"ping").await.unwrap();
+        let mut ping = [0u8; 4];
+        up_end.read_exact(&mut ping).await.unwrap();
+        assert_eq!(&ping, b"ping");
+
+        let payload: Vec<u8> = (0..512 * 1024).map(|i| (i % 251) as u8).collect();
+        let sent = payload.clone();
+        let writer = tokio::spawn(async move {
+            up_end.write_all(&sent).await.unwrap();
+            up_end.shutdown().await.unwrap();
+            up_end
+        });
+        client.shutdown().await.unwrap();
+        let mut got = Vec::new();
+        client.read_to_end(&mut got).await.unwrap();
+        assert_eq!(&got[..2], &[0x00, 0x00]);
+        assert_eq!(&got[2..], &payload[..]);
+        let _ = writer.await.unwrap();
+        relay.await.unwrap();
+
+        assert_eq!(*read_on.lock().unwrap(), Some(side_thread));
+        stop.send(()).unwrap();
+        thread.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_on_runtime_aborts_with_its_caller() {
+        let (handle, stop, thread) = side_runtime();
+        let (mut client, inbound) = tcp_pair().await;
+        let (up_srv, mut up_end) = tokio::io::duplex(4096);
+        let relay = tokio::spawn(async move {
+            relay_on_runtime(handle, inbound, Box::new(up_srv), &[], "abort").await;
+        });
+        client.write_all(b"x").await.unwrap();
+        let mut one = [0u8; 1];
+        up_end.read_exact(&mut one).await.unwrap();
+
+        relay.abort();
+        let _ = relay.await;
+        let mut rest = [0u8; 1];
+        let eof = tokio::time::timeout(std::time::Duration::from_secs(5), client.read(&mut rest))
+            .await
+            .expect("aborting the caller closes the relayed socket");
+        assert_eq!(eof.unwrap(), 0);
+        stop.send(()).unwrap();
+        thread.join().unwrap();
     }
 
     #[tokio::test]

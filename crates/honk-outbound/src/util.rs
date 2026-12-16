@@ -15,6 +15,7 @@ pub use socket_registration::{
     SocketRegistrar, SocketRegistrationGuard, install_socket_registrar, register_socket,
 };
 
+#[cfg(not(target_os = "windows"))]
 const EINPROGRESS: i32 = libc::EINPROGRESS;
 
 /// A failed TCP connect to the proxy endpoint, before any proxy handshake.
@@ -213,6 +214,15 @@ async fn connect_marked_addr_inner(
             error
         }
     };
+    #[cfg(target_os = "windows")]
+    {
+        let tcp_sock = tokio::net::TcpSocket::from_std_stream(socket.into());
+        return tokio::time::timeout(connect_timeout, tcp_sock.connect(addr))
+            .await
+            .map_err(|_| connect_error(io::Error::new(io::ErrorKind::TimedOut, "connect timeout")))?
+            .map_err(connect_error);
+    }
+    #[cfg(not(target_os = "windows"))]
     match socket.connect(&addr.into()) {
         Ok(()) => {
             let std_stream: std::net::TcpStream = socket.into();
@@ -355,17 +365,22 @@ pub(crate) fn marked_udp_socket_with_mark(
     set_mark_best_effort(&socket, mark, Some(bind_addr.ip()))?;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let _ = mark;
-    // QUIC throughput is buffer-bound: the default 208 KiB rmem caps a
-    // ~1ms-RTT path at ~2 Gbps (quic-go sets ~7 MiB and lands dae at ~3
-    // Gbps). Request 8 MiB; the kernel clamps to 2×rmem_max, and honk-core
-    // raises rmem_max/wmem_max at startup when auto-config is enabled.
-    // Best-effort: sockets that don't need it (DNS queries) waste nothing
-    // because buffers grow on demand.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // QUIC throughput is buffer-bound: Linux's 208 KiB rmem and Windows'
+    // 64 KiB Winsock default drop packets under multi-stream bursts (quic-go
+    // sets ~7 MiB). Request 8 MiB (stepping down on constrained hosts); Linux
+    // clamps to 2×rmem_max and honk-core raises rmem_max/wmem_max at startup.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
     {
-        const QUIC_SOCK_BUF: usize = 8 << 20;
-        let _ = socket.set_recv_buffer_size(QUIC_SOCK_BUF);
-        let _ = socket.set_send_buffer_size(QUIC_SOCK_BUF);
+        for size in [8 << 20, 4 << 20, 2 << 20, 1 << 20] {
+            if socket.set_recv_buffer_size(size).is_ok() {
+                break;
+            }
+        }
+        for size in [8 << 20, 4 << 20, 2 << 20, 1 << 20] {
+            if socket.set_send_buffer_size(size).is_ok() {
+                break;
+            }
+        }
     }
     socket.bind(&bind_addr.into())?;
     Ok(socket.into())

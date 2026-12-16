@@ -105,18 +105,92 @@ where
         .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;
     let io = tokio::net::UdpSocket::from_std(socket)?;
     let inner = quinn::udp::UdpSocketState::new((&io).into())?;
-    let socket = Arc::new(NoGsoUdpSocket {
+    let socket = Arc::new(NoGsoUdpSocket::new(
         io,
         inner,
-        gso: quic_gso_enabled(max_udp_payload_size),
-        _owner: owner,
-    });
+        quic_gso_enabled(max_udp_payload_size),
+        usize::from(max_udp_payload_size),
+        owner,
+    ));
     Endpoint::new_with_abstract_socket(
         endpoint_config_with_mtu(max_udp_payload_size)?,
         None,
         socket,
         runtime,
     )
+}
+
+/// Windows runs Hysteria2 endpoints, their connection drivers and the relays
+/// of their streams on one dedicated `current_thread` runtime: quinn's
+/// per-connection lock and wakeups bouncing across worker threads cost 40-60%
+/// of 4-stream throughput there.
+#[cfg(windows)]
+pub(crate) fn quic_thread() -> &'static tokio::runtime::Handle {
+    static HANDLE: std::sync::LazyLock<tokio::runtime::Handle> = std::sync::LazyLock::new(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build QUIC runtime");
+        let handle = runtime.handle().clone();
+        std::thread::Builder::new()
+            .name("honk-quic".into())
+            .spawn(move || runtime.block_on(std::future::pending::<()>()))
+            .expect("spawn QUIC runtime thread");
+        handle
+    });
+    &HANDLE
+}
+
+/// Builds an endpoint on [`quic_thread`]: `build` creates its socket there and
+/// gets a runtime that keeps quinn's later tasks and timers there too.
+#[cfg(windows)]
+pub(crate) fn on_quic_thread(
+    build: impl FnOnce(Arc<dyn quinn::Runtime>) -> io::Result<Endpoint>,
+) -> io::Result<Endpoint> {
+    let _enter = quic_thread().enter();
+    let runtime = quinn::default_runtime()
+        .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;
+    build(Arc::new(QuicThreadRuntime(runtime)))
+}
+
+/// [`client_endpoint_with_mtu`] driven by `runtime`.
+#[cfg(windows)]
+pub(crate) fn client_endpoint_with_runtime(
+    ipv6: bool,
+    max_udp_payload_size: u16,
+    runtime: Arc<dyn quinn::Runtime>,
+) -> io::Result<Endpoint> {
+    client_endpoint_with_mtu_and_owner(ipv6, max_udp_payload_size, (), Some(runtime))
+}
+
+/// Enters [`quic_thread`] so tasks, timers and sockets quinn creates land on it.
+#[cfg(windows)]
+#[derive(Debug)]
+struct QuicThreadRuntime(Arc<dyn quinn::Runtime>);
+
+#[cfg(windows)]
+impl quinn::Runtime for QuicThreadRuntime {
+    fn new_timer(&self, deadline: std::time::Instant) -> Pin<Box<dyn quinn::AsyncTimer>> {
+        let _enter = quic_thread().enter();
+        self.0.new_timer(deadline)
+    }
+
+    fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        let _enter = quic_thread().enter();
+        self.0.spawn(future);
+    }
+
+    fn wrap_udp_socket(
+        &self,
+        socket: std::net::UdpSocket,
+    ) -> io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
+        let _enter = quic_thread().enter();
+        self.0.wrap_udp_socket(socket)
+    }
+
+    fn now(&self) -> std::time::Instant {
+        self.0.now()
+    }
 }
 
 #[derive(Debug)]
@@ -202,7 +276,106 @@ struct NoGsoUdpSocket<T> {
     io: tokio::net::UdpSocket,
     inner: quinn::udp::UdpSocketState,
     gso: bool,
+    #[cfg(windows)]
+    max_udp_payload_size: usize,
+    #[cfg(windows)]
+    has_pending: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
+    pending: parking_lot::Mutex<Option<(Vec<u8>, SocketAddr)>>,
     _owner: T,
+}
+
+impl<T> NoGsoUdpSocket<T> {
+    fn new(
+        io: tokio::net::UdpSocket,
+        inner: quinn::udp::UdpSocketState,
+        gso: bool,
+        max_udp_payload_size: usize,
+        owner: T,
+    ) -> Self {
+        #[cfg(not(windows))]
+        let _ = max_udp_payload_size;
+        Self {
+            io,
+            inner,
+            gso,
+            #[cfg(windows)]
+            max_udp_payload_size,
+            #[cfg(windows)]
+            has_pending: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(windows)]
+            pending: parking_lot::Mutex::new(None),
+            _owner: owner,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+const WINDOWS_MIN_COALESCE_STRIDE: usize = 256;
+
+/// Coalesce up to `dst.len() / stride` ready UDP datagrams from the same peer
+/// into a single `RecvMeta` batch (`meta.stride` = datagram stride).
+///
+/// On Windows `quinn_udp::BATCH_SIZE == 1` and kernel URO is disabled by
+/// default (`quinn#2041`), yet Quinn allocates `bufs[0]` with `64 * MTU`
+/// capacity and splits `meta[0]` by `meta[0].stride`. Coalescing ready packets
+/// here avoids per-packet `WSARecvMsg` + `cmsg` overhead and lets Quinn's
+/// `ConnectionDriver` process a full burst before emitting a single ACK.
+#[cfg(any(windows, test))]
+fn coalesce_recv_into<F>(
+    dst: &mut [u8],
+    pending: &mut Option<(Vec<u8>, SocketAddr)>,
+    max_udp_payload_size: usize,
+    min_coalesce_stride: usize,
+    mut try_recv: F,
+) -> io::Result<quinn::udp::RecvMeta>
+where
+    F: FnMut(&mut [u8]) -> io::Result<(usize, SocketAddr)>,
+{
+    let (mut total, stride, peer) = if let Some((pkt, addr)) = pending.take() {
+        let n = pkt.len().min(dst.len());
+        dst[..n].copy_from_slice(&pkt[..n]);
+        (n, n, addr)
+    } else {
+        loop {
+            match try_recv(dst) {
+                Ok((0, _)) => continue,
+                Ok((n, addr)) => break (n, n, addr),
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    };
+
+    if stride >= min_coalesce_stride {
+        let min_tail = max_udp_payload_size.max(stride);
+        while dst.len().saturating_sub(total) >= min_tail {
+            match try_recv(&mut dst[total..]) {
+                Ok((0, _)) => continue,
+                Ok((n, addr)) if addr == peer && n == stride => {
+                    total += n;
+                }
+                Ok((n, addr)) if addr == peer && n < stride => {
+                    total += n;
+                    break;
+                }
+                Ok((n, addr)) => {
+                    *pending = Some((dst[total..total + n].to_vec(), addr));
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                Err(_) => break,
+            }
+        }
+    }
+
+    Ok(quinn::udp::RecvMeta {
+        addr: peer,
+        len: total,
+        stride,
+        ecn: None,
+        dst_ip: None,
+    })
 }
 
 impl<T> std::fmt::Debug for NoGsoUdpSocket<T> {
@@ -221,6 +394,14 @@ impl<T: Send + Sync + 'static> quinn::AsyncUdpSocket for NoGsoUdpSocket<T> {
     }
 
     fn try_send(&self, transmit: &quinn::udp::Transmit) -> io::Result<()> {
+        #[cfg(windows)]
+        if transmit.segment_size.is_none() && transmit.src_ip.is_none() && transmit.ecn.is_none() {
+            return match self.io.try_send_to(transmit.contents, transmit.destination) {
+                Ok(_) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+                Err(_) => Ok(()),
+            };
+        }
         self.io.try_io(tokio::io::Interest::WRITABLE, || {
             self.inner.send((&self.io).into(), transmit)
         })
@@ -233,6 +414,14 @@ impl<T: Send + Sync + 'static> quinn::AsyncUdpSocket for NoGsoUdpSocket<T> {
         {
             return Ok(false);
         }
+        #[cfg(windows)]
+        if transmit.segment_size.is_none() && transmit.src_ip.is_none() && transmit.ecn.is_none() {
+            return match self.io.try_send_to(transmit.contents, transmit.destination) {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+                Err(_) => Ok(false),
+            };
+        }
         self.io.try_io(tokio::io::Interest::WRITABLE, || {
             self.inner.send_with_status((&self.io).into(), transmit)
         })
@@ -244,6 +433,48 @@ impl<T: Send + Sync + 'static> quinn::AsyncUdpSocket for NoGsoUdpSocket<T> {
         bufs: &mut [std::io::IoSliceMut<'_>],
         meta: &mut [quinn::udp::RecvMeta],
     ) -> Poll<io::Result<usize>> {
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::Ordering;
+
+            if bufs.is_empty() || meta.is_empty() {
+                return Poll::Ready(Ok(0));
+            }
+            loop {
+                let mut stashed = if self.has_pending.load(Ordering::Acquire) {
+                    let mut guard = self.pending.lock();
+                    let taken = guard.take();
+                    self.has_pending.store(false, Ordering::Release);
+                    taken
+                } else {
+                    None
+                };
+                if stashed.is_none() {
+                    std::task::ready!(self.io.poll_recv_ready(cx))?;
+                }
+                let res = coalesce_recv_into(
+                    &mut bufs[0],
+                    &mut stashed,
+                    self.max_udp_payload_size,
+                    WINDOWS_MIN_COALESCE_STRIDE,
+                    |buf| self.io.try_recv_from(buf),
+                );
+                if let Some(rem) = stashed {
+                    let mut guard = self.pending.lock();
+                    *guard = Some(rem);
+                    self.has_pending.store(true, Ordering::Release);
+                }
+                match res {
+                    Ok(m) => {
+                        meta[0] = m;
+                        return Poll::Ready(Ok(1));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Poll::Ready(Err(e)),
+                }
+            }
+        }
+        #[cfg(not(windows))]
         loop {
             std::task::ready!(self.io.poll_recv_ready(cx))?;
             match self.io.try_io(tokio::io::Interest::READABLE, || {
@@ -315,15 +546,16 @@ mod tests {
         let local_addr = io.local_addr().unwrap();
         let inner = quinn::udp::UdpSocketState::new((&io).into()).unwrap();
         let capacity = Arc::new(Semaphore::new(1));
-        let socket = Arc::new(NoGsoUdpSocket {
+        let socket = Arc::new(NoGsoUdpSocket::new(
             io,
             inner,
-            gso: false,
-            _owner: SocketOwner {
+            false,
+            1252,
+            SocketOwner {
                 local_addr,
                 _permit: capacity.clone().acquire_owned().await.unwrap(),
             },
-        });
+        ));
         let mut poller = socket.clone().create_io_poller();
         let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         std::future::poll_fn(|cx| poller.as_mut().poll_writable(cx))
@@ -363,12 +595,7 @@ mod tests {
             for gso in [false, true] {
                 let io = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
                 let inner = quinn::udp::UdpSocketState::new((&io).into()).unwrap();
-                let socket = NoGsoUdpSocket {
-                    io,
-                    inner,
-                    gso,
-                    _owner: (),
-                };
+                let socket = NoGsoUdpSocket::new(io, inner, gso, 1252, ());
                 let source = socket.local_addr().unwrap();
                 let cap = socket.max_transmit_segments();
                 let destination = peer.local_addr().unwrap();
@@ -410,5 +637,95 @@ mod tests {
         })
         .await
         .expect("native UDP submission or receipt timed out");
+    }
+
+    #[test]
+    fn windows_coalesce_recv_batches_equal_and_short_tail_and_stashes_mismatch() {
+        let peer_a: SocketAddr = "127.0.0.1:40001".parse().unwrap();
+        let peer_b: SocketAddr = "127.0.0.1:40002".parse().unwrap();
+        let mut queue: std::collections::VecDeque<io::Result<(Vec<u8>, SocketAddr)>> = [
+            Ok((vec![0x11; 300], peer_a)),
+            Ok((vec![0x22; 300], peer_a)),
+            Ok((vec![0x33; 120], peer_a)),
+            Ok((vec![0x44; 300], peer_a)),
+            Ok((vec![0x55; 300], peer_b)),
+            Ok((vec![0x66; 400], peer_b)),
+        ]
+        .into_iter()
+        .collect();
+        let mut recv = |buf: &mut [u8]| match queue.pop_front() {
+            Some(Ok((pkt, addr))) => {
+                assert!(buf.len() >= pkt.len(), "tail guard must prevent truncation");
+                buf[..pkt.len()].copy_from_slice(&pkt);
+                Ok((pkt.len(), addr))
+            }
+            Some(Err(e)) => Err(e),
+            None => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        };
+
+        let mut buf = vec![0u8; 4096];
+        let mut pending = None;
+
+        // Batch 1: two 300B packets + shorter 120B tail from peer_a.
+        let m1 = coalesce_recv_into(
+            &mut buf,
+            &mut pending,
+            1452,
+            WINDOWS_MIN_COALESCE_STRIDE,
+            &mut recv,
+        )
+        .unwrap();
+        assert_eq!(m1.addr, peer_a);
+        assert_eq!(m1.stride, 300);
+        assert_eq!(m1.len, 720);
+        assert_eq!(&buf[..300], &[0x11; 300]);
+        assert_eq!(&buf[300..600], &[0x22; 300]);
+        assert_eq!(&buf[600..720], &[0x33; 120]);
+        assert!(pending.is_none());
+
+        // Batch 2: 300B from peer_a, then peer_b packet is stashed.
+        let m2 = coalesce_recv_into(
+            &mut buf,
+            &mut pending,
+            1452,
+            WINDOWS_MIN_COALESCE_STRIDE,
+            &mut recv,
+        )
+        .unwrap();
+        assert_eq!(m2.addr, peer_a);
+        assert_eq!(m2.stride, 300);
+        assert_eq!(m2.len, 300);
+        assert_eq!(&buf[..300], &[0x44; 300]);
+        assert!(pending.is_some());
+
+        // Batch 3: stashed 300B from peer_b, then larger 400B from peer_b is stashed.
+        let m3 = coalesce_recv_into(
+            &mut buf,
+            &mut pending,
+            1452,
+            WINDOWS_MIN_COALESCE_STRIDE,
+            &mut recv,
+        )
+        .unwrap();
+        assert_eq!(m3.addr, peer_b);
+        assert_eq!(m3.stride, 300);
+        assert_eq!(m3.len, 300);
+        assert_eq!(&buf[..300], &[0x55; 300]);
+        assert!(pending.is_some());
+
+        // Batch 4: stashed 400B from peer_b, followed by WouldBlock.
+        let m4 = coalesce_recv_into(
+            &mut buf,
+            &mut pending,
+            1452,
+            WINDOWS_MIN_COALESCE_STRIDE,
+            &mut recv,
+        )
+        .unwrap();
+        assert_eq!(m4.addr, peer_b);
+        assert_eq!(m4.stride, 400);
+        assert_eq!(m4.len, 400);
+        assert_eq!(&buf[..400], &[0x66; 400]);
+        assert!(pending.is_none());
     }
 }

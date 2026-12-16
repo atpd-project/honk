@@ -34,6 +34,8 @@ pub use endpoint::{
     client_endpoint, client_endpoint_with_mtu, client_endpoint_with_owner_and_tasks,
     marked_udp_socket,
 };
+#[cfg(windows)]
+pub(crate) use endpoint::{client_endpoint_with_runtime, on_quic_thread, quic_thread};
 #[cfg(target_os = "linux")]
 pub(crate) use endpoint::{gso_transmit_segments, quic_gso_enabled};
 pub use metrics::{

@@ -31,6 +31,16 @@ on:
         required: false
         type: string
         default: "testing-ebpf"
+      concord_repo:
+        description: concord Git repository URL
+        required: false
+        type: string
+        default: "https://github.com/concord-net/concord.git"
+      concord_ref:
+        description: concord branch, tag, or commit
+        required: false
+        type: string
+        default: "main"
       include_gvisor:
         description: Also enable with_gvisor build tag in sing-box
         required: false
@@ -64,6 +74,9 @@ jobs:
           singbox_commit="$(git ls-remote "${{ inputs.singbox_repo }}" "${{ inputs.singbox_ref }}" | awk 'NR==1{print $1}')"
           singbox_commit="${singbox_commit:-${{ inputs.singbox_ref }}}"
           echo "Resolved sing-box ${{ inputs.singbox_ref }} -> ${singbox_commit}"
+          concord_commit="$(git ls-remote "${{ inputs.concord_repo }}" "${{ inputs.concord_ref }}" | awk 'NR==1{print $1}')"
+          concord_commit="${concord_commit:-${{ inputs.concord_ref }}}"
+          echo "Resolved concord ${{ inputs.concord_ref }} -> ${concord_commit}"
           date_tag="$(TZ=Asia/Tokyo date '+%Y%m%d')"
           owner_lc="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/${owner_lc}/honk-bench"
@@ -83,6 +96,7 @@ jobs:
             echo "bpf_linker_version=${BPF_LINKER_VERSION}"
             echo "bpf_linker_sha256=${BPF_LINKER_SHA256}"
             echo "singbox_commit=${singbox_commit}"
+            echo "concord_commit=${concord_commit}"
             echo "dockerfile=${dockerfile}"
             echo "tags=${tags}"
           } >> "$GITHUB_OUTPUT"
@@ -114,6 +128,9 @@ jobs:
             SINGBOX_REPO=${{ inputs.singbox_repo }}
             SINGBOX_REF=${{ inputs.singbox_ref }}
             SINGBOX_COMMIT=${{ steps.pins.outputs.singbox_commit }}
+            CONCORD_REPO=${{ inputs.concord_repo }}
+            CONCORD_REF=${{ inputs.concord_ref }}
+            CONCORD_COMMIT=${{ steps.pins.outputs.concord_commit }}
             INCLUDE_GVISOR=${{ inputs.include_gvisor }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

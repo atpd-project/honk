@@ -328,6 +328,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             if rest > 0 {
                 dst[..rest].copy_from_slice(&this.recv_buf[..rest]);
             }
+            let mut carry_dirty = false;
             loop {
                 let n = {
                     let read_half = this.read_half.as_mut().expect("prologue completed");
@@ -345,6 +346,13 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                         Poll::Pending => {
                             if total_plain > 0 {
                                 break;
+                            }
+                            if carry_dirty {
+                                if rest > 0 {
+                                    this.ensure_recv_buf(rest);
+                                    this.recv_buf[..rest].copy_from_slice(&dst[..rest]);
+                                }
+                                this.carry = rest;
                             }
                             return Poll::Pending;
                         }
@@ -389,12 +397,23 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                         return Poll::Ready(Err(err));
                     }
                 };
+                carry_dirty = true;
                 total_plain += out_len;
                 rest = next_rest;
-                if out_len == 0
-                    || out_len < BULK_COALESCE_MIN
-                    || dst.len() - (total_plain + rest) < min_full_chunk
-                {
+                let room = dst.len() - (total_plain + rest);
+                if out_len == 0 {
+                    // Keep reading straight into `dst` when a large SS-2022
+                    // chunk spans multiple socket reads and fits in `dst`.
+                    let need_wire = match this.recv_pending_len {
+                        Some(pending) => pending as usize + 2 + 2 * tag_len,
+                        None => min_full_chunk,
+                    };
+                    if room == 0 || dst.len() - total_plain < need_wire {
+                        break;
+                    }
+                    continue;
+                }
+                if out_len < BULK_COALESCE_MIN || room < min_full_chunk {
                     break;
                 }
             }

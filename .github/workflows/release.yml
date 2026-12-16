@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build-all:
@@ -99,8 +100,9 @@ jobs:
           unzip -t honk-windows-x86_64.zip > /dev/null
           for deb in honk-server-linux-x86_64.deb honk-server-linux-aarch64.deb; do
             dpkg-deb --info "$deb"
-            dpkg-deb --contents "$deb" | grep -q './usr/bin/honk'
-            dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/honk-server.service'
+            deb_contents=$(dpkg-deb --contents "$deb")
+            grep -q './usr/bin/honk' <<<"$deb_contents"
+            grep -q './usr/lib/systemd/system/honk-server.service' <<<"$deb_contents"
           done
           # Verify Linux musl binaries are 100% static (zero INTERP / NEEDED).
           mkdir -p /tmp/verify-musl
@@ -109,8 +111,10 @@ jobs:
             tar -xzf "$tgz" -C /tmp/verify-musl
             bin=$(find /tmp/verify-musl -maxdepth 2 -type f \( -name honk -o -name honk-core \) | head -n1)
             test -n "$bin"
-            ! readelf -l "$bin" | grep -q INTERP
-            ! readelf -d "$bin" 2>/dev/null | grep -q NEEDED
+            phdrs=$(readelf -l "$bin")
+            dyn=$(readelf -d "$bin" 2>/dev/null || true)
+            ! grep -q INTERP <<<"$phdrs"
+            ! grep -q NEEDED <<<"$dyn"
             echo "Verified static binary in $tgz: $(basename "$bin")"
           done
 

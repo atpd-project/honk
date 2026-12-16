@@ -268,11 +268,11 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
             || config.tailscales.iter().any(|t| t.name == trimmed)
     };
     for (idx, rule) in config.routing.rules.iter().enumerate() {
-        if !is_valid_outbound(&rule.outbound) {
+        if !is_valid_outbound(rule.outbound.as_str()) {
             bail!(
                 "route.rules[{}].outbound '{}' references an undeclared outbound, group, or endpoint",
                 idx + 1,
-                rule.outbound
+                rule.outbound.as_str()
             );
         }
     }

@@ -142,7 +142,7 @@ fn android_profile_matchers_stay_within_heap_budget() {
     if run_exact_in_child(CHILD, NAME) {
         return;
     }
-    super::tests::use_repo_geo_assets();
+    crate::routing_tests::use_repo_geo_assets();
     let config = profile();
     let modes = config.experimental.clash_api.effective_modes();
     let requirements = GeoRequirements::for_traffic(&config.routing.rules)

@@ -9,7 +9,7 @@ use crate::routing::{
 };
 
 #[allow(clippy::let_unit_value)]
-fn use_repo_geo_assets() {
+pub(super) fn use_repo_geo_assets() {
     let _ = unsafe {
         std::env::set_var(
             "DAE_LOCATION_ASSET",

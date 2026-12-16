@@ -36,7 +36,7 @@ pub mod native_api;
 pub(crate) mod netlink;
 #[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
 pub(crate) mod observe;
-mod platform;
+pub(crate) use honk_platform as platform;
 pub mod pool;
 pub mod relay;
 pub mod routing;

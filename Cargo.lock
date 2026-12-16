@@ -1786,6 +1786,7 @@ dependencies = [
  "honk-inbound",
  "honk-nfqueue",
  "honk-outbound",
+ "honk-platform",
  "honk-tailscale",
  "http",
  "hyper",
@@ -1964,6 +1965,17 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webpki-root-certs",
+]
+
+[[package]]
+name = "honk-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "honk-config",
+ "libc",
+ "nix 0.32.0",
+ "tempfile",
 ]
 
 [[package]]

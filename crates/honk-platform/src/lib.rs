@@ -1,22 +1,33 @@
+#[cfg(unix)]
 use anyhow::Context as _;
+#[cfg(unix)]
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
+#[cfg(unix)]
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(unix)]
 use nix::errno::Errno;
+#[cfg(unix)]
 use nix::fcntl::{AtFlags, OFlag, open, openat};
+#[cfg(unix)]
 use nix::sys::stat::{Mode, mkdirat};
 
+#[cfg(unix)]
 const LINUX_INSTANCE_LOCK: &str = "/run/honk-core.lock";
+#[cfg(unix)]
 const ANDROID_RUNTIME_DIR: &str = "/data/adb/honk/run";
+#[cfg(unix)]
 const RUNTIME_DIR_ENV: &str = "HONK_RUNTIME_DIR";
 
-pub(crate) fn is_android_host() -> bool {
+pub fn is_android_host() -> bool {
     cfg!(target_os = "android")
 }
 
-pub(crate) fn validate_android_datapath_config(
+pub fn validate_android_datapath_config(
     config: &honk_config::Config,
     android_real: bool,
 ) -> anyhow::Result<()> {
@@ -36,11 +47,13 @@ pub(crate) fn validate_android_datapath_config(
     Ok(())
 }
 
+#[cfg(unix)]
 const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_CLOEXEC);
 
+#[cfg(unix)]
 fn validate_absolute_path(path: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(path.is_absolute(), "runtime directory must be absolute");
     for component in path.components() {
@@ -52,6 +65,7 @@ fn validate_absolute_path(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn open_directory(path: &Path) -> anyhow::Result<File> {
     validate_absolute_path(path)?;
     let mut directory =
@@ -72,6 +86,7 @@ fn open_directory(path: &Path) -> anyhow::Result<File> {
     Ok(directory)
 }
 
+#[cfg(unix)]
 fn open_private_child(
     parent: &File,
     name: &OsStr,
@@ -140,6 +155,7 @@ fn open_private_child(
     Ok(directory)
 }
 
+#[cfg(unix)]
 fn open_private_runtime_dir(path: &Path, create: bool) -> anyhow::Result<File> {
     validate_absolute_path(path)?;
     let parent_path = path.parent().context("runtime directory has no parent")?;
@@ -150,6 +166,7 @@ fn open_private_runtime_dir(path: &Path, create: bool) -> anyhow::Result<File> {
     open_private_child(&parent, name, path, create, true)
 }
 
+#[cfg(unix)]
 fn open_android_runtime_dir_from(
     mut directory: File,
     base: &Path,
@@ -162,11 +179,13 @@ fn open_android_runtime_dir_from(
     open_private_child(&directory, OsStr::new("run"), &path, create, true)
 }
 
+#[cfg(unix)]
 fn open_android_runtime_dir(create: bool) -> anyhow::Result<File> {
     let base = Path::new("/data/adb");
     open_android_runtime_dir_from(open_directory(base)?, base, create)
 }
 
+#[cfg(unix)]
 fn runtime_lock_path(runtime_override: Option<&OsStr>, android: bool) -> Option<PathBuf> {
     if let Some(runtime_dir) = runtime_override {
         return Some(PathBuf::from(runtime_dir).join("honk-core.lock"));
@@ -177,18 +196,16 @@ fn runtime_lock_path(runtime_override: Option<&OsStr>, android: bool) -> Option<
     None
 }
 
+#[cfg(unix)]
 #[derive(Debug)]
-pub(crate) struct OpenedInstanceLock {
-    pub(crate) file: File,
-    pub(crate) directory: File,
-    pub(crate) path: PathBuf,
+pub struct OpenedInstanceLock {
+    pub file: File,
+    pub directory: File,
+    pub path: PathBuf,
 }
 
-pub(crate) fn verify_instance_lock(
-    directory: &File,
-    file: &File,
-    path: &Path,
-) -> anyhow::Result<()> {
+#[cfg(unix)]
+pub fn verify_instance_lock(directory: &File, file: &File, path: &Path) -> anyhow::Result<()> {
     let name = path.file_name().context("instance lock has no filename")?;
     let metadata = file
         .metadata()
@@ -203,6 +220,7 @@ pub(crate) fn verify_instance_lock(
     Ok(())
 }
 
+#[cfg(unix)]
 fn open_lock_file(
     path: &Path,
     private_parent: bool,
@@ -217,6 +235,7 @@ fn open_lock_file(
     open_lock_in_directory(parent, path, create)
 }
 
+#[cfg(unix)]
 fn open_lock_in_directory(
     parent: File,
     path: &Path,
@@ -269,7 +288,8 @@ fn open_lock_in_directory(
     })
 }
 
-pub(crate) fn open_instance_lock(create: bool) -> anyhow::Result<OpenedInstanceLock> {
+#[cfg(unix)]
+pub fn open_instance_lock(create: bool) -> anyhow::Result<OpenedInstanceLock> {
     let runtime_override = std::env::var_os(RUNTIME_DIR_ENV);
     let android = is_android_host();
     let path = runtime_lock_path(runtime_override.as_deref(), android)
@@ -281,6 +301,7 @@ pub(crate) fn open_instance_lock(create: bool) -> anyhow::Result<OpenedInstanceL
     open_lock_file(&path, private_parent, create)
 }
 
+#[cfg(unix)]
 fn android_ca_dir() -> Option<&'static str> {
     [
         "/apex/com.android.conscrypt/cacerts",
@@ -320,38 +341,42 @@ mod android_malloc {
 }
 
 /// Return freed allocator dirty pages to the OS after startup/reload spikes on Android.
-pub(crate) fn reclaim_heap_pages() {
+pub fn reclaim_heap_pages() {
     #[cfg(target_os = "android")]
     android_malloc::purge();
 }
 
 /// When `main` began, for the startup timings in the log.
-pub(crate) static PROCESS_ENTRY: std::sync::OnceLock<std::time::Instant> =
-    std::sync::OnceLock::new();
+pub static PROCESS_ENTRY: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Must run at process entry, before Tokio creates worker threads.
 pub fn configure_process_environment() {
     PROCESS_ENTRY.get_or_init(std::time::Instant::now);
     #[cfg(target_os = "android")]
     android_malloc::configure_decay();
+    #[cfg(unix)]
     presize_fd_table();
 
-    if !is_android_host()
-        || std::env::var_os("SSL_CERT_FILE").is_some()
-        || std::env::var_os("SSL_CERT_DIR").is_some()
+    #[cfg(unix)]
     {
-        return;
-    }
-    if let Some(directory) = android_ca_dir() {
-        // SAFETY: main calls this before creating any worker thread, and no
-        // other thread can concurrently read or mutate the process environment.
-        unsafe { std::env::set_var("SSL_CERT_DIR", directory) };
+        if !is_android_host()
+            || std::env::var_os("SSL_CERT_FILE").is_some()
+            || std::env::var_os("SSL_CERT_DIR").is_some()
+        {
+            return;
+        }
+        if let Some(directory) = android_ca_dir() {
+            // SAFETY: main calls this before creating any worker thread, and no
+            // other thread can concurrently read or mutate the process environment.
+            unsafe { std::env::set_var("SSL_CERT_DIR", directory) };
+        }
     }
 }
 
 /// Grows the descriptor table while the process has one thread. Once threads
 /// share it, every growth past 64, 128, ... descriptors waits out an RCU grace
 /// period (`expand_fdtable`), which landed on the eBPF load's critical path.
+#[cfg(unix)]
 fn presize_fd_table() {
     const SLOTS: libc::rlim_t = 1024;
     let mut limit = libc::rlimit {
@@ -371,8 +396,10 @@ fn presize_fd_table() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn presized_fd_table_has_room_for_startup_descriptors() {
         presize_fd_table();
@@ -409,6 +436,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn explicit_runtime_directory_is_private_and_selects_one_lock() {
         let root = tempfile::tempdir().unwrap();
@@ -421,6 +449,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn android_runtime_creation_owns_each_missing_descendant() {
         let base = tempfile::tempdir().unwrap();
@@ -435,6 +464,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn android_runtime_accepts_a_root_owned_non_writable_install_directory() {
         let base = tempfile::tempdir().unwrap();
@@ -453,6 +483,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn runtime_directory_refuses_symlinks_and_weak_permissions() {
         let root = tempfile::tempdir().unwrap();
@@ -470,6 +501,7 @@ mod tests {
         assert!(error.contains("0700"), "{error}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn lock_open_refuses_symlinks_and_reload_does_not_create_state() {
         let root = tempfile::tempdir().unwrap();
@@ -487,6 +519,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(target).unwrap(), "unchanged");
     }
 
+    #[cfg(unix)]
     #[test]
     fn existing_lock_must_not_be_writable_by_other_users() {
         let root = tempfile::tempdir().unwrap();
@@ -500,6 +533,7 @@ mod tests {
         assert!(error.contains("group/world writable"), "{error}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn ordinary_linux_keeps_the_historical_lock_path() {
         assert!(runtime_lock_path(None, false).is_none());

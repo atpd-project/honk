@@ -296,7 +296,11 @@ impl<'de> Deserialize<'de> for EndpointConfig {
             EndpointWire::Tailscale(w) => Ok(Self {
                 name: w.tag,
                 kind: EndpointType::Tailscale,
-                listen: w.listen.unwrap_or_default(),
+                listen: if w.listen.is_none() && w.listen_port.is_none() {
+                    String::new()
+                } else {
+                    resolve_listen(w.listen, w.listen_port)?
+                },
                 local_address: w.address,
                 private_key: None,
                 peers: Vec::new(),

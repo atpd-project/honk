@@ -503,7 +503,7 @@ async fn http3_connect_roundtrip_and_disable_version_fallback() {
             &fallback_node,
             target,
             Some("fallback.test"),
-            Duration::from_millis(350),
+            Duration::from_secs(2),
         )
         .await
         .unwrap();

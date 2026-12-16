@@ -472,6 +472,18 @@ impl ControlPlane {
         self.reload_slow_path_entries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
+        if let Err(error) = crate::rule_set_remote::prepare_remote_rule_sets(&mut new_config).await
+        {
+            warn!(%error, "reload rejected: failed to prepare remote rule_sets");
+            self.stop_reload_rejection_if_healthy(drain);
+            return Ok(ReloadOutcome::Rejected);
+        }
+
+        let candidate_rule_set_fingerprint =
+            honk_router::rule_set_files_fingerprint(&new_config.routing.rule_set);
+        let rule_sets_unchanged =
+            current_router.rule_set_fingerprint() == candidate_rule_set_fingerprint;
+
         let traffic_geo = crate::routing::GeoRequirements::for_traffic(&new_config.routing.rules);
         let dns_geo = crate::dns::routing::DnsRouter::geo_requirements(&new_config.dns);
         #[cfg(feature = "native-api")]
@@ -500,7 +512,8 @@ impl ControlPlane {
         let old_has_direct_marks = current_router.has_direct_marks();
         let reuse_routing_state = group_slots_reusable
             && routing_state_reusable(&current_config, &new_config)
-            && current_router.geo_fingerprint() == traffic_geo_fingerprint;
+            && current_router.geo_fingerprint() == traffic_geo_fingerprint
+            && rule_sets_unchanged;
         // Build the candidate completely before mutating live state. Network lists
         // the live traffic router already holds keep its matchers, even when only
         // the DNS router rebuilds.
@@ -559,6 +572,7 @@ impl ControlPlane {
             &new_config,
             current_dns_router,
             dns_geo_fingerprint,
+            rule_sets_unchanged,
             geo_sources,
             &mut shared,
         ) else {

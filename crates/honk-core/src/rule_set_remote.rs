@@ -8,8 +8,10 @@
 //! - ETag (`If-None-Match` / `304 Not Modified`) sidecar next to the cache file
 //! - Fail-closed: downloaded bytes are decoded and validated before atomic rename
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use honk_config::Config;
@@ -17,14 +19,20 @@ use honk_config::routing::RuleSetConfig;
 use honk_router::srs::SrsRuleSet;
 use http::StatusCode;
 use http::header::{ETAG, IF_NONE_MATCH, LOCATION};
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use crate::control::ControlCommand;
+use crate::download_route::{self, Detour, SharedOutbounds};
 use crate::marked_http;
 
 const MAX_REMOTE_RULE_SET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(60);
+const UPDATER_TICK_INTERVAL: Duration = Duration::from_secs(30);
+static RULE_SET_RELOAD_ID: AtomicU64 = AtomicU64::new(0x7000_0000);
 
 /// Prepare all `type: "remote"` entries in `config.routing.rule_set` before
 /// router compilation so every remote rule-set has a validated local cache file
@@ -206,9 +214,247 @@ pub(crate) async fn fetch_remote_rule_set(
     bail!("redirect loop fetching remote rule-set '{tag}'")
 }
 
+/// Fetch one remote rule-set through `download_detour` (or routing rules /
+/// direct) using `download_route::Outbounds::fetch`, with ETag conditional GET,
+/// redirects, decode validation, and atomic cache swap.
+pub(crate) async fn fetch_remote_rule_set_routed(
+    outbounds: &download_route::Outbounds<'_>,
+    rs: &RuleSetConfig,
+    tag: &str,
+    cache_path: &Path,
+) -> Result<bool> {
+    let raw_url = expand_tag(&rs.url, tag);
+    if raw_url.is_empty() {
+        bail!("remote rule-set '{tag}' has an empty url");
+    }
+    let mut current_url = url::Url::parse(&raw_url)
+        .with_context(|| format!("invalid remote rule-set URL '{raw_url}'"))?;
+
+    let etag_path = etag_sidecar_path(cache_path);
+    let saved_etag = if cache_path.is_file() {
+        std::fs::read_to_string(&etag_path)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
+    let detour = Detour::parse(&rs.download_detour);
+    let mut score_continuation = None;
+
+    for hop in 0..=MAX_REDIRECTS {
+        let mut headers = http::HeaderMap::new();
+        if let Some(ref etag) = saved_etag
+            && let Ok(val) = etag.parse()
+        {
+            headers.insert(IF_NONE_MATCH, val);
+        }
+        let deadline = marked_http::Deadline::from(tokio::time::Instant::now() + FETCH_TIMEOUT);
+        let request = download_route::Request {
+            url: &current_url,
+            headers: &headers,
+            wants_body: |status, _| status == StatusCode::OK,
+            deadline,
+            max_bytes: MAX_REMOTE_RULE_SET_BYTES,
+            bootstrap: None,
+        };
+        let (reply, _group, via) = outbounds
+            .fetch(
+                detour,
+                "route.rule_set.download_detour",
+                "rule_set",
+                &request,
+                &mut score_continuation,
+            )
+            .await
+            .map_err(|err| match err {
+                download_route::Failed::Route(e) => {
+                    anyhow::anyhow!("route remote rule-set '{tag}': {e}")
+                }
+                download_route::Failed::Stage(stage, via) => match via {
+                    Some(v) => anyhow::anyhow!("fetch remote rule-set '{tag}' via {v}: {stage}"),
+                    None => anyhow::anyhow!("fetch remote rule-set '{tag}': {stage}"),
+                },
+            })?;
+
+        if marked_http::followed_redirect(reply.status) {
+            if hop == MAX_REDIRECTS {
+                bail!("too many redirects fetching remote rule-set '{tag}'");
+            }
+            let loc = reply
+                .location
+                .as_ref()
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| anyhow::anyhow!("redirect missing Location header"))?;
+            current_url = current_url
+                .join(loc)
+                .with_context(|| format!("invalid redirect Location '{loc}'"))?;
+            continue;
+        }
+
+        if reply.status == StatusCode::NOT_MODIFIED {
+            debug!(tag = %tag, "remote rule-set not modified (304)");
+            return Ok(false);
+        }
+
+        if reply.status != StatusCode::OK {
+            bail!(
+                "unexpected HTTP status {} for remote rule-set '{tag}'",
+                reply.status
+            );
+        }
+
+        validate_bytes(&reply.body, &rs.format)
+            .with_context(|| format!("decode remote rule-set '{tag}'"))?;
+        write_atomic(cache_path, &reply.body)?;
+        if let Some(etag) = reply
+            .etag
+            .as_ref()
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = write_atomic(&etag_path, etag.as_bytes());
+        }
+        info!(
+            tag = %tag,
+            bytes = reply.body.len(),
+            via = ?via.map(|v| v.to_string()),
+            path = %cache_path.display(),
+            "updated remote rule-set"
+        );
+        return Ok(true);
+    }
+
+    bail!("redirect loop fetching remote rule-set '{tag}'")
+}
+
+/// Spawn the background rule-set updater task:
+/// - Periodically refreshes `type: "remote"` rule-sets according to
+///   `update_interval` (default 24h) via `download_detour` / routing rules.
+/// - Watches `type: "local"` rule-set files for on-disk modification (`len`,
+///   `mtime`) and triggers an atomic `ReloadConfig` whenever any file changes.
+pub(crate) fn spawn_rule_set_updater(
+    outbounds: SharedOutbounds,
+    cmd_tx: mpsc::Sender<ControlCommand>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_remote_check: HashMap<String, Instant> = HashMap::new();
+        let mut local_stamps: HashMap<PathBuf, (u64, Option<SystemTime>)> = HashMap::new();
+        let mut ticker = tokio::time::interval(UPDATER_TICK_INTERVAL);
+        // First tick fires immediately; seed stamps without triggering a spurious reload.
+        ticker.tick().await;
+        {
+            let cfg = outbounds.config.read().await.clone();
+            let now = Instant::now();
+            for rs in &cfg.routing.rule_set {
+                let tag = rs.tag.trim();
+                if rs.kind.eq_ignore_ascii_case("remote") {
+                    last_remote_check.insert(tag.to_owned(), now);
+                } else if rs.kind.eq_ignore_ascii_case("local") && !rs.path.trim().is_empty() {
+                    let path = PathBuf::from(expand_tag(&rs.path, tag));
+                    if let Some(stamp) = file_stamp(&path) {
+                        local_stamps.insert(path, stamp);
+                    }
+                }
+            }
+        }
+
+        loop {
+            ticker.tick().await;
+            if cmd_tx.is_closed() {
+                break;
+            }
+            let cfg = outbounds.config.read().await.clone();
+            if cfg.routing.rule_set.is_empty() {
+                continue;
+            }
+            let data_dir = resolve_data_dir(&cfg);
+            let now = Instant::now();
+            let mut changed = false;
+
+            for rs in &cfg.routing.rule_set {
+                let tag = rs.tag.trim();
+                if tag.is_empty() {
+                    continue;
+                }
+                if rs.kind.eq_ignore_ascii_case("remote") {
+                    let interval =
+                        parse_update_interval(&rs.update_interval).max(MIN_UPDATE_INTERVAL);
+                    let due = last_remote_check
+                        .get(tag)
+                        .is_none_or(|prev| now.saturating_duration_since(*prev) >= interval);
+                    if !due {
+                        continue;
+                    }
+                    last_remote_check.insert(tag.to_owned(), now);
+                    let cache_path = resolve_cache_path(rs, tag, &data_dir);
+                    match fetch_remote_rule_set_routed(&outbounds.outbounds(), rs, tag, &cache_path)
+                        .await
+                    {
+                        Ok(true) => changed = true,
+                        Ok(false) => {}
+                        Err(err) => {
+                            warn!(tag = %tag, error = %err, "scheduled remote rule-set refresh failed");
+                        }
+                    }
+                } else if rs.kind.eq_ignore_ascii_case("local") && !rs.path.trim().is_empty() {
+                    let path = PathBuf::from(expand_tag(&rs.path, tag));
+                    let Some(stamp) = file_stamp(&path) else {
+                        continue;
+                    };
+                    if let Some(prev) = local_stamps.get(&path)
+                        && *prev != stamp
+                    {
+                        if let Err(err) = validate_file(&path, &rs.format) {
+                            warn!(tag = %tag, path = %path.display(), error = %err, "modified local rule-set failed validation; keeping active rules");
+                        } else {
+                            info!(tag = %tag, path = %path.display(), "detected local rule-set update");
+                            local_stamps.insert(path, stamp);
+                            changed = true;
+                        }
+                    } else {
+                        local_stamps.entry(path).or_insert(stamp);
+                    }
+                }
+            }
+
+            if changed {
+                let latest_cfg = (*outbounds.config.read().await).as_ref().clone();
+                let request_id = RULE_SET_RELOAD_ID.fetch_add(1, Ordering::Relaxed);
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let cmd = ControlCommand::ReloadConfig {
+                    request_id,
+                    config: Box::new(latest_cfg),
+                    diagnostics: Vec::new(),
+                    #[cfg(feature = "native-api")]
+                    sources: None,
+                    #[cfg(feature = "native-api")]
+                    expected_group_revision: None,
+                    result: tx,
+                };
+                if cmd_tx.send(cmd).await.is_err() {
+                    break;
+                }
+                match rx.await {
+                    Ok(reply) => {
+                        info!(outcome = ?reply.outcome, "reloaded runtime after rule-set update");
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    })
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
 /// Parse a `sing-box` `update_interval` duration string (e.g. `"1d"`, `"24h"`,
 /// `"12h30m"`, `"30m"`), defaulting to 24 hours when empty.
-#[allow(dead_code)]
 pub(crate) fn parse_update_interval(raw: &str) -> Duration {
     let s = raw.trim();
     if s.is_empty() {

@@ -224,6 +224,7 @@ pub struct Router {
     domain_matchers: Arc<[DomainMatcher]>,
     direct_marks: Arc<[u32]>,
     policy_fingerprint: [u8; 32],
+    rule_set_fingerprint: [u8; 32],
 }
 
 impl Router {
@@ -233,6 +234,7 @@ impl Router {
         Self::build(
             rules,
             &std::collections::HashMap::new(),
+            [0u8; 32],
             RouteAction {
                 outbound: plain_fallback.to_owned(),
                 must: false,
@@ -281,9 +283,11 @@ impl Router {
             direct_mark_index: None,
         };
         let rule_sets = shared.load_rule_sets(&routing.rule_set)?;
+        let rule_set_fingerprint = rule_set_files_fingerprint(&routing.rule_set);
         Self::build(
             &routing.rules,
             &rule_sets,
+            rule_set_fingerprint,
             fallback,
             modes,
             geo_sources,
@@ -294,6 +298,7 @@ impl Router {
     fn build(
         rules: &[RoutingRule],
         rule_sets: &std::collections::HashMap<String, Arc<srs::SrsRuleSet>>,
+        rule_set_fingerprint: [u8; 32],
         mut fallback: RouteAction,
         modes: &[String],
         geo_sources: &GeoSourceSet,
@@ -406,7 +411,12 @@ impl Router {
             domain_matchers: registry.matchers.into(),
             direct_marks: direct_marks.into(),
             policy_fingerprint,
+            rule_set_fingerprint,
         })
+    }
+
+    pub fn rule_set_fingerprint(&self) -> [u8; 32] {
+        self.rule_set_fingerprint
     }
 
     pub fn fallback(&self) -> &RouteAction {
@@ -704,6 +714,40 @@ pub struct RouteMatch<'a> {
 /// The effective Clash mode list of a configuration without custom modes.
 pub fn builtin_clash_modes() -> Vec<String> {
     honk_config::experimental::ClashApiConfig::default().effective_modes()
+}
+
+/// Fast metadata fingerprint (`tag`, `path`, file length, mtime) for all
+/// file-backed `route.rule_set` entries so reloads detect on-disk updates.
+pub fn rule_set_files_fingerprint(configs: &[honk_config::routing::RuleSetConfig]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for cfg in configs {
+        let tag = cfg.tag.trim();
+        hasher.update(tag.as_bytes());
+        hasher.update([0]);
+        hasher.update(cfg.kind.as_bytes());
+        hasher.update([0]);
+        let raw_path = if !cfg.path.trim().is_empty() {
+            cfg.path.trim()
+        } else {
+            cfg.initial_path.trim()
+        };
+        if !raw_path.is_empty() {
+            let expanded = raw_path.replace("{tag}", tag);
+            hasher.update(expanded.as_bytes());
+            hasher.update([0]);
+            if let Ok(meta) = std::fs::metadata(&expanded) {
+                hasher.update(meta.len().to_le_bytes());
+                if let Ok(mtime) = meta.modified()
+                    && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+                {
+                    hasher.update(dur.as_secs().to_le_bytes());
+                    hasher.update(dur.subsec_nanos().to_le_bytes());
+                }
+            }
+        }
+    }
+    hasher.finalize().into()
 }
 
 pub fn load_srs_rule_sets(

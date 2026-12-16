@@ -18,8 +18,8 @@ use tracing::{debug, trace, warn};
 
 use super::warp_tls::{WARP_DEFAULT_SNI, WarpTlsMaterial};
 use super::wire::{
-    AssignedAddress, Capsule, CapsuleDecoder, H3_FRAME_DATA, H3_SETTINGS_H3_DATAGRAM,
-    MasqueVersion, basic_auth_header, decode_h3_datagram, encode_datagram_capsule,
+    AddressRange, AssignedAddress, Capsule, CapsuleDecoder, H3_FRAME_DATA, H3_SETTINGS_H3_DATAGRAM,
+    MasqueVersion, basic_auth_header, decode_h3_datagram, encode_datagram_capsule_with_context_id,
     encode_h3_datagram, format_authority, inspect_ip_packet, read_varint_slice,
 };
 use crate::proxy::AsyncReadWrite;
@@ -160,6 +160,9 @@ fn classify_http_status(status: u16, label: &str) -> ConnectFailure {
 }
 
 fn requested_address_capsule(config: &MasqueConfig) -> Option<Vec<u8>> {
+    if !config.requests_static_addresses() {
+        return None;
+    }
     let items: Vec<AssignedAddress> = config
         .local_address
         .iter()
@@ -178,6 +181,50 @@ fn requested_address_capsule(config: &MasqueConfig) -> Option<Vec<u8>> {
         })
         .collect();
     (!items.is_empty()).then(|| super::wire::encode_address_request(&items))
+}
+
+fn parse_cidr_range(raw: &str) -> Option<AddressRange> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let (ip_str, prefix_str) = raw.trim().split_once('/')?;
+    let prefix: u32 = prefix_str.trim().parse().ok()?;
+    match ip_str.trim().parse::<IpAddr>().ok()? {
+        IpAddr::V4(v4) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                !0u32 << (32 - prefix)
+            };
+            let net = u32::from(v4) & mask;
+            Some(AddressRange {
+                start: IpAddr::V4(Ipv4Addr::from(net)),
+                end: IpAddr::V4(Ipv4Addr::from(net | !mask)),
+                ip_protocol: 0,
+            })
+        }
+        IpAddr::V6(v6) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                !0u128 << (128 - prefix)
+            };
+            let net = u128::from(v6) & mask;
+            Some(AddressRange {
+                start: IpAddr::V6(Ipv6Addr::from(net)),
+                end: IpAddr::V6(Ipv6Addr::from(net | !mask)),
+                ip_protocol: 0,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn advertised_routes_capsule(config: &MasqueConfig) -> Option<Vec<u8>> {
+    let ranges: Vec<AddressRange> = config
+        .advertise_routes
+        .iter()
+        .filter_map(|raw| parse_cidr_range(raw))
+        .collect();
+    (!ranges.is_empty()).then(|| super::wire::encode_route_advertisement(&ranges))
 }
 
 // ---------------------------------------------------------------------------
@@ -398,14 +445,21 @@ async fn connect_h3_inner(
         if status != 200 {
             return Ok::<_, anyhow::Error>(Err(classify_http_status(status, "MASQUE HTTP/3")));
         }
-        if let Some(addr_req) = requested_address_capsule(config) {
-            let mut frame = Vec::with_capacity(8 + addr_req.len());
+        for cap in [
+            requested_address_capsule(config),
+            advertised_routes_capsule(config),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let mut frame = Vec::with_capacity(8 + cap.len());
             write_varint(&mut frame, H3_FRAME_DATA);
-            write_varint(&mut frame, addr_req.len() as u64);
-            frame.extend_from_slice(&addr_req);
+            write_varint(&mut frame, cap.len() as u64);
+            frame.extend_from_slice(&cap);
             send.write_all(&frame).await?;
         }
 
+        let include_ctx_id = config.includes_capsule_context_id();
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<Vec<u8>>(512);
         let (inbound_tx, inbound_rx) = mpsc::channel::<SessionEvent>(512);
         let closed = Arc::new(AtomicBool::new(false));
@@ -420,7 +474,7 @@ async fn connect_h3_inner(
             let _uni_guard = AbortOnDrop(uni_task);
             let _ep = endpoint;
 
-            let mut capsule_decoder = CapsuleDecoder::new();
+            let mut capsule_decoder = CapsuleDecoder::with_context_id(include_ctx_id);
             let mut h3_buf = BytesMut::new();
 
             loop {
@@ -442,7 +496,7 @@ async fn connect_h3_inner(
                                 continue;
                             }
                         }
-                        let cap = encode_datagram_capsule(&pkt);
+                        let cap = encode_datagram_capsule_with_context_id(&pkt, include_ctx_id);
                         let mut frame = Vec::with_capacity(8 + cap.len());
                         write_varint(&mut frame, H3_FRAME_DATA);
                         write_varint(&mut frame, cap.len() as u64);
@@ -650,21 +704,38 @@ async fn connect_h2_inner(
     } else {
         node.host().to_owned()
     };
+    let plain_h2_connect = !config.warp && config.is_plain_h2_connect();
     let authority = format_authority(&auth_host, node.port, config.tls.enabled);
     let path = config.effective_path();
-    let uri = http::Uri::builder()
-        .scheme(scheme)
-        .authority(authority.as_str())
-        .path_and_query(path.as_str())
-        .build()
-        .context("build MASQUE HTTP/2 URI")?;
+    let uri = if plain_h2_connect {
+        let host_part = if auth_host.contains(':') && !auth_host.starts_with('[') {
+            format!("[{auth_host}]")
+        } else {
+            auth_host.clone()
+        };
+        let connect_authority = format!("{host_part}:{}", node.port);
+        http::Uri::builder()
+            .authority(connect_authority.as_str())
+            .build()
+            .context("build MASQUE plain HTTP/2 CONNECT URI")?
+    } else {
+        http::Uri::builder()
+            .scheme(scheme)
+            .authority(authority.as_str())
+            .path_and_query(path.as_str())
+            .build()
+            .context("build MASQUE HTTP/2 URI")?
+    };
 
     let mut req_builder = http::Request::builder()
         .method(http::Method::CONNECT)
         .version(http::Version::HTTP_2)
-        .uri(uri)
-        .extension(h2::ext::Protocol::from_static("connect-ip"))
-        .header("capsule-protocol", "?1");
+        .uri(uri);
+    if !plain_h2_connect {
+        req_builder = req_builder
+            .extension(h2::ext::Protocol::from_static("connect-ip"))
+            .header("capsule-protocol", "?1");
+    }
     if config.warp {
         req_builder = req_builder.header("cf-connect-ip", "1");
     }
@@ -689,7 +760,18 @@ async fn connect_h2_inner(
     if let Some(addr_req) = requested_address_capsule(config) {
         send_h2_bytes(&mut send_stream, Bytes::from(addr_req)).await?;
     }
+    if config.warp {
+        if !config.advertise_routes.is_empty() {
+            warn!(
+                node = %node.name,
+                "MASQUE WARP HTTP/2 fallback ignores advertise_routes"
+            );
+        }
+    } else if let Some(route_adv) = advertised_routes_capsule(config) {
+        send_h2_bytes(&mut send_stream, Bytes::from(route_adv)).await?;
+    }
 
+    let include_ctx_id = config.includes_capsule_context_id();
     let mut recv_stream = response.into_body();
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<Vec<u8>>(512);
     let (inbound_tx, inbound_rx) = mpsc::channel::<SessionEvent>(512);
@@ -700,12 +782,12 @@ async fn connect_h2_inner(
     let driver_handle = crate::runtime::spawn_owned(async move {
         let _conn = owned_conn;
         let _client = client;
-        let mut decoder = CapsuleDecoder::new();
+        let mut decoder = CapsuleDecoder::with_context_id(include_ctx_id);
         loop {
             tokio::select! {
                 maybe_out = outbound_rx.recv() => {
                     let Some(pkt) = maybe_out else { break };
-                    let cap = Bytes::from(encode_datagram_capsule(&pkt));
+                    let cap = Bytes::from(encode_datagram_capsule_with_context_id(&pkt, include_ctx_id));
                     if let Err(err) = send_h2_bytes(&mut send_stream, cap).await {
                         debug!("MASQUE H2 capsule send error: {err}");
                         break;
@@ -833,11 +915,18 @@ async fn connect_h1_inner(
         head: head.trailing,
         inner: stream,
     };
-    if let Some(addr_req) = requested_address_capsule(config) {
-        io.write_all(&addr_req).await?;
-        io.flush().await?;
+    for cap in [
+        requested_address_capsule(config),
+        advertised_routes_capsule(config),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        io.write_all(&cap).await?;
     }
+    io.flush().await?;
 
+    let include_ctx_id = config.includes_capsule_context_id();
     let (mut reader, mut writer) = tokio::io::split(io);
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<Vec<u8>>(512);
     let (inbound_tx, inbound_rx) = mpsc::channel::<SessionEvent>(512);
@@ -846,13 +935,13 @@ async fn connect_h1_inner(
 
     let driver_handle = crate::runtime::spawn_owned(async move {
         use tokio::io::AsyncReadExt;
-        let mut decoder = CapsuleDecoder::new();
+        let mut decoder = CapsuleDecoder::with_context_id(include_ctx_id);
         let mut read_buf = vec![0u8; 16_384];
         loop {
             tokio::select! {
                 maybe_out = outbound_rx.recv() => {
                     let Some(pkt) = maybe_out else { break };
-                    let cap = encode_datagram_capsule(&pkt);
+                    let cap = encode_datagram_capsule_with_context_id(&pkt, include_ctx_id);
                     if let Err(err) = writer.write_all(&cap).await {
                         debug!("MASQUE H1 capsule write error: {err}");
                         break;

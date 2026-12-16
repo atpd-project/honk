@@ -19,10 +19,15 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tracing::debug;
 
+use super::hysteria2::h3::{
+    H3_STREAM_QPACK_DECODER, H3_STREAM_QPACK_ENCODER, client_preface, h3_headers_frame,
+    qpack_encode_request_fields, read_h3_response_headers,
+};
+use super::hysteria2::wire::write_varint;
 use super::transport::{PrependStream, maybe_tls_wrap_with_alpn, read_http1_head};
 use super::{
     AsyncReadWrite, ProbeableOutbound, ProxyStream, TcpOutbound, TunnelDialOptions,
-    TunnelUnsupported,
+    TunnelUnsupported, quic_carrier_io_error,
 };
 
 /// HTTP/HTTPS CONNECT proxy handler supporting HTTP/1.1 and HTTP/2.
@@ -350,6 +355,497 @@ fn select_use_h2(config: &HttpConfig, negotiated_alpn: Option<&[u8]>) -> anyhow:
     }
 }
 
+/// Shared QUIC/HTTP/3 session used by HTTP/3 CONNECT and NaiveProxy over QUIC.
+#[derive(Debug)]
+pub(super) struct H3Session {
+    conn: quinn::Connection,
+    _endpoint: quinn::Endpoint,
+    _control: quinn::SendStream,
+    _qpack_enc: quinn::SendStream,
+    _qpack_dec: quinn::SendStream,
+    _uni_drain: AbortOnDrop,
+}
+
+impl H3Session {
+    pub(super) fn is_ready(&self) -> bool {
+        self.conn.close_reason().is_none()
+    }
+
+    pub(super) fn close_now(&self) {
+        self.conn.close(quinn::VarInt::from_u32(0), b"closed");
+    }
+}
+
+#[derive(Debug)]
+enum H3ReadState {
+    Header {
+        is_type: bool,
+        stage: [u8; 8],
+        len: usize,
+    },
+    Data(u64),
+    Skip(u64),
+}
+
+/// HTTP/3 `CONNECT` bidirectional stream framing payloads as HTTP/3 `DATA` frames (`0x00`).
+pub(super) struct H3ConnectStream {
+    send: quinn::SendStream,
+    recv: quinn::RecvStream,
+    read_state: H3ReadState,
+    write_buf: Vec<u8>,
+    write_off: usize,
+    shutting_down: bool,
+    _session: Option<Arc<H3Session>>,
+}
+
+impl std::fmt::Debug for H3ConnectStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("H3ConnectStream").finish_non_exhaustive()
+    }
+}
+
+impl H3ConnectStream {
+    pub(super) fn new(
+        send: quinn::SendStream,
+        recv: quinn::RecvStream,
+        session: Option<Arc<H3Session>>,
+    ) -> Self {
+        Self {
+            send,
+            recv,
+            read_state: H3ReadState::Header {
+                is_type: true,
+                stage: [0u8; 8],
+                len: 0,
+            },
+            write_buf: Vec::new(),
+            write_off: 0,
+            shutting_down: false,
+            _session: session,
+        }
+    }
+
+    fn poll_drain_write(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while self.write_off < self.write_buf.len() {
+            let n = ready!(AsyncWrite::poll_write(
+                Pin::new(&mut self.send),
+                cx,
+                &self.write_buf[self.write_off..],
+            ))
+            .map_err(quic_carrier_io_error)?;
+            if n == 0 {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "H3 CONNECT stream write zero",
+                )));
+            }
+            self.write_off += n;
+        }
+        self.write_buf.clear();
+        self.write_off = 0;
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn decode_varint_prefix(buf: &[u8]) -> Option<u64> {
+    let first = *buf.first()?;
+    let need = 1usize << (first >> 6);
+    if buf.len() < need {
+        return None;
+    }
+    let mut v = u64::from(first & 0x3f);
+    for &b in &buf[1..need] {
+        v = (v << 8) | u64::from(b);
+    }
+    Some(v)
+}
+
+impl AsyncRead for H3ConnectStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        loop {
+            match self.read_state {
+                H3ReadState::Header {
+                    is_type,
+                    mut stage,
+                    mut len,
+                } => {
+                    let target_len = if len == 0 {
+                        1
+                    } else {
+                        1usize << (stage[0] >> 6)
+                    };
+                    while len < target_len {
+                        let mut one = [0u8; 1];
+                        let mut rb = ReadBuf::new(&mut one);
+                        ready!(AsyncRead::poll_read(Pin::new(&mut self.recv), cx, &mut rb))
+                            .map_err(quic_carrier_io_error)?;
+                        if rb.filled().is_empty() {
+                            return Poll::Ready(Ok(()));
+                        }
+                        stage[len] = one[0];
+                        len += 1;
+                    }
+                    let Some(val) = decode_varint_prefix(&stage[..len]) else {
+                        self.read_state = H3ReadState::Header {
+                            is_type,
+                            stage,
+                            len,
+                        };
+                        continue;
+                    };
+                    if is_type {
+                        self.read_state = H3ReadState::Header {
+                            is_type: false,
+                            stage: [0u8; 8],
+                            len: 0,
+                        };
+                        // Track frame type inside `Skip` vs `Data` via temporary zero? Store frame_type cleanly:
+                        if val == 0x00 {
+                            // DATA frame: read length next and transition to Data(frame_len).
+                            // Use Header with `stage[0]` sentinel or decode inline!
+                            let mut lstage = [0u8; 8];
+                            let mut llen = 0usize;
+                            loop {
+                                let ltarget = if llen == 0 {
+                                    1
+                                } else {
+                                    1usize << (lstage[0] >> 6)
+                                };
+                                if llen >= ltarget {
+                                    break;
+                                }
+                                let mut one = [0u8; 1];
+                                let mut rb = ReadBuf::new(&mut one);
+                                match AsyncRead::poll_read(Pin::new(&mut self.recv), cx, &mut rb) {
+                                    Poll::Pending => {
+                                        self.read_state = H3ReadState::Header {
+                                            is_type: false,
+                                            stage: lstage,
+                                            len: llen,
+                                        };
+                                        return Poll::Pending;
+                                    }
+                                    Poll::Ready(Err(e)) => {
+                                        return Poll::Ready(Err(quic_carrier_io_error(e)));
+                                    }
+                                    Poll::Ready(Ok(())) if rb.filled().is_empty() => {
+                                        return Poll::Ready(Ok(()));
+                                    }
+                                    Poll::Ready(Ok(())) => {
+                                        lstage[llen] = one[0];
+                                        llen += 1;
+                                    }
+                                }
+                            }
+                            let flen = decode_varint_prefix(&lstage[..llen]).unwrap_or(0);
+                            self.read_state = if flen == 0 {
+                                H3ReadState::Header {
+                                    is_type: true,
+                                    stage: [0u8; 8],
+                                    len: 0,
+                                }
+                            } else {
+                                H3ReadState::Data(flen)
+                            };
+                        } else {
+                            self.read_state = H3ReadState::Header {
+                                is_type: false,
+                                stage: [0u8; 8],
+                                len: 0,
+                            };
+                            let mut lstage = [0u8; 8];
+                            let mut llen = 0usize;
+                            loop {
+                                let ltarget = if llen == 0 {
+                                    1
+                                } else {
+                                    1usize << (lstage[0] >> 6)
+                                };
+                                if llen >= ltarget {
+                                    break;
+                                }
+                                let mut one = [0u8; 1];
+                                let mut rb = ReadBuf::new(&mut one);
+                                match AsyncRead::poll_read(Pin::new(&mut self.recv), cx, &mut rb) {
+                                    Poll::Pending => {
+                                        // Unknown non-DATA frame partial length; fall back safely.
+                                        self.read_state = H3ReadState::Skip(0);
+                                        return Poll::Pending;
+                                    }
+                                    Poll::Ready(Err(e)) => {
+                                        return Poll::Ready(Err(quic_carrier_io_error(e)));
+                                    }
+                                    Poll::Ready(Ok(())) if rb.filled().is_empty() => {
+                                        return Poll::Ready(Ok(()));
+                                    }
+                                    Poll::Ready(Ok(())) => {
+                                        lstage[llen] = one[0];
+                                        llen += 1;
+                                    }
+                                }
+                            }
+                            let flen = decode_varint_prefix(&lstage[..llen]).unwrap_or(0);
+                            self.read_state = if flen == 0 {
+                                H3ReadState::Header {
+                                    is_type: true,
+                                    stage: [0u8; 8],
+                                    len: 0,
+                                }
+                            } else {
+                                H3ReadState::Skip(flen)
+                            };
+                        }
+                    } else {
+                        // Resumed DATA length reading.
+                        self.read_state = if val == 0 {
+                            H3ReadState::Header {
+                                is_type: true,
+                                stage: [0u8; 8],
+                                len: 0,
+                            }
+                        } else {
+                            H3ReadState::Data(val)
+                        };
+                    }
+                }
+                H3ReadState::Data(rem) => {
+                    let max_take = usize::try_from(rem)
+                        .unwrap_or(usize::MAX)
+                        .min(buf.remaining());
+                    let before = buf.filled().len();
+                    let mut limited = buf.take(max_take);
+                    ready!(AsyncRead::poll_read(
+                        Pin::new(&mut self.recv),
+                        cx,
+                        &mut limited
+                    ))
+                    .map_err(quic_carrier_io_error)?;
+                    let got = limited.filled().len();
+                    unsafe {
+                        buf.assume_init(before + got);
+                    }
+                    buf.set_filled(before + got);
+                    if got == 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                    let left = rem - got as u64;
+                    self.read_state = if left == 0 {
+                        H3ReadState::Header {
+                            is_type: true,
+                            stage: [0u8; 8],
+                            len: 0,
+                        }
+                    } else {
+                        H3ReadState::Data(left)
+                    };
+                    return Poll::Ready(Ok(()));
+                }
+                H3ReadState::Skip(rem) => {
+                    let mut scratch = [0u8; 512];
+                    let take = usize::try_from(rem)
+                        .unwrap_or(usize::MAX)
+                        .min(scratch.len());
+                    let mut rb = ReadBuf::new(&mut scratch[..take]);
+                    ready!(AsyncRead::poll_read(Pin::new(&mut self.recv), cx, &mut rb))
+                        .map_err(quic_carrier_io_error)?;
+                    let got = rb.filled().len();
+                    if got == 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                    let left = rem - got as u64;
+                    self.read_state = if left == 0 {
+                        H3ReadState::Header {
+                            is_type: true,
+                            stage: [0u8; 8],
+                            len: 0,
+                        }
+                    } else {
+                        H3ReadState::Skip(left)
+                    };
+                }
+            }
+        }
+    }
+}
+
+impl AsyncWrite for H3ConnectStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.shutting_down {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "H3 CONNECT stream closed",
+            )));
+        }
+        ready!(self.poll_drain_write(cx))?;
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        let chunk = buf.len().min(32 * 1024);
+        self.write_buf.reserve(1 + 8 + chunk);
+        write_varint(&mut self.write_buf, 0x00); // H3_FRAME_DATA
+        write_varint(&mut self.write_buf, chunk as u64);
+        self.write_buf.extend_from_slice(&buf[..chunk]);
+        self.write_off = 0;
+        let _ = self.poll_drain_write(cx)?;
+        Poll::Ready(Ok(chunk))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(self.poll_drain_write(cx))?;
+        AsyncWrite::poll_flush(Pin::new(&mut self.send), cx).map_err(quic_carrier_io_error)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.shutting_down = true;
+        ready!(self.poll_drain_write(cx))?;
+        AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx).map_err(quic_carrier_io_error)
+    }
+}
+
+pub(super) async fn dial_h3_session(
+    node: &Node,
+    cc: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<Arc<H3Session>> {
+    node.validate_protocol()?;
+    let opts = crate::quic::QuicClientOptions {
+        congestion: cc.map(|c| crate::quic::congestion_factory(Some(c))),
+        keep_alive: Some(Duration::from_secs(10)),
+        ..Default::default()
+    };
+    let client_cfg = crate::quic::client_config(node, &[b"h3"], opts).await?;
+    let resolution = crate::bootstrap::resolve(node.host());
+    let (resolved, selection) =
+        crate::runtime::flow_observation::observe_resolution(resolution).await;
+    let addrs: Vec<SocketAddr> = resolved
+        .map_err(|e| anyhow::anyhow!("resolve {}:{}: {e}", node.host(), node.port))?
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, node.port))
+        .collect();
+    anyhow::ensure!(
+        !addrs.is_empty(),
+        "resolve {}:{}: no addresses",
+        node.host(),
+        node.port
+    );
+    let server_name = node.tls_server_name().into_owned();
+    let (conn, endpoint) = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
+        let dial_config = client_cfg.clone();
+        let server_name = server_name.clone();
+        let selection = selection.as_ref();
+        async move {
+            let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
+            let endpoint = dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?;
+            if let Some(selection) = selection {
+                selection.selected_ip(server_addr.ip());
+            }
+            let connecting = endpoint.connect_with(dial_config, server_addr, &server_name)?;
+            let conn = tokio::time::timeout(connect_timeout, connecting)
+                .await
+                .map_err(|_| anyhow::anyhow!("H3 connect to {server_addr} timed out"))??;
+            Ok::<_, anyhow::Error>((conn, endpoint))
+        }
+    })
+    .await
+    .ok_or_else(|| anyhow::anyhow!("resolve {}:{}: no addresses", node.host(), node.port))??;
+
+    crate::runtime::flow_observation::milestone(
+        crate::runtime::flow_observation::Milestone::TransportReady,
+    );
+
+    let mut control = conn.open_uni().await?;
+    control.write_all(&client_preface()).await?;
+    let mut qpack_enc = conn.open_uni().await?;
+    qpack_enc
+        .write_all(&[H3_STREAM_QPACK_ENCODER as u8])
+        .await?;
+    let mut qpack_dec = conn.open_uni().await?;
+    qpack_dec
+        .write_all(&[H3_STREAM_QPACK_DECODER as u8])
+        .await?;
+
+    let uni_conn = conn.clone();
+    let uni_handle = crate::runtime::spawn_owned(async move {
+        while let Ok(mut recv) = uni_conn.accept_uni().await {
+            let mut buf = [0u8; 512];
+            while matches!(recv.read(&mut buf).await, Ok(Some(_))) {}
+        }
+    });
+
+    Ok(Arc::new(H3Session {
+        conn,
+        _endpoint: endpoint,
+        _control: control,
+        _qpack_enc: qpack_enc,
+        _qpack_dec: qpack_dec,
+        _uni_drain: AbortOnDrop(uni_handle),
+    }))
+}
+
+pub(super) async fn open_h3_connect_stream(
+    session: &Arc<H3Session>,
+    authority: &str,
+    auth: Option<&str>,
+    headers: &std::collections::BTreeMap<String, String>,
+    extra_headers: &[(&str, &str)],
+) -> anyhow::Result<(http::HeaderMap, H3ConnectStream)> {
+    let (mut send, mut recv) = session.conn.open_bi().await?;
+    let mut fields: Vec<(&str, &str)> = vec![(":method", "CONNECT"), (":authority", authority)];
+    if let Some(auth) = auth {
+        fields.push(("proxy-authorization", auth));
+    }
+    for (name, value) in headers {
+        anyhow::ensure!(
+            http::header::HeaderName::from_bytes(name.as_bytes()).is_ok()
+                && http::header::HeaderValue::from_str(value).is_ok(),
+            "HTTP/3 CONNECT invalid header"
+        );
+        fields.push((name.as_str(), value.as_str()));
+    }
+    for (name, value) in extra_headers {
+        fields.push((name, value));
+    }
+    let section = qpack_encode_request_fields(&fields);
+    send.write_all(&h3_headers_frame(&section)).await?;
+
+    let resp_fields = read_h3_response_headers(&mut recv).await?;
+    let status: u16 = resp_fields
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(":status"))
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    anyhow::ensure!(
+        (200..300).contains(&status),
+        "HTTP/3 CONNECT rejected with status {status}"
+    );
+    let mut header_map = http::HeaderMap::new();
+    for (k, v) in resp_fields {
+        if !k.starts_with(':')
+            && let (Ok(hn), Ok(hv)) = (
+                http::header::HeaderName::from_bytes(k.as_bytes()),
+                http::header::HeaderValue::from_str(&v),
+            )
+        {
+            header_map.append(hn, hv);
+        }
+    }
+    Ok((
+        header_map,
+        H3ConnectStream::new(send, recv, Some(Arc::clone(session))),
+    ))
+}
+
 async fn connect_http1(
     mut stream: Box<dyn AsyncReadWrite>,
     authority: &str,
@@ -508,6 +1004,46 @@ impl TcpOutbound for HttpProxyHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
+        let config = node
+            .http()
+            .ok_or_else(|| anyhow::anyhow!("expected Http outbound config"))?;
+        if config.http_version.as_deref() == Some("h3") {
+            let authority = format_authority(target, target_domain, config.resolve_hostname);
+            let auth = basic_auth_value(config);
+            let h3_res: anyhow::Result<ProxyStream> = async {
+                let session = dial_h3_session(
+                    node,
+                    config.h3_congestion_control.as_deref(),
+                    connect_timeout,
+                )
+                .await?;
+                let (_, stream) = tokio::time::timeout(
+                    connect_timeout,
+                    open_h3_connect_stream(
+                        &session,
+                        &authority,
+                        auth.as_deref(),
+                        &config.headers,
+                        &[],
+                    ),
+                )
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "HTTP/3 CONNECT timeout"))??;
+                Ok(ProxyStream {
+                    stream: Box::new(stream),
+                    target_addr: target,
+                    target_domain: target_domain.map(str::to_owned),
+                })
+            }
+            .await;
+            match h3_res {
+                Ok(stream) => return Ok(stream),
+                Err(err) if config.disable_version_fallback => return Err(err),
+                Err(err) => {
+                    debug!(node = %node.name, error = %err, "HTTP/3 CONNECT failed; falling back to TCP");
+                }
+            }
+        }
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("HTTP CONNECT: connecting to {} for target {}", addr, target);
         let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)

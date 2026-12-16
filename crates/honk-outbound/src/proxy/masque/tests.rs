@@ -12,7 +12,8 @@ use tokio::sync::mpsc;
 use super::MasqueHandler;
 use super::wire::{
     CAPSULE_ADDRESS_ASSIGN, Capsule, CapsuleDecoder, H3_FRAME_DATA, decode_h3_datagram,
-    encode_capsule, encode_datagram_capsule, encode_h3_datagram, read_varint_slice,
+    encode_capsule, encode_datagram_capsule, encode_datagram_capsule_with_context_id,
+    encode_h3_datagram, read_varint_slice,
 };
 use crate::proxy::hysteria2::h3::{
     H3_FRAME_SETTINGS, H3_SETTINGS_ENABLE_CONNECT_PROTOCOL, H3_SETTINGS_QPACK_BLOCKED_STREAMS,
@@ -468,5 +469,166 @@ async fn masque_auth_401_does_not_fallback() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("401"), "unexpected error: {err}");
+    srv_task.abort();
+}
+
+#[tokio::test]
+async fn masque_h2_plain_connect_omit_context_id_and_advertise_routes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let acceptor = build_tls_acceptor(&[b"h2"]);
+    let (server_ns, mut srv_pkt_rx, echo_task) = spawn_mock_netstack();
+
+    let srv_task = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(tcp).await.unwrap();
+        let mut h2_conn = h2::server::handshake(tls).await.unwrap();
+
+        let (req, mut respond) = h2_conn.accept().await.unwrap().unwrap();
+        assert_eq!(req.method(), http::Method::CONNECT);
+        assert!(req.extensions().get::<h2::ext::Protocol>().is_none());
+        assert!(req.uri().scheme().is_none());
+        assert!(req.uri().path_and_query().is_none());
+        assert!(!req.headers().contains_key("capsule-protocol"));
+
+        let resp = http::Response::builder().status(200).body(()).unwrap();
+        let mut send_stream = respond.send_response(resp, false).unwrap();
+        send_stream
+            .send_data(
+                Bytes::from(encode_address_assign_capsule(
+                    Ipv4Addr::new(10, 44, 0, 2),
+                    24,
+                )),
+                false,
+            )
+            .unwrap();
+
+        let mut recv_stream = req.into_body();
+        let driver = tokio::spawn(async move { while let Some(Ok(_)) = h2_conn.accept().await {} });
+        let mut dec = CapsuleDecoder::with_context_id(false);
+        let mut saw_route_adv = false;
+        loop {
+            tokio::select! {
+                chunk = recv_stream.data() => {
+                    let Some(Ok(bytes)) = chunk else { break };
+                    let _ = recv_stream.flow_control().release_capacity(bytes.len());
+                    dec.feed(&bytes).unwrap();
+                    while let Some(cap) = dec.next_capsule().unwrap() {
+                        match cap {
+                            Capsule::RouteAdvertisement(routes) => {
+                                assert_eq!(routes.len(), 1);
+                                assert_eq!(routes[0].start, IpAddr::V4(Ipv4Addr::new(10, 99, 0, 0)));
+                                assert_eq!(routes[0].end, IpAddr::V4(Ipv4Addr::new(10, 99, 0, 255)));
+                                saw_route_adv = true;
+                            }
+                            Capsule::Datagram(pkt) => {
+                                assert!(saw_route_adv, "expected ROUTE_ADVERTISEMENT before DATAGRAM");
+                                server_ns.deliver_inbound(&pkt);
+                            }
+                            other => panic!("unexpected capsule: {other:?}"),
+                        }
+                    }
+                }
+                Some(pkt) = srv_pkt_rx.recv() => {
+                    let cap = Bytes::from(encode_datagram_capsule_with_context_id(&pkt, false));
+                    if send_stream.send_data(cap, false).is_err() { break; }
+                }
+            }
+        }
+        driver.abort();
+        server_ns.shutdown().await;
+        echo_task.abort();
+    });
+
+    let node = make_masque_node(
+        addr,
+        MasqueConfig {
+            version: Some(2),
+            http2_connect_mode: Some("plain".into()),
+            capsule_include_context_id: Some(false),
+            advertise_routes: vec!["10.99.0.0/24".into()],
+            tls: TlsOptions {
+                enabled: true,
+                skip_cert_verify: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)), 443);
+    let mut proxied = MasqueHandler::new()
+        .dial(&node, dst, None, Duration::from_secs(3))
+        .await
+        .unwrap();
+    proxied.stream.write_all(b"plain-ctx").await.unwrap();
+    let mut reply = [0u8; 9];
+    proxied.stream.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"plain-ctx");
+    drop(proxied);
+    srv_task.abort();
+}
+
+#[tokio::test]
+async fn masque_address_mode_static_skips_request_and_assign_wait() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (server_ns, mut srv_pkt_rx, echo_task) = spawn_mock_netstack();
+
+    let srv_task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 2048];
+        let _ = stream.read(&mut buf).await.unwrap();
+        // Deliberately send NO ADDRESS_ASSIGN capsule.
+        stream
+            .write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: connect-ip\r\nCapsule-Protocol: ?1\r\n\r\n")
+            .await
+            .unwrap();
+
+        let mut dec = CapsuleDecoder::new();
+        let mut rbuf = [0u8; 8192];
+        loop {
+            tokio::select! {
+                read_res = stream.read(&mut rbuf) => {
+                    let n = read_res.unwrap();
+                    if n == 0 { break; }
+                    dec.feed(&rbuf[..n]).unwrap();
+                    while let Some(cap) = dec.next_capsule().unwrap() {
+                        match cap {
+                            Capsule::AddressRequest(_) => panic!("static address_mode must skip ADDRESS_REQUEST"),
+                            Capsule::Datagram(pkt) => server_ns.deliver_inbound(&pkt),
+                            _ => {}
+                        }
+                    }
+                }
+                Some(pkt) = srv_pkt_rx.recv() => {
+                    let cap = encode_datagram_capsule(&pkt);
+                    if stream.write_all(&cap).await.is_err() { break; }
+                }
+            }
+        }
+        server_ns.shutdown().await;
+        echo_task.abort();
+    });
+
+    let node = make_masque_node(
+        addr,
+        MasqueConfig {
+            version: Some(1),
+            local_address: vec!["10.45.0.2/24".into()],
+            address_mode: Some("static".into()),
+            tls: TlsOptions::default(),
+            ..Default::default()
+        },
+    );
+    let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 25)), 80);
+    let mut proxied = MasqueHandler::new()
+        .dial(&node, dst, None, Duration::from_secs(3))
+        .await
+        .unwrap();
+    proxied.stream.write_all(b"static-ip").await.unwrap();
+    let mut reply = [0u8; 9];
+    proxied.stream.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"static-ip");
+    drop(proxied);
     srv_task.abort();
 }

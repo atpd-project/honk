@@ -13,8 +13,9 @@ use tokio::net::TcpStream;
 use tracing::debug;
 
 use super::http::{
-    AbortOnDrop, H2ConnectStream, H2FlushDriverGuard, H2FlushState, H2FlushTrackIo,
-    basic_auth_header, format_authority, open_h2_connect_stream,
+    AbortOnDrop, H2ConnectStream, H2FlushDriverGuard, H2FlushState, H2FlushTrackIo, H3Session,
+    basic_auth_header, dial_h3_session, format_authority, open_h2_connect_stream,
+    open_h3_connect_stream,
 };
 use super::transport::{MaybeTls, maybe_tls_wrap_concrete};
 use super::{
@@ -47,10 +48,40 @@ impl NaiveSession {
     }
 }
 
-/// Generation-owned pool of persistent NaiveProxy H2 sessions.
+#[derive(Debug, Clone)]
+enum NaivePoolEntry {
+    H2(Arc<NaiveSession>),
+    H3(Arc<H3Session>),
+}
+
+impl NaivePoolEntry {
+    fn is_ready(&self) -> bool {
+        match self {
+            Self::H2(s) => s.is_ready(),
+            Self::H3(s) => s.is_ready(),
+        }
+    }
+
+    fn is_in_use(&self) -> bool {
+        match self {
+            Self::H2(s) => Arc::strong_count(&s.driver) > 1,
+            Self::H3(s) => Arc::strong_count(s) > 1,
+        }
+    }
+
+    fn same_entry(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::H2(a), Self::H2(b)) => Arc::ptr_eq(a, b),
+            (Self::H3(a), Self::H3(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// Generation-owned pool of persistent NaiveProxy H2/H3 sessions.
 #[derive(Debug)]
 pub struct NaiveRuntime {
-    sessions: parking_lot::Mutex<Vec<Arc<NaiveSession>>>,
+    sessions: parking_lot::Mutex<Vec<NaivePoolEntry>>,
     next: AtomicUsize,
     max_sessions: usize,
     warm_retained: AtomicBool,
@@ -75,7 +106,11 @@ impl NaiveRuntime {
 
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Release);
-        self.sessions.lock().clear();
+        for entry in self.sessions.lock().drain(..) {
+            if let NaivePoolEntry::H3(h3) = entry {
+                h3.close_now();
+            }
+        }
     }
 
     pub fn shutdown(&self) {
@@ -95,7 +130,7 @@ impl NaiveRuntime {
             if !s.is_ready() {
                 return false;
             }
-            if Arc::strong_count(&s.driver) > 1 || live <= min_live {
+            if s.is_in_use() || live <= min_live {
                 return true;
             }
             live -= 1;
@@ -110,17 +145,19 @@ impl NaiveRuntime {
         sessions.len()
     }
 
-    fn next_usable(&self) -> Option<Arc<NaiveSession>> {
+    fn next_usable(&self, want_quic: bool) -> Option<NaivePoolEntry> {
         let mut sessions = self.sessions.lock();
-        sessions.retain(|session| session.is_ready());
+        sessions.retain(|session| {
+            session.is_ready() && matches!(session, NaivePoolEntry::H3(_)) == want_quic
+        });
         if sessions.len() < self.max_sessions {
             return None;
         }
         let idx = self.next.fetch_add(1, Ordering::Relaxed) % sessions.len();
-        Some(Arc::clone(&sessions[idx]))
+        Some(sessions[idx].clone())
     }
 
-    fn insert(&self, session: Arc<NaiveSession>) {
+    fn insert(&self, session: NaivePoolEntry) {
         if self.retired.load(Ordering::Acquire) || !session.is_ready() {
             return;
         }
@@ -131,10 +168,10 @@ impl NaiveRuntime {
         }
     }
 
-    fn remove(&self, session: &Arc<NaiveSession>) {
+    fn remove(&self, session: &NaivePoolEntry) {
         self.sessions
             .lock()
-            .retain(|item| !Arc::ptr_eq(item, session));
+            .retain(|item| !item.same_entry(session));
     }
 }
 
@@ -231,7 +268,7 @@ async fn connect_tls_stream(
 }
 
 async fn open_naive_stream(
-    session: &Arc<NaiveSession>,
+    session: &NaivePoolEntry,
     target: SocketAddr,
     target_domain: Option<&str>,
     config: &NaiveConfig,
@@ -245,29 +282,43 @@ async fn open_naive_stream(
         None => Vec::new(),
     };
 
-    let (headers, h2_stream) = {
-        let mut client = session.send_request.lock().await;
-        open_h2_connect_stream(
-            &mut client,
-            &authority,
-            auth.as_deref(),
-            &config.headers,
-            &extra,
-            Some(Arc::clone(&session.flush)),
-            None,
-        )
-        .await?
+    let (headers, base_stream): (http::HeaderMap, Box<dyn AsyncReadWrite>) = match session {
+        NaivePoolEntry::H2(h2_sess) => {
+            let mut client = h2_sess.send_request.lock().await;
+            let (headers, h2_stream) = open_h2_connect_stream(
+                &mut client,
+                &authority,
+                auth.as_deref(),
+                &config.headers,
+                &extra,
+                Some(Arc::clone(&h2_sess.flush)),
+                None,
+            )
+            .await?;
+            let pooled: Box<dyn AsyncReadWrite> = Box::new(PooledH2ConnectStream {
+                inner: h2_stream,
+                _session_owner: Arc::clone(&h2_sess.driver),
+            });
+            (headers, pooled)
+        }
+        NaivePoolEntry::H3(h3_sess) => {
+            let (headers, h3_stream) = open_h3_connect_stream(
+                h3_sess,
+                &authority,
+                auth.as_deref(),
+                &config.headers,
+                &extra,
+            )
+            .await?;
+            (headers, Box::new(h3_stream))
+        }
     };
 
     let padding_type = negotiate_reply_padding(&headers, padding_enabled);
-    let pooled: Box<dyn AsyncReadWrite> = Box::new(PooledH2ConnectStream {
-        inner: h2_stream,
-        _session_owner: Arc::clone(&session.driver),
-    });
     if padding_type == PaddingType::None {
-        Ok(pooled)
+        Ok(base_stream)
     } else {
-        Ok(Box::new(NaivePaddingStream::new(pooled, padding_type)))
+        Ok(Box::new(NaivePaddingStream::new(base_stream, padding_type)))
     }
 }
 
@@ -279,12 +330,28 @@ async fn dial_cold_stream(
     config: &NaiveConfig,
     connect_timeout: Duration,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    let tls_stream = connect_tls_stream(node, tcp, connect_timeout).await?;
-    let session = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
-        .await
-        .map_err(|_| {
-            io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
-        })??;
+    let session = if config.quic {
+        anyhow::ensure!(
+            tcp.is_none(),
+            "NaiveProxy QUIC cannot reuse a supplied TCP stream"
+        );
+        NaivePoolEntry::H3(
+            dial_h3_session(
+                node,
+                config.quic_congestion_control.as_deref(),
+                connect_timeout,
+            )
+            .await?,
+        )
+    } else {
+        let tls_stream = connect_tls_stream(node, tcp, connect_timeout).await?;
+        let h2 = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
+            })??;
+        NaivePoolEntry::H2(h2)
+    };
     tokio::time::timeout(
         connect_timeout,
         open_naive_stream(&session, target, target_domain, config),
@@ -301,7 +368,7 @@ async fn dial_pooled_stream(
     config: &NaiveConfig,
     connect_timeout: Duration,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    if let Some(session) = pool.next_usable() {
+    if let Some(session) = pool.next_usable(config.quic) {
         match tokio::time::timeout(
             connect_timeout,
             open_naive_stream(&session, target, target_domain, config),
@@ -313,13 +380,25 @@ async fn dial_pooled_stream(
         }
     }
 
-    let tls_stream = connect_tls_stream(node, None, connect_timeout).await?;
-    let session = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
-        .await
-        .map_err(|_| {
-            io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
-        })??;
-    pool.insert(Arc::clone(&session));
+    let session = if config.quic {
+        NaivePoolEntry::H3(
+            dial_h3_session(
+                node,
+                config.quic_congestion_control.as_deref(),
+                connect_timeout,
+            )
+            .await?,
+        )
+    } else {
+        let tls_stream = connect_tls_stream(node, None, connect_timeout).await?;
+        let h2 = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
+            })??;
+        NaivePoolEntry::H2(h2)
+    };
+    pool.insert(session.clone());
     match tokio::time::timeout(
         connect_timeout,
         open_naive_stream(&session, target, target_domain, config),
@@ -409,6 +488,20 @@ impl TcpOutbound for NaiveProxyHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
+        let config = node
+            .naive()
+            .ok_or_else(|| anyhow::anyhow!("expected Naive outbound config"))?;
+        if config.quic {
+            node.validate_protocol()?;
+            let wrapped =
+                dial_cold_stream(node, None, target, target_domain, config, connect_timeout)
+                    .await?;
+            return Ok(ProxyStream {
+                stream: wrapped,
+                target_addr: target,
+                target_domain: target_domain.map(str::to_owned),
+            });
+        }
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("NaiveProxy: connecting to {} for target {}", addr, target);
         let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
@@ -514,7 +607,7 @@ impl TcpOutbound for NaiveProxyHandler {
         })??;
         let wrapped = tokio::time::timeout(
             options.connect_timeout,
-            open_naive_stream(&session, target, target_domain, config),
+            open_naive_stream(&NaivePoolEntry::H2(session), target, target_domain, config),
         )
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy CONNECT timeout"))??;
@@ -542,12 +635,27 @@ impl WarmableOutbound for NaiveProxyHandler {
         }
         let node = runtime.node.as_ref();
         node.validate_protocol()?;
-        let tls_stream = connect_tls_stream(node, None, connect_timeout).await?;
-        let session = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
-            })??;
+        let config = node
+            .naive()
+            .ok_or_else(|| anyhow::anyhow!("expected Naive outbound config"))?;
+        let session = if config.quic {
+            NaivePoolEntry::H3(
+                dial_h3_session(
+                    node,
+                    config.quic_congestion_control.as_deref(),
+                    connect_timeout,
+                )
+                .await?,
+            )
+        } else {
+            let tls_stream = connect_tls_stream(node, None, connect_timeout).await?;
+            let h2 = tokio::time::timeout(connect_timeout, establish_h2_session(tls_stream))
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "NaiveProxy H2 handshake timeout")
+                })??;
+            NaivePoolEntry::H2(h2)
+        };
         pool.insert(session);
         Ok(())
     }

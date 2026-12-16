@@ -1106,3 +1106,112 @@ async fn httpupgrade_performs_101_upgrade_and_preserves_trailing_bytes() {
     };
     tokio::join!(bad_client, bad_peer);
 }
+
+#[tokio::test]
+async fn http_transport_h1_and_h2_roundtrip() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    // HTTP/1.1 transport
+    let (client_h1, server_h1) = tokio::io::duplex(4096);
+    let mut node_h1 = transport_node(443);
+    let t_h1 = node_h1.transport_mut().unwrap();
+    t_h1.transport = "http".into();
+    t_h1.http_method = Some("POST".into());
+    t_h1.ws_path = Some("/rpc".into());
+    t_h1.ws_host = Some("cdn.example".into());
+    t_h1.ws_headers.insert("x-test".into(), "h1".into());
+
+    let peer_h1 = async move {
+        let mut reader = BufReader::new(server_h1);
+        let mut head = Vec::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.unwrap();
+            assert!(n > 0);
+            let done = line == "\r\n";
+            head.push(line);
+            if done {
+                break;
+            }
+        }
+        assert!(head[0].starts_with("POST /rpc HTTP/1.1"));
+        assert!(
+            head.iter()
+                .any(|l| l.eq_ignore_ascii_case("host: cdn.example\r\n"))
+        );
+        assert!(
+            head.iter()
+                .any(|l| l.eq_ignore_ascii_case("x-test: h1\r\n"))
+        );
+
+        let mut raw = reader.into_inner();
+        raw.write_all(b"HTTP/1.1 200 OK\r\n\r\nHEAD1")
+            .await
+            .unwrap();
+        let mut req_body = [0u8; 4];
+        raw.read_exact(&mut req_body).await.unwrap();
+        assert_eq!(&req_body, b"ping");
+        raw.write_all(b"pong").await.unwrap();
+        raw.shutdown().await.unwrap();
+    };
+    let client_h1_fut = async move {
+        let mut stream = wrap_http(&node_h1, Box::new(client_h1), None)
+            .await
+            .unwrap();
+        let mut trailing = [0u8; 5];
+        stream.read_exact(&mut trailing).await.unwrap();
+        assert_eq!(&trailing, b"HEAD1");
+        stream.write_all(b"ping").await.unwrap();
+        stream.flush().await.unwrap();
+        let mut reply = [0u8; 4];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+    };
+    tokio::join!(client_h1_fut, peer_h1);
+
+    // HTTP/2 transport
+    let (client_h2, server_h2) = tokio::io::duplex(4096);
+    let mut node_h2 = transport_node(443);
+    if let Some(tls) = node_h2.tls_mut() {
+        tls.enabled = true;
+    }
+    let t_h2 = node_h2.transport_mut().unwrap();
+    t_h2.transport = "http".into();
+    t_h2.http_method = Some("PUT".into());
+    t_h2.ws_path = Some("/h2rpc".into());
+    t_h2.ws_host = Some("h2.example".into());
+    t_h2.ws_headers.insert("x-test".into(), "h2".into());
+
+    let peer_h2 = tokio::spawn(async move {
+        let mut h2_conn = h2::server::handshake(server_h2).await.unwrap();
+        let (req, mut respond) = h2_conn.accept().await.unwrap().unwrap();
+        assert_eq!(req.method(), http::Method::PUT);
+        assert_eq!(req.uri().path(), "/h2rpc");
+        assert_eq!(req.uri().authority().unwrap().as_str(), "h2.example");
+        assert_eq!(req.headers()["x-test"], "h2");
+        let mut recv = req.into_body();
+        let mut send = respond
+            .send_response(http::Response::new(()), false)
+            .unwrap();
+        let stream_task = tokio::spawn(async move {
+            let chunk = recv.data().await.unwrap().unwrap();
+            assert_eq!(&chunk[..], b"h2-in");
+            let _ = recv.flow_control().release_capacity(chunk.len());
+            send.send_data(Bytes::from_static(b"h2-out"), true).unwrap();
+        });
+        while let Some(res) = h2_conn.accept().await {
+            let _ = res;
+        }
+        stream_task.await.unwrap();
+    });
+    let mut stream = wrap_http(&node_h2, Box::new(client_h2), Some(b"h2"))
+        .await
+        .unwrap();
+    stream.write_all(b"h2-in").await.unwrap();
+    stream.flush().await.unwrap();
+    let mut out = [0u8; 6];
+    stream.read_exact(&mut out).await.unwrap();
+    assert_eq!(&out, b"h2-out");
+    drop(stream);
+    peer_h2.await.unwrap();
+}

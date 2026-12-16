@@ -32,6 +32,7 @@ const MAX_CHUNK: usize = 0xFFFF;
 /// Sealed length field that precedes every chunk payload.
 pub(super) const CHUNK_HDR: usize = 2 + TAG_LEN;
 /// One chunk in wire order: sealed length, payload, payload tag.
+#[cfg_attr(windows, allow(dead_code))]
 const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
 /// sing-box reads the target with one `readv` across several chunk buffers.
 #[cfg(not(windows))]

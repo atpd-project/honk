@@ -134,3 +134,55 @@ fn test_pure_sing_box_schema_a_without_global_or_subscriptions() {
     assert_eq!(config.routing.rule_set.len(), 1);
     assert_eq!(config.routing.rule_set[0].tag, "ads");
 }
+
+#[test]
+fn test_sing_box_listable_scalar_and_rule_semantics() {
+    let json = r#"{
+        "dns": {
+            "servers": [
+                { "tag": "local", "type": "udp", "server": "223.5.5.5" },
+                { "tag": "remote", "type": "udp", "server": "1.1.1.1" }
+            ],
+            "rules": [
+                { "query_type": "HTTPS", "action": "reject" },
+                { "domain_suffix": "cn", "clash_mode": "Rule", "action": "route", "server": "local" }
+            ],
+            "final": "remote"
+        },
+        "outbounds": [
+            { "type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 1080 },
+            { "type": "direct", "tag": "direct" }
+        ],
+        "route": {
+            "rules": [
+                { "action": "sniff" },
+                { "action": "route-options" },
+                { "port": 53, "network": "udp", "action": "hijack-dns" },
+                { "port": 443, "port_range": "8000:9000", "ip_version": 4, "clash_mode": "Direct", "outbound": "direct" },
+                { "domain_suffix": "google.com", "source_ip_is_private": true, "outbound": "proxy" },
+                { "domain": "ads.example.com", "action": "reject" }
+            ],
+            "final": "direct"
+        }
+    }"#;
+    let config = Config::from_json_str(json).expect("parse sing-box scalar/listable rules");
+    assert_eq!(config.routing.rules.len(), 3);
+    assert_eq!(
+        config.routing.rules[0].condition.port,
+        vec!["443", "8000-9000"]
+    );
+    assert_eq!(config.routing.rules[0].condition.ip_version, vec!["4"]);
+    assert_eq!(config.routing.rules[0].condition.clash_mode, vec!["Direct"]);
+    assert_eq!(
+        config.routing.rules[1].condition.domain_suffix,
+        vec!["google.com"]
+    );
+    assert!(
+        config.routing.rules[1]
+            .condition
+            .source_ip
+            .contains(&"192.168.0.0/16".to_string())
+    );
+    assert_eq!(config.routing.rules[2].outbound.as_str(), "block");
+    assert_eq!(config.dns.routing.request.rules.len(), 2);
+}

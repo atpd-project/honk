@@ -232,6 +232,7 @@ struct Driver<D: Device> {
     queue: QueueRole,
     tcp_reported: usize,
     udp_reported: usize,
+    icmp_inflight: Arc<std::sync::atomic::AtomicUsize>,
     drained: bool,
 }
 
@@ -301,6 +302,7 @@ impl<D: Device> Driver<D> {
             queue,
             tcp_reported: 0,
             udp_reported: 0,
+            icmp_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             drained: true,
         }
     }

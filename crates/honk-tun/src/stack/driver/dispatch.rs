@@ -75,6 +75,46 @@ fn is_echo_request(view: &IpView<'_>) -> bool {
     )
 }
 
+/// RAII concurrency guard capping in-flight ICMP forwards (cf. reF1nd/sing-tun `87b44c01`).
+struct IcmpInflightGuard {
+    counter: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl IcmpInflightGuard {
+    fn try_acquire(counter: &Arc<std::sync::atomic::AtomicUsize>, limit: usize) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        if limit == 0 {
+            return None;
+        }
+        let mut current = counter.load(Ordering::Relaxed);
+        loop {
+            if current >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        counter: Arc::clone(counter),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for IcmpInflightGuard {
+    fn drop(&mut self) {
+        self.counter
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 impl<D: Device> Driver<D> {
     pub(super) fn handle_packet<'a>(&mut self, packet: &'a [u8], gather: &mut Gather<'a>) {
         let parsed = match parse_packet(packet) {
@@ -135,11 +175,21 @@ impl<D: Device> Driver<D> {
             self.tcp.icmp_error(view, &mut egress);
             return;
         }
-        if !self.options.disable_icmp_forwarding {
+        let is_virtual_dns_ip = self
+            .options
+            .dns
+            .as_deref()
+            .is_some_and(|dns| dns.matcher.matches_explicit_ip(view.dst));
+        if !self.options.disable_icmp_forwarding
+            && !is_virtual_dns_ip
+            && let Some(slot_guard) =
+                IcmpInflightGuard::try_acquire(&self.icmp_inflight, self.options.max_icmp_inflight)
+        {
             let request = view.packet.to_vec();
             let pool = Arc::clone(&self.pool);
             let stats = Arc::clone(&self.pool.stats);
             let answer = Box::new(move || {
+                let _guard = slot_guard;
                 if let Ok(Parsed::Packet(view)) = parse_packet(&request) {
                     echo_reply(&pool, &stats, &view);
                 }
@@ -260,5 +310,32 @@ impl<D: Device> Driver<D> {
                 Box::new(accepted.stream),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod icmp_guard_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::IcmpInflightGuard;
+
+    #[test]
+    fn icmp_inflight_guard_caps_concurrency_and_releases_on_drop() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        assert!(IcmpInflightGuard::try_acquire(&counter, 0).is_none());
+
+        let g1 = IcmpInflightGuard::try_acquire(&counter, 2).expect("slot 1");
+        let g2 = IcmpInflightGuard::try_acquire(&counter, 2).expect("slot 2");
+        assert!(IcmpInflightGuard::try_acquire(&counter, 2).is_none());
+        assert_eq!(counter.load(Ordering::Acquire), 2);
+
+        drop(g1);
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        let g3 = IcmpInflightGuard::try_acquire(&counter, 2).expect("reclaimed slot");
+        assert_eq!(counter.load(Ordering::Acquire), 2);
+
+        drop((g2, g3));
+        assert_eq!(counter.load(Ordering::Acquire), 0);
     }
 }

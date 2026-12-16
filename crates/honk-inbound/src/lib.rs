@@ -777,29 +777,6 @@ where
     .await
 }
 
-#[cfg(feature = "server-inbounds")]
-pub(crate) fn build_tls_acceptor(
-    cert_path: &str,
-    key_path: &str,
-    label: &str,
-) -> anyhow::Result<boring::ssl::SslAcceptor> {
-    use anyhow::Context as _;
-    use boring::ssl::{SslAcceptor, SslFiletype, SslMethod};
-
-    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
-    builder.set_read_ahead(true);
-    builder.set_keylog_callback(honk_outbound::tls::capture_tls13_keylog);
-    builder
-        .set_certificate_chain_file(cert_path)
-        .with_context(|| format!("failed to load {label} TLS certificate chain '{cert_path}'"))?;
-    builder
-        .set_private_key_file(key_path, SslFiletype::PEM)
-        .with_context(|| format!("failed to load {label} TLS private key '{key_path}'"))?;
-    builder
-        .check_private_key()
-        .with_context(|| format!("{label} TLS certificate and private key do not match"))?;
-    Ok(builder.build())
-}
 /// Multi-record read coalescer for framed transports such as `tokio_boring::SslStream`
 /// whose `poll_read` yields at most one TLS record (<=16 KiB) per call.
 ///

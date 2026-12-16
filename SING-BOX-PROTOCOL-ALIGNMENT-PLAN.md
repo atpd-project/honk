@@ -99,24 +99,26 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
 1. **双线汇合（已完成，`6e190b4e`..`dd8c1c46`）**：
    - 已将 `dev` 的 `v0.1.0-beta.19` 完整性能底座与独立 git fork（`atpd-project/honk-{mio,tokio,quinn}` + `weekly.yml` 上游漂移追踪 & 自动清理、Windows `ConnectEx` + 单线程 QUIC driver/relay + `CopyDir 512 KiB`、SS-2022/TLS13/Snell v6/`vless-plain` `splice(2)` 快路径）合入 `testing`。
    - 已在 `ci.yml` 补齐 `Android clippy gate (arm64 + eBPF)`、`Windows clippy & unit tests` 以及 `build.yml` musl 缓存优化。
-2. **Crate 边界与 Feature-Gate 拆分（已完成 5 个新 crate，剩余 `honk-dns` 协议层）**：
-   - 已拆出并接入三端 CI：`crates/honk-platform`（含跨平台 Windows `1ms` 定时器守卫）、`crates/honk-router`（纯跨平台规则/GeoSite/GeoIP/LPM 引擎）、`crates/honk-endpoint`（双向 `Endpoint` trait + 3 阶段 `EndpointManager`）、`crates/honk-netstack`（基于 `concord-netstack v0.1.0+3`，release `opt-level = 3`）、`crates/honk-tun`（基于 `concord-tun v0.1.0+3` + `vendor/tun-rs`）。
+2. **Crate 边界与正交分包（对标 `sing-box` 架构，已完成 6 个新 crate，剩余 `honk-dns` 协议层）**：
+   - 命名最佳实践：Cargo crate 名保持短前缀 `honk-*`（避免 crates.io 撞名），主包内部模块不带前缀（`adapter` / `option` / `route` / `dns` / `transport` / `service` / `protocol` / `experimental` / `daemon`），对外发行二进制与仓库名在 Phase 2.5 收官后统一更名为 **`honk-box`** / **`honk-box.exe`**（`atpd-project/honk-box`）。
+   - 控制面 API 正交归属（对齐 `sing-box`）：**`native_api`**（含 `doona` 内嵌 UI、配置修订、probe、DNS/geodata 管理）归为 **`service/api`** 作为一等 `honk_adapter::Service` 挂载（不放 `experimental/`、不与 datapath 混耦）；**`clash_api`**（Clash/Zashboard 兼容）、`state`（`honk.db`）、`mode` 归 **`experimental/`**；实例锁、热重载、日志/观测环归 **`daemon/`**。
+   - 已拆出并接入三端 CI：`crates/honk-adapter`（对标 `sing-box/adapter/`，`StartStage` / `Service` / `ServiceManager`，`910412aa`）、`crates/honk-platform`（含 Windows `1ms` 定时器守卫）、`crates/honk-router`（纯跨平台规则/GeoSite/GeoIP/LPM 引擎）、`crates/honk-endpoint`（双向 `Endpoint` trait + 3 阶段 `EndpointManager`）、`crates/honk-netstack`（基于 `concord-netstack v0.1.0+3`，release `opt-level = 3`）、`crates/honk-tun`（基于 `concord-tun v0.1.0+3` + `vendor/tun-rs`，吸收 `reF1nd/sing-tun` 虚拟 DNS 本地回 ICMP Echo 与 ICMP 并发上限防泄漏，`7feb932a`）。
    - 已落地 `server-inbounds` 编译期拆离（`49dbff88`）：Windows 发布构建默认 `--no-default-features`，Android 构建已移除 `,server`。
    - 待跟进：`honk-dns` 纯协议/路由/FakeIP 层剥离（需先解耦 `stats`/`observe`/`state`）。
-3. **统一 TUN 与 Netstack（`tun-rs` + `honk-netstack` + `honk-tun`，已落盘基础层，待切换接入）**：
-   - 已基于 `concord` `upstream/main`（`62ba5f98`, `v0.1.0+3`）落盘 `crates/honk-netstack`、`crates/honk-tun` 与补丁版 `vendor/tun-rs`（含 Windows Wintun 免 blocking thread 直读、metric 0 路由、weak host send 修复、PMTUD / ICMP 错误传递、macOS utun 批处理），并按 `sing-box` `option/tun.go` 补齐 `TunInboundConfig` JSON schema。
-   - 待跟进：将 `honk-wintun` 与 `honk-inbound/src/tun.rs` 切换至 `honk-tun`（并彻底从 `honk-inbound` 移除 `honk-tailscale` 依赖）。
+3. **统一 TUN 与 Netstack（`tun-rs` + `honk-netstack` + `honk-tun`，已完成双端切换 `9da1c856`）**：
+   - 已基于 `concord` `upstream/main`（`62ba5f98`, `v0.1.0+3`）落盘 `crates/honk-netstack`、`crates/honk-tun` 与补丁版 `vendor/tun-rs`，按 `sing-box` `option/tun.go` 补齐 `TunInboundConfig` JSON schema 及负向/旧字段归一化测试（`7f7b78cb`, `80738e7b`）。
+   - 已将 `crates/honk-inbound/src/tun.rs` 与 `crates/honk-wintun/src/tun.rs` 正式切换至 `honk-tun` + 共享 `RouterFlowSink`（净删 **-888 行**重复桥接代码），并彻底移除两处对旧 `wintun = "0.5"` 与 `honk-tailscale` 的依赖。
 4. **Endpoint 统一配置与运行时抽象（Phase 1 & 2 已落地，待 Phase 3）**：
-   - 已完成 `crates/honk-endpoint` 独立 crate、`Endpoint` 双向 trait（`WireGuardEndpoint` 共享 `ShardedNetstack` 双向收发）与 3 阶段 `EndpointManager`（`Initialize → Start → PostStart` + 失败自动回滚）。
+   - 已完成 `crates/honk-endpoint` 独立 crate、`Endpoint` 双向 trait（`WireGuardEndpoint` 共享 `ShardedNetstack` 双向收发）与 3 阶段 `EndpointManager`（复用 `honk_adapter::StartStage`）。
    - 待跟进：将 `EndpointManager` 接入 `honk-core` / `honk-wintun` 出站路由表，并把 `TailscaleEngine` 统一收口为 `TailscaleEndpoint`。
 5. **性能微调与 Windows 压测重设计 Backlog（`beta.19` 后跟进，逐项状态）**：
-   - **[已落地工作流 / 待实测] 测试拓扑铁律（废除 Windows 服务端压测）**：已新增 `.github/workflows/bench-win-to-linux.yml`（`Windows Client --no-default-features → External Linux Server`），待接入外置 Linux 服务端跑通首轮实测。
+   - **[已废除旧 job / 待外置实测] 测试拓扑铁律（废除 Windows 服务端压测）**：已彻底删除 `.github/workflows/bench-server.yml` 中残留的 `windows-e2e` 本机服务端 job（`246cb997`）；所有 Windows 压测统一走 `.github/workflows/bench-win-to-linux.yml`（`Windows Client --no-default-features → External Linux Server`），待接入外置 Linux 服务端跑通首轮实测。
    - **[已完成] Windows `1ms` 定时器粒度 & 全 TCP 入站 `TCP_NODELAY`**：已将 `timeBeginPeriod(1)`/`timeEndPeriod(1)` RAII 守卫上收进 `honk-platform` 并在 `honk-wintun` 入口启用，同时补齐 `direct`/`redirect`/`tproxy` 的 `set_nodelay(true)`（`71dc17c0`）。
    - **[已定位 / 确认保留] TLS 握手延迟（`+0.8 ~ +2.3 ms`）**：来自 BoringSSL 5.2 Chrome uTLS 后量子 `X25519MLKEM768` 协商，属预期安全特性、不影响持续吞吐。
    - **[已核实已有快路径] Linux `vless-plain` 客户端 `splice(2)`**：`honk-inbound/src/lib.rs` 已启用 `relay_vless_plain_then_fast` → `splice(2)`，`beta.19` 终版 Linux 压测 54/54 全胜。
    - **[已核实底层 / 待跨机复测] Windows `ss-chacha20` 4S（Xeon `-14.9%`）**：已确认走 BoringSSL `EVP_AEAD_chacha20_poly1305`，待在 `Windows → Linux` 真实拓扑复测。
    - **[已核实底层 / 待跨机复测] Windows `trojan-tls` 1S（`-34.9%` / `-22.7%`）**：已确认走 `FastTlsStream::Record13`，待在 `Windows → Linux` 真实拓扑复测并视结果再做 Windows 侧 profile。
-6. **验收门禁（无退化铁律）**：Linux / Windows / Android 全端 CI 全绿；在每个阶段性可压测节点触发 `bench-server.yml` / `bench-win-to-linux.yml` / AWS 20G `stress-compare.yml` 对照 `v0.1.0-beta.19` 基线逐项核对吞吐、延迟与内存（如实披露全部落后项），确认无退化再推进下一阶段并归档至 `bench`。
+6. **验收门禁（无退化铁律）**：Linux / Windows / Android 全端 CI 全绿；在每个阶段性可压测节点触发 `bench-server.yml`（Linux）/ `bench-win-to-linux.yml`（Windows → Linux）/ AWS 20G `stress-compare.yml` 对照 `v0.1.0-beta.19` 基线逐项核对吞吐、延迟与内存（如实披露全部落后项），确认无退化再推进 `honk-box` 统一更名与 Phase 3。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输
 1. **新增现代代理 Inbound（`server-inbounds` feature）**：
@@ -130,7 +132,8 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
 
 ### Phase 4：生态服务（Service）与 Tailscale / eBPF 深化
 1. **Tailscale 增强（`honk-tailscale`）**：`Taildrop`、`TailSSH`、Peer Relay（`relay_server_port`）、`system_interface` TUN。
-2. **Service 体系（`services` feature）**：`derp`（Tailscale DERP 中继服务端）、`acme` / `cloudflare-origin-ca` 证书签发、`ssmapi`、`cloudflared` 入站、`resolved` D-Bus 服务。
+2. **Service 体系（`service/` 正交组织，统一实现 `honk_adapter::Service` + 顶层 `services[]` JSON + `services` feature 裁剪）**：
+   - `service/api`（`native_api` + 内嵌 `doona` UI，从 `honk-core` 抽离为一等 `Service`）、`service/mcp`（迁入 `honk-mcp`，支持作为 `Service` 挂载及 `honk-box mcp` 子命令）、`service/derp`（Tailscale DERP 中继服务端）、`service/acme` & `service/origin_ca`（自动证书签发）、`service/ssmapi`、`service/resolved`（D-Bus 服务）、`service/oomkiller`（内存水位看门狗，联动 `honk_netstack::pressure::PressurePublisher`）、`cloudflared` 入站。
 3. **eBPF 入站策略对齐**：细粒度 `uid` / `android_user` / `package` / `mac` / `cidr` 过滤校准。
 
 ### Phase 5：远期规划（`vpn-endpoints` 等独立 Feature Gate）

@@ -113,7 +113,7 @@ fn cmd_inspect(args: &[String]) -> Result<()> {
         bail!("usage: honk-box rule-set inspect <file.srs|file.json>");
     };
     let rule_set = load_any(path)?;
-    let pure_ip_cidrs = rule_set.as_pure_dst_ip_cidrs().map(|v| v.len());
+    let pure_ip_cidrs = rule_set.pure_dst_ip_cidrs().map(|v| v.len());
     println!(
         "version={} rules={} pure_ip_ebpf_lpm={}",
         rule_set.version,

@@ -37,6 +37,8 @@ mod tuic;
 pub mod tun;
 #[cfg(feature = "server-inbounds")]
 mod vless;
+#[cfg(feature = "server-inbounds")]
+mod vmess;
 
 use std::io;
 use std::net::SocketAddr;
@@ -147,6 +149,10 @@ impl InboundServer {
                     tasks.push(vless::spawn(cfg, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
+                InboundType::Vmess => {
+                    tasks.push(vmess::spawn(cfg, listen, router).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::Hysteria2 => {
                     tasks.push(hysteria2::spawn(cfg, listen, router).await?);
                 }
@@ -177,6 +183,7 @@ impl InboundServer {
                 #[cfg(not(feature = "server-inbounds"))]
                 InboundType::SS
                 | InboundType::VLess
+                | InboundType::Vmess
                 | InboundType::Hysteria2
                 | InboundType::Trojan
                 | InboundType::AnyTls

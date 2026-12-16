@@ -27,7 +27,7 @@ struct Creation {
     content: String,
 }
 
-pub(in crate::native_api) fn administrative_projection(
+pub(in crate::service::api) fn administrative_projection(
     state: &NativeState,
     mut value: Value,
 ) -> Result<Value, ApiError> {
@@ -36,7 +36,7 @@ pub(in crate::native_api) fn administrative_projection(
     Ok(value)
 }
 
-pub(in crate::native_api) async fn get(
+pub(in crate::service::api) async fn get(
     state: &NativeState,
     uri: &Uri,
     id: &RequestId,
@@ -77,7 +77,7 @@ pub(in crate::native_api) async fn get(
     Ok(Json(value).into_response())
 }
 
-pub(in crate::native_api) async fn source(
+pub(in crate::service::api) async fn source(
     state: &NativeState,
     source_id: &str,
     uri: &Uri,
@@ -114,7 +114,7 @@ pub(in crate::native_api) async fn source(
     Ok(response)
 }
 
-pub(in crate::native_api) async fn replace(
+pub(in crate::service::api) async fn replace(
     state: &NativeState,
     source_id: String,
     request: Request,
@@ -147,7 +147,7 @@ pub(in crate::native_api) async fn replace(
     .await
 }
 
-pub(in crate::native_api) async fn create(
+pub(in crate::service::api) async fn create(
     state: &NativeState,
     request: Request,
     id: &RequestId,
@@ -188,7 +188,7 @@ pub(in crate::native_api) async fn create(
     .await
 }
 
-pub(in crate::native_api) async fn reload(
+pub(in crate::service::api) async fn reload(
     state: &NativeState,
     request: Request,
     id: &RequestId,
@@ -215,7 +215,7 @@ pub(in crate::native_api) async fn reload(
     .await
 }
 
-pub(in crate::native_api) async fn validate(
+pub(in crate::service::api) async fn validate(
     state: &NativeState,
     request: Request,
     id: &RequestId,

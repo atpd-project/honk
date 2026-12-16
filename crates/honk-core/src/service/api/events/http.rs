@@ -60,7 +60,7 @@ pub(super) fn request_options(
     ))
 }
 
-pub(in crate::native_api) fn request_cursor(
+pub(in crate::service::api) fn request_cursor(
     request: &Request,
     id: &RequestId,
 ) -> Result<Option<String>, ApiError> {
@@ -78,7 +78,7 @@ pub(in crate::native_api) fn request_cursor(
     Ok(cursor)
 }
 
-pub(in crate::native_api) fn accepts_events(headers: &HeaderMap) -> bool {
+pub(in crate::service::api) fn accepts_events(headers: &HeaderMap) -> bool {
     if !headers.contains_key(header::ACCEPT) {
         return true;
     }
@@ -173,7 +173,7 @@ fn quality_value(value: &str) -> Option<u16> {
     }
 }
 
-pub(in crate::native_api) async fn serve(
+pub(in crate::service::api) async fn serve(
     state: &NativeState,
     request: Request,
     id: &RequestId,
@@ -196,7 +196,7 @@ pub(in crate::native_api) async fn serve(
     Ok(stream_response(subscription))
 }
 
-pub(in crate::native_api) fn stream_response(subscription: Subscription) -> Response {
+pub(in crate::service::api) fn stream_response(subscription: Subscription) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/event-stream"),

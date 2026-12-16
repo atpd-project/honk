@@ -299,28 +299,28 @@ fn cmd_merge(global: &GlobalOpts, args: &[String]) -> Result<()> {
 }
 
 fn cmd_version() {
-    #[allow(clippy::vec_init_then_push)]
-    let mut tags: Vec<&str> = Vec::new();
-    #[cfg(feature = "core")]
-    tags.push("core");
-    #[cfg(feature = "ebpf")]
-    tags.push("ebpf");
-    #[cfg(feature = "server-inbounds")]
-    tags.push("server-inbounds");
-    #[cfg(feature = "clash-api")]
-    tags.push("clash-api");
-    #[cfg(feature = "native-api")]
-    tags.push("native-api");
-    #[cfg(feature = "native-ui")]
-    tags.push("native-ui");
-    #[cfg(feature = "tailscale")]
-    tags.push("tailscale");
-    #[cfg(feature = "mcp")]
-    tags.push("mcp");
-    #[cfg(all(unix, feature = "jemalloc"))]
-    tags.push("jemalloc");
-    #[cfg(windows)]
-    tags.push("mimalloc");
+    let tags: &[&str] = &[
+        #[cfg(feature = "core")]
+        "core",
+        #[cfg(feature = "ebpf")]
+        "ebpf",
+        #[cfg(feature = "server-inbounds")]
+        "server-inbounds",
+        #[cfg(feature = "clash-api")]
+        "clash-api",
+        #[cfg(feature = "native-api")]
+        "native-api",
+        #[cfg(feature = "native-ui")]
+        "native-ui",
+        #[cfg(feature = "tailscale")]
+        "tailscale",
+        #[cfg(feature = "mcp")]
+        "mcp",
+        #[cfg(all(unix, feature = "jemalloc"))]
+        "jemalloc",
+        #[cfg(windows)]
+        "mimalloc",
+    ];
 
     println!("honk-box version {}", env!("CARGO_PKG_VERSION"));
     println!(

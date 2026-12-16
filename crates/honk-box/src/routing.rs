@@ -13,10 +13,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use honk_config::Config;
 use honk_config::node::Node;
 use honk_config::routing::{RoutingCondition, RoutingNotCondition, RoutingOutbound, RoutingRule};
+use honk_router::srs::{SrsMatchInput, SrsRuleSet};
 use ipnet::IpNet;
 use regex::Regex;
 
@@ -101,6 +103,7 @@ pub struct StandaloneRuleEngine {
     nodes: HashMap<String, Node>,
     group_first_node: HashMap<String, String>,
     geodata: GeoData,
+    rule_sets: HashMap<String, Arc<SrsRuleSet>>,
     needs_process_lookup: bool,
 }
 
@@ -168,8 +171,18 @@ impl StandaloneRuleEngine {
             })
             .collect();
 
+        let rule_sets = match honk_router::load_srs_rule_sets(&cfg.routing.rule_set) {
+            Ok(sets) => sets,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to load route.rule_set entries for standalone engine");
+                HashMap::new()
+            }
+        };
         let needs_process_lookup = rules.iter().any(|r| {
-            !r.raw.condition.process_name.is_empty() || !r.raw.condition.not.process_name.is_empty()
+            !r.raw.condition.process_name.is_empty()
+                || !r.raw.condition.not.process_name.is_empty()
+                || !r.raw.condition.rule_set.is_empty()
+                || !r.raw.condition.not.rule_set.is_empty()
         });
         let geodata = GeoData::load(&required_sites, &required_ips);
         let default_outbound = outbound_override
@@ -182,6 +195,7 @@ impl StandaloneRuleEngine {
             nodes,
             group_first_node,
             geodata,
+            rule_sets,
             needs_process_lookup,
         }
     }
@@ -234,6 +248,7 @@ impl StandaloneRuleEngine {
             &rule.pos_sip,
             flow,
             &self.geodata,
+            &self.rule_sets,
         ) {
             return false;
         }
@@ -245,7 +260,21 @@ impl StandaloneRuleEngine {
             &rule.neg_sip,
             flow,
             &self.geodata,
+            &self.rule_sets,
         )
+    }
+}
+
+fn flow_to_srs_input<'a>(flow: &'a FlowMeta<'a>) -> SrsMatchInput<'a> {
+    SrsMatchInput {
+        network: Some(flow.protocol),
+        domain: flow.domain,
+        src_ip: Some(flow.src_addr.ip()),
+        dst_ip: flow.dst_ip,
+        src_port: Some(flow.src_addr.port()),
+        dst_port: Some(flow.dst_port),
+        process_name: flow.process_name,
+        ..Default::default()
     }
 }
 
@@ -256,6 +285,7 @@ fn matches_positive(
     sips: &[IpNet],
     flow: &FlowMeta<'_>,
     geo: &GeoData,
+    rule_sets: &HashMap<String, Arc<SrsRuleSet>>,
 ) -> bool {
     if !c.protocol.is_empty()
         && !c
@@ -332,6 +362,16 @@ fn matches_positive(
             return false;
         }
     }
+    if !c.rule_set.is_empty() {
+        let input = flow_to_srs_input(flow);
+        if !c
+            .rule_set
+            .iter()
+            .any(|tag| rule_sets.get(tag).is_some_and(|rs| rs.matches(&input)))
+        {
+            return false;
+        }
+    }
     true
 }
 
@@ -342,6 +382,7 @@ fn matches_any_negated(
     sips: &[IpNet],
     flow: &FlowMeta<'_>,
     geo: &GeoData,
+    rule_sets: &HashMap<String, Arc<SrsRuleSet>>,
 ) -> bool {
     if n.protocol
         .iter()
@@ -386,6 +427,15 @@ fn matches_any_negated(
                 .any(|k| host.contains(&k.to_ascii_lowercase()))
             || regexes.iter().any(|re| re.is_match(&host))
             || n.geosite.iter().any(|tag| geo.matches_geosite(tag, &host))
+        {
+            return true;
+        }
+    }
+    if !n.rule_set.is_empty() {
+        let input = flow_to_srs_input(flow);
+        if n.rule_set
+            .iter()
+            .any(|tag| rule_sets.get(tag).is_some_and(|rs| rs.matches(&input)))
         {
             return true;
         }
@@ -673,5 +723,75 @@ mod tests {
             process_name: None,
         });
         assert!(matches!(d3, RouteDecision::Direct));
+    }
+
+    #[test]
+    fn routes_by_inline_and_binary_srs_rule_sets() {
+        let srs_bytes = honk_router::srs::SrsRuleSet::from_source_json(
+            r#"{ "version": 3, "rules": [{ "domain_suffix": ["anthropic.com"] }, { "ip_cidr": ["198.51.100.0/24"] }] }"#,
+        )
+        .expect("build srs")
+        .to_bytes()
+        .expect("encode srs");
+        let tmp = std::env::temp_dir().join(format!(
+            "honk-box-standalone-srs-{}.srs",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, &srs_bytes).expect("write srs");
+
+        let json = format!(
+            r#"{{
+                "outbounds": [
+                    {{ "tag": "proxy_a", "type": "socks", "server": "127.0.0.1", "server_port": 1080 }}
+                ],
+                "route": {{
+                    "rule_set": [
+                        {{ "tag": "ai-bin", "type": "local", "format": "binary", "path": "{}" }},
+                        {{ "tag": "ads-inline", "type": "inline", "rules": [{{ "domain_keyword": ["doubleclick"] }}] }}
+                    ],
+                    "rules": [
+                        {{ "rule_set": "ads-inline", "outbound": "block" }},
+                        {{ "rule_set": ["ai-bin"], "outbound": "proxy_a" }}
+                    ],
+                    "final": "direct"
+                }}
+            }}"#,
+            tmp.display().to_string().replace('\\', "\\\\")
+        );
+        let cfg = Config::from_json_str(&json).expect("parse json");
+        let engine = StandaloneRuleEngine::from_config(&cfg, None);
+        let src: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+
+        let d_block = engine.decide(&FlowMeta {
+            domain: Some("ad.doubleclick.net"),
+            dst_ip: None,
+            dst_port: 443,
+            src_addr: src,
+            protocol: "tcp",
+            process_name: None,
+        });
+        assert!(matches!(d_block, RouteDecision::Block));
+
+        let d_ai = engine.decide(&FlowMeta {
+            domain: Some("api.anthropic.com"),
+            dst_ip: None,
+            dst_port: 443,
+            src_addr: src,
+            protocol: "tcp",
+            process_name: None,
+        });
+        assert!(matches!(d_ai, RouteDecision::Node(n) if n.name == "proxy_a"));
+
+        let d_direct = engine.decide(&FlowMeta {
+            domain: Some("example.org"),
+            dst_ip: Some("203.0.113.5".parse().unwrap()),
+            dst_port: 443,
+            src_addr: src,
+            protocol: "tcp",
+            process_name: None,
+        });
+        assert!(matches!(d_direct, RouteDecision::Direct));
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

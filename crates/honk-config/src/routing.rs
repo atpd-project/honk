@@ -589,6 +589,10 @@ pub struct RuleSetConfig {
     pub format: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// Optional local seed file used when `type == "remote"` and no cached copy exists yet.
+    /// Mutually exclusive with `path` (matches `sing-box` `RemoteRuleSet.InitialPath`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub initial_path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

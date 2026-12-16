@@ -566,3 +566,58 @@ fn consecutive_positive_qname_rules_coalesce_preserving_order_and_rule_count() {
         DnsRequestDecision::Upstream("default".into())
     );
 }
+
+#[test]
+fn dns_rule_set_shares_loaded_srs_with_traffic_router() {
+    let json = r#"{
+        "dns": {
+            "servers": [
+                { "tag": "direct-dns", "address": "223.5.5.5" },
+                { "tag": "remote-dns", "address": "1.1.1.1" }
+            ],
+            "rules": [
+                { "rule_set": "cn-inline", "server": "direct-dns" },
+                { "rule_set": ["ads-inline"], "action": "reject" }
+            ],
+            "final": "remote-dns"
+        },
+        "route": {
+            "rule_set": [
+                { "tag": "cn-inline", "type": "inline", "rules": [{ "domain_suffix": ["cn", "baidu.com"] }] },
+                { "tag": "ads-inline", "type": "inline", "rules": [{ "domain_keyword": ["doubleclick"] }] }
+            ],
+            "rules": [],
+            "final": "direct"
+        }
+    }"#;
+    let config = honk_config::Config::from_json_str(json).expect("parse config");
+    let sources = crate::routing::GeoSourceSet::load(&Default::default());
+    let mut shared = crate::routing::SharedMatchers::default();
+    let _traffic = crate::routing::Router::from_config_sharing(
+        &config.routing,
+        &crate::routing::builtin_clash_modes(),
+        &sources,
+        &mut shared,
+    )
+    .expect("compile traffic router");
+    let dns_router = DnsRouter::new_sharing(
+        &config.dns,
+        &crate::routing::builtin_clash_modes(),
+        &sources,
+        &mut shared,
+    )
+    .expect("compile dns router");
+
+    assert_eq!(
+        dns_router.select_request("www.baidu.com", 1),
+        DnsRequestDecision::Upstream("direct-dns".into())
+    );
+    assert_eq!(
+        dns_router.select_request("ad.doubleclick.net", 1),
+        DnsRequestDecision::Reject
+    );
+    assert_eq!(
+        dns_router.select_request("example.org", 1),
+        DnsRequestDecision::Upstream("remote-dns".into())
+    );
+}

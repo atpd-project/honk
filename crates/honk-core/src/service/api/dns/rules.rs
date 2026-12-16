@@ -237,6 +237,7 @@ fn display(conditions: &[DnsCond]) -> String {
                     .chain(geoip.iter().map(|code| format!("geoip: {code}")))
                     .collect(),
             ),
+            DnsCond::RuleSet { not, tags } => render("rule_set", *not, tags.clone()),
         })
         .collect::<Vec<_>>()
         .join(" && ")

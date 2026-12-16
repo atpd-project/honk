@@ -794,6 +794,12 @@ struct WireDnsRule {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
+    rule_set: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_qtype_list"
     )]
     query_type: Vec<u16>,
@@ -805,6 +811,19 @@ struct WireDnsRule {
     action: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     conditions: Vec<DnsCond>,
+}
+
+fn deser_string_or_vec<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => Ok(vec![s]),
+        OneOrMany::Many(v) => Ok(v),
+    }
 }
 
 fn deser_qtype_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
@@ -851,6 +870,8 @@ impl WireDnsRule {
             rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::ClashMode { .. });
         let simple_qtype =
             rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::Qtype { .. });
+        let simple_rule_set =
+            rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::RuleSet { .. });
         if simple_qname {
             if let DnsCond::Qname { not, matchers } = &rule.conditions[0] {
                 out.invert = *not;
@@ -878,6 +899,11 @@ impl WireDnsRule {
             if let DnsCond::Qtype { not, types } = &rule.conditions[0] {
                 out.invert = *not;
                 out.query_type = types.clone();
+            }
+        } else if simple_rule_set {
+            if let DnsCond::RuleSet { not, tags } = &rule.conditions[0] {
+                out.invert = *not;
+                out.rule_set = tags.clone();
             }
         } else {
             out.conditions = rule.conditions.clone();
@@ -948,6 +974,12 @@ impl WireDnsRule {
                 out.push(DnsCond::Qtype {
                     not: self.invert,
                     types: self.query_type,
+                });
+            }
+            if !self.rule_set.is_empty() {
+                out.push(DnsCond::RuleSet {
+                    not: self.invert,
+                    tags: self.rule_set,
                 });
             }
             out
@@ -1457,6 +1489,14 @@ pub enum DnsCond {
         /// GeoIP codes to expand.
         #[serde(default)]
         geoip: Vec<String>,
+    },
+    /// Match against one or more `route.rule_set` tags (OR-ed within).
+    RuleSet {
+        /// Negate this condition.
+        #[serde(default)]
+        not: bool,
+        /// Rule-set tags (OR-ed within).
+        tags: Vec<String>,
     },
 }
 

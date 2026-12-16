@@ -17,7 +17,7 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
    - 完整实现 `sing-box` `rule_set`（本地/远程 `.srs` 二进制与 `.json`）及 `rule_action` 管线（`sniff`、`resolve`、`hijack-dns`、`route-options`、`reject`）。
    - **eBPF 全量下推 + ABI 扩展**：扩展 [routing_policy.rs](crates/honk-ebpf-common/src/routing_policy.rs) 的 `RoutingDecision` 动作码（`Route` / `RejectDrop` / `RejectReply` / `HijackDns` / `NeedSniff` / `NeedResolve` / `RouteOptionsId`），按需扩容 `ROUTING_FACT_CAPACITY`（512/1024）以承接 `.srs` 编译；静态可决动作纯内核执行，载荷/DNS 动作携精确 `action_id` 送 `dae0` 用户态管线。
    - **FakeIP 引擎**：参考 `sing-box` `dns/transport/fakeip/store.go` 实现持久化与全数据面反查还原（含 `fakeip_icmp`）。
-6. **统一单内核运行时**：将 [honk-wintun](crates/honk-wintun/src/lib.rs) 收编为跨平台统一 `InboundType::Tun` 的 Windows 驱动后端，移除重复的 `StandaloneRuleEngine`；Linux / Windows / macOS / Android 全部共用 `honk-core` 同一套路由、FakeIP DNS、`Score` 反馈与 `connection_tracker` / Clash+Native API 观测。
+6. **统一单内核运行时**：将 [honk-wintun](crates/honk-box/src/lib.rs) 收编为跨平台统一 `InboundType::Tun` 的 Windows 驱动后端，移除重复的 `StandaloneRuleEngine`；Linux / Windows / macOS / Android 全部共用 `honk-core` 同一套路由、FakeIP DNS、`Score` 反馈与 `connection_tracker` / Clash+Native API 观测。
 7. **Cargo Feature 细粒度门控（类 `sing-box` build tags）**：`default` 保持客户端核心（outbound + fakeip + rule_set + tun + mixed/socks/http）；`server-inbounds`、`services`、`ebpf`、`vpn-endpoints` 独立开关控制，`full` 全量开启。
 
 ---
@@ -28,7 +28,7 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
 - **出站（`honk-outbound`）**：`direct`、`block`、`socks5`、`http` (H1/H2)、`shadowsocks` (AEAD + SS2022 + `simple-obfs` + `shadow-tls` v3)、`trojan`、`vmess` (AEAD + UoT v2/XUDP)、`vless` (Vision + Encryption + Mux.Cool + H2 + XUDP/UoT)、`hysteria2`、`tuic` (v5)、`anytls`、**`snell` (v3–v6 + QUIC proxy)**、`naive` (H2)、`shadowtls` (v3)、`wireguard`、`masque` (RFC 9484 CONNECT-IP + Cloudflare WARP [warp_tls.rs](crates/honk-outbound/src/proxy/masque/warp_tls.rs))、`tailscale`、`chain`。
 - **入站（[honk-inbound/src/lib.rs](crates/honk-inbound/src/lib.rs)）**：`mixed`（单端口 SOCKS5 + HTTP）、`ss`（AEAD + SS2022 TCP/UDP 多用户）、`hysteria2`（QUIC/H3 多用户）、`vless`（TCP/UDP + TLS + [REALITY Server](crates/honk-inbound/src/reality.rs) + Vision + XUDP `CMD_MUX 0x03`）、`trojan`（TLS TCP/UDP）、**`snell`（v4 & v6 TCP）**、`shadowtls`（v3）、Linux `splice(2)` 零拷贝泵。
 - **双向 Endpoint（[honk-endpoint/src/lib.rs](crates/honk-endpoint/src/lib.rs)）**：`wireguard`（多 peer `gotatun` + `ShardedNetstack`）、`masque`（RFC 9484 `CONNECT-IP` HTTP/3 server）。
-- **Windows TUN（[honk-wintun/src/lib.rs](crates/honk-wintun/src/lib.rs)）**：`wintun.dll` L3 TUN 桥接 `ShardedNetstack` + `InboundRouter`。
+- **Windows TUN（[honk-wintun/src/lib.rs](crates/honk-box/src/lib.rs)）**：`wintun.dll` L3 TUN 桥接 `ShardedNetstack` + `InboundRouter`。
 
 ### 1.2 相对于 `sing-box` 的真实缺口
 - **配置与路由架构**：[inbound.rs](crates/honk-core/src/inbound.rs) 尚未接入 `connection_tracker`/`stats`/Sniffing/`Score`；缺 `sing-box` `.srs` `rule_set` 与 `rule_action`；缺统一 `Dialer` trait（per-outbound `detour`/`bind_interface`/`routing_mark`/`domain_resolver`）。
@@ -57,7 +57,7 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
    - 多入口（`honk-inbound` / `tun` / eBPF / TProxy）路由前反查 FakeIP 注入真实域名，eBPF TC 与 `tun` 支持 `fakeip_icmp` 本地代答。
 
 ### 2.4 统一 `tun` Inbound（参考 `sing-box` `option/tun.go` + `protocol/tun`）
-- 收编 [honk-wintun](crates/honk-wintun/src/lib.rs) 进 `honk-core` 统一单内核，移除 `StandaloneRuleEngine` 与独立入口二分格局。
+- 收编 [honk-wintun](crates/honk-box/src/lib.rs) 进 `honk-core` 统一单内核，移除 `StandaloneRuleEngine` 与独立入口二分格局。
 - `InboundType::Tun` 统一配置（`interface_name`、`mtu`、`address`、`auto_route`、`strict_route`、`route_address`/`route_exclude_address`、`dns_mode`、`include/exclude_{uid,package,interface}`、`netns`），平台驱动（Windows `wintun.dll`、Linux `/dev/net/tun`、macOS `utun`、Android `VpnService` fd）统一接入 `ShardedNetstack` + `InboundRouter`。
 
 ### 2.5 Shadowsocks `v2ray-plugin`（参考 `sing-box` `transport/sip003/v2ray.go`）

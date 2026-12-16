@@ -109,10 +109,13 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
 4. **Endpoint 统一配置与运行时抽象**：
    - 对齐 `sing-box` 顶层 `endpoints[]` 契约（统一双向端点生命周期、路由挂载与出站/入站复用）；
    - 将 `wireguard`、`honk-tailscale`、`masque`/WARP 统一收口到 `Endpoint` trait 与纯 JSON `endpoints[]` 配置块，为 Phase 4（Tailscale 深化）与 Phase 5（`vpn-endpoints`）提供即插即用底座。
-5. **Windows 性能微调与跨机压测 Backlog（`beta.19` 后跟进）**：
-   - **Windows `ss-chacha20` 4-Stream（`-14.9%` vs `concord`，Intel Xeon 8573C）**：评估将 ChaCha20-Poly1305 AEAD 切至 BoringSSL `EVP_AEAD_chacha20_poly1305`（利用 AVX-512 汇编加速）。
+5. **性能微调与 Windows 压测重设计 Backlog（`beta.19` 后跟进）**：
+   - **测试拓扑铁律（废除 Windows 服务端压测）**：凡是以 Windows 作为代理服务端的基准测试均需重设计，统一改为 **`Windows Client → Linux Server`** 真实生产拓扑（Linux 跑 `honk-core` / `sing-box` 服务端，Windows 跑 `honk.exe` / `sing-box.exe` / `concord.exe` 客户端及 `honk-wintun` / `tun-rs` TUN 路径），彻底消除 Windows 服务端与同机 4 核争抢失真。
+   - **Windows `trojan-tls` 1-Stream（`-34.9%` vs `concord` on EPYC / `-22.7%` on Xeon）**：排查单流非 Vision TLS 路径（BoringSSL + 用户态 copy）与 `concord`（rustls/aws-lc-rs）的差距。
+   - **Windows/Linux TLS 握手延迟（`+0.8 ~ +2.3 ms` vs `sing-box`/`concord`）**：排查 BoringSSL 新建连接握手开销（证书解析/cipher 协商/TLS session 复用）。
+   - **Linux `vless-plain` 客户端侧 `splice(2)`（1S `-12.6%` vs `sing-box`）**：客户端发完 VLESS 请求首包头后切入内核 `splice(2)`，与服务端 `reply_prefix` 对齐。
+   - **Windows `ss-chacha20` 4-Stream（`-14.9%` vs `concord` on Intel Xeon 8573C）**：评估将 ChaCha20-Poly1305 AEAD 切至 BoringSSL `EVP_AEAD_chacha20_poly1305`（利用 AVX-512 汇编加速）。
    - **Windows 延迟偶发 `5–15 ms` 毛刺**：排查 Windows 默认 `15.625 ms` 时钟粒度（`timeBeginPeriod(1)` / TCP delayed-ACK）影响。
-   - **真实拓扑跨机压测（按需）**：补充 `Windows Client → Linux Server`（含 `honk-wintun` / `tun-rs` TUN 路径）双机压测 workflow，彻底消除 Windows 服务端与同机 4 核争抢失真。
 6. **验收门禁**：Linux / Windows / Android 全端 CI + `bench-server.yml` + AWS 20G `stress-compare.yml` 回归归档至 `bench`。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输

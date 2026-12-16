@@ -10,13 +10,21 @@ use crate::diagnostic::{
 use crate::node::{Group, Node, RawNodeSeed, quote_filter_tag};
 
 pub(crate) const CONFIG_FIELDS: &[&str] = &[
+    "$schema",
     "log",
     "global",
     "inbounds",
     "outbounds",
     "endpoints",
+    "providers",
     "route",
     "dns",
+    "ntp",
+    "certificate",
+    "certificate_providers",
+    "http_clients",
+    "network_namespaces",
+    "services",
     "subscriptions",
     "assets",
     "experimental",
@@ -37,13 +45,22 @@ pub(super) struct RawConfigSeed<'a> {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(field_identifier, rename_all = "snake_case")]
 enum Field {
+    #[serde(rename = "$schema")]
+    Schema,
     Log,
     Global,
     Inbounds,
     Outbounds,
     Endpoints,
+    Providers,
     Route,
     Dns,
+    Ntp,
+    Certificate,
+    CertificateProviders,
+    HttpClients,
+    NetworkNamespaces,
+    Services,
     Subscriptions,
     Assets,
     Experimental,
@@ -78,6 +95,13 @@ struct LogInput {
     level: Option<String>,
     output: Option<String>,
     disabled: Option<bool>,
+    #[allow(dead_code)]
+    timestamp: Option<bool>,
+    syslog_addr: Option<String>,
+    syslog_dns_enabled: Option<bool>,
+    syslog_cee_enabled: Option<bool>,
+    syslog_hostname: Option<String>,
+    syslog_app_name: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -86,6 +110,7 @@ struct RouteInput {
     #[serde(flatten)]
     routing: crate::routing::RoutingConfig,
     auto_detect_interface: bool,
+    default_interface: Option<String>,
 }
 
 impl<'de> Visitor<'de> for RawConfigSeed<'_> {
@@ -95,9 +120,12 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Config, A::Error> {
         let mut config = Config::default();
-        let mut seen = 0u16;
+        let mut seen = 0u32;
         let mut log_input: Option<LogInput> = None;
         let mut auto_detect_interface = false;
+        let mut default_interface: Option<String> = None;
+        let mut ebpf_global: Option<crate::config::GlobalConfig> = None;
+        let mut service_native_api: Option<crate::experimental::NativeApiConfig> = None;
         let mut explicit_log_level = false;
         let mut explicit_log_file = false;
         while let Some(field) = map.next_key::<Field>()? {
@@ -105,12 +133,20 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 map.next_value::<serde::de::IgnoredAny>()?;
                 continue;
             }
-            let bit = 1 << field as u8;
+            let bit = 1u32 << (field as u8);
             if seen & bit != 0 {
                 return Err(A::Error::custom("duplicate configuration field"));
             }
             seen |= bit;
             match field {
+                Field::Schema
+                | Field::Ntp
+                | Field::Certificate
+                | Field::CertificateProviders
+                | Field::HttpClients
+                | Field::NetworkNamespaces => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
                 Field::Log => log_input = Some(map.next_value()?),
                 Field::Global => {
                     config.global = map.next_value()?;
@@ -118,7 +154,11 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     explicit_log_level = config.global.log_level != default_global.log_level;
                     explicit_log_file = config.global.log_file != default_global.log_file;
                 }
-                Field::Inbounds => config.inbounds = map.next_value()?,
+                Field::Inbounds => {
+                    let (inbounds, ebpf) = map.next_value_seed(InboundsSeed)?;
+                    config.inbounds = inbounds;
+                    ebpf_global = ebpf;
+                }
                 Field::Outbounds => {
                     let (nodes, groups) = map.next_value_seed(OutboundsSeed {
                         diagnostics: self.diagnostics,
@@ -132,13 +172,24 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.endpoints = endpoints;
                     config.tailscales = tailscales;
                 }
+                Field::Providers => {
+                    let providers = map.next_value_seed(ProvidersSeed)?;
+                    config.subscriptions.extend(providers);
+                }
                 Field::Route => {
                     let input: RouteInput = map.next_value()?;
                     config.routing = input.routing;
                     auto_detect_interface = input.auto_detect_interface;
+                    default_interface = input.default_interface;
                 }
                 Field::Dns => config.dns = map.next_value()?,
-                Field::Subscriptions => config.subscriptions = map.next_value()?,
+                Field::Services => {
+                    service_native_api = map.next_value_seed(ServicesSeed)?;
+                }
+                Field::Subscriptions => {
+                    let subs: Vec<crate::subscription::Subscription> = map.next_value()?;
+                    config.subscriptions.extend(subs);
+                }
                 Field::Assets => config.assets = map.next_value()?,
                 Field::Experimental => {
                     let input: ExperimentalInput = map.next_value()?;
@@ -152,12 +203,23 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 Field::Ignore => unreachable!(),
             }
         }
+        if let Some(ebpf) = ebpf_global
+            && seen & (1u32 << (Field::Global as u8)) == 0
+        {
+            config.global = ebpf;
+        }
+        if let Some(api) = service_native_api
+            && !config.experimental.native_api.enabled
+        {
+            config.experimental.native_api = api;
+        }
         apply_log_and_route_hints(
             &mut config,
             log_input,
             explicit_log_level,
             explicit_log_file,
             auto_detect_interface,
+            default_interface,
         );
         Ok(config)
     }
@@ -199,6 +261,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             false,
             false,
             route_input.auto_detect_interface,
+            route_input.default_interface,
         );
         Ok(config)
     }
@@ -229,6 +292,7 @@ fn apply_log_and_route_hints(
     explicit_log_level: bool,
     explicit_log_file: bool,
     auto_detect_interface: bool,
+    default_interface: Option<String>,
 ) {
     if let Some(log) = log {
         if !explicit_log_level
@@ -247,8 +311,28 @@ fn apply_log_and_route_hints(
         {
             config.global.log_file = output;
         }
+        if let Some(addr) = log.syslog_addr {
+            config.global.syslog_addr = addr;
+        }
+        if let Some(enabled) = log.syslog_dns_enabled {
+            config.global.syslog_dns_enabled = enabled;
+        }
+        if let Some(enabled) = log.syslog_cee_enabled {
+            config.global.syslog_cee_enabled = enabled;
+        }
+        if let Some(host) = log.syslog_hostname {
+            config.global.syslog_hostname = host;
+        }
+        if let Some(app) = log.syslog_app_name {
+            config.global.syslog_app_name = app;
+        }
     }
-    if auto_detect_interface && config.global.wan_interface.is_empty() {
+    if let Some(iface) = default_interface
+        && !iface.trim().is_empty()
+        && config.global.wan_interface.is_empty()
+    {
+        config.global.wan_interface = vec![iface.trim().to_owned()];
+    } else if auto_detect_interface && config.global.wan_interface.is_empty() {
         config.global.wan_interface = vec!["auto".to_owned()];
     }
 }
@@ -441,6 +525,150 @@ impl<'de> Visitor<'de> for EndpointsSeed {
             }
         }
         Ok((endpoints, tailscales))
+    }
+}
+
+struct InboundsSeed;
+
+impl<'de> DeserializeSeed<'de> for InboundsSeed {
+    type Value = (
+        Vec<crate::inbound::InboundConfig>,
+        Option<crate::config::GlobalConfig>,
+    );
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for InboundsSeed {
+    type Value = (
+        Vec<crate::inbound::InboundConfig>,
+        Option<crate::config::GlobalConfig>,
+    );
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an inbounds sequence")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut inbounds = Vec::new();
+        let mut ebpf_global = None;
+        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+            let kind = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase());
+            if kind.as_deref() == Some("ebpf") {
+                let global = crate::config::GlobalConfig::deserialize(item)
+                    .map_err(|e| A::Error::custom(format!("invalid ebpf inbound: {e}")))?;
+                ebpf_global = Some(global);
+            } else {
+                let inbound = crate::inbound::InboundConfig::deserialize(item)
+                    .map_err(|e| A::Error::custom(format!("invalid inbound: {e}")))?;
+                inbounds.push(inbound);
+            }
+        }
+        Ok((inbounds, ebpf_global))
+    }
+}
+
+struct ProvidersSeed;
+
+impl<'de> DeserializeSeed<'de> for ProvidersSeed {
+    type Value = Vec<crate::subscription::Subscription>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ProvidersSeed {
+    type Value = Vec<crate::subscription::Subscription>;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a providers sequence")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
+            if let Some(obj) = item.as_object_mut() {
+                if !obj.contains_key("name")
+                    && let Some(tag) = obj.remove("tag")
+                {
+                    obj.insert("name".into(), tag);
+                }
+                if let Some(serde_json::Value::String(raw_dur)) = obj.get("update_interval") {
+                    let secs = parse_duration_secs(raw_dur);
+                    obj.insert("update_interval".into(), serde_json::json!(secs));
+                }
+            }
+            let sub = crate::subscription::Subscription::deserialize(item)
+                .map_err(|e| A::Error::custom(format!("invalid provider: {e}")))?;
+            out.push(sub);
+        }
+        Ok(out)
+    }
+}
+
+fn parse_duration_secs(raw: &str) -> u64 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return 86400;
+    }
+    let mut total = 0u64;
+    let mut num = 0u64;
+    let mut has_digits = false;
+    for &b in s.as_bytes() {
+        if b.is_ascii_digit() {
+            num = num.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+            has_digits = true;
+            continue;
+        }
+        if !has_digits {
+            return 86400;
+        }
+        let mult = match b {
+            b'd' | b'D' => 86_400,
+            b'h' | b'H' => 3_600,
+            b'm' | b'M' => 60,
+            b's' | b'S' => 1,
+            _ => return 86400,
+        };
+        total = total.saturating_add(num.saturating_mul(mult));
+        num = 0;
+        has_digits = false;
+    }
+    if has_digits {
+        total = total.saturating_add(num);
+    }
+    if total == 0 { 86400 } else { total }
+}
+
+struct ServicesSeed;
+
+impl<'de> DeserializeSeed<'de> for ServicesSeed {
+    type Value = Option<crate::experimental::NativeApiConfig>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ServicesSeed {
+    type Value = Option<crate::experimental::NativeApiConfig>;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a services sequence")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut native_api = None;
+        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+            let kind = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase());
+            if matches!(kind.as_deref(), Some("api" | "native_api")) {
+                let mut api = crate::experimental::NativeApiConfig::deserialize(item)
+                    .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
+                api.enabled = true;
+                native_api = Some(api);
+            }
+        }
+        Ok(native_api)
     }
 }
 

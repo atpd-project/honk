@@ -5,6 +5,7 @@
 
 #[cfg(all(unix, feature = "core"))]
 mod core_entry;
+mod rule_set_cli;
 
 /// musl's stock malloc is slow under contention, and QUIC servers allocate per
 /// packet; route Rust allocations through jemalloc when enabled on Unix.
@@ -20,6 +21,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(all(unix, feature = "core"))]
 fn main() -> anyhow::Result<()> {
+    if let Some(res) = rule_set_cli::try_run_from_args() {
+        return res;
+    }
     core_entry::run()
 }
 
@@ -374,5 +378,8 @@ mod standalone {
 
 #[cfg(not(all(unix, feature = "core")))]
 fn main() -> anyhow::Result<()> {
+    if let Some(res) = rule_set_cli::try_run_from_args() {
+        return res;
+    }
     standalone::run()
 }

@@ -1927,7 +1927,20 @@ pub(crate) fn parse_json_value_detailed(
     let canonical_present = value
         .get("global")
         .and_then(|g| g.as_object())
-        .is_some_and(|g| g.contains_key("nfqueue_enable"));
+        .is_some_and(|g| g.contains_key("nfqueue_enable"))
+        || value
+            .get("inbounds")
+            .and_then(|i| i.as_array())
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("type")
+                        .and_then(|t| t.as_str())
+                        .is_some_and(|t| t.eq_ignore_ascii_case("ebpf"))
+                        && item
+                            .as_object()
+                            .is_some_and(|o| o.contains_key("nfqueue_enable"))
+                })
+            });
     let diagnostic_start = diagnostics.len();
     let mut track = Track::new();
     let seed = RawConfigSeed {

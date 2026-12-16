@@ -39,6 +39,7 @@ pub(crate) mod netlink;
 pub(crate) mod observe;
 pub(crate) use honk_platform as platform;
 pub mod pool;
+pub mod protocol;
 pub mod relay;
 pub use honk_router as route;
 pub use honk_router as routing;

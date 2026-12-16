@@ -4,8 +4,57 @@
 //! - [`Service`] & [`ServiceManager`]: pluggable system/ecosystem service contract
 //!   (`derp`, `acme`, `ssmapi`, `resolved`, etc.).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+
+/// Orthogonal component category mirroring `sing-box/adapter/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ProtocolKind {
+    Inbound,
+    Outbound,
+    Endpoint,
+    Service,
+}
+
+/// Compile-time / feature-gated protocol registry mirroring `sing-box/include/registry.go`.
+///
+/// Tracks which protocol types are compiled into the active binary so config
+/// validation, CLI introspection, and API capability discovery share one source
+/// of truth.
+#[derive(Debug, Default, Clone)]
+pub struct ProtocolRegistry {
+    entries: HashMap<ProtocolKind, BTreeSet<&'static str>>,
+}
+
+impl ProtocolRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, kind: ProtocolKind, name: &'static str) -> anyhow::Result<()> {
+        if name.is_empty() {
+            anyhow::bail!("protocol name must not be empty");
+        }
+        let set = self.entries.entry(kind).or_default();
+        if !set.insert(name) {
+            anyhow::bail!("duplicate protocol registration for {kind:?}: '{name}'");
+        }
+        Ok(())
+    }
+
+    pub fn contains(&self, kind: ProtocolKind, name: &str) -> bool {
+        self.entries
+            .get(&kind)
+            .is_some_and(|set| set.contains(name))
+    }
+
+    pub fn list(&self, kind: ProtocolKind) -> Vec<&'static str> {
+        self.entries
+            .get(&kind)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default()
+    }
+}
 
 /// Three-stage component startup lifecycle mirroring `sing-box` `adapter.StartStage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -170,5 +219,19 @@ mod tests {
         assert!(mgr.start_all().await.is_err());
         assert!(!mgr.get("svc-a").unwrap().is_ready());
         assert!(log.lock().contains(&("svc-a".into(), "close")));
+    }
+
+    #[test]
+    fn protocol_registry_tracks_categories_and_rejects_duplicates() {
+        let mut reg = ProtocolRegistry::new();
+        reg.register(ProtocolKind::Inbound, "tun").unwrap();
+        reg.register(ProtocolKind::Outbound, "vless").unwrap();
+        reg.register(ProtocolKind::Endpoint, "wireguard").unwrap();
+        reg.register(ProtocolKind::Service, "api").unwrap();
+
+        assert!(reg.contains(ProtocolKind::Inbound, "tun"));
+        assert!(!reg.contains(ProtocolKind::Outbound, "tun"));
+        assert_eq!(reg.list(ProtocolKind::Service), vec!["api"]);
+        assert!(reg.register(ProtocolKind::Inbound, "tun").is_err());
     }
 }

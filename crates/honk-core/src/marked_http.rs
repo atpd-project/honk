@@ -499,5 +499,5 @@ fn basic_auth(username: &str, password: Option<&str>) -> anyhow::Result<http::He
     Ok(value)
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

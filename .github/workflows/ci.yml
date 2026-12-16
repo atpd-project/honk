@@ -1469,6 +1469,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy -p honk-adapter -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy -p honk-core --no-default-features --features rprx --lib -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run Windows honk-box, honk-adapter, honk-platform, honk-router, honk-endpoint, honk-netstack & honk-tun unit tests
         shell: pwsh
         run: |

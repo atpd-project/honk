@@ -8,10 +8,14 @@
 //! - ETag (`If-None-Match` / `304 Not Modified`) sidecar next to the cache file
 //! - Fail-closed: downloaded bytes are decoded and validated before atomic rename
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use honk_config::Config;
@@ -19,10 +23,13 @@ use honk_config::routing::RuleSetConfig;
 use honk_router::srs::SrsRuleSet;
 use http::StatusCode;
 use http::header::{ETAG, IF_NONE_MATCH, LOCATION};
+#[cfg(unix)]
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+#[cfg(unix)]
 use crate::control::ControlCommand;
+#[cfg(unix)]
 use crate::download_route::{self, Detour, SharedOutbounds};
 use crate::marked_http;
 
@@ -30,14 +37,17 @@ const MAX_REMOTE_RULE_SET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+#[cfg(unix)]
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(60);
+#[cfg(unix)]
 const UPDATER_TICK_INTERVAL: Duration = Duration::from_secs(30);
+#[cfg(unix)]
 static RULE_SET_RELOAD_ID: AtomicU64 = AtomicU64::new(0x7000_0000);
 
 /// Prepare all `type: "remote"` entries in `config.routing.rule_set` before
 /// router compilation so every remote rule-set has a validated local cache file
-/// in `rs.path`.
-pub(crate) async fn prepare_remote_rule_sets(config: &mut Config) -> Result<()> {
+/// in `rs.path`. Works identically across Linux, Windows, macOS, and Android.
+pub async fn prepare_remote_rule_sets(config: &mut Config) -> Result<()> {
     let has_remote = config
         .routing
         .rule_set
@@ -217,6 +227,7 @@ pub(crate) async fn fetch_remote_rule_set(
 /// Fetch one remote rule-set through `download_detour` (or routing rules /
 /// direct) using `download_route::Outbounds::fetch`, with ETag conditional GET,
 /// redirects, decode validation, and atomic cache swap.
+#[cfg(unix)]
 pub(crate) async fn fetch_remote_rule_set_routed(
     outbounds: &download_route::Outbounds<'_>,
     rs: &RuleSetConfig,
@@ -334,6 +345,7 @@ pub(crate) async fn fetch_remote_rule_set_routed(
 ///   `update_interval` (default 24h) via `download_detour` / routing rules.
 /// - Watches `type: "local"` rule-set files for on-disk modification (`len`,
 ///   `mtime`) and triggers an atomic `ReloadConfig` whenever any file changes.
+#[cfg(unix)]
 pub(crate) fn spawn_rule_set_updater(
     outbounds: SharedOutbounds,
     cmd_tx: mpsc::Sender<ControlCommand>,
@@ -447,6 +459,7 @@ pub(crate) fn spawn_rule_set_updater(
     })
 }
 
+#[cfg(unix)]
 fn file_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.len(), meta.modified().ok()))

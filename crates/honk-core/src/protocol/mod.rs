@@ -3,10 +3,11 @@
 
 pub use honk_adapter::{ProtocolKind, ProtocolRegistry};
 
+#[cfg(unix)]
 pub use crate::ebpf;
-#[cfg(feature = "server")]
+#[cfg(all(unix, feature = "server"))]
 pub use crate::inbound;
-#[cfg(feature = "tailscale")]
+#[cfg(all(unix, feature = "tailscale"))]
 pub use crate::tailscale;
 #[cfg(feature = "server")]
 pub use honk_endpoint as endpoint;

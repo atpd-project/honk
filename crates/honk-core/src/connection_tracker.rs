@@ -571,6 +571,121 @@ impl ConnectionTracker {
             .map(|ref_multi| ref_multi.value().entry.snapshot())
             .collect()
     }
+
+    /// Wrap an opened TCP stream so its lifetime and live upload/download byte
+    /// counters are automatically tracked in this [`ConnectionTracker`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_stream(
+        self: &Arc<Self>,
+        inner: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+        src: std::net::SocketAddr,
+        destination: String,
+        domain: Option<String>,
+        proxy: String,
+        rule: String,
+        process: Option<String>,
+    ) -> Box<dyn honk_outbound::proxy::AsyncReadWrite> {
+        let upload = Arc::new(AtomicU64::new(0));
+        let download = Arc::new(AtomicU64::new(0));
+        let entry = ConnectionEntry {
+            id: String::new(),
+            source: src.to_string(),
+            destination: destination.clone(),
+            proxy: proxy.clone(),
+            #[cfg(feature = "native-api")]
+            routed_outbound: Some(proxy.clone()),
+            #[cfg(feature = "native-api")]
+            native_flow_id: None,
+            rule,
+            rule_payload: domain.clone().unwrap_or(destination),
+            chains: vec![proxy],
+            upload: Arc::clone(&upload),
+            download: Arc::clone(&download),
+            start_time: Instant::now(),
+            domain,
+            network: "tcp".to_owned(),
+            process,
+            process_path: None,
+        };
+        let conn_id = self.register(entry);
+        Box::new(TrackedStream {
+            inner,
+            tracker: Arc::clone(self),
+            conn_id,
+            upload,
+            download,
+        })
+    }
+}
+
+struct TrackedStream {
+    inner: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+    tracker: Arc<ConnectionTracker>,
+    conn_id: String,
+    upload: Arc<AtomicU64>,
+    download: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for TrackedStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackedStream")
+            .field("conn_id", &self.conn_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for TrackedStream {
+    fn drop(&mut self) {
+        self.tracker.remove(&self.conn_id);
+    }
+}
+
+impl tokio::io::AsyncRead for TrackedStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = std::pin::Pin::new(self.inner.as_mut()).poll_read(cx, buf);
+        if matches!(poll, std::task::Poll::Ready(Ok(()))) {
+            let delta = buf.filled().len().saturating_sub(before);
+            if delta > 0 {
+                self.download.fetch_add(delta as u64, Ordering::Relaxed);
+            }
+        }
+        poll
+    }
+}
+
+impl tokio::io::AsyncWrite for TrackedStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let poll = std::pin::Pin::new(self.inner.as_mut()).poll_write(cx, buf);
+        if let std::task::Poll::Ready(Ok(n)) = poll
+            && n > 0
+        {
+            self.upload.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        poll
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.inner.as_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.inner.as_mut()).poll_shutdown(cx)
+    }
 }
 
 impl Default for ConnectionTracker {

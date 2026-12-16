@@ -1824,24 +1824,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 proxy_registry: control_plane.proxy_registry(),
                 runtime_registry: control_plane.runtime_registry(),
             };
-            let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(
-                inbound::CoreInboundRouter::new(shared_outbounds)
-                    .with_dns_service(control_plane.dns_service()),
-            );
-            let mut rt = box_runtime::BoxRuntime::from_config(&cfg_snapshot)?;
-            for sub in &cfg_snapshot.subscriptions {
-                if !sub.name.trim().is_empty() {
-                    let _ = rt.providers.register(Arc::new(
-                        box_runtime::SubscriptionProviderAdapter::new(sub.name.clone(), sub.url.clone()),
-                    ));
-                }
-            }
-            if !cfg_snapshot.inbounds.is_empty() {
-                rt.register_component(Arc::new(box_runtime::InboundComponent::new(
-                    cfg_snapshot.inbounds.clone(),
-                    Arc::clone(&router),
-                )));
-            }
             let mut ep_mgr = honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
             #[cfg(feature = "tailscale")]
             if let Some(ts_mgr) = &tailscale_manager {
@@ -1871,9 +1853,33 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                     }
                 }
             }
+            let ep_mgr = Arc::new(ep_mgr);
+            let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(
+                inbound::CoreInboundRouter::new(shared_outbounds)
+                    .with_dns_service(control_plane.dns_service())
+                    .with_endpoints(Arc::clone(&ep_mgr))
+                    .with_connection_tracker(control_plane.connection_tracker()),
+            );
+            let mut rt = box_runtime::BoxRuntime::from_config(&cfg_snapshot)?;
+            for sub in &cfg_snapshot.subscriptions {
+                if !sub.name.trim().is_empty() {
+                    let _ = rt.providers.register(Arc::new(
+                        box_runtime::SubscriptionProviderAdapter::new(
+                            sub.name.clone(),
+                            sub.url.clone(),
+                        ),
+                    ));
+                }
+            }
+            if !cfg_snapshot.inbounds.is_empty() {
+                rt.register_component(Arc::new(box_runtime::InboundComponent::new(
+                    cfg_snapshot.inbounds.clone(),
+                    Arc::clone(&router),
+                )));
+            }
             if !ep_mgr.is_empty() {
                 rt.register_component(Arc::new(box_runtime::EndpointComponent::new(
-                    Arc::new(ep_mgr),
+                    Arc::clone(&ep_mgr),
                     Arc::clone(&router),
                 )));
             }

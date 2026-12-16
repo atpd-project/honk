@@ -23,7 +23,7 @@ use honk_outbound::group::GroupManager;
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::{ConnectionInfo, Router};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::UdpSocket;
 
 use crate::connection_tracker::ConnectionTracker;
 use crate::dns::fakeip::FakeIpStore;
@@ -162,6 +162,29 @@ impl UserspaceRouter {
         protocol: &'static str,
         process_name: Option<&str>,
     ) -> RouteDecision {
+        self.decide_with_meta(
+            domain,
+            dst_ip,
+            dst_port,
+            src_addr,
+            protocol,
+            process_name,
+            None,
+        )
+        .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide_with_meta(
+        &self,
+        domain: Option<&str>,
+        dst_ip: Option<IpAddr>,
+        dst_port: u16,
+        src_addr: SocketAddr,
+        protocol: &'static str,
+        process_name: Option<&str>,
+        meta: Option<&InboundMeta>,
+    ) -> (RouteDecision, String) {
         // Strip `.exe` suffix on Windows so rules written for `curl` match `curl.exe`.
         let normalized_pname = process_name.map(|p| {
             let trimmed = p.trim();
@@ -172,6 +195,14 @@ impl UserspaceRouter {
             }
         });
         let mode_snapshot = self.mode.read().clone();
+        let (inbound, inbound_type, auth_user) = match meta {
+            Some(m) => (
+                Some(m.inbound_name.clone()),
+                Some(m.inbound_type.to_owned()),
+                m.auth_user.clone(),
+            ),
+            None => (None, None, None),
+        };
         let info = ConnectionInfo {
             domain: domain.map(str::to_owned),
             dst_ip: dst_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
@@ -181,9 +212,16 @@ impl UserspaceRouter {
             protocol,
             process_name: normalized_pname,
             clash_mode: mode_snapshot.mode_id,
+            inbound,
+            inbound_type,
+            auth_user,
             ..Default::default()
         };
         let (action, matched) = self.router.route_action(&info);
+        let rule_desc = matched
+            .as_ref()
+            .map(|m| format!("{}:{}", m.rule_type, m.rule_payload))
+            .unwrap_or_else(|| "Fallback".to_owned());
         let base_target = if matched.is_none()
             && let Some(ref over) = self.outbound_override
         {
@@ -209,7 +247,34 @@ impl UserspaceRouter {
             Some(IpAddr::V6(_)) => IpVersion::V6,
             _ => IpVersion::V4,
         };
-        self.resolve_outbound_name(&target, probe_domain, ipver)
+        (
+            self.resolve_outbound_name(&target, probe_domain, ipver),
+            rule_desc,
+        )
+    }
+
+    fn track_tcp(
+        &self,
+        stream: Box<dyn AsyncReadWrite>,
+        meta: &InboundMeta,
+        effective_target: &TargetAddr,
+        proxy: String,
+        rule: String,
+        process: Option<String>,
+    ) -> Box<dyn AsyncReadWrite> {
+        let (destination, domain) = match effective_target {
+            TargetAddr::Ip(addr) => (addr.to_string(), None),
+            TargetAddr::Domain(host, port) => (format!("{host}:{port}"), Some(host.clone())),
+        };
+        self.tracker.track_stream(
+            stream,
+            meta.src_addr,
+            destination,
+            domain,
+            proxy,
+            rule,
+            process,
+        )
     }
 
     fn resolve_outbound_name(
@@ -261,23 +326,55 @@ impl InboundRouter for UserspaceRouter {
             TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
             TargetAddr::Ip(sock) => (None, Some(sock.ip())),
         };
-        let node = match self.decide(
+        let (decision, rule_desc) = self.decide_with_meta(
             domain,
             dst_ip,
             effective_target.port(),
             meta.src_addr,
             "tcp",
             pname.as_deref(),
-        ) {
+            Some(meta),
+        );
+        let node = match decision {
             RouteDecision::Direct => {
+                #[cfg(not(target_os = "windows"))]
+                let stream = {
+                    let stream = match effective_target {
+                        TargetAddr::Ip(addr) => tokio::net::TcpStream::connect(*addr).await?,
+                        TargetAddr::Domain(host, port) => {
+                            tokio::net::TcpStream::connect((host.as_str(), *port)).await?
+                        }
+                    };
+                    let _ = stream.set_nodelay(true);
+                    stream
+                };
+                #[cfg(target_os = "windows")]
                 let stream = match effective_target {
-                    TargetAddr::Ip(addr) => TcpStream::connect(*addr).await?,
+                    TargetAddr::Ip(addr) => {
+                        honk_outbound::util::connect_marked_addr(*addr, None, self.connect_timeout)
+                            .await?
+                    }
                     TargetAddr::Domain(host, port) => {
-                        TcpStream::connect((host.as_str(), *port)).await?
+                        let addrs: Vec<SocketAddr> =
+                            tokio::net::lookup_host((host.as_str(), *port))
+                                .await?
+                                .collect();
+                        honk_outbound::util::connect_marked_resolved(
+                            &addrs,
+                            None,
+                            self.connect_timeout,
+                        )
+                        .await?
                     }
                 };
-                let _ = stream.set_nodelay(true);
-                return Ok(Box::new(stream));
+                return Ok(self.track_tcp(
+                    Box::new(stream),
+                    meta,
+                    effective_target,
+                    "direct".to_owned(),
+                    rule_desc,
+                    pname,
+                ));
             }
             RouteDecision::Block => {
                 return Err(io::Error::new(
@@ -301,7 +398,14 @@ impl InboundRouter for UserspaceRouter {
                     .dial_tcp(target_addr, self.connect_timeout)
                     .await
                     .map_err(io::Error::other)?;
-                return Ok(ps.stream);
+                return Ok(self.track_tcp(
+                    ps.stream,
+                    meta,
+                    effective_target,
+                    ep.tag().to_owned(),
+                    rule_desc,
+                    pname,
+                ));
             }
             RouteDecision::Node(n) => *n,
         };
@@ -345,7 +449,14 @@ impl InboundRouter for UserspaceRouter {
             )
             .await
             .map_err(io::Error::other)?;
-        Ok(proxy_stream.stream)
+        Ok(self.track_tcp(
+            proxy_stream.stream,
+            meta,
+            effective_target,
+            node.name,
+            rule_desc,
+            pname,
+        ))
     }
 
     async fn open_udp(
@@ -374,14 +485,16 @@ impl InboundRouter for UserspaceRouter {
         } else {
             None
         };
-        let node = match self.decide(
+        let (decision, _) = self.decide_with_meta(
             domain_opt,
             Some(resolved.ip()),
             resolved.port(),
             meta.src_addr,
             "udp",
             pname.as_deref(),
-        ) {
+            Some(meta),
+        );
+        let node = match decision {
             RouteDecision::Direct => {
                 let bind_addr: SocketAddr = match resolved {
                     SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),

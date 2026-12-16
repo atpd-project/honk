@@ -17,10 +17,13 @@ use tokio::net::UdpSocket;
 use crate::download_route::{Route, SharedOutbounds};
 
 /// Routes accepted inbound connections through `honk-core`'s `Router`,
-/// `GroupManager`, and `ProxyRegistry`.
+/// `GroupManager`, `EndpointManager`, `ConnectionTracker`, and `ProxyRegistry`.
 pub struct CoreInboundRouter {
     outbounds: SharedOutbounds,
     dns_service: Option<crate::dns::DnsService>,
+    endpoints: Option<Arc<honk_endpoint::EndpointManager>>,
+    tracker: Option<Arc<crate::connection_tracker::ConnectionTracker>>,
+    connect_timeout: Duration,
 }
 
 impl CoreInboundRouter {
@@ -28,12 +31,54 @@ impl CoreInboundRouter {
         Self {
             outbounds,
             dns_service: None,
+            endpoints: None,
+            tracker: None,
+            connect_timeout: Duration::from_secs(10),
         }
     }
 
     pub(crate) fn with_dns_service(mut self, dns_service: crate::dns::DnsService) -> Self {
         self.dns_service = Some(dns_service);
         self
+    }
+
+    pub(crate) fn with_endpoints(mut self, endpoints: Arc<honk_endpoint::EndpointManager>) -> Self {
+        self.endpoints = Some(endpoints);
+        self
+    }
+
+    pub(crate) fn with_connection_tracker(
+        mut self,
+        tracker: Arc<crate::connection_tracker::ConnectionTracker>,
+    ) -> Self {
+        self.tracker = Some(tracker);
+        self
+    }
+
+    fn track_tcp(
+        &self,
+        stream: Box<dyn AsyncReadWrite>,
+        meta: &InboundMeta,
+        effective_target: &TargetAddr,
+        proxy: String,
+        rule: String,
+    ) -> Box<dyn AsyncReadWrite> {
+        let Some(tracker) = &self.tracker else {
+            return stream;
+        };
+        let (destination, domain) = match effective_target {
+            TargetAddr::Ip(addr) => (addr.to_string(), None),
+            TargetAddr::Domain(host, port) => (format!("{host}:{port}"), Some(host.clone())),
+        };
+        tracker.track_stream(
+            stream,
+            meta.src_addr,
+            destination,
+            domain,
+            proxy,
+            rule,
+            None,
+        )
     }
 
     fn resolve_fakeip_target(&self, target: &TargetAddr) -> Option<TargetAddr> {
@@ -115,6 +160,33 @@ impl InboundRouter for CoreInboundRouter {
             .await
             .map_err(io::Error::other)?;
 
+        if let Some(ep) = self
+            .endpoints
+            .as_ref()
+            .and_then(|mgr| mgr.get(&decision.outbound_tag))
+        {
+            let target_addr = match effective_target {
+                TargetAddr::Ip(addr) => *addr,
+                TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
+                    .await?
+                    .next()
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
+                    })?,
+            };
+            let ps = ep
+                .dial_tcp(target_addr, self.connect_timeout)
+                .await
+                .map_err(io::Error::other)?;
+            return Ok(self.track_tcp(
+                ps.stream,
+                meta,
+                effective_target,
+                ep.tag().to_owned(),
+                decision.rule_desc,
+            ));
+        }
+
         match decision.route {
             Route::Block => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -154,21 +226,35 @@ impl InboundRouter for CoreInboundRouter {
                         .await?
                     }
                 };
-                Ok(Box::new(stream))
+                Ok(self.track_tcp(
+                    Box::new(stream),
+                    meta,
+                    effective_target,
+                    "direct".to_owned(),
+                    decision.rule_desc,
+                ))
             }
             Route::Proxy { proxy, .. } => {
+                let proxy_name = proxy.target.node.name.clone();
                 let tunnel = proxy
                     .tunnel(&self.outbounds.proxy_registry, (&host, port))
                     .map_err(io::Error::other)?;
                 let (stream, guard) = tunnel.dial_with_guard().await.map_err(io::Error::other)?;
-                if guard.is_some() {
-                    Ok(Box::new(GuardedStream {
+                let stream: Box<dyn AsyncReadWrite> = if guard.is_some() {
+                    Box::new(GuardedStream {
                         inner: stream,
                         _guard: guard,
-                    }))
+                    })
                 } else {
-                    Ok(stream)
-                }
+                    stream
+                };
+                Ok(self.track_tcp(
+                    stream,
+                    meta,
+                    effective_target,
+                    proxy_name,
+                    decision.rule_desc,
+                ))
             }
         }
     }
@@ -197,6 +283,26 @@ impl InboundRouter for CoreInboundRouter {
             )
             .await
             .map_err(io::Error::other)?;
+
+        if let Some(ep) = self
+            .endpoints
+            .as_ref()
+            .and_then(|mgr| mgr.get(&decision.outbound_tag))
+        {
+            let resolved_addr = match effective_target {
+                TargetAddr::Ip(addr) => *addr,
+                TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
+                    .await?
+                    .next()
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
+                    })?,
+            };
+            return ep
+                .open_udp(resolved_addr, self.connect_timeout)
+                .await
+                .map_err(io::Error::other);
+        }
 
         match decision.route {
             Route::Block => Err(io::Error::new(

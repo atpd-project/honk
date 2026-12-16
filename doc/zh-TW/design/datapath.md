@@ -213,7 +213,7 @@ conn-state 可能已經是 Closing：TC 在任何 FIN 或 RST 上標記 Closing�
 
 `crates/honk-ebpf-common/src/event.rs` — 固定佈局的 ring event，包括 conntrack overflow 與 UDP decision-token exhaustion。
 `crates/honk-ebpf-common/src/dae_ip.rs` — `In6Addr` union 與 v4-mapped helper。
-`crates/honk-core/src/routing/ir.rs` — 規範 `CompiledPredicate` 與使用者態 `PortRange`；`crates/honk-core/src/control/routing_matcher.rs` 將其轉換為生成函式 ABI。
+`crates/honk-router/src/ir.rs` — 規範 `CompiledPredicate` 與使用者態 `PortRange`；`crates/honk-core/src/control/routing_matcher.rs` 將其轉換為生成函式 ABI。
 
 ## Mark 及其所有權
 

@@ -27,7 +27,7 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
 ### 1.1 已有基础
 - **出站（`honk-outbound`）**：`direct`、`block`、`socks5`、`http` (H1/H2)、`shadowsocks` (AEAD + SS2022 + `simple-obfs` + `shadow-tls` v3)、`trojan`、`vmess` (AEAD + UoT v2/XUDP)、`vless` (Vision + Encryption + Mux.Cool + H2 + XUDP/UoT)、`hysteria2`、`tuic` (v5)、`anytls`、**`snell` (v3–v6 + QUIC proxy)**、`naive` (H2)、`shadowtls` (v3)、`wireguard`、`masque` (RFC 9484 CONNECT-IP + Cloudflare WARP [warp_tls.rs](crates/honk-outbound/src/proxy/masque/warp_tls.rs))、`tailscale`、`chain`。
 - **入站（[honk-inbound/src/lib.rs](crates/honk-inbound/src/lib.rs)）**：`mixed`（单端口 SOCKS5 + HTTP）、`ss`（AEAD + SS2022 TCP/UDP 多用户）、`hysteria2`（QUIC/H3 多用户）、`vless`（TCP/UDP + TLS + [REALITY Server](crates/honk-inbound/src/reality.rs) + Vision + XUDP `CMD_MUX 0x03`）、`trojan`（TLS TCP/UDP）、**`snell`（v4 & v6 TCP）**、`shadowtls`（v3）、Linux `splice(2)` 零拷贝泵。
-- **双向 Endpoint（[honk-inbound/src/endpoint.rs](crates/honk-inbound/src/endpoint.rs)）**：`wireguard`（多 peer `gotatun` + `ShardedNetstack`）、`masque`（RFC 9484 `CONNECT-IP` HTTP/3 server）。
+- **双向 Endpoint（[honk-endpoint/src/lib.rs](crates/honk-endpoint/src/lib.rs)）**：`wireguard`（多 peer `gotatun` + `ShardedNetstack`）、`masque`（RFC 9484 `CONNECT-IP` HTTP/3 server）。
 - **Windows TUN（[honk-wintun/src/lib.rs](crates/honk-wintun/src/lib.rs)）**：`wintun.dll` L3 TUN 桥接 `ShardedNetstack` + `InboundRouter`。
 
 ### 1.2 相对于 `sing-box` 的真实缺口

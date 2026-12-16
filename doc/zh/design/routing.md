@@ -62,7 +62,7 @@ policy 内不可变的已编译 matcher registry。规则名只用于展示，�
 
 ### 源码组织
 
-- [`crates/honk-core/src/routing/`](../../../crates/honk-core/src/routing/) — 用
+- [`crates/honk-router/src/`](../../../crates/honk-router/src/) — 用
   户态 `Router`、按优先级排序的编译规则、`route_action`，以及 `BinaryLpmTrie` 和
   Geo 资源的辅助代码。`domain.rs` 负责域名 matcher、`GeositeMatcher` 和构建期的
   内部去重表。`geo.rs` 在每次构建 `Router` 时只解析一次

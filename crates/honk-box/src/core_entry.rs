@@ -37,13 +37,13 @@ where
     runtime.block_on(runtime.spawn(future))?
 }
 
-pub fn run() -> anyhow::Result<()> {
+pub fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
     honk_core::configure_process_environment();
 
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
     disable_transparent_huge_pages()?;
 
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(args);
     honk_core::preload_startup_btf(&cli);
 
     let mut builder = tokio::runtime::Builder::new_multi_thread();

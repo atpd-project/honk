@@ -3,9 +3,9 @@
 //! - Otherwise (Windows client-only or Linux standalone userspace server): runs the
 //!   lightweight standalone client/server/endpoint/Wintun runner.
 
+mod cli;
 #[cfg(all(unix, feature = "core"))]
 mod core_entry;
-mod rule_set_cli;
 
 /// musl's stock malloc is slow under contention, and QUIC servers allocate per
 /// packet; route Rust allocations through jemalloc when enabled on Unix.
@@ -21,10 +21,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(all(unix, feature = "core"))]
 fn main() -> anyhow::Result<()> {
-    if let Some(res) = rule_set_cli::try_run_from_args() {
-        return res;
+    match cli::dispatch_from_env() {
+        cli::Dispatch::Handled(res) => res,
+        cli::Dispatch::Run(args) => core_entry::run_with_args(args),
     }
-    core_entry::run()
 }
 
 #[cfg(not(all(unix, feature = "core")))]
@@ -285,7 +285,7 @@ mod standalone {
         }
     }
 
-    pub(super) fn run() -> anyhow::Result<()> {
+    pub(super) fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
         honk_platform::configure_process_environment();
         let _timer_resolution = honk_platform::enable_high_resolution_timer();
         tracing_subscriber::fmt()
@@ -296,11 +296,11 @@ mod standalone {
             .init();
 
         let runtime = build_tokio_runtime()?;
-        runtime.block_on(async_main())
+        runtime.block_on(async_main(args))
     }
 
-    async fn async_main() -> anyhow::Result<()> {
-        let cli = Cli::parse();
+    async fn async_main(args: Vec<String>) -> anyhow::Result<()> {
+        let cli = Cli::parse_from(args);
         let cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
 
@@ -378,8 +378,8 @@ mod standalone {
 
 #[cfg(not(all(unix, feature = "core")))]
 fn main() -> anyhow::Result<()> {
-    if let Some(res) = rule_set_cli::try_run_from_args() {
-        return res;
+    match cli::dispatch_from_env() {
+        cli::Dispatch::Handled(res) => res,
+        cli::Dispatch::Run(args) => standalone::run_with_args(args),
     }
-    standalone::run()
 }

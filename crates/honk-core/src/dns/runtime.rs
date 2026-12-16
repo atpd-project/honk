@@ -100,14 +100,16 @@ mod state {
     }
 }
 pub(crate) use state::{RuntimeGeneration, RuntimeState};
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;
 
+#[cfg(unix)]
 pub(crate) use super::projection::RoutingProjectionSnapshot;
 
 pub(crate) struct DnsRuntimeParts {
     pub(crate) generation: RuntimeGeneration,
     pub(crate) forwarder: Arc<DnsForwarder>,
+    #[cfg(unix)]
     pub(crate) routing_projection: Arc<RoutingProjectionSnapshot>,
     /// Defers reusable-state retirement of the traffic registry until this
     /// generation drains. DNS transports own a separate registry so admitted
@@ -188,6 +190,7 @@ impl DnsRuntime {
         &self.parts.forwarder
     }
 
+    #[cfg(unix)]
     pub(crate) fn routing_projection(&self) -> &Arc<RoutingProjectionSnapshot> {
         &self.parts.routing_projection
     }

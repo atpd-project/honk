@@ -60,6 +60,7 @@ use types::*;
 /// Process-owned handles; constructing a router never starts observers or I/O.
 pub struct NativeState {
     settings: NativeApiConfig,
+    pub(crate) mcp: Option<honk_config::experimental::McpServiceConfig>,
     security: security::Security,
     /// Present only in password mode: the administrator record, the live sessions and login admission.
     pub(crate) auth: Option<Arc<auth::Auth>>,
@@ -163,10 +164,11 @@ impl NativeState {
         started: Instant,
     ) -> anyhow::Result<Self> {
         let config = control.config_handle();
-        let (settings, geodata_file, clash_secret, data_dir) = {
+        let (settings, mcp, geodata_file, clash_secret, data_dir) = {
             let config = config.read().await;
             (
                 config.experimental.native_api.clone(),
+                config.mcp.clone(),
                 config.assets.geodata.clone(),
                 config.experimental.clash_api.secret.clone(),
                 std::path::PathBuf::from(&config.global.data_dir),
@@ -233,6 +235,7 @@ impl NativeState {
             geodata,
             ui: ui::load(&settings.ui).await?,
             settings,
+            mcp,
             instance_id: observation.core.instance_id.clone(),
             observation,
             alive_set: control.alive_set(),
@@ -341,13 +344,42 @@ impl Peer {
 }
 
 pub fn router(state: Arc<NativeState>) -> Router {
-    let router = handlers::routes().route("/mcp", mcp::route());
+    let mut router = handlers::routes();
+    if let Some(mcp_cfg) = state
+        .mcp
+        .as_ref()
+        .filter(|m| m.enabled && m.listen.is_empty())
+    {
+        router = router.route(&mcp_cfg.path, mcp::route());
+    }
     let router = if state.settings.ui.is_empty() {
         router.fallback(not_found)
     } else {
         router.fallback(ui_fallback)
     };
     router
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            observation_request,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            security::boundary,
+        ))
+        .with_state(state)
+}
+
+/// Standalone router exposing ONLY the configured MCP Streamable HTTP endpoint
+/// (used when `services[type="mcp"].listen` specifies a dedicated socket).
+pub fn mcp_only_router(state: Arc<NativeState>) -> Router {
+    let path = state
+        .mcp
+        .as_ref()
+        .map(|m| m.path.as_str())
+        .unwrap_or("/mcp");
+    Router::new()
+        .route(path, mcp::route())
+        .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             observation_request,

@@ -309,11 +309,13 @@ fn carries_credential(request: &Request) -> bool {
 
 /// Discovery and the password endpoints answer a request that carries no credential; everything else, and
 /// any request that does carry one, is authenticated.
-fn public_route(method: &Method, path: &str) -> bool {
+fn public_route(method: &Method, path: &str, anonymous_mcp_path: Option<&str>) -> bool {
+    if anonymous_mcp_path.is_some_and(|p| p == path) {
+        return matches!(*method, Method::POST | Method::DELETE);
+    }
     match path {
         "/api" => matches!(*method, Method::GET | Method::HEAD),
         "/api/v1/auth/setup" | "/api/v1/auth/login" => *method == Method::POST,
-        "/mcp" => matches!(*method, Method::POST | Method::DELETE),
         _ => false,
     }
 }
@@ -327,8 +329,13 @@ pub(super) async fn boundary(
     let request_id = uuid::Uuid::new_v4().to_string();
     let method = request.method().clone();
     let path = request.uri().path();
-    let public = public_route(&method, path);
-    let is_api = path == "/api" || path.starts_with("/api/") || path == "/mcp";
+    let active_mcp = state.mcp.as_ref().filter(|m| m.enabled);
+    let anonymous_mcp_path = active_mcp
+        .filter(|m| m.secret.is_empty())
+        .map(|m| m.path.as_str());
+    let is_mcp_path = active_mcp.is_some_and(|m| m.path == path);
+    let public = public_route(&method, path, anonymous_mcp_path);
+    let is_api = path == "/api" || path.starts_with("/api/") || is_mcp_path;
     let is_ui = state.ui.is_some() && (matches!(path, "/" | "/ui") || path.starts_with("/ui/"));
     let route = request.extensions().get::<MatchedPath>().cloned();
     let template = route.as_ref().map_or("unmatched", MatchedPath::as_str);

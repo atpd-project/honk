@@ -126,6 +126,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut default_interface: Option<String> = None;
         let mut ebpf_global: Option<crate::config::GlobalConfig> = None;
         let mut service_native_api: Option<crate::experimental::NativeApiConfig> = None;
+        let mut service_mcp: Option<crate::experimental::McpServiceConfig> = None;
         let mut explicit_log_level = false;
         let mut explicit_log_file = false;
         while let Some(field) = map.next_key::<Field>()? {
@@ -186,7 +187,13 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Dns => config.dns = map.next_value()?,
                 Field::Services => {
-                    service_native_api = map.next_value_seed(ServicesSeed)?;
+                    let (api, mcp) = map.next_value_seed(ServicesSeed)?;
+                    if api.is_some() {
+                        service_native_api = api;
+                    }
+                    if mcp.is_some() {
+                        service_mcp = mcp;
+                    }
                 }
                 Field::Subscriptions => {
                     let subs: Vec<crate::subscription::Subscription> = map.next_value()?;
@@ -214,6 +221,9 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             && !config.experimental.native_api.enabled
         {
             config.experimental.native_api = api;
+        }
+        if let Some(mcp) = service_mcp {
+            config.mcp = Some(mcp);
         }
         apply_log_and_route_hints(
             &mut config,
@@ -257,6 +267,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             inbounds,
             endpoints,
             http_clients: Vec::new(),
+            mcp: None,
         };
         apply_log_and_route_hints(
             &mut config,
@@ -640,33 +651,60 @@ fn parse_duration_secs(raw: &str) -> u64 {
 
 struct ServicesSeed;
 
+type ParsedServices = (
+    Option<crate::experimental::NativeApiConfig>,
+    Option<crate::experimental::McpServiceConfig>,
+);
+
 impl<'de> DeserializeSeed<'de> for ServicesSeed {
-    type Value = Option<crate::experimental::NativeApiConfig>;
+    type Value = ParsedServices;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_seq(self)
     }
 }
 
 impl<'de> Visitor<'de> for ServicesSeed {
-    type Value = Option<crate::experimental::NativeApiConfig>;
+    type Value = ParsedServices;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a services sequence")
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut native_api = None;
-        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+        let mut mcp_service = None;
+        while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
             let kind = item
                 .get("type")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase());
-            if matches!(kind.as_deref(), Some("api" | "native_api")) {
-                let mut api = crate::experimental::NativeApiConfig::deserialize(item)
-                    .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
-                api.enabled = true;
-                native_api = Some(api);
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("type");
+            }
+            match kind.as_deref() {
+                Some("api" | "native_api") => {
+                    let explicit_enabled = item.get("enabled").is_some();
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("tag");
+                    }
+                    let mut api = crate::experimental::NativeApiConfig::deserialize(item)
+                        .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
+                    if !explicit_enabled {
+                        api.enabled = true;
+                    }
+                    native_api = Some(api);
+                }
+                Some("mcp") => {
+                    let explicit_enabled = item.get("enabled").is_some();
+                    let mut mcp = crate::experimental::McpServiceConfig::deserialize(item)
+                        .map_err(|e| A::Error::custom(format!("invalid mcp service: {e}")))?;
+                    if !explicit_enabled {
+                        mcp.enabled = true;
+                    }
+                    mcp_service = Some(mcp);
+                }
+                _ => {}
             }
         }
-        Ok(native_api)
+        Ok((native_api, mcp_service))
     }
 }
 

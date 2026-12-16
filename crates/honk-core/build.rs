@@ -85,7 +85,7 @@ fn emit_version() {
 }
 
 #[cfg(feature = "native-ui")]
-#[path = "src/native_api/hashed_asset.rs"]
+#[path = "src/service/api/hashed_asset.rs"]
 mod hashed_asset;
 
 #[cfg(feature = "native-ui")]

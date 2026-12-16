@@ -15,7 +15,7 @@ mod audit;
 #[path = "audit/inert_tests.rs"]
 mod audit_feature_tests;
 #[cfg(feature = "clash-api")]
-pub mod clash_api;
+pub use experimental::clash_api;
 pub mod config_diagnostics;
 pub(crate) mod configuration;
 pub mod connection_tracker;
@@ -25,13 +25,14 @@ pub(crate) mod degradations;
 pub mod dns;
 pub(crate) mod download_route;
 pub mod ebpf;
+pub mod experimental;
 #[cfg(feature = "server")]
 pub mod inbound;
 mod logging;
 mod marked_http;
-pub mod mode;
+pub use experimental::mode;
 #[cfg(feature = "native-api")]
-pub mod native_api;
+pub use service::api as native_api;
 #[cfg(feature = "ebpf")]
 pub(crate) mod netlink;
 #[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
@@ -39,13 +40,15 @@ pub(crate) mod observe;
 pub(crate) use honk_platform as platform;
 pub mod pool;
 pub mod relay;
+pub use honk_router as route;
 pub use honk_router as routing;
 #[cfg(test)]
 mod routing_memory_tests;
 #[cfg(test)]
 mod routing_tests;
+pub mod service;
 pub mod sniffing;
-pub mod state;
+pub use experimental::state;
 pub mod stats;
 pub mod subscription;
 #[cfg(feature = "ebpf")]
@@ -368,6 +371,9 @@ pub enum ClashCommand {
         #[command(subcommand)]
         action: AdminCommand,
     },
+    /// Run the built-in MCP stdio server
+    #[cfg(feature = "mcp")]
+    Mcp(honk_mcp::McpArgs),
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -477,6 +483,8 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
     };
 
     match cmd {
+        #[cfg(feature = "mcp")]
+        ClashCommand::Mcp(args) => service::mcp::run_from_args(args.clone()).await?,
         ClashCommand::AndroidCheck { so_mark } => android_check(cli, *so_mark)?,
         #[cfg(feature = "native-api")]
         ClashCommand::Config {

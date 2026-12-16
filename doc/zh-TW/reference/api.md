@@ -1451,7 +1451,7 @@ Clash listener 允許任意 CORS 來源，沒有原生 API 那樣的 Host 與 Or
 
 ## endpoint 表
 
-下表與 `crates/honk-core/src/clash_api.rs` 中的 router 一致。
+下表與 `crates/honk-core/src/experimental/clash_api.rs` 中的 router 一致。
 
 | 方法 | 路徑 | 用途 |
 | --- | --- | --- |

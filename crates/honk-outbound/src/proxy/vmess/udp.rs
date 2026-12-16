@@ -3,7 +3,7 @@ use std::io;
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 
-use super::{BodyChunks, CHUNK_MAX_LEN, Session, VmessSecurity, read_response_header};
+use super::{BodyChunks, CHUNK_MAX_LEN, GCM_TAG_LEN, Session, VmessSecurity, read_response_header};
 use crate::proxy::{AsyncReadWrite, FramePoison, PacketRejection, PacketTransport};
 
 struct VmessUdpWriter {
@@ -43,10 +43,8 @@ impl VmessPacketTransport {
         target: SocketAddr,
         tls_handoff: Option<bool>,
     ) -> anyhow::Result<Self> {
-        let tx_chunks =
-            BodyChunks::for_security(session.security, &session.req_key, &session.req_iv)?;
-        let rx_chunks =
-            BodyChunks::for_security(session.security, &session.resp_key, &session.resp_iv)?;
+        let tx_chunks = BodyChunks::for_session(&session, true)?;
+        let rx_chunks = BodyChunks::for_session(&session, false)?;
         let (read_half, write_half) = tokio::io::split(stream);
         Ok(Self {
             writer: tokio::sync::Mutex::new(VmessUdpWriter {
@@ -142,9 +140,11 @@ impl PacketTransport for VmessPacketTransport {
                 .await
                 .map_err(io::Error::other)?;
         }
-        let mut len_buf = [0u8; 2];
-        reader.stream.read_exact(&mut len_buf).await?;
-        let chunk_len = reader.chunks.decode_len(len_buf) as usize;
+        let len_size = reader.chunks.len_field_size();
+        let mut len_buf = [0u8; 2 + GCM_TAG_LEN];
+        let len_slice = &mut len_buf[..len_size];
+        reader.stream.read_exact(len_slice).await?;
+        let (chunk_len, padding_len) = reader.chunks.decode_len_and_padding(len_slice)?;
         let tag_len = reader.chunks.tag_len();
         if chunk_len == tag_len {
             return Err(io::Error::new(
@@ -160,7 +160,7 @@ impl PacketTransport for VmessPacketTransport {
         }
         let VmessUdpReader { stream, chunks, .. } = &mut *reader;
         let payload = chunks
-            .read_chunk(stream, chunk_len)
+            .read_chunk_padded(stream, chunk_len, padding_len)
             .await
             .map_err(io::Error::other)?;
         if payload.len() > output.len() {

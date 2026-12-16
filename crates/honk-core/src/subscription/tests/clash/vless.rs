@@ -317,7 +317,7 @@ fn rejects_ambiguous_external_vless_options() {
         "smux: { enabled: true, protocol: smux }",
         "smux: { enabled: true, protocol: yamux }",
         "udp-over-tcp: { enabled: true, version: 1 }",
-        "packet-encoding: packetaddr",
+        "packet-encoding: packet-bogus",
         "packet-encoding: mux-cool",
         "packet-encoding: unsupported",
         "packet-addr: true",
@@ -357,7 +357,7 @@ proxies:
     server: bad.example
     port: 443
     uuid: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
-    packet-encoding: packetaddr
+    packet-encoding: packet-bogus
   - name: unsupported-flow
     type: vless
     server: flow.example

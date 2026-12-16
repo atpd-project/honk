@@ -494,6 +494,25 @@ pub struct Hysteria2ObfsConfig {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_packet_size: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_packet_size: Option<u16>,
+}
+
+impl Hysteria2ObfsConfig {
+    pub const GECKO_DEFAULT_MIN_PACKET_SIZE: u16 = 512;
+    pub const GECKO_DEFAULT_MAX_PACKET_SIZE: u16 = 1200;
+    pub const GECKO_MAX_ON_WIRE_SIZE: u16 = 2048;
+
+    pub fn gecko_bounds(&self) -> (u16, u16) {
+        (
+            self.min_packet_size
+                .unwrap_or(Self::GECKO_DEFAULT_MIN_PACKET_SIZE),
+            self.max_packet_size
+                .unwrap_or(Self::GECKO_DEFAULT_MAX_PACKET_SIZE),
+        )
+    }
 }
 
 impl fmt::Debug for Hysteria2ObfsConfig {
@@ -1542,9 +1561,11 @@ impl InboundConfig {
                     ));
                 }
                 if let Some(obfs) = &self.obfs {
-                    if !obfs.kind.eq_ignore_ascii_case("salamander") {
+                    let is_salamander = obfs.kind.eq_ignore_ascii_case("salamander");
+                    let is_gecko = obfs.kind.eq_ignore_ascii_case("gecko");
+                    if !is_salamander && !is_gecko {
                         return Err(format!(
-                            "inbound '{}': hysteria2 obfs.type '{}' is unsupported (expected salamander)",
+                            "inbound '{}': hysteria2 obfs.type '{}' is unsupported (expected salamander or gecko)",
                             self.name, obfs.kind
                         ));
                     }
@@ -1555,9 +1576,29 @@ impl InboundConfig {
                         .is_none_or(|len| len < 4)
                     {
                         return Err(format!(
-                            "inbound '{}': hysteria2 salamander password must be at least 4 bytes",
+                            "inbound '{}': hysteria2 obfs password must be at least 4 bytes",
                             self.name
                         ));
+                    }
+                    if is_salamander
+                        && (obfs.min_packet_size.is_some() || obfs.max_packet_size.is_some())
+                    {
+                        return Err(format!(
+                            "inbound '{}': hysteria2 salamander does not accept packet size bounds",
+                            self.name
+                        ));
+                    }
+                    if is_gecko {
+                        let (min_sz, max_sz) = obfs.gecko_bounds();
+                        if min_sz == 0
+                            || min_sz > max_sz
+                            || max_sz > Hysteria2ObfsConfig::GECKO_MAX_ON_WIRE_SIZE
+                        {
+                            return Err(format!(
+                                "inbound '{}': hysteria2 gecko packet size range {}..={} is invalid",
+                                self.name, min_sz, max_sz
+                            ));
+                        }
                     }
                 }
                 match &self.masquerade {
@@ -2175,10 +2216,21 @@ mod tests {
 
         let mut bad_obfs = cfg.inbounds[0].clone();
         bad_obfs.obfs = Some(Hysteria2ObfsConfig {
-            kind: "gecko".into(),
+            kind: "unknown-obfs".into(),
             password: Some("abcd".into()),
+            min_packet_size: None,
+            max_packet_size: None,
         });
         assert!(bad_obfs.validate().is_err());
+
+        let mut gecko_obfs = cfg.inbounds[0].clone();
+        gecko_obfs.obfs = Some(Hysteria2ObfsConfig {
+            kind: "gecko".into(),
+            password: Some("abcd".into()),
+            min_packet_size: Some(600),
+            max_packet_size: Some(1100),
+        });
+        assert!(gecko_obfs.validate().is_ok());
 
         let mut bad_qp = cfg.inbounds[3].clone();
         bad_qp.version = Some(4);

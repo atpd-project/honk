@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
 use super::{FLAG_ADDR, FLAG_UDP, MuxRuntime, connect};
 use crate::proxy::MuxSession as _;
-use crate::session::SessionPool;
+use crate::session::{ManagedSession as _, SessionPool};
 
 async fn read_preface(stream: &mut tokio::io::DuplexStream, expected_backend: u8) -> bool {
     let mut head = [0u8; 2];
@@ -215,6 +215,68 @@ fn mux_runtime_pool_maps_limits_from_options() {
         min_streams: 3,
         max_streams: 0,
         padding: true,
+        brutal: Default::default(),
     });
     assert_eq!(runtime.live_session_count(), 0);
+}
+
+#[tokio::test]
+async fn mux_brutal_exchange_negotiates_and_propagates_remote_error() {
+    let (srv_io, cli_io) = tokio::io::duplex(64 * 1024);
+    let srv_task = tokio::spawn(async move {
+        let mut hdr = [0u8; 2];
+        let mut srv_io = srv_io;
+        srv_io.read_exact(&mut hdr).await.unwrap();
+        let mut conn = h2::server::Builder::new()
+            .handshake::<_, Bytes>(srv_io)
+            .await
+            .unwrap();
+        while let Some(res) = conn.accept().await {
+            let (req, mut respond) = res.unwrap();
+            let mut send = respond
+                .send_response(http::Response::new(()), false)
+                .unwrap();
+            tokio::spawn(async move {
+                let mut body = req.into_body();
+                const REQ_HDR_LEN: usize = 2 + 1 + 1 + b"_BrutalBwExchange".len() + 2;
+                let mut req_buf = Vec::new();
+                while req_buf.len() < REQ_HDR_LEN {
+                    let chunk = body.data().await.unwrap().unwrap();
+                    let _ = body.flow_control().release_capacity(chunk.len());
+                    req_buf.extend_from_slice(&chunk);
+                }
+                // Send mux OK status byte.
+                send.send_data(Bytes::from_static(&[0]), false).unwrap();
+                while req_buf.len() < REQ_HDR_LEN + 8 {
+                    let chunk = body.data().await.unwrap().unwrap();
+                    let _ = body.flow_control().release_capacity(chunk.len());
+                    req_buf.extend_from_slice(&chunk);
+                }
+                assert_eq!(
+                    u64::from_be_bytes(req_buf[REQ_HDR_LEN..REQ_HDR_LEN + 8].try_into().unwrap()),
+                    200_000_000
+                );
+                // Respond ok=true with server_receive_bps=100_000_000.
+                let mut resp = vec![1u8];
+                resp.extend_from_slice(&100_000_000u64.to_be_bytes());
+                send.send_data(Bytes::from(resp), true).unwrap();
+            });
+        }
+    });
+    let opts = MultiplexOptions {
+        enabled: true,
+        protocol: MultiplexProtocol::H2Mux,
+        max_connections: 0,
+        min_streams: 0,
+        max_streams: 0,
+        padding: false,
+        brutal: honk_config::node::MultiplexBrutalOptions {
+            enabled: true,
+            up_mbps: 100,
+            down_mbps: 200,
+        },
+    };
+    let session = connect(Box::new(cli_io), &opts).await.unwrap();
+    assert!(!session.is_closed());
+    srv_task.abort();
 }

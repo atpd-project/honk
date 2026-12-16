@@ -248,6 +248,12 @@ where
             if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
                 tls.set_one_record_per_read(false);
             }
+            if matches!(
+                &target,
+                TargetAddr::Domain(host, 0) if host.eq_ignore_ascii_case("sp.packet-addr.v2fly.arpa")
+            ) {
+                return handle_packetaddr_udp(reader, &meta, router).await;
+            }
             let udp = router.open_udp(&meta, &target).await?;
             reader.write_all(&[VLESS_VERSION, 0x00]).await?;
             reader.flush().await?;
@@ -293,6 +299,107 @@ where
             "unsupported VLESS command",
         )),
     }
+}
+
+async fn handle_packetaddr_udp<R>(
+    mut stream: R,
+    meta: &InboundMeta,
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()>
+where
+    R: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+    stream.flush().await?;
+    let (mut rd, mut wr) = tokio::io::split(stream);
+    let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<(SocketAddr, Vec<u8>)>(256);
+    let writer_task = tokio::spawn(async move {
+        let mut frame = Vec::with_capacity(2048);
+        while let Some((src, data)) = reply_rx.recv().await {
+            let hdr_len = match src.ip() {
+                IpAddr::V4(_) => 1 + 4 + 2,
+                IpAddr::V6(_) => 1 + 16 + 2,
+            };
+            let Ok(total_len) = u16::try_from(hdr_len + data.len()) else {
+                continue;
+            };
+            frame.clear();
+            frame.extend_from_slice(&total_len.to_be_bytes());
+            match src.ip() {
+                IpAddr::V4(v4) => {
+                    frame.push(0x01);
+                    frame.extend_from_slice(&v4.octets());
+                }
+                IpAddr::V6(v6) => {
+                    frame.push(0x02);
+                    frame.extend_from_slice(&v6.octets());
+                }
+            }
+            frame.extend_from_slice(&src.port().to_be_bytes());
+            frame.extend_from_slice(&data);
+            if wr.write_all(&frame).await.is_err() || wr.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut sessions: std::collections::HashMap<
+        TargetAddr,
+        Arc<dyn honk_outbound::proxy::PacketTransport>,
+    > = std::collections::HashMap::new();
+    let mut reply_tasks = Vec::new();
+    let mut len_buf = [0u8; 2];
+    let mut pkt_buf = Vec::new();
+    while rd.read_exact(&mut len_buf).await.is_ok() {
+        let pkt_len = u16::from_be_bytes(len_buf) as usize;
+        pkt_buf.resize(pkt_len, 0);
+        if rd.read_exact(&mut pkt_buf).await.is_err() {
+            break;
+        }
+        let Some((&atyp, rest)) = pkt_buf.split_first() else {
+            break;
+        };
+        let (ip, after_ip) = match atyp {
+            0x01 if rest.len() >= 6 => {
+                let octets: [u8; 4] = rest[..4].try_into().expect("4 bytes");
+                (IpAddr::V4(Ipv4Addr::from(octets)), &rest[4..])
+            }
+            0x02 if rest.len() >= 18 => {
+                let octets: [u8; 16] = rest[..16].try_into().expect("16 bytes");
+                (IpAddr::V6(Ipv6Addr::from(octets)), &rest[16..])
+            }
+            _ => break,
+        };
+        let port = u16::from_be_bytes([after_ip[0], after_ip[1]]);
+        let dst = TargetAddr::Ip(SocketAddr::new(ip, port));
+        let payload = &after_ip[2..];
+        let transport = if let Some(t) = sessions.get(&dst) {
+            Arc::clone(t)
+        } else {
+            let Ok(t) = router.open_udp(meta, &dst).await else {
+                continue;
+            };
+            let t_recv = Arc::clone(&t);
+            let tx = reply_tx.clone();
+            reply_tasks.push(tokio::spawn(async move {
+                let mut buf = vec![0u8; 65535];
+                while let Ok((n, src)) = t_recv.recv_packet(&mut buf).await {
+                    if tx.send((src, buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+            }));
+            sessions.insert(dst, Arc::clone(&t));
+            t
+        };
+        if transport.send_packet(payload).await.is_err() {
+            break;
+        }
+    }
+    writer_task.abort();
+    for t in reply_tasks {
+        t.abort();
+    }
+    Ok(())
 }
 
 async fn read_vless_addr<R: AsyncRead + Unpin>(

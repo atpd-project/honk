@@ -741,6 +741,45 @@ impl MultiplexProtocol {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
+pub struct MultiplexBrutalOptions {
+    pub enabled: bool,
+    pub up_mbps: u32,
+    pub down_mbps: u32,
+}
+
+impl MultiplexBrutalOptions {
+    pub const MIN_SPEED_BPS: u64 = 65_536;
+
+    pub fn normalize(&mut self) {
+        if !self.enabled {
+            *self = Self::default();
+        }
+    }
+
+    pub fn send_bps(&self) -> u64 {
+        u64::from(self.up_mbps).saturating_mul(1_000_000)
+    }
+
+    pub fn receive_bps(&self) -> u64 {
+        u64::from(self.down_mbps).saturating_mul(1_000_000)
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.send_bps() < Self::MIN_SPEED_BPS {
+            return Err("multiplex brutal upload speed must be at least 1 Mbps");
+        }
+        if self.receive_bps() < Self::MIN_SPEED_BPS {
+            return Err("multiplex brutal download speed must be at least 1 Mbps");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 pub struct MultiplexOptions {
     pub enabled: bool,
     pub protocol: MultiplexProtocol,
@@ -748,12 +787,15 @@ pub struct MultiplexOptions {
     pub min_streams: u16,
     pub max_streams: u16,
     pub padding: bool,
+    pub brutal: MultiplexBrutalOptions,
 }
 
 impl MultiplexOptions {
     pub fn normalize(&mut self) {
         if !self.enabled {
             *self = Self::default();
+        } else {
+            self.brutal.normalize();
         }
     }
 
@@ -770,6 +812,7 @@ impl MultiplexOptions {
         if self.max_streams > 0 && (self.max_connections > 0 || self.min_streams > 0) {
             return Err("multiplex max_streams cannot combine with max_connections or min_streams");
         }
+        self.brutal.validate()?;
         Ok(())
     }
 
@@ -787,6 +830,13 @@ impl MultiplexOptions {
             self.max_streams,
             u8::from(self.padding)
         );
+        if self.brutal.enabled {
+            let _ = write!(
+                out,
+                ",brutal:{}:{}",
+                self.brutal.up_mbps, self.brutal.down_mbps
+            );
+        }
     }
 }
 
@@ -1169,6 +1219,8 @@ pub struct TrojanConfig {
 pub struct VmessConfig {
     pub uuid: Option<String>,
     pub encryption: Option<String>,
+    pub global_padding: bool,
+    pub authenticated_length: bool,
     pub network: Option<String>,
     pub udp_over_tcp: bool,
     pub packet_encoding: Option<String>,
@@ -1193,14 +1245,28 @@ impl VmessConfig {
 pub struct Hysteria2Config {
     pub auth: Option<String>,
     pub obfs: Option<String>,
+    pub obfs_type: Option<String>,
+    pub obfs_gecko_min_packet_size: Option<u16>,
+    pub obfs_gecko_max_packet_size: Option<u16>,
     pub up_mbps: Option<u32>,
     pub down_mbps: Option<u32>,
+    pub bbr_profile: Option<String>,
     pub port_hopping: Option<String>,
     pub hop_interval: Option<u64>,
     pub hop_interval_max: Option<u64>,
     pub init_stream_recv_window: Option<u64>,
     pub init_conn_recv_window: Option<u64>,
     pub quic: QuicOptions,
+}
+
+impl Hysteria2Config {
+    pub fn obfs_kind(&self) -> Option<&str> {
+        match self.obfs_type.as_deref().map(str::trim) {
+            Some(kind) if !kind.is_empty() => Some(kind),
+            _ if self.obfs.as_deref().is_some_and(|p| !p.is_empty()) => Some("salamander"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1210,6 +1276,7 @@ pub struct TuicConfig {
     pub congestion: Option<String>,
     pub alpn: Option<String>,
     pub udp_relay_mode: Option<String>,
+    pub udp_over_stream: bool,
     pub zero_rtt: bool,
     pub heartbeat_interval: Option<u64>,
     pub init_stream_recv_window: Option<u64>,
@@ -2149,6 +2216,12 @@ impl OutboundConfig {
                 fingerprint.push_str("|vmess-cipher:");
                 fingerprint.push_str(cipher);
             }
+            if config.global_padding {
+                fingerprint.push_str("|vmess-gpad:1");
+            }
+            if config.authenticated_length {
+                fingerprint.push_str("|vmess-authlen:1");
+            }
             if config.udp_over_tcp {
                 fingerprint.push_str("|uot:v2");
                 if !config.udp_enabled() {
@@ -2162,7 +2235,26 @@ impl OutboundConfig {
                 }
             }
         }
+        if let Self::Hysteria2(config) = self {
+            if config
+                .obfs_kind()
+                .is_some_and(|k| k.eq_ignore_ascii_case("gecko"))
+            {
+                fingerprint.push_str(&format!(
+                    "|hy2-obfs:gecko:{}:{}",
+                    config.obfs_gecko_min_packet_size.unwrap_or(512),
+                    config.obfs_gecko_max_packet_size.unwrap_or(1200)
+                ));
+            }
+            if let Some(profile) = config.bbr_profile.as_deref() {
+                fingerprint.push_str("|hy2-bbr:");
+                fingerprint.push_str(profile);
+            }
+        }
         if let Self::Tuic(config) = self {
+            if config.udp_over_stream {
+                fingerprint.push_str("|tuic-uos:1");
+            }
             if config.udp_relay_mode.as_deref() == Some("quic") {
                 fingerprint.push_str("|tuic-udp:quic");
             }

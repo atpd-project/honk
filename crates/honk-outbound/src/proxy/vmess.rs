@@ -32,8 +32,12 @@ const VMESS_VERSION: u8 = 0x01;
 /// Request options: ChunkStream | ChunkMasking — what Xray's outbound sets
 /// for chunk-framed VMess streams (`proxy/vmess/outbound/outbound.go`).
 const REQUEST_OPTION: u8 = 0x01 | 0x04;
+const REQUEST_OPTION_GLOBAL_PADDING: u8 = 0x08;
+const REQUEST_OPTION_AUTHENTICATED_LENGTH: u8 = 0x10;
 /// Raw unchunked stream (`zero` security).
 const REQUEST_OPTION_NONE: u8 = 0x00;
+const AUTH_LEN_KDF_SALT: &[u8] = b"auth_len";
+const MAX_GLOBAL_PADDING: u16 = 64;
 /// Security nibbles (`SecurityType_*`).
 const SECURITY_AES128_GCM: u8 = 0x03;
 const SECURITY_CHACHA20_POLY1305: u8 = 0x04;
@@ -74,11 +78,25 @@ impl VmessSecurity {
         }
     }
 
-    fn request_option(self) -> u8 {
+    fn request_option(self, global_padding: bool, authenticated_length: bool) -> u8 {
         match self {
             Self::Zero => REQUEST_OPTION_NONE,
-            Self::Aes128Gcm | Self::ChaCha20Poly1305 | Self::None => REQUEST_OPTION,
+            Self::None => REQUEST_OPTION,
+            Self::Aes128Gcm | Self::ChaCha20Poly1305 => {
+                let mut opt = REQUEST_OPTION;
+                if global_padding {
+                    opt |= REQUEST_OPTION_GLOBAL_PADDING;
+                }
+                if authenticated_length {
+                    opt |= REQUEST_OPTION_AUTHENTICATED_LENGTH;
+                }
+                opt
+            }
         }
+    }
+
+    fn supports_aead_chunk_options(self) -> bool {
+        matches!(self, Self::Aes128Gcm | Self::ChaCha20Poly1305)
     }
 
     fn wire_byte(self) -> u8 {
@@ -218,6 +236,23 @@ tokio::task_local! {
     pub(super) static ROUTED_CARRIER: ();
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct VmessChunkOptions {
+    pub(super) global_padding: bool,
+    pub(super) authenticated_length: bool,
+}
+
+impl VmessChunkOptions {
+    fn from_node(node: &Node) -> Self {
+        node.vmess()
+            .map(|c| Self {
+                global_padding: c.global_padding,
+                authenticated_length: c.authenticated_length,
+            })
+            .unwrap_or_default()
+    }
+}
+
 /// Per-connection session material (`encoding.NewClientSession`).
 struct Session {
     req_key: [u8; 16],
@@ -227,10 +262,16 @@ struct Session {
     resp_header: u8,
     security: VmessSecurity,
     ambiguous_header_io: bool,
+    global_padding: bool,
+    authenticated_length: bool,
 }
 
 impl Session {
-    fn new(security: VmessSecurity, ambiguous_header_io: bool) -> Self {
+    fn with_options(
+        security: VmessSecurity,
+        ambiguous_header_io: bool,
+        options: VmessChunkOptions,
+    ) -> Self {
         let mut rng = rand::rng();
         let mut req_key = [0u8; 16];
         let mut req_iv = [0u8; 16];
@@ -244,6 +285,7 @@ impl Session {
         let resp_iv: [u8; 16] = Sha256::digest(req_iv)[..16]
             .try_into()
             .expect("sha256 > 16");
+        let enabled = security.supports_aead_chunk_options();
         Self {
             req_key,
             req_iv,
@@ -252,6 +294,8 @@ impl Session {
             resp_header: rng.random(),
             security,
             ambiguous_header_io,
+            global_padding: enabled && options.global_padding,
+            authenticated_length: enabled && options.authenticated_length,
         }
     }
 }
@@ -580,7 +624,11 @@ impl VmessHandler {
         plain.extend_from_slice(&session.req_iv);
         plain.extend_from_slice(&session.req_key);
         plain.push(session.resp_header);
-        plain.push(session.security.request_option());
+        plain.push(
+            session
+                .security
+                .request_option(session.global_padding, session.authenticated_length),
+        );
         plain.push((padding_len << 4) | session.security.wire_byte());
         plain.push(0);
         plain.push(command);
@@ -684,33 +732,36 @@ impl VmessHandler {
         )
     }
 
-    fn request_header(
+    fn request_header_with_options(
         uuid_bytes: &[u8],
         target: SocketAddr,
         target_domain: Option<&str>,
         security: VmessSecurity,
         ambiguous_header_io: bool,
+        options: VmessChunkOptions,
     ) -> anyhow::Result<(Vec<u8>, Session)> {
-        Self::request_header_with_cmd(
+        Self::request_header_with_cmd_options(
             uuid_bytes,
             CMD_TCP,
             Some(target),
             target_domain,
             security,
             ambiguous_header_io,
+            options,
         )
     }
 
-    fn request_header_with_cmd(
+    fn request_header_with_cmd_options(
         uuid_bytes: &[u8],
         command: u8,
         target: Option<SocketAddr>,
         target_domain: Option<&str>,
         security: VmessSecurity,
         ambiguous_header_io: bool,
+        options: VmessChunkOptions,
     ) -> anyhow::Result<(Vec<u8>, Session)> {
         let cmd_key = Self::derive_cmd_key(uuid_bytes);
-        let session = Session::new(security, ambiguous_header_io);
+        let session = Session::with_options(security, ambiguous_header_io, options);
 
         let mut rng = rand::rng();
         let ts = SystemTime::now()
@@ -754,6 +805,7 @@ impl VmessHandler {
         )
     }
 
+    #[cfg(test)]
     fn perform_handshake_with_security(
         uuid_bytes: &[u8],
         stream: Box<dyn AsyncReadWrite>,
@@ -762,12 +814,33 @@ impl VmessHandler {
         security: VmessSecurity,
         ambiguous_header_io: bool,
     ) -> anyhow::Result<ProxyStream> {
-        let (header_wire, session) = Self::request_header(
+        Self::perform_handshake_with_options(
+            uuid_bytes,
+            stream,
+            target,
+            target_domain,
+            security,
+            ambiguous_header_io,
+            VmessChunkOptions::default(),
+        )
+    }
+
+    fn perform_handshake_with_options(
+        uuid_bytes: &[u8],
+        stream: Box<dyn AsyncReadWrite>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        security: VmessSecurity,
+        ambiguous_header_io: bool,
+        options: VmessChunkOptions,
+    ) -> anyhow::Result<ProxyStream> {
+        let (header_wire, session) = Self::request_header_with_options(
             uuid_bytes,
             target,
             target_domain,
             security,
             ambiguous_header_io,
+            options,
         )?;
 
         Ok(ProxyStream {
@@ -783,15 +856,17 @@ impl VmessHandler {
     ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
         let (mux_addr, mux_domain) = super::mux::physical_target();
         let (uuid, security) = uuid_and_security(&runtime.node)?;
+        let options = VmessChunkOptions::from_node(&runtime.node);
         let stream =
             super::transport::wrap_transport_runtime(&runtime, None, connect_timeout).await?;
-        let proxy = Self::perform_handshake_with_security(
+        let proxy = Self::perform_handshake_with_options(
             uuid.as_bytes(),
             stream,
             mux_addr,
             Some(mux_domain),
             security,
             false,
+            options,
         )?;
         Ok(proxy.stream)
     }
@@ -841,15 +916,17 @@ impl TcpOutbound for VmessHandler {
             .await;
         }
         let (uuid, security) = uuid_and_security(node)?;
+        let options = VmessChunkOptions::from_node(node);
 
         let stream = super::transport::wrap_transport(node, None, connect_timeout).await?;
-        Self::perform_handshake_with_security(
+        Self::perform_handshake_with_options(
             uuid.as_bytes(),
             stream,
             target,
             target_domain,
             security,
             false,
+            options,
         )
     }
 
@@ -866,15 +943,17 @@ impl TcpOutbound for VmessHandler {
             "VMess multiplex cannot reuse supplied raw TCP"
         );
         let (uuid, security) = uuid_and_security(node)?;
+        let options = VmessChunkOptions::from_node(node);
 
         let stream = super::transport::wrap_transport(node, Some(tcp), connect_timeout).await?;
-        Self::perform_handshake_with_security(
+        Self::perform_handshake_with_options(
             uuid.as_bytes(),
             stream,
             target,
             target_domain,
             security,
             false,
+            options,
         )
     }
 
@@ -897,15 +976,17 @@ impl TcpOutbound for VmessHandler {
                 .await;
         }
         let (uuid, security) = uuid_and_security(&runtime.node)?;
+        let chunk_options = VmessChunkOptions::from_node(&runtime.node);
         let stream =
             super::transport::wrap_transport_runtime(&runtime, None, connect_timeout).await?;
-        Self::perform_handshake_with_security(
+        Self::perform_handshake_with_options(
             uuid.as_bytes(),
             stream,
             target,
             target_domain,
             security,
             false,
+            chunk_options,
         )
     }
 
@@ -918,16 +999,18 @@ impl TcpOutbound for VmessHandler {
         options: TunnelDialOptions,
     ) -> anyhow::Result<ProxyStream> {
         let (uuid, security) = uuid_and_security(&runtime.node)?;
+        let chunk_options = VmessChunkOptions::from_node(&runtime.node);
         let stream = super::transport::wrap_tunnel(&runtime.node, carrier, options).await?;
         // Capture the route context before spawning the relay that reads the header.
         let ambiguous_header_io = ROUTED_CARRIER.try_with(|_| ()).is_ok();
-        Self::perform_handshake_with_security(
+        Self::perform_handshake_with_options(
             uuid.as_bytes(),
             stream,
             target,
             target_domain,
             security,
             ambiguous_header_io,
+            chunk_options,
         )
     }
 }
@@ -971,15 +1054,188 @@ impl ShakeSizeParser {
         mask
     }
 
+    fn next_padding(&mut self) -> usize {
+        usize::from(u16::from_be_bytes(self.next_mask()) % MAX_GLOBAL_PADDING)
+    }
+
+    #[cfg(test)]
     fn encode_len(&mut self, size: u16) -> [u8; 2] {
         let mask = self.next_mask();
         let [a, b] = size.to_be_bytes();
         [a ^ mask[0], b ^ mask[1]]
     }
+}
 
-    fn decode_len(&mut self, encoded: [u8; 2]) -> u16 {
-        let mask = self.next_mask();
-        u16::from_be_bytes([encoded[0] ^ mask[0], encoded[1] ^ mask[1]])
+enum ChunkSizeCoder {
+    Mask {
+        shake: ShakeSizeParser,
+        global_padding: bool,
+    },
+    AuthLen {
+        ctx: boring::aead::AeadCtx,
+        iv: [u8; 16],
+        next: Option<u16>,
+        padding_shake: Option<ShakeSizeParser>,
+    },
+}
+
+impl ChunkSizeCoder {
+    #[cfg(test)]
+    fn encode_len(&mut self, size: u16) -> [u8; 2] {
+        match self {
+            Self::Mask { shake, .. } => shake.encode_len(size),
+            Self::AuthLen { .. } => panic!("encode_len only applies to Mask chunk size coder"),
+        }
+    }
+
+    fn len_field_size(&self) -> usize {
+        match self {
+            Self::Mask { .. } => 2,
+            Self::AuthLen { .. } => 2 + GCM_TAG_LEN,
+        }
+    }
+
+    fn next_padding(&mut self) -> usize {
+        match self {
+            Self::Mask {
+                shake,
+                global_padding: true,
+            } => shake.next_padding(),
+            Self::Mask {
+                global_padding: false,
+                ..
+            } => 0,
+            Self::AuthLen {
+                padding_shake: Some(shake),
+                ..
+            } => shake.next_padding(),
+            Self::AuthLen {
+                padding_shake: None,
+                ..
+            } => 0,
+        }
+    }
+
+    fn encode_chunk_len(
+        &mut self,
+        payload_and_tag_len: usize,
+        out: &mut Vec<u8>,
+    ) -> io::Result<usize> {
+        let padding_len = self.next_padding();
+        match self {
+            Self::Mask { shake, .. } => {
+                let total = u16::try_from(payload_and_tag_len + padding_len).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "VMess chunk length overflow")
+                })?;
+                let mask = shake.next_mask();
+                let [a, b] = total.to_be_bytes();
+                out.extend_from_slice(&[a ^ mask[0], b ^ mask[1]]);
+                Ok(padding_len)
+            }
+            Self::AuthLen { ctx, iv, next, .. } => {
+                let count = next.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "VMess authenticated length nonce budget exhausted",
+                    )
+                })?;
+                *next = count.checked_add(1);
+                let data_len = payload_and_tag_len
+                    .checked_add(padding_len)
+                    .and_then(|n| n.checked_sub(GCM_TAG_LEN))
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "VMess chunk length overflow")
+                    })?;
+                let nonce = chunk_nonce(iv, count);
+                let start = out.len();
+                out.resize(start + 2 + GCM_TAG_LEN, 0);
+                out[start..start + 2].copy_from_slice(&data_len.to_be_bytes());
+                let (body, tag) = out[start..].split_at_mut(2);
+                ctx.seal_in_place(&nonce, body, tag, b"")
+                    .map_err(io::Error::other)?;
+                Ok(padding_len)
+            }
+        }
+    }
+
+    fn decode_chunk_len(&mut self, encoded: &[u8]) -> io::Result<(usize, usize)> {
+        match self {
+            Self::Mask {
+                shake,
+                global_padding,
+            } => {
+                if encoded.len() != 2 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "invalid VMess length slice",
+                    ));
+                }
+                let padding_len = if *global_padding {
+                    shake.next_padding()
+                } else {
+                    0
+                };
+                let mask = shake.next_mask();
+                let raw_len = usize::from(u16::from_be_bytes([
+                    encoded[0] ^ mask[0],
+                    encoded[1] ^ mask[1],
+                ]));
+                let data_len = raw_len.checked_sub(padding_len).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("bad VMess length chunk: length={raw_len}, padding={padding_len}"),
+                    )
+                })?;
+                Ok((data_len, padding_len))
+            }
+            Self::AuthLen {
+                ctx,
+                iv,
+                next,
+                padding_shake,
+            } => {
+                if encoded.len() != 2 + GCM_TAG_LEN {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "invalid VMess AEAD length slice",
+                    ));
+                }
+                let count = next.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "VMess authenticated length nonce budget exhausted",
+                    )
+                })?;
+                *next = count.checked_add(1);
+                let nonce = chunk_nonce(iv, count);
+                let mut buf = [0u8; 2 + GCM_TAG_LEN];
+                buf.copy_from_slice(encoded);
+                let (body, tag) = buf.split_at_mut(2);
+                ctx.open_in_place(&nonce, body, tag, b"").map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        crate::proxy::NodeFailure(
+                            anyhow::anyhow!("VMess chunk length decrypt failed: {e}")
+                                .context("VMess response body"),
+                        ),
+                    )
+                })?;
+                let raw_len = usize::from(u16::from_be_bytes([body[0], body[1]])) + GCM_TAG_LEN;
+                let padding_len = padding_shake
+                    .as_mut()
+                    .map_or(0, ShakeSizeParser::next_padding);
+                let data_len = raw_len.checked_sub(padding_len).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "bad VMess AEAD length chunk: length={raw_len}, padding={padding_len}"
+                        ),
+                    )
+                })?;
+                Ok((data_len, padding_len))
+            }
+        }
     }
 }
 
@@ -1001,12 +1257,12 @@ enum BodyCipher {
     Plain,
 }
 
-/// Per-direction body chunk coder: SHAKE128 length masking + optional AEAD
-/// (AES-128-GCM or ChaCha20-Poly1305 via BoringSSL `AeadCtx`, or unauthenticated
-/// `none` chunks). `zero` bypasses chunk framing entirely in `relay.rs`.
+/// Per-direction body chunk coder: SHAKE128 length masking or AEAD authenticated
+/// length + optional global padding + AEAD payload (or unauthenticated `none`
+/// chunks). `zero` bypasses chunk framing entirely in `relay.rs`.
 struct BodyChunks {
     cipher: BodyCipher,
-    size: ShakeSizeParser,
+    size: ChunkSizeCoder,
 }
 
 impl BodyChunks {
@@ -1015,10 +1271,41 @@ impl BodyChunks {
         Self::for_security(VmessSecurity::Aes128Gcm, key, iv)
     }
 
+    #[cfg(test)]
     fn for_security(
         security: VmessSecurity,
         key: &[u8; 16],
         iv: &[u8; 16],
+    ) -> anyhow::Result<Self> {
+        Self::for_security_with_options(security, key, iv, key, iv, VmessChunkOptions::default())
+    }
+
+    fn for_session(session: &Session, upload: bool) -> anyhow::Result<Self> {
+        let (key, iv) = if upload {
+            (&session.req_key, &session.req_iv)
+        } else {
+            (&session.resp_key, &session.resp_iv)
+        };
+        Self::for_security_with_options(
+            session.security,
+            &session.req_key,
+            &session.req_iv,
+            key,
+            iv,
+            VmessChunkOptions {
+                global_padding: session.global_padding,
+                authenticated_length: session.authenticated_length,
+            },
+        )
+    }
+
+    fn for_security_with_options(
+        security: VmessSecurity,
+        req_key: &[u8; 16],
+        req_iv: &[u8; 16],
+        key: &[u8; 16],
+        iv: &[u8; 16],
+        options: VmessChunkOptions,
     ) -> anyhow::Result<Self> {
         let cipher = match security {
             VmessSecurity::Aes128Gcm => BodyCipher::Encrypted {
@@ -1042,10 +1329,37 @@ impl BodyChunks {
                 anyhow::bail!("zero security does not use VMess chunk framing")
             }
         };
-        Ok(Self {
-            cipher,
-            size: ShakeSizeParser::new(iv),
-        })
+        let use_aead_opts = security.supports_aead_chunk_options();
+        let size = if use_aead_opts && options.authenticated_length {
+            let len_key16 = kdf16(req_key, AUTH_LEN_KDF_SALT, &[]);
+            let ctx = match security {
+                VmessSecurity::Aes128Gcm => boring::aead::AeadCtx::new_default_tag(
+                    &boring::aead::Algorithm::aes_128_gcm(),
+                    &len_key16,
+                )?,
+                VmessSecurity::ChaCha20Poly1305 => boring::aead::AeadCtx::new_default_tag(
+                    &boring::aead::Algorithm::chacha20_poly1305(),
+                    &chacha20_key(&len_key16),
+                )?,
+                _ => unreachable!(),
+            };
+            ChunkSizeCoder::AuthLen {
+                ctx,
+                iv: *req_iv,
+                next: Some(0),
+                padding_shake: options.global_padding.then(|| ShakeSizeParser::new(iv)),
+            }
+        } else {
+            ChunkSizeCoder::Mask {
+                shake: ShakeSizeParser::new(iv),
+                global_padding: use_aead_opts && options.global_padding,
+            }
+        };
+        Ok(Self { cipher, size })
+    }
+
+    fn len_field_size(&self) -> usize {
+        self.size.len_field_size()
     }
 
     fn tag_len(&self) -> usize {
@@ -1070,15 +1384,17 @@ impl BodyChunks {
         }
     }
 
-    /// Seal one chunk: masked length field + optional AEAD(payload). An empty
-    /// payload is the request-body termination chunk (Xray's outbound
-    /// writes an empty MultiBuffer on upload EOF; without it the server
-    /// keeps waiting for more request data).
+    /// Seal one chunk: encoded length field + optional AEAD(payload) + optional padding.
     fn seal_chunk(&mut self, payload: &[u8]) -> io::Result<Vec<u8>> {
         debug_assert!(payload.len() <= CHUNK_MAX_LEN);
         let tag_len = self.tag_len();
-        let mut out = Vec::with_capacity(2 + payload.len() + tag_len);
-        out.extend_from_slice(&self.size.encode_len((payload.len() + tag_len) as u16));
+        let len_size = self.len_field_size();
+        let mut out = Vec::with_capacity(
+            len_size + payload.len() + tag_len + usize::from(MAX_GLOBAL_PADDING),
+        );
+        let padding_len = self
+            .size
+            .encode_chunk_len(payload.len() + tag_len, &mut out)?;
         out.extend_from_slice(payload);
         if let BodyCipher::Encrypted { ctx, iv, next } = &mut self.cipher {
             let count = next.ok_or_else(|| {
@@ -1090,21 +1406,44 @@ impl BodyChunks {
             *next = count.checked_add(1);
             let nonce = chunk_nonce(iv, count);
             out.resize(out.len() + GCM_TAG_LEN, 0);
-            let (body, tag) = out[2..].split_at_mut(payload.len());
+            let (body, tag) = out[len_size..].split_at_mut(payload.len());
             ctx.seal_in_place(&nonce, body, tag, b"")
                 .map_err(io::Error::other)?;
+        }
+        if padding_len > 0 {
+            let start = out.len();
+            out.resize(start + padding_len, 0);
+            rand::rng().fill_bytes(&mut out[start..]);
         }
         Ok(out)
     }
 
+    #[cfg(test)]
     fn decode_len(&mut self, encoded: [u8; 2]) -> u16 {
-        self.size.decode_len(encoded)
+        self.size
+            .decode_chunk_len(&encoded)
+            .expect("test decode_len")
+            .0 as u16
     }
 
+    fn decode_len_and_padding(&mut self, encoded: &[u8]) -> io::Result<(usize, usize)> {
+        self.size.decode_chunk_len(encoded)
+    }
+
+    #[cfg(test)]
     async fn read_chunk(
         &mut self,
         reader: &mut (impl AsyncRead + Unpin),
         length: usize,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.read_chunk_padded(reader, length, 0).await
+    }
+
+    async fn read_chunk_padded(
+        &mut self,
+        reader: &mut (impl AsyncRead + Unpin),
+        length: usize,
+        padding_len: usize,
     ) -> anyhow::Result<Vec<u8>> {
         if let BodyCipher::Encrypted { next: None, .. } = &self.cipher {
             return Err(io::Error::new(
@@ -1115,6 +1454,10 @@ impl BodyChunks {
         }
         let mut chunk = vec![0; length];
         reader.read_exact(&mut chunk).await?;
+        if padding_len > 0 {
+            let mut pad = [0u8; MAX_GLOBAL_PADDING as usize];
+            reader.read_exact(&mut pad[..padding_len]).await?;
+        }
         if let BodyCipher::Encrypted { ctx, iv, next } = &mut self.cipher {
             let count = next.ok_or_else(|| {
                 io::Error::new(

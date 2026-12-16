@@ -21,6 +21,7 @@ use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 pub(crate) const MUX_MAGIC_ADDRESS: &str = "sp.mux.sing-box.arpa";
 pub(crate) const MUX_MAGIC_PORT: u16 = 444;
+const BRUTAL_EXCHANGE_DOMAIN: &str = "_BrutalBwExchange";
 
 const FLAG_UDP: u16 = 1;
 const FLAG_ADDR: u16 = 2;
@@ -417,6 +418,20 @@ async fn write_mux_error<W: AsyncWrite + Unpin>(writer: &mut W, msg: &str) {
     let _ = writer.flush().await;
 }
 
+async fn write_brutal_error<W: AsyncWrite + Unpin>(writer: &mut W, msg: &str) -> io::Result<()> {
+    let mut out = Vec::with_capacity(1 + 4 + msg.len());
+    out.push(0);
+    let mut n = msg.len();
+    while n >= 0x80 {
+        out.push((n as u8) | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+    out.extend_from_slice(msg.as_bytes());
+    writer.write_all(&out).await?;
+    writer.flush().await
+}
+
 async fn handle_mux_stream<S>(
     mut stream: S,
     meta: InboundMeta,
@@ -429,6 +444,14 @@ where
     let target = read_socks_addr(&mut stream).await?;
     let is_udp = (flags & FLAG_UDP) != 0;
     let is_packet_addr = (flags & FLAG_ADDR) != 0;
+
+    if !is_udp && matches!(&target, TargetAddr::Domain(host, _) if host == BRUTAL_EXCHANGE_DOMAIN) {
+        stream.write_all(&[0]).await?;
+        stream.flush().await?;
+        let mut req = [0u8; 8];
+        stream.read_exact(&mut req).await?;
+        return write_brutal_error(&mut stream, "brutal is not enabled by the server").await;
+    }
 
     if !is_udp {
         match router.open_tcp(&meta, &target).await {

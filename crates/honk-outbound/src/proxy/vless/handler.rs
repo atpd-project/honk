@@ -251,7 +251,7 @@ impl VLessHandler {
                 preparation.commit()?;
                 Ok(transport)
             }
-            VlessUdpPath::Native | VlessUdpPath::Xudp => {
+            VlessUdpPath::Native | VlessUdpPath::Xudp | VlessUdpPath::PacketAddr => {
                 self.prepare_protocol_udp(runtime, path, target, target_domain, connect_timeout)
                     .await?
                     .commit()
@@ -613,7 +613,12 @@ impl WarmableOutbound for VLessHandler {
                     Some(VlessUdpPath::H2) => Some(WarmPath::H2),
                     Some(VlessUdpPath::CoolShared) => Some(WarmPath::Cool(false)),
                     Some(VlessUdpPath::CoolSeparate) => Some(WarmPath::Cool(true)),
-                    Some(VlessUdpPath::Native | VlessUdpPath::Xudp | VlessUdpPath::UotV2)
+                    Some(
+                        VlessUdpPath::Native
+                        | VlessUdpPath::Xudp
+                        | VlessUdpPath::UotV2
+                        | VlessUdpPath::PacketAddr,
+                    )
                     | None => None,
                 },
             };

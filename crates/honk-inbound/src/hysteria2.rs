@@ -68,12 +68,21 @@ pub async fn spawn(
         cc_rx_header,
         masquerade: cfg.masquerade.clone().map(Arc::new),
     };
-    let obfs_pw: Option<Vec<u8>> = cfg
-        .obfs
-        .as_ref()
-        .filter(|o| o.kind.eq_ignore_ascii_case("salamander"))
-        .and_then(|o| o.password.as_deref())
-        .map(|s| s.as_bytes().to_vec());
+    let obfs_mode = cfg.obfs.as_ref().and_then(|o| {
+        let pw = o.password.as_deref()?.as_bytes();
+        if o.kind.eq_ignore_ascii_case("gecko") {
+            let (min_packet_size, max_packet_size) = o.gecko_bounds();
+            Some(honk_outbound::proxy::hysteria2::codec::Hy2ObfsMode::Gecko {
+                password: pw,
+                min_packet_size,
+                max_packet_size,
+            })
+        } else if o.kind.eq_ignore_ascii_case("salamander") {
+            Some(honk_outbound::proxy::hysteria2::codec::Hy2ObfsMode::Salamander(pw))
+        } else {
+            None
+        }
+    });
 
     let crypto = crate::tls::build_quic_server_config(&cfg, "hysteria2", &[b"h3"])?;
     let mut transport = TransportConfig::default();
@@ -114,9 +123,9 @@ pub async fn spawn(
     sock.set_nonblocking(true)?;
     sock.bind(&listen.into())?;
     let std_udp: std::net::UdpSocket = sock.into();
-    let endpoint = if let Some(pw) = obfs_pw.as_deref() {
+    let endpoint = if let Some(mode) = obfs_mode {
         let tokio_udp = tokio::net::UdpSocket::from_std(std_udp)?;
-        let wrapped = Hy2UdpSocket::wrap_bound(tokio_udp, Some(pw), 1452)?;
+        let wrapped = Hy2UdpSocket::wrap_bound_with_obfs(tokio_udp, Some(mode), 1452)?;
         Endpoint::new_with_abstract_socket(
             EndpointConfig::default(),
             Some(server_cfg),

@@ -4,7 +4,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 use crate::proxy::chain::native_udp_writer_handoff;
-use crate::proxy::uot::{Decoder, MAX_PACKET_SIZE, StreamUotTransport};
+use crate::proxy::uot::{
+    Decoder, MAX_PACKET_SIZE, PACKETADDR_MAGIC_ADDRESS, PacketAddrTransport, StreamUotTransport,
+};
 use crate::proxy::vless::cool;
 use crate::proxy::{AsyncReadWrite, FramePoison, MultiTargetTransport, PacketTransport};
 
@@ -168,6 +170,20 @@ impl VLessHandler {
         let uuid = Self::parse_uuid(vless.uuid.as_deref().unwrap_or(""))?;
         let (command, header_target, header_domain) = match path {
             VlessUdpPath::Native => (CMD_UDP, Some(target), domain),
+            VlessUdpPath::PacketAddr => {
+                if domain.is_some() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "packetaddr: domain destination is not supported",
+                    )
+                    .into());
+                }
+                (
+                    CMD_UDP,
+                    Some(SocketAddr::from(([0, 0, 0, 0], 0))),
+                    Some(PACKETADDR_MAGIC_ADDRESS),
+                )
+            }
             VlessUdpPath::Xudp => (cool::VLESS_MUX_COMMAND, None, None),
             _ => unreachable!("protocol UDP preparation excludes UoT and pooled mux paths"),
         };
@@ -179,19 +195,27 @@ impl VLessHandler {
             vless.wire_flow(),
         )?;
         let operation = self.prepare_retained_carrier(&runtime, uuid, header, timeout, false);
-        let (stream, preparation) = if path == VlessUdpPath::Native {
-            crate::runtime::flow_observation::request_write(std::pin::pin!(operation)).await?
-        } else {
-            operation.await?
-        };
-        let transport: Arc<dyn PacketTransport> = if path == VlessUdpPath::Xudp {
-            cool::connect_single_xudp(stream, target, domain, [0; 8]).await?
-        } else {
-            Arc::new(VlessConnectedTransport::new(
+        let (stream, preparation) =
+            if matches!(path, VlessUdpPath::Native | VlessUdpPath::PacketAddr) {
+                crate::runtime::flow_observation::request_write(std::pin::pin!(operation)).await?
+            } else {
+                operation.await?
+            };
+        let transport: Arc<dyn PacketTransport> = match path {
+            VlessUdpPath::Xudp => cool::connect_single_xudp(stream, target, domain, [0; 8]).await?,
+            VlessUdpPath::PacketAddr => {
+                let inner: Arc<dyn PacketTransport> = Arc::new(VlessConnectedTransport::new(
+                    stream,
+                    target,
+                    native_udp_writer_handoff(&runtime.node),
+                ));
+                Arc::new(PacketAddrTransport::new(inner, target))
+            }
+            _ => Arc::new(VlessConnectedTransport::new(
                 stream,
                 target,
                 native_udp_writer_handoff(&runtime.node),
-            ))
+            )),
         };
         Ok(publish_on_commit(transport, preparation))
     }
@@ -299,9 +323,10 @@ impl VLessHandler {
                         )
                         .await
                     }
-                    VlessUdpPath::Native | VlessUdpPath::UotV2 | VlessUdpPath::H2 => {
-                        Err(crate::proxy::PacketRejection::Policy.into())
-                    }
+                    VlessUdpPath::Native
+                    | VlessUdpPath::PacketAddr
+                    | VlessUdpPath::UotV2
+                    | VlessUdpPath::H2 => Err(crate::proxy::PacketRejection::Policy.into()),
                 }
             }))
             .await
@@ -343,6 +368,36 @@ impl VLessHandler {
                             "VLESS H2 pool retired during source preparation",
                         )
                         .await
+                    }
+                    VlessUdpPath::PacketAddr => {
+                        if domain.is_some() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                "packetaddr: domain destination is not supported",
+                            )
+                            .into());
+                        }
+                        let vless = runtime.node.vless().unwrap();
+                        let uuid = Self::parse_uuid(vless.uuid.as_deref().unwrap_or(""))?;
+                        let header = Self::build_request_header(
+                            &uuid,
+                            CMD_UDP,
+                            Some(SocketAddr::from(([0, 0, 0, 0], 0))),
+                            Some(PACKETADDR_MAGIC_ADDRESS),
+                            vless.wire_flow(),
+                        )?;
+                        let (stream, preparation) = Self::new()
+                            .prepare_retained_carrier(&runtime, uuid, header, timeout, false)
+                            .await?;
+                        let inner: Arc<dyn PacketTransport> =
+                            Arc::new(VlessConnectedTransport::new(
+                                stream,
+                                target,
+                                native_udp_writer_handoff(&runtime.node),
+                            ));
+                        let transport: Arc<dyn MultiTargetTransport> =
+                            Arc::new(PacketAddrTransport::new(inner, target));
+                        Ok(publish_on_commit(transport, preparation))
                     }
                     VlessUdpPath::Native
                     | VlessUdpPath::Xudp
@@ -419,12 +474,29 @@ impl PacketOutbound for VLessHandler {
         if !runtime.node.supports_tunneled_udp() {
             return Err(crate::proxy::TunnelUnsupported("vless udp").into());
         }
+        let path = Self::udp_path(&runtime.node, target.port())?;
+        let is_packetaddr = path == VlessUdpPath::PacketAddr;
+        if is_packetaddr && target_domain.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "packetaddr: domain destination is not supported",
+            )
+            .into());
+        }
+        let (dial_target, dial_domain) = if is_packetaddr {
+            (
+                SocketAddr::from(([0, 0, 0, 0], 0)),
+                Some(PACKETADDR_MAGIC_ADDRESS),
+            )
+        } else {
+            (target, target_domain)
+        };
         let stream = Self::start_tunneled(
             &runtime.node,
             carrier,
             CMD_UDP,
-            target,
-            target_domain,
+            dial_target,
+            dial_domain,
             options,
         )
         .await?;
@@ -432,11 +504,13 @@ impl PacketOutbound for VLessHandler {
         let tls_handoff = crate::proxy::chain::UDP_EXIT_HOP
             .try_with(|exit| exit.tls_handoff)
             .ok();
-        Ok(Arc::new(VlessConnectedTransport::new(
-            stream,
-            target,
-            tls_handoff,
-        )))
+        let inner: Arc<dyn PacketTransport> =
+            Arc::new(VlessConnectedTransport::new(stream, target, tls_handoff));
+        if is_packetaddr {
+            Ok(Arc::new(PacketAddrTransport::new(inner, target)))
+        } else {
+            Ok(inner)
+        }
     }
 
     async fn dial_udp_transport_speculative_runtime(
@@ -497,7 +571,7 @@ impl PacketOutbound for VLessHandler {
                     preparation,
                 ))
             }
-            VlessUdpPath::Native | VlessUdpPath::Xudp => {
+            VlessUdpPath::Native | VlessUdpPath::Xudp | VlessUdpPath::PacketAddr => {
                 self.prepare_protocol_udp(runtime, path, target, target_domain, connect_timeout)
                     .await
             }

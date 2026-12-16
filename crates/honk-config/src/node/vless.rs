@@ -17,6 +17,8 @@ pub enum VlessUdpEncoding {
     Native,
     Xudp,
     UotV2,
+    #[serde(rename = "packetaddr")]
+    PacketAddr,
 }
 
 impl VlessUdpEncoding {
@@ -26,6 +28,7 @@ impl VlessUdpEncoding {
             Self::Native => "native",
             Self::Xudp => "xudp",
             Self::UotV2 => "uot-v2",
+            Self::PacketAddr => "packetaddr",
         }
     }
 }
@@ -156,6 +159,7 @@ pub enum VlessUdpPath {
     Native,
     Xudp,
     UotV2,
+    PacketAddr,
     H2,
     CoolShared,
     CoolSeparate,
@@ -351,7 +355,10 @@ impl VlessConfig {
                 || paths.into_iter().flatten().any(|path| {
                     matches!(
                         path,
-                        VlessUdpPath::Native | VlessUdpPath::UotV2 | VlessUdpPath::H2
+                        VlessUdpPath::Native
+                            | VlessUdpPath::PacketAddr
+                            | VlessUdpPath::UotV2
+                            | VlessUdpPath::H2
                     )
                 }))
         {
@@ -407,6 +414,7 @@ impl VlessConfig {
                 Some(VlessUdpPath::Native) => "native",
                 Some(VlessUdpPath::Xudp) => "xudp",
                 Some(VlessUdpPath::UotV2) => "uot-v2-addr",
+                Some(VlessUdpPath::PacketAddr) => "packetaddr",
                 Some(VlessUdpPath::H2) => "h2-addr",
                 Some(VlessUdpPath::CoolShared) => "cool-shared",
                 Some(VlessUdpPath::CoolSeparate) => "cool-separate",
@@ -423,6 +431,7 @@ impl VlessConfig {
             VlessUdpEncoding::Auto | VlessUdpEncoding::Native => VlessUdpPath::Native,
             VlessUdpEncoding::Xudp => VlessUdpPath::Xudp,
             VlessUdpEncoding::UotV2 => VlessUdpPath::UotV2,
+            VlessUdpEncoding::PacketAddr => VlessUdpPath::PacketAddr,
         })
     }
 }

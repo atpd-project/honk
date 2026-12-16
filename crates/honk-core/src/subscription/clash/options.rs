@@ -132,22 +132,37 @@ pub(in crate::subscription) fn parse_stream_multiplex(
     if bool_alias(options, &["only-tcp", "only_tcp"])? == Some(true) {
         return Err("multiplex.only-tcp is unsupported");
     }
-    if let Some(value) = raw_alias(options, &["brutal", "brutal-opts", "brutal_opts"])? {
-        let disabled = match value {
-            Value::Bool(false) => true,
-            Value::Mapping(brutal) if brutal.is_empty() => true,
-            Value::Mapping(brutal) => match yaml_value(brutal, "enabled") {
-                Some(value) => !value
-                    .as_bool()
-                    .ok_or("multiplex Brutal enabled must be boolean")?,
-                None => false,
-            },
-            _ => false,
-        };
-        if !disabled {
-            return Err("multiplex Brutal is unsupported");
+    let brutal = match raw_alias(options, &["brutal", "brutal-opts", "brutal_opts"])? {
+        None | Some(Value::Bool(false)) => honk_config::node::MultiplexBrutalOptions::default(),
+        Some(Value::Mapping(brutal)) if brutal.is_empty() => {
+            honk_config::node::MultiplexBrutalOptions::default()
         }
-    }
+        Some(Value::Mapping(brutal)) => {
+            let enabled = yaml_value(brutal, "enabled")
+                .map(|v| {
+                    v.as_bool()
+                        .ok_or("multiplex Brutal enabled must be boolean")
+                })
+                .transpose()?
+                .unwrap_or(false);
+            if !enabled {
+                honk_config::node::MultiplexBrutalOptions::default()
+            } else {
+                let up_mbps = u64_alias(brutal, &["up_mbps", "up-mbps", "up"])?
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
+                let down_mbps = u64_alias(brutal, &["down_mbps", "down-mbps", "down"])?
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
+                honk_config::node::MultiplexBrutalOptions {
+                    enabled: true,
+                    up_mbps,
+                    down_mbps,
+                }
+            }
+        }
+        Some(_) => return Err("multiplex Brutal must be a mapping"),
+    };
     let parse_u16 = |keys: &[&str]| -> Result<u16, &'static str> {
         match u64_alias(options, keys)? {
             None => Ok(0),
@@ -168,6 +183,7 @@ pub(in crate::subscription) fn parse_stream_multiplex(
         min_streams,
         max_streams,
         padding,
+        brutal,
     };
     parsed.normalize();
     parsed.validate()?;
@@ -207,6 +223,7 @@ pub(in crate::subscription) fn parse_vless_external_options(
         {
             "none" | "legacy" => Some(VlessUdpEncoding::Native),
             "xudp" => Some(VlessUdpEncoding::Xudp),
+            "packetaddr" => Some(VlessUdpEncoding::PacketAddr),
             _ => return Err("unsupported VLESS packet encoding"),
         },
         (None, Some(value)) => Some(if value.as_bool().ok_or("VLESS xudp must be boolean")? {

@@ -19,7 +19,7 @@ use futures_util::FutureExt;
 use h2::client::{ResponseFuture, SendRequest};
 use honk_config::node::{MultiplexOptions, MultiplexProtocol, Node};
 use parking_lot::Mutex;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -38,6 +38,9 @@ use crate::session::{
 
 pub(crate) const MUX_MAGIC_ADDRESS: &str = "sp.mux.sing-box.arpa";
 pub(crate) const MUX_MAGIC_PORT: u16 = 444;
+pub(crate) const BRUTAL_EXCHANGE_DOMAIN: &str = "_BrutalBwExchange";
+#[cfg(target_os = "linux")]
+const TCP_BRUTAL_PARAMS: libc::c_int = 23301;
 const DEFAULT_MAX_SESSIONS: usize = 2;
 const DEFAULT_MAX_STREAMS: usize = 128;
 const MAX_ERROR_MESSAGE: usize = 64 * 1024;
@@ -286,6 +289,12 @@ pub(crate) async fn connect(
                 }
             });
             *session.driver.lock() = driver;
+            if options.brutal.enabled
+                && let Err(err) = brutal_exchange(&session, options.brutal.receive_bps()).await
+            {
+                session.close();
+                return Err(err);
+            }
             Ok(session)
         }
         MultiplexProtocol::Smux | MultiplexProtocol::Yamux => {
@@ -326,8 +335,115 @@ pub(crate) async fn connect(
                 failure,
             });
             let _ = weak_cell.set(Arc::downgrade(&session));
+            if options.brutal.enabled
+                && let Err(err) = brutal_exchange(&session, options.brutal.receive_bps()).await
+            {
+                session.close();
+                return Err(err);
+            }
             Ok(session)
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct TcpBrutalParams {
+    rate: u64,
+    cwnd_gain: u32,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub(crate) fn apply_tcp_brutal_fd(fd: std::os::unix::io::RawFd, send_bps: u64) -> io::Result<()> {
+    let algo = b"brutal";
+    // SAFETY: valid fd and static null-terminated/byte slice length for TCP_CONGESTION.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_CONGESTION,
+            algo.as_ptr().cast(),
+            algo.len() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let params = TcpBrutalParams {
+        rate: send_bps,
+        cwnd_gain: 20,
+    };
+    // SAFETY: `params` is `#[repr(C)]` matching Linux kernel `tcp_brutal_params`.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            TCP_BRUTAL_PARAMS,
+            (&raw const params).cast(),
+            std::mem::size_of::<TcpBrutalParams>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+async fn read_uvarint(stream: &mut MuxStream) -> io::Result<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let mut byte = [0u8; 1];
+        stream.read_exact(&mut byte).await?;
+        val |= u64::from(byte[0] & 0x7f) << shift;
+        if byte[0] & 0x80 == 0 {
+            return Ok(val);
+        }
+        shift += 7;
+        if shift >= 63 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid brutal varint",
+            ));
+        }
+    }
+}
+
+async fn brutal_exchange(
+    session: &Arc<StreamMuxSession>,
+    client_receive_bps: u64,
+) -> anyhow::Result<u64> {
+    let permit = session
+        .try_reserve()
+        .ok_or_else(|| anyhow::anyhow!("brutal exchange: mux session unavailable"))?;
+    let mut stream = session
+        .clone()
+        .open_stream(
+            permit,
+            SocketAddr::from(([0, 0, 0, 0], 0)),
+            Some(BRUTAL_EXCHANGE_DOMAIN),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("brutal exchange open stream: {e:?}"))?;
+    stream.write_all(&client_receive_bps.to_be_bytes()).await?;
+    stream.flush().await?;
+    let mut ok = [0u8; 1];
+    stream.read_exact(&mut ok).await?;
+    if ok[0] != 0 {
+        let mut bps_buf = [0u8; 8];
+        stream.read_exact(&mut bps_buf).await?;
+        let _ = stream.shutdown().await;
+        Ok(u64::from_be_bytes(bps_buf))
+    } else {
+        let len = read_uvarint(&mut stream).await? as usize;
+        if len > MAX_ERROR_MESSAGE {
+            anyhow::bail!("brutal exchange: remote error message too long");
+        }
+        let mut msg = vec![0u8; len];
+        stream.read_exact(&mut msg).await?;
+        let text = String::from_utf8_lossy(&msg);
+        anyhow::bail!("brutal exchange: remote error: {text}");
     }
 }
 

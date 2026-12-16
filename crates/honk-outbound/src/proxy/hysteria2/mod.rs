@@ -92,7 +92,7 @@ pub mod codec {
     pub use super::h3::{
         h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
     };
-    pub use super::salamander::Hy2UdpSocket;
+    pub use super::salamander::{Hy2ObfsMode, Hy2UdpSocket};
     pub use super::wire::{
         MAX_UDP_SIZE, RawUdpDatagram, encode_udp_message, plan_udp_message, random_padding,
         read_varint_stream, skip_bytes, write_varint,
@@ -652,14 +652,29 @@ impl Hysteria2Handler {
     ) -> anyhow::Result<Arc<Hy2Client>> {
         let hy2 = node.hysteria2().unwrap();
         let password = hy2.auth.as_deref().unwrap_or("");
-        let obfs = hy2.obfs.as_deref().filter(|s| !s.is_empty());
-        if let Some(obfs) = obfs
-            && obfs.len() < SALAMANDER_MIN_PSK_LEN
+        let obfs_pw = hy2.obfs.as_deref().filter(|s| !s.is_empty());
+        if let Some(obfs_pw) = obfs_pw
+            && obfs_pw.len() < SALAMANDER_MIN_PSK_LEN
         {
             anyhow::bail!(
                 "Hysteria2: Salamander password must be at least {SALAMANDER_MIN_PSK_LEN} bytes"
             );
         }
+        let obfs_mode = obfs_pw.map(|pw| {
+            if hy2
+                .obfs_kind()
+                .is_some_and(|k| k.eq_ignore_ascii_case("gecko"))
+            {
+                Hy2ObfsMode::Gecko {
+                    password: pw.as_bytes(),
+                    min_packet_size: hy2.obfs_gecko_min_packet_size.unwrap_or(512),
+                    max_packet_size: hy2.obfs_gecko_max_packet_size.unwrap_or(1200),
+                }
+            } else {
+                Hy2ObfsMode::Salamander(pw.as_bytes())
+            }
+        });
+        let bbr_profile = crate::quic::BbrProfile::parse(hy2.bbr_profile.as_deref());
         // Hysteria-CC-RX is bytes/s; configuration uses decimal Mbit/s.
         let rx_bytes_per_second = u64::from(hy2.down_mbps.unwrap_or(0)) * 125_000;
         // Port hopping (`mport`/`mhop`): destination port rotates among the
@@ -701,11 +716,23 @@ impl Hysteria2Handler {
         ) = match hy2.up_mbps {
             Some(mbps) if mbps > 0 => {
                 let bps = u64::from(mbps) * 1_000_000;
-                let config = Arc::new(crate::quic::Hy2CongestionConfig::from_bps(bps));
+                let config = Arc::new(crate::quic::Hy2CongestionConfig::from_bps_with_bbr_profile(
+                    bps,
+                    bbr_profile,
+                ));
                 let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> =
                     Arc::clone(&config) as _;
                 (bps / 8, Some(config), factory)
             }
+            _ if hy2.bbr_profile.is_some() => (
+                0,
+                None,
+                crate::quic::congestion_factory_with_bbr_profile(
+                    Some("bbr"),
+                    Some(256 * 1024),
+                    bbr_profile,
+                ),
+            ),
             _ => (
                 0,
                 None,
@@ -738,7 +765,7 @@ impl Hysteria2Handler {
         .await?;
         let quic = QuicClient::new(node.host().to_string(), node.port, server_name, config)
             .with_flow_control_profiles(profiles);
-        let default_mtu = if obfs.is_some() || hop.is_some() {
+        let default_mtu = if obfs_mode.is_some() || hop.is_some() {
             1252
         } else {
             1452
@@ -746,15 +773,12 @@ impl Hysteria2Handler {
         let mtu = hy2.quic.mtu.unwrap_or(default_mtu);
         let quic = quic.with_max_udp_payload_size(mtu);
         let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
-        let quic = match (obfs, hop) {
+        let quic = match (obfs_mode, hop) {
             (None, None) if !dialer.has_custom_socket_options() => quic,
             (None, None) => quic.with_endpoint_factory(move |ipv6| dialer.quic_endpoint(ipv6, mtu)),
-            (obfs, hop) => quic.with_endpoint_factory(hy2_endpoint_factory(
-                obfs.map(str::as_bytes),
-                hop,
-                mtu,
-                dialer,
-            )),
+            (obfs, hop) => {
+                quic.with_endpoint_factory(hy2_endpoint_factory_with_mode(obfs, hop, mtu, dialer))
+            }
         };
         Ok(Arc::new(Hy2Client {
             quic,

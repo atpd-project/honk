@@ -398,6 +398,7 @@ struct TuicClient {
     uuid: [u8; 16],
     password: String,
     udp_relay_mode: Option<String>,
+    sing_udp_over_stream: bool,
     heartbeat_interval: Duration,
 }
 
@@ -547,6 +548,7 @@ impl TuicHandler {
             uuid: *uuid.as_bytes(),
             password,
             udp_relay_mode: tuic.udp_relay_mode.clone(),
+            sing_udp_over_stream: tuic.udp_over_stream,
             heartbeat_interval,
         }))
     }
@@ -604,6 +606,49 @@ impl TuicHandler {
             target_addr: target,
             target_domain: target_domain.map(str::to_string),
         })
+    }
+
+    async fn dial_udp_over_stream_via_client(
+        &self,
+        client: Arc<TuicClient>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        let request = crate::proxy::uot::request(false, target, target_domain)?;
+        let stream = self
+            .dial_via_client(
+                client,
+                SocketAddr::from(([0; 4], 0)),
+                Some(crate::proxy::uot::MAGIC_ADDRESS),
+                connect_timeout,
+            )
+            .await?;
+        Ok(Arc::new(crate::proxy::uot::StreamUotTransport::new(
+            stream.stream,
+            target,
+            target_domain.map(Box::from),
+            request,
+            None,
+            None,
+        )))
+    }
+
+    async fn dial_udp_transport_for_client(
+        &self,
+        client: Arc<TuicClient>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        if client.sing_udp_over_stream {
+            return self
+                .dial_udp_over_stream_via_client(client, target, target_domain, connect_timeout)
+                .await;
+        }
+        Ok(self
+            .udp_transport_via_client(client, target, target_domain, connect_timeout)
+            .await?)
     }
 
     async fn udp_transport_via_client(
@@ -791,9 +836,8 @@ impl PacketOutbound for TuicHandler {
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
         let client = self.build_client(node, None).await?;
-        Ok(self
-            .udp_transport_via_client(client, target, target_domain, connect_timeout)
-            .await?)
+        self.dial_udp_transport_for_client(client, target, target_domain, connect_timeout)
+            .await
     }
 
     async fn dial_udp_transport_runtime(
@@ -804,9 +848,8 @@ impl PacketOutbound for TuicHandler {
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
         let client = self.client_for_runtime(&runtime).await?;
-        Ok(self
-            .udp_transport_via_client(client, target, target_domain, connect_timeout)
-            .await?)
+        self.dial_udp_transport_for_client(client, target, target_domain, connect_timeout)
+            .await
     }
 
     async fn dial_udp_transport_speculative_runtime(
@@ -821,9 +864,8 @@ impl PacketOutbound for TuicHandler {
             .build_client(runtime.node.as_ref(), Some(profiles))
             .await?;
         super::prepare_detached_quic_transport(runtime, client, |client| async move {
-            Ok(self
-                .udp_transport_via_client(client, target, target_domain, connect_timeout)
-                .await? as Arc<dyn PacketTransport>)
+            self.dial_udp_transport_for_client(client, target, target_domain, connect_timeout)
+                .await
         })
         .await
     }

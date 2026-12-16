@@ -62,6 +62,7 @@ pub(crate) struct SharedState {
     pub error: Option<io::ErrorKind>,
     pub dropped: bool,
     pub established: bool,
+    pub fin_acked: bool,
     /// A socket handed over by the application, waiting for the engine to take it.
     pub attach: Option<Box<PendingAttachment>>,
     pub passthrough: Option<Arc<Socket>>,
@@ -219,6 +220,33 @@ impl NetStream {
             return Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionRefused)));
         }
         state.write_waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+
+    /// Initiates a write-side FIN and waits until queued send data and the FIN have been
+    /// acknowledged by the peer, or the connection fails with an error.
+    #[cfg(feature = "sharded")]
+    pub(crate) fn poll_shutdown_flushed(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let mut state = self.shared().lock();
+        if let Some(kind) = state.error {
+            return Poll::Ready(Err(io::Error::from(kind)));
+        }
+        let need_notify = !state.write_closed;
+        if need_notify {
+            state.write_closed = true;
+        }
+        if state.fin_acked && state.send.is_empty() {
+            drop(state);
+            if need_notify {
+                self.shared().notify();
+            }
+            return Poll::Ready(Ok(()));
+        }
+        state.write_waker = Some(cx.waker().clone());
+        drop(state);
+        if need_notify {
+            self.shared().notify();
+        }
         Poll::Pending
     }
 

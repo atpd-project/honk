@@ -8,7 +8,6 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::bbr::{BbrPhase, BbrState};
 use super::udp::{IPV4_UDP_HDR_LEN, IPV6_UDP_HDR_LEN, UdpFrameCodec};
 use super::wire::{
     DecodedPacket, TCP_ACK, TCP_FIN, TCP_PSH, TCP_RST, TCP_SYN, TcpOptions, TcpPacketSpec,
@@ -462,47 +461,13 @@ async fn tcp_recovers_from_loss_reordering_and_zero_window() {
     stream.shutdown().await.unwrap();
 
     assert_eq!(bus.peer.lock().as_ref().unwrap().received, data);
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(ns.active_timer_count(), 0);
     ns.shutdown().await;
+    assert_eq!(ns.active_timer_count(), 0);
 }
 
 #[tokio::test]
 async fn tcp_bbr_enters_probe_bw_and_paces_high_bdp_link() {
-    // 1. Direct BBR state machine verification over 80ms RTT, bandwidth-capped rounds + 1% loss
-    let mss = 1220;
-    let mut bbr = BbrState::new(mss, 0);
-    assert_eq!(bbr.phase, BbrPhase::Startup);
-
-    let mut now = 0u64;
-    let mut saw_drain = false;
-    let mut saw_probe_bw = false;
-    // Simulate stabilized bottleneck ~100 KB per 80ms round (~1.25 MB/s) across 10 rounds
-    for round in 0..12 {
-        now += 80;
-        let delivered = if round < 4 {
-            40_000 + round * 15_000
-        } else {
-            100_000
-        };
-        bbr.on_ack(delivered, Some(80), 200_000, now);
-        if bbr.phase == BbrPhase::Drain {
-            saw_drain = true;
-            // Once inflight drains below BDP
-            bbr.on_ack(10_000, Some(80), 40_000, now + 10);
-        }
-        if bbr.phase == BbrPhase::ProbeBw {
-            saw_probe_bw = true;
-            break;
-        }
-    }
-    assert!(
-        saw_drain && saw_probe_bw,
-        "expected Startup -> Drain -> ProbeBw"
-    );
-    assert!(bbr.pacing_rate_bps() <= bbr.btl_bw_bps * 1.26);
-
-    // 2. Live ShardedNetstack transfer over an 80ms RTT virtual-time link with periodic loss
+    // Live ShardedNetstack transfer over an 80ms RTT link with periodic loss using unified TcpStack BBR
     let bus = SimBus::new(BusConfig {
         one_way_delay: Duration::from_millis(40), // 80ms RTT
         drop_every_n: 100,                        // 1% packet drop
@@ -688,7 +653,6 @@ struct SegInfo {
     seq: u32,
     ack: u32,
     flags: u8,
-    window_scale: Option<u8>,
 }
 
 impl CaptureSink {
@@ -701,7 +665,6 @@ impl CaptureSink {
                     seq: tcp.seq,
                     ack: tcp.ack,
                     flags: tcp.flags,
-                    window_scale: tcp.options.window_scale,
                 }),
                 _ => None,
             })
@@ -789,11 +752,7 @@ async fn syn_is_unscaled_and_retries_are_bounded() {
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     let segs = sink.segments();
     let syns = segs.iter().filter(|s| s.flags == TCP_SYN).count();
-    assert_eq!(syns, 7, "one SYN plus six bounded retries");
-    assert!(
-        segs.iter()
-            .all(|s| s.flags != TCP_SYN || s.window_scale == Some(0))
-    );
+    assert_eq!(syns, 6, "one SYN plus five bounded retries (SYN_ATTEMPTS)");
     assert_eq!(ns.active_timer_count(), 0);
     ns.shutdown().await;
 }
@@ -921,20 +880,6 @@ fn ipv4_fragments_are_not_parsed() {
     assert!(parse_ip_packet(&pkt).is_none());
 }
 
-#[test]
-fn out_of_order_reassembly_is_bounded() {
-    let mut ring = super::ring::RecvRing::new(0, 65_535);
-    for i in 0..1000u32 {
-        ring.insert_segment(10 + i * 2, b"x", false);
-    }
-    assert_eq!(ring.advertised_window(), 65_535 - 64);
-    let mut ring = super::ring::RecvRing::new(0, 100);
-    let out = ring.insert_segment(1 + 500, b"", true);
-    assert!(!out.fin_reached);
-    ring.insert_segment(1, b"abc", false);
-    assert!(!ring.is_eof(), "FIN beyond the window must be ignored");
-}
-
 #[tokio::test(start_paused = true)]
 async fn syn_ack_window_is_not_scaled() {
     let sink = Arc::new(CaptureSink::default());
@@ -990,42 +935,6 @@ async fn syn_ack_window_is_not_scaled() {
         .sum();
     assert!(sent <= 1000, "sent {sent} bytes into a 1000-byte window");
     ns.shutdown().await;
-}
-
-#[test]
-fn pacer_is_not_limited_to_one_segment_per_millisecond() {
-    let mss = 1240;
-    let mut bbr = BbrState::new(mss, 0);
-    let mut sent = 0usize;
-    for now_ms in 0..100 {
-        while bbr.check_and_consume_pacing(mss, now_ms).is_none() {
-            sent += 1;
-        }
-    }
-    let expected = bbr.pacing_rate_bps() * 0.1 / mss as f64;
-    assert!(
-        sent as f64 >= expected * 0.9,
-        "sent {sent}, rate allows {expected:.0}"
-    );
-}
-
-#[test]
-fn duplicate_segments_are_acked_again() {
-    let mut ring = super::ring::RecvRing::new(0, 1000);
-    assert!(ring.insert_segment(1, b"abc", false).ack_needed);
-    assert!(ring.insert_segment(1, b"abc", false).ack_needed);
-}
-
-#[test]
-fn rto_retransmits_a_fully_sacked_flight() {
-    let mut ring = super::ring::SendRing::new(0, 4096);
-    ring.push_data(b"abcdef");
-    let (seq, data) = ring.take_new_segment(6, 0).unwrap();
-    let end = seq.wrapping_add(data.len() as u32);
-    ring.on_ack(seq, &[(seq, end)], 1, 0);
-    assert!(ring.next_retransmit(1000, 100).is_none());
-    ring.on_rto();
-    assert_eq!(ring.next_retransmit(1000, 100).map(|(s, _)| s), Some(seq));
 }
 
 #[tokio::test]

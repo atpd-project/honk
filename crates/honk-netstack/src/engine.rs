@@ -205,6 +205,11 @@ impl TcpStack {
         self.live
     }
 
+    /// Number of active timer entries currently scheduled in the stack.
+    pub fn timer_count(&self) -> usize {
+        self.timers.len()
+    }
+
     /// Changes when the last connection stops receiving payload, before TIME_WAIT expires.
     pub fn receive_epoch(&self) -> u64 {
         self.receive_epoch

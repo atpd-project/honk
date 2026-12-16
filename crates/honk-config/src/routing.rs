@@ -291,12 +291,12 @@ impl WireCondition {
     }
 
     fn normalize_sing_box_fields(&mut self) {
-        self.protocol.extend(self.network.drain(..));
+        self.protocol.append(&mut self.network);
         self.port
             .extend(self.port_range.drain(..).map(normalize_port_range));
         self.source_port
             .extend(self.source_port_range.drain(..).map(normalize_port_range));
-        self.mac.extend(self.source_mac_address.drain(..));
+        self.mac.append(&mut self.source_mac_address);
         if self.ip_is_private && !self.geoip.iter().any(|g| g == "private") {
             self.geoip.push("private".to_owned());
         }

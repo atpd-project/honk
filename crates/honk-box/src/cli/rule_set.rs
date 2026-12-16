@@ -15,6 +15,8 @@ pub fn run_rule_set(args: &[String]) -> Result<()> {
     match cmd {
         "compile" => cmd_compile(&args[1..]),
         "decompile" => cmd_decompile(&args[1..]),
+        "convert" => cmd_convert(&args[1..]),
+        "upgrade" => cmd_upgrade(&args[1..]),
         "format" => cmd_format(&args[1..]),
         "match" => cmd_match(&args[1..]),
         "merge" => cmd_merge(&args[1..]),
@@ -24,14 +26,14 @@ pub fn run_rule_set(args: &[String]) -> Result<()> {
             Ok(())
         }
         other => bail!(
-            "unknown rule-set subcommand '{other}' (expected compile, decompile, format, match, merge, inspect)"
+            "unknown rule-set subcommand '{other}' (expected compile, decompile, convert, upgrade, format, match, merge, inspect)"
         ),
     }
 }
 
 fn print_rule_set_usage() {
     println!(
-        "Usage:\n  honk-box rule-set compile <source.json> [-o <output.srs>]\n  honk-box rule-set decompile <input.srs> [-o <output.json>]\n  honk-box rule-set format <source.json> [-w]\n  honk-box rule-set match <file.srs|file.json> <domain-or-ip>\n  honk-box rule-set merge <output.srs> <input1> <input2> [...]\n  honk-box rule-set inspect <file.srs|file.json>"
+        "Usage:\n  honk-box rule-set compile <source.json> [-o <output.srs>]\n  honk-box rule-set decompile <input.srs> [-o <output.json|->]\n  honk-box rule-set convert [--type adguard] <input.txt> [-o <output.srs>]\n  honk-box rule-set upgrade <input.srs> [-o <output.srs>]\n  honk-box rule-set format <source.json> [-w]\n  honk-box rule-set match <file.srs|file.json> <domain-or-ip>\n  honk-box rule-set merge <output.srs> <input1> <input2> [...]\n  honk-box rule-set inspect <file.srs|file.json>"
     );
 }
 
@@ -102,15 +104,141 @@ fn cmd_decompile(args: &[String]) -> Result<()> {
     }
     let input = input.ok_or_else(|| anyhow::anyhow!("missing .srs path"))?;
     let rs = SrsRuleSet::from_file(&input)?;
+    if has_adguard_rule(&rs.rules) {
+        bail!("unable to decompile binary AdGuard rules to rule-set.");
+    }
     let json = rule_set_to_json(&rs);
     let mut rendered = serde_json::to_string_pretty(&json)?;
     rendered.push('\n');
-    match output {
-        Some(out) => {
-            std::fs::write(&out, &rendered).with_context(|| format!("write {}", out.display()))?;
-        }
-        None => print!("{rendered}"),
+    let out = output.unwrap_or_else(|| input.with_extension("json"));
+    if out.as_os_str() == "-" {
+        print!("{rendered}");
+    } else {
+        std::fs::write(&out, &rendered).with_context(|| format!("write {}", out.display()))?;
+        println!("Decompiled {} -> {}", input.display(), out.display());
     }
+    Ok(())
+}
+
+fn has_adguard_rule(rules: &[SrsHeadlessRule]) -> bool {
+    rules.iter().any(|r| match r {
+        SrsHeadlessRule::Default(d) => d.adguard_domain.is_some(),
+        SrsHeadlessRule::Logical(l) => has_adguard_rule(&l.rules),
+    })
+}
+
+fn cmd_convert(args: &[String]) -> Result<()> {
+    let mut kind = "adguard".to_owned();
+    let mut input: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-t" | "--type" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    bail!("missing value after -t/--type");
+                };
+                kind = val.to_ascii_lowercase();
+            }
+            "-o" | "--output" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    bail!("missing value after -o/--output");
+                };
+                output = Some(PathBuf::from(val));
+            }
+            arg if input.is_none() => input = Some(PathBuf::from(arg)),
+            other => bail!("unexpected argument '{other}'"),
+        }
+        i += 1;
+    }
+    if kind != "adguard" {
+        bail!("unsupported convert type '{kind}' (supported: adguard)");
+    }
+    let input = input.ok_or_else(|| anyhow::anyhow!("missing input filter path"))?;
+    let output = output.unwrap_or_else(|| input.with_extension("srs"));
+    let text = std::fs::read_to_string(&input)
+        .with_context(|| format!("read filter {}", input.display()))?;
+    let mut suffixes = Vec::new();
+    let mut exact = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with('!')
+            || line.starts_with('#')
+            || line.starts_with("@@")
+            || line.contains('$')
+            || line.contains('/')
+        {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("||") {
+            let domain = rest.trim_end_matches('^').trim_matches('.');
+            if !domain.is_empty() && !domain.contains('*') {
+                suffixes.push(domain.to_ascii_lowercase());
+            }
+        } else if let Some(rest) = line.strip_prefix('|') {
+            let domain = rest.trim_end_matches('^').trim_matches('.');
+            if !domain.is_empty() && !domain.contains('*') {
+                exact.push(domain.to_ascii_lowercase());
+            }
+        }
+    }
+    let mut rule = serde_json::Map::new();
+    if !exact.is_empty() {
+        rule.insert("domain".into(), serde_json::json!(exact));
+    }
+    if !suffixes.is_empty() {
+        rule.insert("domain_suffix".into(), serde_json::json!(suffixes));
+    }
+    let source = serde_json::json!({ "version": 3, "rules": [rule] });
+    let rs = SrsRuleSet::from_source_json(&serde_json::to_string(&source)?)?;
+    let bytes = rs.to_bytes()?;
+    std::fs::write(&output, &bytes).with_context(|| format!("write {}", output.display()))?;
+    println!(
+        "Converted {} -> {} ({} exact, {} suffix, {} bytes)",
+        input.display(),
+        output.display(),
+        exact.len(),
+        suffixes.len(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+fn cmd_upgrade(args: &[String]) -> Result<()> {
+    let mut input: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    bail!("missing value after -o/--output");
+                };
+                output = Some(PathBuf::from(val));
+            }
+            arg if input.is_none() => input = Some(PathBuf::from(arg)),
+            other => bail!("unexpected argument '{other}'"),
+        }
+        i += 1;
+    }
+    let input = input.ok_or_else(|| anyhow::anyhow!("missing .srs path"))?;
+    let output = output.unwrap_or_else(|| input.clone());
+    let mut rs = SrsRuleSet::from_file(&input)?;
+    let old_ver = rs.version;
+    rs.version = honk_router::srs::SRS_MAX_VERSION;
+    let bytes = rs.to_bytes()?;
+    std::fs::write(&output, &bytes).with_context(|| format!("write {}", output.display()))?;
+    println!(
+        "Upgraded {} (v{old_ver} -> v{}) -> {} ({} bytes)",
+        input.display(),
+        rs.version,
+        output.display(),
+        bytes.len()
+    );
     Ok(())
 }
 
@@ -149,6 +277,15 @@ fn headless_rule_to_json(rule: &SrsHeadlessRule) -> serde_json::Value {
             }
             if !d.network.is_empty() {
                 map.insert("network".into(), serde_json::json!(d.network));
+            }
+            if let Some(ref domain_matcher) = d.domain {
+                let (domains, suffixes) = domain_matcher.dump();
+                if !domains.is_empty() {
+                    map.insert("domain".into(), serde_json::json!(domains));
+                }
+                if !suffixes.is_empty() {
+                    map.insert("domain_suffix".into(), serde_json::json!(suffixes));
+                }
             }
             if !d.domain_keyword.is_empty() {
                 map.insert("domain_keyword".into(), serde_json::json!(d.domain_keyword));
@@ -398,7 +535,7 @@ pub fn run_geosite(args: &[String]) -> Result<()> {
                 match entry.kind {
                     GeositeKind::Full => domain.push(entry.value.clone()),
                     GeositeKind::Domain => domain_suffix.push(entry.value.clone()),
-                    GeositeKind::Plain => domain_keyword.push(entry.value.clone()),
+                    GeositeKind::Keyword => domain_keyword.push(entry.value.clone()),
                     GeositeKind::Regex => domain_regex.push(entry.value.clone()),
                 }
             }

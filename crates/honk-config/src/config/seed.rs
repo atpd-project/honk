@@ -275,9 +275,6 @@ fn record_experimental_warnings(
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: &SourceRef,
 ) {
-    if experimental.legacy_udp_nfqueue.is_some() {
-        diagnostics.push(crate::diagnostic::legacy_nfqueue_warning(source.clone()));
-    }
     for key in experimental.cache_file.legacy_keys() {
         diagnostics.push(crate::diagnostic::legacy_cache_file_warning(
             source.clone(),
@@ -346,7 +343,6 @@ struct ExperimentalInput {
     clash_api: crate::experimental::ClashApiConfig,
     cache_file: crate::experimental::CacheFileConfig,
     native_api: NativeApiInput,
-    udp_nfqueue: Option<crate::experimental::LegacyUdpNfqueueConfig>,
 }
 
 impl ExperimentalInput {
@@ -375,7 +371,6 @@ impl ExperimentalInput {
             clash_api: self.clash_api,
             cache_file: self.cache_file,
             native_api: self.native_api.config,
-            legacy_udp_nfqueue: self.udp_nfqueue,
         }
     }
 }

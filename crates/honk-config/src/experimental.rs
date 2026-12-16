@@ -101,9 +101,6 @@ pub struct CacheFileConfig {
     /// Removed from the active schema; read once to select the imported key prefix.
     #[serde(rename = "cache_id", default, skip_serializing)]
     pub(crate) legacy_cache_id: Option<String>,
-    /// Removed from the active schema; it never had an effect.
-    #[serde(rename = "store_fakeip", default, skip_serializing)]
-    pub(crate) legacy_store_fakeip: Option<bool>,
 }
 
 impl CacheFileConfig {
@@ -132,7 +129,6 @@ impl CacheFileConfig {
         [
             ("path", self.legacy_path.is_some()),
             ("cache_id", self.legacy_cache_id.is_some()),
-            ("store_fakeip", self.legacy_store_fakeip.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, present)| present.then_some(key))
@@ -399,14 +395,6 @@ pub fn parse_native_origin(value: &str) -> Option<(String, String, u16)> {
     Some((scheme, host, port))
 }
 
-/// Compatibility-only NFQUEUE settings accepted while old configurations migrate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LegacyUdpNfqueueConfig {
-    #[serde(default)]
-    pub(crate) enabled: bool,
-}
-
 /// Experimental features configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -417,9 +405,6 @@ pub struct ExperimentalConfig {
     pub cache_file: CacheFileConfig,
     #[serde(default)]
     pub native_api: NativeApiConfig,
-    /// Removed from the active schema; accepted only as a migration input.
-    #[serde(rename = "udp_nfqueue", default, skip_serializing)]
-    pub(crate) legacy_udp_nfqueue: Option<LegacyUdpNfqueueConfig>,
 }
 
 /// Whether `ip` is a Tailscale-assigned address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).

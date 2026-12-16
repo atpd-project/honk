@@ -212,18 +212,6 @@ impl DetailedDiagnostic {
     }
 }
 
-pub(crate) fn legacy_nfqueue_warning(source: SourceRef) -> DetailedDiagnostic {
-    DetailedDiagnostic::warning(
-        "legacy-nfqueue",
-        source,
-        SettingPath::new("experimental")
-            .field("udp_nfqueue")
-            .field("enabled"),
-        SafeValue::Redacted,
-        "experimental.udp_nfqueue.enabled is deprecated; migrate to global.nfqueue_enable",
-    )
-}
-
 pub(crate) fn legacy_cache_file_warning(
     source: SourceRef,
     key: &'static str,
@@ -232,11 +220,8 @@ pub(crate) fn legacy_cache_file_warning(
         "path" => {
             "experimental.cache_file.path no longer has an effect; state is kept in `<data_dir>/state/honk.db`"
         }
-        "cache_id" => {
-            "experimental.cache_file.cache_id no longer has an effect; state is kept in `<data_dir>/state/honk.db`"
-        }
         _ => {
-            "experimental.cache_file.store_fakeip no longer has an effect; state is kept in `<data_dir>/state/honk.db`"
+            "experimental.cache_file.cache_id no longer has an effect; state is kept in `<data_dir>/state/honk.db`"
         }
     };
     DetailedDiagnostic::warning(

@@ -312,6 +312,14 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                     writer.string(&exact(value, "GeoIP code")?)?;
                 }
             }
+            DnsCond::RuleSet { not, tags } => {
+                writer.byte(7);
+                writer.byte(u8::from(*not));
+                writer.len(tags.len())?;
+                for tag in tags {
+                    writer.string(&exact(tag, "rule_set tag")?)?;
+                }
+            }
         }
     }
     Ok(())

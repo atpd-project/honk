@@ -1411,8 +1411,8 @@ impl<'a> BinCursor<'a> {
             .ok_or_else(|| anyhow::anyhow!("u16 slice length overflow for {ctx}"))?;
         let raw = self.read_bytes(byte_len, ctx)?;
         let mut out = Vec::with_capacity(len);
-        for chunk in raw.chunks_exact(2) {
-            out.push(u16::from_be_bytes([chunk[0], chunk[1]]));
+        for &chunk in raw.as_chunks::<2>().0 {
+            out.push(u16::from_be_bytes(chunk));
         }
         Ok(out)
     }
@@ -1423,10 +1423,8 @@ impl<'a> BinCursor<'a> {
             .ok_or_else(|| anyhow::anyhow!("u64 slice length overflow for {ctx}"))?;
         let raw = self.read_bytes(byte_len, ctx)?;
         let mut out = Vec::with_capacity(len);
-        for chunk in raw.chunks_exact(8) {
-            out.push(u64::from_be_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]));
+        for &chunk in raw.as_chunks::<8>().0 {
+            out.push(u64::from_be_bytes(chunk));
         }
         Ok(out)
     }

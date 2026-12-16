@@ -2088,6 +2088,7 @@ dependencies = [
  "honk-endpoint",
  "honk-inbound",
  "honk-outbound",
+ "honk-platform",
  "honk-tailscale",
  "ipnet",
  "mimalloc",

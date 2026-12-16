@@ -349,6 +349,47 @@ pub fn reclaim_heap_pages() {
 /// When `main` began, for the startup timings in the log.
 pub static PROCESS_ENTRY: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// RAII guard that raises the Windows system timer resolution to 1 ms
+/// (`timeBeginPeriod(1)`) for the process lifetime to avoid 15.625 ms sleep/timeout
+/// jitter, and restores it via `timeEndPeriod(1)` on drop. No-op on non-Windows.
+#[derive(Debug)]
+pub struct TimerResolutionGuard {
+    #[cfg(target_os = "windows")]
+    period_ms: Option<u32>,
+}
+
+/// Request 1 ms timer resolution on Windows; returns a zero-cost no-op guard elsewhere.
+pub fn enable_high_resolution_timer() -> TimerResolutionGuard {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(period_ms: u32) -> u32;
+        }
+        // SAFETY: Requests 1 ms timer resolution for this process on Windows 10+.
+        let period_ms = (unsafe { timeBeginPeriod(1) } == 0).then_some(1);
+        TimerResolutionGuard { period_ms }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        TimerResolutionGuard {}
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for TimerResolutionGuard {
+    fn drop(&mut self) {
+        if let Some(period_ms) = self.period_ms.take() {
+            #[link(name = "winmm")]
+            unsafe extern "system" {
+                fn timeEndPeriod(period_ms: u32) -> u32;
+            }
+            // SAFETY: Paired with a successful `timeBeginPeriod(period_ms)`.
+            let _ = unsafe { timeEndPeriod(period_ms) };
+        }
+    }
+}
+
 /// Must run at process entry, before Tokio creates worker threads.
 pub fn configure_process_environment() {
     PROCESS_ENTRY.get_or_init(std::time::Instant::now);
@@ -412,6 +453,11 @@ mod tests {
             .parse()
             .unwrap();
         assert!(size >= 1024, "FDSize {size}");
+    }
+
+    #[test]
+    fn high_resolution_timer_guard_acquires_and_drops_cleanly() {
+        let _guard = enable_high_resolution_timer();
     }
 
     #[test]

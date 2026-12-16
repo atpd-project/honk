@@ -1627,7 +1627,7 @@ mod scan_tests {
         });
         let output = std::fs::read_to_string(output.path()).unwrap();
         assert!(output.contains("WARN"));
-        assert!(output.contains(name));
+        assert!(output.contains("missing-geosite.dat"), "{output}");
     }
 
     fn push_varint(mut v: u64, out: &mut Vec<u8>) {

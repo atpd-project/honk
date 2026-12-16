@@ -163,7 +163,8 @@ where
 
     match cmd[0] {
         CMD_CONNECT if mux_enabled && crate::mux::is_mux_target(&target) => {
-            crate::mux::serve_mux_session(stream, meta, router).await
+            reader.finish_head();
+            crate::mux::serve_mux_session(reader, meta, router).await
         }
         CMD_CONNECT => {
             let mut upstream = router.open_tcp(&meta, &target).await?;

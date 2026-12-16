@@ -101,6 +101,7 @@ mod platform {
             loop {
                 match listener.accept().await {
                     Ok((stream, src_addr)) => {
+                        let _ = stream.set_nodelay(true);
                         let router = Arc::clone(&router);
                         let name = name.clone();
                         tokio::spawn(async move {

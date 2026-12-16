@@ -56,6 +56,7 @@ pub(crate) async fn spawn(
             loop {
                 match listener.accept().await {
                     Ok((stream, src_addr)) => {
+                        let _ = stream.set_nodelay(true);
                         let router = Arc::clone(&router);
                         let name = name.clone();
                         let override_address = override_address.clone();

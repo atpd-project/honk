@@ -34,6 +34,15 @@ pub struct NetstackTcpStream {
     inner: NetStream,
 }
 
+impl std::fmt::Debug for NetstackTcpStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetstackTcpStream")
+            .field("local_addr", &self.inner.local_addr())
+            .field("peer_addr", &self.inner.peer_addr())
+            .finish()
+    }
+}
+
 impl NetstackTcpStream {
     pub(crate) fn new(inner: NetStream) -> Self {
         Self { inner }

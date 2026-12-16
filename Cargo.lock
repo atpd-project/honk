@@ -1840,10 +1840,8 @@ name = "honk-box"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "base64 0.23.1",
  "boring",
- "bytes",
  "chrono",
  "clap",
  "honk-config",
@@ -1851,7 +1849,6 @@ dependencies = [
  "honk-ebpf-common",
  "honk-endpoint",
  "honk-inbound",
- "honk-outbound",
  "honk-platform",
  "honk-router",
  "honk-tun",

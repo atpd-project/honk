@@ -15,7 +15,7 @@ honk-config.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
 honk-router.workspace = true
-honk-inbound = { workspace = true, optional = true }
+honk-inbound = { workspace = true, default-features = false, optional = true }
 honk-endpoint = { workspace = true, optional = true }
 honk-mcp = { workspace = true, optional = true }
 honk-nfqueue = { workspace = true, optional = true }
@@ -28,6 +28,7 @@ aya-log = { workspace = true, optional = true }
 
 # Cross-platform core runtime & HTTP/TLS (shared across Linux, Windows, macOS, Android)
 anyhow.workspace = true
+async-trait.workspace = true
 base64.workspace = true
 boring.workspace = true
 bytes.workspace = true
@@ -35,6 +36,7 @@ http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 percent-encoding.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tokio-boring.workspace = true
 tracing.workspace = true
@@ -64,7 +66,6 @@ zip = { workspace = true, optional = true }
 honk-ebpf-common.workspace = true
 aes-gcm.workspace = true
 aho-corasick.workspace = true
-async-trait.workspace = true
 chrono.workspace = true
 clap.workspace = true
 dashmap.workspace = true
@@ -88,7 +89,6 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
 socket2.workspace = true
-thiserror.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 
@@ -102,8 +102,10 @@ webpki-root-certs.workspace = true
 default = ["clash-api", "jemalloc", "native-api", "rprx", "tailscale"]
 # Enable pure-Rust Tailscale/Headscale tailnet support
 tailscale = ["honk-outbound/tailscale", "dep:honk-tailscale"]
+# Cross-platform userspace InboundRouter (Router + GroupManager + OutboundRuntimeRegistry)
+userspace = ["dep:honk-inbound", "dep:honk-endpoint"]
 # Enable multi-protocol proxy server inbounds (mixed, ss, vless, hysteria2)
-server = ["dep:honk-inbound", "dep:honk-endpoint"]
+server = ["userspace", "honk-inbound/server-inbounds"]
 # Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)
 mcp = ["dep:honk-mcp"]
 # Enable real eBPF support (requires Linux kernel 6.12+)

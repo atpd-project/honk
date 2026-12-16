@@ -10,24 +10,24 @@ use crate::diagnostic::{
 use crate::node::{Group, Node, RawNodeSeed, quote_filter_tag};
 
 pub(crate) const CONFIG_FIELDS: &[&str] = &[
-    "$schema",
     "log",
     "global",
     "inbounds",
     "outbounds",
     "endpoints",
-    "providers",
     "route",
     "dns",
+    "subscriptions",
+    "assets",
+    "experimental",
+    "$schema",
+    "providers",
     "ntp",
     "certificate",
     "certificate_providers",
     "http_clients",
     "network_namespaces",
     "services",
-    "subscriptions",
-    "assets",
-    "experimental",
 ];
 
 /// Public data-only adapter. Its serde errors are always redacted.
@@ -566,6 +566,20 @@ impl<'de> Visitor<'de> for InboundsSeed {
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase());
             if kind.as_deref() == Some("ebpf") {
+                if let Some(obj) = item.as_object() {
+                    for removed in [
+                        "vpn_server_ip",
+                        "vpn_server_port",
+                        "vpn_server_l4proto",
+                        "vpn_interface_address",
+                    ] {
+                        if obj.contains_key(removed) {
+                            return Err(A::Error::custom(format!(
+                                "invalid ebpf inbound: '{removed}' was removed; use nested 'vpn_server_bypass' object"
+                            )));
+                        }
+                    }
+                }
                 let global = crate::config::GlobalConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid ebpf inbound: {e}")))?;
                 ebpf_global = Some(global);

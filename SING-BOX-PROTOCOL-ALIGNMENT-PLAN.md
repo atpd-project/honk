@@ -95,28 +95,28 @@ Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (
    - VMess / VLESS / TUIC / Hy2 / Mux：`packetaddr`、VMess `global_padding`/`authenticated_length`、TUIC `udp_over_stream`、Hy2 `bbr_profile`/`gecko`、Multiplex `brutal`。
    - TLS 客户端：`client_certificate`/`client_key`（mTLS）、`certificate`/`certificate_path`（自定义 CA）、`disable_sni`、`min_version`/`max_version`、`cipher_suites`、多浏览器 `utls_imitate`。
 
-### Phase 2.5：性能底座汇合、模块化重构、统一 TUN/Netstack 与 Endpoint 统一配置（下一步，Phase 3 之前执行）
-1. **双线汇合（合入 `dev` `v0.1.0-beta.19`）**：
-   - 将 `dev` 的 `v0.1.0-beta.19` 完整性能底座与干净依赖合并进 `sing-box-alignment`：独立 git fork（`atpd-project/honk-{mio,tokio,quinn}` + `weekly.yml` 上游漂移追踪）、Windows `ConnectEx` + 单线程 QUIC driver/relay + `CopyDir 512 KiB`、SS-2022/TLS13/Snell v6/`vless-plain` `splice(2)` 快路径。
-   - 门禁：`ci.yml`、`android.yml` 与 `bench-server.yml` 全端零回归、零编译警告。
-2. **Crate 边界与 Feature-Gate 拆分（对标 `concord` 模块化分层）**：
-   - 从 `honk-core` 拆出 `honk-platform`（socket/route/ConnectEx/UDP batch/OS 差异隔离）、`honk-dns`（独立 DNS 引擎）、`honk-router`（规则/SRS/FakeIP）；
-   - 正式落地 `default`（客户端核心）与 `server-inbounds` / `services` / `ebpf` / `vpn-endpoints` 隔离，守住 Windows/Android 客户端体积（`< 16 MiB`）：
-     - `honk-inbound` 按「客户端必备本地入口（`mixed`/`http`/`socks5` + TUN）」与「代理协议服务端（`server-inbounds`：`ss`/`ss-2022`/`vless`/`trojan`/`hysteria2`/`snell` 等）」编译期拆离；Windows / Android 客户端发布包默认关闭 `server-inbounds`，Linux 服务端/软路由默认开启（单机 Windows loopback E2E 按需加 `--features server-inbounds` 或由外部 Linux 服务端替代）。
-3. **统一 TUN 与 Netstack（`tun-rs` + `concord-netstack`）**：
-   - 吸收 [honk-wintun](crates/honk-wintun/src/lib.rs) 到统一多平台 TUN 层（`tun-rs` 覆盖 Windows/macOS/Linux/Android）；
-   - 接入 `concord-netstack` 承载桌面与移动端用户态 TCP/IP 栈，与 Linux 软路由 eBPF（130 Gbps）形成双引擎互补。
-4. **Endpoint 统一配置与运行时抽象**：
-   - 对齐 `sing-box` 顶层 `endpoints[]` 契约（统一双向端点生命周期、路由挂载与出站/入站复用）；
-   - 将 `wireguard`、`honk-tailscale`、`masque`/WARP 统一收口到 `Endpoint` trait 与纯 JSON `endpoints[]` 配置块，为 Phase 4（Tailscale 深化）与 Phase 5（`vpn-endpoints`）提供即插即用底座。
-5. **性能微调与 Windows 压测重设计 Backlog（`beta.19` 后跟进）**：
-   - **测试拓扑铁律（废除 Windows 服务端压测）**：凡是以 Windows 作为代理服务端的基准测试均需重设计，统一改为 **`Windows Client → Linux Server`** 真实生产拓扑（Linux 跑 `honk-core` / `sing-box` 服务端，Windows 跑 `honk.exe` / `sing-box.exe` / `concord.exe` 客户端及 `honk-wintun` / `tun-rs` TUN 路径），彻底消除 Windows 服务端与同机 4 核争抢失真。
-   - **Windows `trojan-tls` 1-Stream（`-34.9%` vs `concord` on EPYC / `-22.7%` on Xeon）**：排查单流非 Vision TLS 路径（BoringSSL + 用户态 copy）与 `concord`（rustls/aws-lc-rs）的差距。
-   - **Windows/Linux TLS 握手延迟（`+0.8 ~ +2.3 ms` vs `sing-box`/`concord`）**：排查 BoringSSL 新建连接握手开销（证书解析/cipher 协商/TLS session 复用）。
-   - **Linux `vless-plain` 客户端侧 `splice(2)`（1S `-12.6%` vs `sing-box`）**：客户端发完 VLESS 请求首包头后切入内核 `splice(2)`，与服务端 `reply_prefix` 对齐。
-   - **Windows `ss-chacha20` 4-Stream（`-14.9%` vs `concord` on Intel Xeon 8573C）**：评估将 ChaCha20-Poly1305 AEAD 切至 BoringSSL `EVP_AEAD_chacha20_poly1305`（利用 AVX-512 汇编加速）。
-   - **Windows 延迟偶发 `5–15 ms` 毛刺**：排查 Windows 默认 `15.625 ms` 时钟粒度（`timeBeginPeriod(1)` / TCP delayed-ACK）影响。
-6. **验收门禁**：Linux / Windows / Android 全端 CI + `bench-server.yml` + AWS 20G `stress-compare.yml` 回归归档至 `bench`。
+### Phase 2.5：性能底座汇合、模块化重构、统一 TUN/Netstack 与 Endpoint 统一配置（进行中，Phase 3 之前执行）
+1. **双线汇合（已完成，`6e190b4e`..`dd8c1c46`）**：
+   - 已将 `dev` 的 `v0.1.0-beta.19` 完整性能底座与独立 git fork（`atpd-project/honk-{mio,tokio,quinn}` + `weekly.yml` 上游漂移追踪 & 自动清理、Windows `ConnectEx` + 单线程 QUIC driver/relay + `CopyDir 512 KiB`、SS-2022/TLS13/Snell v6/`vless-plain` `splice(2)` 快路径）合入 `testing`。
+   - 已在 `ci.yml` 补齐 `Android clippy gate (arm64 + eBPF)`、`Windows clippy & unit tests` 以及 `build.yml` musl 缓存优化。
+2. **Crate 边界与 Feature-Gate 拆分（已完成 5 个新 crate，剩余 `honk-dns` 协议层）**：
+   - 已拆出并接入三端 CI：`crates/honk-platform`（含跨平台 Windows `1ms` 定时器守卫）、`crates/honk-router`（纯跨平台规则/GeoSite/GeoIP/LPM 引擎）、`crates/honk-endpoint`（双向 `Endpoint` trait + 3 阶段 `EndpointManager`）、`crates/honk-netstack`（基于 `concord-netstack v0.1.0+3`，release `opt-level = 3`）、`crates/honk-tun`（基于 `concord-tun v0.1.0+3` + `vendor/tun-rs`）。
+   - 已落地 `server-inbounds` 编译期拆离（`49dbff88`）：Windows 发布构建默认 `--no-default-features`，Android 构建已移除 `,server`。
+   - 待跟进：`honk-dns` 纯协议/路由/FakeIP 层剥离（需先解耦 `stats`/`observe`/`state`）。
+3. **统一 TUN 与 Netstack（`tun-rs` + `honk-netstack` + `honk-tun`，已落盘基础层，待切换接入）**：
+   - 已基于 `concord` `upstream/main`（`62ba5f98`, `v0.1.0+3`）落盘 `crates/honk-netstack`、`crates/honk-tun` 与补丁版 `vendor/tun-rs`（含 Windows Wintun 免 blocking thread 直读、metric 0 路由、weak host send 修复、PMTUD / ICMP 错误传递、macOS utun 批处理），并按 `sing-box` `option/tun.go` 补齐 `TunInboundConfig` JSON schema。
+   - 待跟进：将 `honk-wintun` 与 `honk-inbound/src/tun.rs` 切换至 `honk-tun`（并彻底从 `honk-inbound` 移除 `honk-tailscale` 依赖）。
+4. **Endpoint 统一配置与运行时抽象（Phase 1 & 2 已落地，待 Phase 3）**：
+   - 已完成 `crates/honk-endpoint` 独立 crate、`Endpoint` 双向 trait（`WireGuardEndpoint` 共享 `ShardedNetstack` 双向收发）与 3 阶段 `EndpointManager`（`Initialize → Start → PostStart` + 失败自动回滚）。
+   - 待跟进：将 `EndpointManager` 接入 `honk-core` / `honk-wintun` 出站路由表，并把 `TailscaleEngine` 统一收口为 `TailscaleEndpoint`。
+5. **性能微调与 Windows 压测重设计 Backlog（`beta.19` 后跟进，逐项状态）**：
+   - **[已落地工作流 / 待实测] 测试拓扑铁律（废除 Windows 服务端压测）**：已新增 `.github/workflows/bench-win-to-linux.yml`（`Windows Client --no-default-features → External Linux Server`），待接入外置 Linux 服务端跑通首轮实测。
+   - **[已完成] Windows `1ms` 定时器粒度 & 全 TCP 入站 `TCP_NODELAY`**：已将 `timeBeginPeriod(1)`/`timeEndPeriod(1)` RAII 守卫上收进 `honk-platform` 并在 `honk-wintun` 入口启用，同时补齐 `direct`/`redirect`/`tproxy` 的 `set_nodelay(true)`（`71dc17c0`）。
+   - **[已定位 / 确认保留] TLS 握手延迟（`+0.8 ~ +2.3 ms`）**：来自 BoringSSL 5.2 Chrome uTLS 后量子 `X25519MLKEM768` 协商，属预期安全特性、不影响持续吞吐。
+   - **[已核实已有快路径] Linux `vless-plain` 客户端 `splice(2)`**：`honk-inbound/src/lib.rs` 已启用 `relay_vless_plain_then_fast` → `splice(2)`，`beta.19` 终版 Linux 压测 54/54 全胜。
+   - **[已核实底层 / 待跨机复测] Windows `ss-chacha20` 4S（Xeon `-14.9%`）**：已确认走 BoringSSL `EVP_AEAD_chacha20_poly1305`，待在 `Windows → Linux` 真实拓扑复测。
+   - **[已核实底层 / 待跨机复测] Windows `trojan-tls` 1S（`-34.9%` / `-22.7%`）**：已确认走 `FastTlsStream::Record13`，待在 `Windows → Linux` 真实拓扑复测并视结果再做 Windows 侧 profile。
+6. **验收门禁（无退化铁律）**：Linux / Windows / Android 全端 CI 全绿；在每个阶段性可压测节点触发 `bench-server.yml` / `bench-win-to-linux.yml` / AWS 20G `stress-compare.yml` 对照 `v0.1.0-beta.19` 基线逐项核对吞吐、延迟与内存（如实披露全部落后项），确认无退化再推进下一阶段并归档至 `bench`。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输
 1. **新增现代代理 Inbound（`server-inbounds` feature）**：

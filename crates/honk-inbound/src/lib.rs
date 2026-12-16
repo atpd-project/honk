@@ -30,6 +30,8 @@ mod tproxy;
 mod transport;
 #[cfg(feature = "server-inbounds")]
 mod trojan;
+#[cfg(feature = "server-inbounds")]
+mod tuic;
 pub mod tun;
 #[cfg(feature = "server-inbounds")]
 mod vless;
@@ -155,6 +157,10 @@ impl InboundServer {
                     tasks.push(anytls::spawn(cfg, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
+                InboundType::Tuic => {
+                    tasks.push(tuic::spawn(cfg, listen, router).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::Snell => {
                     tasks.push(snell::spawn(cfg, listen, router).await?);
                 }
@@ -168,6 +174,7 @@ impl InboundServer {
                 | InboundType::Hysteria2
                 | InboundType::Trojan
                 | InboundType::AnyTls
+                | InboundType::Tuic
                 | InboundType::Snell
                 | InboundType::ShadowTls => {
                     anyhow::bail!(

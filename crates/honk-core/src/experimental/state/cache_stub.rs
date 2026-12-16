@@ -45,6 +45,7 @@ impl CacheDb {
         match *self {}
     }
 
+    #[allow(clippy::type_complexity)]
     pub(crate) fn write_dns(
         &self,
         _entries: Vec<(String, u64, Vec<u8>)>,

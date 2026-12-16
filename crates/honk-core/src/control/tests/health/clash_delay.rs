@@ -188,12 +188,12 @@ async fn read_head(peer: &mut BufReader<TcpStream>) {
 
 #[tokio::test]
 async fn clash_node_delay_is_registration_scoped() {
-    delay_is_registration_scoped("/proxies/via/delay", "delay").await;
+    Box::pin(delay_is_registration_scoped("/proxies/via/delay", "delay")).await;
 }
 
 #[tokio::test]
 async fn clash_group_delay_is_registration_scoped() {
-    delay_is_registration_scoped("/group/pool/delay", "via").await;
+    Box::pin(delay_is_registration_scoped("/group/pool/delay", "via")).await;
 }
 
 async fn spawn_clash(config: Config) -> (Arc<ControlPlane>, SocketAddr, JoinHandle<()>) {

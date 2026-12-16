@@ -726,6 +726,9 @@ pub fn builtin_clash_modes() -> Vec<String> {
 /// Fast metadata fingerprint (`tag`, `path`, file length, mtime) for all
 /// file-backed `route.rule_set` entries so reloads detect on-disk updates.
 pub fn rule_set_files_fingerprint(configs: &[honk_config::routing::RuleSetConfig]) -> [u8; 32] {
+    if configs.is_empty() {
+        return [0u8; 32];
+    }
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     for cfg in configs {

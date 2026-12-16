@@ -880,17 +880,6 @@ impl Config {
         cidrs
     }
 
-    /// Apply the removed experimental NFQUEUE setting without retaining it in
-    /// the active configuration schema.
-    pub(crate) fn apply_legacy_nfqueue(&mut self, canonical_present: bool) {
-        let Some(legacy) = self.experimental.legacy_udp_nfqueue.take() else {
-            return;
-        };
-        if !canonical_present {
-            self.global.nfqueue_enable = legacy.enabled;
-        }
-    }
-
     pub fn from_file(path: &str) -> Result<Self, crate::ConfigError> {
         let mut diagnostics = Vec::new();
         let result = Self::from_file_with_detailed_diagnostics(path, &mut diagnostics);
@@ -1922,7 +1911,6 @@ fn parse_json_str_direct(
             return Err(structured_decode_error(source, track.path(), location));
         }
     };
-    config.apply_legacy_nfqueue(json_has_global_nfqueue_enable(content));
     Ok(config)
 }
 
@@ -1939,23 +1927,6 @@ pub(crate) fn parse_json_value_detailed(
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: SourceRef,
 ) -> Result<Config, DetailedConfigError> {
-    let canonical_present = value
-        .get("global")
-        .and_then(|g| g.as_object())
-        .is_some_and(|g| g.contains_key("nfqueue_enable"))
-        || value
-            .get("inbounds")
-            .and_then(|i| i.as_array())
-            .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item.get("type")
-                        .and_then(|t| t.as_str())
-                        .is_some_and(|t| t.eq_ignore_ascii_case("ebpf"))
-                        && item
-                            .as_object()
-                            .is_some_and(|o| o.contains_key("nfqueue_enable"))
-                })
-            });
     let diagnostic_start = diagnostics.len();
     let mut track = Track::new();
     let seed = RawConfigSeed {
@@ -1983,7 +1954,6 @@ pub(crate) fn parse_json_value_detailed(
             };
             structured_decode_error(source.clone(), track.path(), location)
         })?;
-    config.apply_legacy_nfqueue(canonical_present);
     config.derive_physical_node_ids(&source)?;
     crate::group_filter::resolve_programmatic_groups(
         &mut config.groups,
@@ -2257,14 +2227,6 @@ fn outbound_schema_field(field: &str) -> Option<&'static str> {
         "icon" => "icon",
         _ => return None,
     })
-}
-
-fn json_has_global_nfqueue_enable(content: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(content)
-        .ok()
-        .and_then(|root| root.get("global").cloned())
-        .and_then(|global| global.as_object().cloned())
-        .is_some_and(|global| global.contains_key("nfqueue_enable"))
 }
 
 #[cfg(test)]
@@ -2770,22 +2732,9 @@ mod builtin_nodes_tests {
             .expect("explicit false parses");
         assert!(!explicit_off.global.nfqueue_enable);
 
-        let mut legacy_diags = Vec::new();
-        let legacy_on = Config::from_json_str_with_detailed_diagnostics(
-            r#"{"experimental":{"udp_nfqueue":{"enabled":true}}}"#,
-            &mut legacy_diags,
-        )
-        .expect("legacy udp_nfqueue parses");
-        assert!(legacy_on.global.nfqueue_enable);
         assert!(
-            !legacy_diags.is_empty(),
-            "legacy udp_nfqueue must emit a warning"
+            Config::from_json_str(r#"{"experimental":{"udp_nfqueue":{"enabled":true}}}"#).is_err(),
+            "removed legacy experimental.udp_nfqueue must be rejected"
         );
-
-        let canonical_wins = Config::from_json_str(
-            r#"{"global":{"nfqueue_enable":false},"experimental":{"udp_nfqueue":{"enabled":true}}}"#,
-        )
-        .expect("canonical + legacy parses");
-        assert!(!canonical_wins.global.nfqueue_enable);
     }
 }

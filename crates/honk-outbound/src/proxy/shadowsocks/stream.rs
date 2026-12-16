@@ -252,6 +252,7 @@ impl<T: SsTransport> SsStream<T> {
         }
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     fn fail_read(&mut self, has_progress: bool, err: io::Error) -> Poll<io::Result<()>> {
         self.recv_failed = true;
         if has_progress {

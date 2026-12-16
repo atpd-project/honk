@@ -13,6 +13,7 @@ pub(crate) struct SocketDialOptions {
     pub(crate) bind_interface: Option<String>,
     pub(crate) bind_addr_v4: Option<Ipv4Addr>,
     pub(crate) bind_addr_v6: Option<Ipv6Addr>,
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
     pub(crate) tcp_fast_open: bool,
     pub(crate) tcp_multi_path: bool,
     pub(crate) udp_fragment: Option<bool>,

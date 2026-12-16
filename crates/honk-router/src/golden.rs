@@ -1,11 +1,11 @@
-pub(crate) mod parsed;
+pub mod parsed;
 
 use super::{ConnectionInfo, Router, geo::GeoSourceSet};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_ebpf_common::RoutingDecision;
 use serde_json::{Value, json};
 
-pub(crate) struct GoldenCase {
+pub struct GoldenCase {
     pub label: String,
     pub connection: ConnectionInfo,
     pub decision: RoutingDecision,
@@ -13,7 +13,7 @@ pub(crate) struct GoldenCase {
     pub generic_port_punt: bool,
 }
 
-pub(crate) fn connection() -> ConnectionInfo {
+pub fn connection() -> ConnectionInfo {
     ConnectionInfo {
         domain: None,
         dst_ip: "192.0.2.9".parse().unwrap(),
@@ -30,7 +30,7 @@ pub(crate) fn connection() -> ConnectionInfo {
 }
 
 /// The effective Clash mode list of these fixtures: ids 3 and 4 are custom.
-pub(crate) fn modes() -> Vec<String> {
+pub fn modes() -> Vec<String> {
     ["Rule", "Global", "Direct", "Work", "Home"]
         .map(String::from)
         .to_vec()
@@ -59,7 +59,7 @@ fn expected(id: Option<usize>, outbound: u32, mark: u32, must: bool) -> RoutingD
 }
 
 /// Hand-authored hit/miss facts, independent of both evaluators and compiler lowering.
-pub(crate) fn fixtures() -> (Router, Vec<GoldenCase>) {
+pub fn fixtures() -> (Router, Vec<GoldenCase>) {
     let mut fields = vec![
         (
             "domain",

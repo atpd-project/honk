@@ -47,7 +47,7 @@ pub struct IpMatcher {
 }
 
 impl IpMatcher {
-    pub(crate) fn new(nets: Vec<IpNet>) -> Self {
+    pub fn new(nets: Vec<IpNet>) -> Self {
         let trie = Arc::new(BinaryLpmTrie::from_nets(&nets));
         Self { nets, trie }
     }
@@ -60,7 +60,7 @@ impl IpMatcher {
         self.trie.matches(ip)
     }
 
-    pub(crate) fn trie(&self) -> &Arc<BinaryLpmTrie> {
+    pub fn trie(&self) -> &Arc<BinaryLpmTrie> {
         &self.trie
     }
 }
@@ -68,7 +68,7 @@ impl IpMatcher {
 /// Hands out one matcher per exact ordered network list. Equal lists build
 /// identical tries, so any holder's matcher is interchangeable.
 #[derive(Default)]
-pub(crate) struct SharedMatchers {
+pub struct SharedMatchers {
     hasher: std::hash::RandomState,
     /// Buckets by list hash: the interned lists stay in their matchers.
     ip: std::collections::HashMap<u64, Vec<Arc<IpMatcher>>>,
@@ -78,7 +78,7 @@ pub(crate) struct SharedMatchers {
 }
 
 impl SharedMatchers {
-    pub(crate) fn ip(&mut self, nets: Vec<IpNet>) -> Arc<IpMatcher> {
+    pub fn ip(&mut self, nets: Vec<IpNet>) -> Arc<IpMatcher> {
         let known = self
             .ip
             .entry(self.hasher.hash_one(nets.as_slice()))
@@ -92,7 +92,7 @@ impl SharedMatchers {
     }
 
     /// One matcher per selector (a category plus its attribute filter).
-    pub(crate) fn geosite<'a: 'b, 'b>(
+    pub fn geosite<'a: 'b, 'b>(
         &mut self,
         code: &str,
         expand: impl FnOnce() -> Vec<&'b GeositeDomain<'a>>,
@@ -103,18 +103,18 @@ impl SharedMatchers {
         Arc::clone(matcher.or_insert_with(|| Arc::new(GeositeMatcher::build(expand()))))
     }
 
-    pub(crate) fn has_geosite(&self, code: &str) -> bool {
+    pub fn has_geosite(&self, code: &str) -> bool {
         self.geosite
             .contains_key(&super::geo::normalize_geosite_selector(code))
     }
 
     /// DNS answer matching needs only the trie; the nets stay in this build-local registry.
-    pub(crate) fn trie(&mut self, nets: Vec<IpNet>) -> Arc<BinaryLpmTrie> {
+    pub fn trie(&mut self, nets: Vec<IpNet>) -> Arc<BinaryLpmTrie> {
         Arc::clone(self.ip(nets).trie())
     }
 
     /// Offers live matchers so a rebuild keeps them for unchanged network lists.
-    pub(crate) fn offer<'a>(&mut self, matchers: impl IntoIterator<Item = &'a Arc<IpMatcher>>) {
+    pub fn offer<'a>(&mut self, matchers: impl IntoIterator<Item = &'a Arc<IpMatcher>>) {
         for matcher in matchers {
             let known = self
                 .ip

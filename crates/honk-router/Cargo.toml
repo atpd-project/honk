@@ -1,0 +1,32 @@
+[package]
+name = "honk-router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "honk_router"
+path = "src/lib.rs"
+
+[dependencies]
+aho-corasick.workspace = true
+anyhow.workspace = true
+honk-config.workspace = true
+honk-ebpf-common.workspace = true
+honk-outbound.workspace = true
+ipnet.workspace = true
+regex.workspace = true
+serde_json = { workspace = true, optional = true }
+sha2.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+ebpf = []
+native-api = []
+test-support = ["dep:serde_json"]

@@ -4,18 +4,18 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::io::Read as _;
 
-pub(crate) fn normalize_geosite_selector(code: &str) -> String {
+pub fn normalize_geosite_selector(code: &str) -> String {
     code.trim().to_lowercase()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct GeoRequirements {
+pub struct GeoRequirements {
     geosite_codes: std::collections::HashSet<String>,
     geoip_codes: std::collections::HashSet<String>,
 }
 
 impl GeoRequirements {
-    pub(crate) fn for_traffic(rules: &[RoutingRule]) -> Self {
+    pub fn for_traffic(rules: &[RoutingRule]) -> Self {
         let mut requirements = Self::default();
         for rule in rules {
             for code in rule
@@ -38,14 +38,14 @@ impl GeoRequirements {
         requirements
     }
 
-    pub(crate) fn add_geosite(&mut self, code: &str) {
+    pub fn add_geosite(&mut self, code: &str) {
         let code = normalize_geosite_selector(code);
         if !code.is_empty() {
             self.geosite_codes.insert(code);
         }
     }
 
-    pub(crate) fn add_geoip(&mut self, code: &str) {
+    pub fn add_geoip(&mut self, code: &str) {
         let code = code.trim().to_lowercase();
         if !code.is_empty() && code != "private" {
             self.geoip_codes.insert(code);
@@ -54,7 +54,7 @@ impl GeoRequirements {
 
     /// The sorted category names `kind` must contain, without attribute selectors.
     #[cfg(feature = "native-api")]
-    pub(crate) fn codes(&self, kind: &str) -> Vec<String> {
+    pub fn codes(&self, kind: &str) -> Vec<String> {
         let mut codes: Vec<String> = match kind {
             "geosite" => self
                 .geosite_codes
@@ -69,7 +69,7 @@ impl GeoRequirements {
         codes
     }
 
-    pub(crate) fn union(&self, other: &Self) -> Self {
+    pub fn union(&self, other: &Self) -> Self {
         let mut union = self.clone();
         union
             .geosite_codes
@@ -78,7 +78,7 @@ impl GeoRequirements {
         union
     }
 
-    pub(crate) fn without_geosite(&self, drop_if: impl Fn(&str) -> bool) -> Self {
+    pub fn without_geosite(&self, drop_if: impl Fn(&str) -> bool) -> Self {
         Self {
             geosite_codes: self
                 .geosite_codes
@@ -93,12 +93,12 @@ impl GeoRequirements {
 
 #[cfg(feature = "native-api")]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GeoAssetSnapshot {
-    pub(crate) kind: &'static str,
-    pub(crate) path: Option<std::path::PathBuf>,
-    pub(crate) sha256: String,
-    pub(crate) size_bytes: u64,
-    pub(crate) modified_at: Option<std::time::SystemTime>,
+pub struct GeoAssetSnapshot {
+    pub kind: &'static str,
+    pub path: Option<std::path::PathBuf>,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub modified_at: Option<std::time::SystemTime>,
 }
 
 #[derive(Clone)]
@@ -115,8 +115,8 @@ enum GeoSource {
 }
 
 impl GeoSource {
-    #[cfg(test)]
-    fn present(bytes: Vec<u8>) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn present(bytes: Vec<u8>) -> Self {
         Self::captured(bytes.into())
     }
 
@@ -187,7 +187,7 @@ impl GeoSource {
 }
 
 #[derive(Clone)]
-pub(crate) struct GeoSourceSet {
+pub struct GeoSourceSet {
     geosite: GeoSource,
     geoip: GeoSource,
     fingerprint: [u8; 32],
@@ -203,14 +203,14 @@ impl std::fmt::Debug for GeoSourceSet {
 }
 
 impl GeoSourceSet {
-    pub(crate) fn load(requirements: &GeoRequirements) -> Self {
+    pub fn load(requirements: &GeoRequirements) -> Self {
         let geosite = capture_source(!requirements.geosite_codes.is_empty(), "geosite.dat");
         let geoip = capture_source(!requirements.geoip_codes.is_empty(), "geoip.dat");
         Self::from_sources(geosite, geoip)
     }
 
-    #[cfg(all(feature = "native-api", test))]
-    pub(crate) fn load_captured(
+    #[cfg(all(feature = "native-api", any(test, feature = "test-support")))]
+    pub fn load_captured(
         requirements: &GeoRequirements,
         data_dir: &std::path::Path,
         mut read: impl FnMut(&std::path::Path) -> std::io::Result<Arc<[u8]>>,
@@ -221,7 +221,7 @@ impl GeoSourceSet {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn capture_for_admission(
+    pub fn capture_for_admission(
         requirements: &GeoRequirements,
         data_dir: &std::path::Path,
         mut read: impl FnMut(&'static str, &std::path::Path) -> std::io::Result<Arc<[u8]>>,
@@ -245,7 +245,7 @@ impl GeoSourceSet {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn from_assets(
+    pub fn from_assets(
         requirements: &GeoRequirements,
         assets: Vec<(GeoAssetSnapshot, Arc<[u8]>)>,
     ) -> std::io::Result<Self> {
@@ -306,7 +306,7 @@ impl GeoSourceSet {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn validate(&self, requirements: &GeoRequirements) -> std::io::Result<()> {
+    pub fn validate(&self, requirements: &GeoRequirements) -> std::io::Result<()> {
         let invalid = |_| std::io::Error::from(std::io::ErrorKind::InvalidData);
         if !requirements.geosite_codes.is_empty() {
             let bytes = self.geosite.bytes().ok_or(std::io::ErrorKind::NotFound)?;
@@ -320,7 +320,7 @@ impl GeoSourceSet {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn snapshots(&self, requirements: &GeoRequirements) -> Vec<GeoAssetSnapshot> {
+    pub fn snapshots(&self, requirements: &GeoRequirements) -> Vec<GeoAssetSnapshot> {
         [
             (
                 !requirements.geosite_codes.is_empty(),
@@ -335,7 +335,7 @@ impl GeoSourceSet {
         .collect()
     }
 
-    pub(crate) fn probe_union(first: &GeoRequirements, second: &GeoRequirements) -> Self {
+    pub fn probe_union(first: &GeoRequirements, second: &GeoRequirements) -> Self {
         let geosite = probe_source_digest(
             !first.geosite_codes.is_empty() || !second.geosite_codes.is_empty(),
             find_geosite_dat,
@@ -361,16 +361,16 @@ impl GeoSourceSet {
         }
     }
 
-    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+    pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_bytes(geosite: Vec<u8>, geoip: Vec<u8>) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_bytes(geosite: Vec<u8>, geoip: Vec<u8>) -> Self {
         Self::from_sources(GeoSource::present(geosite), GeoSource::present(geoip))
     }
 
-    pub(crate) fn fingerprint_for(&self, requirements: &GeoRequirements) -> [u8; 32] {
+    pub fn fingerprint_for(&self, requirements: &GeoRequirements) -> [u8; 32] {
         fingerprint_sources(
             &self.geosite,
             !requirements.geosite_codes.is_empty(),
@@ -401,21 +401,26 @@ fn capture_source(required: bool, name: &str) -> GeoSource {
 }
 
 fn capture_file(path: &std::path::Path) -> std::io::Result<GeoSource> {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt as _;
+
     let mut file = std::fs::File::open(path)?;
     let before = file.metadata().ok();
     let bytes = read_shared(&mut file, before.as_ref().map_or(0, |meta| meta.len()))?;
     let modified_at = before
         .zip(file.metadata().ok())
         .and_then(|(before, after)| {
-            (before.is_file()
+            let base_same = before.is_file()
                 && before.len() == bytes.len() as u64
                 && before.len() == after.len()
-                && before.modified().ok() == after.modified().ok()
+                && before.modified().ok() == after.modified().ok();
+            #[cfg(unix)]
+            let unchanged = base_same
                 && before.ctime() == after.ctime()
-                && before.ctime_nsec() == after.ctime_nsec())
-            .then(|| after.modified().ok())
-            .flatten()
+                && before.ctime_nsec() == after.ctime_nsec();
+            #[cfg(not(unix))]
+            let unchanged = base_same;
+            unchanged.then(|| after.modified().ok()).flatten()
         });
     Ok(GeoSource::captured(bytes).with_metadata(Some(std::path::absolute(path)?), modified_at))
 }
@@ -499,7 +504,7 @@ fn update_source_fingerprint(hash: &mut Sha256, domain: &[u8], source: &GeoSourc
 /// full CPU core for >10 seconds at startup. The databases are now parsed
 /// once into a per-code index, and only codes actually referenced by the
 /// configuration have their regexes compiled / CIDRs decoded.
-pub(crate) struct GeoAssets<'a> {
+pub struct GeoAssets<'a> {
     geosite: Option<std::collections::HashMap<String, IndexedGeosite<'a>>>,
     geoip: Option<std::collections::HashMap<String, Vec<ipnet::IpNet>>>,
 }
@@ -524,7 +529,7 @@ fn split_geosite_code(code: &str) -> (String, Option<String>) {
 }
 
 impl<'a> GeoAssets<'a> {
-    pub(crate) fn from_sources(requirements: &GeoRequirements, sources: &'a GeoSourceSet) -> Self {
+    pub fn from_sources(requirements: &GeoRequirements, sources: &'a GeoSourceSet) -> Self {
         let geosite = (!requirements.geosite_codes.is_empty())
             .then(|| load_geosite_index(&sources.geosite, &requirements.geosite_codes))
             .flatten();
@@ -537,7 +542,7 @@ impl<'a> GeoAssets<'a> {
     /// Expand geosite codes into the entries of the shared per-code index. A
     /// `category@attr` code filters the category down to entries carrying
     /// that attribute key (dae semantics: key presence, case-insensitive).
-    pub(crate) fn geosite_domains(&self, codes: &[String]) -> Vec<&GeositeDomain<'a>> {
+    pub fn geosite_domains(&self, codes: &[String]) -> Vec<&GeositeDomain<'a>> {
         let mut out = Vec::new();
         if codes.is_empty() {
             return out;
@@ -593,7 +598,7 @@ impl<'a> GeoAssets<'a> {
 
     /// Expand geoip codes into CIDR nets. `private` is built in and never
     /// touches geoip.dat; other codes come from the shared index.
-    pub(crate) fn geoip_nets(&self, codes: &[String]) -> Vec<ipnet::IpNet> {
+    pub fn geoip_nets(&self, codes: &[String]) -> Vec<ipnet::IpNet> {
         let mut nets = Vec::new();
         for code in codes {
             let code = code.trim();
@@ -1473,7 +1478,13 @@ mod scan_tests {
         let asset = &router.geo_assets()[0];
         assert_eq!(asset.kind, "geosite");
         assert_eq!(asset.path, Some(std::path::absolute(&path).unwrap()));
-        assert_eq!(asset.sha256, crate::configuration::digest(&bytes));
+        assert_eq!(
+            asset.sha256,
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
         assert_eq!(asset.size_bytes, bytes.len() as u64);
         assert_eq!(asset.modified_at, Some(modified_at));
         let connection = |domain: &str| ConnectionInfo {
@@ -1565,13 +1576,38 @@ mod scan_tests {
         );
     }
 
+    fn run_exact_in_child(env: &str, name: &str) -> bool {
+        if std::env::var(env).as_deref() == Ok(name) {
+            return false;
+        }
+        let executable = std::env::current_exe().unwrap();
+        let listed = std::process::Command::new(&executable)
+            .args(["--exact", name, "--list", "--format", "terse"])
+            .output()
+            .unwrap();
+        assert!(listed.status.success());
+        assert_eq!(
+            String::from_utf8(listed.stdout).unwrap().trim(),
+            format!("{name}: test")
+        );
+        assert!(
+            std::process::Command::new(executable)
+                .args(["--exact", name, "--test-threads=1", "--nocapture"])
+                .env(env, name)
+                .status()
+                .unwrap()
+                .success()
+        );
+        true
+    }
+
     #[test]
     fn missing_geo_asset_warns_only_when_required() {
         // Callsite interest is process-global; a parallel test without a default
         // Dispatch can cache NoSubscriber's interest while this one captures.
-        if crate::test_support::run_exact_in_child(
+        if run_exact_in_child(
             "HONK_GEO_WARN_CHILD",
-            "routing::geo::scan_tests::missing_geo_asset_warns_only_when_required",
+            "geo::scan_tests::missing_geo_asset_warns_only_when_required",
         ) {
             return;
         }
@@ -2010,44 +2046,6 @@ mod scan_tests {
         assert_eq!(
             router.route(&connection("allowed.example", "1.2.3.4")),
             "direct"
-        );
-
-        let mut dns = honk_config::dns::DnsConfig::default();
-        dns.routing.request.rules = vec![honk_config::dns::DnsRequestRule {
-            conditions: vec![honk_config::dns::DnsCond::Qname {
-                not: false,
-                matchers: vec![honk_config::dns::DnsDomainMatcher::Geosite(
-                    "blocked".into(),
-                )],
-            }],
-            action: honk_config::dns::DnsRequestAction::Reject,
-        }];
-        dns.routing.response.rules = vec![honk_config::dns::DnsResponseRule {
-            conditions: vec![honk_config::dns::DnsCond::Ip {
-                not: false,
-                cidrs: Vec::new(),
-                geoip: vec!["test".into()],
-            }],
-            action: honk_config::dns::DnsResponseAction::Reject,
-        }];
-        let dns_router = crate::dns::routing::DnsRouter::new_with_geo_sources(
-            &dns,
-            &crate::routing::builtin_clash_modes(),
-            &sources,
-        )
-        .unwrap();
-        assert_eq!(
-            dns_router.select_request("blocked.example", 1),
-            crate::dns::routing::DnsRequestDecision::Reject
-        );
-        assert_eq!(
-            dns_router.select_response(
-                "allowed.example",
-                1,
-                &["1.2.3.4".parse().unwrap()],
-                "default"
-            ),
-            crate::dns::routing::DnsResponseDecision::Reject
         );
     }
 

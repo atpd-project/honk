@@ -3,7 +3,7 @@ use std::net::IpAddr;
 
 impl Router {
     /// Confirms unconditional direct(must) coverage, not listener or firewall reachability.
-    pub(crate) fn confirms_lan_self_protection(&self, address: IpAddr) -> bool {
+    pub fn confirms_lan_self_protection(&self, address: IpAddr) -> bool {
         ["tcp", "udp"].into_iter().all(|protocol| {
             'rules: for route in self.compiled_routes() {
                 if route.conditions.is_empty() {

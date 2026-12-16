@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// A decoded geosite entry, borrowing its text from the asset when it is
 /// valid UTF-8.
 #[derive(Debug, Clone)]
-pub(crate) enum GeositeDomain<'a> {
+pub enum GeositeDomain<'a> {
     Full(Cow<'a, str>),
     Domain(Cow<'a, str>),
     Keyword(Cow<'a, str>),
@@ -22,13 +22,13 @@ pub(crate) enum GeositeDomain<'a> {
 /// Packs all unique domains into two heap allocations (`bytes` + `ends`) rather
 /// than one heap-allocated `String` and hash slot per domain.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CompactDomainSet {
+pub struct CompactDomainSet {
     bytes: Box<[u8]>,
     ends: Box<[u32]>,
 }
 
 impl CompactDomainSet {
-    pub(crate) fn from_vec<S: AsRef<str> + Ord>(mut items: Vec<S>) -> Self {
+    pub fn from_vec<S: AsRef<str> + Ord>(mut items: Vec<S>) -> Self {
         if items.is_empty() {
             return Self::default();
         }
@@ -51,11 +51,11 @@ impl CompactDomainSet {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.ends.is_empty()
     }
 
-    pub(crate) fn contains(&self, domain: &str) -> bool {
+    pub fn contains(&self, domain: &str) -> bool {
         let needle = domain.as_bytes();
         let mut lo = 0usize;
         let mut hi = self.ends.len();
@@ -77,7 +77,7 @@ impl CompactDomainSet {
     }
 
     /// Dot-boundary suffix walk: check the host itself, then each parent label.
-    pub(crate) fn contains_dot_suffix(&self, domain: &str) -> bool {
+    pub fn contains_dot_suffix(&self, domain: &str) -> bool {
         if self.is_empty() {
             return false;
         }
@@ -98,13 +98,13 @@ impl CompactDomainSet {
 /// Many regex predicates combined into one `RegexSet` automaton so per-pattern
 /// engine and thread-cache overhead is paid once instead of per entry.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CompiledRegexSet {
+pub struct CompiledRegexSet {
     set: Option<regex::RegexSet>,
     overflow: Box<[Regex]>,
 }
 
 impl CompiledRegexSet {
-    pub(crate) fn build<'a>(patterns: impl IntoIterator<Item = &'a str>) -> anyhow::Result<Self> {
+    pub fn build<'a>(patterns: impl IntoIterator<Item = &'a str>) -> anyhow::Result<Self> {
         let collected: Vec<&'a str> = patterns.into_iter().collect();
         if collected.is_empty() {
             return Ok(Self::default());
@@ -148,7 +148,7 @@ impl CompiledRegexSet {
         Self::build(valid).unwrap_or_default()
     }
 
-    pub(crate) fn is_match_bounded<const BOUNDED: bool>(
+    pub fn is_match_bounded<const BOUNDED: bool>(
         &self,
         domain: &str,
         deadline: Option<std::time::Instant>,
@@ -160,7 +160,7 @@ impl CompiledRegexSet {
             || bounded_any::<BOUNDED, _>(&self.overflow, deadline, |re| re.is_match(domain))
     }
 
-    pub(crate) fn is_match(&self, domain: &str) -> bool {
+    pub fn is_match(&self, domain: &str) -> bool {
         self.is_match_bounded::<false>(domain, None)
     }
 }
@@ -173,7 +173,7 @@ impl CompiledRegexSet {
 /// case-sensitive substring match, and `Regex` runs against the original
 /// (non-lowercased) domain.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct GeositeMatcher {
+pub struct GeositeMatcher {
     /// Exact host names, stored lowercased.
     full: CompactDomainSet,
     /// Dot-boundary suffixes, stored lowercased.
@@ -185,9 +185,7 @@ pub(crate) struct GeositeMatcher {
 }
 
 impl GeositeMatcher {
-    pub(crate) fn build<'a: 'b, 'b>(
-        domains: impl IntoIterator<Item = &'b GeositeDomain<'a>>,
-    ) -> Self {
+    pub fn build<'a: 'b, 'b>(domains: impl IntoIterator<Item = &'b GeositeDomain<'a>>) -> Self {
         let mut full = Vec::new();
         let mut suffix = Vec::new();
         let mut keywords: Vec<&str> = Vec::new();
@@ -211,7 +209,7 @@ impl GeositeMatcher {
         }
     }
 
-    pub(crate) fn matches(&self, domain: &str) -> bool {
+    pub fn matches(&self, domain: &str) -> bool {
         self.matches_bounded::<false>(domain, &lowercase(domain), None)
     }
 

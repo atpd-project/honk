@@ -39,7 +39,11 @@ pub(crate) mod observe;
 pub(crate) use honk_platform as platform;
 pub mod pool;
 pub mod relay;
-pub mod routing;
+pub use honk_router as routing;
+#[cfg(test)]
+mod routing_memory_tests;
+#[cfg(test)]
+mod routing_tests;
 pub mod sniffing;
 pub mod state;
 pub mod stats;

@@ -47,33 +47,33 @@ mkdir -p \
   "$stage/DEBIAN" \
   "$stage/usr/bin" \
   "$stage/usr/lib/systemd/system" \
-  "$stage/etc/honk" \
-  "$stage/usr/share/doc/honk-server"
+  "$stage/etc/honk-box" \
+  "$stage/usr/share/doc/honk-box-server"
 
-install -m 0755 "$honk_bin" "$stage/usr/bin/honk"
+install -m 0755 "$honk_bin" "$stage/usr/bin/honk-box"
 install -m 0755 "$tool_bin" "$stage/usr/bin/honk-tool"
-install -m 0644 "$repo_root/install/honk-server.service" "$stage/usr/lib/systemd/system/honk-server.service"
-install -m 0644 "$repo_root/config.min.dae" "$stage/etc/honk/server.dae"
-install -m 0644 "$repo_root/README.md" "$stage/usr/share/doc/honk-server/README.md"
-install -m 0644 "$repo_root/README.zh.md" "$stage/usr/share/doc/honk-server/README.zh.md"
+install -m 0644 "$repo_root/install/honk-server.service" "$stage/usr/lib/systemd/system/honk-box-server.service"
+install -m 0644 "$repo_root/config.min.json" "$stage/etc/honk-box/server.json"
+install -m 0644 "$repo_root/README.md" "$stage/usr/share/doc/honk-box-server/README.md"
+install -m 0644 "$repo_root/README.zh.md" "$stage/usr/share/doc/honk-box-server/README.zh.md"
 
-cat > "$stage/usr/share/doc/honk-server/copyright" <<'EOF'
+cat > "$stage/usr/share/doc/honk-box-server/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: honk-server
+Upstream-Name: honk-box-server
 Source: https://github.com/atpd-project/honk
 
 Files: *
-Copyright: 2026 glassyiris <honk@catmint.cc> and honk contributors
+Copyright: 2026 glassyiris <honk@catmint.cc> and honk-box contributors
 License: GPL-3.0-only
  On Debian systems, the full text of the GNU General Public License
  version 3 is in /usr/share/common-licenses/GPL-3.
 EOF
-chmod 0644 "$stage/usr/share/doc/honk-server/copyright"
+chmod 0644 "$stage/usr/share/doc/honk-box-server/copyright"
 
 installed_kb=$(du -sk "$stage" | awk '{print $1}')
 
 cat > "$stage/DEBIAN/control" <<EOF
-Package: honk-server
+Package: honk-box-server
 Version: ${deb_version}-1
 Section: net
 Priority: optional
@@ -81,14 +81,14 @@ Architecture: ${deb_arch}
 Installed-Size: ${installed_kb}
 Maintainer: atpd-project <https://github.com/atpd-project/honk>
 Homepage: https://github.com/atpd-project/honk
-Description: High-performance standalone honk proxy server
- Static musl userspace server binary (honk) and diagnostic toolbox (honk-tool)
+Description: High-performance standalone honk-box proxy server
+ Static musl userspace server binary (honk-box) and diagnostic toolbox (honk-tool)
  built with the release-perf profile for Linux amd64 and arm64 hosts.
 EOF
 chmod 0644 "$stage/DEBIAN/control"
 
 cat > "$stage/DEBIAN/conffiles" <<'EOF'
-/etc/honk/server.dae
+/etc/honk-box/server.json
 EOF
 chmod 0644 "$stage/DEBIAN/conffiles"
 
@@ -97,7 +97,7 @@ cat > "$stage/DEBIAN/postinst" <<'EOF'
 set -e
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
-    systemctl try-restart honk-server.service || true
+    systemctl try-restart honk-box-server.service || true
 fi
 EOF
 chmod 0755 "$stage/DEBIAN/postinst"
@@ -109,7 +109,7 @@ case "$1" in
     upgrade|failed-upgrade|deconfigure) exit 0 ;;
 esac
 if [ -d /run/systemd/system ]; then
-    systemctl --no-reload disable --now honk-server.service || true
+    systemctl --no-reload disable --now honk-box-server.service || true
 fi
 EOF
 chmod 0755 "$stage/DEBIAN/prerm"

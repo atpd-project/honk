@@ -1,8 +1,8 @@
 <div align="center">
 
-# honk
+# honk-box
 
-**An experimental transparent-proxy engine for Linux, written in Rust.**
+**A high-performance universal proxy platform (Linux eBPF, Windows Wintun, Android), written in Rust.**
 
 **[Documentation](https://daeuniverse.org/honk/)** / **[Web UI demo](https://demo.daeuniverse.org/)** / **[Releases](https://github.com/daeuniverse/honk/releases)**
 
@@ -14,7 +14,7 @@ English / [简体中文](README.zh.md)
 
 > **Early alpha, not recommended for production.** Expect breaking changes, incomplete features, and limited real-world validation.
 
-honk follows the design of dae's eBPF datapath and configuration syntax, and of sing-box's outbound groups and Clash API. It is an independent implementation, not a port of either project.
+`honk-box` (internal Rust crates `honk-*`) combines dae-inspired TC eBPF transparent proxying on Linux/Android, a high-performance userspace TUN/netstack (`honk-tun` + `honk-netstack`) on Linux and Windows, and `sing-box`-aligned JSON configuration, outbound groups, and Clash/Native APIs. It is an independent implementation, not a port of either project.
 
 ## Capabilities
 

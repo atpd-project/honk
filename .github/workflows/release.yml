@@ -84,32 +84,32 @@ jobs:
           set -euo pipefail
           ls -lh
           sha256sum \
-            honk-server-linux-x86_64-musl.tar.gz \
-            honk-server-linux-aarch64-musl.tar.gz \
-            honk-server-linux-x86_64.deb \
-            honk-server-linux-aarch64.deb \
-            honk-linux-x86_64-musl.tar.gz \
-            honk-linux-aarch64-musl.tar.gz \
-            honk-windows-x86_64.zip \
-            honk-android-arm64.tar.gz > SHA256SUMS
+            honk-box-server-linux-x86_64-musl.tar.gz \
+            honk-box-server-linux-aarch64-musl.tar.gz \
+            honk-box-server-linux-x86_64.deb \
+            honk-box-server-linux-aarch64.deb \
+            honk-box-linux-x86_64-musl.tar.gz \
+            honk-box-linux-aarch64-musl.tar.gz \
+            honk-box-windows-x86_64.zip \
+            honk-box-android-arm64.tar.gz > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
-          for tgz in honk-server-linux-x86_64-musl.tar.gz honk-server-linux-aarch64-musl.tar.gz honk-linux-x86_64-musl.tar.gz honk-linux-aarch64-musl.tar.gz honk-android-arm64.tar.gz; do
+          for tgz in honk-box-server-linux-x86_64-musl.tar.gz honk-box-server-linux-aarch64-musl.tar.gz honk-box-linux-x86_64-musl.tar.gz honk-box-linux-aarch64-musl.tar.gz honk-box-android-arm64.tar.gz; do
             tar -tzf "$tgz" > /dev/null
           done
-          unzip -t honk-windows-x86_64.zip > /dev/null
-          for deb in honk-server-linux-x86_64.deb honk-server-linux-aarch64.deb; do
+          unzip -t honk-box-windows-x86_64.zip > /dev/null
+          for deb in honk-box-server-linux-x86_64.deb honk-box-server-linux-aarch64.deb; do
             dpkg-deb --info "$deb"
             deb_contents=$(dpkg-deb --contents "$deb")
-            grep -q './usr/bin/honk' <<<"$deb_contents"
-            grep -q './usr/lib/systemd/system/honk-server.service' <<<"$deb_contents"
+            grep -q './usr/bin/honk-box' <<<"$deb_contents"
+            grep -q './usr/lib/systemd/system/honk-box-server.service' <<<"$deb_contents"
           done
           # Verify Linux musl binaries are 100% static (zero INTERP / NEEDED).
           mkdir -p /tmp/verify-musl
-          for tgz in honk-server-linux-x86_64-musl.tar.gz honk-server-linux-aarch64-musl.tar.gz honk-linux-x86_64-musl.tar.gz honk-linux-aarch64-musl.tar.gz; do
+          for tgz in honk-box-server-linux-x86_64-musl.tar.gz honk-box-server-linux-aarch64-musl.tar.gz honk-box-linux-x86_64-musl.tar.gz honk-box-linux-aarch64-musl.tar.gz; do
             rm -rf /tmp/verify-musl/*
             tar -xzf "$tgz" -C /tmp/verify-musl
-            bin=$(find /tmp/verify-musl -maxdepth 2 -type f \( -name honk -o -name honk-core \) | head -n1)
+            bin=$(find /tmp/verify-musl -maxdepth 2 -type f -name honk-box | head -n1)
             test -n "$bin"
             phdrs=$(readelf -l "$bin")
             dyn=$(readelf -d "$bin" 2>/dev/null || true)
@@ -135,13 +135,13 @@ jobs:
           body_path: release-dist/release-body.md
           generate_release_notes: false
           files: |
-            release-dist/honk-server-linux-x86_64-musl.tar.gz
-            release-dist/honk-server-linux-aarch64-musl.tar.gz
-            release-dist/honk-server-linux-x86_64.deb
-            release-dist/honk-server-linux-aarch64.deb
-            release-dist/honk-linux-x86_64-musl.tar.gz
-            release-dist/honk-linux-aarch64-musl.tar.gz
-            release-dist/honk-windows-x86_64.zip
-            release-dist/honk-android-arm64.tar.gz
+            release-dist/honk-box-server-linux-x86_64-musl.tar.gz
+            release-dist/honk-box-server-linux-aarch64-musl.tar.gz
+            release-dist/honk-box-server-linux-x86_64.deb
+            release-dist/honk-box-server-linux-aarch64.deb
+            release-dist/honk-box-linux-x86_64-musl.tar.gz
+            release-dist/honk-box-linux-aarch64-musl.tar.gz
+            release-dist/honk-box-windows-x86_64.zip
+            release-dist/honk-box-android-arm64.tar.gz
             release-dist/SHA256SUMS
           fail_on_unmatched_files: true

@@ -240,7 +240,6 @@ pub(crate) async fn fetch_remote_rule_set_routed(
         None
     };
 
-    let detour = Detour::parse(&rs.download_detour);
     let mut score_continuation = None;
 
     for hop in 0..=MAX_REDIRECTS {
@@ -261,7 +260,7 @@ pub(crate) async fn fetch_remote_rule_set_routed(
         };
         let (reply, _group, via) = outbounds
             .fetch(
-                detour,
+                Detour::parse(&rs.download_detour),
                 "route.rule_set.download_detour",
                 "rule_set",
                 &request,

@@ -138,7 +138,7 @@ pub struct FlowMeta {
     pub dst: Address,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct UdpFlow<'a> {
     pub inbound: &'a InboundInfo,
     pub src: SocketAddr,

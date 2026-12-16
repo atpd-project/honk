@@ -260,18 +260,6 @@ pub fn runtime_workers() -> Option<usize> {
         .map(|runtime| runtime.metrics().num_workers())
 }
 
-/// hyper's HTTP/2 connections start a task per request body through their executor.
-#[cfg(feature = "hyper")]
-impl<F> hyper::rt::Executor<F> for Tasks
-where
-    F: Future + Send + 'static,
-    F::Output: Send + 'static,
-{
-    fn execute(&self, future: F) {
-        self.spawn(future.map(drop));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

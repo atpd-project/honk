@@ -19,9 +19,7 @@ use honk_config::types::NodeProtocol;
 use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
 use honk_outbound::alive::{IpVersion, ProbeDomain};
 use honk_outbound::group::GroupManager;
-use honk_outbound::proxy::{
-    AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport,
-};
+use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::{ConnectionInfo, Router};
 use tokio::net::{TcpStream, UdpSocket};
@@ -381,7 +379,14 @@ mod tests {
             RouteDecision::Node(n) if n.name == "proxy_a"
         ));
         assert!(matches!(
-            router.decide(None, Some("10.1.2.3".parse().unwrap()), 80, src, "tcp", None),
+            router.decide(
+                None,
+                Some("10.1.2.3".parse().unwrap()),
+                80,
+                src,
+                "tcp",
+                None
+            ),
             RouteDecision::Direct
         ));
     }

@@ -79,6 +79,8 @@ pub mod subscription;
 mod sysctl;
 #[cfg(all(unix, feature = "tailscale"))]
 pub mod tailscale;
+#[cfg(feature = "userspace")]
+pub mod userspace;
 
 #[cfg(not(unix))]
 pub use honk_outbound::proxy;

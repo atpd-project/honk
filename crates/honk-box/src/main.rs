@@ -1,7 +1,7 @@
 //! Unified `honk-box` cross-platform CLI entrypoint:
 //! - On Unix with `--features core`: runs the full `honk-core` eBPF/DNS/API gateway.
-//! - Otherwise (Windows client-only or Linux standalone userspace server): runs the
-//!   lightweight standalone client/server/endpoint/Wintun runner.
+//! - Otherwise (Windows client-only or Linux userspace server): runs the
+//!   unified `honk-core::userspace::UserspaceRouter` + inbound/endpoint/Wintun runner.
 
 mod cli;
 #[cfg(all(unix, feature = "core"))]
@@ -28,29 +28,18 @@ fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(not(all(unix, feature = "core")))]
-mod standalone {
+mod userspace_entry {
     use std::io;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::net::Ipv4Addr;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
 
     use anyhow::Context as _;
-    use async_trait::async_trait;
     use clap::Parser;
-    use honk_box::{
-        FlowMeta, RouteDecision, StandaloneRuleEngine, WintunBridge, WintunConfig,
-        collect_bypass_server_ips, lookup_process_name,
-    };
-    use honk_config::Config;
-    use honk_config::types::NodeProtocol;
+    use honk_box::{WintunBridge, WintunConfig, collect_bypass_server_ips, lookup_process_name};
+    use honk_core::userspace::UserspaceRouter;
     use honk_endpoint::EndpointServer;
-    use honk_inbound::{InboundMeta, InboundRouter, InboundServer, TargetAddr};
-    use honk_outbound::proxy::{
-        AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport,
-    };
-    use honk_outbound::runtime::OutboundRuntimeRegistry;
-    use tokio::net::{TcpStream, UdpSocket};
+    use honk_inbound::{InboundRouter, InboundServer};
     use tracing::info;
 
     #[derive(Parser)]
@@ -81,185 +70,6 @@ mod standalone {
         /// Install default routes (0.0.0.0/1 and 128.0.0.0/1) onto the Wintun adapter.
         #[arg(long)]
         auto_route: bool,
-    }
-
-    struct StandaloneRouter {
-        registry: Arc<ProxyRegistry>,
-        runtimes: Arc<OutboundRuntimeRegistry>,
-        rules: StandaloneRuleEngine,
-        connect_timeout: Duration,
-    }
-
-    impl StandaloneRouter {
-        fn from_config(cfg: &Config, outbound_override: Option<&str>) -> anyhow::Result<Self> {
-            let registry = Arc::new(ProxyRegistry::default_resolver()?);
-            let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg.nodes)?);
-            let rules = StandaloneRuleEngine::from_config(cfg, outbound_override);
-            Ok(Self {
-                registry,
-                runtimes,
-                rules,
-                connect_timeout: Duration::from_millis(cfg.global.connect_timeout_ms.max(1000)),
-            })
-        }
-    }
-
-    #[async_trait]
-    impl InboundRouter for StandaloneRouter {
-        async fn open_tcp(
-            &self,
-            meta: &InboundMeta,
-            target: &TargetAddr,
-        ) -> io::Result<Box<dyn AsyncReadWrite>> {
-            let pname = if self.rules.needs_process_lookup() {
-                lookup_process_name(meta.src_addr, false)
-            } else {
-                None
-            };
-            let (domain, dst_ip) = match target {
-                TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
-                TargetAddr::Ip(sock) => (None, Some(sock.ip())),
-            };
-            let decision = self.rules.decide(&FlowMeta {
-                domain,
-                dst_ip,
-                dst_port: target.port(),
-                src_addr: meta.src_addr,
-                protocol: "tcp",
-                process_name: pname.as_deref(),
-            });
-            let node = match decision {
-                RouteDecision::Direct => {
-                    let stream = match target {
-                        TargetAddr::Ip(addr) => TcpStream::connect(*addr).await?,
-                        TargetAddr::Domain(host, port) => {
-                            TcpStream::connect((host.as_str(), *port)).await?
-                        }
-                    };
-                    let _ = stream.set_nodelay(true);
-                    return Ok(Box::new(stream));
-                }
-                RouteDecision::Block => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "blocked by routing rule",
-                    ));
-                }
-                RouteDecision::Node(node) => node,
-            };
-            if node.protocol() == NodeProtocol::Block {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "blocked by outbound policy",
-                ));
-            }
-            let entry = self.registry.find(node.protocol()).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!("unsupported outbound protocol {:?}", node.protocol()),
-                )
-            })?;
-            let (addr, domain) = match target {
-                TargetAddr::Ip(sock) => (*sock, None),
-                TargetAddr::Domain(host, port) => (
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), *port),
-                    Some(host.as_str()),
-                ),
-            };
-            let proxy_stream = if let Some(runtime) = self.runtimes.get(&node.id) {
-                entry
-                    .tcp
-                    .dial_runtime(runtime, addr, domain, self.connect_timeout)
-                    .await
-                    .map_err(io::Error::other)?
-            } else {
-                entry
-                    .tcp
-                    .dial(&node, addr, domain, self.connect_timeout)
-                    .await
-                    .map_err(io::Error::other)?
-            };
-            Ok(proxy_stream.stream)
-        }
-
-        async fn open_udp(
-            &self,
-            meta: &InboundMeta,
-            target: &TargetAddr,
-        ) -> io::Result<Arc<dyn PacketTransport>> {
-            let resolved = match target {
-                TargetAddr::Ip(addr) => *addr,
-                TargetAddr::Domain(host, port) => tokio::net::lookup_host((host.as_str(), *port))
-                    .await?
-                    .next()
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
-                    })?,
-            };
-            let pname = if self.rules.needs_process_lookup() {
-                lookup_process_name(meta.src_addr, true)
-            } else {
-                None
-            };
-            let domain_opt = match target {
-                TargetAddr::Domain(host, _) => Some(host.as_str()),
-                TargetAddr::Ip(_) => None,
-            };
-            let decision = self.rules.decide(&FlowMeta {
-                domain: domain_opt,
-                dst_ip: Some(resolved.ip()),
-                dst_port: resolved.port(),
-                src_addr: meta.src_addr,
-                protocol: "udp",
-                process_name: pname.as_deref(),
-            });
-            let node = match decision {
-                RouteDecision::Direct => {
-                    let bind_addr = match resolved.ip() {
-                        IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-                        IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
-                    };
-                    let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
-                    return Ok(Arc::new(UdpSocketTransport::new(sock, resolved)));
-                }
-                RouteDecision::Block => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "blocked by routing rule",
-                    ));
-                }
-                RouteDecision::Node(node) => node,
-            };
-            if node.protocol() == NodeProtocol::Block {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "blocked by outbound policy",
-                ));
-            }
-            let entry = self.registry.find(node.protocol()).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!("unsupported outbound protocol {:?}", node.protocol()),
-                )
-            })?;
-            let packet = entry.packet.as_ref().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!("outbound {:?} does not support UDP", node.protocol()),
-                )
-            })?;
-            if let Some(runtime) = self.runtimes.get(&node.id) {
-                packet
-                    .dial_udp_transport_runtime(runtime, resolved, domain_opt, self.connect_timeout)
-                    .await
-                    .map_err(io::Error::other)
-            } else {
-                packet
-                    .dial_udp_transport(&node, resolved, domain_opt, self.connect_timeout)
-                    .await
-                    .map_err(io::Error::other)
-            }
-        }
     }
 
     /// Parse optional `TOKIO_WORKER_THREADS` override (`None` / invalid / `0` uses
@@ -307,9 +117,10 @@ mod standalone {
             .await
             .context("failed to prepare remote rule_sets")?;
 
-        let router: Arc<dyn InboundRouter> = Arc::new(StandaloneRouter::from_config(
+        let router: Arc<dyn InboundRouter> = Arc::new(UserspaceRouter::from_config(
             &cfg,
             cli.outbound.as_deref(),
+            Some(Arc::new(lookup_process_name)),
         )?);
 
         let inbound_server = if cfg.inbounds.is_empty() {
@@ -347,10 +158,10 @@ mod standalone {
             inbounds = cfg.inbounds.len(),
             endpoints = cfg.endpoints.len(),
             tun = cli.tun,
-            "honk standalone runner started; press Ctrl-C to stop"
+            "honk-box userspace runner started; press Ctrl-C to stop"
         );
         tokio::signal::ctrl_c().await?;
-        info!("Shutting down honk...");
+        info!("Shutting down honk-box...");
 
         if let Some(tun) = wintun_bridge {
             tun.shutdown().await;
@@ -383,6 +194,6 @@ mod standalone {
 fn main() -> anyhow::Result<()> {
     match cli::dispatch_from_env() {
         cli::Dispatch::Handled(res) => res,
-        cli::Dispatch::Run(args) => standalone::run_with_args(args),
+        cli::Dispatch::Run(args) => userspace_entry::run_with_args(args),
     }
 }

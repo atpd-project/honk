@@ -393,6 +393,8 @@ pub struct TunInboundConfig {
         deserialize_with = "deser_listable_strings"
     )]
     pub address: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_mode: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -401,6 +403,10 @@ pub struct TunInboundConfig {
     pub dns_address: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_route: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub iproute2_table_index: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub iproute2_rule_index: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub strict_route: bool,
     #[serde(
@@ -429,12 +435,52 @@ pub struct TunInboundConfig {
     pub exclude_interface: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include_uid: Vec<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub include_uid_range: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_uid: Vec<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub exclude_uid_range: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_android_user: Vec<i32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub include_package: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub exclude_package: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multi_queue: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp_timeout: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub congestion: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub dns_hijack: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disable_icmp_forwarding: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tcp_flows: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fd: Option<i32>,
 }
@@ -985,6 +1031,14 @@ struct TunInboundWire {
     inet4_address: Vec<String>,
     #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
     inet6_address: Vec<String>,
+    #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
+    inet4_route_address: Vec<String>,
+    #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
+    inet6_route_address: Vec<String>,
+    #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
+    inet4_route_exclude_address: Vec<String>,
+    #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
+    inet6_route_exclude_address: Vec<String>,
 }
 
 define_inbound_wire! {
@@ -1245,6 +1299,10 @@ impl Serialize for InboundConfig {
                 tun: self.tun.clone().unwrap_or_default(),
                 inet4_address: Vec::new(),
                 inet6_address: Vec::new(),
+                inet4_route_address: Vec::new(),
+                inet6_route_address: Vec::new(),
+                inet4_route_exclude_address: Vec::new(),
+                inet6_route_exclude_address: Vec::new(),
             })),
             InboundType::Redirect => InboundWire::Redirect(RedirectInboundWire {
                 tag: self.name.clone(),
@@ -1366,6 +1424,18 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 if w.tun.address.is_empty() {
                     w.tun.address.extend(w.inet4_address);
                     w.tun.address.extend(w.inet6_address);
+                }
+                if w.tun.route_address.is_empty() {
+                    w.tun.route_address.extend(w.inet4_route_address);
+                    w.tun.route_address.extend(w.inet6_route_address);
+                }
+                if w.tun.route_exclude_address.is_empty() {
+                    w.tun
+                        .route_exclude_address
+                        .extend(w.inet4_route_exclude_address);
+                    w.tun
+                        .route_exclude_address
+                        .extend(w.inet6_route_exclude_address);
                 }
                 cfg.tun = Some(w.tun);
                 None
@@ -1795,6 +1865,28 @@ impl InboundConfig {
                         self.name
                     ));
                 }
+                if let Some(dns_mode) = &tun.dns_mode {
+                    if !matches!(
+                        dns_mode.trim().to_ascii_lowercase().as_str(),
+                        "disabled" | "native" | "hijack"
+                    ) {
+                        return Err(format!(
+                            "inbound '{}': invalid tun.dns_mode '{}' (expected disabled|native|hijack)",
+                            self.name, dns_mode
+                        ));
+                    }
+                }
+                if let Some(congestion) = &tun.congestion {
+                    if !matches!(
+                        congestion.trim().to_ascii_lowercase().as_str(),
+                        "cubic" | "reno" | "bbr"
+                    ) {
+                        return Err(format!(
+                            "inbound '{}': invalid tun.congestion '{}' (expected cubic|reno|bbr)",
+                            self.name, congestion
+                        ));
+                    }
+                }
                 if let Some(fd) = tun.fd
                     && fd < 0
                 {
@@ -2078,7 +2170,15 @@ mod tests {
                     "interface_name": "honk0",
                     "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
                     "mtu": 1500,
+                    "dns_mode": "hijack",
                     "auto_route": true,
+                    "iproute2_table_index": 2022,
+                    "iproute2_rule_index": 9000,
+                    "multi_queue": true,
+                    "congestion": "bbr",
+                    "dns_hijack": ["any:53"],
+                    "disable_icmp_forwarding": true,
+                    "max_tcp_flows": 4096,
                     "udp_timeout": "5m"
                 },
                 {

@@ -13,10 +13,12 @@ use honk_outbound::proxy::{PacketTransport, ProxyStream};
 
 mod bridge;
 pub mod masque;
+pub mod tailscale;
 pub mod wireguard;
 
 pub use honk_adapter::StartStage as EndpointStartStage;
 pub use masque::MasqueEndpoint;
+pub use tailscale::TailscaleEndpoint;
 pub use wireguard::WireGuardEndpoint;
 
 /// Unified bidirectional L3 endpoint adapter.
@@ -61,6 +63,7 @@ impl EndpointManager {
             let endpoint: Arc<dyn Endpoint> = match cfg.kind {
                 EndpointType::WireGuard => Arc::new(WireGuardEndpoint::new(cfg.clone())),
                 EndpointType::Masque => Arc::new(MasqueEndpoint::new(cfg.clone())),
+                EndpointType::Tailscale => Arc::new(TailscaleEndpoint::new(cfg.clone())),
             };
             manager.register(endpoint)?;
         }
@@ -206,6 +209,7 @@ mod tests {
                 EndpointStartStage::Initialize => "init",
                 EndpointStartStage::Start => "start",
                 EndpointStartStage::PostStart => "post",
+                EndpointStartStage::Started => "started",
             };
             self.log.lock().push((self.tag.clone(), label));
             if self.fail_on == Some(stage) {
@@ -271,6 +275,8 @@ mod tests {
                 ("ep-b".into(), "start"),
                 ("ep-a".into(), "post"),
                 ("ep-b".into(), "post"),
+                ("ep-a".into(), "started"),
+                ("ep-b".into(), "started"),
                 ("ep-b".into(), "close"),
                 ("ep-a".into(), "close"),
             ]

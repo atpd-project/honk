@@ -224,7 +224,7 @@ impl Endpoint for WireGuardEndpoint {
                 self.ready.store(true, Ordering::Release);
                 Ok(())
             }
-            EndpointStartStage::PostStart => Ok(()),
+            EndpointStartStage::PostStart | EndpointStartStage::Started => Ok(()),
         }
     }
 

@@ -15,6 +15,8 @@ pub enum EndpointType {
     WireGuard,
     /// RFC 9484 MASQUE (`CONNECT-IP`) HTTP/3 server endpoint.
     Masque,
+    /// Tailscale / Headscale mesh endpoint (`honk-tailscale`).
+    Tailscale,
 }
 
 impl EndpointType {
@@ -22,6 +24,7 @@ impl EndpointType {
         match raw.trim().to_ascii_lowercase().as_str() {
             "wireguard" | "wg" => Some(Self::WireGuard),
             "masque" | "connect-ip" => Some(Self::Masque),
+            "tailscale" | "ts" => Some(Self::Tailscale),
             _ => None,
         }
     }
@@ -30,6 +33,7 @@ impl EndpointType {
         match self {
             Self::WireGuard => "wireguard",
             Self::Masque => "masque",
+            Self::Tailscale => "tailscale",
         }
     }
 }
@@ -149,6 +153,10 @@ define_endpoint_wire! {
     }
 }
 
+define_endpoint_wire! {
+    struct TailscaleEndpointWire {}
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum EndpointWire {
@@ -156,6 +164,8 @@ enum EndpointWire {
     WireGuard(WireGuardEndpointWire),
     #[serde(rename = "masque", alias = "connect-ip")]
     Masque(MasqueEndpointWire),
+    #[serde(rename = "tailscale", alias = "ts")]
+    Tailscale(TailscaleEndpointWire),
 }
 
 fn deser_address_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -231,6 +241,14 @@ impl Serialize for EndpointConfig {
                     password: self.password.clone(),
                 })
             }
+            EndpointType::Tailscale => EndpointWire::Tailscale(TailscaleEndpointWire {
+                tag: self.name.clone(),
+                listen: (!self.listen.is_empty()).then(|| self.listen.clone()),
+                listen_port: None,
+                address: self.local_address.clone(),
+                mtu: self.mtu,
+                advertise_routes: self.advertise_routes.clone(),
+            }),
         };
         wire.serialize(serializer)
     }
@@ -275,6 +293,21 @@ impl<'de> Deserialize<'de> for EndpointConfig {
                     password: w.password,
                 })
             }
+            EndpointWire::Tailscale(w) => Ok(Self {
+                name: w.tag,
+                kind: EndpointType::Tailscale,
+                listen: w.listen.unwrap_or_default(),
+                local_address: w.address,
+                private_key: None,
+                peers: Vec::new(),
+                mtu: w.mtu,
+                advertise_routes: w.advertise_routes,
+                tls_cert: None,
+                tls_key: None,
+                path: None,
+                username: None,
+                password: None,
+            }),
         }
     }
 }
@@ -379,6 +412,7 @@ impl EndpointConfig {
                 }
                 Ok(())
             }
+            EndpointType::Tailscale => Ok(()),
         }
     }
 }

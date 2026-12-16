@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use honk_config::Config;
 use honk_config::node::Node;
 use honk_config::types::NodeProtocol;
+use honk_endpoint::{Endpoint, EndpointManager};
 use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
 use honk_outbound::alive::{IpVersion, ProbeDomain};
 use honk_outbound::group::GroupManager;
@@ -31,19 +32,32 @@ use crate::mode::{ModeState, SharedModeState};
 pub type ProcessLookupFn = Arc<dyn Fn(SocketAddr, bool) -> Option<String> + Send + Sync>;
 
 /// Resolved outbound decision from [`UserspaceRouter::decide`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum RouteDecision {
     Direct,
     Block,
     Node(Box<Node>),
+    Endpoint(Arc<dyn Endpoint>),
+}
+
+impl std::fmt::Debug for RouteDecision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Direct => f.write_str("Direct"),
+            Self::Block => f.write_str("Block"),
+            Self::Node(n) => f.debug_tuple("Node").field(&n.name).finish(),
+            Self::Endpoint(ep) => f.debug_tuple("Endpoint").field(&ep.tag()).finish(),
+        }
+    }
 }
 
 /// Unified cross-platform userspace router (`honk-router` + `GroupManager` +
-/// `OutboundRuntimeRegistry` + `FakeIpStore` + `SharedModeState`).
+/// `OutboundRuntimeRegistry` + `EndpointManager` + `FakeIpStore` + `SharedModeState`).
 pub struct UserspaceRouter {
     router: Router,
     groups: GroupManager,
     nodes: HashMap<String, Node>,
+    endpoints: Arc<EndpointManager>,
     outbound_override: Option<String>,
     needs_process_lookup: bool,
     process_lookup: Option<ProcessLookupFn>,
@@ -64,6 +78,7 @@ impl UserspaceRouter {
         for node in &cfg.nodes {
             nodes.insert(node.name.clone(), node.clone());
         }
+        let endpoints = Arc::new(EndpointManager::from_configs(&cfg.endpoints)?);
         let groups = GroupManager::new(&cfg.groups, &cfg.nodes);
         let needs_process_lookup = cfg.routing.rules.iter().any(|r| {
             !r.condition.process_name.is_empty()
@@ -92,6 +107,7 @@ impl UserspaceRouter {
             router,
             groups,
             nodes,
+            endpoints,
             outbound_override: outbound_override.map(str::to_owned),
             needs_process_lookup,
             process_lookup,
@@ -101,6 +117,10 @@ impl UserspaceRouter {
             mode,
             connect_timeout: Duration::from_millis(cfg.global.connect_timeout_ms.max(1000)),
         })
+    }
+
+    pub fn endpoints(&self) -> &Arc<EndpointManager> {
+        &self.endpoints
     }
 
     pub fn fakeip_store(&self) -> Option<Arc<FakeIpStore>> {
@@ -162,6 +182,7 @@ impl UserspaceRouter {
             && (global_sel.eq_ignore_ascii_case("direct")
                 || global_sel.eq_ignore_ascii_case("block")
                 || self.nodes.contains_key(global_sel)
+                || self.endpoints.get(global_sel).is_some()
                 || self.groups.get_group_policy(global_sel).is_some());
         let target =
             mode_snapshot.override_outbound(base_target, action.must, selection_resolvable);
@@ -195,6 +216,9 @@ impl UserspaceRouter {
         }
         if let Some(node) = self.nodes.get(trimmed) {
             return RouteDecision::Node(Box::new(node.clone()));
+        }
+        if let Some(ep) = self.endpoints.get(trimmed) {
+            return RouteDecision::Endpoint(ep);
         }
         if let Some(node) = self.groups.select_node_for_domain(trimmed, domain, ipver) {
             return RouteDecision::Node(Box::new(node.clone()));
@@ -246,6 +270,24 @@ impl InboundRouter for UserspaceRouter {
                     io::ErrorKind::PermissionDenied,
                     "blocked by outbound policy",
                 ));
+            }
+            RouteDecision::Endpoint(ep) => {
+                let target_addr = match effective_target {
+                    TargetAddr::Ip(addr) => *addr,
+                    TargetAddr::Domain(host, port) => {
+                        tokio::net::lookup_host((host.as_str(), *port))
+                            .await?
+                            .next()
+                            .ok_or_else(|| {
+                                io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
+                            })?
+                    }
+                };
+                let ps = ep
+                    .dial_tcp(target_addr, self.connect_timeout)
+                    .await
+                    .map_err(io::Error::other)?;
+                return Ok(ps.stream);
             }
             RouteDecision::Node(n) => *n,
         };
@@ -340,6 +382,9 @@ impl InboundRouter for UserspaceRouter {
                     io::ErrorKind::PermissionDenied,
                     "blocked by outbound policy",
                 ));
+            }
+            RouteDecision::Endpoint(ep) => {
+                return ep.dial_udp(resolved).await.map_err(io::Error::other);
             }
             RouteDecision::Node(n) => *n,
         };

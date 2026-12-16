@@ -1,8 +1,17 @@
-name: "Bench: Linux E2E & Compare (honk vs sing-box / shoes / concord)"
+name: "Bench: E2E & Compare (Linux & Windows Client)"
 
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: Platform(s) to benchmark (linux, windows, or both)
+        required: false
+        type: choice
+        options:
+          - both
+          - linux
+          - windows
+        default: "both"
       protocols:
         description: Comma-separated protocol filter (e.g. hysteria2,vless-plain); empty runs all
         required: false
@@ -16,6 +25,16 @@ on:
           - release
           - release-perf
         default: "release-perf"
+      server_host:
+        description: Optional external Linux server IP for Windows client bench (empty uses local shared sing-box.exe server)
+        required: false
+        type: string
+        default: ""
+      target_port:
+        description: Optional external HTTP target port when server_host is set
+        required: false
+        type: string
+        default: "18080"
   push:
     branches: [dev]
     paths:
@@ -39,7 +58,8 @@ concurrency:
 
 jobs:
   e2e-and-stress:
-    name: Functional E2E + Stress Benchmark (Linux)
+    name: Linux E2E & Stress Compare (honk vs sing-box / shoes / concord)
+    if: ${{ github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -226,3 +246,109 @@ jobs:
               git pull --rebase origin bench
             done
           fi
+
+  windows-client-compare:
+    name: Windows Client Compare (honk vs sing-box vs concord)
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.platform == 'both' || inputs.platform == 'windows') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install build tools (nasm, ninja, llvm)
+        shell: pwsh
+        run: |
+          choco install -y nasm ninja llvm
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Download & verify official signed wintun.dll (0.14.1)
+        shell: pwsh
+        run: |
+          $url = "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          $zip = "$env:RUNNER_TEMP\wintun.zip"
+          $dst = "$env:RUNNER_TEMP\wintun"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          $expected = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+          if ($hash -ne $expected) { throw "wintun.zip SHA-256 mismatch" }
+          Expand-Archive -Path $zip -DestinationPath $dst -Force
+          $dll = "$dst\wintun\bin\amd64\wintun.dll"
+          if (!(Test-Path $dll)) { throw "wintun.dll not found at $dll" }
+          echo "HONK_WINTUN_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: bench-win-client-only-x86_64
+
+      - name: Build client-only honk.exe (--no-default-features)
+        shell: pwsh
+        run: |
+          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-wintun --bin honk --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\target\${{ inputs.build_profile || 'release-perf' }}\honk.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download prebuilt sing-box.exe and concord.exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sbDir = Join-Path $env:RUNNER_TEMP "ref1nd-dl"
+          New-Item -ItemType Directory -Force -Path $sbDir | Out-Null
+          $tag = gh api repos/reF1nd/sing-box-releases/releases --jq '[.[] | select(.prerelease == true)][0].tag_name'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release download $tag -R reF1nd/sing-box-releases -p 'sing-box-*-windows-amd64.zip' -D $sbDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = Get-ChildItem $sbDir -Filter 'sing-box-*-windows-amd64.zip' | Select-Object -First 1
+          Expand-Archive -Path $zip.FullName -DestinationPath $sbDir -Force
+          $exe = Get-ChildItem $sbDir -Recurse -Filter 'sing-box.exe' | Select-Object -First 1
+          echo "SING_BOX_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $ccDir = Join-Path $env:RUNNER_TEMP "concord-dl"
+          New-Item -ItemType Directory -Force -Path $ccDir | Out-Null
+          gh release download -R concord-net/concord -p 'concord-*-x86_64-pc-windows-msvc.exe' -D $ccDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $src = Get-ChildItem $ccDir -Filter 'concord-*-x86_64-pc-windows-msvc.exe' | Select-Object -First 1
+          $bin = Join-Path $ccDir "concord.exe"
+          Copy-Item $src.FullName $bin -Force
+          echo "CONCORD_EXE=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run Windows Client Compare benchmark
+        shell: pwsh
+        env:
+          BENCH_PROTOCOLS: ${{ inputs.protocols }}
+          SERVER_HOST: ${{ inputs.server_host }}
+          TARGET_PORT: ${{ inputs.target_port }}
+        run: |
+          New-Item -ItemType Directory -Force -Path target\bench-win-client | Out-Null
+          $extraArgs = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:SERVER_HOST)) {
+            $extraArgs += @("--server-host", $env:SERVER_HOST, "--target-port", $env:TARGET_PORT)
+          } else {
+            $extraArgs += @("--server-backend", "sing-box")
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:BENCH_PROTOCOLS)) {
+            $extraArgs += @("--protocols", $env:BENCH_PROTOCOLS)
+          }
+          python ci/windows-e2e-smoke.py .\target\${{ inputs.build_profile || 'release-perf' }}\honk.exe `
+            --sing-box "$env:SING_BOX_EXE" `
+            --concord "$env:CONCORD_EXE" `
+            --md-out target\bench-win-client\summary.md `
+            --json-out target\bench-win-client\report.json `
+            @extraArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content target\bench-win-client\summary.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload Windows Client Compare report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-windows-client-${{ github.run_id }}
+          path: target/bench-win-client
+          retention-days: 30

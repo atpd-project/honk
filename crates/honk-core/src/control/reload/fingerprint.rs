@@ -64,6 +64,7 @@ pub(in crate::control) fn declaring_sources_replaced(current: &Config, candidate
 pub(in crate::control) fn dns_routing_state_reusable(current: &Config, candidate: &Config) -> bool {
     current.dns.routing == candidate.dns.routing
         && current.dns.fixed_domain_ttl == candidate.dns.fixed_domain_ttl
+        && current.routing.rule_set == candidate.routing.rule_set
 }
 /// Whether a fetched subscription would change the effective node set.
 /// Parse timestamps are metadata; every other node field participates in the

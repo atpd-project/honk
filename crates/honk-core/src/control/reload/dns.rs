@@ -41,6 +41,10 @@ pub(super) fn reuse_or_build_dns_router(
     if reuse_dns_router {
         Some(current)
     } else {
+        if let Err(error) = shared.load_rule_sets(&new_config.routing.rule_set) {
+            warn!(target: "honk_core::control::reload::transaction", %error, "Failed to load rule_sets for DNS router");
+            return None;
+        }
         match DnsRouter::new_sharing(
             &new_config.dns,
             &new_config.experimental.clash_api.effective_modes(),

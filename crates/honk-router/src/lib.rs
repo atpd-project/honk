@@ -232,6 +232,7 @@ impl Router {
         let sources = GeoSourceSet::load(&GeoRequirements::for_traffic(rules));
         Self::build(
             rules,
+            &std::collections::HashMap::new(),
             RouteAction {
                 outbound: plain_fallback.to_owned(),
                 must: false,
@@ -279,7 +280,7 @@ impl Router {
             mark: DirectMark::new(routing.default_mark),
             direct_mark_index: None,
         };
-        let rule_sets = load_srs_rule_sets(&routing.rule_set)?;
+        let rule_sets = shared.load_rule_sets(&routing.rule_set)?;
         Self::build(
             &routing.rules,
             &rule_sets,
@@ -705,7 +706,7 @@ pub fn builtin_clash_modes() -> Vec<String> {
     honk_config::experimental::ClashApiConfig::default().effective_modes()
 }
 
-fn load_srs_rule_sets(
+pub fn load_srs_rule_sets(
     configs: &[honk_config::routing::RuleSetConfig],
 ) -> anyhow::Result<std::collections::HashMap<String, Arc<srs::SrsRuleSet>>> {
     let mut map = std::collections::HashMap::with_capacity(configs.len());
@@ -717,40 +718,50 @@ fn load_srs_rule_sets(
         if map.contains_key(tag) {
             anyhow::bail!("duplicate route.rule_set tag '{tag}'");
         }
-        let loaded = if cfg.kind.eq_ignore_ascii_case("inline") {
-            srs::SrsRuleSet::from_inline_rules(&cfg.rules)?
-        } else if cfg.kind.eq_ignore_ascii_case("local") {
-            if cfg.path.trim().is_empty() {
-                anyhow::bail!("route.rule_set '{tag}': path must not be empty");
-            }
-            let path = std::path::Path::new(cfg.path.trim());
+        let expand_tag = |raw: &str| raw.trim().replace("{tag}", tag);
+        let load_from_path = |raw_path: &str, label: &str| -> anyhow::Result<srs::SrsRuleSet> {
+            let expanded = expand_tag(raw_path);
+            let path = std::path::Path::new(&expanded);
             if cfg.format.eq_ignore_ascii_case("binary") {
-                srs::SrsRuleSet::from_file(path)?
+                srs::SrsRuleSet::from_file(path)
             } else if cfg.format.eq_ignore_ascii_case("source") {
                 let text = std::fs::read_to_string(path).map_err(|e| {
-                    anyhow::anyhow!("route.rule_set '{tag}': read {}: {e}", path.display())
+                    anyhow::anyhow!(
+                        "route.rule_set '{tag}': read {label} {}: {e}",
+                        path.display()
+                    )
                 })?;
-                srs::SrsRuleSet::from_source_json(&text)?
+                srs::SrsRuleSet::from_source_json(&text)
             } else {
                 anyhow::bail!(
                     "route.rule_set '{tag}': unsupported format '{}' (expected 'binary' or 'source')",
                     cfg.format
                 );
             }
-        } else if cfg.kind.eq_ignore_ascii_case("remote") {
+        };
+        let loaded = if cfg.kind.eq_ignore_ascii_case("inline") {
+            srs::SrsRuleSet::from_inline_rules(&cfg.rules)?
+        } else if cfg.kind.eq_ignore_ascii_case("local") {
             if cfg.path.trim().is_empty() {
+                anyhow::bail!("route.rule_set '{tag}': path must not be empty");
+            }
+            load_from_path(&cfg.path, "local")?
+        } else if cfg.kind.eq_ignore_ascii_case("remote") {
+            let has_path = !cfg.path.trim().is_empty();
+            let has_initial = !cfg.initial_path.trim().is_empty();
+            if has_path && has_initial {
                 anyhow::bail!(
-                    "route.rule_set '{tag}': remote rule-set requires a cached local 'path' before router compilation"
+                    "route.rule_set '{tag}': path and initial_path are mutually exclusive"
                 );
             }
-            let path = std::path::Path::new(cfg.path.trim());
-            if cfg.format.eq_ignore_ascii_case("source") {
-                let text = std::fs::read_to_string(path).map_err(|e| {
-                    anyhow::anyhow!("route.rule_set '{tag}': read cache {}: {e}", path.display())
-                })?;
-                srs::SrsRuleSet::from_source_json(&text)?
+            if has_path {
+                load_from_path(&cfg.path, "cache")?
+            } else if has_initial {
+                load_from_path(&cfg.initial_path, "initial_path")?
             } else {
-                srs::SrsRuleSet::from_file(path)?
+                anyhow::bail!(
+                    "route.rule_set '{tag}': remote rule-set requires a cached local 'path' or 'initial_path' before router compilation"
+                );
             }
         } else {
             anyhow::bail!(

@@ -39,6 +39,7 @@ honk-endpoint.workspace = true
 honk-inbound = { workspace = true, default-features = false }
 honk-outbound = { workspace = true, features = ["rprx", "tailscale"] }
 honk-platform.workspace = true
+honk-router.workspace = true
 honk-tun.workspace = true
 
 anyhow.workspace = true

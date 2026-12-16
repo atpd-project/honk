@@ -30,6 +30,7 @@ pub mod experimental;
 pub mod inbound;
 mod logging;
 mod marked_http;
+mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(feature = "native-api")]
 pub use service::api as native_api;
@@ -1086,6 +1087,7 @@ async fn prepare_control_plane_inputs(
 ) -> anyhow::Result<control::PreparedControlPlane> {
     let queued = std::time::Instant::now();
     dns::ecs::resolve_client_subnet(&mut config.dns).await;
+    rule_set_remote::prepare_remote_rule_sets(&mut config).await?;
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let dns_client_subnet = config

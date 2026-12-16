@@ -77,6 +77,9 @@ pub struct SharedMatchers {
     /// Keyed by selector name, which pins content only within one build's
     /// assets, so these are never offered across builds.
     geosite: std::collections::HashMap<String, Arc<GeositeMatcher>>,
+    /// Decoded `sing-box` `.srs` / inline / source rule-sets keyed by tag,
+    /// shared across traffic and DNS routers built in the same compilation.
+    rule_sets: std::collections::HashMap<String, Arc<crate::srs::SrsRuleSet>>,
 }
 
 impl SharedMatchers {
@@ -113,6 +116,26 @@ impl SharedMatchers {
     /// DNS answer matching needs only the trie; the nets stay in this build-local registry.
     pub fn trie(&mut self, nets: Vec<IpNet>) -> Arc<BinaryLpmTrie> {
         Arc::clone(self.ip(nets).trie())
+    }
+
+    /// Load and cache `route.rule_set` entries once per build so traffic and
+    /// DNS routers share the same `Arc<SrsRuleSet>` allocations.
+    pub fn load_rule_sets(
+        &mut self,
+        configs: &[honk_config::routing::RuleSetConfig],
+    ) -> anyhow::Result<std::collections::HashMap<String, Arc<crate::srs::SrsRuleSet>>> {
+        if configs.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        if self.rule_sets.is_empty() {
+            self.rule_sets = crate::load_srs_rule_sets(configs)?;
+        }
+        Ok(self.rule_sets.clone())
+    }
+
+    /// Look up a previously loaded `route.rule_set` by tag.
+    pub fn rule_set(&self, tag: &str) -> Option<Arc<crate::srs::SrsRuleSet>> {
+        self.rule_sets.get(tag).cloned()
     }
 
     /// Offers live matchers so a rebuild keeps them for unchanged network lists.

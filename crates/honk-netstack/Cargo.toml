@@ -14,12 +14,13 @@ doctest = false
 [features]
 testing = []
 fuzzing = ["tokio/test-util"]
-sharded = ["dep:bytes", "dep:parking_lot", "dep:thiserror"]
+sharded = ["dep:bytes", "dep:parking_lot", "dep:ring", "dep:thiserror"]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
 futures-util.workspace = true
 parking_lot = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
 socket2.workspace = true
 thiserror = { workspace = true, optional = true }
 tokio.workspace = true

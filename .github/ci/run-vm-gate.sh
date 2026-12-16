@@ -38,7 +38,7 @@ vng -r "$kernel_dir/root/boot/vmlinuz-$release" \
   "${kvm_args[@]}" \
   --user root \
   --rwdir "$GITHUB_WORKSPACE" \
-  --cpus 2 \
+  --cpus 4 \
   --memory 4G \
   -- \
   env \

@@ -64,6 +64,14 @@ cargo build --locked --release -p honk-core \
   --features "$features" \
   --target "$target"
 
+if command -v cargo-clippy >/dev/null 2>&1 || cargo clippy --version >/dev/null 2>&1; then
+  cargo clippy --locked -p honk-core \
+    --no-default-features \
+    --features "$features" \
+    --target "$target" \
+    -- -D warnings
+fi
+
 binary="$repo_root/target/$target/release/honk-core"
 [[ -x "$binary" ]] || { echo "error: missing Android binary $binary" >&2; exit 1; }
 

@@ -96,6 +96,7 @@ jobs:
           filters: |
             code:
               - 'crates/**'
+              - 'vendor/**'
               - 'fuzz/**'
               - 'Cargo.toml'
               - 'Cargo.lock'

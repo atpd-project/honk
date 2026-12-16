@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use honk_adapter::{Service, StartStage};
 use honk_mcp::McpArgs;
 use honk_mcp::config::McpConfig;
+use parking_lot::RwLock;
 
 /// Run the MCP stdio JSON-RPC server directly from CLI arguments (`honk-core mcp`).
 pub async fn run_from_args(args: McpArgs) -> anyhow::Result<()> {
@@ -14,7 +15,7 @@ pub async fn run_from_args(args: McpArgs) -> anyhow::Result<()> {
 pub struct McpService {
     tag: String,
     args: McpArgs,
-    config: Option<McpConfig>,
+    config: RwLock<Option<McpConfig>>,
 }
 
 impl McpService {
@@ -22,12 +23,12 @@ impl McpService {
         Self {
             tag: tag.into(),
             args,
-            config: None,
+            config: RwLock::new(None),
         }
     }
 
-    pub fn config(&self) -> Option<&McpConfig> {
-        self.config.as_ref()
+    pub fn config(&self) -> Option<McpConfig> {
+        self.config.read().clone()
     }
 }
 
@@ -37,11 +38,15 @@ impl Service for McpService {
         &self.tag
     }
 
-    fn service_type(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "mcp"
     }
 
-    async fn start(&mut self, stage: StartStage) -> anyhow::Result<()> {
+    fn is_ready(&self) -> bool {
+        self.config.read().is_some()
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
         if stage == StartStage::Initialize {
             let cfg = McpConfig::load(
                 self.args.config.as_deref(),
@@ -50,13 +55,13 @@ impl Service for McpService {
                 self.args.device.clone(),
                 self.args.read_only,
             )?;
-            self.config = Some(cfg);
+            *self.config.write() = Some(cfg);
         }
         Ok(())
     }
 
-    async fn close(&mut self) -> anyhow::Result<()> {
-        self.config = None;
+    async fn close(&self) -> anyhow::Result<()> {
+        *self.config.write() = None;
         Ok(())
     }
 }

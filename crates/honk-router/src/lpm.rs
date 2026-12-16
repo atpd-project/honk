@@ -3,7 +3,7 @@ use super::*;
 /// Sorted, merged IPv4/IPv6 CIDR interval matcher in O(log N) time.
 /// Keeps `geoip:cn` (~9.7k CIDRs) to ~160 KiB instead of megabytes of bit-trie nodes.
 #[derive(Debug, Clone)]
-pub(crate) struct BinaryLpmTrie {
+pub struct BinaryLpmTrie {
     v4_ranges: Box<[(u32, u32)]>,
     v6_ranges: Box<[(u128, u128)]>,
 }
@@ -56,7 +56,7 @@ fn contains_in_ranges<T: Ord + Copy>(ranges: &[(T, T)], addr: T) -> bool {
 }
 
 impl BinaryLpmTrie {
-    pub(crate) fn from_nets(nets: &[ipnet::IpNet]) -> Self {
+    pub fn from_nets(nets: &[ipnet::IpNet]) -> Self {
         let mut v4 = Vec::new();
         let mut v6 = Vec::new();
 
@@ -73,7 +73,7 @@ impl BinaryLpmTrie {
         }
     }
 
-    pub(crate) fn matches(&self, ip: &IpAddr) -> bool {
+    pub fn matches(&self, ip: &IpAddr) -> bool {
         match ip {
             IpAddr::V4(ip) => contains_in_ranges(&self.v4_ranges, u32::from(*ip)),
             IpAddr::V6(ip) => contains_in_ranges(&self.v6_ranges, u128::from(*ip)),

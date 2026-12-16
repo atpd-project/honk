@@ -10,20 +10,20 @@ mod domain;
 mod fingerprint;
 mod geo;
 mod ir;
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", feature = "test-support", test))]
 mod lan_protection;
 mod lpm;
 
 #[cfg(feature = "native-api")]
-pub(crate) mod native;
-pub(crate) use domain::{CompactDomainSet, CompiledRegexSet, GeositeMatcher};
+pub mod native;
+pub use domain::{CompactDomainSet, CompiledRegexSet, GeositeMatcher};
 use domain::{DomainMatcher, DomainRegistry};
 #[cfg(feature = "native-api")]
-pub(crate) use geo::GeoAssetSnapshot;
-pub(crate) use geo::{GeoAssets, GeoRequirements, GeoSourceSet};
-pub(crate) use ir::SharedMatchers;
+pub use geo::GeoAssetSnapshot;
+pub use geo::{GeoAssets, GeoRequirements, GeoSourceSet};
+pub use ir::SharedMatchers;
 pub use ir::{CompiledCondition, CompiledPredicate, IpMatcher, PortRange};
-pub(crate) use lpm::BinaryLpmTrie;
+pub use lpm::BinaryLpmTrie;
 
 // Read-only dat scan API consumed by honk-tool (`geosite`/`geoip`
 // subcommands); separate from the routing hot path.
@@ -131,20 +131,20 @@ impl Default for ConnectionInfo {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct PredicateInput<'a> {
-    pub(crate) domain: Option<&'a str>,
-    pub(crate) dst_ip: Option<IpAddr>,
-    pub(crate) dst_port: Option<u16>,
-    pub(crate) src_ip: Option<IpAddr>,
-    pub(crate) src_port: Option<u16>,
-    pub(crate) protocol: &'a str,
-    pub(crate) process_name: Option<&'a str>,
-    pub(crate) mac: Option<&'a str>,
-    pub(crate) dscp: Option<u8>,
-    pub(crate) clash_mode: Option<u8>,
-    pub(crate) inbound: Option<&'a str>,
-    pub(crate) inbound_type: Option<&'a str>,
-    pub(crate) auth_user: Option<&'a str>,
+pub struct PredicateInput<'a> {
+    pub domain: Option<&'a str>,
+    pub dst_ip: Option<IpAddr>,
+    pub dst_port: Option<u16>,
+    pub src_ip: Option<IpAddr>,
+    pub src_port: Option<u16>,
+    pub protocol: &'a str,
+    pub process_name: Option<&'a str>,
+    pub mac: Option<&'a str>,
+    pub dscp: Option<u8>,
+    pub clash_mode: Option<u8>,
+    pub inbound: Option<&'a str>,
+    pub inbound_type: Option<&'a str>,
+    pub auth_user: Option<&'a str>,
 }
 
 /// Human-readable connection identity for routing debug logs.
@@ -249,7 +249,7 @@ impl Router {
     }
 
     /// Built-in Clash modes only; a `clash_mode()` naming a custom mode fails.
-    pub(crate) fn from_config_with_geo_sources(
+    pub fn from_config_with_geo_sources(
         routing: &RoutingConfig,
         geo_sources: &GeoSourceSet,
     ) -> anyhow::Result<Self> {
@@ -257,7 +257,7 @@ impl Router {
     }
 
     /// `modes` is the effective Clash mode list; `clash_mode()` names compile to its ids.
-    pub(crate) fn from_config_with_modes(
+    pub fn from_config_with_modes(
         routing: &RoutingConfig,
         modes: &[String],
         geo_sources: &GeoSourceSet,
@@ -266,7 +266,7 @@ impl Router {
     }
 
     /// Builds with matchers shared with the other router of the same build.
-    pub(crate) fn from_config_sharing(
+    pub fn from_config_sharing(
         routing: &RoutingConfig,
         modes: &[String],
         geo_sources: &GeoSourceSet,
@@ -415,7 +415,7 @@ impl Router {
     }
 
     /// Whether any rule has a `pname()` condition, positive or negated.
-    pub(crate) fn uses_process_name(&self) -> bool {
+    pub fn uses_process_name(&self) -> bool {
         self.routes.iter().any(|route| {
             route
                 .conditions
@@ -424,16 +424,16 @@ impl Router {
         })
     }
 
-    pub(crate) fn geo_fingerprint(&self) -> [u8; 32] {
+    pub fn geo_fingerprint(&self) -> [u8; 32] {
         self.routes.geo_fingerprint
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn geo_assets(&self) -> &[GeoAssetSnapshot] {
+    pub fn geo_assets(&self) -> &[GeoAssetSnapshot] {
         &self.routes.geo_assets
     }
 
-    pub(crate) fn geo_requirements(&self) -> &GeoRequirements {
+    pub fn geo_requirements(&self) -> &GeoRequirements {
         &self.routes.geo_requirements
     }
 
@@ -441,8 +441,8 @@ impl Router {
         self.policy_fingerprint
     }
 
-    #[cfg(test)]
-    pub(crate) fn geosite_matchers(&self) -> Vec<&Arc<GeositeMatcher>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn geosite_matchers(&self) -> Vec<&Arc<GeositeMatcher>> {
         self.domain_matchers
             .iter()
             .flat_map(|matcher| &matcher.geosite)
@@ -648,7 +648,7 @@ impl Router {
         self.routes.as_ref()
     }
 
-    pub(crate) fn ip_matchers(&self) -> impl Iterator<Item = &Arc<IpMatcher>> {
+    pub fn ip_matchers(&self) -> impl Iterator<Item = &Arc<IpMatcher>> {
         self.compiled_routes()
             .iter()
             .flat_map(|route| &route.conditions)
@@ -670,7 +670,7 @@ pub struct RouteMatch<'a> {
 }
 
 /// The effective Clash mode list of a configuration without custom modes.
-pub(crate) fn builtin_clash_modes() -> Vec<String> {
+pub fn builtin_clash_modes() -> Vec<String> {
     honk_config::experimental::ClashApiConfig::default().effective_modes()
 }
 
@@ -935,7 +935,7 @@ fn parse_ip_version(s: &str) -> Option<u8> {
 }
 
 /// Decode a dae IP host or CIDR using the shared configuration conversion.
-pub(crate) fn parse_ip_net_str(s: &str) -> Option<ipnet::IpNet> {
+pub fn parse_ip_net_str(s: &str) -> Option<ipnet::IpNet> {
     honk_config::dns::decode_ip_or_cidr(s).map(|decoded| decoded.network)
 }
 
@@ -964,9 +964,7 @@ fn parse_port_ranges(ports: &[String]) -> anyhow::Result<Vec<PortRange>> {
 }
 
 #[cfg(test)]
-mod memory_tests;
-#[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-pub(crate) mod golden;
+#[cfg(any(test, feature = "test-support"))]
+pub mod golden;

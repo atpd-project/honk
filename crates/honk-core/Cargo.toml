@@ -19,6 +19,7 @@ honk-config.workspace = true
 honk-ebpf-common.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
+honk-router.workspace = true
 honk-inbound = { workspace = true, optional = true }
 honk-nfqueue = { workspace = true, optional = true }
 honk-tailscale = { workspace = true, optional = true }
@@ -123,10 +124,10 @@ tailscale = ["honk-outbound/tailscale", "dep:honk-tailscale"]
 # Enable multi-protocol proxy server inbounds (mixed, ss, vless, hysteria2)
 server = ["dep:honk-inbound"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
-ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue"]
+ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable the Clash-compatible REST API (experimental.clash_api)
 clash-api = ["dep:axum", "axum/ws", "dep:tower-http", "dep:zip"]
-native-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:hmac", "dep:serde_path_to_error", "honk-outbound/flow-observation", "honk-outbound/owned-tasks"]
+native-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:hmac", "dep:serde_path_to_error", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # Embed pinned doona from HONK_DOONA_DIR and doona lite from its -lite sibling.
 native-ui = ["native-api", "dep:brotli", "dep:flate2"]
 # Route the shipped binary's allocations through jemalloc (see main.rs)
@@ -149,6 +150,7 @@ brotli = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+honk-router = { workspace = true, features = ["test-support"] }
 aya-ebpf-bindings.workspace = true
 # Independent Shadowsocks AEAD key schedule in the full-cone fixtures.
 md-5.workspace = true

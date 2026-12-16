@@ -1787,6 +1787,7 @@ dependencies = [
  "honk-nfqueue",
  "honk-outbound",
  "honk-platform",
+ "honk-router",
  "honk-tailscale",
  "http",
  "hyper",
@@ -1976,6 +1977,24 @@ dependencies = [
  "libc",
  "nix 0.32.0",
  "tempfile",
+]
+
+[[package]]
+name = "honk-router"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "honk-config",
+ "honk-ebpf-common",
+ "honk-outbound",
+ "ipnet",
+ "regex",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

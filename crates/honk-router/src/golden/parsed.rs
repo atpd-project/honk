@@ -2,9 +2,9 @@
 //! the root-gated real-object comparison, so every rule text is proven on both.
 
 use super::sample;
-use crate::routing::{ConnectionInfo, GeoSourceSet, Router};
+use crate::{ConnectionInfo, GeoSourceSet, Router};
 
-pub(crate) struct ParsedCase {
+pub struct ParsedCase {
     pub label: String,
     pub expression: String,
     pub samples: Vec<(ConnectionInfo, bool)>,
@@ -169,7 +169,7 @@ fn geo_domain(kind: u8, value: &str, attributes: &[(&str, bool)]) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn sources() -> GeoSourceSet {
+pub fn sources() -> GeoSourceSet {
     let mut geosite = Vec::new();
     for (code, domains) in [
         ("FULL", vec![geo_domain(3, "full.test", &[])]),
@@ -239,7 +239,7 @@ const DESTINATION_KINDS: &[Kind] = &[
 ];
 const DESTINATION_MISSES: &[&str] = &["8.8.8.8", "2606:4700::1"];
 
-pub(crate) fn cases() -> Vec<ParsedCase> {
+pub fn cases() -> Vec<ParsedCase> {
     let mut cases = single_domain_cases();
     cases.extend(
         union_cases("domain", DOMAIN_KINDS, &[DOMAIN_MISS], set_domain)

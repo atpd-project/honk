@@ -178,7 +178,7 @@ fn encode_domain_key(encoder: &mut Encoder<'_>, key: &DomainMatcherKey) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routing::{IpMatcher, PortRange, domain::DomainMatcher};
+    use crate::{IpMatcher, PortRange, domain::DomainMatcher};
     use std::sync::Arc;
 
     fn route(condition: CompiledPredicate) -> CompiledRoute {
@@ -343,10 +343,8 @@ mod tests {
             must: false,
             mark: 0,
         };
-        let first =
-            crate::routing::Router::new(&[make_rule("abcdefghijklmnop-first")], "direct").unwrap();
-        let second =
-            crate::routing::Router::new(&[make_rule("abcdefghijklmnop-second")], "direct").unwrap();
+        let first = crate::Router::new(&[make_rule("abcdefghijklmnop-first")], "direct").unwrap();
+        let second = crate::Router::new(&[make_rule("abcdefghijklmnop-second")], "direct").unwrap();
         assert_eq!(first.policy_fingerprint(), second.policy_fingerprint());
     }
 

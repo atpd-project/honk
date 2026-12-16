@@ -2,8 +2,8 @@ use std::fmt::Write;
 
 use stats_alloc::{Region, Stats};
 
-use super::{ConnectionInfo, GeoRequirements, GeoSourceSet, Router, SharedMatchers};
 use crate::dns::routing::DnsRouter;
+use crate::routing::{ConnectionInfo, GeoRequirements, GeoSourceSet, Router, SharedMatchers};
 use crate::test_support::{GLOBAL, run_exact_in_child};
 
 const CHILD: &str = "HONK_ROUTING_MEMORY_CHILD";

@@ -1552,7 +1552,7 @@ The shipped `config.dae` binds to `127.0.0.1:9090`. A non-loopback controller wi
 
 ## Endpoint map
 
-The table follows the router in `crates/honk-core/src/clash_api.rs`.
+The table follows the router in `crates/honk-core/src/experimental/clash_api.rs`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |

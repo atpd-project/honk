@@ -18,7 +18,7 @@ path = "src/main.rs"
 [features]
 default = ["jemalloc", "server-inbounds"]
 # Multi-protocol proxy server inbounds (disabled on Windows client-only builds)
-server-inbounds = ["honk-inbound/server-inbounds"]
+server-inbounds = ["honk-core/server", "honk-inbound/server-inbounds"]
 # Route Rust allocations through jemalloc on Unix/musl builds
 jemalloc = ["dep:tikv-jemallocator"]
 # Full Linux/Android gateway engine backed by `honk-core`
@@ -42,18 +42,15 @@ dns-syslog = ["core", "honk-core/dns-syslog"]
 
 [dependencies]
 honk-config.workspace = true
-honk-core = { workspace = true, default-features = false }
+honk-core = { workspace = true, default-features = false, features = ["userspace", "rprx"] }
 honk-endpoint.workspace = true
 honk-inbound = { workspace = true, default-features = false }
-honk-outbound = { workspace = true, features = ["rprx", "tailscale"] }
 honk-platform.workspace = true
 honk-router.workspace = true
 honk-tun.workspace = true
 
 anyhow.workspace = true
-async-trait.workspace = true
 base64.workspace = true
-bytes.workspace = true
 clap.workspace = true
 parking_lot.workspace = true
 ring.workspace = true

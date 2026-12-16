@@ -45,6 +45,32 @@ pub(crate) use path_health::spawn_quic_path_watchdog;
 pub use stream::QuicBiStream;
 pub(crate) use stream::{QuicConnState, dial_quic_stream, exporter_auth, spawn_conn_reaper};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BbrProfile {
+    #[default]
+    Standard,
+    Conservative,
+    Aggressive,
+}
+
+impl BbrProfile {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("conservative") => Self::Conservative,
+            Some(v) if v.eq_ignore_ascii_case("aggressive") => Self::Aggressive,
+            _ => Self::Standard,
+        }
+    }
+
+    fn scale(self, value: u64) -> u64 {
+        match self {
+            Self::Standard => value,
+            Self::Conservative => value.saturating_mul(7) / 8,
+            Self::Aggressive => value.saturating_mul(5) / 4,
+        }
+    }
+}
+
 /// Map a congestion-control name (`cubic` / `new_reno` / `bbr`, as used by
 /// sing-box and dae node configs) to a quinn controller factory.
 ///
@@ -54,12 +80,20 @@ pub(crate) use stream::{QuicConnState, dial_quic_stream, exporter_auth, spawn_co
 pub fn congestion_factory(
     name: Option<&str>,
 ) -> Arc<dyn congestion::ControllerFactory + Send + Sync> {
-    congestion_factory_with_initial_window(name, None)
+    congestion_factory_with_bbr_profile(name, None, BbrProfile::Standard)
 }
 
 pub(crate) fn congestion_factory_with_initial_window(
     name: Option<&str>,
     initial_window: Option<u64>,
+) -> Arc<dyn congestion::ControllerFactory + Send + Sync> {
+    congestion_factory_with_bbr_profile(name, initial_window, BbrProfile::Standard)
+}
+
+pub(crate) fn congestion_factory_with_bbr_profile(
+    name: Option<&str>,
+    initial_window: Option<u64>,
+    bbr_profile: BbrProfile,
 ) -> Arc<dyn congestion::ControllerFactory + Send + Sync> {
     match name.unwrap_or("cubic") {
         "cubic" => {
@@ -76,24 +110,117 @@ pub(crate) fn congestion_factory_with_initial_window(
             }
             Arc::new(cfg)
         }
-        "bbr" => match *BBR_VARIANT {
-            BbrVariant::V1 => {
-                let mut cfg = congestion::BbrConfig::default();
-                if let Some(window) = initial_window {
-                    cfg.initial_window(window);
+        "bbr" => {
+            let effective_iw = initial_window.map(|w| bbr_profile.scale(w));
+            let base: Arc<dyn congestion::ControllerFactory + Send + Sync> = match *BBR_VARIANT {
+                BbrVariant::V1 => {
+                    let mut cfg = congestion::BbrConfig::default();
+                    if let Some(window) = effective_iw {
+                        cfg.initial_window(window);
+                    }
+                    Arc::new(cfg)
                 }
-                Arc::new(cfg)
+                BbrVariant::V3 => {
+                    let mut cfg = congestion::Bbr3Config::default();
+                    cfg.initial_window(
+                        effective_iw.unwrap_or_else(|| bbr_profile.scale(64 * 1024)),
+                    );
+                    Arc::new(cfg)
+                }
+            };
+            if bbr_profile == BbrProfile::Standard {
+                base
+            } else {
+                Arc::new(BbrProfileFactory {
+                    inner: base,
+                    profile: bbr_profile,
+                })
             }
-            BbrVariant::V3 => {
-                let mut cfg = congestion::Bbr3Config::default();
-                cfg.initial_window(initial_window.unwrap_or(64 * 1024));
-                Arc::new(cfg)
-            }
-        },
+        }
         other => {
             warn!("unknown QUIC congestion control '{other}', falling back to cubic");
             Arc::new(congestion::CubicConfig::default())
         }
+    }
+}
+
+struct BbrProfileFactory {
+    inner: Arc<dyn congestion::ControllerFactory + Send + Sync>,
+    profile: BbrProfile,
+}
+
+impl congestion::ControllerFactory for BbrProfileFactory {
+    fn build(self: Arc<Self>, now: Instant, current_mtu: u16) -> Box<dyn congestion::Controller> {
+        Box::new(BbrProfileController {
+            inner: Arc::clone(&self.inner).build(now, current_mtu),
+            profile: self.profile,
+        })
+    }
+}
+
+struct BbrProfileController {
+    inner: Box<dyn congestion::Controller>,
+    profile: BbrProfile,
+}
+
+impl congestion::Controller for BbrProfileController {
+    fn on_ack(
+        &mut self,
+        now: Instant,
+        sent: Instant,
+        bytes: u64,
+        app_limited: bool,
+        rtt: &quinn_proto::RttEstimator,
+    ) {
+        self.inner.on_ack(now, sent, bytes, app_limited, rtt);
+    }
+
+    fn on_congestion_event(
+        &mut self,
+        now: Instant,
+        sent: Instant,
+        is_persistent_congestion: bool,
+        lost_bytes: u64,
+    ) {
+        self.inner
+            .on_congestion_event(now, sent, is_persistent_congestion, lost_bytes);
+    }
+
+    fn on_mtu_update(&mut self, new_mtu: u16) {
+        self.inner.on_mtu_update(new_mtu);
+    }
+
+    fn window(&self) -> u64 {
+        self.profile.scale(self.inner.window()).max(4 * 1200)
+    }
+
+    fn metrics(&self) -> congestion::ControllerMetrics {
+        let mut metrics = self.inner.metrics();
+        metrics.congestion_window = self.profile.scale(metrics.congestion_window).max(4 * 1200);
+        metrics.pacing_rate = metrics
+            .pacing_rate
+            .map(|r| self.profile.scale(r).max(65_536 * 8));
+        metrics.pacer_rate = metrics
+            .pacer_rate
+            .map(|r| self.profile.scale(r).max(65_536));
+        metrics
+    }
+
+    fn clone_box(&self) -> Box<dyn congestion::Controller> {
+        Box::new(Self {
+            inner: self.inner.clone_box(),
+            profile: self.profile,
+        })
+    }
+
+    fn initial_window(&self) -> u64 {
+        self.profile
+            .scale(self.inner.initial_window())
+            .max(4 * 1200)
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
     }
 }
 
@@ -275,10 +402,10 @@ impl std::fmt::Debug for Hy2CongestionConfig {
 }
 
 impl Hy2CongestionConfig {
-    pub(crate) fn from_bps(bps: u64) -> Self {
+    pub(crate) fn from_bps_with_bbr_profile(bps: u64, bbr_profile: BbrProfile) -> Self {
         Self {
             configured_bytes_per_second: bps / 8,
-            bbr: congestion_factory(Some("bbr")),
+            bbr: congestion_factory_with_bbr_profile(Some("bbr"), None, bbr_profile),
             latest_rate: SyncMutex::new(None),
         }
     }

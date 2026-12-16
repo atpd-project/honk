@@ -1463,8 +1463,16 @@ fn test_vless_share_link_rejects_external_mux_fields() {
     }
 
     assert!(
-        Node::from_share_link("vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?packetEncoding=packetaddr#node")
+        Node::from_share_link("vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?packetEncoding=packet-bogus#node")
             .is_err()
+    );
+    let packetaddr = Node::from_share_link(
+        "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?packetEncoding=packetaddr#node",
+    )
+    .unwrap();
+    assert_eq!(
+        packetaddr.vless().unwrap().udp_encoding,
+        VlessUdpEncoding::PacketAddr
     );
 }
 

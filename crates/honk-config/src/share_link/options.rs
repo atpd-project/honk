@@ -1018,10 +1018,11 @@ fn apply_vless(
             "none" => VlessUdpEncoding::Native,
             "xudp" => VlessUdpEncoding::Xudp,
             "uot-v2" => VlessUdpEncoding::UotV2,
+            "packetaddr" => VlessUdpEncoding::PacketAddr,
             _ => {
                 return Err(invalid(
                     &["packet_encoding"],
-                    "VLESS packetEncoding must be auto, none, xudp, or uot-v2",
+                    "VLESS packetEncoding must be auto, none, xudp, uot-v2, or packetaddr",
                 ));
             }
         };

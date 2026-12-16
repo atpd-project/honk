@@ -60,7 +60,13 @@ impl VlessRuntime {
             Some(VlessUdpPath::H2) => Some(PoolKind::H2),
             Some(VlessUdpPath::CoolShared) => Some(PoolKind::SharedCool),
             Some(VlessUdpPath::CoolSeparate) => Some(PoolKind::SeparateCool),
-            Some(VlessUdpPath::Native | VlessUdpPath::Xudp | VlessUdpPath::UotV2) | None => None,
+            Some(
+                VlessUdpPath::Native
+                | VlessUdpPath::Xudp
+                | VlessUdpPath::UotV2
+                | VlessUdpPath::PacketAddr,
+            )
+            | None => None,
         };
         Self {
             h2,
@@ -208,7 +214,10 @@ impl VlessRuntime {
                 .separate_cool
                 .as_ref()
                 .is_some_and(|pool| pool.is_warm_retained()),
-            VlessUdpPath::Native | VlessUdpPath::Xudp | VlessUdpPath::UotV2 => false,
+            VlessUdpPath::Native
+            | VlessUdpPath::Xudp
+            | VlessUdpPath::UotV2
+            | VlessUdpPath::PacketAddr => false,
         }
     }
 
@@ -229,6 +238,7 @@ impl VlessRuntime {
             VlessUdpPath::H2 => 4,
             VlessUdpPath::CoolShared => 5,
             VlessUdpPath::CoolSeparate => 6,
+            VlessUdpPath::PacketAddr => 7,
         }]);
         match reply_destination {
             None => {

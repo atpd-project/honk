@@ -1240,5 +1240,64 @@ fn vmess_chacha20_key_derives_double_md5() {
     assert_eq!(&key32[16..], Md5::digest(&key32[..16]).as_slice());
 }
 
+#[tokio::test]
+async fn vmess_global_padding_and_authenticated_length_roundtrip() {
+    for security in [VmessSecurity::Aes128Gcm, VmessSecurity::ChaCha20Poly1305] {
+        for (global_padding, authenticated_length) in [(true, false), (false, true), (true, true)] {
+            let opts = VmessChunkOptions {
+                global_padding,
+                authenticated_length,
+            };
+            let session = Session::with_options(security, false, opts);
+            let mut upload_tx = BodyChunks::for_session(&session, true).unwrap();
+            let mut upload_rx = BodyChunks::for_security_with_options(
+                security,
+                &session.req_key,
+                &session.req_iv,
+                &session.req_key,
+                &session.req_iv,
+                opts,
+            )
+            .unwrap();
+
+            let msg = b"vmess-padding-authlen-upload";
+            let sealed = upload_tx.seal_chunk(msg).unwrap();
+            let len_size = upload_rx.len_field_size();
+            let (chunk_len, pad_len) = upload_rx
+                .decode_len_and_padding(&sealed[..len_size])
+                .unwrap();
+            let mut cursor = std::io::Cursor::new(&sealed[len_size..]);
+            let opened = upload_rx
+                .read_chunk_padded(&mut cursor, chunk_len, pad_len)
+                .await
+                .unwrap();
+            assert_eq!(opened, msg);
+
+            // Response direction: auth_len uses req_key/req_iv while padding + body use resp_key/resp_iv.
+            let mut down_tx = BodyChunks::for_security_with_options(
+                security,
+                &session.req_key,
+                &session.req_iv,
+                &session.resp_key,
+                &session.resp_iv,
+                opts,
+            )
+            .unwrap();
+            let mut down_rx = BodyChunks::for_session(&session, false).unwrap();
+            let reply = b"vmess-padding-authlen-download";
+            let sealed_reply = down_tx.seal_chunk(reply).unwrap();
+            let (r_len, r_pad) = down_rx
+                .decode_len_and_padding(&sealed_reply[..down_rx.len_field_size()])
+                .unwrap();
+            let mut r_cursor = std::io::Cursor::new(&sealed_reply[down_rx.len_field_size()..]);
+            let opened_reply = down_rx
+                .read_chunk_padded(&mut r_cursor, r_len, r_pad)
+                .await
+                .unwrap();
+            assert_eq!(opened_reply, reply);
+        }
+    }
+}
+
 mod vmess_uot;
 mod websocket;

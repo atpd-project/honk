@@ -214,7 +214,9 @@ impl Node {
                     && config.udp_enabled()
                     && matches!(
                         config.udp_encoding,
-                        VlessUdpEncoding::Auto | VlessUdpEncoding::Native
+                        VlessUdpEncoding::Auto
+                            | VlessUdpEncoding::Native
+                            | VlessUdpEncoding::PacketAddr
                     )
             }
             _ => false,

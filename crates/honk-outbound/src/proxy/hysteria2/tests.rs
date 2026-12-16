@@ -1393,12 +1393,16 @@ fn e2e_node() -> Option<Node> {
                 obfs: std::env::var("HONK_HY2_OBFS")
                     .ok()
                     .filter(|s| !s.is_empty()),
+                obfs_type: None,
+                obfs_gecko_min_packet_size: None,
+                obfs_gecko_max_packet_size: None,
                 up_mbps: std::env::var("HONK_HY2_UP_MBPS")
                     .ok()
                     .and_then(|v| v.parse().ok()),
                 down_mbps: std::env::var("HONK_HY2_DOWN_MBPS")
                     .ok()
                     .and_then(|v| v.parse().ok()),
+                bbr_profile: None,
                 port_hopping: std::env::var("HONK_HY2_MPORT")
                     .ok()
                     .filter(|s| !s.is_empty()),

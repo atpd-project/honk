@@ -6,6 +6,8 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use super::addr::{self, AtypScheme};
 
 pub(crate) const MAGIC_ADDRESS: &str = "sp.v2.udp-over-tcp.arpa";
+#[cfg(any(feature = "rprx", test))]
+pub(crate) const PACKETADDR_MAGIC_ADDRESS: &str = "sp.packet-addr.v2fly.arpa";
 pub(crate) const MAX_PACKET_SIZE: usize = u16::MAX as usize;
 #[cfg(any(feature = "rprx", test))]
 const MAX_BUFFERED_BYTES: usize = 2 * (2 + MAX_PACKET_SIZE);
@@ -549,6 +551,164 @@ mod stream {
     }
 }
 
+#[cfg(any(feature = "rprx", test))]
+pub(in crate::proxy) use packetaddr::PacketAddrTransport;
+
+#[cfg(any(feature = "rprx", test))]
+mod packetaddr {
+    use std::io;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use async_trait::async_trait;
+
+    use crate::proxy::{MultiTargetTransport, PacketTransport};
+
+    const ATYP_IPV4: u8 = 0x01;
+    const ATYP_IPV6: u8 = 0x02;
+
+    pub(crate) fn encode_packetaddr_datagram(
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        data: &[u8],
+    ) -> io::Result<Vec<u8>> {
+        if target_domain.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "packetaddr: domain destination is not supported",
+            ));
+        }
+        let mut out = Vec::with_capacity(19 + data.len());
+        match target.ip() {
+            IpAddr::V4(ip) => {
+                out.push(ATYP_IPV4);
+                out.extend_from_slice(&ip.octets());
+            }
+            IpAddr::V6(ip) => {
+                out.push(ATYP_IPV6);
+                out.extend_from_slice(&ip.octets());
+            }
+        }
+        out.extend_from_slice(&target.port().to_be_bytes());
+        out.extend_from_slice(data);
+        Ok(out)
+    }
+
+    pub(crate) fn decode_packetaddr_datagram(frame: &[u8]) -> io::Result<(SocketAddr, &[u8])> {
+        let (&atyp, rest) = frame
+            .split_first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "empty packetaddr frame"))?;
+        let (ip, after_ip) = match atyp {
+            ATYP_IPV4 => {
+                if rest.len() < 4 + 2 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "truncated packetaddr IPv4 frame",
+                    ));
+                }
+                let octets: [u8; 4] = rest[..4].try_into().expect("4 bytes");
+                (IpAddr::V4(Ipv4Addr::from(octets)), &rest[4..])
+            }
+            ATYP_IPV6 => {
+                if rest.len() < 16 + 2 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "truncated packetaddr IPv6 frame",
+                    ));
+                }
+                let octets: [u8; 16] = rest[..16].try_into().expect("16 bytes");
+                (IpAddr::V6(Ipv6Addr::from(octets)), &rest[16..])
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsupported packetaddr address type",
+                ));
+            }
+        };
+        let port = u16::from_be_bytes([after_ip[0], after_ip[1]]);
+        Ok((SocketAddr::new(ip, port), &after_ip[2..]))
+    }
+
+    /// Full-cone `sp.packet-addr.v2fly.arpa` PacketAddr wrapper over a native
+    /// packet stream transport (VLESS or VMess `CMD_UDP`).
+    #[derive(Debug)]
+    pub(in crate::proxy) struct PacketAddrTransport {
+        inner: Arc<dyn PacketTransport>,
+        target: SocketAddr,
+    }
+
+    impl PacketAddrTransport {
+        pub(in crate::proxy) fn new(inner: Arc<dyn PacketTransport>, target: SocketAddr) -> Self {
+            Self { inner, target }
+        }
+    }
+
+    #[async_trait]
+    impl PacketTransport for PacketAddrTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            self.target
+        }
+
+        fn allows_full_cone_replies(&self) -> bool {
+            true
+        }
+
+        async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
+            let framed = encode_packetaddr_datagram(self.target, None, data)?;
+            self.inner.send_packet(&framed).await
+        }
+
+        async fn send_packet_confirmed(&self, data: &[u8]) -> io::Result<()> {
+            let framed = encode_packetaddr_datagram(self.target, None, data)?;
+            self.inner.send_packet_confirmed(&framed).await
+        }
+
+        async fn send_packet_checked(
+            &self,
+            data: &[u8],
+            current: &(dyn Fn() -> bool + Send + Sync),
+        ) -> io::Result<()> {
+            let framed = encode_packetaddr_datagram(self.target, None, data)?;
+            self.inner.send_packet_checked(&framed, current).await
+        }
+
+        async fn recv_packet(&self, output: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            let mut scratch = vec![0u8; 19 + output.len().min(crate::proxy::uot::MAX_PACKET_SIZE)];
+            let (n, _) = self.inner.recv_packet(&mut scratch).await?;
+            let (src, payload) = decode_packetaddr_datagram(&scratch[..n])?;
+            if payload.len() > output.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "packetaddr datagram exceeds buffer",
+                ));
+            }
+            output[..payload.len()].copy_from_slice(payload);
+            Ok((payload.len(), src))
+        }
+    }
+
+    #[async_trait]
+    impl MultiTargetTransport for PacketAddrTransport {
+        async fn send_to(
+            &self,
+            target: SocketAddr,
+            target_domain: Option<&str>,
+            data: &[u8],
+            confirmed: bool,
+            _admitted: Option<&AtomicBool>,
+        ) -> io::Result<()> {
+            let framed = encode_packetaddr_datagram(target, target_domain, data)?;
+            if confirmed {
+                self.inner.send_packet_confirmed(&framed).await
+            } else {
+                self.inner.send_packet(&framed).await
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,5 +888,26 @@ mod tests {
         let bounds = connected_frame_bounds(&v2).unwrap();
         assert_eq!(bounds.payload_start, 2);
         assert_eq!(bounds.frame_end, 5);
+    }
+
+    #[test]
+    fn packetaddr_roundtrip_v4_v6_and_rejects_domain() {
+        let v4: SocketAddr = "198.51.100.7:5353".parse().unwrap();
+        let enc4 = packetaddr::encode_packetaddr_datagram(v4, None, b"dns-q").unwrap();
+        assert_eq!(enc4[0], 0x01);
+        assert_eq!(
+            packetaddr::decode_packetaddr_datagram(&enc4).unwrap(),
+            (v4, b"dns-q".as_slice())
+        );
+
+        let v6: SocketAddr = "[2001:db8::9]:8443".parse().unwrap();
+        let enc6 = packetaddr::encode_packetaddr_datagram(v6, None, b"quic-d").unwrap();
+        assert_eq!(enc6[0], 0x02);
+        assert_eq!(
+            packetaddr::decode_packetaddr_datagram(&enc6).unwrap(),
+            (v6, b"quic-d".as_slice())
+        );
+
+        assert!(packetaddr::encode_packetaddr_datagram(v4, Some("example.com"), b"x").is_err());
     }
 }

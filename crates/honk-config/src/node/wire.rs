@@ -724,6 +724,10 @@ struct WireHy2Obfs {
     kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_packet_size: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_packet_size: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -925,6 +929,10 @@ outbound_de_struct! {
         #[serde(default)]
         security: Option<String>,
         #[serde(default)]
+        global_padding: Option<bool>,
+        #[serde(default)]
+        authenticated_length: Option<bool>,
+        #[serde(default)]
         network: Option<String>,
         #[serde(default)]
         udp_over_tcp: Option<serde_json::Value>,
@@ -976,6 +984,8 @@ outbound_de_struct! {
         up_mbps: Option<serde_json::Value>,
         #[serde(default)]
         down_mbps: Option<serde_json::Value>,
+        #[serde(default)]
+        bbr_profile: Option<String>,
         #[serde(default)]
         server_ports: Option<serde_json::Value>,
         #[serde(default)]
@@ -1321,6 +1331,8 @@ impl OutboundWireDe {
                 let outbound = OutboundConfig::Vmess(VmessConfig {
                     uuid,
                     encryption,
+                    global_padding: c.global_padding.unwrap_or(false),
+                    authenticated_length: c.authenticated_length.unwrap_or(false),
                     network,
                     udp_over_tcp: parse_uot(c.udp_over_tcp, source, setting)?,
                     packet_encoding,
@@ -1363,6 +1375,7 @@ impl OutboundWireDe {
                         Some("" | "none" | "native") => VlessUdpEncoding::Native,
                         Some("xudp") => VlessUdpEncoding::Xudp,
                         Some("uot-v2") => VlessUdpEncoding::UotV2,
+                        Some("packetaddr") => VlessUdpEncoding::PacketAddr,
                         Some(_) => {
                             return Err(semantic_error(
                                 source,
@@ -1397,37 +1410,69 @@ impl OutboundWireDe {
                 if port.is_none() {
                     port = hopping_first;
                 }
-                let obfs = match c.obfs {
-                    None => None,
-                    Some(obfs) => match obfs.kind.as_deref().map(str::trim) {
-                        None | Some("") => None,
-                        Some(kind) if kind.eq_ignore_ascii_case("salamander") => obfs
-                            .password
-                            .filter(|p| !p.trim().is_empty())
-                            .map(Some)
-                            .ok_or_else(|| {
-                                semantic_error(
-                                    source,
-                                    setting.clone().field("obfs").field("password"),
-                                    "Hysteria2 salamander password is missing",
+                let (obfs, obfs_type, obfs_gecko_min_packet_size, obfs_gecko_max_packet_size) =
+                    match c.obfs {
+                        None => (None, None, None, None),
+                        Some(obfs) => match obfs.kind.as_deref().map(str::trim) {
+                            None | Some("") => (None, None, None, None),
+                            Some(kind)
+                                if kind.eq_ignore_ascii_case("salamander")
+                                    || kind.eq_ignore_ascii_case("gecko") =>
+                            {
+                                let is_gecko = kind.eq_ignore_ascii_case("gecko");
+                                if !is_gecko
+                                    && (obfs.min_packet_size.is_some()
+                                        || obfs.max_packet_size.is_some())
+                                {
+                                    return Err(semantic_error(
+                                        source,
+                                        setting.clone().field("obfs"),
+                                        "Hysteria2 salamander does not accept packet size bounds",
+                                    ));
+                                }
+                                let pw = obfs
+                                    .password
+                                    .filter(|p| !p.trim().is_empty())
+                                    .ok_or_else(|| {
+                                        semantic_error(
+                                            source,
+                                            setting.clone().field("obfs").field("password"),
+                                            "Hysteria2 obfs password is missing",
+                                        )
+                                    })?;
+                                (
+                                    Some(pw),
+                                    is_gecko.then(|| "gecko".to_owned()),
+                                    obfs.min_packet_size,
+                                    obfs.max_packet_size,
                                 )
-                            })?,
-                        Some(_) => {
-                            return Err(semantic_error(
-                                source,
-                                setting.clone().field("obfs").field("type"),
-                                "unsupported Hysteria2 obfuscation algorithm",
-                            ));
-                        }
-                    },
-                };
+                            }
+                            Some(_) => {
+                                return Err(semantic_error(
+                                    source,
+                                    setting.clone().field("obfs").field("type"),
+                                    "unsupported Hysteria2 obfuscation algorithm",
+                                ));
+                            }
+                        },
+                    };
+                let bbr_profile =
+                    crate::options::vocab::hysteria2_bbr_profile(c.bbr_profile.as_deref())
+                        .map_err(|msg| {
+                            semantic_error(source, setting.clone().field("bbr_profile"), msg)
+                        })?
+                        .map(str::to_owned);
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
                 tls.alpn.clear();
                 let outbound = OutboundConfig::Hysteria2(Hysteria2Config {
                     auth: c.password,
                     obfs,
+                    obfs_type,
+                    obfs_gecko_min_packet_size,
+                    obfs_gecko_max_packet_size,
                     up_mbps: parse_mbps(c.up_mbps, source, setting, "up_mbps")?,
                     down_mbps: parse_mbps(c.down_mbps, source, setting, "down_mbps")?,
+                    bbr_profile,
                     port_hopping,
                     hop_interval: parse_duration_val(
                         c.hop_interval,
@@ -1460,18 +1505,24 @@ impl OutboundWireDe {
                 } else {
                     Some(std::mem::take(&mut tls.alpn).join(","))
                 };
-                let udp_relay_mode = if c.udp_over_stream.unwrap_or(false) {
-                    Some("quic".to_owned())
-                } else {
-                    c.udp_relay_mode
-                        .filter(|m| !m.trim().is_empty() && m != "native")
-                };
+                let udp_over_stream = c.udp_over_stream.unwrap_or(false);
+                let udp_relay_mode = c
+                    .udp_relay_mode
+                    .filter(|m| !m.trim().is_empty() && m != "native");
+                if udp_over_stream && udp_relay_mode.is_some() {
+                    return Err(semantic_error(
+                        source,
+                        setting.clone().field("udp_over_stream"),
+                        "tuic: udp_over_stream cannot combine with udp_relay_mode",
+                    ));
+                }
                 let outbound = OutboundConfig::Tuic(TuicConfig {
                     uuid: c.uuid,
                     password: c.password,
                     congestion: c.congestion_control,
                     alpn,
                     udp_relay_mode,
+                    udp_over_stream,
                     zero_rtt: c.zero_rtt_handshake.unwrap_or(false),
                     heartbeat_interval: parse_duration_val(
                         c.heartbeat,
@@ -2093,6 +2144,10 @@ outbound_ser_struct! {
         #[serde(skip_serializing_if = "Option::is_none")]
         security: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        global_padding: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        authenticated_length: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         network: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         udp_over_tcp: Option<bool>,
@@ -2141,6 +2196,8 @@ outbound_ser_struct! {
         #[serde(skip_serializing_if = "Option::is_none")]
         down_mbps: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        bbr_profile: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         server_ports: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hop_interval: Option<u64>,
@@ -2169,6 +2226,8 @@ outbound_ser_struct! {
         congestion_control: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         udp_relay_mode: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        udp_over_stream: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         zero_rtt_handshake: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2421,10 +2480,13 @@ impl<'a> OutboundWireSer<'a> {
                 node,
                 uuid: c.uuid.as_deref(),
                 security: c.encryption.as_deref(),
+                global_padding: c.global_padding.then_some(true),
+                authenticated_length: c.authenticated_length.then_some(true),
                 network: c.network.as_deref(),
                 udp_over_tcp: c.udp_over_tcp.then_some(true),
                 packet_encoding: c.packet_encoding.as_deref().map(|e| match e {
                     "xudp" => "xudp",
+                    "packetaddr" => "packetaddr",
                     _ => "native",
                 }),
                 multiplex: c.multiplex.enabled.then_some(&c.multiplex),
@@ -2437,6 +2499,7 @@ impl<'a> OutboundWireSer<'a> {
                     VlessUdpEncoding::Native => (Some(""), None),
                     VlessUdpEncoding::Xudp => (Some("xudp"), None),
                     VlessUdpEncoding::UotV2 => (None, Some(true)),
+                    VlessUdpEncoding::PacketAddr => (Some("packetaddr"), None),
                 };
                 Self::Vless(ser_outbound!(
                     VlessOutboundSer,
@@ -2457,11 +2520,14 @@ impl<'a> OutboundWireSer<'a> {
                 node,
                 password: c.auth.as_deref(),
                 obfs: c.obfs.as_ref().map(|pw| WireHy2Obfs {
-                    kind: Some("salamander".to_owned()),
+                    kind: Some(c.obfs_kind().unwrap_or("salamander").to_owned()),
                     password: Some(pw.clone()),
+                    min_packet_size: c.obfs_gecko_min_packet_size,
+                    max_packet_size: c.obfs_gecko_max_packet_size,
                 }),
                 up_mbps: c.up_mbps,
                 down_mbps: c.down_mbps,
+                bbr_profile: c.bbr_profile.as_deref(),
                 server_ports: c.port_hopping.as_ref().map(|ports| {
                     ports
                         .split(',')
@@ -2483,6 +2549,7 @@ impl<'a> OutboundWireSer<'a> {
                 password: c.password.as_deref(),
                 congestion_control: c.congestion.as_deref(),
                 udp_relay_mode: c.udp_relay_mode.as_deref(),
+                udp_over_stream: c.udp_over_stream.then_some(true),
                 zero_rtt_handshake: c.zero_rtt.then_some(true),
                 heartbeat: c.heartbeat_interval,
                 initial_stream_receive_window: c.init_stream_recv_window,
@@ -2749,19 +2816,6 @@ fn parse_stream_multiplex(
     let Some(raw) = raw.filter(|v| !v.is_null()) else {
         return Ok(MultiplexOptions::default());
     };
-    if let Some(obj) = raw.as_object()
-        && let Some(brutal) = obj.get("brutal")
-        && (brutal.as_bool() == Some(true)
-            || brutal
-                .as_object()
-                .is_some_and(|b| b.get("enabled").and_then(|v| v.as_bool()) == Some(true)))
-    {
-        return Err(semantic_error(
-            source,
-            setting.clone().field("multiplex").field("brutal"),
-            "multiplex Brutal is unsupported",
-        ));
-    }
     let mut mux: MultiplexOptions = serde_json::from_value(raw).map_err(|_| {
         semantic_error(
             source,

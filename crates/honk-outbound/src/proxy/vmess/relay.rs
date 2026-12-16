@@ -33,7 +33,7 @@ pub(super) async fn run(
 
         let security = session.security;
         let mut body = (security != VmessSecurity::Zero)
-            .then(|| BodyChunks::for_security(security, &session.req_key, &session.req_iv))
+            .then(|| BodyChunks::for_session(&session, true))
             .transpose()?;
         let mut buf = vec![0u8; CHUNK_MAX_LEN];
         let mut relayed = 0u64;
@@ -105,27 +105,29 @@ pub(super) async fn run(
         let complete_header = read_response_header(&mut server_read, &session).await?;
 
         let mut body = (session.security != VmessSecurity::Zero)
-            .then(|| {
-                BodyChunks::for_security(session.security, &session.resp_key, &session.resp_iv)
-            })
+            .then(|| BodyChunks::for_session(&session, false))
             .transpose()?;
         let mut raw_buf = vec![0u8; CHUNK_MAX_LEN];
         let marker = loop {
             let chunk = if let Some(chunks) = &mut body {
-                let mut len_buf = [0u8; 2];
-                match server_read.read(&mut len_buf).await? {
+                let len_size = chunks.len_field_size();
+                let mut len_buf = [0u8; 2 + GCM_TAG_LEN];
+                let len_slice = &mut len_buf[..len_size];
+                match server_read.read(len_slice).await? {
                     0 => break None,
-                    1 => {
-                        server_read.read_exact(&mut len_buf[1..]).await?;
+                    n if n < len_size => {
+                        server_read.read_exact(&mut len_slice[n..]).await?;
                     }
                     _ => {}
                 }
                 let tag_len = chunks.tag_len();
-                let chunk_len = chunks.decode_len(len_buf) as usize;
+                let (chunk_len, padding_len) = chunks.decode_len_and_padding(len_slice)?;
                 // size == AEAD overhead (or 0 for `none`) is the server's termination chunk
                 // (AuthenticationReader.readInternal).
                 if chunk_len == tag_len {
-                    break peer_end.is_some().then_some(body.take().unwrap());
+                    break peer_end
+                        .is_some()
+                        .then(|| (body.take().unwrap(), padding_len));
                 }
                 if !(chunk_len > tag_len && chunk_len <= CHUNK_MAX_LEN + tag_len) {
                     return Err(crate::proxy::NodeFailure(
@@ -134,7 +136,9 @@ pub(super) async fn run(
                     )
                     .into());
                 }
-                chunks.read_chunk(&mut server_read, chunk_len).await?
+                chunks
+                    .read_chunk_padded(&mut server_read, chunk_len, padding_len)
+                    .await?
             } else {
                 let n = server_read.read(&mut raw_buf).await?;
                 if n == 0 {
@@ -195,7 +199,7 @@ pub(super) async fn run(
             ))
             .into());
         }
-        if let Some(body) = marker
+        if let Some((body, term_padding_len)) = marker
             && let Some((nonce, cipher)) = body.into_terminator()?
         {
             // Ordinary VMess readers accept the length alone as EOF. Only the
@@ -209,6 +213,10 @@ pub(super) async fn run(
                         "VMess response terminator decrypt failed: {error}"
                     ))
                 })?;
+            if term_padding_len > 0 {
+                let mut pad = [0u8; 64];
+                server_read.read_exact(&mut pad[..term_padding_len]).await?;
+            }
         }
     }
     Ok(())

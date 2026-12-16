@@ -323,6 +323,41 @@ impl Node {
                         ));
                     }
                 }
+                if let Some(kind) = config.obfs_kind() {
+                    if !kind.eq_ignore_ascii_case("salamander")
+                        && !kind.eq_ignore_ascii_case("gecko")
+                    {
+                        return Err(invalid(
+                            Some("obfs"),
+                            "hysteria2 obfs type must be salamander or gecko",
+                        ));
+                    }
+                    if config
+                        .obfs
+                        .as_deref()
+                        .map(str::trim)
+                        .is_none_or(str::is_empty)
+                    {
+                        return Err(invalid(
+                            Some("obfs"),
+                            "hysteria2 obfs password must not be empty",
+                        ));
+                    }
+                    if kind.eq_ignore_ascii_case("gecko") {
+                        let min_sz = config.obfs_gecko_min_packet_size.unwrap_or(512);
+                        let max_sz = config.obfs_gecko_max_packet_size.unwrap_or(1200);
+                        if min_sz == 0 || min_sz > max_sz || max_sz > 2048 {
+                            return Err(invalid(
+                                Some("obfs"),
+                                "hysteria2 gecko packet size range is invalid",
+                            ));
+                        }
+                    }
+                }
+                if let Some(profile) = config.bbr_profile.as_deref() {
+                    crate::options::vocab::hysteria2_bbr_profile(Some(profile))
+                        .map_err(|msg| invalid(Some("bbr_profile"), msg))?;
+                }
                 return self.validate_protocol_inner();
             }
             OutboundConfig::Snell(config) => {
@@ -461,6 +496,12 @@ impl Node {
             config.validate_fields()?;
         }
         if let OutboundConfig::Tuic(config) = &self.outbound {
+            if config.udp_over_stream && config.udp_relay_mode.is_some() {
+                return Err(ValidationFailure::new(
+                    Some("tuic_udp_over_stream"),
+                    "tuic: udp_over_stream cannot combine with udp_relay_mode",
+                ));
+            }
             if let Some(mode) = config.udp_relay_mode.as_deref()
                 && !matches!(mode, "native" | "quic")
             {

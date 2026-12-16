@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use parking_lot::Mutex;
@@ -25,6 +27,188 @@ pub(super) use cipher::blake2b256;
 
 pub(super) const SALAMANDER_MIN_PSK_LEN: usize = 4;
 
+const GECKO_FRAGMENT_FLAG: u8 = 0x80;
+const GECKO_HEADER_LEN: usize = 5;
+const GECKO_MIN_CHUNKS: usize = 2;
+const GECKO_MAX_CHUNKS: usize = 8;
+const GECKO_MAX_ON_WIRE_SIZE: usize = 2048;
+const GECKO_REASSEMBLY_TTL: Duration = Duration::from_secs(8);
+const GECKO_MAX_REASSEMBLY: usize = 4096;
+const GECKO_MAX_PER_SOURCE: usize = 8;
+
+/// Hysteria2 QUIC UDP obfuscation mode (`salamander` or `gecko`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hy2ObfsMode<'a> {
+    Salamander(&'a [u8]),
+    Gecko {
+        password: &'a [u8],
+        min_packet_size: u16,
+        max_packet_size: u16,
+    },
+}
+
+#[derive(Debug)]
+struct GeckoReassemblyEntry {
+    chunks: Vec<Option<Vec<u8>>>,
+    received: usize,
+    total: u8,
+    deadline: Instant,
+}
+
+#[derive(Debug)]
+struct GeckoReassembly {
+    entries: HashMap<(SocketAddr, u8), GeckoReassemblyEntry>,
+    per_source: HashMap<SocketAddr, usize>,
+    last_sweep: Instant,
+}
+
+impl GeckoReassembly {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            per_source: HashMap::new(),
+            last_sweep: Instant::now(),
+        }
+    }
+
+    fn sweep_expired(&mut self, now: Instant) {
+        let expired: Vec<(SocketAddr, u8)> = self
+            .entries
+            .iter()
+            .filter_map(|(k, e)| (now >= e.deadline).then_some(*k))
+            .collect();
+        for key in expired {
+            self.drop_entry(key);
+        }
+        self.last_sweep = now;
+    }
+
+    fn drop_entry(&mut self, key: (SocketAddr, u8)) {
+        if self.entries.remove(&key).is_some()
+            && let Some(count) = self.per_source.get_mut(&key.0)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.per_source.remove(&key.0);
+            }
+        }
+    }
+
+    fn evict_oldest(&mut self) {
+        if let Some(oldest) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, e)| e.deadline)
+            .map(|(k, _)| *k)
+        {
+            self.drop_entry(oldest);
+        }
+    }
+
+    fn accept(&mut self, addr: SocketAddr, wire: &[u8]) -> Option<Vec<u8>> {
+        if wire.len() < GECKO_HEADER_LEN {
+            return None;
+        }
+        let msg_id = wire[1];
+        let chunk_idx = wire[2] >> 4;
+        let total_chunks = wire[2] & 0x0f;
+        let pad_len = usize::from(u16::from_be_bytes([wire[3], wire[4]]));
+        if !(GECKO_MIN_CHUNKS..=GECKO_MAX_CHUNKS).contains(&usize::from(total_chunks))
+            || chunk_idx >= total_chunks
+        {
+            return None;
+        }
+        let payload_start = GECKO_HEADER_LEN + pad_len;
+        if payload_start > wire.len() {
+            return None;
+        }
+        let payload = &wire[payload_start..];
+        let key = (addr, msg_id);
+        let now = Instant::now();
+        if now.duration_since(self.last_sweep) >= GECKO_REASSEMBLY_TTL / 2 {
+            self.sweep_expired(now);
+        }
+        if !self.entries.contains_key(&key) {
+            if self.per_source.get(&addr).copied().unwrap_or(0) >= GECKO_MAX_PER_SOURCE {
+                return None;
+            }
+            if self.entries.len() >= GECKO_MAX_REASSEMBLY {
+                self.evict_oldest();
+            }
+            self.entries.insert(
+                key,
+                GeckoReassemblyEntry {
+                    chunks: vec![None; usize::from(total_chunks)],
+                    received: 0,
+                    total: total_chunks,
+                    deadline: now + GECKO_REASSEMBLY_TTL,
+                },
+            );
+            *self.per_source.entry(addr).or_default() += 1;
+        }
+        let entry = self.entries.get_mut(&key)?;
+        if entry.total != total_chunks {
+            return None;
+        }
+        let slot = entry.chunks.get_mut(usize::from(chunk_idx))?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(payload.to_vec());
+        entry.received += 1;
+        if entry.received < usize::from(entry.total) {
+            return None;
+        }
+        let total_len: usize = entry
+            .chunks
+            .iter()
+            .map(|c| c.as_ref().map_or(0, Vec::len))
+            .sum();
+        let mut out = Vec::with_capacity(total_len);
+        for chunk in &entry.chunks {
+            out.extend_from_slice(chunk.as_deref().unwrap_or(&[]));
+        }
+        self.drop_entry(key);
+        Some(out)
+    }
+}
+
+#[derive(Debug)]
+struct GeckoState {
+    min_packet_size: usize,
+    max_packet_size: usize,
+    msg_id: AtomicU32,
+    reassembly: Mutex<GeckoReassembly>,
+}
+
+impl GeckoState {
+    fn new(min_packet_size: u16, max_packet_size: u16) -> Self {
+        let max_sz = usize::from(max_packet_size).clamp(1, GECKO_MAX_ON_WIRE_SIZE);
+        let min_sz = usize::from(min_packet_size).clamp(1, max_sz);
+        Self {
+            min_packet_size: min_sz,
+            max_packet_size: max_sz,
+            msg_id: AtomicU32::new(0),
+            reassembly: Mutex::new(GeckoReassembly::new()),
+        }
+    }
+
+    fn random_pad_len(&self, chunk_len: usize) -> usize {
+        let base = SALAMANDER_SALT_LEN + GECKO_HEADER_LEN + chunk_len;
+        let lo = self.min_packet_size.max(base);
+        if lo > self.max_packet_size {
+            return 0;
+        }
+        let span = self.max_packet_size - lo;
+        let extra = if span == 0 {
+            0
+        } else {
+            rand::rng().random_range(0..=span)
+        };
+        lo - base + extra
+    }
+}
+
 #[cfg(test)]
 pub(super) fn salamander_seal(password: &[u8], data: &[u8]) -> Vec<u8> {
     let mut out = vec![0; SALAMANDER_SALT_LEN + data.len()];
@@ -40,6 +224,7 @@ pub(super) fn salamander_open(password: &[u8], buf: &mut [u8]) -> Option<usize> 
 #[derive(Debug)]
 struct Obfuscation {
     cipher: Arc<Cipher>,
+    gecko: Option<Arc<GeckoState>>,
     send: Mutex<Vec<u8>>,
 }
 
@@ -55,6 +240,7 @@ pub struct Hy2UdpSocket {
 }
 
 impl Hy2UdpSocket {
+    #[cfg(test)]
     fn new(
         ipv6: bool,
         obfs: Option<Arc<Cipher>>,
@@ -62,15 +248,22 @@ impl Hy2UdpSocket {
         mtu: u16,
         dialer: &crate::dialer::OutboundDialer,
     ) -> io::Result<Self> {
+        Self::new_with_mode(ipv6, obfs.map(|c| (c, None)), hop, mtu, dialer)
+    }
+
+    fn new_with_mode(
+        ipv6: bool,
+        obfs: Option<(Arc<Cipher>, Option<Arc<GeckoState>>)>,
+        hop: Option<(Arc<[u16]>, Duration, Duration)>,
+        mtu: u16,
+        dialer: &crate::dialer::OutboundDialer,
+    ) -> io::Result<Self> {
         use crate::dialer::Dialer as _;
         let socket = tokio::net::UdpSocket::from_std(dialer.bind_udp_std(ipv6)?)?;
+        let use_gso = obfs.as_ref().is_none_or(|(_, gecko)| gecko.is_none())
+            && crate::quic::quic_gso_enabled(mtu);
         #[cfg(target_os = "linux")]
-        let batch = match BatchIo::new(
-            ipv6,
-            crate::quic::quic_gso_enabled(mtu),
-            mtu,
-            obfs.is_some(),
-        ) {
+        let batch = match BatchIo::new(ipv6, use_gso, mtu, obfs.is_some()) {
             Ok(batch) => Some(batch),
             Err(error) => {
                 tracing::warn!(
@@ -83,8 +276,8 @@ impl Hy2UdpSocket {
             }
         };
         #[cfg(not(target_os = "linux"))]
-        let _ = mtu;
-        Ok(Self::with_socket(
+        let _ = (mtu, use_gso);
+        Ok(Self::with_socket_mode(
             socket,
             obfs,
             hop,
@@ -94,14 +287,35 @@ impl Hy2UdpSocket {
     }
 
     /// Wrap a bound UDP socket for server-side QUIC with optional Salamander obfuscation.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn wrap_bound(
         socket: tokio::net::UdpSocket,
         password: Option<&[u8]>,
         mtu: u16,
     ) -> io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
+        Self::wrap_bound_with_obfs(socket, password.map(Hy2ObfsMode::Salamander), mtu)
+    }
+
+    /// Wrap a bound UDP socket for server-side QUIC with optional Salamander or Gecko obfuscation.
+    pub fn wrap_bound_with_obfs(
+        socket: tokio::net::UdpSocket,
+        mode: Option<Hy2ObfsMode<'_>>,
+        mtu: u16,
+    ) -> io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
         let ipv6 = socket.local_addr()?.is_ipv6();
+        let obfs = mode.map(|m| match m {
+            Hy2ObfsMode::Salamander(pw) => (Arc::new(Cipher::new(pw)), None),
+            Hy2ObfsMode::Gecko {
+                password,
+                min_packet_size,
+                max_packet_size,
+            } => (
+                Arc::new(Cipher::new(password)),
+                Some(Arc::new(GeckoState::new(min_packet_size, max_packet_size))),
+            ),
+        });
         #[cfg(target_os = "linux")]
-        let batch = match BatchIo::new(ipv6, false, mtu, password.is_some()) {
+        let batch = match BatchIo::new(ipv6, false, mtu, obfs.is_some()) {
             Ok(batch) => Some(batch),
             Err(error) => {
                 tracing::warn!(
@@ -113,9 +327,9 @@ impl Hy2UdpSocket {
         };
         #[cfg(not(target_os = "linux"))]
         let _ = (ipv6, mtu);
-        Ok(Arc::new(Self::with_socket(
+        Ok(Arc::new(Self::with_socket_mode(
             socket,
-            password.map(|p| Arc::new(Cipher::new(p))),
+            obfs,
             None,
             #[cfg(target_os = "linux")]
             batch,
@@ -147,25 +361,26 @@ impl Hy2UdpSocket {
         };
         #[cfg(not(target_os = "linux"))]
         let _ = gso;
-        Ok(Self::with_socket(
+        Ok(Self::with_socket_mode(
             socket,
-            password.map(|p| Arc::new(Cipher::new(&p))),
+            password.map(|p| (Arc::new(Cipher::new(&p)), None)),
             hop.map(|(ports, interval)| (ports, interval, interval)),
             #[cfg(target_os = "linux")]
             batch,
         ))
     }
 
-    fn with_socket(
+    fn with_socket_mode(
         socket: tokio::net::UdpSocket,
-        obfs: Option<Arc<Cipher>>,
+        obfs: Option<(Arc<Cipher>, Option<Arc<GeckoState>>)>,
         hop: Option<(Arc<[u16]>, Duration, Duration)>,
         #[cfg(target_os = "linux")] batch: Option<BatchIo>,
     ) -> Self {
         Self {
             socket: Arc::new(socket),
-            obfs: obfs.map(|cipher| Obfuscation {
+            obfs: obfs.map(|(cipher, gecko)| Obfuscation {
                 cipher,
+                gecko,
                 send: Mutex::new(Vec::with_capacity(2048)),
             }),
             hop: hop.map(|(ports, min, max)| {
@@ -197,6 +412,54 @@ impl Hy2UdpSocket {
             wire.segment_size = (segments > 1).then_some(stride);
             return self.send_wire(wire);
         };
+        if let Some(gecko) = &obfs.gecko {
+            for pkt in transmit.contents.chunks(stride) {
+                if !pkt.is_empty() && (pkt[0] & GECKO_FRAGMENT_FLAG) != 0 {
+                    let chunks = rand::rng().random_range(GECKO_MIN_CHUNKS..=GECKO_MAX_CHUNKS);
+                    let chunk_size = pkt.len() / chunks;
+                    let msg_id = gecko.msg_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1) as u8;
+                    for i in 0..chunks {
+                        let start = i * chunk_size;
+                        let end = if i + 1 == chunks {
+                            pkt.len()
+                        } else {
+                            start + chunk_size
+                        };
+                        let chunk = &pkt[start..end];
+                        let pad_len = gecko.random_pad_len(chunk.len());
+                        let mut frame = vec![0u8; GECKO_HEADER_LEN + pad_len + chunk.len()];
+                        frame[0] = GECKO_FRAGMENT_FLAG;
+                        frame[1] = msg_id;
+                        frame[2] = ((i as u8) << 4) | ((chunks as u8) & 0x0f);
+                        frame[3..5].copy_from_slice(&(pad_len as u16).to_be_bytes());
+                        if pad_len > 0 {
+                            rand::rng().fill_bytes(
+                                &mut frame[GECKO_HEADER_LEN..GECKO_HEADER_LEN + pad_len],
+                            );
+                        }
+                        frame[GECKO_HEADER_LEN + pad_len..].copy_from_slice(chunk);
+                        let mut sealed = vec![0u8; SALAMANDER_SALT_LEN + frame.len()];
+                        let salt = rand::rng().random::<u64>().to_ne_bytes();
+                        obfs.cipher.seal(salt, &frame, &mut sealed);
+                        self.send_wire(Transmit {
+                            segment_size: None,
+                            contents: &sealed,
+                            ..wire.clone()
+                        })?;
+                    }
+                } else {
+                    let mut sealed = vec![0u8; SALAMANDER_SALT_LEN + pkt.len()];
+                    let salt = rand::rng().random::<u64>().to_ne_bytes();
+                    obfs.cipher.seal(salt, pkt, &mut sealed);
+                    self.send_wire(Transmit {
+                        segment_size: None,
+                        contents: &sealed,
+                        ..wire.clone()
+                    })?;
+                }
+            }
+            return Ok(true);
+        }
         let wire_stride = stride + SALAMANDER_SALT_LEN;
         let wire_len = len + segments * SALAMANDER_SALT_LEN;
         let mut buffer = obfs.send.lock();
@@ -249,15 +512,33 @@ impl Hy2UdpSocket {
         }
     }
 
-    fn decode(
+    fn decode_wire(
         &self,
         buf: &mut [u8],
+        wire_len: usize,
         mut addr: SocketAddr,
         base_port: Option<u16>,
     ) -> Option<RecvMeta> {
         let len = match &self.obfs {
-            Some(obfs) => obfs.cipher.open(buf)?,
-            None => buf.len(),
+            Some(obfs) => {
+                let opened = obfs.cipher.open(&mut buf[..wire_len])?;
+                if opened == 0 {
+                    return None;
+                }
+                if let Some(gecko) = &obfs.gecko
+                    && (buf[0] & GECKO_FRAGMENT_FLAG) != 0
+                {
+                    let reassembled = gecko.reassembly.lock().accept(addr, &buf[..opened])?;
+                    if reassembled.len() > buf.len() {
+                        return None;
+                    }
+                    buf[..reassembled.len()].copy_from_slice(&reassembled);
+                    reassembled.len()
+                } else {
+                    opened
+                }
+            }
+            None => wire_len,
         };
         // QUIC has no valid 0-byte datagrams; drop empty packets on plain
         // port-hopping sockets as well as obfuscated ones.
@@ -322,18 +603,17 @@ impl Hy2UdpSocket {
                     for i in 0..received {
                         let wire = meta[i];
                         let (prior, current) = bufs.split_at_mut(i);
-                        let Some(packet) = current[0].get_mut(..wire.len) else {
-                            continue;
-                        };
-                        if wire.stride != wire.len {
+                        if wire.len > current[0].len() || wire.stride != wire.len {
                             continue;
                         }
-                        if let Some(decoded) = self.decode(packet, wire.addr, base_port) {
+                        if let Some(decoded) =
+                            self.decode_wire(&mut current[0], wire.len, wire.addr, base_port)
+                        {
                             if count != i {
                                 let Some(dst) = prior[count].get_mut(..decoded.len) else {
                                     continue;
                                 };
-                                dst.copy_from_slice(&packet[..decoded.len]);
+                                dst.copy_from_slice(&current[0][..decoded.len]);
                             }
                             meta[count] = decoded;
                             count += 1;
@@ -368,7 +648,10 @@ impl Hy2UdpSocket {
             let mut read_buf = ReadBuf::new(&mut bufs[count]);
             match self.socket.poll_recv_from(cx, &mut read_buf) {
                 Poll::Ready(Ok(addr)) => {
-                    if let Some(decoded) = self.decode(read_buf.filled_mut(), addr, base_port) {
+                    let wire_len = read_buf.filled().len();
+                    if let Some(decoded) =
+                        self.decode_wire(&mut bufs[count], wire_len, addr, base_port)
+                    {
                         meta[count] = decoded;
                         count += 1;
                     }
@@ -547,16 +830,26 @@ impl AsyncUdpSocket for Hy2UdpSocket {
 }
 
 /// Endpoint factory for hysteria2 QUIC connections with optional salamander
-/// obfuscation and/or port hopping (`client.go:275-277`).
-pub(super) fn hy2_endpoint_factory(
-    obfs: Option<&[u8]>,
+/// or gecko obfuscation and/or port hopping.
+pub(super) fn hy2_endpoint_factory_with_mode(
+    obfs: Option<Hy2ObfsMode<'_>>,
     hop: Option<(Arc<[u16]>, Duration, Duration)>,
     mtu: u16,
     dialer: crate::dialer::OutboundDialer,
 ) -> impl Fn(bool) -> io::Result<Endpoint> + Send + Sync + use<> {
-    let obfs = obfs.map(|password| Arc::new(Cipher::new(password)));
+    let obfs = obfs.map(|mode| match mode {
+        Hy2ObfsMode::Salamander(pw) => (Arc::new(Cipher::new(pw)), None),
+        Hy2ObfsMode::Gecko {
+            password,
+            min_packet_size,
+            max_packet_size,
+        } => (
+            Arc::new(Cipher::new(password)),
+            Some(Arc::new(GeckoState::new(min_packet_size, max_packet_size))),
+        ),
+    });
     move |ipv6| {
-        let socket = Arc::new(Hy2UdpSocket::new(
+        let socket = Arc::new(Hy2UdpSocket::new_with_mode(
             ipv6,
             obfs.clone(),
             hop.clone(),
@@ -694,5 +987,45 @@ mod linux_tests {
                 "mtu={mtu}, obfs={obfs}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod gecko_tests {
+    use super::*;
+
+    #[test]
+    fn gecko_fragments_reassemble_and_bound_sizes() {
+        let state = GeckoState::new(400, 1000);
+        let addr: SocketAddr = "127.0.0.1:4433".parse().unwrap();
+        let payload = vec![0xc3u8; 1200];
+        let chunks = 3usize;
+        let chunk_size = payload.len() / chunks;
+        let msg_id = 42u8;
+        let mut frames = Vec::new();
+        for i in 0..chunks {
+            let start = i * chunk_size;
+            let end = if i + 1 == chunks {
+                payload.len()
+            } else {
+                start + chunk_size
+            };
+            let chunk = &payload[start..end];
+            let pad_len = state.random_pad_len(chunk.len());
+            let total_wire = SALAMANDER_SALT_LEN + GECKO_HEADER_LEN + pad_len + chunk.len();
+            assert!((400..=1000).contains(&total_wire));
+            let mut frame = vec![0u8; GECKO_HEADER_LEN + pad_len + chunk.len()];
+            frame[0] = GECKO_FRAGMENT_FLAG;
+            frame[1] = msg_id;
+            frame[2] = ((i as u8) << 4) | ((chunks as u8) & 0x0f);
+            frame[3..5].copy_from_slice(&(pad_len as u16).to_be_bytes());
+            frame[GECKO_HEADER_LEN + pad_len..].copy_from_slice(chunk);
+            frames.push(frame);
+        }
+        let mut reassembly = GeckoReassembly::new();
+        assert!(reassembly.accept(addr, &frames[2]).is_none());
+        assert!(reassembly.accept(addr, &frames[0]).is_none());
+        let out = reassembly.accept(addr, &frames[1]).unwrap();
+        assert_eq!(out, payload);
     }
 }

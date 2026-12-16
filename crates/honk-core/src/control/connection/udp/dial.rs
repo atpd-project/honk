@@ -49,7 +49,7 @@ pub(super) fn source_path(
                 VlessUdpPath::Xudp | VlessUdpPath::CoolShared | VlessUdpPath::CoolSeparate => {
                     Some(SourcePath::Vless(path))
                 }
-                VlessUdpPath::UotV2 | VlessUdpPath::H2 => shared(),
+                VlessUdpPath::UotV2 | VlessUdpPath::H2 | VlessUdpPath::PacketAddr => shared(),
                 VlessUdpPath::Native => None,
             }
         }

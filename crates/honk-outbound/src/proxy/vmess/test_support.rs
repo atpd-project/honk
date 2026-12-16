@@ -25,6 +25,8 @@ pub(super) fn fixed_session() -> Session {
         resp_header: 0x5a,
         security: VmessSecurity::Aes128Gcm,
         ambiguous_header_io: false,
+        global_padding: false,
+        authenticated_length: false,
     }
 }
 

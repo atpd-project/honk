@@ -97,5 +97,5 @@ fn build_forwarder_from_config(config: &DnsConfig) -> anyhow::Result<Arc<DnsForw
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

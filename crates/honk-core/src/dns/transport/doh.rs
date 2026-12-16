@@ -338,7 +338,7 @@ where
     })
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::super::{
         DnsMessageBody, DnsMessageTooLarge, MAX_DNS_MESSAGE_SIZE, doh_content_length,

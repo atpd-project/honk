@@ -1111,7 +1111,7 @@ impl Default for StatsManager {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
 

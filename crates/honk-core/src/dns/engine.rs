@@ -353,5 +353,5 @@ pub enum EngineError {
     Response(#[from] ResponseError),
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

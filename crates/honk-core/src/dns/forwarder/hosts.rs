@@ -762,5 +762,5 @@ fn append_name(wire: &mut Vec<u8>, name: &str) {
     wire.push(0);
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

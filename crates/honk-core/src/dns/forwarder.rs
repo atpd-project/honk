@@ -454,7 +454,9 @@ impl DnsForwarder {
 mod exchange;
 mod hosts;
 mod refresh;
-pub(crate) use hosts::{HostsResolution, HostsSnapshot, HostsSourceSet, NodeHostAlias};
+pub(crate) use hosts::{HostsResolution, NodeHostAlias};
+#[cfg(unix)]
+pub(crate) use hosts::{HostsSnapshot, HostsSourceSet};
 mod message {
     use crate::dns::query::parse_name;
     use std::net::{IpAddr, SocketAddr};

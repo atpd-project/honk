@@ -13,10 +13,10 @@ pub enum CacheDbError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeIpMetaRow {
-    pub inet4_range: Option<String>,
-    pub inet6_range: Option<String>,
-    pub inet4_current: Option<String>,
-    pub inet6_current: Option<String>,
+    pub inet4_range: String,
+    pub inet6_range: String,
+    pub inet4_current: String,
+    pub inet6_current: String,
 }
 
 pub type LoadedFakeIpState = (Option<FakeIpMetaRow>, Vec<(String, String, bool)>);

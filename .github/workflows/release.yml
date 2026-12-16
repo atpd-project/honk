@@ -52,11 +52,11 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev openssl
 
-      - name: Build unified honk binary (release)
-        run: cargo build --release -p honk-wintun --bin honk
+      - name: Build unified honk-box binary (release)
+        run: cargo build --release -p honk-box --bin honk-box
 
       - name: Run full protocol E2E interop gate
-        run: python3 ci/unified-e2e-stress.py ./target/release/honk
+        run: python3 ci/unified-e2e-stress.py ./target/release/honk-box
 
   publish-release:
     name: Publish Multi-Platform GitHub Release

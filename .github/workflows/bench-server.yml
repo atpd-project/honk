@@ -84,8 +84,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libclang-dev openssl strace
 
-      - name: Build unified honk binary (${{ inputs.build_profile || 'release-perf' }})
-        run: cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-wintun --bin honk
+      - name: Build unified honk-box binary (${{ inputs.build_profile || 'release-perf' }})
+        run: cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box
 
       - name: Download latest reF1nd/sing-box-releases binary (Linux)
         env:
@@ -131,7 +131,7 @@ jobs:
           if [[ -n "$BENCH_PROTOCOLS" ]]; then
             proto_flags=(--protocols "$BENCH_PROTOCOLS")
           fi
-          python3 ci/unified-e2e-stress.py ./target/${{ inputs.build_profile || 'release-perf' }}/honk \
+          python3 ci/unified-e2e-stress.py ./target/${{ inputs.build_profile || 'release-perf' }}/honk-box \
             --sing-box ./sing-box \
             --shoes ./shoes \
             --concord ./concord \
@@ -286,12 +286,12 @@ jobs:
         with:
           key: bench-win-client-only-x86_64
 
-      - name: Build client-only honk.exe (--no-default-features)
+      - name: Build client-only honk-box.exe (--no-default-features)
         shell: pwsh
         run: |
-          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-wintun --bin honk --no-default-features
+          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\target\${{ inputs.build_profile || 'release-perf' }}\honk.exe --version
+          .\target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Windows real Wintun (--tun) E2E
@@ -299,7 +299,7 @@ jobs:
         run: |
           $binDir = ".\target\${{ inputs.build_profile || 'release-perf' }}"
           Copy-Item "$env:HONK_WINTUN_DLL" "$binDir\wintun.dll" -Force
-          python ci/windows-tun-e2e.py "$binDir\honk.exe"
+          python ci/windows-tun-e2e.py "$binDir\honk-box.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Download prebuilt sing-box.exe and concord.exe
@@ -344,7 +344,7 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:BENCH_PROTOCOLS)) {
             $extraArgs += @("--protocols", $env:BENCH_PROTOCOLS)
           }
-          python ci/windows-e2e-smoke.py .\target\${{ inputs.build_profile || 'release-perf' }}\honk.exe `
+          python ci/windows-e2e-smoke.py .\target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe `
             --sing-box "$env:SING_BOX_EXE" `
             --concord "$env:CONCORD_EXE" `
             --md-out target\bench-win-client\summary.md `

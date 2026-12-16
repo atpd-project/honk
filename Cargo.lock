@@ -1836,6 +1836,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-box"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "clap",
+ "honk-config",
+ "honk-endpoint",
+ "honk-inbound",
+ "honk-outbound",
+ "honk-platform",
+ "honk-tun",
+ "ipnet",
+ "mimalloc",
+ "parking_lot 0.13.0",
+ "regex",
+ "sha2 0.11.3",
+ "tikv-jemallocator",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "honk-config"
 version = "0.1.0"
 dependencies = [
@@ -1887,10 +1913,12 @@ dependencies = [
  "h3-quinn",
  "hkdf",
  "hmac 0.13.0",
+ "honk-adapter",
  "honk-config",
  "honk-ebpf-common",
  "honk-endpoint",
  "honk-inbound",
+ "honk-mcp",
  "honk-nfqueue",
  "honk-outbound",
  "honk-platform",
@@ -2212,32 +2240,6 @@ dependencies = [
  "tracing",
  "tun-rs",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "honk-wintun"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bytes",
- "clap",
- "honk-config",
- "honk-endpoint",
- "honk-inbound",
- "honk-outbound",
- "honk-platform",
- "honk-tun",
- "ipnet",
- "mimalloc",
- "parking_lot 0.13.0",
- "regex",
- "sha2 0.11.3",
- "tikv-jemallocator",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

@@ -14,7 +14,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: ci/build-musl.sh <honk-core|honk-tool|honk-wintun> [cargo build args...]
+usage: ci/build-musl.sh <honk-core|honk-tool|honk-box> [cargo build args...]
 EOF
   exit 2
 }
@@ -24,10 +24,9 @@ pkg=$1
 shift
 
 case "$pkg" in
-  honk-core|honk-tool) bin_name="$pkg" ;;
-  honk-wintun) bin_name="honk" ;;
+  honk-core|honk-tool|honk-box) bin_name="$pkg" ;;
   -h|--help) usage ;;
-  *) echo "error: unsupported package '$pkg' (expected honk-core, honk-tool, or honk-wintun)" >&2; usage ;;
+  *) echo "error: unsupported package '$pkg' (expected honk-core, honk-tool, or honk-box)" >&2; usage ;;
 esac
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -289,7 +288,7 @@ fi
 
 bin="$repo_root/target/$target/$cargo_profile/$bin_name"
 actual_version=$("$bin" --version)
-if [[ "$pkg" != "honk-wintun" && -n "$expected_version" && "$actual_version" != "$bin_name $expected_version" ]]; then
+if [[ "$pkg" != "honk-box" && -n "$expected_version" && "$actual_version" != "$bin_name $expected_version" ]]; then
   echo "error: unexpected --version output: got '$actual_version', expected '$bin_name $expected_version'" >&2
   exit 1
 fi

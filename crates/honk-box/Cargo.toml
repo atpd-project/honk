@@ -1,5 +1,5 @@
 [package]
-name = "honk-wintun"
+name = "honk-box"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,11 @@ authors.workspace = true
 description = "Cross-platform honk standalone runner with single-binary embedded Wintun TUN for Windows"
 
 [lib]
-name = "honk_wintun"
+name = "honk_box"
 path = "src/lib.rs"
 
 [[bin]]
-name = "honk"
+name = "honk-box"
 path = "src/main.rs"
 
 [features]

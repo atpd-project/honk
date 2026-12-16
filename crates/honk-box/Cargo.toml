@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Cross-platform honk standalone runner with single-binary embedded Wintun TUN for Windows"
+description = "honk-box unified cross-platform CLI entrypoint (Linux eBPF, Android, Windows Wintun, and standalone server)"
 
 [lib]
 name = "honk_box"
@@ -16,8 +16,21 @@ name = "honk-box"
 path = "src/main.rs"
 
 [features]
-default = ["server-inbounds"]
+default = ["jemalloc", "server-inbounds"]
+# Multi-protocol proxy server inbounds (disabled on Windows client-only builds)
 server-inbounds = ["honk-inbound/server-inbounds"]
+# Route Rust allocations through jemalloc on Unix/musl builds
+jemalloc = ["dep:tikv-jemallocator"]
+# Full Linux/Android gateway engine backed by `honk-core`
+core = ["dep:honk-core"]
+ebpf = ["core", "honk-core/ebpf"]
+rprx = ["core", "honk-core/rprx"]
+clash-api = ["core", "honk-core/clash-api"]
+native-api = ["core", "honk-core/native-api"]
+native-ui = ["core", "honk-core/native-ui"]
+tailscale = ["core", "honk-core/tailscale"]
+mcp = ["core", "honk-core/mcp"]
+dns-syslog = ["core", "honk-core/dns-syslog"]
 
 [dependencies]
 honk-config.workspace = true
@@ -43,7 +56,10 @@ tracing-subscriber.workspace = true
 [target.'cfg(windows)'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
 
-[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
-tikv-jemallocator = "0.7"
+[target.'cfg(unix)'.dependencies]
+honk-core = { workspace = true, default-features = false, optional = true }
+libc.workspace = true
+tikv-jemallocator = { version = "0.7", optional = true }
 
 [lints]
+workspace = true

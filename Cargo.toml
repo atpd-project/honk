@@ -36,6 +36,7 @@ authors = ["glassyiris <honk@catmint.cc> and honk contributors"]
 # Internal
 honk-adapter = { path = "crates/honk-adapter" }
 honk-config = { path = "crates/honk-config" }
+honk-core = { path = "crates/honk-core" }
 honk-ebpf-common = { path = "crates/honk-ebpf-common" }
 honk-endpoint = { path = "crates/honk-endpoint" }
 honk-inbound = { path = "crates/honk-inbound" }

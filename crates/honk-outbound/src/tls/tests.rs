@@ -46,7 +46,7 @@ fn dials_share_one_context_per_shape() {
             build_connector(&node).unwrap(),
             build_connector(&node).unwrap(),
         );
-        if pair.0.chrome == pair.1.chrome {
+        if pair.0.is_chrome() == pair.1.is_chrome() {
             break pair;
         }
     };
@@ -321,8 +321,9 @@ async fn ws_and_endpoint_ipv6_verify_ip_san_certificate() {
             connector: builder.build(),
             ctx_id: 0,
             resumable: false,
-            chrome: false,
+            utls: UtlsProfile::None,
             alps: false,
+            disable_sni: false,
             ech_config_list: None,
             ech_discovery: false,
             custom_curves: false,
@@ -958,4 +959,180 @@ async fn stale_ticket_is_evicted_on_handshake_failure() {
         session_tickets().lock().peek(&key_entry).is_none(),
         "offered ticket must be evicted when handshake fails"
     );
+}
+
+#[tokio::test]
+async fn custom_ca_verifies_trusted_cert_and_rejects_untrusted() {
+    use tokio::io::AsyncWriteExt;
+
+    let (cert, key) = server_cert();
+    let (other_cert, _) = server_cert();
+
+    let (port, server) = spawn_server(&cert, &key);
+    let mut node = test_node();
+    let tls = node.tls_mut().unwrap();
+    tls.skip_cert_verify = false;
+    tls.certificate = vec![cert.clone()];
+    let mut stream = loopback_connect(&node, false, port).await.unwrap();
+    stream.shutdown().await.unwrap();
+    server.join().unwrap();
+
+    // A different CA must fail closed.
+    let (port2, server2) = spawn_server(&cert, &key);
+    let mut bad = test_node();
+    let bad_tls = bad.tls_mut().unwrap();
+    bad_tls.skip_cert_verify = false;
+    bad_tls.certificate = vec![other_cert];
+    assert!(loopback_connect(&bad, false, port2).await.is_err());
+    server2.join().unwrap();
+}
+
+#[tokio::test]
+async fn mtls_client_cert_authenticates_against_server_requiring_peer_cert() {
+    use tokio::io::AsyncWriteExt;
+
+    let (server_pem, server_key) = server_cert();
+    let (client_pem, client_key) = server_cert();
+
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+    acceptor
+        .set_certificate(&X509::from_pem(server_pem.as_bytes()).unwrap())
+        .unwrap();
+    acceptor
+        .set_private_key(&PKey::private_key_from_pem(server_key.as_bytes()).unwrap())
+        .unwrap();
+    let mut store = X509StoreBuilder::new().unwrap();
+    store
+        .add_cert(X509::from_pem(client_pem.as_bytes()).unwrap())
+        .unwrap();
+    acceptor.set_verify_cert_store(store.build()).unwrap();
+    acceptor.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+    let acceptor = acceptor.build();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        let mut s = acceptor.accept(tcp).unwrap();
+        assert!(s.ssl().peer_certificate().is_some());
+        let mut buf = [0u8; 4];
+        let _ = s.read(&mut buf);
+    });
+
+    let mut node = test_node();
+    let tls = node.tls_mut().unwrap();
+    tls.skip_cert_verify = false;
+    tls.certificate = vec![server_pem];
+    tls.client_certificate = vec![client_pem];
+    tls.client_key = vec![client_key];
+
+    let mut stream = loopback_connect(&node, false, port).await.unwrap();
+    stream.shutdown().await.unwrap();
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn disable_sni_omits_sni_extension_while_verifying_hostname() {
+    use tokio::io::AsyncWriteExt;
+
+    let (cert, key) = server_cert();
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+    acceptor
+        .set_certificate(&X509::from_pem(cert.as_bytes()).unwrap())
+        .unwrap();
+    acceptor
+        .set_private_key(&PKey::private_key_from_pem(key.as_bytes()).unwrap())
+        .unwrap();
+    let acceptor = acceptor.build();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        let mut s = acceptor.accept(tcp).unwrap();
+        let seen_sni = s
+            .ssl()
+            .servername(boring::ssl::NameType::HOST_NAME)
+            .map(str::to_owned);
+        let mut buf = [0u8; 4];
+        let _ = s.read(&mut buf);
+        seen_sni
+    });
+
+    let mut node = test_node();
+    let tls = node.tls_mut().unwrap();
+    tls.skip_cert_verify = false;
+    tls.disable_sni = true;
+    tls.certificate = vec![cert];
+
+    let mut stream = loopback_connect(&node, false, port).await.unwrap();
+    stream.shutdown().await.unwrap();
+    assert_eq!(server.join().unwrap(), None);
+}
+
+#[tokio::test]
+async fn tls_version_bounds_and_cipher_suites_enforced() {
+    use tokio::io::AsyncWriteExt;
+
+    let (cert, key) = server_cert();
+    let (port, server) = spawn_server(&cert, &key);
+    let mut node = test_node();
+    let tls = node.tls_mut().unwrap();
+    tls.min_version = Some("1.2".into());
+    tls.max_version = Some("1.2".into());
+    tls.cipher_suites = vec!["TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256".into()];
+
+    let mut stream = loopback_connect(&node, false, port).await.unwrap();
+    assert_eq!(stream.ssl().version_str(), "TLSv1.2");
+    stream.shutdown().await.unwrap();
+    server.join().unwrap();
+
+    // Unknown cipher suite must fail closed.
+    let mut bad = test_node();
+    bad.tls_mut().unwrap().cipher_suites = vec!["TLS_NOT_A_REAL_CIPHER".into()];
+    assert!(build_connector(&bad).is_err());
+
+    // min_version > max_version must fail closed.
+    let mut bad_ver = test_node();
+    bad_ver.tls_mut().unwrap().min_version = Some("1.3".into());
+    bad_ver.tls_mut().unwrap().max_version = Some("1.2".into());
+    assert!(build_connector(&bad_ver).is_err());
+}
+
+#[test]
+fn per_node_utls_profiles_are_distinct_and_supported() {
+    let mut firefox_node = test_node();
+    firefox_node.tls_mut().unwrap().utls_fingerprint = Some("firefox".into());
+    let firefox = build_connector(&firefox_node).unwrap();
+    assert!(firefox.is_chrome());
+    assert_eq!(firefox.utls, UtlsProfile::Firefox);
+
+    let mut safari_node = test_node();
+    safari_node.tls_mut().unwrap().utls_fingerprint = Some("safari".into());
+    let safari = build_connector(&safari_node).unwrap();
+    assert_eq!(safari.utls, UtlsProfile::Safari);
+    assert_ne!(firefox.context_ptr(), safari.context_ptr());
+
+    for fp in [
+        "chrome",
+        "chrome_133",
+        "edge",
+        "ios",
+        "android",
+        "360",
+        "qq",
+        "random",
+        "randomized",
+    ] {
+        let mut node = test_node();
+        node.tls_mut().unwrap().utls_fingerprint = Some(fp.into());
+        assert!(
+            build_connector(&node).is_ok(),
+            "fingerprint {fp} should build"
+        );
+    }
+
+    let mut bad = test_node();
+    bad.tls_mut().unwrap().utls_fingerprint = Some("unknown_browser".into());
+    assert!(build_connector(&bad).is_err());
 }

@@ -110,13 +110,60 @@ struct WireReality {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct WireUtls {
+    #[serde(default, skip_serializing_if = "is_false")]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct WireTls {
     #[serde(default)]
     enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_name: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
+    disable_sni: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     insecure: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_version: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
+    cipher_suites: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_pem_string_or_vec"
+    )]
+    certificate: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificate_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_pem_string_or_vec"
+    )]
+    client_certificate: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_certificate_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_pem_string_or_vec"
+    )]
+    client_key: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_key_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    utls: Option<WireUtls>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -169,9 +216,24 @@ impl WireTls {
             mldsa65_verify: tls.reality_mldsa65_verify.clone(),
             cipher_suites: tls.reality_cipher_suites.clone(),
         });
+        let utls = tls.utls_fingerprint.as_ref().map(|fp| WireUtls {
+            enabled: true,
+            fingerprint: Some(fp.clone()),
+        });
         let active = tls.enabled
             || tls.sni.is_some()
+            || tls.disable_sni
             || tls.skip_cert_verify
+            || tls.min_version.is_some()
+            || tls.max_version.is_some()
+            || !tls.cipher_suites.is_empty()
+            || !tls.certificate.is_empty()
+            || tls.certificate_path.is_some()
+            || !tls.client_certificate.is_empty()
+            || tls.client_certificate_path.is_some()
+            || !tls.client_key.is_empty()
+            || tls.client_key_path.is_some()
+            || utls.is_some()
             || !alpn.is_empty()
             || ech.is_some()
             || reality.is_some()
@@ -183,7 +245,18 @@ impl WireTls {
         active.then(|| Self {
             enabled: tls.enabled,
             server_name: tls.sni.clone(),
+            disable_sni: tls.disable_sni,
             insecure: tls.skip_cert_verify,
+            min_version: tls.min_version.clone(),
+            max_version: tls.max_version.clone(),
+            cipher_suites: tls.cipher_suites.clone(),
+            certificate: tls.certificate.clone(),
+            certificate_path: tls.certificate_path.clone(),
+            client_certificate: tls.client_certificate.clone(),
+            client_certificate_path: tls.client_certificate_path.clone(),
+            client_key: tls.client_key.clone(),
+            client_key_path: tls.client_key_path.clone(),
+            utls,
             alpn,
             ech,
             reality,
@@ -218,10 +291,35 @@ impl WireTls {
             reality_mldsa65_verify = reality.mldsa65_verify;
             reality_cipher_suites = reality.cipher_suites;
         }
+        let utls_fingerprint = self.utls.and_then(|utls| {
+            if utls.enabled {
+                Some(
+                    utls.fingerprint
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "chrome".to_owned()),
+                )
+            } else {
+                None
+            }
+        });
         TlsOptions {
             enabled: self.enabled,
             sni: self.server_name.filter(|s| !s.trim().is_empty()),
+            disable_sni: self.disable_sni,
             skip_cert_verify: self.insecure,
+            min_version: self.min_version.filter(|s| !s.trim().is_empty()),
+            max_version: self.max_version.filter(|s| !s.trim().is_empty()),
+            cipher_suites: self.cipher_suites,
+            certificate: self.certificate,
+            certificate_path: self.certificate_path.filter(|s| !s.trim().is_empty()),
+            client_certificate: self.client_certificate,
+            client_certificate_path: self
+                .client_certificate_path
+                .filter(|s| !s.trim().is_empty()),
+            client_key: self.client_key,
+            client_key_path: self.client_key_path.filter(|s| !s.trim().is_empty()),
+            utls_fingerprint,
             ech_enabled,
             ech_config,
             ech_config_path,
@@ -2765,6 +2863,29 @@ fn format_host_port(host: &str, port: u16) -> String {
         format!("[{host}]:{port}")
     } else {
         format!("{host}:{port}")
+    }
+}
+
+fn deser_pem_string_or_vec<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let val = Option::<serde_json::Value>::deserialize(d)?;
+    match val {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::String(s)) => {
+            if s.trim().is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![s])
+            }
+        }
+        Some(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| serde::de::Error::custom("expected string in PEM array"))
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom("expected string or array")),
     }
 }
 

@@ -129,7 +129,18 @@ pub fn canonical_reality_cipher_suite(name: &str) -> Option<&'static str> {
 pub struct TlsOptions {
     pub enabled: bool,
     pub sni: Option<String>,
+    pub disable_sni: bool,
     pub skip_cert_verify: bool,
+    pub min_version: Option<String>,
+    pub max_version: Option<String>,
+    pub cipher_suites: Vec<String>,
+    pub certificate: Vec<String>,
+    pub certificate_path: Option<String>,
+    pub client_certificate: Vec<String>,
+    pub client_certificate_path: Option<String>,
+    pub client_key: Vec<String>,
+    pub client_key_path: Option<String>,
+    pub utls_fingerprint: Option<String>,
     pub ech_enabled: bool,
     pub ech_config: Option<String>,
     pub ech_config_path: Option<String>,
@@ -144,6 +155,76 @@ pub struct TlsOptions {
     pub fragment: bool,
     pub fragment_fallback_delay: Option<String>,
     pub record_fragment: bool,
+}
+
+/// Parse a TLS protocol version string (`"1.0"`, `"1.1"`, `"1.2"`, `"1.3"`) into
+/// an ordered numeric code (`10..=13`).
+pub fn parse_tls_version_code(raw: &str) -> Option<u8> {
+    match raw.trim() {
+        "1.0" => Some(10),
+        "1.1" => Some(11),
+        "1.2" => Some(12),
+        "1.3" => Some(13),
+        _ => None,
+    }
+}
+
+/// Normalize a supported IANA TLS 1.2 / 1.3 cipher suite name.
+pub fn canonical_tls_cipher_suite(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "TLS_RSA_WITH_AES_128_CBC_SHA" => Some("TLS_RSA_WITH_AES_128_CBC_SHA"),
+        "TLS_RSA_WITH_AES_256_CBC_SHA" => Some("TLS_RSA_WITH_AES_256_CBC_SHA"),
+        "TLS_RSA_WITH_AES_128_GCM_SHA256" => Some("TLS_RSA_WITH_AES_128_GCM_SHA256"),
+        "TLS_RSA_WITH_AES_256_GCM_SHA384" => Some("TLS_RSA_WITH_AES_256_GCM_SHA384"),
+        "TLS_AES_128_GCM_SHA256" => Some("TLS_AES_128_GCM_SHA256"),
+        "TLS_AES_256_GCM_SHA384" => Some("TLS_AES_256_GCM_SHA384"),
+        "TLS_CHACHA20_POLY1305_SHA256" => Some("TLS_CHACHA20_POLY1305_SHA256"),
+        "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA" => Some("TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA"),
+        "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA" => Some("TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA"),
+        "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA" => Some("TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"),
+        "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA" => Some("TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA"),
+        "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256" => {
+            Some("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
+        }
+        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384" => {
+            Some("TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384")
+        }
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" => Some("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" => Some("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"),
+        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256" => {
+            Some("TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256")
+        }
+        "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256" => {
+            Some("TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256")
+        }
+        _ => None,
+    }
+}
+
+/// True when `raw` names a supported uTLS ClientHello fingerprint family.
+pub fn is_valid_utls_fingerprint(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "chrome"
+            | "firefox"
+            | "edge"
+            | "safari"
+            | "ios"
+            | "android"
+            | "360"
+            | "qq"
+            | "random"
+            | "randomized"
+    ) {
+        return true;
+    }
+    [
+        "chrome_", "chrome-", "firefox_", "firefox-", "edge_", "edge-", "safari_", "safari-",
+        "ios_", "ios-", "android_", "android-",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix) && lower.len() > prefix.len())
 }
 
 /// Normalize a supported TLS key-exchange group name.
@@ -343,6 +424,106 @@ impl TlsOptions {
             parse_tls_fragment_fallback_delay_ms(raw).map_err(|message| {
                 ValidationFailure::new(Some("tls_fragment_fallback_delay"), message)
             })?;
+        }
+        Ok(())
+    }
+
+    pub fn normalize_client_options(&mut self) {
+        let trim_opt = |opt: &mut Option<String>| {
+            *opt = opt
+                .take()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty());
+        };
+        trim_opt(&mut self.min_version);
+        trim_opt(&mut self.max_version);
+        trim_opt(&mut self.certificate_path);
+        trim_opt(&mut self.client_certificate_path);
+        trim_opt(&mut self.client_key_path);
+        trim_opt(&mut self.utls_fingerprint);
+        let mut suites = Vec::with_capacity(self.cipher_suites.len());
+        for raw in std::mem::take(&mut self.cipher_suites) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let entry = canonical_tls_cipher_suite(trimmed)
+                .map_or_else(|| trimmed.to_owned(), str::to_owned);
+            if !suites.contains(&entry) {
+                suites.push(entry);
+            }
+        }
+        self.cipher_suites = suites;
+        self.certificate.retain(|s| !s.trim().is_empty());
+        self.client_certificate.retain(|s| !s.trim().is_empty());
+        self.client_key.retain(|s| !s.trim().is_empty());
+    }
+
+    pub fn has_client_options(&self) -> bool {
+        self.disable_sni
+            || self.min_version.is_some()
+            || self.max_version.is_some()
+            || !self.cipher_suites.is_empty()
+            || !self.certificate.is_empty()
+            || self.certificate_path.is_some()
+            || !self.client_certificate.is_empty()
+            || self.client_certificate_path.is_some()
+            || !self.client_key.is_empty()
+            || self.client_key_path.is_some()
+            || self.utls_fingerprint.is_some()
+    }
+
+    pub(super) fn validate_client_options(&self) -> Result<(), ValidationFailure> {
+        let min_v = match self.min_version.as_deref() {
+            Some(raw) => Some(parse_tls_version_code(raw).ok_or_else(|| {
+                ValidationFailure::new(
+                    Some("tls_min_version"),
+                    "unsupported TLS min_version (expected 1.0, 1.1, 1.2, or 1.3)",
+                )
+            })?),
+            None => None,
+        };
+        let max_v = match self.max_version.as_deref() {
+            Some(raw) => Some(parse_tls_version_code(raw).ok_or_else(|| {
+                ValidationFailure::new(
+                    Some("tls_max_version"),
+                    "unsupported TLS max_version (expected 1.0, 1.1, 1.2, or 1.3)",
+                )
+            })?),
+            None => None,
+        };
+        if let (Some(min_v), Some(max_v)) = (min_v, max_v)
+            && min_v > max_v
+        {
+            return Err(ValidationFailure::new(
+                Some("tls_min_version"),
+                "TLS min_version cannot exceed max_version",
+            ));
+        }
+        for suite in &self.cipher_suites {
+            if canonical_tls_cipher_suite(suite).is_none() {
+                return Err(ValidationFailure::new(
+                    Some("tls_cipher_suites"),
+                    "unsupported TLS cipher suite",
+                ));
+            }
+        }
+        let has_client_cert =
+            !self.client_certificate.is_empty() || self.client_certificate_path.is_some();
+        let has_client_key = !self.client_key.is_empty() || self.client_key_path.is_some();
+        if has_client_cert != has_client_key {
+            return Err(ValidationFailure::new(
+                Some("tls_client_certificate"),
+                "TLS mTLS requires both client_certificate/client_certificate_path and client_key/client_key_path",
+            ));
+        }
+        if let Some(fp) = self.utls_fingerprint.as_deref()
+            && !is_valid_utls_fingerprint(fp)
+        {
+            return Err(ValidationFailure::new(
+                Some("tls_utls"),
+                "unsupported uTLS fingerprint",
+            ));
         }
         Ok(())
     }

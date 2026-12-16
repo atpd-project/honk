@@ -1219,7 +1219,51 @@ fn parse_tls(
     if optional_text([server_name.as_deref()])?.is_none() {
         server_name = None;
     }
+    let disable_sni = take_bool(&mut tls, "disable_sni")?.unwrap_or(false);
     let insecure = take_bool(&mut tls, "insecure")?.unwrap_or(false);
+    let min_version = take_optional_string(&mut tls, "min_version")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let max_version = take_optional_string(&mut tls, "max_version")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let cipher_suites = match tls.remove("cipher_suites") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => parse_string_or_list(
+            &value,
+            "sing-box TLS cipher_suites must be a string or string array",
+        )?,
+    };
+    let certificate = match tls.remove("certificate") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => parse_pem_string_or_list(
+            &value,
+            "sing-box TLS certificate must be a string or string array",
+        )?,
+    };
+    let certificate_path = take_optional_string(&mut tls, "certificate_path")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let client_certificate = match tls.remove("client_certificate") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => parse_pem_string_or_list(
+            &value,
+            "sing-box TLS client_certificate must be a string or string array",
+        )?,
+    };
+    let client_certificate_path = take_optional_string(&mut tls, "client_certificate_path")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let client_key = match tls.remove("client_key") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => parse_pem_string_or_list(
+            &value,
+            "sing-box TLS client_key must be a string or string array",
+        )?,
+    };
+    let client_key_path = take_optional_string(&mut tls, "client_key_path")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let reality = tls.remove("reality");
     let alpn = tls.remove("alpn");
     let ech = tls.remove("ech");
@@ -1228,12 +1272,35 @@ fn parse_tls(
     {
         return Err("unsupported sing-box TLS engine");
     }
-    // uTLS changes the ClientHello fingerprint, not endpoint authentication or
-    // the negotiated proxy protocol. honk selects fingerprints process-wide.
-    tls.remove("utls");
+    let utls_fingerprint = match tls.remove("utls") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(mut utls)) => {
+            let utls_enabled = take_bool(&mut utls, "enabled")?.unwrap_or(false);
+            let fp = take_optional_string(&mut utls, "fingerprint")?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            reject_active_remainder(&utls, "unsupported sing-box uTLS settings")?;
+            if utls_enabled {
+                Some(fp.unwrap_or_else(|| "chrome".to_owned()))
+            } else {
+                None
+            }
+        }
+        Some(_) => return Err("sing-box uTLS settings must be an object"),
+    };
     if !enabled
         && (server_name.is_some()
+            || disable_sni
             || insecure
+            || min_version.is_some()
+            || max_version.is_some()
+            || !cipher_suites.is_empty()
+            || !certificate.is_empty()
+            || certificate_path.is_some()
+            || !client_certificate.is_empty()
+            || client_certificate_path.is_some()
+            || !client_key.is_empty()
+            || client_key_path.is_some()
             || reality.as_ref().is_some_and(active)
             || alpn.as_ref().is_some_and(active)
             || ech.as_ref().is_some_and(ech::active_ech))
@@ -1244,7 +1311,18 @@ fn parse_tls(
 
     out.enabled = enabled;
     out.sni = server_name;
+    out.disable_sni = disable_sni;
     out.skip_cert_verify = insecure;
+    out.min_version = min_version;
+    out.max_version = max_version;
+    out.cipher_suites = cipher_suites;
+    out.certificate = certificate;
+    out.certificate_path = certificate_path;
+    out.client_certificate = client_certificate;
+    out.client_certificate_path = client_certificate_path;
+    out.client_key = client_key;
+    out.client_key_path = client_key_path;
+    out.utls_fingerprint = utls_fingerprint;
     if let Some(reality) = reality {
         parse_reality(reality, protocol, enabled, out)?;
     }
@@ -1335,6 +1413,23 @@ fn parse_string_or_list(value: &Value, err: &'static str) -> Result<Vec<String>,
         Value::Array(items) => items
             .iter()
             .map(|item| item.as_str().map(|s| s.trim().to_owned()).ok_or(err))
+            .collect(),
+        _ => Err(err),
+    }
+}
+
+fn parse_pem_string_or_list(value: &Value, err: &'static str) -> Result<Vec<String>, &'static str> {
+    match value {
+        Value::String(s) => {
+            if s.trim().is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![s.clone()])
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned).ok_or(err))
             .collect(),
         _ => Err(err),
     }

@@ -543,8 +543,12 @@ pub struct BoringQuicOptions {
     pub alpn_wire: Vec<u8>,
     /// Skip all certificate verification.
     pub skip_cert_verify: bool,
+    /// Omit SNI from ClientHello while preserving certificate hostname checks.
+    pub disable_sni: bool,
     /// Chrome ClientHello fingerprint.
     pub chrome: bool,
+    /// Optional explicit uTLS profile (overrides `chrome` when `Some`).
+    pub(crate) utls_profile: Option<crate::tls::UtlsProfile>,
     /// Static ECHConfigList; when `chrome` is set, ECH GREASE applies if no
     /// supported ECHConfig is selected.
     pub ech_config_list: Option<Arc<Vec<u8>>>,
@@ -553,6 +557,8 @@ pub struct BoringQuicOptions {
     pub pin_sha256: Option<[u8; 32]>,
     /// SubjectPublicKeyInfo (SPKI) SHA-256 fingerprint (Cloudflare WARP MASQUE).
     pub pin_spki_sha256: Option<[u8; 32]>,
+    /// Optional custom trusted CA bundle (PEM).
+    pub ca_pem: Option<Vec<u8>>,
     /// Optional mTLS client certificate (PEM).
     pub client_cert_pem: Option<Vec<u8>>,
     /// Optional mTLS client private key (PEM).
@@ -569,7 +575,8 @@ pub struct BoringQuicOptions {
 pub struct BoringQuicClientConfig {
     ctx: SslContext,
     alpn_wire: Vec<u8>,
-    chrome: bool,
+    utls: crate::tls::UtlsProfile,
+    disable_sni: bool,
     has_custom_curves: bool,
     ech_config_list: Option<Arc<Vec<u8>>>,
     /// pinSHA256 is in use: resumption disabled (PSK would bypass the pin).
@@ -585,15 +592,23 @@ impl BoringQuicClientConfig {
         let BoringQuicOptions {
             alpn_wire,
             skip_cert_verify,
+            disable_sni,
             chrome,
+            utls_profile,
             ech_config_list,
             pin_sha256,
             pin_spki_sha256,
+            ca_pem,
             client_cert_pem,
             client_key_pem,
             ticket_key,
             key_exchange_groups,
         } = options;
+        let utls = utls_profile.unwrap_or(if chrome {
+            crate::tls::UtlsProfile::Chrome { new_alps: false }
+        } else {
+            crate::tls::UtlsProfile::None
+        });
         let curves = crate::tls::boring_curves_list(&key_exchange_groups)?;
         let has_custom_curves = curves.is_some();
         if let Some(list) = &ech_config_list {
@@ -620,21 +635,18 @@ impl BoringQuicClientConfig {
             builder.set_verify(SslVerifyMode::NONE);
         } else {
             builder.set_verify(SslVerifyMode::PEER);
-            builder.set_verify_cert_store(crate::tls::root_store()?)?;
+            if let Some(ref pem) = ca_pem {
+                builder.set_verify_cert_store(crate::tls::build_custom_ca_store(pem)?)?;
+            } else {
+                builder.set_verify_cert_store(crate::tls::root_store()?)?;
+            }
         }
         if let (Some(cert_pem), Some(key_pem)) = (&client_cert_pem, &client_key_pem) {
-            let cert = boring::x509::X509::from_pem(cert_pem)
-                .context("invalid QUIC mTLS client certificate PEM")?;
-            let pkey = boring::pkey::PKey::private_key_from_pem(key_pem)
-                .context("invalid QUIC mTLS client private key PEM")?;
-            builder.set_certificate(&cert)?;
-            builder.set_private_key(&pkey)?;
-            builder
-                .check_private_key()
-                .context("QUIC mTLS client certificate and key do not match")?;
+            crate::tls::apply_client_identity(&mut builder, cert_pem, key_pem)
+                .context("invalid QUIC mTLS client identity")?;
         }
-        if chrome {
-            crate::tls::apply_chrome_ctx(&mut builder)?;
+        if utls.is_enabled() {
+            utls.apply_ctx(&mut builder)?;
         }
         if let Some(ref curves_list) = curves {
             builder.set_curves_list(curves_list)?;
@@ -662,7 +674,8 @@ impl BoringQuicClientConfig {
         Ok(Self {
             ctx,
             alpn_wire,
-            chrome,
+            utls,
+            disable_sni,
             has_custom_curves,
             ech_config_list,
             has_pin: pin_sha256.is_some() || pin_spki_sha256.is_some(),
@@ -691,8 +704,10 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
         }
 
         let mut ssl = Ssl::new(&self.ctx).expect("SSL_new failed");
-        ssl.set_hostname(server_name)
-            .map_err(|_| ConnectError::InvalidServerName(server_name.into()))?;
+        if !self.disable_sni {
+            ssl.set_hostname(server_name)
+                .map_err(|_| ConnectError::InvalidServerName(server_name.into()))?;
+        }
         // SNI alone does not configure certificate hostname verification.
         let cache_name = std::ffi::CString::new(server_name)
             .map_err(|_| ConnectError::InvalidServerName(server_name.into()))?;
@@ -742,14 +757,10 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
                 .expect("invalid ALPN wire format");
         }
 
-        if self.chrome {
-            ssl.set_permute_extensions(true);
-            if !self.has_custom_curves {
-                crate::tls::set_chrome_key_shares_ssl_ref(&ssl)
-                    .expect("SSL_set1_client_key_shares");
-            }
-            // BoringSSL sends ECH GREASE only when no supported ECHConfig is selected.
-            ssl.set_enable_ech_grease(true);
+        if self.utls.is_enabled() {
+            self.utls
+                .apply_ssl(&mut ssl, self.has_custom_curves, false)
+                .expect("QUIC uTLS profile apply");
         }
         if let Some(list) = &self.ech_config_list {
             ssl.set_ech_config_list(list)

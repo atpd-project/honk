@@ -12,6 +12,9 @@ use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{Sink, Stream};
 use honk_config::node::StreamTransportOptions;
 use honk_outbound::proxy::AsyncReadWrite;
+use honk_outbound::transport::{
+    H2_MAX_WRITE, H2_PREFACE, WS_MAGIC, grpc_service_path, normalize_transport_path,
+};
 use parking_lot::Mutex;
 use sha1::{Digest as _, Sha1};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -23,9 +26,6 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use crate::reality::PrependStream;
 
 const MAX_HTTP_HEAD: usize = 16 * 1024;
-const H2_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-const WS_MAGIC: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const H2_MAX_WRITE: usize = 16 * 1024;
 
 pub(crate) type StreamHandler =
     Arc<dyn Fn(Box<dyn AsyncReadWrite>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
@@ -58,41 +58,22 @@ impl ServerTransport {
         let Some(cfg) = opt else {
             return Ok(Self::Raw);
         };
-        let norm_path = |raw: Option<&str>, default_path: &str| {
-            let p = raw
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_path);
-            if p.starts_with('/') {
-                p.to_owned()
-            } else {
-                format!("/{p}")
-            }
-        };
         match cfg.transport.trim().to_ascii_lowercase().as_str() {
             "" | "tcp" | "quic" => Ok(Self::Raw),
             "ws" => Ok(Self::Ws {
-                path: norm_path(cfg.ws_path.as_deref(), "/"),
+                path: normalize_transport_path(cfg.ws_path.as_deref(), "/"),
                 early_data_header: cfg.ws_early_data_header.clone(),
                 max_early_data: cfg.ws_max_early_data,
             }),
             "httpupgrade" => Ok(Self::HttpUpgrade {
-                path: norm_path(cfg.ws_path.as_deref(), "/"),
+                path: normalize_transport_path(cfg.ws_path.as_deref(), "/"),
             }),
             "http" => Ok(Self::Http {
-                path: norm_path(cfg.ws_path.as_deref(), "/"),
+                path: normalize_transport_path(cfg.ws_path.as_deref(), "/"),
             }),
-            "grpc" => {
-                let svc = cfg
-                    .grpc_service
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("GunService");
-                Ok(Self::Grpc {
-                    path: format!("/{svc}/Tun"),
-                })
-            }
+            "grpc" => Ok(Self::Grpc {
+                path: grpc_service_path(cfg.grpc_service.as_deref()),
+            }),
             "xhttp" => {
                 let p = cfg
                     .xhttp
@@ -100,7 +81,7 @@ impl ServerTransport {
                     .map(|x| x.path.as_str())
                     .or(cfg.ws_path.as_deref());
                 Ok(Self::Xhttp {
-                    path: norm_path(p, "/"),
+                    path: normalize_transport_path(p, "/"),
                 })
             }
             other => anyhow::bail!("unsupported inbound transport '{other}'"),

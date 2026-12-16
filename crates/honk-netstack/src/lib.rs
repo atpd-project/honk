@@ -17,6 +17,14 @@ pub mod fuzzing;
 pub mod icmp;
 mod readiness;
 mod seq;
+#[cfg(feature = "sharded")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "sharded active+passive L3 stack migrated from honk-tailscale"
+)]
+pub mod sharded;
 mod stream;
 mod tcp;
 pub mod wire;

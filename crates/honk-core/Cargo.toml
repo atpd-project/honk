@@ -21,6 +21,7 @@ honk-outbound.workspace = true
 honk-platform.workspace = true
 honk-router.workspace = true
 honk-inbound = { workspace = true, optional = true }
+honk-endpoint = { workspace = true, optional = true }
 honk-nfqueue = { workspace = true, optional = true }
 honk-tailscale = { workspace = true, optional = true }
 
@@ -122,7 +123,7 @@ default = ["clash-api", "jemalloc", "native-api", "rprx", "tailscale"]
 # Enable pure-Rust Tailscale/Headscale tailnet support
 tailscale = ["honk-outbound/tailscale", "dep:honk-tailscale"]
 # Enable multi-protocol proxy server inbounds (mixed, ss, vless, hysteria2)
-server = ["dep:honk-inbound"]
+server = ["dep:honk-inbound", "dep:honk-endpoint"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
 ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable the Clash-compatible REST API (experimental.clash_api)

@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       server_host:
-        description: External Linux server IP or hostname (running honk-core / sing-box on ports 28002-28009)
-        required: true
+        description: Optional external Linux server IP or hostname (leave empty for local shared sing-box.exe server)
+        required: false
+        default: ""
         type: string
       target_port:
         description: HTTP benchmark target port on the external Linux server
@@ -108,7 +109,7 @@ jobs:
           Copy-Item $src.FullName $bin -Force
           echo "CONCORD_EXE=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Run Windows Client -> Linux Server benchmark
+      - name: Run Windows Client benchmark
         shell: pwsh
         env:
           BENCH_PROTOCOLS: ${{ inputs.protocols }}
@@ -116,18 +117,21 @@ jobs:
           TARGET_PORT: ${{ inputs.target_port }}
         run: |
           New-Item -ItemType Directory -Force -Path target\bench-win-linux | Out-Null
-          $protoArgs = @()
+          $extraArgs = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:SERVER_HOST)) {
+            $extraArgs += @("--server-host", $env:SERVER_HOST, "--target-port", $env:TARGET_PORT)
+          } else {
+            $extraArgs += @("--server-backend", "sing-box")
+          }
           if (-not [string]::IsNullOrWhiteSpace($env:BENCH_PROTOCOLS)) {
-            $protoArgs = @("--protocols", $env:BENCH_PROTOCOLS)
+            $extraArgs += @("--protocols", $env:BENCH_PROTOCOLS)
           }
           python ci/windows-e2e-smoke.py .\target\${{ inputs.build_profile || 'release-perf' }}\honk.exe `
             --sing-box "$env:SING_BOX_EXE" `
             --concord "$env:CONCORD_EXE" `
-            --server-host "$env:SERVER_HOST" `
-            --target-port "$env:TARGET_PORT" `
             --md-out target\bench-win-linux\summary.md `
             --json-out target\bench-win-linux\report.json `
-            @protoArgs
+            @extraArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content target\bench-win-linux\summary.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 

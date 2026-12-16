@@ -799,26 +799,45 @@ def write_concord_client_config(path: str, cport: int, proxy_cfg: dict) -> None:
         )
 
 
-def write_honk_client_config(path: str, cport: int, uri: str) -> None:
+def win_node_for_protocol(name: str, host: str = "127.0.0.1", base: int = 28000) -> dict[str, object]:
+    if name == "ss-aes256":
+        return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 2, "method": "aes-256-gcm", "password": SS_PASS}
+    if name == "ss-chacha20":
+        return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 3, "method": "chacha20-ietf-poly1305", "password": SS_PASS}
+    if name == "ss-2022":
+        return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 4, "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK}
+    if name == "vless-plain":
+        return {"tag": "target_node", "type": "vless", "server": host, "server_port": base + 5, "uuid": UUID_STR}
+    if name == "vless-tls-vision":
+        return {"tag": "target_node", "type": "vless", "server": host, "server_port": base + 6, "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+    if name == "trojan-tls":
+        return {"tag": "target_node", "type": "trojan", "server": host, "server_port": base + 7, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+    if name == "hysteria2":
+        return {"tag": "target_node", "type": "hysteria2", "server": host, "server_port": base + 8, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+    if name == "snell-v6":
+        return {"tag": "target_node", "type": "snell", "server": host, "server_port": base + 9, "psk": SNELL_PSK, "version": 6, "mode": "default"}
+    raise ValueError(name)
+
+
+def write_honk_client_config(path: str, cport: int, name: str, host: str = "127.0.0.1", base: int = 28000) -> None:
     with open(path, "w", encoding="utf-8") as f:
-        f.write(
-            f"""global {{
-    log_level: warn
-}}
-node {{
-    target_node: '{uri}'
-}}
-inbound {{
-    local_in {{
-        type: 'mixed'
-        listen: '127.0.0.1:{cport}'
-    }}
-}}
-routing {{
-    domain(suffix: blocked.invalid) -> block
-    fallback: target_node
-}}
-"""
+        json.dump(
+            {
+                "log": {"level": "warn"},
+                "inbounds": [
+                    {"tag": "local_in", "type": "mixed", "listen": f"127.0.0.1:{cport}"}
+                ],
+                "outbounds": [
+                    win_node_for_protocol(name, host, base),
+                    {"tag": "proxy", "type": "selector", "filters": ["name('target_node')"]},
+                ],
+                "route": {
+                    "rules": [{"domain_suffix": ["blocked.invalid"], "outbound": "block"}],
+                    "final": "proxy",
+                },
+            },
+            f,
+            indent=2,
         )
 
 
@@ -837,6 +856,7 @@ def run_shared_client_suite(
     concord_bin: str = "",
     server_backend: str = "sing-box",
     honk_server_cfg: str = "",
+    functional: list[dict[str, str]] | None = None,
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     """Compare `honk.exe`, `sing-box.exe`, and optional `concord.exe` as Windows clients against the same server."""
     honk_results: dict[str, dict[str, float]] = {}
@@ -964,14 +984,26 @@ def run_shared_client_suite(
             for item in build_honk_client_protocols(server_host, base_port)
             if selected_protocols is None or item[0] in selected_protocols
         ]
-        for name, cport, uri in hk_items:
-            ccfg = os.path.join(td, f"{backend_tag}_honk_client_{name}.dae")
-            write_honk_client_config(ccfg, cport, uri)
+        block_checked = False
+        for name, cport, _uri in hk_items:
+            ccfg = os.path.join(td, f"{backend_tag}_honk_client_{name}.json")
+            write_honk_client_config(ccfg, cport, name, server_host, base_port)
             cproc = subprocess.Popen([honk_bin, "--config", ccfg])
             try:
                 wait_port(cport, timeout=15.0)
                 body = http_get_via_socks5(cport, http_port, "/verify64k")
                 assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, f"honk {name} SHA-256 mismatch"
+                if functional is not None:
+                    functional.append({"case": name, "status": "PASS", "detail": "64 KiB SHA-256 verified"})
+                    print(f"[win-e2e] PASS {name}", flush=True)
+                    if not block_checked:
+                        raw = http_get_via_http_proxy(cport, http_port, "/ping", host="sub.blocked.invalid:80")
+                        assert b"200 OK" not in raw, f"blocked.invalid was not rejected: {raw!r}"
+                        functional.append(
+                            {"case": "routing-block", "status": "PASS", "detail": "blocked.invalid rejected"}
+                        )
+                        print("[win-e2e] PASS routing-block", flush=True)
+                        block_checked = True
                 res = bench_protocol(
                     cport,
                     http_port,
@@ -1382,7 +1414,7 @@ def main() -> int:
         if not protocols:
             raise RuntimeError("No protocols selected by --protocols")
 
-        if not args.server_host:
+        if not args.server_host and args.server_backend != "sing-box":
             srv_procs: list[subprocess.Popen] = []
             try:
                 srv_env = {**os.environ, "RUST_LOG": "warn"}
@@ -1401,50 +1433,10 @@ def main() -> int:
                 functional.append({"case": "mixed-socks5", "status": "PASS", "detail": "64 KiB SHA-256 verified"})
                 print("[win-e2e] PASS mixed-socks5", flush=True)
 
-                def win_node_for_protocol(name: str, host: str = "127.0.0.1", base: int = 28000) -> dict[str, object]:
-                    if name == "ss-aes256":
-                        return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 2, "method": "aes-256-gcm", "password": SS_PASS}
-                    if name == "ss-chacha20":
-                        return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 3, "method": "chacha20-ietf-poly1305", "password": SS_PASS}
-                    if name == "ss-2022":
-                        return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 4, "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK}
-                    if name == "vless-plain":
-                        return {"tag": "target_node", "type": "vless", "server": host, "server_port": base + 5, "uuid": UUID_STR}
-                    if name == "vless-tls-vision":
-                        return {"tag": "target_node", "type": "vless", "server": host, "server_port": base + 6, "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
-                    if name == "trojan-tls":
-                        return {"tag": "target_node", "type": "trojan", "server": host, "server_port": base + 7, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
-                    if name == "hysteria2":
-                        return {"tag": "target_node", "type": "hysteria2", "server": host, "server_port": base + 8, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
-                    if name == "snell-v6":
-                        return {"tag": "target_node", "type": "snell", "server": host, "server_port": base + 9, "psk": SNELL_PSK, "version": 6, "mode": "default"}
-                    raise ValueError(name)
-
-                def write_client_json(path: str, cport: int, name: str, host: str = "127.0.0.1", base: int = 28000) -> None:
-                    with open(path, "w", encoding="utf-8") as f:
-                        json.dump(
-                            {
-                                "log": {"level": "warn"},
-                                "inbounds": [
-                                    {"tag": "local_in", "type": "mixed", "listen": f"127.0.0.1:{cport}"}
-                                ],
-                                "outbounds": [
-                                    win_node_for_protocol(name, host, base),
-                                    {"tag": "proxy", "type": "selector", "filters": ["name('target_node')"]},
-                                ],
-                                "route": {
-                                    "rules": [{"domain_suffix": ["blocked.invalid"], "outbound": "block"}],
-                                    "final": "proxy",
-                                },
-                            },
-                            f,
-                            indent=2,
-                        )
-
                 block_checked = False
                 for name, cport, _uri in protocols:
                     ccfg = os.path.join(td, f"client_{name}.json")
-                    write_client_json(ccfg, cport, name)
+                    write_honk_client_config(ccfg, cport, name)
                     cproc = subprocess.Popen([args.honk_bin, "--config", ccfg])
                     try:
                         wait_port(cport, timeout=15.0)
@@ -1476,12 +1468,12 @@ def main() -> int:
                         stop_procs([cproc])
             finally:
                 stop_procs(srv_procs)
-        else:
-            for name, cport, uri in build_honk_client_protocols(args.server_host, 28000):
+        elif args.server_host:
+            for name, cport, _uri in build_honk_client_protocols(args.server_host, 28000):
                 if selected_protocols is not None and name not in selected_protocols:
                     continue
-                ccfg = os.path.join(td, f"ext_client_{name}.dae")
-                write_honk_client_config(ccfg, cport, uri)
+                ccfg = os.path.join(td, f"ext_client_{name}.json")
+                write_honk_client_config(ccfg, cport, name, args.server_host, 28000)
                 cproc = subprocess.Popen([args.honk_bin, "--config", ccfg])
                 try:
                     wait_port(cport, timeout=15.0)
@@ -1542,6 +1534,7 @@ def main() -> int:
                     concord_bin=args.concord,
                     server_backend=backend,
                     honk_server_cfg=server_cfg,
+                    functional=functional if (backend == "sing-box" and not functional) else None,
                 )
                 backends_report[backend] = {"honk": hk_b, "singbox": sb_b, "concord": cc_b}
 

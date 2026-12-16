@@ -8,6 +8,7 @@
 //! - Succinct LOUDS trie for domain / domain_suffix / AdGuard domain matching
 //! - Sorted inclusive IPv4/IPv6 range sets for O(log N) CIDR matching
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -224,6 +225,71 @@ impl SrsRuleSet {
         }
         out
     }
+
+    /// If every rule in this rule-set is a non-inverted pure destination-IP CIDR
+    /// rule (e.g. `geoip-cn.srs`), return the combined CIDRs so the router can
+    /// lower it directly to `CompiledPredicate::DestinationIp` (kernel eBPF LPM).
+    pub fn pure_dst_ip_cidrs(&self) -> Option<Vec<IpNet>> {
+        if self.rules.is_empty() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for rule in &self.rules {
+            let SrsHeadlessRule::Default(r) = rule else {
+                return None;
+            };
+            if !r.is_pure_dst_ip() {
+                return None;
+            }
+            if let Some(ip_set) = &r.ip_set {
+                out.extend(ip_set.to_cidrs());
+            }
+        }
+        if out.is_empty() { None } else { Some(out) }
+    }
+
+    /// Parse a `sing-box` plain JSON source rule-set (`format: "source"`).
+    pub fn from_source_json(json_str: &str) -> Result<Self> {
+        let root: serde_json::Value =
+            serde_json::from_str(json_str).context("failed to parse source rule-set JSON")?;
+        let obj = root
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("source rule-set must be a JSON object"))?;
+        let version = obj
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(3);
+        if version == 0 || version > u64::from(SRS_MAX_VERSION) {
+            bail!("unsupported source rule-set version: {version}");
+        }
+        let raw_rules = obj
+            .get("rules")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| anyhow::anyhow!("source rule-set missing 'rules' array"))?;
+        let mut rules = Vec::with_capacity(raw_rules.len());
+        for (idx, raw) in raw_rules.iter().enumerate() {
+            rules.push(
+                parse_json_headless_rule(raw, 0)
+                    .with_context(|| format!("parse source rule[{idx}]"))?,
+            );
+        }
+        Ok(Self {
+            version: version as u8,
+            rules,
+        })
+    }
+
+    /// Compile inline headless rules (`type: "inline"`, `rules: [...]`).
+    pub fn from_inline_rules(raw_rules: &[serde_json::Value]) -> Result<Self> {
+        let mut rules = Vec::with_capacity(raw_rules.len());
+        for (idx, raw) in raw_rules.iter().enumerate() {
+            rules.push(
+                parse_json_headless_rule(raw, 0)
+                    .with_context(|| format!("parse inline rule[{idx}]"))?,
+            );
+        }
+        Ok(Self { version: 3, rules })
+    }
 }
 
 impl SrsHeadlessRule {
@@ -265,6 +331,34 @@ impl SrsLogicalRule {
 }
 
 impl SrsDefaultRule {
+    fn is_pure_dst_ip(&self) -> bool {
+        !self.invert
+            && self.ip_set.is_some()
+            && self.query_type.is_empty()
+            && self.network.is_empty()
+            && self.domain.is_none()
+            && self.domain_keyword.is_empty()
+            && self.domain_regex.is_empty()
+            && self.source_ip_set.is_none()
+            && self.source_port.is_empty()
+            && self.source_port_range.is_empty()
+            && self.port.is_empty()
+            && self.port_range.is_empty()
+            && self.process_name.is_empty()
+            && self.process_path.is_empty()
+            && self.process_path_regex.is_empty()
+            && self.package_name.is_empty()
+            && self.package_name_regex.is_empty()
+            && self.wifi_ssid.is_empty()
+            && self.wifi_bssid.is_empty()
+            && self.adguard_domain.is_none()
+            && self.network_type.is_empty()
+            && !self.network_is_expensive
+            && !self.network_is_constrained
+            && self.network_interface_address.is_empty()
+            && self.default_interface_address.is_empty()
+    }
+
     pub fn matches(&self, input: &SrsMatchInput<'_>) -> bool {
         let matched = self.matches_raw(input);
         if self.invert { !matched } else { matched }
@@ -302,10 +396,15 @@ impl SrsDefaultRule {
             let Some(raw_domain) = input.domain else {
                 return false;
             };
-            let normalized = raw_domain.trim_end_matches('.').to_ascii_lowercase();
+            let trimmed = raw_domain.trim_end_matches('.');
+            let normalized: Cow<'_, str> = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+                Cow::Owned(trimmed.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(trimmed)
+            };
             let mut domain_ok = false;
             if let Some(matcher) = &self.domain
-                && matcher.matches(&normalized)
+                && matcher.matches(normalized.as_ref())
             {
                 domain_ok = true;
             }
@@ -322,7 +421,7 @@ impl SrsDefaultRule {
             }
             if !domain_ok
                 && let Some(ag) = &self.adguard_domain
-                && ag.matches(&normalized)
+                && ag.matches(normalized.as_ref())
             {
                 domain_ok = true;
             }
@@ -643,12 +742,21 @@ impl SuccinctDomainMatcher {
     }
 
     /// Match a lowercased domain name (without trailing dot) directly on the succinct trie.
+    /// Zero heap allocations on the ASCII hot path.
     pub fn matches(&self, domain: &str) -> bool {
-        let rev = reverse_domain(domain);
-        let key = rev.as_bytes();
+        if domain.is_ascii() {
+            self.matches_reversed_bytes(domain.as_bytes().iter().rev().copied())
+        } else {
+            let rev = reverse_domain(domain);
+            self.matches_reversed_bytes(rev.as_bytes().iter().copied())
+        }
+    }
+
+    #[inline]
+    fn matches_reversed_bytes(&self, bytes: impl Iterator<Item = u8>) -> bool {
         let mut node_id = 0usize;
         let mut bm_idx = 0usize;
-        for &ch in key {
+        for ch in bytes {
             loop {
                 if self.set.get_label_bit(bm_idx) {
                     return false;
@@ -1553,6 +1661,160 @@ fn merge_ranges_u128(mut ranges: Vec<(u128, u128)>) -> Vec<(u128, u128)> {
     merged
 }
 
+fn json_string_list(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Vec<String>> {
+    let Some(val) = obj.get(key) else {
+        return Ok(Vec::new());
+    };
+    match val {
+        serde_json::Value::String(s) => Ok(vec![s.clone()]),
+        serde_json::Value::Array(arr) => arr
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("'{key}' entries must be strings"))
+            })
+            .collect(),
+        _ => bail!("'{key}' must be a string or array of strings"),
+    }
+}
+
+fn json_u16_list(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Result<Vec<u16>> {
+    let Some(val) = obj.get(key) else {
+        return Ok(Vec::new());
+    };
+    match val {
+        serde_json::Value::Number(n) => {
+            let v = n
+                .as_u64()
+                .and_then(|x| u16::try_from(x).ok())
+                .ok_or_else(|| anyhow::anyhow!("invalid u16 in '{key}'"))?;
+            Ok(vec![v])
+        }
+        serde_json::Value::Array(arr) => arr
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|x| u16::try_from(x).ok())
+                    .ok_or_else(|| anyhow::anyhow!("invalid u16 entry in '{key}'"))
+            })
+            .collect(),
+        _ => bail!("'{key}' must be an integer or array of integers"),
+    }
+}
+
+fn parse_cidr_list(raw: &[String]) -> Result<Option<SrsIpSet>> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let mut nets = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let net: IpNet = if entry.contains('/') {
+            entry
+                .parse()
+                .with_context(|| format!("invalid CIDR '{entry}'"))?
+        } else {
+            let ip: IpAddr = entry
+                .parse()
+                .with_context(|| format!("invalid IP '{entry}'"))?;
+            IpNet::from(ip)
+        };
+        nets.push(net);
+    }
+    Ok(Some(SrsIpSet::from_cidrs(&nets)))
+}
+
+fn parse_json_headless_rule(val: &serde_json::Value, depth: usize) -> Result<SrsHeadlessRule> {
+    if depth > MAX_LOGICAL_DEPTH {
+        bail!("logical rule nested deeper than {MAX_LOGICAL_DEPTH}");
+    }
+    let obj = val
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("headless rule must be a JSON object"))?;
+    let invert = obj
+        .get("invert")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if obj.get("type").and_then(serde_json::Value::as_str) == Some("logical") {
+        let mode = match obj.get("mode").and_then(serde_json::Value::as_str) {
+            Some("and") | None => SrsLogicalMode::And,
+            Some("or") => SrsLogicalMode::Or,
+            Some(other) => bail!("unknown logical rule mode '{other}'"),
+        };
+        let child_vals = obj
+            .get("rules")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| anyhow::anyhow!("logical rule missing 'rules' array"))?;
+        let mut rules = Vec::with_capacity(child_vals.len());
+        for (idx, child) in child_vals.iter().enumerate() {
+            rules.push(
+                parse_json_headless_rule(child, depth + 1)
+                    .with_context(|| format!("parse logical child[{idx}]"))?,
+            );
+        }
+        return Ok(SrsHeadlessRule::Logical(SrsLogicalRule {
+            mode,
+            rules,
+            invert,
+        }));
+    }
+
+    let domains = json_string_list(obj, "domain")?;
+    let domain_suffix = json_string_list(obj, "domain_suffix")?;
+    let domain = if !domains.is_empty() || !domain_suffix.is_empty() {
+        Some(SuccinctDomainMatcher::new(&domains, &domain_suffix, false))
+    } else {
+        None
+    };
+    let domain_keyword = json_string_list(obj, "domain_keyword")?
+        .into_iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let domain_regex_raw = json_string_list(obj, "domain_regex")?;
+    let domain_regex = compile_regexes(&domain_regex_raw)?;
+    let source_ip_set = parse_cidr_list(&json_string_list(obj, "source_ip_cidr")?)?;
+    let ip_set = parse_cidr_list(&json_string_list(obj, "ip_cidr")?)?;
+    let source_port_range_raw = json_string_list(obj, "source_port_range")?;
+    let source_port_range = parse_port_ranges(&source_port_range_raw)?;
+    let port_range_raw = json_string_list(obj, "port_range")?;
+    let port_range = parse_port_ranges(&port_range_raw)?;
+    let process_path_regex_raw = json_string_list(obj, "process_path_regex")?;
+    let process_path_regex = compile_regexes(&process_path_regex_raw)?;
+    let package_name_regex_raw = json_string_list(obj, "package_name_regex")?;
+    let package_name_regex = compile_regexes(&package_name_regex_raw)?;
+
+    Ok(SrsHeadlessRule::Default(Box::new(SrsDefaultRule {
+        query_type: json_u16_list(obj, "query_type")?,
+        network: json_string_list(obj, "network")?,
+        domain,
+        domain_keyword,
+        domain_regex_raw,
+        domain_regex,
+        source_ip_set,
+        ip_set,
+        source_port: json_u16_list(obj, "source_port")?,
+        source_port_range_raw,
+        source_port_range,
+        port: json_u16_list(obj, "port")?,
+        port_range_raw,
+        port_range,
+        process_name: json_string_list(obj, "process_name")?,
+        process_path: json_string_list(obj, "process_path")?,
+        process_path_regex_raw,
+        process_path_regex,
+        package_name: json_string_list(obj, "package_name")?,
+        package_name_regex_raw,
+        package_name_regex,
+        wifi_ssid: json_string_list(obj, "wifi_ssid")?,
+        wifi_bssid: json_string_list(obj, "wifi_bssid")?,
+        invert,
+        ..Default::default()
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1789,5 +2051,74 @@ mod tests {
             }))
             .unwrap();
         assert!(crate::Router::from_config(&bad_routing).is_err());
+    }
+
+    #[test]
+    fn inline_source_and_pure_ip_ebpf_lpm_lowering() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_path = dir.path().join("custom.json");
+        std::fs::write(
+            &src_path,
+            serde_json::json!({
+                "version": 3,
+                "rules": [{ "domain_suffix": ["corp.internal"] }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let geoip_path = dir.path().join("geoip-cn.srs");
+        let geoip_srs = SrsRuleSet {
+            version: 3,
+            rules: vec![SrsHeadlessRule::Default(Box::new(SrsDefaultRule {
+                ip_set: Some(SrsIpSet::from_cidrs(&["223.5.5.0/24".parse().unwrap()])),
+                ..Default::default()
+            }))],
+        };
+        assert!(geoip_srs.pure_dst_ip_cidrs().is_some());
+        std::fs::write(&geoip_path, geoip_srs.to_bytes().unwrap()).unwrap();
+
+        let routing: honk_config::routing::RoutingConfig =
+            serde_json::from_value(serde_json::json!({
+                "rule_set": [
+                    { "tag": "inline-ads", "type": "inline", "rules": [{ "domain_keyword": ["adserver"] }] },
+                    { "tag": "corp-src", "type": "local", "format": "source", "path": src_path.to_str().unwrap() },
+                    { "tag": "geoip-cn", "type": "local", "format": "binary", "path": geoip_path.to_str().unwrap() }
+                ],
+                "rules": [
+                    { "rule_set": "inline-ads", "outbound": "block" },
+                    { "rule_set": "corp-src", "outbound": "direct" },
+                    { "rule_set": "geoip-cn", "outbound": "direct" }
+                ],
+                "final": "proxy"
+            }))
+            .unwrap();
+        let router = crate::Router::from_config(&routing).unwrap();
+
+        // Verify pure-IP `.srs` lowered directly to `CompiledPredicate::DestinationIp` (eBPF LPM).
+        assert!(matches!(
+            router.compiled_routes()[2].conditions[0].predicate,
+            crate::ir::CompiledPredicate::DestinationIp(_)
+        ));
+        assert_eq!(
+            router.route(&crate::ConnectionInfo {
+                domain: Some("track.adserver.net".into()),
+                ..Default::default()
+            }),
+            "block"
+        );
+        assert_eq!(
+            router.route(&crate::ConnectionInfo {
+                domain: Some("git.corp.internal".into()),
+                ..Default::default()
+            }),
+            "direct"
+        );
+        assert_eq!(
+            router.route(&crate::ConnectionInfo {
+                dst_ip: "223.5.5.5".parse().unwrap(),
+                ..Default::default()
+            }),
+            "direct"
+        );
     }
 }

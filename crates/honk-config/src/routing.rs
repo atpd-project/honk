@@ -595,6 +595,9 @@ pub struct RuleSetConfig {
     pub download_detour: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub update_interval: String,
+    /// Inline headless rules when `type == "inline"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<serde_json::Value>,
 }
 
 fn default_rule_set_type() -> String {

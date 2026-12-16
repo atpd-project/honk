@@ -279,11 +279,20 @@ impl Router {
             mark: DirectMark::new(routing.default_mark),
             direct_mark_index: None,
         };
-        Self::build(&routing.rules, fallback, modes, geo_sources, shared)
+        let rule_sets = load_srs_rule_sets(&routing.rule_set)?;
+        Self::build(
+            &routing.rules,
+            &rule_sets,
+            fallback,
+            modes,
+            geo_sources,
+            shared,
+        )
     }
 
     fn build(
         rules: &[RoutingRule],
+        rule_sets: &std::collections::HashMap<String, Arc<srs::SrsRuleSet>>,
         mut fallback: RouteAction,
         modes: &[String],
         geo_sources: &GeoSourceSet,
@@ -303,6 +312,7 @@ impl Router {
                     not,
                     rule,
                     modes,
+                    rule_sets,
                     &assets,
                     &mut registry,
                     shared,
@@ -638,6 +648,26 @@ impl Router {
             CompiledPredicate::AuthUser(users) => input.auth_user.map(|auth_user| {
                 bounded_any::<BOUNDED, _>(users, deadline, |want| want == auth_user)
             }),
+            CompiledPredicate::RuleSet(sets) => {
+                let network = match protocol_value(input.protocol) {
+                    1 => Some("tcp"),
+                    2 => Some("udp"),
+                    _ => None,
+                };
+                let srs_input = srs::SrsMatchInput {
+                    network,
+                    domain: input.domain,
+                    src_ip: input.src_ip,
+                    dst_ip: input.dst_ip,
+                    src_port: input.src_port,
+                    dst_port: input.dst_port,
+                    process_name: input.process_name,
+                    ..Default::default()
+                };
+                Some(bounded_any::<BOUNDED, _>(sets, deadline, |(_, set)| {
+                    set.matches(&srs_input)
+                }))
+            }
         }
     }
 
@@ -675,11 +705,46 @@ pub fn builtin_clash_modes() -> Vec<String> {
     honk_config::experimental::ClashApiConfig::default().effective_modes()
 }
 
+fn load_srs_rule_sets(
+    configs: &[honk_config::routing::RuleSetConfig],
+) -> anyhow::Result<std::collections::HashMap<String, Arc<srs::SrsRuleSet>>> {
+    let mut map = std::collections::HashMap::with_capacity(configs.len());
+    for cfg in configs {
+        let tag = cfg.tag.trim();
+        if tag.is_empty() {
+            anyhow::bail!("route.rule_set entry has an empty tag");
+        }
+        if map.contains_key(tag) {
+            anyhow::bail!("duplicate route.rule_set tag '{tag}'");
+        }
+        if !cfg.kind.eq_ignore_ascii_case("local") {
+            anyhow::bail!(
+                "route.rule_set '{tag}': unsupported type '{}' (only local binary .srs files are supported)",
+                cfg.kind
+            );
+        }
+        if !cfg.format.eq_ignore_ascii_case("binary") {
+            anyhow::bail!(
+                "route.rule_set '{tag}': unsupported format '{}' (expected 'binary' .srs)",
+                cfg.format
+            );
+        }
+        if cfg.path.trim().is_empty() {
+            anyhow::bail!("route.rule_set '{tag}': path must not be empty");
+        }
+        let loaded = srs::SrsRuleSet::from_file(std::path::Path::new(cfg.path.trim()))?;
+        map.insert(tag.to_owned(), Arc::new(loaded));
+    }
+    Ok(map)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_conditions(
     conditions: &mut Vec<CompiledCondition>,
     not: bool,
     rule: &RoutingRule,
     modes: &[String],
+    rule_sets: &std::collections::HashMap<String, Arc<srs::SrsRuleSet>>,
     assets: &GeoAssets<'_>,
     registry: &mut DomainRegistry,
     shared: &mut SharedMatchers,
@@ -712,6 +777,7 @@ fn append_conditions(
     let inbounds = field!(inbound);
     let inbound_types = field!(inbound_type);
     let auth_users = field!(auth_user);
+    let rule_set_tags = field!(rule_set);
     if !clash_modes.is_empty() {
         let ids = clash_modes
             .iter()
@@ -754,6 +820,20 @@ fn append_conditions(
             predicate: CompiledPredicate::AuthUser(
                 auth_users.iter().map(|s| s.trim().to_owned()).collect(),
             ),
+        });
+    }
+    if !rule_set_tags.is_empty() {
+        let mut resolved = Vec::with_capacity(rule_set_tags.len());
+        for raw_tag in rule_set_tags {
+            let tag = raw_tag.trim();
+            let set = rule_sets.get(tag).ok_or_else(|| {
+                anyhow::anyhow!("unknown rule_set '{tag}' (declare it in route.rule_set)")
+            })?;
+            resolved.push((tag.to_owned(), Arc::clone(set)));
+        }
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::RuleSet(resolved),
         });
     }
     if !domains.is_empty()

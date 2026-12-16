@@ -1708,4 +1708,86 @@ mod tests {
         assert!(SrsRuleSet::from_bytes(b"SRS\x63").is_err());
         assert!(SrsRuleSet::from_bytes(b"SRS\x03not-zlib").is_err());
     }
+
+    #[test]
+    fn router_evaluates_local_binary_srs_rule_set_from_json_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let srs_path = dir.path().join("cn.srs");
+        let rule_set = SrsRuleSet {
+            version: 3,
+            rules: vec![
+                SrsHeadlessRule::Default(Box::new(SrsDefaultRule {
+                    domain: Some(SuccinctDomainMatcher::new(
+                        &["exact.cn".into()],
+                        &["baidu.com".into()],
+                        false,
+                    )),
+                    ..Default::default()
+                })),
+                SrsHeadlessRule::Default(Box::new(SrsDefaultRule {
+                    ip_set: Some(SrsIpSet::from_cidrs(&["114.114.114.0/24".parse().unwrap()])),
+                    ..Default::default()
+                })),
+            ],
+        };
+        std::fs::write(&srs_path, rule_set.to_bytes().unwrap()).unwrap();
+
+        let routing_json = serde_json::json!({
+            "rule_set": [
+                {
+                    "tag": "cn",
+                    "type": "local",
+                    "format": "binary",
+                    "path": srs_path.to_str().unwrap()
+                }
+            ],
+            "rules": [
+                {
+                    "rule_set": ["cn"],
+                    "outbound": "direct"
+                }
+            ],
+            "final": "proxy"
+        });
+        let routing: honk_config::routing::RoutingConfig =
+            serde_json::from_value(routing_json).unwrap();
+        let router = crate::Router::from_config(&routing).unwrap();
+
+        assert_eq!(
+            router.route(&crate::ConnectionInfo {
+                domain: Some("www.baidu.com".into()),
+                dst_ip: "1.1.1.1".parse().unwrap(),
+                dst_port: 443,
+                ..Default::default()
+            }),
+            "direct"
+        );
+        assert_eq!(
+            router.route(&crate::ConnectionInfo {
+                domain: Some("example.com".into()),
+                dst_ip: "114.114.114.114".parse().unwrap(),
+                dst_port: 53,
+                ..Default::default()
+            }),
+            "direct"
+        );
+        assert_eq!(
+            router.route(&crate::ConnectionInfo {
+                domain: Some("github.com".into()),
+                dst_ip: "140.82.121.4".parse().unwrap(),
+                dst_port: 443,
+                ..Default::default()
+            }),
+            "proxy"
+        );
+
+        // Undeclared rule_set must fail closed at router compile time.
+        let bad_routing: honk_config::routing::RoutingConfig =
+            serde_json::from_value(serde_json::json!({
+                "rules": [{ "rule_set": ["missing"], "outbound": "direct" }],
+                "final": "proxy"
+            }))
+            .unwrap();
+        assert!(crate::Router::from_config(&bad_routing).is_err());
+    }
 }

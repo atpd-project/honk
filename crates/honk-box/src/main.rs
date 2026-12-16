@@ -117,6 +117,26 @@ mod userspace_entry {
             .await
             .context("failed to prepare remote rule_sets")?;
 
+        let excluded_ifaces = if cli.tun {
+            vec![cli.tun_name.clone()]
+        } else {
+            Vec::new()
+        };
+        let iface_monitor = honk_platform::DefaultInterfaceMonitor::start(
+            excluded_ifaces,
+            std::time::Duration::from_secs(2),
+        );
+        if let Some(iface) = iface_monitor.current() {
+            honk_core::userspace::set_wan_device(Some(&iface.name));
+        }
+        let mut iface_rx = iface_monitor.subscribe();
+        let _iface_watch_task = tokio::spawn(async move {
+            while iface_rx.changed().await.is_ok() {
+                let name = iface_rx.borrow().as_ref().map(|i| i.name.clone());
+                honk_core::userspace::set_wan_device(name.as_deref());
+            }
+        });
+
         let userspace = Arc::new(UserspaceRouter::from_config(
             &cfg,
             cli.outbound.as_deref(),

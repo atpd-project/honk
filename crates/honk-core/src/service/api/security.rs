@@ -478,6 +478,7 @@ pub(super) fn log_request(
 ) {
     if let Some(reason) = reason {
         tracing::info!(
+            target: "honk_core::native_api::security",
             method,
             route = template,
             status,
@@ -488,6 +489,7 @@ pub(super) fn log_request(
         );
     } else {
         tracing::debug!(
+            target: "honk_core::native_api::security",
             method,
             route = template,
             status,

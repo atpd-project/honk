@@ -1,9 +1,7 @@
 //! Low-level outbound networking helpers.
 
 use std::io;
-#[cfg(any(target_os = "linux", target_os = "android", test))]
-use std::net::IpAddr;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::net::TcpStream;

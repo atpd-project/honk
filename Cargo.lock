@@ -1841,6 +1841,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "honk-config",
@@ -1849,6 +1850,7 @@ dependencies = [
  "honk-inbound",
  "honk-outbound",
  "honk-platform",
+ "honk-router",
  "honk-tun",
  "ipnet",
  "libc",
@@ -1856,6 +1858,7 @@ dependencies = [
  "nix 0.32.0",
  "parking_lot 0.13.0",
  "regex",
+ "ring",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
@@ -1864,6 +1867,8 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+ "x25519-dalek",
 ]
 
 [[package]]

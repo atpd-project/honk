@@ -1,0 +1,397 @@
+//! Unified `sing-box`-compatible management CLI for `honk-box`.
+//!
+//! Global flags (accepted before or after the subcommand):
+//! - `-D, --directory <dir>`: create if missing and switch working directory
+//! - `-c, --config <path>`: configuration file path (repeatable)
+//! - `-C, --config-directory <dir>`: directory of `*.json` fragments (repeatable)
+//! - `--disable-color`: disable ANSI color output
+//!
+//! Subcommands:
+//! `run`, `check`, `format`, `merge`, `version`, `schema`,
+//! `rule-set`, `generate`, `geoip`, `geosite`, `api`, `tools`.
+
+mod api;
+mod generate;
+mod rule_set;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use honk_config::Config;
+
+/// Result of pre-dispatching `argv`:
+/// - `Handled(Ok(()))` / `Handled(Err(_))`: management command finished; exit immediately.
+/// - `Run(args)`: hand off `args` (with `-D` already applied and `-c`/`-C` merged) to the runtime.
+pub enum Dispatch {
+    Handled(Result<()>),
+    Run(Vec<String>),
+}
+
+#[derive(Default, Debug)]
+struct GlobalOpts {
+    directory: Option<PathBuf>,
+    config_paths: Vec<PathBuf>,
+    config_dirs: Vec<PathBuf>,
+    disable_color: bool,
+}
+
+const KNOWN_SUBCOMMANDS: &[&str] = &[
+    "run", "check", "format", "merge", "version", "schema", "rule-set", "generate", "geoip",
+    "geosite", "api", "tools",
+];
+
+pub fn dispatch_from_env() -> Dispatch {
+    let args: Vec<String> = std::env::args().collect();
+    dispatch_args(&args)
+}
+
+fn dispatch_args(args: &[String]) -> Dispatch {
+    let program = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "honk-box".to_owned());
+    let mut global = GlobalOpts::default();
+    let mut subcommand: Option<String> = None;
+    let mut rest: Vec<String> = Vec::new();
+
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-D" | "--directory" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Dispatch::Handled(Err(anyhow::anyhow!(
+                        "missing value after -D/--directory"
+                    )));
+                };
+                global.directory = Some(PathBuf::from(val));
+            }
+            "--disable-color" => {
+                global.disable_color = true;
+            }
+            "-c" | "--config"
+                if subcommand.is_none() || is_config_subcommand(subcommand.as_deref()) =>
+            {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Dispatch::Handled(Err(anyhow::anyhow!(
+                        "missing value after -c/--config"
+                    )));
+                };
+                global.config_paths.push(PathBuf::from(val));
+            }
+            "-C" | "--config-directory" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Dispatch::Handled(Err(anyhow::anyhow!(
+                        "missing value after -C/--config-directory"
+                    )));
+                };
+                global.config_dirs.push(PathBuf::from(val));
+            }
+            other if subcommand.is_none() && KNOWN_SUBCOMMANDS.contains(&other) => {
+                subcommand = Some(other.to_owned());
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--directory=") {
+                    global.directory = Some(PathBuf::from(val));
+                } else if let Some(val) = other.strip_prefix("-D=") {
+                    global.directory = Some(PathBuf::from(val));
+                } else if let Some(val) = other.strip_prefix("--config-directory=") {
+                    global.config_dirs.push(PathBuf::from(val));
+                } else if let Some(val) = other.strip_prefix("-C=") {
+                    global.config_dirs.push(PathBuf::from(val));
+                } else if (subcommand.is_none() || is_config_subcommand(subcommand.as_deref()))
+                    && let Some(val) = other
+                        .strip_prefix("--config=")
+                        .or_else(|| other.strip_prefix("-c="))
+                {
+                    global.config_paths.push(PathBuf::from(val));
+                } else {
+                    rest.push(other.to_owned());
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if let Err(err) = apply_global_opts(&global) {
+        return Dispatch::Handled(Err(err));
+    }
+
+    match subcommand.as_deref() {
+        Some("check") => Dispatch::Handled(cmd_check(&global)),
+        Some("format") => Dispatch::Handled(cmd_format(&global, &rest)),
+        Some("merge") => Dispatch::Handled(cmd_merge(&global, &rest)),
+        Some("version") => {
+            cmd_version();
+            Dispatch::Handled(Ok(()))
+        }
+        Some("schema") => {
+            cmd_schema();
+            Dispatch::Handled(Ok(()))
+        }
+        Some("rule-set") => Dispatch::Handled(rule_set::run_rule_set(&rest)),
+        Some("geoip") => Dispatch::Handled(rule_set::run_geoip(&rest)),
+        Some("geosite") => Dispatch::Handled(rule_set::run_geosite(&rest)),
+        Some("generate") => Dispatch::Handled(generate::run(&rest)),
+        Some("api") => Dispatch::Handled(api::run_api(&rest)),
+        Some("tools") => Dispatch::Handled(api::run_tools(&rest)),
+        Some("run") | None => match build_run_args(&program, &global, &rest) {
+            Ok(run_args) => Dispatch::Run(run_args),
+            Err(err) => Dispatch::Handled(Err(err)),
+        },
+        Some(_) => unreachable!(),
+    }
+}
+
+fn is_config_subcommand(sub: Option<&str>) -> bool {
+    matches!(sub, Some("run" | "check" | "format" | "merge"))
+}
+
+fn apply_global_opts(global: &GlobalOpts) -> Result<()> {
+    if global.disable_color {
+        // SAFETY: called at process startup before spawning any worker threads.
+        unsafe { std::env::set_var("NO_COLOR", "1") };
+    }
+    if let Some(ref dir) = global.directory {
+        if !dir.exists() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("create working directory {}", dir.display()))?;
+        }
+        std::env::set_current_dir(dir)
+            .with_context(|| format!("change working directory to {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn build_run_args(program: &str, global: &GlobalOpts, rest: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(rest.len() + 4);
+    out.push(program.to_owned());
+    let total_sources = global.config_paths.len() + global.config_dirs.len();
+    if total_sources == 1 && global.config_dirs.is_empty() {
+        out.push("-c".to_owned());
+        out.push(global.config_paths[0].to_string_lossy().into_owned());
+    } else if total_sources > 1 || !global.config_dirs.is_empty() {
+        let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
+        let merged_path =
+            std::env::temp_dir().join(format!("honk-box-merged-{}.json", std::process::id()));
+        let rendered = serde_json::to_string_pretty(&merged)?;
+        std::fs::write(&merged_path, rendered)
+            .with_context(|| format!("write merged config {}", merged_path.display()))?;
+        out.push("-c".to_owned());
+        out.push(merged_path.to_string_lossy().into_owned());
+    }
+    out.extend(rest.iter().cloned());
+    Ok(out)
+}
+
+fn collect_config_files(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for p in paths {
+        files.push(p.clone());
+    }
+    for dir in dirs {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .with_context(|| format!("read config directory {}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            })
+            .collect();
+        entries.sort();
+        files.extend(entries);
+    }
+    if files.is_empty() {
+        files.push(PathBuf::from("config.json"));
+    }
+    Ok(files)
+}
+
+/// Deep-merge multiple JSON configuration files following `sing-box merge`
+/// semantics (arrays concatenate in declaration order; objects merge recursively;
+/// scalars are overridden by later files).
+pub fn merge_config_sources(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<serde_json::Value> {
+    let files = collect_config_files(paths, dirs)?;
+    let mut merged = serde_json::Value::Object(serde_json::Map::new());
+    for file in &files {
+        let raw = std::fs::read_to_string(file)
+            .with_context(|| format!("read config {}", file.display()))?;
+        let val: serde_json::Value =
+            serde_json::from_str(&raw).with_context(|| format!("parse JSON {}", file.display()))?;
+        deep_merge(&mut merged, val);
+    }
+    Ok(merged)
+}
+
+fn deep_merge(dst: &mut serde_json::Value, src: serde_json::Value) {
+    match (dst, src) {
+        (serde_json::Value::Object(dst_map), serde_json::Value::Object(src_map)) => {
+            for (k, v) in src_map {
+                match dst_map.get_mut(&k) {
+                    Some(existing) => deep_merge(existing, v),
+                    None => {
+                        dst_map.insert(k, v);
+                    }
+                }
+            }
+        }
+        (serde_json::Value::Array(dst_arr), serde_json::Value::Array(mut src_arr)) => {
+            dst_arr.append(&mut src_arr);
+        }
+        (slot, replacement) => *slot = replacement,
+    }
+}
+
+fn cmd_check(global: &GlobalOpts) -> Result<()> {
+    let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
+    let text = serde_json::to_string(&merged)?;
+    let config = Config::from_json_str(&text).map_err(|e| anyhow::anyhow!("{e}"))?;
+    config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!(
+        "OK: {} outbound node(s), {} group(s), {} route rule(s), {} rule_set(s)",
+        config.nodes.len(),
+        config.groups.len(),
+        config.routing.rules.len(),
+        config.routing.rule_set.len()
+    );
+    Ok(())
+}
+
+fn cmd_format(global: &GlobalOpts, args: &[String]) -> Result<()> {
+    let write_in_place = args.iter().any(|a| a == "-w" || a == "--write");
+    let files = collect_config_files(&global.config_paths, &global.config_dirs)?;
+    for file in &files {
+        let raw =
+            std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+        let val: serde_json::Value =
+            serde_json::from_str(&raw).with_context(|| format!("parse {}", file.display()))?;
+        let mut formatted = serde_json::to_string_pretty(&val)?;
+        formatted.push('\n');
+        if write_in_place {
+            std::fs::write(file, &formatted)
+                .with_context(|| format!("write {}", file.display()))?;
+        } else {
+            print!("{formatted}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_merge(global: &GlobalOpts, args: &[String]) -> Result<()> {
+    let output = args.first().map(Path::new);
+    let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
+    let mut rendered = serde_json::to_string_pretty(&merged)?;
+    rendered.push('\n');
+    match output {
+        Some(p) if p.as_os_str() != "-" => {
+            std::fs::write(p, &rendered).with_context(|| format!("write {}", p.display()))?;
+        }
+        _ => print!("{rendered}"),
+    }
+    Ok(())
+}
+
+fn cmd_version() {
+    let mut tags: Vec<&str> = Vec::new();
+    #[cfg(feature = "core")]
+    tags.push("core");
+    #[cfg(feature = "ebpf")]
+    tags.push("ebpf");
+    #[cfg(feature = "server-inbounds")]
+    tags.push("server-inbounds");
+    #[cfg(feature = "clash-api")]
+    tags.push("clash-api");
+    #[cfg(feature = "native-api")]
+    tags.push("native-api");
+    #[cfg(feature = "native-ui")]
+    tags.push("native-ui");
+    #[cfg(feature = "tailscale")]
+    tags.push("tailscale");
+    #[cfg(feature = "mcp")]
+    tags.push("mcp");
+    #[cfg(all(unix, feature = "jemalloc"))]
+    tags.push("jemalloc");
+    #[cfg(windows)]
+    tags.push("mimalloc");
+
+    println!("honk-box version {}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "Environment: {}/{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    println!("Tags: {}", tags.join(","));
+}
+
+fn cmd_schema() {
+    let schema = serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://github.com/atpd-project/honk-box/schema.json",
+        "title": "honk-box configuration",
+        "type": "object",
+        "properties": {
+            "$schema": { "type": "string" },
+            "log": { "type": "object" },
+            "dns": { "type": "object" },
+            "ntp": { "type": "object" },
+            "certificate": { "type": "object" },
+            "certificate_providers": { "type": "array" },
+            "http_clients": { "type": "array" },
+            "network_namespaces": { "type": "array" },
+            "endpoints": { "type": "array" },
+            "inbounds": { "type": "array" },
+            "outbounds": { "type": "array" },
+            "providers": { "type": "array" },
+            "route": { "type": "object" },
+            "services": { "type": "array" },
+            "experimental": { "type": "object" }
+        }
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&schema).expect("schema JSON")
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_multiple_config_fragments_like_sing_box() {
+        let dir = std::env::temp_dir().join(format!("honk-box-merge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("01-base.json");
+        let b = dir.join("02-extra.json");
+        std::fs::write(
+            &a,
+            r#"{
+                "log": { "level": "info" },
+                "outbounds": [{ "type": "direct", "tag": "direct" }],
+                "route": { "rules": [{ "port": 443, "outbound": "direct" }], "final": "direct" }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &b,
+            r#"{
+                "log": { "level": "debug" },
+                "outbounds": [{ "type": "socks", "tag": "p1", "server": "127.0.0.1", "server_port": 1080 }],
+                "route": { "rules": [{ "domain_suffix": "example.com", "outbound": "p1" }] }
+            }"#,
+        )
+        .unwrap();
+        let merged = merge_config_sources(&[], std::slice::from_ref(&dir)).unwrap();
+        let cfg = Config::from_json_str(&serde_json::to_string(&merged).unwrap()).unwrap();
+        assert_eq!(cfg.global.log_level, "debug");
+        assert_eq!(cfg.nodes.len(), 1);
+        assert_eq!(cfg.routing.rules.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

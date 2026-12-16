@@ -76,17 +76,14 @@ impl McpConfig {
         let mut parsed = if let Some(path) = config_path {
             let text = std::fs::read_to_string(path)
                 .with_context(|| format!("failed to read config file {}", path.display()))?;
-            toml::from_str::<FileConfig>(&text)
-                .with_context(|| format!("failed to parse TOML config {}", path.display()))?
+            parse_file_config(path, &text)?
         } else if let Some(default_path) = default_config_path()
             && default_path.exists()
         {
             let text = std::fs::read_to_string(&default_path).with_context(|| {
                 format!("failed to read config file {}", default_path.display())
             })?;
-            toml::from_str::<FileConfig>(&text).with_context(|| {
-                format!("failed to parse TOML config {}", default_path.display())
-            })?
+            parse_file_config(&default_path, &text)?
         } else {
             FileConfig::default()
         };
@@ -137,7 +134,7 @@ impl McpConfig {
         let Some(name) = requested else {
             if self.devices.is_empty() {
                 bail!(
-                    "no honk device configured; set HONK_API_URL or configure ~/.config/honk-mcp/config.toml"
+                    "no honk device configured; set HONK_API_URL or configure ~/.config/honk-mcp/config.json"
                 );
             }
             let available = self.devices.keys().cloned().collect::<Vec<_>>().join(", ");
@@ -154,26 +151,55 @@ impl McpConfig {
     }
 }
 
+fn parse_file_config(path: &Path, text: &str) -> Result<FileConfig> {
+    let is_json = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        || text.trim_start().starts_with('{');
+    if is_json {
+        serde_json::from_str::<FileConfig>(text)
+            .with_context(|| format!("failed to parse JSON config {}", path.display()))
+    } else {
+        toml::from_str::<FileConfig>(text)
+            .with_context(|| format!("failed to parse TOML config {}", path.display()))
+    }
+}
+
 fn default_config_path() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+    let dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {
-        return Some(PathBuf::from(xdg).join("honk-mcp").join("config.toml"));
+        PathBuf::from(xdg).join("honk-mcp")
+    } else {
+        std::env::var("HOME")
+            .ok()
+            .filter(|h| !h.trim().is_empty())
+            .map(|h| PathBuf::from(h).join(".config").join("honk-mcp"))?
+    };
+    let json_path = dir.join("config.json");
+    if json_path.exists() {
+        return Some(json_path);
     }
-    std::env::var("HOME")
-        .ok()
-        .filter(|h| !h.trim().is_empty())
-        .map(|h| {
-            PathBuf::from(h)
-                .join(".config")
-                .join("honk-mcp")
-                .join("config.toml")
-        })
+    Some(dir.join("config.toml"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_json_device_config() {
+        let json = r#"{
+            "default_device": "y700",
+            "devices": {
+                "y700": { "url": "http://100.64.0.10:9080", "timeout_secs": 20 }
+            }
+        }"#;
+        let parsed = parse_file_config(Path::new("config.json"), json).unwrap();
+        assert_eq!(parsed.default_device.as_deref(), Some("y700"));
+        assert_eq!(parsed.devices["y700"].timeout_secs, 20);
+    }
 
     #[test]
     fn resolves_cli_url_without_secret() {

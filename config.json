@@ -1,30 +1,34 @@
 {
   "log": {
     "level": "info",
-    "output": "honk.log"
-  },
-  "global": {
+    "output": "honk-box.log",
     "syslog_addr": "",
     "syslog_dns_enabled": false,
     "syslog_cee_enabled": false,
     "syslog_hostname": "",
-    "syslog_app_name": "honk",
-    "wan_interface": ["bond0"],
-    "lan_interface": ["podman0"],
-    "dial_mode": "domain++",
-    "allow_insecure": false,
-    "auto_config_kernel_parameter": true,
-    "data_dir": "/var/lib/honk",
-    "tcp_check_url": ["https://www.gstatic.com/generate_204"],
-    "tcp_check_http_method": "HEAD",
-    "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
-    "check_interval_secs": 300,
-    "bootstrap_resolver": "1.1.1.1:53",
-    "store_subscribe": true,
-    "nfqueue_enable": true,
-    "udp_warm_node_count": 0,
-    "preconnect_node_count": 0
+    "syslog_app_name": "honk-box"
   },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "wan_interface": ["bond0"],
+      "lan_interface": ["podman0"],
+      "dial_mode": "domain++",
+      "allow_insecure": false,
+      "auto_config_kernel_parameter": true,
+      "data_dir": "/var/lib/honk-box",
+      "tcp_check_url": ["https://www.gstatic.com/generate_204"],
+      "tcp_check_http_method": "HEAD",
+      "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
+      "check_interval_secs": 300,
+      "bootstrap_resolver": "1.1.1.1:53",
+      "store_subscribe": true,
+      "nfqueue_enable": true,
+      "udp_warm_node_count": 0,
+      "preconnect_node_count": 0
+    }
+  ],
   "outbounds": [
     {
       "tag": "iris-1",
@@ -90,11 +94,12 @@
       "type": "direct"
     }
   ],
-  "subscriptions": [
+  "providers": [
     {
-      "name": "sub",
+      "tag": "sub",
+      "type": "remote",
       "url": "http://sub",
-      "user_agent": "honk/1.0"
+      "user_agent": "honk-box/1.0"
     }
   ],
   "dns": {

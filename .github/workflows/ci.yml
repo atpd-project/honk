@@ -178,7 +178,7 @@ jobs:
             core.setOutput("run_ebpf_recent", String(ebpfRecent));
             core.setOutput("run_heavy", String(heavy));
             const lanes = ["changes"];
-            if (code) lanes.push("lint", "test", "smoke", "windows-lint");
+            if (code) lanes.push("lint", "test", "smoke", "windows-lint", "android-lint");
             if (code || floor || heavy || ebpfRecent) lanes.push("build-ebpf");
             if (floor) lanes.push("ebpf");
             if (ebpfRecent) lanes.push("ebpf-recent");
@@ -1471,6 +1471,64 @@ jobs:
           cargo test -p honk-wintun
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  android-lint:
+    name: Android clippy gate (arm64 + eBPF)
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ANDROID_NDK_VERSION: 29.0.14206865
+      ANDROID_API_LEVEL: 29
+      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale
+      HONK_ANDROID_CLIPPY_ONLY: "1"
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        run: |
+          echo "stable=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+          components: clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android-lint-${{ steps.toolchain.outputs.stable }}
+          cache-on-failure: true
+          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+          key: android-ndk-${{ runner.os }}-${{ env.ANDROID_NDK_VERSION }}
+      - name: Install build dependencies and Android NDK
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build
+          ndk_root="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          if [ ! -d "${ndk_root}/toolchains" ]; then
+            sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
+          fi
+          test -d "$ndk_root"
+          echo "ANDROID_NDK_HOME=$ndk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk_root" >> "$GITHUB_ENV"
+      - name: Download shared eBPF object
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Run Android clippy (-D warnings)
+        run: |
+          set -euo pipefail
+          touch crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          ci/build-android.sh
+
   ci-ok:
     name: ci-ok
     needs:
@@ -1487,6 +1545,7 @@ jobs:
       - features-native
       - features-boundaries
       - windows-lint
+      - android-lint
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

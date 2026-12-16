@@ -59,6 +59,15 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-lc++abi -C lin
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 
 cd "$repo_root"
+if [[ "${HONK_ANDROID_CLIPPY_ONLY:-0}" == "1" ]]; then
+  cargo clippy --locked -p honk-core \
+    --no-default-features \
+    --features "$features" \
+    --target "$target" \
+    -- -D warnings
+  exit 0
+fi
+
 cargo build --locked --release -p honk-core \
   --no-default-features \
   --features "$features" \

@@ -1,7 +1,7 @@
 # honk (`sing-box-alignment`) 对齐 sing-box 协议族规划
 
-Status date: 2026-12-15
-Baseline: `honk` `dev` (`d2b80a66`) -> `sing-box-alignment` vs `sing-box` (`v1.15.0-beta.1` / `testing-ebpf`)
+Status date: 2026-12-16
+Baseline: `honk` `dev` (`v0.1.0-beta.19` 汇合目标) -> `sing-box-alignment` (`eb06d43e`, Phase 0–2 已完成) vs `sing-box` (`v1.15.0-beta.1` / `testing-ebpf`)
 
 ## 定位与已锁定架构决策
 
@@ -67,7 +67,7 @@ Baseline: `honk` `dev` (`d2b80a66`) -> `sing-box-alignment` vs `sing-box` (`v1.1
 
 ## 3. 分阶段实施路线图
 
-### Phase 0：纯 JSON 切轨、轻量裁剪 & 内核公共底座
+### Phase 0：纯 JSON 切轨、轻量裁剪 & 内核公共底座（已完成）
 1. **已完成（PR 0A + `Juicity`/`SudokuMask` 移除）**：配置全面切换 JSON；移除无活跃生态的 `juicity` 与 `sudoku_mask`，并完整保留 `Snell` 主力协议。
 2. **统一 `Dialer` & 入站观测底座**：实现公共 `Dialer` trait（支持 `detour`）；[honk-core/src/inbound.rs](crates/honk-core/src/inbound.rs) 补齐 `auth_user` 与 `connection_tracker` / `stats` / `Score` 接入；建立 `ServerTlsAcceptor` 与 `Listener` 抽象。
 3. **既有“半成品”接线**：
@@ -75,13 +75,13 @@ Baseline: `honk` `dev` (`d2b80a66`) -> `sing-box-alignment` vs `sing-box` (`v1.1
    - 在 [socks5.rs](crates/honk-outbound/src/proxy/socks5.rs) 与 `honk-inbound` `mixed` 补齐 SOCKS4 / SOCKS4a 线协议；
    - 补齐 DoH / DoH3 `GET` 请求与自定义 headers。
 
-### Phase 1：`rule_set` + `rule_action` + eBPF ABI + FakeIP + 统一 `tun`
+### Phase 1：`rule_set` + `rule_action` + eBPF ABI + FakeIP + 统一 `tun`（已完成）
 1. **完整 `rule_set` & `rule_action`**：实现 `.srs` 二进制解码、`.json` 规则集、远程下载/缓存更新，以及 `sniff`、`resolve`、`hijack-dns`、`route-options`、`reject` 动作管线。
 2. **eBPF 下推与 ABI 升级**：扩展 [routing_policy.rs](crates/honk-ebpf-common/src/routing_policy.rs) `RoutingDecision` 动作码与 `ROUTING_FACT_CAPACITY`（512/1024），完善 [routing.rs](crates/honk-core/src/ebpf/real/routing.rs) 编译 `.srs` IP/域名位图及 `action_id` 回送 `dae0` 接管。
 3. **统一 `DnsRouter` 与 FakeIP 闭环**：落地 `DnsRouter` IR、`fakeip` 地址池 + `honk.db` 持久化 + Clash API `/cache/fakeip/flush` + 全入口反查与 `fakeip_icmp`。
 4. **跨平台统一 `tun` & 透明入站**：收编 `honk-wintun` 到 `honk-core`，落地 Linux/macOS/Android `tun` 与 `redirect` / 独立 `tproxy` / `direct` 入站。
 
-### Phase 2：出站与入站传输层、安全层及子特性对齐
+### Phase 2：出站与入站传输层、安全层及子特性对齐（已完成，`eb06d43e`）
 1. **入站传输层 & 混淆（`honk-inbound`，`server-inbounds` feature）**：
    - `vless` / `trojan` / `ss` 入站接入 `ws`、`httpupgrade`、`grpc`、`http`、`xhttp` 与服务端 `h2mux`/`smux`/`yamux`（含 `brutal`）解复用。
    - `hysteria2` 入站接入 `salamander`（复用 [salamander.rs](crates/honk-outbound/src/proxy/hysteria2/salamander.rs)）、`gecko` 与 `masquerade`。
@@ -94,6 +94,21 @@ Baseline: `honk` `dev` (`d2b80a66`) -> `sing-box-alignment` vs `sing-box` (`v1.1
    - Shadowsocks：`aes-192-gcm`、`xchacha20-ietf-poly1305` 与纯内建 `v2ray-plugin`。
    - VMess / VLESS / TUIC / Hy2 / Mux：`packetaddr`、VMess `global_padding`/`authenticated_length`、TUIC `udp_over_stream`、Hy2 `bbr_profile`/`gecko`、Multiplex `brutal`。
    - TLS 客户端：`client_certificate`/`client_key`（mTLS）、`certificate`/`certificate_path`（自定义 CA）、`disable_sni`、`min_version`/`max_version`、`cipher_suites`、多浏览器 `utls_imitate`。
+
+### Phase 2.5：性能底座汇合、模块化重构、统一 TUN/Netstack 与 Endpoint 统一配置（下一步，Phase 3 之前执行）
+1. **双线汇合（合入 `dev` `v0.1.0-beta.19`）**：
+   - 将 `dev` 的 `v0.1.0-beta.19` 完整性能底座与干净依赖合并进 `sing-box-alignment`：独立 git fork（`atpd-project/honk-{mio,tokio,quinn}` + `weekly.yml` 上游漂移追踪）、Windows `ConnectEx` + 单线程 QUIC driver/relay + `CopyDir 512 KiB`、SS-2022/TLS13/Snell v6/`vless-plain` `splice(2)` 快路径。
+   - 门禁：`ci.yml`、`android.yml` 与 `bench-server.yml` 全端零回归、零编译警告。
+2. **Crate 边界与 Feature-Gate 拆分（对标 `concord` 模块化分层）**：
+   - 从 `honk-core` 拆出 `honk-platform`（socket/route/ConnectEx/UDP batch/OS 差异隔离）、`honk-dns`（独立 DNS 引擎）、`honk-router`（规则/SRS/FakeIP）；
+   - 正式落地 `default`（客户端核心）与 `server-inbounds` / `services` / `ebpf` / `vpn-endpoints` 隔离，守住 Windows/Android 客户端体积（`< 16 MiB`）。
+3. **统一 TUN 与 Netstack（`tun-rs` + `concord-netstack`）**：
+   - 吸收 [honk-wintun](crates/honk-wintun/src/lib.rs) 到统一多平台 TUN 层（`tun-rs` 覆盖 Windows/macOS/Linux/Android）；
+   - 接入 `concord-netstack` 承载桌面与移动端用户态 TCP/IP 栈，与 Linux 软路由 eBPF（130 Gbps）形成双引擎互补。
+4. **Endpoint 统一配置与运行时抽象**：
+   - 对齐 `sing-box` 顶层 `endpoints[]` 契约（统一双向端点生命周期、路由挂载与出站/入站复用）；
+   - 将 `wireguard`、`honk-tailscale`、`masque`/WARP 统一收口到 `Endpoint` trait 与纯 JSON `endpoints[]` 配置块，为 Phase 4（Tailscale 深化）与 Phase 5（`vpn-endpoints`）提供即插即用底座。
+5. **验收门禁**：Linux / Windows / Android 全端 CI + `bench-server.yml` + AWS 20G `stress-compare.yml` 回归归档至 `bench`。
 
 ### Phase 3：补全现代协议 Inbound & 实用 DNS 传输
 1. **新增现代代理 Inbound（`server-inbounds` feature）**：

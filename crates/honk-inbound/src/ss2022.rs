@@ -34,7 +34,6 @@ const MAX_CHUNK: usize = 0xFFFF;
 /// Sealed length field that precedes every chunk payload.
 pub(super) const CHUNK_HDR: usize = 2 + TAG_LEN;
 /// One chunk in wire order: sealed length, payload, payload tag.
-#[cfg(any(not(windows), test))]
 const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
 /// 2 × 64 KiB chunks (131,138 bytes wire) keeps working set inside per-core L2
 /// cache and aligns 1:1 with the honk-core 144 KiB relay buffer.

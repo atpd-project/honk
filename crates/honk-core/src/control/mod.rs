@@ -351,7 +351,7 @@ impl ControlPlane {
         nfqueue_enabled: bool,
         nfqueue_ready: bool,
     ) -> anyhow::Result<()> {
-        let vpn_gate = !self.config.read().await.global.vpn_server_ip.is_empty();
+        let vpn_gate = self.config.read().await.global.vpn_server_bypass.enabled;
         self.datapath_flags
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("datapath flags writer is not running"))?

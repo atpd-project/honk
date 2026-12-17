@@ -101,50 +101,37 @@ bpf /sys/fs/bpf bpf defaults 0 0
 
 ### 預編譯二進位檔
 
-從 [GitHub Releases](https://github.com/daeuniverse/honk/releases) 下載與裝置架構相符的套件。每個套件名稱都以變體字尾結尾；舊版本的 full 建置沒有字尾：
+從 [GitHub Releases](https://github.com/atpd-project/honk-box/releases) 下載與平台匹配的歸檔：
 
-| 變體 | 套件字尾 | Release 標籤 | 內容 |
-|---|---|---|---|
-| full | `-full` | `fullapi` | Clash API、原生 API 與內嵌 doona UI；平台為 `x86_64` 和 `aarch64`，libc 為 gnu 和 musl |
-| clash-api | `-clash-api` | `clashapi` | 僅 Clash API；不含原生 API 與內嵌 UI，只發行 musl 套件 |
-| native-api | `-native-api` | `nativeapi` | 僅原生 API；不含 Clash API 與內嵌 UI，只發行 musl 套件 |
-
-musl 套件是靜態二進位檔，適合閘道器部署。GNU 版本在 glibc 較舊的主機上啟動時會回報缺少 `GLIBC_*` 版本；改用同架構的 musl 版本。
-
-| 記憶體分配器變體 | 發行標籤 | 適用情境 |
-| --- | --- | --- |
-| 無 `-stock` 字尾：jemalloc | `jemalloc` | 優先考慮輸送量。 |
-| `-stock`：系統記憶體分配器 | `stockalloc` | 較在意 RSS 峰值的小記憶體裝置。 |
-
-每個發行版本的 Downloads 一節依 `{allocator}-{API}-{arch}-{libc}` 標籤列出所有封存檔。
-
-精簡變體一律 fail-closed。在 `-clash-api` 上啟用 `experimental.native_api` 會啟動失敗；沒有 `native-ui` 卻設定 `ui: embedded` 或 `ui: embedded-lite`，同樣會失敗。`--store db` 和原生設定管理需要 `native-api`。`embedded-lite` 會選擇更輕量的 doona lite 預覽版。
+| 歸檔 | 內容 |
+| --- | --- |
+| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF 閘道器建置：靜態 musl `honk-box`（內嵌 eBPF）與範例 `config.json`/`config.min.json` |
+| `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | 獨立使用者態伺服器建置（靜態 musl，無 eBPF） |
+| `honk-box-windows-x86_64.zip` | Windows Wintun 建置（`honk-box.exe`） |
+| `honk-box-android-arm64.tar.gz` | Android arm64 建置 |
 
 ```shell
-pkg=honk-core-<version>-<target>-full   # 或依下載的套件改為 -stock-full、-clash-api、-stock-native-api 等
+pkg=honk-box-linux-x86_64-musl   # 或 honk-box-linux-aarch64-musl
 awk -v file="$pkg.tar.gz" '$2 == file' SHA256SUMS | sha256sum -c -   # SHA256SUMS 從同一個 release 下載
 tar -xzf "$pkg.tar.gz"
-sudo install -m 0755 "$pkg/honk-core" /usr/local/bin/honk-core
-honk-core --version
+sudo install -m 0755 "$pkg/honk-box" /usr/local/bin/honk-box
+honk-box --version
 ```
 
-裝有 GitHub CLI 時，還可以用 `gh attestation verify "$pkg.tar.gz" -R daeuniverse/honk` 確認該套件由本儲存庫的發行工作流程建置。
+裝有 GitHub CLI 時，還可以用 `gh attestation verify "$pkg.tar.gz" -R atpd-project/honk-box` 確認該包由本儲存庫的發行工作流程建置（當該 release 附帶 attestation 時）。
 
-發行的二進位檔已內嵌 eBPF 目標檔，不需要另外安裝 `honk-ebpf`。執行時也不會呼叫 `ip`、`nft`、`iptables` 或 `nsenter` 子行程。
+發行二進位檔已內嵌 eBPF 目標檔案，不需要單獨安裝 `honk-ebpf`。執行階段也不會呼叫 `ip`、`nft`、`iptables` 或 `nsenter` 子行程。
 
-### 發行版套件
+### 發行版軟體包
 
-正式版本還附帶 `x86_64` 與 `aarch64` 靜態 musl full 建置的套件：Debian 和 Ubuntu 用 `.deb`，Fedora 和 RHEL 用 `.rpm`，Arch Linux 用 `.pkg.tar.zst`。套件會安裝 `/usr/bin/honk-core`、`honk-core.service` 和 `/etc/honk/example.dae`，因此不需要再照[使用 systemd 執行](#使用-systemd-執行)操作。
+發行版本附帶獨立伺服器建置的 Debian 包（`x86_64` 與 `aarch64`）：`honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb`。它安裝 `/usr/bin/honk-box`、`honk-box-server.service` 和 `/etc/honk-box/server.json`。
 
 ```shell
-sudo apt install ./honk-core-<version>-x86_64.deb       # Debian、Ubuntu
-sudo dnf install ./honk-core-<version>-x86_64.rpm       # Fedora、RHEL
-sudo pacman -U ./honk-core-<version>-x86_64.pkg.tar.zst # Arch Linux
-sudo cp /etc/honk/example.dae /etc/honk/config.dae      # 然後按需修改
-sudo systemctl enable --now honk-core
+sudo apt install ./honk-box-server-linux-x86_64.deb   # Debian、Ubuntu；先按需修改 /etc/honk-box/server.json
+sudo systemctl enable --now honk-box-server
 ```
 
-升級套件會重新啟動正在執行的 `honk-core.service`，移除套件則會停止並停用該服務。honk 與 dae 會掛接到同一批網路介面上，不能同時執行：該服務宣告了 `Conflicts=dae.service`，啟動其中一個就會停止另一個。從 dae 切換過來時，還要執行 `sudo systemctl disable dae`，避免 dae 開機自動啟動。
+閘道器（eBPF）部署使用上面的 Linux musl 歸檔，並按[使用 systemd 執行](#使用-systemd-執行)操作。honk 與 dae 掛接到同一批網卡上，不能同時執行。
 
 ### OpenWrt
 
@@ -158,20 +145,22 @@ apk add honk@daeuniverse luci-app-honk@daeuniverse
 
 honk 需要 Linux `6.12+`。官方 OpenWrt 映像還要安裝 `vmlinux-btf` 套件。
 
-沒有 feed 時，把 musl 發行版本安裝到 `/usr/bin/honk-core`，再把 `global.data_dir` 設為持久目錄：
+沒有 feed 時，把 musl 發行版本安裝到 `/usr/bin/honk-box`，再把 `global.data_dir` 設為持久目錄：
 
 ```shell
-install -m 0755 honk-core /usr/bin/honk-core
-/usr/bin/honk-core --version
+install -m 0755 honk-box /usr/bin/honk-box
+/usr/bin/honk-box --version
 ```
 
-```dae
-global {
-    data_dir: '/etc/honk/data'
+```json
+{
+  "inbounds": [
+    { "type": "ebpf", "tag": "ebpf-in", "data_dir": "/etc/honk/data" }
+  ]
 }
 ```
 
-OpenWrt 的 `/var` 是易失的：設定放在 `/etc/honk/`，資料目錄放在 `/etc/honk/data`。本頁其餘部分使用 `/usr/local/bin/honk-core` 和 `/var/lib/honk`，在 OpenWrt 上換成這兩個路徑。
+OpenWrt 的 `/var` 是易失的：設定放在 `/etc/honk/`，資料目錄放在 `/etc/honk/data`。本頁其餘部分使用 `/usr/local/bin/honk-box` 和 `/var/lib/honk`，在 OpenWrt 上換成這兩個路徑。
 
 apk 會把從檔案安裝的套件固定在 `/etc/apk/world` 中。軟體倉庫出現另一個版本後，所有 `apk add` 都會失敗並回報 `breaks: world[...]`，即使安裝的是無關工具。改用 feed 時執行 `apk add honk@daeuniverse`，並在同一條命令中列出其他套件；要保留本機建置，就在同一條命令中再次寫出該檔案。
 
@@ -204,8 +193,8 @@ sudo pacman -S --needed \
 複製儲存庫，然後安裝儲存庫指定的 Rust 工具鏈：
 
 ```shell
-git clone https://github.com/daeuniverse/honk.git
-cd honk
+git clone https://github.com/atpd-project/honk-box.git
+cd honk-box
 rustup toolchain install $(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml) \
   --profile minimal --component rustfmt --component clippy
 rustup toolchain install $(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml) \
@@ -226,8 +215,8 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-core --features ebpf
-sudo install -m 0755 target/release/honk-core /usr/local/bin/honk-core
+cargo build --release -p honk-box --features core,ebpf,native-api,clash-api,rprx,jemalloc,server
+sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
 `RUSTFLAGS` 會覆寫 eBPF crate 的 BTF 引數，而 Aya 無法載入缺少 `.BTF` 的目標檔，所以清除環境變數和檢查 `.BTF` 這兩步不能省。
@@ -236,18 +225,23 @@ sudo install -m 0755 target/release/honk-core /usr/local/bin/honk-core
 
 先用只走直連的設定確認資料路徑能正常啟動，再加入訂閱或代理節點。把 `br-lan` 換成用戶端流量實際進入的 LAN 介面；只代理本機時刪除 `lan_interface`。
 
-```dae
-global {
-    wan_interface: auto
-    lan_interface: br-lan
-    data_dir: '/var/lib/honk'
-    log_level: info
-    dial_mode: domain
-    auto_config_kernel_parameter: true
-}
-
-routing {
-    fallback: direct
+```json
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "wan_interface": ["auto"],
+      "lan_interface": ["br-lan"],
+      "dial_mode": "domain",
+      "auto_config_kernel_parameter": true
+    }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": { "final": "direct" }
 }
 ```
 
@@ -255,7 +249,7 @@ routing {
 
 ```shell
 sudo install -d -m 0700 /etc/honk /var/lib/honk
-sudo install -m 0600 /path/to/config.dae /etc/honk/config.dae
+sudo install -m 0600 /path/to/config.json /etc/honk/config.json
 ```
 
 預設的執行階段根目錄是 `/var/lib/honk`。舊根目錄 `/var/share/honk` 裡的資源仍可依各路徑規則繼續使用；舊快取和訂閱匯入會把符合條件的狀態複製到 `state/honk.db`。自訂 `data_dir` 也遵循同樣的回退順序。快取、訂閱儲存、ECH/UI 和其他唯讀依賴若是相對路徑，會依序在 `global.data_dir` 選定的執行階段目錄、`/var/share/honk` 和呼叫端的舊位置尋找，取第一個存在的。相對日誌只在該執行階段目錄下建立，不會寫到設定檔所在目錄。
@@ -263,7 +257,7 @@ sudo install -m 0600 /path/to/config.dae /etc/honk/config.dae
 在前景啟動：
 
 ```shell
-sudo /usr/local/bin/honk-core --config /etc/honk/config.dae
+sudo /usr/local/bin/honk-box --config /etc/honk/config.json
 ```
 
 honk 不提供 OpenRC 服務指令碼。OpenRC 主機用這條前景命令完成首次登入；Ctrl+C 停止行程，命令不會設定開機啟動。啟動服務包裝前要先停掉前景行程。
@@ -275,39 +269,52 @@ honk 不提供 OpenRC 服務指令碼。OpenRC 主機用這條前景命令完成
 3. 把整個 `routing { fallback: direct }` 小節換成 `routing { fallback: proxy }`。不要追加第二個 `routing` 小節。
 4. 把範例位址和憑證換成真實節點的資訊。
 
-```dae
-node {
-    edge: 'socks5://user:password@proxy.example.com:1080'
-}
-
-group {
-    proxy {
-        filter: name('edge')
-        policy: fixed(0)
-    }
-}
-
-routing {
-    fallback: proxy
+```json
+{
+  "outbounds": [
+    {
+      "type": "socks",
+      "tag": "edge",
+      "server": "proxy.example.com",
+      "server_port": 1080
+    },
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": ["edge"]
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": { "final": "proxy" }
 }
 ```
 
 代理伺服器使用網域時，應在 `global` 中設定獨立的 bootstrap resolver，避免 DNS 自我攔截：
 
-```dae
-bootstrap_resolver: '1.1.1.1:53'
+```json
+{
+  "inbounds": [
+    { "type": "ebpf", "tag": "ebpf-in", "bootstrap_resolver": "1.1.1.1:53" }
+  ]
+}
 ```
 
-完整設定方法見[中文設定指南](configuration.md)。儲存庫中的 `config.dae`、`config.min.dae` 和 `example.dae` 包含範例介面或節點，部署前必須依實際網路修改。
+完整設定方法見[中文設定指南](configuration.md)。儲存庫中的 `config.json`、`config.min.json` 和 `example.json` 包含範例介面或節點，部署前必須依實際網路修改。
 
 ### 具獨立 LAN 介面的旁路由
 
 這類旁路由的 `lan_interface` 面向用戶端，WAN 出口由另一台主路由承擔。把 `lan_interface` 設為面向用戶端的介面，並在每個用戶端上、或在主路由的 DHCP 設定中，把用戶端閘道器和 DNS 伺服器指向旁路由的 LAN 位址。
 
-```dae
-global {
-    lan_interface: br-lan
-    wan_interface: auto
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "lan_interface": ["br-lan"],
+      "wan_interface": ["auto"]
+    }
+  ]
 }
 ```
 
@@ -368,15 +375,17 @@ OpenWrt 上則改為在 LAN 區域開啟 IP 動態偽裝。以上 iptables 規�
 
 doona 透過原生 API 提供。下例使用內嵌介面的 `full` 發行版本；建置時啟用 `native-api` 的版本也可以改用另外安裝的 doona 目錄，把 `ui` 設為該目錄的路徑即可。
 
-```dae
-experimental {
-    native_api {
-        enabled: true
-        listen: '127.0.0.1:9527'
-        password_auth: true
-        config_write: true
-        ui: 'embedded'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "enabled": true,
+      "listen": "127.0.0.1:9527",
+      "password_auth": true,
+      "config_write": true,
+      "ui": "embedded"
     }
+  }
 }
 ```
 
@@ -389,27 +398,31 @@ experimental {
 
 doona lite 是更輕量的預覽版，建置要求、存取位址和登入步驟與上面的內嵌範例相同。用下面的設定取代標準版 doona 設定：
 
-```dae
-experimental {
-    native_api {
-        enabled: true
-        listen: '127.0.0.1:9527'
-        password_auth: true
-        config_write: true
-        ui: 'embedded-lite'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "enabled": true,
+      "listen": "127.0.0.1:9527",
+      "password_auth": true,
+      "config_write": true,
+      "ui": "embedded-lite"
     }
+  }
 }
 ```
 
 Clash 面板要透過 Clash API 存取。使用啟用了 `clash-api` 的建置，例如 `full` 或 `clash-api` 發行版本，並把 secret 換成一個夠長的隨機字串：
 
-```dae
-experimental {
-    clash_api {
-        external_controller: '127.0.0.1:9090'
-        external_ui: 'zashboard'
-        secret: '<a long random string>'
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "zashboard",
+      "secret": "<a long random string>"
     }
+  }
 }
 ```
 
@@ -452,7 +465,7 @@ ln -s ../v2ray/geoip.dat /usr/share/dae/geoip.dat
 
 ## 使用 systemd 執行
 
-建立 `/etc/systemd/system/honk-core.service`：
+建立 `/etc/systemd/system/honk-box.service`：
 
 ```ini
 [Unit]
@@ -465,8 +478,8 @@ Conflicts=dae.service
 Type=notify
 User=root
 WorkingDirectory=/var/lib/honk
-ExecStart=/usr/local/bin/honk-core --config /etc/honk/config.dae --disable-timestamp
-ExecReload=/usr/local/bin/honk-core reload
+ExecStart=/usr/local/bin/honk-box --config /etc/honk/config.json --disable-timestamp
+ExecReload=/usr/local/bin/honk-box reload
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=30s
@@ -482,19 +495,19 @@ WantedBy=multi-user.target
 
 ```shell
 sudo systemctl daemon-reload
-sudo systemctl enable --now honk-core
-sudo systemctl status honk-core
-sudo journalctl -xefu honk-core
+sudo systemctl enable --now honk-box
+sudo systemctl status honk-box
+sudo journalctl -xefu honk-box
 ```
 
 嚴格的 capability bounding、唯讀 `/proc/sys` 和 `NoNewPrivileges=yes` 都要先驗證再加。啟動需要 BPF、網路管理、網路命名空間、掛載、sysctl 和透明 socket 權限。
 
 ## 使用 OpenWrt procd 執行
 
-手動安裝的路由器要建立 `/etc/init.d/honk-core`。[daeuniverse feed](#openwrt) 已經提供 `/etc/init.d/honk`，不要再建立第二個服務。
+手動安裝的路由器要建立 `/etc/init.d/honk-box`。[daeuniverse feed](#openwrt) 已經提供 `/etc/init.d/honk`，不要再建立第二個服務。
 
 ```shell
-cat > /etc/init.d/honk-core <<'EOF'
+cat > /etc/init.d/honk-box <<'EOF'
 #!/bin/sh /etc/rc.common
 
 START=99
@@ -503,7 +516,7 @@ USE_PROCD=1
 
 start_service() {
     procd_open_instance
-    procd_set_param command /usr/bin/honk-core --config /etc/honk/config.dae --disable-timestamp
+    procd_set_param command /usr/bin/honk-box --config /etc/honk/config.json --disable-timestamp
     procd_set_param limits nofile="1048576 1048576"
     procd_set_param respawn
     procd_set_param stdout 1
@@ -512,18 +525,18 @@ start_service() {
 }
 
 reload_service() {
-    /usr/bin/honk-core reload
+    /usr/bin/honk-box reload
 }
 EOF
-chmod 0755 /etc/init.d/honk-core
+chmod 0755 /etc/init.d/honk-box
 ```
 
 在設定中把 `global.data_dir` 設為 `/etc/honk/data`。procd 把服務的 stdout 和 stderr 交給 `logread`。
 
 ```shell
-/etc/init.d/honk-core enable
-/etc/init.d/honk-core start
-/etc/init.d/honk-core status
+/etc/init.d/honk-box enable
+/etc/init.d/honk-box start
+/etc/init.d/honk-box status
 ```
 
 啟動後 `status` 回報 `running`。停止、重新啟動和停用使用同名子命令；`disable` 只取消開機啟動，不停止正在執行的行程。
@@ -531,29 +544,29 @@ chmod 0755 /etc/init.d/honk-core
 一般 sysupgrade 會保留備份清單中的路徑。確認 `/etc/sysupgrade.conf` 列出的路徑包含設定、資料檔案和 init 指令碼：
 
 ```shell
-printf '%s\n' '/etc/honk/' '/etc/init.d/honk-core' >> /etc/sysupgrade.conf
+printf '%s\n' '/etc/honk/' '/etc/init.d/honk-box' >> /etc/sysupgrade.conf
 sysupgrade -l
 ```
 
-備份不會還原 `/usr/bin/honk-core`、核心模組或 geodata 套件；升級後要重新安裝。
+備份不會還原 `/usr/bin/honk-box`、核心模組或 geodata 套件；升級後要重新安裝。
 
 ## 使用 Docker 執行
 
-[GitHub Container Registry](https://github.com/daeuniverse/honk/pkgs/container/honk) 上的映像 `ghcr.io/daeuniverse/honk` 包含 musl `full` 發行版的二進位檔，以及儲存庫固定版本的 GeoIP 和 Geosite 檔案，建置時會對每個下載檔案做 SHA-256 驗證。映像標籤是去掉 `v` 的版本號，例如 `ghcr.io/daeuniverse/honk:0.1.0-beta.4`；`latest` 只指向正式版，不含預發行版。映像有 linux/amd64 和 linux/arm64 兩種架構，拉取不需要登入。
+[GitHub Container Registry](https://github.com/atpd-project/honk-box/pkgs/container/honk) 上的映像 `ghcr.io/atpd-project/honk-box` 包含 musl `full` 發行版的二進位檔，以及儲存庫固定版本的 GeoIP 和 Geosite 檔案，建置時會對每個下載檔案做 SHA-256 驗證。映像標籤是去掉 `v` 的版本號，例如 `ghcr.io/atpd-project/honk-box:0.1.0-beta.4`；`latest` 只指向正式版，不含預發行版。映像有 linux/amd64 和 linux/arm64 兩種架構，拉取不需要登入。
 
 honk 要載入並掛接 eBPF 程式、建立 `dae0` 和 `daens` 命名空間、修改 sysctl，還要在主機的 bpffs 上固定 map，所以容器以特權模式執行，並共用主機的網路和 PID 命名空間。它對主機的改動和直接安裝一樣，沒有任何隔離。主機必須符合[核心要求](#linux-核心要求)，包括 Linux 6.12+ 和已掛載的 bpffs。
 
-依[最小設定](#最小設定)準備 `/etc/honk/config.dae` 和 `/var/lib/honk`，然後在 `.env` 中寫入發行版本號，再啟動儲存庫中的 `docker-compose.yml`：
+依[最小設定](#最小設定)準備 `/etc/honk/config.json` 和 `/var/lib/honk`，然後在 `.env` 中寫入發行版本號，再啟動儲存庫中的 `docker-compose.yml`：
 
 ```shell
-curl -fLO https://raw.githubusercontent.com/daeuniverse/honk/main/docker-compose.yml
+curl -fLO https://raw.githubusercontent.com/atpd-project/honk-box/main/docker-compose.yml
 echo 'HONK_VERSION=<version>' > .env   # 例如 0.1.0-beta.4
 sudo touch /run/honk-core.lock
 sudo docker compose up -d
 sudo docker compose logs -f
 ```
 
-該檔案把主機的 `/sys`、`/etc/honk`、`/var/lib/honk` 掛載進容器，並以唯讀方式掛載 `/etc/localtime`，讓容器的日誌時間戳和 geodata 更新時間跟隨主機時區。主機沒有 `/etc/localtime` 時，請刪除這項掛載，改在服務的 `environment` 裡把 `TZ` 設為 `CST-8` 這類 POSIX 字串。設定目錄的掛載會蓋過映像裡只走直連的預設設定；`/var/lib/honk` 儲存執行階段狀態，例如原生 API 的管理員帳號，重新啟動或升級後仍然保留。要 reload 設定，執行 `sudo docker compose exec honk honk-core reload`。映像自帶 iproute2 和 nftables，容器又和主機共用網路命名空間，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <網卡> ingress` 和 `nft list ruleset` 顯示的就是主機的狀態。
+該檔案把主機的 `/sys`、`/etc/honk`、`/var/lib/honk` 掛載進容器，並以唯讀方式掛載 `/etc/localtime`，讓容器的日誌時間戳和 geodata 更新時間跟隨主機時區。主機沒有 `/etc/localtime` 時，請刪除這項掛載，改在服務的 `environment` 裡把 `TZ` 設為 `CST-8` 這類 POSIX 字串。設定目錄的掛載會蓋過映像裡只走直連的預設設定；`/var/lib/honk` 儲存執行階段狀態，例如原生 API 的管理員帳號，重新啟動或升級後仍然保留。要 reload 設定，執行 `sudo docker compose exec honk honk-box reload`。映像自帶 iproute2 和 nftables，容器又和主機共用網路命名空間，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <網卡> ingress` 和 `nft list ruleset` 顯示的就是主機的狀態。
 
 鎖定檔的掛載讓容器和原生執行個體共用 `/run/honk-core.lock`，容器因此無法接管正在執行的資料路徑。停止後也要保留這個檔案，不要刪除、替換或截斷仍可能被執行個體持有的鎖定檔。每次開機都要先建立鎖定檔，再啟動容器。使用 systemd 的主機可以設定不截斷既有檔案的開機建立規則：
 
@@ -594,13 +607,13 @@ sudo docker compose up -d
 systemd 把服務輸出寫進 journal。procd 服務寫入系統日誌，由 `logread` 讀取。
 
 ```shell
-sudo journalctl -u honk-core -e
-sudo journalctl -u honk-core -f
+sudo journalctl -u honk-box -e
+sudo journalctl -u honk-box -f
 ```
 
 ```shell
-logread -e honk-core
-logread -f -e honk-core
+logread -e honk-box
+logread -f -e honk-box
 ```
 
 journal 裡可能還有服務的歷次執行記錄。判斷本次啟動，從最後一條 `honk-core <version> starting` 開始看，它也給出執行的版本。
@@ -626,14 +639,14 @@ journal 裡可能還有服務的歷次執行記錄。判斷本次啟動，從最
 ip link show dae0
 sudo bpftool prog show
 sudo bpftool map show
-sudo journalctl -u honk-core --since '5 minutes ago'
+sudo journalctl -u honk-box --since '5 minutes ago'
 ```
 
-若從原始碼建置了 `honk-tool`，可執行一次唯讀診斷：
+使用帶 `core` feature 的建置時，可執行一次唯讀 eBPF 診斷：
 
 ```shell
-cargo build --release -p honk-tool
-sudo ./target/release/honk-tool diagnose \
+cargo build --release -p honk-box --features core,ebpf
+sudo ./target/release/honk-box api ebpf diagnose \
   --api http://127.0.0.1:9090 --pin-root /sys/fs/bpf
 ```
 
@@ -642,9 +655,9 @@ sudo ./target/release/honk-tool diagnose \
 ## reload 與停止
 
 ```shell
-sudo systemctl reload honk-core
+sudo systemctl reload honk-box
 # 或
-sudo /usr/local/bin/honk-core reload
+sudo /usr/local/bin/honk-box reload
 ```
 
 執行中的行程會記錄結果：
@@ -657,15 +670,15 @@ sudo /usr/local/bin/honk-core reload
 
 控制面還會為同一個請求記錄 `SIGHUP reload request <id> started`，以及 `SIGHUP reload request <id> applied` 或 `SIGHUP reload request <id> rejected`。
 
-`honk-core reload` 向持有 `/run/honk-core.lock` 的行程送出訊號。沒有行程持有時，命令回報 `no running honk-core instance` 並以非零狀態結束；前景 `--mock-ebpf` 行程不持有該鎖。命令只負責送出訊號；候選設定是否通過驗證，應查看行程日誌。
+`honk-box reload` 向持有 `/run/honk-core.lock` 的行程送出訊號。沒有行程持有時，命令回報 `no running honk-core instance` 並以非零狀態結束；前景 `--mock-ebpf` 行程不持有該鎖。命令只負責送出訊號；候選設定是否通過驗證，應查看行程日誌。
 
 | 操作 | systemd | OpenWrt procd |
 | --- | --- | --- |
-| 啟動 | `sudo systemctl start honk-core` | `/etc/init.d/honk-core start` |
-| reload 設定 | `sudo systemctl reload honk-core` | `/etc/init.d/honk-core reload` |
-| 重新啟動 | `sudo systemctl restart honk-core` | `/etc/init.d/honk-core restart` |
-| 停止 | `sudo systemctl stop honk-core` | `/etc/init.d/honk-core stop` |
-| 取消開機啟動 | `sudo systemctl disable honk-core` | `/etc/init.d/honk-core disable` |
+| 啟動 | `sudo systemctl start honk-box` | `/etc/init.d/honk-box start` |
+| reload 設定 | `sudo systemctl reload honk-box` | `/etc/init.d/honk-box reload` |
+| 重新啟動 | `sudo systemctl restart honk-box` | `/etc/init.d/honk-box restart` |
+| 停止 | `sudo systemctl stop honk-box` | `/etc/init.d/honk-box stop` |
+| 取消開機啟動 | `sudo systemctl disable honk-box` | `/etc/init.d/honk-box disable` |
 
 取消開機啟動不會停止正在執行的服務。要讓 honk 在重新啟動後保持停止，要同時執行停止和取消開機啟動。
 
@@ -674,7 +687,7 @@ sudo /usr/local/bin/honk-core reload
 正常停止：
 
 ```shell
-sudo systemctl stop honk-core
+sudo systemctl stop honk-box
 ```
 
 不要用 `kill -9` 做日常停止。honk 會先關閉資料路徑 admission，再 fence NFQUEUE，然後拆掉 hook 和 link。同一部主機只能執行一個真實資料路徑執行個體，`/run/honk-core.lock` 用來避免固定資源衝突。
@@ -683,24 +696,30 @@ sudo systemctl stop honk-core
 
 `--mock-ebpf` 可以驗證設定、API、DNS 和使用者空間出站，但不會攔截任何真實流量。
 
-把以下內容存成 `/tmp/honk.dae`：
+把以下內容存成 `/tmp/honk.json`：
 
-```dae
-global {
-    data_dir: '/tmp/honk'
-    nfqueue_enable: false
-    preconnect_node_count: 0
-    udp_warm_node_count: 0
-}
-
-routing {
-    fallback: direct
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "data_dir": "/tmp/honk",
+      "nfqueue_enable": false,
+      "preconnect_node_count": 0,
+      "udp_warm_node_count": 0
+    }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": { "final": "direct" }
 }
 ```
 
 ```shell
-cargo run --release -p honk-core -- \
-  --config /tmp/honk.dae --mock-ebpf
+cargo run --release -p honk-box --features core,ebpf -- \
+  --config /tmp/honk.json --mock-ebpf
 ```
 
 ## 目前 capability 與限制
@@ -712,7 +731,7 @@ cargo run --release -p honk-core -- \
 - `direct` 和 `block` 是內建節點，不要在設定中重複宣告。
 - `nfqueue_enable` 預設開啟，固定使用佇列 320，並獨佔 `inet honk_nfqueue` / `udp_decision`。同一網路命名空間中的防火牆管理器不能改動這些物件。
 - mock 建置，以及沒有啟用 Cargo `ebpf` feature 的建置，都不提供透明代理。一般的 `cargo build --release` 不含真實資料路徑，必須加上 `--features ebpf`。
-- 目前沒有 VMess 原生 UDP（`CMD_UDP` 或 XUDP） 和無 root 資料路徑，也不支援非 Linux 系統。
+- 目前沒有 VMess 原生 UDP（`CMD_UDP` 或 XUDP）和無 root eBPF 資料路徑。本指南介紹 Linux 閘道器部署；Windows（Wintun）與 Android 建置以單獨的發行歸檔提供，目前沒有 macOS 資料路徑或發行建置。
 
 ## 常見問題
 
@@ -745,29 +764,3 @@ cargo run --release -p honk-core -- \
 - [CLI](reference/cli.md)
 - [架構概覽](design/overview.md)
 
-## 檢查解析器改動
-
-在儲存庫根目錄執行 `just parser-ci`，需要固定版本的 stable Rust、Go 1.26 以上、Python 3.11 以上，以及網路。案例寫法見 `crates/honk-config/conformance/README.md`；oracle 及其授權條款見 `tools/dae-parse/README.md`。
-
-該命令依序執行下列檢查：
-
-1. 建置固定版本的 dae oracle。
-2. 拉取上游範例，並驗證清單中的 SHA-256。
-3. 比較解碼後的結構與已記錄的方言差異。
-4. 重放已儲存的模糊測試輸入。
-
-Cargo 相依性已快取時，`just fuzz-replay` 只需要 stable Rust。它使用與模糊測試目標相同的斷言。重放失敗會印出輸入路徑；輸入處理停滯時，五秒後判定失敗。
-
-設定程式碼、oracle、模糊測試輸入、語料來源檔案或它們的建置輸入有變更時，會執行 `parser` CI 任務；指定 `ci:full` 時也會執行。一般工作區命令不會啟用 `conformance` 和 `fuzz-checks`，所以不需要 Go 或 nightly。
-
-每週模糊測試任務使用下列設定：
-
-| 設定 | 值 |
-| --- | --- |
-| Rust 版本通道 | `crates/honk-ebpf/rust-toolchain.toml` 中固定的 nightly |
-| cargo-fuzz 版本 | 由 `.github/ci/pins.env` 固定 |
-| 目標 | `document`、`share_link`、`lexer` |
-| 執行時間與並行數 | 每個目標執行 480 秒，兩個 worker |
-| 上傳的產出 | 發現的問題與語料檔 |
-
-把保留的問題輸入放在 `fuzz/artifacts/<target>/` 下，就能在 stable 上重放。只有 sanitizer 偵測到的問題仍需使用 nightly 模糊測試目標。

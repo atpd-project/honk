@@ -1,36 +1,44 @@
 # 架构概览
 
-`honk` 是 Linux eBPF 透明代理引擎，代理网关转发的流量和本机发起的流量。项目处于实验性 alpha 阶段，使用 `GPL-3.0-only` 许可证，仓库为 `daeuniverse/honk`。
+`honk-box` 是透明代理平台：Linux/Android eBPF 网关数据面、Windows Wintun 用户态 TUN 数据面与独立用户态服务器模式合为一个二进制。项目处于实验性 alpha 阶段，使用 `GPL-3.0-only` 许可证，仓库为 `atpd-project/honk-box`。下文数据面章节如无说明均指 Linux eBPF 网关路径。
 
-`honk` 的配置语法和 TC 数据路径来自 dae，在文档声明的范围内与 dae 兼容。出站 handler、代理组和 Clash API 采用 sing-box 风格的设计。它是独立实现，与两者都有明显差异。
+TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `sing-box` JSON），旧 `.dae` DSL 解析器已移除。出站 handler、代理组和 Clash API 采用 sing-box 风格的设计。它是独立实现，与两者都有明显差异。
 
 ## 目标与非目标
 
 ### 目标
 
-- 在 Linux 上通过 eBPF 透明代理数据路径，代理 LAN 转发流量和本机发起的流量。
-- 以原生 `.dae` 语法作为主要配置格式，也是唯一写入文档的格式。
-- 提供多协议出站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查，以及 Clash 兼容控制 API。
-- 只发布一个 `honk-core` 引擎，不另设 GraphQL 服务。`native-ui` 可选内嵌固定版本的 doona 客户端。
+- 在 Linux/Android 上通过 eBPF 透明代理数据路径代理 LAN 转发与本机流量，在 Windows 上通过 Wintun 用户态 TUN 数据面代理流量。
+- 以 JSON 配置（标准 `honk` JSON 与原生 `sing-box` JSON）作为唯一写入文档的配置格式。
+- 提供多协议出站与入站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查、FakeIP DNS 服务器，以及 Clash 兼容与原生控制 API。
+- 只发布一个 `honk-box` 二进制（网关、用户态服务器、endpoint 与管理 CLI），不另设 GraphQL 服务。`native-ui` 可选内嵌固定版本的 doona 客户端。
 
 ### 非目标
 
-- 不追求与 Clash Meta/mihomo 完全对齐。honk 没有 FakeIP 引擎，也不追求远程 rule provider/rule-set 对齐。
-- 不支持在 Windows 或 macOS 上透明代理。数据路径只支持 Linux。
+- 不追求与 Clash Meta/mihomo 完全对齐。
+- 不提供 macOS 数据面或发布构建。（Windows 通过 Wintun 用户态 TUN 支持，而非 eBPF；eBPF 数据面仅支持 Linux/Android。）
 
 ## Crate 分工
 
-根 workspace 包含六个 crate。`honk-ebpf` 的目标是 `bpfel-unknown-none`，因此不在 workspace 内，单独作为一个 Cargo 项目并维护自己的 `Cargo.lock`。
+根 workspace 包含 15 个 crate，合计 16 个 crate。`honk-ebpf` 的目标是 `bpfel-unknown-none`，因此不在 workspace 内，单独作为一个 Cargo 项目并维护自己的 `Cargo.lock`。
 
 | Crate | Workspace | 职责 |
 | --- | --- | --- |
-| `honk-config` | 成员 | 共享配置模型、dae 语法解析器、include 处理、分享链接解析和订阅解码。 |
+| `honk-box` | 成员 | 统一跨平台 CLI 入口二进制（`run`/`check`/`format`/`merge`/`schema`/`rule-set`/`generate`/`geoip`/`geosite`/`api`/`tools`）。 |
+| `honk-config` | 成员 | 共享配置模型、标准/sing-box JSON 加载器、分享链接解析和订阅解码。 |
+| `honk-router` | 成员 | 路由规则编译与匹配。 |
+| `honk-inbound` | 成员 | 多协议代理服务器入站。 |
+| `honk-endpoint` | 成员 | WireGuard / MASQUE / Tailscale L3 endpoint。 |
+| `honk-tun` | 成员 | 跨平台 TUN 设备（Linux/Android、Windows Wintun）、路由与 stack driver。 |
+| `honk-netstack` | 成员 | 用户态 TCP/IP 栈。 |
+| `honk-adapter` | 成员 | sing-box/adapter 风格生命周期与服务接口。 |
+| `honk-platform` | 成员 | 平台辅助：接口检测、实例锁、运行时目录、Android 约束。 |
+| `honk-mcp` | 成员 | 用于诊断/控制实例的 MCP stdio 服务器。 |
 | `honk-ebpf-common` | 成员 | 内核程序与用户态 map 写入端共享的 `no_std`、`#[repr(C)]` 常量和 ABI 类型。 |
 | `honk-nfqueue` | 成员 | raw `NETLINK_NETFILTER` 队列 `320`、verdict 所有权和自有 nftables 事务。 |
 | `honk-outbound` | 成员 | 协议 handler、逐节点 runtime、出站组、健康状态、URLTest 探测和始终编译的 Score 评分器。 |
-| `honk-core` | 成员 | 引擎库与二进制：eBPF/NFQUEUE runtime、控制面、DNS、路由、中继和 Clash API。 |
-| `honk-tool` | 成员 | 用于订阅/节点探测、数据路径诊断、已固定 map 检查和 geo 资源查询的 CLI 工具箱。 |
-| `honk-ebpf` | 排除 | TC、`sk_lookup` 和 cgroup eBPF 程序；单独构建，并在启用真实 eBPF 时嵌入 `honk-core`。 |
+| `honk-core` | 成员 | 引擎库（无独立二进制）：eBPF/NFQUEUE runtime、控制面、DNS、路由、中继和 Clash/原生 API。 |
+| `honk-ebpf` | 排除 | TC、`sk_lookup` 和 cgroup eBPF 程序；单独构建，并在启用真实 eBPF 时嵌入。 |
 
 ```mermaid
 flowchart LR
@@ -42,7 +50,7 @@ flowchart LR
   CORE --> OUT
   CORE -->|optional ebpf feature| NFQ[honk-nfqueue]
   CORE -->|build.rs embeds object| EBPF
-  TOOL[honk-tool] --> CFG
+  BOX[honk-box] --> CFG
   TOOL --> COMMON
   TOOL --> OUT
   TOOL -->|core library| CORE

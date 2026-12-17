@@ -4,7 +4,7 @@
 
 **A high-performance universal proxy platform (Linux eBPF, Windows Wintun, Android), written in Rust.**
 
-**[Documentation](https://daeuniverse.org/honk/)** / **[Web UI demo](https://demo.daeuniverse.org/)** / **[Releases](https://github.com/daeuniverse/honk/releases)**
+**[Documentation](doc/README.md)** / **[Web UI demo](https://demo.daeuniverse.org/)** / **[Releases](https://github.com/atpd-project/honk-box/releases)**
 
 English / [简体中文](README.zh.md)
 
@@ -22,23 +22,23 @@ English / [简体中文](README.zh.md)
 - Outbounds include SOCKS5, Shadowsocks/2022, Trojan, AnyTLS, Hysteria2, TUIC, VMess, VLESS, `direct`, and `block`, plus pure-Rust zero-TUN [Tailscale / Headscale](doc/en/reference/tailscale.md) clients (`exit_node`, `advertise_exit_node`, `advertise_routes`, `detour`, and MagicDNS `tailscale://<name>`). Trojan, VMess, and VLESS support H2 XHTTP (`packet-up`, `stream-up`, `stream-one`). VMess carries UDP when UoT v2 is explicitly enabled on a compatible peer. [Proxy chains](doc/en/reference/nodes.md#proxy-chains) (`front -> land`) carry TCP through two to four supported proxies. For UDP, every hop must qualify for tunneled TCP, including the entry, and the exit must be an eligible Trojan, VMess UoT v2, or native-UDP VLESS node. See [protocol limits](doc/en/reference/nodes.md).
 - Groups: Selector (the default), URLTest, LoadBalance, Fallback, and Score. Score uses business observations and bounded validation; see [group policies](doc/en/reference/groups.md#score-policy). A group [`exit`](doc/en/reference/groups.md#exit) appends a fixed exit to the selected path. Multi-hop UDP follows the same hop requirements as a chain.
 - DNS: UDP, TCP, DoT, DoH, DoQ, and DoH3 upstreams, optionally through a node or group, with routing and caching.
-- Configuration and control: canonical `honk` JSON & `sing-box` JSON configs, subscriptions, reload, a Clash-compatible REST/WebSocket API, and the `honk-tool` CLI toolbox.
+- Configuration and control: canonical `honk` JSON & `sing-box` JSON configs, subscriptions, reload, a Clash-compatible REST/WebSocket API, and the `honk-box` management CLI (`run`, `check`, `format`, `merge`, `schema`, `rule-set`, `generate`, `geoip`, `geosite`, `api`, `tools`).
 
-There is no FakeIP engine, full mihomo parity, or Windows/macOS datapath.
+A FakeIP DNS server (`"type": "fakeip"` with `inet4_range`/`inet6_range`, persistent mappings and reverse lookup) is available; there is no full mihomo parity and no macOS datapath or release build. Windows uses a Wintun userspace TUN datapath, not eBPF.
 
 ## Install
 
-Download an archive for your platform from [Releases](https://github.com/daeuniverse/honk/releases). Releases cover x86_64 and aarch64 Linux; `full` suits most deployments.
+Download an archive for your platform from [Releases](https://github.com/atpd-project/honk-box/releases):
 
-| Build | Native API | Clash API | Embedded doona and doona lite |
-| --- | --- | --- | --- |
-| `full` | Yes | Yes | Yes |
-| `native-api` | Yes | No | No |
-| `clash-api` | No | Yes | No |
+| Archive | Contents |
+| --- | --- |
+| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF gateway build (static musl `honk-box`, example JSON configs) |
+| `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | Standalone userspace server build (static musl, no eBPF) |
+| `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb` | Debian package of the server build (`/usr/bin/honk-box`, `honk-box-server.service`, `/etc/honk-box/server.json`) |
+| `honk-box-windows-x86_64.zip` | Windows Wintun build (`honk-box.exe`) |
+| `honk-box-android-arm64.tar.gz` | Android arm64 build |
 
-Every build comes as a static musl binary; `full` also comes linked against glibc (`gnu`). Archives with `stock` in the name use the system allocator instead of jemalloc. Each release's Downloads section lists checksums and provenance.
-
-Packages for Debian, Ubuntu, Fedora, openSUSE and Arch Linux are covered in the [installation guide](https://daeuniverse.org/honk/installation/). For OpenWrt, use the [daeuniverse package feed](https://daeuniverse.org/openwrt/).
+Each release also publishes `SHA256SUMS`. For OpenWrt, use the [daeuniverse package feed](https://daeuniverse.org/openwrt/); see the [startup guide](doc/en/how-to-start.md) for installation details.
 
 For source builds, follow [Build from source](doc/en/how-to-start.md#build-from-source). Release binaries embed eBPF; plain `cargo build --release` does not enable the real datapath.
 
@@ -55,7 +55,7 @@ honk works with two kinds of web UI:
 
 ![doona lite Nodes page](https://daeuniverse.org/doona/images/lite-nodes-light.webp)
 
-For doona, enable `experimental.native_api` and set `ui: 'embedded'` in a `full` build, or `ui: 'embedded-lite'` for doona lite; the [doona quick start](https://daeuniverse.org/doona/quick-start) walks through it. A `native-api` build can serve a separately [installed doona](https://daeuniverse.org/doona/install) from its directory instead. For a Clash dashboard, set `experimental.clash_api`; honk downloads zashboard on first start. The [experimental settings](doc/en/reference/experimental.md) list every field of both.
+For doona, enable `experimental.native_api` and set `ui: 'embedded'` in a `native-ui` build, or `ui: 'embedded-lite'` for doona lite; the [doona quick start](https://daeuniverse.org/doona/quick-start) walks through it. A `native-api` build can serve a separately [installed doona](https://daeuniverse.org/doona/install) from its directory instead. For a Clash dashboard, set `experimental.clash_api`; honk downloads zashboard on first start. The [experimental settings](doc/en/reference/experimental.md) list every field of both.
 
 ## Documentation
 
@@ -70,15 +70,13 @@ The [documentation index](doc/README.md) links configuration guides, native and 
 
 ## Development
 
-The workspace contains configuration, shared eBPF types, NFQUEUE, Tailscale, outbound, core, and tooling crates; `crates/honk-ebpf` builds separately. See the [Justfile](Justfile) and [contribution policy](CONTRIBUTING.md).
+The workspace contains 15 crates (adapter, config, eBPF-common, netstack, TUN, NFQUEUE, outbound, inbound, endpoint, platform, router, Tailscale, core, MCP, and the `honk-box` entrypoint); `crates/honk-ebpf` builds separately, for 16 crates in total. See the [Justfile](Justfile) and [contribution policy](CONTRIBUTING.md).
 
 Use [mock mode](doc/en/how-to-start.md#unprivileged-development) for unprivileged userspace development. `--mock-ebpf` does not intercept traffic or test the datapath.
 
-The rolling [Debug prerelease](https://github.com/daeuniverse/honk/releases/tag/debug) provides the latest `debug.*` build from `main` for testing. These use the release profile, not Cargo's debug profile; retention and publication follow the [release rules](.agents/rules/release.md).
-
 ## Report problems
 
-Report proxy, routing, and DNS problems in [honk issues](https://github.com/daeuniverse/honk/issues); report web interface problems in [doona issues](https://github.com/Zakkaus/doona/issues).
+Report proxy, routing, and DNS problems in [honk-box issues](https://github.com/atpd-project/honk-box/issues); report web interface problems in [doona issues](https://github.com/Zakkaus/doona/issues).
 
 For vulnerabilities, follow [SECURITY.md](.github/SECURITY.md).
 
@@ -116,6 +114,4 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 ## TODO
 
 - [ ] Evaluate AF_XDP and XDP paths for further performance gains
-- [ ] Add a honk-specific REST API beyond Clash compatibility
-- [ ] Add inbound support
-- [ ] Explore macOS and Windows support; the datapath is Linux eBPF, so these platforms need another way to capture traffic
+- [ ] Explore macOS support; there is currently no macOS TUN/datapath or release build (Linux/Android use eBPF, Windows uses Wintun)

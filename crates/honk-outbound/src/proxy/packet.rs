@@ -1,44 +1,10 @@
 use async_trait::async_trait;
-use std::fmt::Debug;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use super::AsyncReadWrite;
 
-/// Snapshot identifying one asynchronous QUIC packet send.
-///
-/// The token binds completion to the ACK epoch and packet counts observed
-/// before the send. A cancelled send is completed as a failure by
-/// [`QuicSendAttempt`] so it cannot leave a phantom path wait.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct QuicSendToken {
-    pub(crate) ack_epoch: u64,
-    pub(crate) ack_baseline: u64,
-    pub(crate) sent_baseline: u64,
-    active: bool,
-}
-
-impl QuicSendToken {
-    pub(crate) const INACTIVE: Self = Self {
-        ack_epoch: 0,
-        ack_baseline: 0,
-        sent_baseline: 0,
-        active: false,
-    };
-
-    pub(crate) fn new(ack_epoch: u64, ack_baseline: u64, sent_baseline: u64) -> Self {
-        Self {
-            ack_epoch,
-            ack_baseline,
-            sent_baseline,
-            active: true,
-        }
-    }
-
-    pub(crate) fn is_active(self) -> bool {
-        self.active
-    }
-}
+pub use honk_adapter::{PacketTransport, QuicSendToken};
 
 /// Completes one asynchronous QUIC packet send exactly once.
 #[must_use]
@@ -85,62 +51,6 @@ impl Drop for QuicSendAttempt<'_> {
             self.transport.record_quic_send_failure(self.token);
         }
     }
-}
-
-/// Framed UDP packet transport — the production UDP contract. Native UDP
-/// protocols wrap a real `UdpSocket`; tunnel protocols implement their
-/// framing directly on the tunnel instead of bouncing datagrams through a
-/// loopback socket pair (extra FD + 1–2 copies per packet).
-#[async_trait]
-pub trait PacketTransport: Send + Sync + Debug {
-    /// The relay target a flow reports as its destination.
-    fn relay_addr(&self) -> SocketAddr;
-    /// Whether server-carried metadata may authoritatively name a logical
-    /// reply source before the endpoint has observed its first response.
-    fn allows_full_cone_replies(&self) -> bool {
-        false
-    }
-    /// Per-packet send deadline. QUIC transports derive this from SRTT;
-    /// non-QUIC transports retain the five-second driver default.
-    fn send_timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(5)
-    }
-    /// Capture the ACK baseline before an asynchronous QUIC send begins.
-    fn record_quic_send_started(&self) -> QuicSendToken {
-        QuicSendToken::INACTIVE
-    }
-    /// Record a packet accepted by the QUIC transport; the path watchdog
-    /// waits for its ACK before declaring a black hole.
-    fn record_quic_send_success(&self, _token: QuicSendToken) {}
-    /// Record a QUIC packet wait that reached its deadline.
-    fn record_quic_send_timeout(&self, _token: QuicSendToken) {}
-    /// Record a non-timeout send failure so a failed send cannot arm a path wait.
-    fn record_quic_send_failure(&self, _token: QuicSendToken) {}
-    /// Whether this transport's shared QUIC path was retired by the watchdog.
-    fn quic_path_stalled(&self) -> bool {
-        false
-    }
-    /// Whether a driver send deadline is packet-local congestion rather than
-    /// evidence that the tunnel died. Stream-framed transports keep the safe
-    /// default of `false`; atomic datagram/QUIC waits opt in.
-    fn send_timeout_is_congestion(&self) -> bool {
-        false
-    }
-    async fn send_packet(&self, data: &[u8]) -> std::io::Result<()>;
-    /// Stronger admission for a flow's first datagram. Queue-backed tunnels
-    /// override this to complete only after their writer flushes the packet.
-    async fn send_packet_confirmed(&self, data: &[u8]) -> std::io::Result<()> {
-        self.send_packet(data).await
-    }
-    /// Admit the first datagram under its selecting route's authority.
-    async fn send_packet_checked(
-        &self,
-        _data: &[u8],
-        _current: &(dyn Fn() -> bool + Send + Sync),
-    ) -> std::io::Result<()> {
-        Err(super::PacketRejection::Policy.into())
-    }
-    async fn recv_packet(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)>;
 }
 
 /// One logical UDP association that can address any destination, the unit a

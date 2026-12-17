@@ -7,8 +7,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use honk_adapter::InboundRouter;
 use honk_config::endpoint::{EndpointConfig, EndpointType};
-use honk_inbound::InboundRouter;
 use honk_outbound::proxy::{PacketTransport, ProxyStream};
 
 mod bridge;
@@ -154,8 +154,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use base64::{Engine as _, engine::general_purpose};
+    use honk_adapter::{InboundMeta, TargetAddr};
     use honk_config::endpoint::EndpointPeer;
-    use honk_inbound::{InboundMeta, TargetAddr};
     use parking_lot::Mutex;
 
     struct DummyRouter;

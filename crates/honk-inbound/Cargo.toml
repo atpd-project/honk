@@ -11,6 +11,7 @@ default = ["server-inbounds"]
 server-inbounds = []
 
 [dependencies]
+honk-adapter.workspace = true
 honk-config.workspace = true
 honk-outbound.workspace = true
 honk-tun.workspace = true

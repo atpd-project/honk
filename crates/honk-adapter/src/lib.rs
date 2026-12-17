@@ -4,7 +4,12 @@
 //! - [`Service`] & [`ServiceManager`]: pluggable system/ecosystem service contract
 //!   (`derp`, `acme`, `ssmapi`, `resolved`, etc.).
 
+pub mod contracts;
 pub mod transport;
+pub use contracts::{
+    AtomicModeProvider, DatapathDiagnosticsProvider, DnsCacheRecord, DnsCacheStore,
+    FakeIpEntryRecord, ModeProvider,
+};
 pub use transport::{
     AsyncReadWrite, InboundMeta, InboundRouter, PacketRejection, PacketTransport, QuicSendToken,
     TargetAddr,

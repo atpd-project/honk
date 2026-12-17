@@ -434,11 +434,20 @@ fn room_making_evicts_ended_records_before_the_oldest_live_one() {
 
 #[test]
 fn detached_begin_records_nothing_without_locking() {
-    let owner =
-        crate::native_api::observation::NativeObservation::new(&honk_config::Config::default());
-    assert!(!owner.core.flows.recording.load(Ordering::Acquire));
-    let inner = owner.core.flows.inner.lock();
-    assert!(try_begin(&owner.core.flows, Network::Tcp).is_none());
+    let instance = Uuid::new_v4().to_string();
+    let flows = Arc::new(FlowStore::new(
+        instance.clone(),
+        Arc::new(crate::observe::TestEvents::new(instance)),
+    ));
+    flows.set_recording(
+        honk_config::Config::default()
+            .experimental
+            .native_api
+            .record_flows,
+    );
+    assert!(!flows.recording.load(Ordering::Acquire));
+    let inner = flows.inner.lock();
+    assert!(try_begin(&flows, Network::Tcp).is_none());
     assert!(inner.records.is_empty());
     assert_eq!(inner.records.capacity(), 0);
     assert_eq!(inner.record_bytes, 0);

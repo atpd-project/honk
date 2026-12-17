@@ -6,7 +6,7 @@ use crate::dns::{
     routing::DnsRouter,
     upstream_pool::UpstreamPool,
 };
-use crate::native_api::events::EventHub;
+use crate::observe::TestEvents as EventHub;
 use crate::observe::flows::{FlowGuard, FlowStore};
 use honk_config::{
     dns::{DnsCond, DnsConfig, DnsRequestAction, DnsRequestRule, DnsUpstream},

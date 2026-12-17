@@ -61,6 +61,7 @@ impl std::fmt::Debug for RouteDecision {
 
 /// Atomically reloadable snapshot of routing, group, outbound runtime, and DNS state.
 struct UserspaceState {
+    config: Arc<Config>,
     router: Router,
     groups: Arc<GroupManager>,
     group_names: Vec<String>,
@@ -182,6 +183,7 @@ impl UserspaceState {
         };
 
         Ok(Self {
+            config: Arc::new(cfg.clone()),
             router,
             groups,
             group_names,
@@ -299,6 +301,10 @@ impl UserspaceRouter {
         }
         *self.state.write() = Arc::new(new_state);
         Ok(())
+    }
+
+    pub fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.state().config)
     }
 
     pub fn endpoints(&self) -> &Arc<EndpointManager> {

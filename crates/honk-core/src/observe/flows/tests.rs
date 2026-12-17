@@ -1,6 +1,6 @@
 use super::record::{FlowError, OutboundAttempt, Selection};
 use super::*;
-use crate::native_api::events::EventHub;
+use crate::observe::TestEvents;
 use honk_config::types::DialMode;
 
 mod evidence;
@@ -10,9 +10,9 @@ fn store() -> Arc<FlowStore> {
     store_with_hub().0
 }
 
-fn store_with_hub() -> (Arc<FlowStore>, Arc<EventHub>) {
+fn store_with_hub() -> (Arc<FlowStore>, Arc<TestEvents>) {
     let instance = Uuid::new_v4().to_string();
-    let hub = Arc::new(EventHub::new(instance.clone()));
+    let hub = Arc::new(TestEvents::new(instance.clone()));
     let store = Arc::new(FlowStore::new(
         instance,
         Arc::clone(&hub) as Arc<dyn Events>,
@@ -47,7 +47,7 @@ fn dial_mode() -> StepData {
     }
 }
 
-fn count(hub: &EventHub, kind: &str) -> usize {
+fn count(hub: &TestEvents, kind: &str) -> usize {
     hub.buffered_kinds()
         .into_iter()
         .filter(|buffered| *buffered == kind)

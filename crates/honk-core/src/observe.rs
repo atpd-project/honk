@@ -134,3 +134,31 @@ macro_rules! scope_pin {
     };
 }
 pub(crate) use scope_pin;
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestEvents {
+    kinds: parking_lot::Mutex<Vec<&'static str>>,
+}
+
+#[cfg(test)]
+impl TestEvents {
+    pub(crate) fn new(_instance_id: String) -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn buffered_kinds(&self) -> Vec<&'static str> {
+        self.kinds.lock().clone()
+    }
+}
+
+#[cfg(test)]
+impl Events for TestEvents {
+    fn publish(&self, kind: &'static str, _data: Value, _flow_id: Option<&str>) {
+        self.kinds.lock().push(kind);
+    }
+
+    fn flow_updated(&self, _flow_id: &str, _revision: u64) {
+        self.kinds.lock().push("flow.updated");
+    }
+}

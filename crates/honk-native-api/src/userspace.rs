@@ -172,6 +172,8 @@ fn build_router(state: Arc<NativeApiState>, mcp_path: &str) -> Router {
         .route("/api/v1/groups/{name}/select", put(select_group_node))
         .route("/api/v1/connections", get(get_connections))
         .route("/api/v1/connections/{id}", delete(delete_connection))
+        .route("/api/v1/rule-sets", get(get_rule_sets))
+        .route("/api/v1/rule-sets/{tag}/refresh", post(refresh_rule_set))
         .route("/api/v1/reload", post(post_reload));
     if state.mcp_enabled {
         router = router.route(
@@ -299,6 +301,53 @@ async fn delete_connection(
 ) -> Response {
     s.userspace.connection_tracker().remove(&id);
     StatusCode::NO_CONTENT.into_response()
+}
+
+async fn get_rule_sets(State(s): State<Arc<NativeApiState>>) -> impl IntoResponse {
+    let cfg = s.userspace.config();
+    let items: Vec<Value> = cfg
+        .routing
+        .rule_set
+        .iter()
+        .map(|rs| {
+            json!({
+                "tag": rs.tag,
+                "type": rs.kind,
+                "format": rs.format,
+                "rule_count": rs.rules.len(),
+                "url": rs.url,
+                "path": rs.path,
+                "update_interval": rs.update_interval,
+            })
+        })
+        .collect();
+    axum::Json(json!({ "rule_sets": items }))
+}
+
+async fn refresh_rule_set(
+    State(s): State<Arc<NativeApiState>>,
+    Path(tag): Path<String>,
+) -> Response {
+    let cfg = s.userspace.config();
+    if !cfg.routing.rule_set.iter().any(|rs| rs.tag == tag) {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({ "error": format!("rule_set '{tag}' not found") })),
+        )
+            .into_response();
+    }
+    match honk_core::rule_set_remote::refresh_remote_rule_set(&cfg, &tag).await {
+        Ok(refreshed) => (
+            StatusCode::OK,
+            axum::Json(json!({ "tag": tag, "refreshed": refreshed })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(json!({ "error": format!("rule_set refresh failed: {err}") })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -464,6 +513,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/rule-sets")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/rule-sets/missing/refresh")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
         let mcp_req = json!({
             "jsonrpc": "2.0",

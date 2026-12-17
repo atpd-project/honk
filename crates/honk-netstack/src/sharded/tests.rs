@@ -392,8 +392,8 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
             echo_mode: true,
             ..Default::default()
         });
-        let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
-        *bus.netstack.lock() = Some(ns.clone());
+        let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(Arc::clone(&bus))));
+        *bus.netstack.lock() = Some(Arc::clone(&ns));
 
         let mut stream = ns
             .dial_tcp(src_ip, dst, Duration::from_secs(2))
@@ -417,8 +417,8 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
             peer_fin_first: true,
             ..Default::default()
         });
-        let ns2 = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus2.clone())));
-        *bus2.netstack.lock() = Some(ns2.clone());
+        let ns2 = ShardedNetstack::new(1280, 4, Arc::new(BusSink(Arc::clone(&bus2))));
+        *bus2.netstack.lock() = Some(Arc::clone(&ns2));
         let mut s2 = ns2
             .dial_tcp(src_ip, dst, Duration::from_secs(2))
             .await
@@ -446,8 +446,8 @@ async fn tcp_recovers_from_loss_reordering_and_zero_window() {
         reopen_after_probes: 1,
         ..Default::default()
     });
-    let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
-    *bus.netstack.lock() = Some(ns.clone());
+    let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(Arc::clone(&bus))));
+    *bus.netstack.lock() = Some(Arc::clone(&ns));
 
     let src = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1));
     let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2)), 9000);
@@ -470,8 +470,8 @@ async fn tcp_bbr_enters_probe_bw_and_paces_high_bdp_link() {
         drop_every_n: 100,                        // 1% packet drop
         ..Default::default()
     });
-    let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
-    *bus.netstack.lock() = Some(ns.clone());
+    let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(Arc::clone(&bus))));
+    *bus.netstack.lock() = Some(Arc::clone(&ns));
 
     let src = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1));
     let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2)), 443);
@@ -514,8 +514,8 @@ async fn udp_direct_codec_roundtrip_and_mtu_rejection() {
     let sink = Arc::new(LoopbackSink {
         ns: Mutex::new(None),
     });
-    let ns = ShardedNetstack::new(1280, 4, sink.clone());
-    *sink.ns.lock() = Some(ns.clone());
+    let ns = ShardedNetstack::new(1280, 4, Arc::clone(&sink));
+    *sink.ns.lock() = Some(Arc::clone(&ns));
 
     for (src_ip, dst, hdr_len) in [
         (
@@ -579,10 +579,11 @@ async fn passive_tcp_accept_and_inbound_udp_reply_roundtrip() {
     let (tcp_tx, mut tcp_rx) = tokio::sync::mpsc::channel(16);
     let (udp_tx, mut udp_rx) = tokio::sync::mpsc::channel(16);
 
-    let ns_client = ShardedNetstack::new(1280, 4, sink_client.clone());
-    let ns_server = ShardedNetstack::new_with_inbound(1280, 4, sink_server.clone(), tcp_tx, udp_tx);
-    *sink_client.peer_ns.lock() = Some(ns_server.clone());
-    *sink_server.peer_ns.lock() = Some(ns_client.clone());
+    let ns_client = ShardedNetstack::new(1280, 4, Arc::clone(&sink_client));
+    let ns_server =
+        ShardedNetstack::new_with_inbound(1280, 4, Arc::clone(&sink_server), tcp_tx, udp_tx);
+    *sink_client.peer_ns.lock() = Some(Arc::clone(&ns_server));
+    *sink_server.peer_ns.lock() = Some(Arc::clone(&ns_client));
 
     let client_ip = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10));
     let exit_dst: SocketAddr = "93.184.216.34:8080".parse().unwrap();
@@ -704,7 +705,7 @@ async fn hand_established(
     ns: &Arc<ShardedNetstack>,
     sink: &CaptureSink,
 ) -> (NetstackTcpStream, u32) {
-    let ns2 = ns.clone();
+    let ns2 = Arc::clone(&ns);
     let dial = tokio::spawn(async move {
         ns2.dial_tcp(
             H_CLIENT,
@@ -737,7 +738,7 @@ async fn hand_established(
 #[tokio::test(start_paused = true)]
 async fn syn_is_unscaled_and_retries_are_bounded() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink));
     let err = ns
         .dial_tcp(
             H_CLIENT,
@@ -757,7 +758,7 @@ async fn syn_is_unscaled_and_retries_are_bounded() {
 #[tokio::test(start_paused = true)]
 async fn lost_fin_is_retransmitted_until_acked() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink));
     let (mut stream, iss) = hand_established(&ns, &sink).await;
     let port = stream.local_port();
     let shutdown = tokio::spawn(async move {
@@ -784,7 +785,7 @@ async fn lost_fin_is_retransmitted_until_acked() {
 #[tokio::test(start_paused = true)]
 async fn rst_requires_exact_sequence() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink));
     let (mut stream, iss) = hand_established(&ns, &sink).await;
     let port = stream.local_port();
     let rcv_nxt = H_PEER_ISS.wrapping_add(1);
@@ -817,7 +818,7 @@ async fn rst_requires_exact_sequence() {
 #[tokio::test(start_paused = true)]
 async fn unknown_tuple_gets_reset_and_shutdown_after_reset_completes() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink));
     let (mut stream, _) = hand_established(&ns, &sink).await;
     let port = stream.local_port();
     ns.deliver_inbound(&peer_segment(
@@ -845,7 +846,7 @@ async fn udp_socket_only_accepts_its_connected_peer() {
     let sink = Arc::new(CaptureSink::default());
     let (tcp_tx, _tcp_rx) = tokio::sync::mpsc::channel(4);
     let (udp_tx, mut udp_rx) = tokio::sync::mpsc::channel(4);
-    let ns = ShardedNetstack::new_with_inbound(1280, 1, sink.clone(), tcp_tx, udp_tx);
+    let ns = ShardedNetstack::new_with_inbound(1280, 1, Arc::clone(&sink), tcp_tx, udp_tx);
     let peer = SocketAddr::new(H_PEER, 53);
     let sock = ns.open_udp(H_CLIENT, peer).unwrap();
     let local = SocketAddr::new(H_CLIENT, sock.local_port());
@@ -880,8 +881,8 @@ fn ipv4_fragments_are_not_parsed() {
 #[tokio::test(start_paused = true)]
 async fn syn_ack_window_is_not_scaled() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
-    let ns2 = ns.clone();
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink));
+    let ns2 = Arc::clone(&ns);
     let dial = tokio::spawn(async move {
         ns2.dial_tcp(
             H_CLIENT,

@@ -68,7 +68,7 @@ impl ShardedNetstack {
         let count = shard_count.max(1);
         let mut shards = Vec::with_capacity(count);
         for idx in 0..count {
-            shards.push(TcpShard::spawn(idx, count, mtu, sink.clone(), None));
+            shards.push(TcpShard::spawn(idx, count, mtu, Arc::clone(&sink), None));
         }
         Arc::new(Self {
             mtu,
@@ -95,7 +95,7 @@ impl ShardedNetstack {
                 idx,
                 count,
                 mtu,
-                sink.clone(),
+                Arc::clone(&sink),
                 Some(inbound_tcp_tx.clone()),
             ));
         }
@@ -222,7 +222,7 @@ impl ShardedNetstack {
             return Err(NetstackError::AddressFamilyMismatch);
         }
         self.udp_table
-            .alloc(src_ip, dst, self.mtu, self.sink.clone())
+            .alloc(src_ip, dst, self.mtu, Arc::clone(&self.sink))
     }
 
     /// Total active TCP timer entries across all shards (for leak verification).

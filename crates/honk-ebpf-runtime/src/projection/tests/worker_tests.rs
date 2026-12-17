@@ -370,7 +370,7 @@ async fn shutdown_timeout_aborts_wedged_worker() {
     // Given a worker wedged on the backend write lock mid-flush.
     let ebpf: Arc<tokio::sync::RwLock<Box<dyn EbpfBackend>>> =
         Arc::new(tokio::sync::RwLock::new(Box::new(MockEbpfBackend::new())));
-    let projection = RoutingProjection::spawn(ebpf.clone(), snapshot(1, 1, 2));
+    let projection = RoutingProjection::spawn(Arc::clone(&ebpf), snapshot(1, 1, 2));
     let termination = projection.termination_probe_for_test();
     let guard = ebpf.write().await;
     projection.submit(

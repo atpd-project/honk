@@ -241,6 +241,56 @@ impl honk_adapter::Provider for SubscriptionProviderAdapter {
     }
 }
 
+/// Cross-platform background URLTest/Score health-check lifecycle component.
+#[cfg(feature = "userspace")]
+pub struct HealthCheckComponent {
+    alive: Arc<honk_outbound::alive::AliveDialerSet>,
+    interval: std::time::Duration,
+    timeout: std::time::Duration,
+    task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+#[cfg(feature = "userspace")]
+impl HealthCheckComponent {
+    pub fn new(
+        alive: Arc<honk_outbound::alive::AliveDialerSet>,
+        interval: std::time::Duration,
+        timeout: std::time::Duration,
+    ) -> Self {
+        Self {
+            alive,
+            interval,
+            timeout,
+            task: parking_lot::Mutex::new(None),
+        }
+    }
+}
+
+#[cfg(feature = "userspace")]
+#[async_trait::async_trait]
+impl Lifecycle for HealthCheckComponent {
+    fn name(&self) -> &str {
+        "health_check"
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        if stage == StartStage::Started {
+            let handle = self
+                .alive
+                .spawn_health_check_loop(self.interval, self.timeout);
+            *self.task.lock() = Some(handle);
+        }
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        if let Some(handle) = self.task.lock().take() {
+            handle.abort();
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

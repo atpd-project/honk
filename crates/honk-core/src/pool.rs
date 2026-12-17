@@ -50,7 +50,7 @@ use std::os::fd::AsRawFd;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(all(unix, test))]
+#[cfg(test)]
 use std::sync::{Barrier, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;

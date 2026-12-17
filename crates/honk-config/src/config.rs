@@ -97,6 +97,21 @@ enum WireEndpointItem<'a> {
     Tailscale(WireTailscaleEndpoint<'a>),
 }
 
+#[derive(Serialize)]
+struct WireMcpService<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    mcp: &'a crate::experimental::McpServiceConfig,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireServiceItem<'a> {
+    System(&'a crate::experimental::SystemServiceConfig),
+    Mcp(WireMcpService<'a>),
+}
+
 impl Serialize for Config {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -115,6 +130,12 @@ impl Serialize for Config {
             subscriptions: &'a Vec<Subscription>,
             assets: &'a crate::assets::AssetsConfig,
             experimental: &'a ExperimentalConfig,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            http_clients: &'a Vec<HttpClientConfig>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            services: Vec<WireServiceItem<'a>>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            certificate_providers: &'a Vec<crate::experimental::CertificateProviderConfig>,
         }
         let mut outbounds = Vec::with_capacity(self.nodes.len() + self.groups.len());
         outbounds.extend(self.nodes.iter().map(WireOutboundItem::Node));
@@ -127,6 +148,12 @@ impl Serialize for Config {
                 tailscale: ts,
             })
         }));
+        let mut services =
+            Vec::with_capacity(self.services.len() + usize::from(self.mcp.is_some()));
+        if let Some(mcp) = &self.mcp {
+            services.push(WireServiceItem::Mcp(WireMcpService { kind: "mcp", mcp }));
+        }
+        services.extend(self.services.iter().map(WireServiceItem::System));
         WireConfig {
             log: WireLog {
                 level: &self.global.log_level,
@@ -141,6 +168,9 @@ impl Serialize for Config {
             subscriptions: &self.subscriptions,
             assets: &self.assets,
             experimental: &self.experimental,
+            http_clients: &self.http_clients,
+            services,
+            certificate_providers: &self.certificate_providers,
         }
         .serialize(serializer)
     }
@@ -1936,6 +1966,151 @@ impl Config {
                 ));
             }
         }
+        let mut seen_services = std::collections::HashSet::new();
+        for (index, svc) in self.services.iter().enumerate() {
+            let tag = svc.tag().trim();
+            if tag.is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("services").index(index + 1).field("tag"),
+                    "invalid-config-value",
+                    "service tag must not be empty",
+                ));
+            }
+            if !seen_services.insert(tag) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("services").index(index + 1).field("tag"),
+                    "duplicate-tag",
+                    format!("duplicate service tag '{tag}'"),
+                ));
+            }
+            match svc {
+                crate::experimental::SystemServiceConfig::SsmApi { listen, .. }
+                | crate::experimental::SystemServiceConfig::Resolved { listen, .. } => {
+                    if listen.parse::<std::net::SocketAddr>().is_err() {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services")
+                                .index(index + 1)
+                                .field("listen"),
+                            "invalid-config-value",
+                            format!("service '{tag}': invalid listen address '{listen}'"),
+                        ));
+                    }
+                }
+                crate::experimental::SystemServiceConfig::Derp {
+                    listen,
+                    verify_client_url,
+                    ..
+                } => {
+                    if listen.parse::<std::net::SocketAddr>().is_err() {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services")
+                                .index(index + 1)
+                                .field("listen"),
+                            "invalid-config-value",
+                            format!("derp service '{tag}': invalid listen address '{listen}'"),
+                        ));
+                    }
+                    if let Some(raw_url) = verify_client_url.as_deref()
+                        && !raw_url.trim().is_empty()
+                    {
+                        let valid = url::Url::parse(raw_url)
+                            .is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+                        if !valid {
+                            return Err(config_validation_error(
+                                source,
+                                SettingPath::new("services")
+                                    .index(index + 1)
+                                    .field("verify_client_url"),
+                                "invalid-config-value",
+                                format!(
+                                    "derp service '{tag}': verify_client_url must be a valid http/https URL"
+                                ),
+                            ));
+                        }
+                    }
+                }
+                crate::experimental::SystemServiceConfig::OomKiller { .. } => {}
+            }
+        }
+        let mut seen_cert_providers = std::collections::HashSet::new();
+        for (index, cp) in self.certificate_providers.iter().enumerate() {
+            let tag = cp.tag().trim();
+            if tag.is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("certificate_providers")
+                        .index(index + 1)
+                        .field("tag"),
+                    "invalid-config-value",
+                    "certificate_provider tag must not be empty",
+                ));
+            }
+            if !seen_cert_providers.insert(tag) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("certificate_providers")
+                        .index(index + 1)
+                        .field("tag"),
+                    "duplicate-tag",
+                    format!("duplicate certificate_provider tag '{tag}'"),
+                ));
+            }
+            match cp {
+                crate::experimental::CertificateProviderConfig::OriginCa {
+                    certificate,
+                    certificate_path,
+                    key,
+                    key_path,
+                    ..
+                } => {
+                    let has_cert = !certificate.is_empty()
+                        || certificate_path
+                            .as_deref()
+                            .is_some_and(|p| !p.trim().is_empty());
+                    let has_key = !key.is_empty()
+                        || key_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+                    if has_cert && !has_key {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("certificate_providers")
+                                .index(index + 1)
+                                .field("key"),
+                            "invalid-config-value",
+                            format!(
+                                "certificate_provider '{tag}': key or key_path is required when certificate is set"
+                            ),
+                        ));
+                    }
+                }
+                crate::experimental::CertificateProviderConfig::Acme {
+                    domain,
+                    certificate_path,
+                    key_path,
+                    ..
+                } => {
+                    let has_files = certificate_path
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty())
+                        && key_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+                    if domain.is_empty() && !has_files {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("certificate_providers")
+                                .index(index + 1)
+                                .field("domain"),
+                            "invalid-config-value",
+                            format!(
+                                "acme certificate_provider '{tag}': domain or certificate_path+key_path is required"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -3154,5 +3329,54 @@ mod builtin_nodes_tests {
         )
         .unwrap();
         assert!(mcp_no_api.validate_detailed().is_err());
+    }
+
+    #[test]
+    fn services_cert_providers_and_http_clients_round_trip_and_validate() {
+        let raw = r#"{
+            "http_clients": [{ "tag": "hc-main", "detour": "direct" }],
+            "services": [
+                { "type": "oomkiller", "tag": "oom", "memory_limit": 268435456 },
+                { "type": "derp", "tag": "derp1", "listen": "127.0.0.1:3340", "verify_client_url": "https://verify.example/check" },
+                { "type": "resolved", "tag": "res1", "listen": "127.0.0.1:5353" }
+            ],
+            "certificate_providers": [
+                { "type": "acme", "tag": "le", "domain": ["example.com"] },
+                { "type": "origin_ca", "tag": "cf", "certificate": ["CERT"], "key": ["KEY"] }
+            ]
+        }"#;
+        let cfg = Config::from_json_str(raw).unwrap();
+        assert!(cfg.validate_detailed().is_ok());
+        let serialized = cfg.to_json_string().unwrap();
+        let reparsed = Config::from_json_str(&serialized).unwrap();
+        assert_eq!(reparsed.http_clients.len(), 1);
+        assert_eq!(reparsed.services.len(), 3);
+        assert_eq!(reparsed.certificate_providers.len(), 2);
+
+        // Duplicate service tag rejected
+        let dup_svc = Config::from_json_str(
+            r#"{
+                "services": [
+                    { "type": "oomkiller", "tag": "s1" },
+                    { "type": "resolved", "tag": "s1", "listen": "127.0.0.1:5353" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(dup_svc.validate_detailed().is_err());
+
+        // Unknown service type rejected fail-closed
+        assert!(Config::from_json_str(r#"{ "services": [{ "type": "bogus_svc" }] }"#).is_err());
+
+        // OriginCa with cert but no key rejected fail-closed
+        let missing_key = Config::from_json_str(
+            r#"{
+                "certificate_providers": [
+                    { "type": "origin_ca", "tag": "cf", "certificate": ["CERT"] }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(missing_key.validate_detailed().is_err());
     }
 }

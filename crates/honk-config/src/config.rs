@@ -1982,7 +1982,7 @@ impl Config {
                     source,
                     SettingPath::new("services").index(index + 1).field("tag"),
                     "duplicate-tag",
-                    &format!("duplicate service tag '{tag}'"),
+                    "duplicate service tag",
                 ));
             }
             match svc {
@@ -1994,7 +1994,7 @@ impl Config {
                                 .index(index + 1)
                                 .field("listen"),
                             "invalid-config-value",
-                            &format!("service '{tag}': invalid listen address '{listen}'"),
+                            "service listen must be a valid ip:port socket address",
                         ));
                     }
                 }
@@ -2009,7 +2009,7 @@ impl Config {
                                 .index(index + 1)
                                 .field("listen"),
                             "invalid-config-value",
-                            &format!("resolved service '{tag}': invalid listen address '{addr}'"),
+                            "resolved service listen must be a valid ip:port socket address",
                         ));
                     }
                 }
@@ -2025,7 +2025,7 @@ impl Config {
                                 .index(index + 1)
                                 .field("listen"),
                             "invalid-config-value",
-                            &format!("derp service '{tag}': invalid listen address '{listen}'"),
+                            "derp service listen must be a valid ip:port socket address",
                         ));
                     }
                     if let Some(raw_url) = verify_client_url.as_deref()
@@ -2040,9 +2040,7 @@ impl Config {
                                     .index(index + 1)
                                     .field("verify_client_url"),
                                 "invalid-config-value",
-                                &format!(
-                                    "derp service '{tag}': verify_client_url must be a valid http/https URL"
-                                ),
+                                "derp service verify_client_url must be a valid http/https URL",
                             ));
                         }
                     }
@@ -2070,7 +2068,7 @@ impl Config {
                         .index(index + 1)
                         .field("tag"),
                     "duplicate-tag",
-                    &format!("duplicate certificate_provider tag '{tag}'"),
+                    "duplicate certificate_provider tag",
                 ));
             }
             match cp {
@@ -2094,9 +2092,7 @@ impl Config {
                                 .index(index + 1)
                                 .field("key"),
                             "invalid-config-value",
-                            &format!(
-                                "certificate_provider '{tag}': key or key_path is required when certificate is set"
-                            ),
+                            "certificate_provider requires key or key_path when certificate is set",
                         ));
                     }
                 }
@@ -2117,9 +2113,7 @@ impl Config {
                                 .index(index + 1)
                                 .field("domain"),
                             "invalid-config-value",
-                            &format!(
-                                "acme certificate_provider '{tag}': domain or certificate_path+key_path is required"
-                            ),
+                            "acme certificate_provider requires domain or certificate_path+key_path",
                         ));
                     }
                 }

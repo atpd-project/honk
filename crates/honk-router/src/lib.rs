@@ -137,7 +137,7 @@ impl Default for ConnectionInfo {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct PredicateInput<'a> {
     pub domain: Option<&'a str>,
     pub dst_ip: Option<IpAddr>,

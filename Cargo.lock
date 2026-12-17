@@ -1930,6 +1930,7 @@ dependencies = [
  "honk-endpoint",
  "honk-inbound",
  "honk-mcp",
+ "honk-netstack",
  "honk-nfqueue",
  "honk-outbound",
  "honk-platform",

@@ -10,10 +10,10 @@ use super::{RecordBoundary, ResponseError, Section, read_u16, visit_layout};
 use crate::dns::query::{IngressProfile, QueryContext, parse_name_into};
 
 #[cfg(any(feature = "native-api", test))]
-pub(crate) const MAX_JSON_BYTES: usize = 262_144;
+pub const MAX_JSON_BYTES: usize = 262_144;
 
 #[derive(Debug, Error)]
-pub(crate) enum ProjectionError {
+pub enum ProjectionError {
     #[error("invalid DNS wire message")]
     Invalid,
     #[error("DNS projection exceeds its byte budget")]
@@ -27,7 +27,7 @@ impl From<ResponseError> for ProjectionError {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct DnsQuestion {
+pub struct DnsQuestion {
     pub name: String,
     #[serde(rename = "type")]
     pub rtype: String,
@@ -35,7 +35,7 @@ pub(crate) struct DnsQuestion {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct DnsAnswer {
+pub struct DnsAnswer {
     pub name: String,
     #[serde(rename = "type")]
     pub rtype: String,
@@ -44,20 +44,14 @@ pub(crate) struct DnsAnswer {
     pub data: String,
 }
 
-pub(crate) fn context(
-    query: &[u8],
-    ingress: IngressProfile,
-) -> Result<QueryContext, ProjectionError> {
+pub fn context(query: &[u8], ingress: IngressProfile) -> Result<QueryContext, ProjectionError> {
     if query.len() > usize::from(u16::MAX) || query.get(4..6) != Some(&[0, 1]) {
         return Err(ProjectionError::Invalid);
     }
     QueryContext::parse_with_profile(query, ingress).map_err(|_| ProjectionError::Invalid)
 }
 
-pub(crate) fn question(
-    query: &[u8],
-    ingress: IngressProfile,
-) -> Result<DnsQuestion, ProjectionError> {
+pub fn question(query: &[u8], ingress: IngressProfile) -> Result<DnsQuestion, ProjectionError> {
     let query = context(query, ingress)?;
     let mut name = String::new();
     write_name(
@@ -72,7 +66,7 @@ pub(crate) fn question(
     })
 }
 
-pub(crate) fn project(
+pub fn project(
     query: &[u8],
     response: &[u8],
     ingress: IngressProfile,
@@ -111,7 +105,7 @@ pub(crate) fn project(
     Ok(answers)
 }
 
-pub(crate) fn measure(
+pub fn measure(
     query: &QueryContext,
     response: &[u8],
     budget: usize,
@@ -317,7 +311,7 @@ fn write_data(
     Ok(())
 }
 
-pub(crate) fn status(response: &[u8]) -> String {
+pub fn status(response: &[u8]) -> String {
     if response.len() > usize::from(u16::MAX)
         || response
             .get(4..6)
@@ -382,7 +376,7 @@ const RECORD_TYPES: &[(u16, &str)] = &[
     (257, "CAA"),
 ];
 
-pub(crate) fn record_type(value: u16) -> String {
+pub fn record_type(value: u16) -> String {
     RECORD_TYPES
         .iter()
         .find(|(code, _)| *code == value)
@@ -390,7 +384,7 @@ pub(crate) fn record_type(value: u16) -> String {
 }
 
 #[cfg(feature = "native-api")]
-pub(crate) fn parse_type(value: &str) -> Option<u16> {
+pub fn parse_type(value: &str) -> Option<u16> {
     RECORD_TYPES
         .iter()
         .find(|(_, name)| *name == value)

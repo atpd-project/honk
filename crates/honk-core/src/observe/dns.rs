@@ -9,32 +9,32 @@ use std::{
 use super::flows::{FlowStore, record::StepData};
 use crate::dns::{outcome::DnsOutcome, query::IngressProfile};
 
-pub(crate) mod history;
+pub mod history;
 
 use history::DnsHistory;
 
-pub(crate) struct DnsRecorder {
+pub struct DnsRecorder {
     flows: Weak<FlowStore>,
     history: DnsHistory,
 }
 
 impl DnsRecorder {
-    pub(crate) fn new(instance: String, flows: Weak<FlowStore>, recording: bool) -> Self {
+    pub fn new(instance: String, flows: Weak<FlowStore>, recording: bool) -> Self {
         Self {
             flows,
             history: DnsHistory::new(instance, recording),
         }
     }
 
-    pub(crate) fn instance(&self) -> &str {
+    pub fn instance(&self) -> &str {
         self.history.instance()
     }
 
-    pub(crate) fn history(&self) -> &DnsHistory {
+    pub fn history(&self) -> &DnsHistory {
         &self.history
     }
 
-    pub(crate) fn record_flow(
+    pub fn record_flow(
         &self,
         context: honk_outbound::runtime::flow_observation::FlowContext,
         data: StepData,
@@ -49,28 +49,28 @@ impl DnsRecorder {
         })
     }
 
-    pub(crate) fn recording(&self) -> bool {
+    pub fn recording(&self) -> bool {
         self.history.recording()
     }
 }
 
 /// The recorder a DNS service reports to, attached after the service is built.
 #[derive(Clone, Default)]
-pub(crate) struct DnsObserver(Arc<parking_lot::RwLock<Weak<DnsRecorder>>>);
+pub struct DnsObserver(Arc<parking_lot::RwLock<Weak<DnsRecorder>>>);
 
 impl DnsObserver {
-    pub(crate) fn attach(&self, recorder: Weak<DnsRecorder>) {
+    pub fn attach(&self, recorder: Weak<DnsRecorder>) {
         *self.0.write() = recorder;
     }
 
-    pub(crate) fn recording(&self) -> bool {
+    pub fn recording(&self) -> bool {
         self.0
             .read()
             .upgrade()
             .is_some_and(|recorder| recorder.recording())
     }
 
-    pub(crate) fn observe_client(
+    pub fn observe_client(
         &self,
         query: &[u8],
         ingress: IngressProfile,
@@ -88,7 +88,7 @@ impl DnsObserver {
     }
 
     /// Captures the recorder for one operation, only inside an observed flow.
-    pub(crate) fn operation(&self) -> DnsOperation {
+    pub fn operation(&self) -> DnsOperation {
         DnsOperation(
             if honk_outbound::runtime::flow_observation::current().is_some() {
                 self.0.read().clone()
@@ -99,10 +99,10 @@ impl DnsObserver {
     }
 }
 
-pub(crate) struct DnsOperation(Weak<DnsRecorder>);
+pub struct DnsOperation(Weak<DnsRecorder>);
 
 impl DnsOperation {
-    pub(crate) fn scope<F: Future>(&self, operation: F) -> impl Future<Output = F::Output> {
+    pub fn scope<F: Future>(&self, operation: F) -> impl Future<Output = F::Output> {
         super::flows::dns::scope_api(self.0.clone(), operation)
     }
 }

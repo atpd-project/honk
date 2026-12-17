@@ -19,23 +19,23 @@ use super::{Events, MAX_SAFE_UINT, timestamp};
 
 pub(crate) mod dns;
 pub(crate) mod kernel;
-pub(crate) mod producer;
-pub(crate) mod record;
+pub mod producer;
+pub mod record;
 use honk_outbound::runtime::flow_observation::{GapReason, TransportStatus};
 use record::{Input, InputValues, SnapshotRow, Step, StepData, Summary};
 
 use super::vocab::{ConnectionState, DomainSource, Network, Plane, RuleSource};
 
-pub(crate) const MAX_RECORDS: usize = 1024;
-pub(crate) const MAX_STEPS: usize = 64;
-pub(crate) const MAX_RULE_VALUES: usize = 256;
+pub const MAX_RECORDS: usize = 1024;
+pub const MAX_STEPS: usize = 64;
+pub const MAX_RULE_VALUES: usize = 256;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Listings keep this much of the budget for their snapshots, so a ring that
 /// has grown to its own limit still leaves room to page through it.
 const SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SNAPSHOTS: usize = 8;
-pub(crate) const TERMINAL_TTL: Duration = Duration::from_secs(300);
-pub(crate) const SNAPSHOT_TTL: Duration = Duration::from_secs(30);
+pub const TERMINAL_TTL: Duration = Duration::from_secs(300);
+pub const SNAPSHOT_TTL: Duration = Duration::from_secs(30);
 /// Records leave the ring one at a time as flows end, newer ones need the room
 /// or a revision runs out, so a `flow.gap` per departure would shadow every
 /// flow under load. Departures are reported at most once per interval, with
@@ -46,7 +46,7 @@ const MAX_STEP_BYTES: usize = 64 * 1024;
 // Kernel dictionaries and snapshots share the recorder's fixed userspace budget.
 const OWNER_BYTES: usize = 256 * 1024 + kernel::MAX_RETAINED_BYTES;
 
-pub(crate) struct FlowStore {
+pub struct FlowStore {
     instance_id: String,
     events: Arc<dyn Events>,
     recording: AtomicBool,
@@ -101,7 +101,7 @@ impl Missing {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Filters {
+pub struct Filters {
     network: String,
     state: String,
     connection_id: Option<String>,
@@ -119,21 +119,21 @@ struct Snapshot {
     bytes: usize,
 }
 
-pub(crate) struct FlowGuard {
+pub struct FlowGuard {
     store: Weak<FlowStore>,
     id: String,
     replied: AtomicBool,
     sent: AtomicBool,
 }
 
-pub(crate) struct ConnectionEvidence {
-    pub(crate) chain: Vec<String>,
-    pub(crate) chain_source: &'static str,
-    pub(crate) rule_id: Option<String>,
-    pub(crate) rule_expression: Option<String>,
-    pub(crate) rule_source: RuleSource,
-    pub(crate) domain_source: Option<DomainSource>,
-    pub(crate) started_at: String,
+pub struct ConnectionEvidence {
+    pub chain: Vec<String>,
+    pub chain_source: &'static str,
+    pub rule_id: Option<String>,
+    pub rule_expression: Option<String>,
+    pub rule_source: RuleSource,
+    pub domain_source: Option<DomainSource>,
+    pub started_at: String,
 }
 
 impl Store {

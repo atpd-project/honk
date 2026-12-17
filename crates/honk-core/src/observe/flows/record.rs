@@ -87,7 +87,7 @@ impl Summary {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Input {
+pub struct Input {
     pub src: SocketAddr,
     pub dst: SocketAddr,
     pub domain: Option<String>,
@@ -113,14 +113,14 @@ impl Input {
 }
 
 #[derive(Clone, Serialize)]
-pub(crate) struct InputValues {
+pub struct InputValues {
     #[serde(flatten)]
     pub input: Input,
     pub pname: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct RouteInput {
+pub struct RouteInput {
     pub network: &'static str,
     pub src_ip: IpAddr,
     pub src_port: u16,
@@ -171,28 +171,28 @@ impl From<&crate::routing::ConnectionInfo> for RouteInput {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct DnsRequestInput {
-    pub(crate) name: String,
-    pub(crate) qtype: String,
-    pub(crate) source_ip: Option<IpAddr>,
-    pub(crate) original_dst: Option<SocketAddr>,
+pub struct DnsRequestInput {
+    pub name: String,
+    pub qtype: String,
+    pub source_ip: Option<IpAddr>,
+    pub original_dst: Option<SocketAddr>,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct DnsResponseInput {
-    pub(crate) name: String,
-    pub(crate) qtype: String,
-    pub(crate) answer_ips: Vec<IpAddr>,
-    pub(crate) from_upstream: String,
+pub struct DnsResponseInput {
+    pub name: String,
+    pub qtype: String,
+    pub answer_ips: Vec<IpAddr>,
+    pub from_upstream: String,
 }
 
 impl DnsRequestInput {
-    pub(crate) fn heap_bytes(&self) -> usize {
+    pub fn heap_bytes(&self) -> usize {
         self.name.capacity() + self.qtype.capacity()
     }
 }
 impl DnsResponseInput {
-    pub(crate) fn heap_bytes(&self) -> usize {
+    pub fn heap_bytes(&self) -> usize {
         self.name.capacity()
             + self.qtype.capacity()
             + self.from_upstream.capacity()
@@ -202,7 +202,7 @@ impl DnsResponseInput {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub(crate) enum EvaluationInput {
+pub enum EvaluationInput {
     Traffic(RouteInput),
     DnsRequest(DnsRequestInput),
     DnsResponse(DnsResponseInput),
@@ -219,7 +219,7 @@ impl EvaluationInput {
 }
 
 #[derive(Clone, Serialize)]
-pub(crate) struct Selection {
+pub struct Selection {
     pub group_id: String,
     pub member_id: Option<String>,
     pub member_name: Option<String>,
@@ -233,7 +233,7 @@ pub(crate) struct Selection {
 }
 
 #[derive(Clone, Serialize)]
-pub(crate) struct SelectionDecision {
+pub struct SelectionDecision {
     pub previous_member_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_leaf_node_id: Option<String>,
@@ -243,7 +243,7 @@ pub(crate) struct SelectionDecision {
 }
 
 #[derive(Clone, Serialize)]
-pub(crate) struct SelectionCandidate {
+pub struct SelectionCandidate {
     pub member_id: String,
     pub member_name: Option<String>,
     pub leaf_node_id: Option<String>,
@@ -281,7 +281,7 @@ impl Selection {
 }
 
 #[derive(Clone, Serialize)]
-pub(crate) struct OutboundAttempt {
+pub struct OutboundAttempt {
     pub parent_attempt_id: Option<String>,
     pub kind: &'static str,
     pub evaluation_id: Option<String>,
@@ -324,7 +324,7 @@ impl OutboundAttempt {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum FlowError {
+pub enum FlowError {
     PolicyBlock,
     DialFailed,
     DialTimeout,
@@ -337,7 +337,7 @@ pub(crate) enum FlowError {
 
 #[derive(Serialize)]
 #[serde(tag = "stage", content = "data", rename_all = "snake_case")]
-pub(crate) enum StepData {
+pub enum StepData {
     Input {
         values: InputValues,
         source: &'static str,

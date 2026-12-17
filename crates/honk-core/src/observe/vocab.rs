@@ -4,14 +4,14 @@
 use honk_outbound::wire_enum;
 
 wire_enum! {
-    pub(crate) enum Network {
+    pub enum Network {
         Tcp => "tcp",
         Udp => "udp",
     }
 }
 
 wire_enum! {
-    pub(crate) enum ConnectionState {
+    pub enum ConnectionState {
         Observed => "observed",
         Routing => "routing",
         Dialing => "dialing",
@@ -24,7 +24,7 @@ wire_enum! {
 }
 
 impl ConnectionState {
-    pub(crate) const ALL: [Self; 8] = [
+    pub const ALL: [Self; 8] = [
         Self::Observed,
         Self::Routing,
         Self::Dialing,
@@ -35,13 +35,13 @@ impl ConnectionState {
         Self::Unknown,
     ];
 
-    pub(crate) const fn is_terminal(self) -> bool {
+    pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Closed | Self::Blocked | Self::Failed)
     }
 }
 
 wire_enum! {
-    pub(crate) enum ConnectionMilestone {
+    pub enum ConnectionMilestone {
         Unknown => "unknown",
         TransportReady => "transport_ready",
         TargetRequestSent => "target_request_sent",
@@ -63,14 +63,14 @@ impl From<honk_outbound::runtime::flow_observation::Milestone> for ConnectionMil
 }
 
 wire_enum! {
-    pub(crate) enum Plane {
+    pub enum Plane {
         Kernel => "kernel",
         Userspace => "userspace",
     }
 }
 
 wire_enum! {
-    pub(crate) enum DomainSource {
+    pub enum DomainSource {
         TlsSni => "tls_sni",
         HttpHost => "http_host",
         QuicSni => "quic_sni",
@@ -80,7 +80,7 @@ wire_enum! {
 
 wire_enum! {
     /// Where the routing decision behind an attempt came from.
-    pub(crate) enum RoutingSource {
+    pub enum RoutingSource {
         Kernel => "kernel",
         Evaluation => "evaluation",
         Forced => "forced",
@@ -91,7 +91,7 @@ wire_enum! {
 
 wire_enum! {
     /// The summary's rule provenance: a kernel decision or recomputed userspace evidence.
-    pub(crate) enum RuleSource {
+    pub enum RuleSource {
         Kernel => "kernel",
         Recomputed => "recomputed",
         Unknown => "unknown",

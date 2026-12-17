@@ -18,7 +18,7 @@ use crate::observe::vocab::{
 };
 
 impl FlowGuard {
-    pub(crate) fn observer(
+    pub fn observer(
         self: &Arc<Self>,
         generation: u64,
         attempt_id: Option<Uuid>,
@@ -199,7 +199,7 @@ impl FlowGuard {
         }
     }
 
-    pub(crate) fn observe_selection(&self, generation: u64, selections: Vec<Selection>) {
+    pub fn observe_selection(&self, generation: u64, selections: Vec<Selection>) {
         if selections.is_empty() {
             return;
         }
@@ -220,7 +220,7 @@ impl FlowGuard {
         }
     }
 
-    pub(crate) fn accepted_send(&self) {
+    pub fn accepted_send(&self) {
         if self.sent.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -243,16 +243,16 @@ impl FlowGuard {
 }
 
 impl FlowGuard {
-    pub(crate) fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         &self.id
     }
 
     /// Returns true only for the first observed reply; callers need not record every packet.
-    pub(crate) fn first_reply(&self) -> bool {
+    pub fn first_reply(&self) -> bool {
         !self.replied.swap(true, Ordering::Relaxed)
     }
 
-    pub(crate) fn step(&self, generation: Option<u64>, mut data: StepData) {
+    pub fn step(&self, generation: Option<u64>, mut data: StepData) {
         let Some(store) = self.store.upgrade() else {
             return;
         };
@@ -266,7 +266,7 @@ impl FlowGuard {
         store.record_step(&self.id, generation, data);
     }
 
-    pub(crate) fn datapath(
+    pub fn datapath(
         &self,
         plane: crate::observe::vocab::Plane,
         action: &'static str,
@@ -284,17 +284,17 @@ impl FlowGuard {
         );
     }
 
-    pub(crate) fn mark_gap(&self, reason: GapReason) {
+    pub fn mark_gap(&self, reason: GapReason) {
         if let Some(store) = self.store.upgrade() {
             store.mark_gap(&self.id, reason);
         }
     }
 
-    pub(crate) fn mark_overflow(&self) {
+    pub fn mark_overflow(&self) {
         self.mark_gap(GapReason::BufferOverflow);
     }
 
-    pub(crate) fn select_attempt(&self, attempt: &str) {
+    pub fn select_attempt(&self, attempt: &str) {
         if let Some(store) = self.store.upgrade() {
             store.mutate(&self.id, |record| {
                 if !safe_text(attempt) {
@@ -310,7 +310,7 @@ impl FlowGuard {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn update_input(
+    pub fn update_input(
         &self,
         domain: Option<&str>,
         source: Option<DomainSource>,
@@ -374,7 +374,7 @@ impl FlowGuard {
         });
     }
 
-    pub(crate) fn routed(
+    pub fn routed(
         &self,
         outbound: &str,
         rule_id: Option<&str>,
@@ -441,7 +441,7 @@ impl FlowGuard {
         });
     }
 
-    pub(crate) fn selected(&self, chain: Vec<String>) {
+    pub fn selected(&self, chain: Vec<String>) {
         let Some(store) = self.store.upgrade() else {
             return;
         };
@@ -464,7 +464,7 @@ impl FlowGuard {
         });
     }
 
-    pub(crate) fn attach_connection(&self, id: &str) {
+    pub fn attach_connection(&self, id: &str) {
         let Some(store) = self.store.upgrade() else {
             return;
         };
@@ -480,7 +480,7 @@ impl FlowGuard {
         });
     }
 
-    pub(crate) fn transition(
+    pub fn transition(
         &self,
         state: ConnectionState,
         reason: &'static str,
@@ -524,7 +524,7 @@ impl FlowGuard {
     }
 
     /// Only a terminal state survives; anything else ends the flow as unknown.
-    pub(crate) fn finish(&self, state: ConnectionState, reason: &'static str) {
+    pub fn finish(&self, state: ConnectionState, reason: &'static str) {
         let state = if state.is_terminal() {
             state
         } else {
@@ -545,7 +545,7 @@ impl Drop for FlowGuard {
     }
 }
 
-pub(crate) fn bounded(value: &str) -> String {
+pub fn bounded(value: &str) -> String {
     if value.len() > MAX_TEXT
         && let Some(observer) = flow_observation::current()
     {
@@ -558,7 +558,7 @@ pub(crate) fn bounded(value: &str) -> String {
     value[..end].to_owned()
 }
 
-pub(crate) fn ip_family(version: honk_outbound::alive::IpVersion) -> &'static str {
+pub fn ip_family(version: honk_outbound::alive::IpVersion) -> &'static str {
     match version {
         honk_outbound::alive::IpVersion::V4 => "ipv4",
         honk_outbound::alive::IpVersion::V6 => "ipv6",
@@ -567,7 +567,7 @@ pub(crate) fn ip_family(version: honk_outbound::alive::IpVersion) -> &'static st
 
 /// The latest captured decision of `group_id` that could have led to
 /// `member_id`, preferring one that was applied.
-pub(crate) fn captured_selection<'a>(
+pub fn captured_selection<'a>(
     decisions: &'a [super::record::Selection],
     group_id: &str,
     family: Option<&'static str>,
@@ -586,7 +586,7 @@ pub(crate) fn captured_selection<'a>(
         .or_else(|| decisions.iter().rev().find(compatible))
 }
 
-pub(crate) fn map_selection_observation(
+pub fn map_selection_observation(
     observation: &honk_outbound::group::observation::SelectionObservation,
     catalog: &crate::observe::catalog::CatalogIdentity,
     observer: &FlowObserver,

@@ -8,7 +8,7 @@ use crate::routing::{
 };
 
 /// `None` identifies an evaluated fallback, never unknown kernel provenance.
-pub(crate) fn rule_id(instance: &str, generation: u64, compiled_id: Option<u32>) -> String {
+pub fn rule_id(instance: &str, generation: u64, compiled_id: Option<u32>) -> String {
     match compiled_id {
         Some(id) => format!("{instance}:{generation}:rule:{id}"),
         None => format!("{instance}:{generation}:fallback"),
@@ -16,29 +16,29 @@ pub(crate) fn rule_id(instance: &str, generation: u64, compiled_id: Option<u32>)
 }
 
 /// The fallback's display text when its source text is not retained, as DNS renders its own.
-pub(crate) fn fallback_expression(router: &Router) -> String {
+pub fn fallback_expression(router: &Router) -> String {
     format!("fallback: {}", router.fallback().outbound)
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct RuleCondition {
-    pub(crate) id: String,
-    pub(crate) expression: String,
-    pub(crate) result: &'static str,
-    pub(crate) missing_inputs: Vec<&'static str>,
+pub struct RuleCondition {
+    pub id: String,
+    pub expression: String,
+    pub result: &'static str,
+    pub missing_inputs: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct RuleEvaluation {
-    pub(crate) rule_id: String,
-    pub(crate) expression: String,
-    pub(crate) result: &'static str,
-    pub(crate) missing_inputs: Vec<&'static str>,
-    pub(crate) conditions: Vec<RuleCondition>,
+pub struct RuleEvaluation {
+    pub rule_id: String,
+    pub expression: String,
+    pub result: &'static str,
+    pub missing_inputs: Vec<&'static str>,
+    pub conditions: Vec<RuleCondition>,
 }
 
 impl RuleEvaluation {
-    pub(crate) fn heap_bytes(&self) -> usize {
+    pub fn heap_bytes(&self) -> usize {
         self.rule_id.capacity()
             + self.expression.capacity()
             + self.missing_inputs.capacity() * size_of::<&str>()
@@ -55,7 +55,7 @@ impl RuleEvaluation {
     }
 }
 
-pub(crate) fn observed_rule_evaluations(
+pub fn observed_rule_evaluations(
     instance: &str,
     generation: u64,
     router: &Router,
@@ -68,7 +68,7 @@ pub(crate) fn observed_rule_evaluations(
         .collect()
 }
 
-pub(crate) fn rule_evaluation(
+pub fn rule_evaluation(
     instance: &str,
     generation: u64,
     router: &Router,

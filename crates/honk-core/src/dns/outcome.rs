@@ -73,7 +73,7 @@ pub(crate) enum RouteSource {
 #[derive(Debug, Clone, Default)]
 #[cfg(feature = "native-api")]
 #[cfg_attr(feature = "native-api", derive(serde::Serialize))]
-pub(crate) struct RequestRoute {
+pub struct RequestRoute {
     pub(crate) source: RouteSource,
     pub(crate) rule: Option<String>,
 }

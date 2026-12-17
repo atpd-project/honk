@@ -11,17 +11,17 @@ use parking_lot::RwLock;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub(crate) struct CatalogIdentity {
-    pub(crate) revision: String,
-    pub(crate) groups: HashMap<String, String>,
+pub struct CatalogIdentity {
+    pub revision: String,
+    pub groups: HashMap<String, String>,
 }
 
-pub(crate) struct Catalog {
+pub struct Catalog {
     identity: RwLock<Arc<CatalogIdentity>>,
 }
 
 impl Catalog {
-    pub(crate) fn new(config: &Config) -> Self {
+    pub fn new(config: &Config) -> Self {
         let catalog = Self {
             identity: RwLock::new(Arc::new(CatalogIdentity {
                 revision: String::new(),
@@ -32,17 +32,17 @@ impl Catalog {
         catalog
     }
 
-    pub(crate) fn install(&self, config: &Config) {
+    pub fn install(&self, config: &Config) {
         let mut identity = self.identity.write();
         *identity = Self::prepare_identity(config, &identity);
     }
 
-    pub(crate) fn prepare(&self, config: &Config) -> Arc<CatalogIdentity> {
+    pub fn prepare(&self, config: &Config) -> Arc<CatalogIdentity> {
         Self::prepare_identity(config, &self.identity.read())
     }
 
     /// The configuration publisher installs the same identity bound to its DNS runtime.
-    pub(crate) fn install_prepared(&self, identity: Arc<CatalogIdentity>) {
+    pub fn install_prepared(&self, identity: Arc<CatalogIdentity>) {
         *self.identity.write() = identity;
     }
 
@@ -66,21 +66,21 @@ impl Catalog {
         Arc::new(CatalogIdentity { revision, groups })
     }
 
-    pub(crate) fn snapshot(&self) -> Arc<CatalogIdentity> {
+    pub fn snapshot(&self) -> Arc<CatalogIdentity> {
         self.identity.read().clone()
     }
 }
 
 /// The URL a group's health check probes; later comma entries are literal
 /// fallback addresses, not part of the URL.
-pub(crate) fn check_url(group: &Group) -> Option<String> {
+pub fn check_url(group: &Group) -> Option<String> {
     honk_config::check::decode_health_http_target(group.check_url.as_deref()?)
         .ok()
         .map(|target| probed_url(&target))
 }
 
 /// A single check URL in the form GET reports and PATCH writes.
-pub(crate) fn normalized_check_url(value: &str) -> Option<String> {
+pub fn normalized_check_url(value: &str) -> Option<String> {
     honk_config::check::decode_http_check_target(value, false)
         .ok()
         .map(|target| probed_url(&target))
@@ -97,20 +97,20 @@ fn probed_url(target: &honk_config::check::HttpCheckTarget) -> String {
 
 /// Only URLTest switches on latency; other policies have no tolerance to report,
 /// and a URLTest group that sets none inherits `global.check_tolerance`.
-pub(crate) fn tolerance(group: &Group) -> Option<u64> {
+pub fn tolerance(group: &Group) -> Option<u64> {
     (group.policy == honk_config::group::GroupPolicy::URLTest && group.own.tolerance)
         .then_some(group.tolerance)
 }
 
 /// Null when the group leaves it to the default.
-pub(crate) fn interrupt_connections(group: &Group) -> Option<bool> {
+pub fn interrupt_connections(group: &Group) -> Option<bool> {
     group
         .own
         .interrupt_connections
         .then_some(group.interrupt_connections)
 }
 
-pub(crate) fn revision_for(config: &Config) -> String {
+pub fn revision_for(config: &Config) -> String {
     config_revision(config, &GroupManager::effective_groups(&config.groups))
 }
 
@@ -155,7 +155,7 @@ fn config_revision(config: &Config, groups: &HashMap<String, Group>) -> String {
     crate::configuration::digest(&serde_json::to_vec(&canonical).expect("catalog values serialize"))
 }
 
-pub(crate) fn member_id(member: GroupMember<'_>, identity: &CatalogIdentity) -> Option<String> {
+pub fn member_id(member: GroupMember<'_>, identity: &CatalogIdentity) -> Option<String> {
     match member {
         GroupMember::Node(node) => Some(node.id.to_string()),
         GroupMember::Group(group) => identity.groups.get(&group.name).cloned(),
@@ -163,7 +163,7 @@ pub(crate) fn member_id(member: GroupMember<'_>, identity: &CatalogIdentity) -> 
 }
 
 /// A group's current `{tcp, udp}` selections, `null` where none is formed.
-pub(crate) fn runtime_selection(
+pub fn runtime_selection(
     manager: &GroupManager,
     identity: &CatalogIdentity,
     group_name: &str,
@@ -177,7 +177,7 @@ pub(crate) fn runtime_selection(
     json!({ "tcp": tcp, "udp": udp })
 }
 
-pub(crate) fn selection(
+pub fn selection(
     manager: &GroupManager,
     group: &Group,
     network: SelectionNetwork,

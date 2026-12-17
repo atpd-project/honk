@@ -31,7 +31,11 @@ impl Device for TunDevice {
         if lens.is_empty() || stride == 0 {
             return Poll::Ready(Ok(0));
         }
-        let Some(first_slot) = buf.get_mut(..stride) else {
+        let mut slots = buf.chunks_exact_mut(stride);
+        let Some(first_slot) = slots.next() else {
+            return Poll::Ready(Ok(0));
+        };
+        let Some((first_len, rest_lens)) = lens.split_first_mut() else {
             return Poll::Ready(Ok(0));
         };
         let budget = ready!(tokio::task::coop::poll_proceed(cx));
@@ -39,15 +43,12 @@ impl Device for TunDevice {
             Ok(n) => n,
             Err(err) => return Poll::Ready(Err(err)),
         };
-        lens[0] = first;
+        *first_len = first;
         let mut count = 1usize;
-        let max_slots = lens.len().min(buf.len() / stride);
-        while count < max_slots {
-            let start = count * stride;
-            let slot = &mut buf[start..start + stride];
+        for (slot, out_len) in slots.zip(rest_lens.iter_mut()) {
             match self.inner.try_recv(slot) {
                 Ok(n) => {
-                    lens[count] = n;
+                    *out_len = n;
                     count += 1;
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,

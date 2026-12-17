@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aes_gcm::Aes128Gcm;
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::aes::cipher::BlockCipherDecrypt;
-use chacha20poly1305::ChaCha20Poly1305;
+use boring::aead::{AeadCtx, Algorithm as BoringAeadAlgorithm};
 use honk_config::inbound::InboundConfig;
 use md5::Md5;
 use sha2::{Digest as _, Sha256};
@@ -181,26 +181,37 @@ impl ShakeMask {
 }
 
 enum BodyCipher {
-    Aes128Gcm(Box<Aes128Gcm>, [u8; 16], u16),
-    ChaCha20Poly1305(Box<ChaCha20Poly1305>, [u8; 16], u16),
+    Encrypted {
+        ctx: AeadCtx,
+        iv: [u8; 16],
+        count: u16,
+    },
     None,
 }
 
 impl BodyCipher {
     fn new(security: u8, key: &[u8; 16], iv: &[u8; 16]) -> io::Result<Self> {
         match security {
-            SEC_AES_128_GCM => Ok(Self::Aes128Gcm(
-                Box::new(Aes128Gcm::new_from_slice(key).expect("aes128 key")),
-                *iv,
-                0,
-            )),
+            SEC_AES_128_GCM => {
+                let ctx = AeadCtx::new_default_tag(&BoringAeadAlgorithm::aes_128_gcm(), key)
+                    .map_err(|e| io::Error::other(format!("VMess AES-GCM init failed: {e}")))?;
+                Ok(Self::Encrypted {
+                    ctx,
+                    iv: *iv,
+                    count: 0,
+                })
+            }
             SEC_CHACHA20_POLY1305 => {
                 let k = chacha20_key_from_16(key);
-                Ok(Self::ChaCha20Poly1305(
-                    Box::new(ChaCha20Poly1305::new_from_slice(&k).expect("chacha20 key")),
-                    *iv,
-                    0,
-                ))
+                let ctx = AeadCtx::new_default_tag(&BoringAeadAlgorithm::chacha20_poly1305(), &k)
+                    .map_err(|e| {
+                    io::Error::other(format!("VMess ChaCha20 init failed: {e}"))
+                })?;
+                Ok(Self::Encrypted {
+                    ctx,
+                    iv: *iv,
+                    count: 0,
+                })
             }
             SEC_NONE => Ok(Self::None),
             other => Err(io::Error::new(
@@ -213,58 +224,53 @@ impl BodyCipher {
     fn tag_len(&self) -> usize {
         match self {
             Self::None => 0,
-            Self::Aes128Gcm(..) | Self::ChaCha20Poly1305(..) => GCM_TAG_LEN,
+            Self::Encrypted { .. } => GCM_TAG_LEN,
         }
     }
 
     fn decrypt_in_place(&mut self, buf: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::None => Ok(()),
-            Self::Aes128Gcm(cipher, iv, count) => {
+            Self::Encrypted { ctx, iv, count } => {
+                if buf.len() < GCM_TAG_LEN {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "VMess chunk shorter than AEAD tag",
+                    ));
+                }
                 let mut nonce = [0u8; 12];
                 nonce[..2].copy_from_slice(&count.to_be_bytes());
                 nonce[2..12].copy_from_slice(&iv[2..12]);
                 *count = count.wrapping_add(1);
-                cipher
-                    .decrypt_in_place((&nonce).into(), b"", buf)
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, "VMess AES-GCM decrypt failed")
-                    })
-            }
-            Self::ChaCha20Poly1305(cipher, iv, count) => {
-                let mut nonce = [0u8; 12];
-                nonce[..2].copy_from_slice(&count.to_be_bytes());
-                nonce[2..12].copy_from_slice(&iv[2..12]);
-                *count = count.wrapping_add(1);
-                cipher
-                    .decrypt_in_place((&nonce).into(), b"", buf)
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, "VMess ChaCha20 decrypt failed")
-                    })
+                let payload_len = buf.len() - GCM_TAG_LEN;
+                let (body, tag) = buf.split_at_mut(payload_len);
+                ctx.open_in_place(&nonce, body, tag, b"").map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "VMess AEAD decrypt failed")
+                })?;
+                buf.truncate(payload_len);
+                Ok(())
             }
         }
     }
 
-    fn encrypt_in_place(&mut self, buf: &mut Vec<u8>) -> io::Result<()> {
+    fn seal_into(&mut self, plain: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         match self {
-            Self::None => Ok(()),
-            Self::Aes128Gcm(cipher, iv, count) => {
-                let mut nonce = [0u8; 12];
-                nonce[..2].copy_from_slice(&count.to_be_bytes());
-                nonce[2..12].copy_from_slice(&iv[2..12]);
-                *count = count.wrapping_add(1);
-                cipher
-                    .encrypt_in_place((&nonce).into(), b"", buf)
-                    .map_err(|_| io::Error::other("VMess AES-GCM encrypt failed"))
+            Self::None => {
+                out.extend_from_slice(plain);
+                Ok(())
             }
-            Self::ChaCha20Poly1305(cipher, iv, count) => {
+            Self::Encrypted { ctx, iv, count } => {
                 let mut nonce = [0u8; 12];
                 nonce[..2].copy_from_slice(&count.to_be_bytes());
                 nonce[2..12].copy_from_slice(&iv[2..12]);
                 *count = count.wrapping_add(1);
-                cipher
-                    .encrypt_in_place((&nonce).into(), b"", buf)
-                    .map_err(|_| io::Error::other("VMess ChaCha20 encrypt failed"))
+                let start = out.len();
+                out.extend_from_slice(plain);
+                let mut tag = [0u8; GCM_TAG_LEN];
+                ctx.seal_in_place(&nonce, &mut out[start..], &mut tag, b"")
+                    .map_err(|_| io::Error::other("VMess AEAD encrypt failed"))?;
+                out.extend_from_slice(&tag);
+                Ok(())
             }
         }
     }
@@ -533,15 +539,16 @@ pub async fn spawn(
     }))
 }
 
-async fn read_chunk<R: AsyncRead + Unpin>(
+async fn read_chunk_into<R: AsyncRead + Unpin>(
     reader: &mut R,
     cipher: &mut BodyCipher,
     mask: &mut Option<ShakeMask>,
-) -> io::Result<Option<Vec<u8>>> {
+    buf: &mut Vec<u8>,
+) -> io::Result<bool> {
     let mut len_bytes = [0u8; 2];
     match reader.read_exact(&mut len_bytes).await {
         Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
         Err(e) => return Err(e),
     }
     let raw_len = u16::from_be_bytes(len_bytes);
@@ -551,11 +558,11 @@ async fn read_chunk<R: AsyncRead + Unpin>(
     };
     if len == 0 || len == cipher.tag_len() {
         if len > 0 {
-            let mut tag = vec![0u8; len];
-            reader.read_exact(&mut tag).await?;
-            let _ = cipher.decrypt_in_place(&mut tag);
+            buf.resize(len, 0);
+            reader.read_exact(buf).await?;
+            let _ = cipher.decrypt_in_place(buf);
         }
-        return Ok(None);
+        return Ok(false);
     }
     if len < cipher.tag_len() {
         return Err(io::Error::new(
@@ -563,29 +570,25 @@ async fn read_chunk<R: AsyncRead + Unpin>(
             "VMess chunk shorter than AEAD tag",
         ));
     }
-    let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf).await?;
-    cipher.decrypt_in_place(&mut buf)?;
-    Ok(Some(buf))
+    buf.resize(len, 0);
+    reader.read_exact(buf).await?;
+    cipher.decrypt_in_place(buf)?;
+    Ok(true)
 }
 
-async fn write_chunk<W: AsyncWrite + Unpin>(
-    writer: &mut W,
+fn encode_chunk_into(
     cipher: &mut BodyCipher,
     mask: &mut Option<ShakeMask>,
     plain: &[u8],
+    out: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let mut buf = Vec::with_capacity(plain.len() + cipher.tag_len());
-    buf.extend_from_slice(plain);
-    cipher.encrypt_in_place(&mut buf)?;
-    let raw_len = buf.len() as u16;
+    let raw_len = (plain.len() + cipher.tag_len()) as u16;
     let encoded_len = match mask.as_mut() {
         Some(m) => raw_len ^ m.next_u16(),
         None => raw_len,
     };
-    writer.write_all(&encoded_len.to_be_bytes()).await?;
-    writer.write_all(&buf).await?;
-    Ok(())
+    out.extend_from_slice(&encoded_len.to_be_bytes());
+    cipher.seal_into(plain, out)
 }
 
 async fn handle_client<S>(
@@ -626,10 +629,12 @@ where
             client_w.write_all(&resp_hdr).await?;
             client_w.flush().await?;
 
+            let mut client_r = tokio::io::BufReader::with_capacity(64 * 1024, client_r);
             let (mut out_r, mut out_w) = tokio::io::split(outbound);
             let up = async move {
-                while let Some(chunk) =
-                    read_chunk(&mut client_r, &mut req_cipher, &mut req_mask).await?
+                let mut chunk = Vec::with_capacity(16 * 1024);
+                while read_chunk_into(&mut client_r, &mut req_cipher, &mut req_mask, &mut chunk)
+                    .await?
                 {
                     if !chunk.is_empty() {
                         out_w.write_all(&chunk).await?;
@@ -639,18 +644,24 @@ where
                 Ok::<_, io::Error>(())
             };
             let down = async move {
-                let mut buf = vec![0u8; MAX_CHUNK_PLAIN];
+                let mut plain_buf = vec![0u8; 64 * 1024];
+                let mut wire_buf = Vec::with_capacity(64 * 1024 + 256);
                 loop {
-                    let n = out_r.read(&mut buf).await?;
+                    let n = out_r.read(&mut plain_buf).await?;
                     if n == 0 {
+                        wire_buf.clear();
                         let _ =
-                            write_chunk(&mut client_w, &mut resp_cipher, &mut resp_mask, &[]).await;
+                            encode_chunk_into(&mut resp_cipher, &mut resp_mask, &[], &mut wire_buf);
+                        let _ = client_w.write_all(&wire_buf).await;
                         let _ = client_w.flush().await;
                         let _ = client_w.shutdown().await;
                         return Ok::<_, io::Error>(());
                     }
-                    write_chunk(&mut client_w, &mut resp_cipher, &mut resp_mask, &buf[..n]).await?;
-                    client_w.flush().await?;
+                    wire_buf.clear();
+                    for part in plain_buf[..n].chunks(MAX_CHUNK_PLAIN) {
+                        encode_chunk_into(&mut resp_cipher, &mut resp_mask, part, &mut wire_buf)?;
+                    }
+                    client_w.write_all(&wire_buf).await?;
                 }
             };
             let (r1, r2) = tokio::join!(up, down);
@@ -664,8 +675,9 @@ where
 
             let t_rx = Arc::clone(&transport);
             let up = async move {
-                while let Some(pkt) =
-                    read_chunk(&mut client_r, &mut req_cipher, &mut req_mask).await?
+                let mut pkt = Vec::with_capacity(16 * 1024);
+                while read_chunk_into(&mut client_r, &mut req_cipher, &mut req_mask, &mut pkt)
+                    .await?
                 {
                     if !pkt.is_empty() {
                         transport.send_packet(&pkt).await?;
@@ -675,9 +687,12 @@ where
             };
             let down = async move {
                 let mut buf = vec![0u8; MAX_CHUNK_PLAIN];
+                let mut wire_buf = Vec::with_capacity(MAX_CHUNK_PLAIN + 32);
                 loop {
                     let (n, _from) = t_rx.recv_packet(&mut buf).await?;
-                    write_chunk(&mut client_w, &mut resp_cipher, &mut resp_mask, &buf[..n]).await?;
+                    wire_buf.clear();
+                    encode_chunk_into(&mut resp_cipher, &mut resp_mask, &buf[..n], &mut wire_buf)?;
+                    client_w.write_all(&wire_buf).await?;
                     client_w.flush().await?;
                 }
             };
@@ -834,12 +849,10 @@ mod tests {
 
             let mut c_up = BodyCipher::new(security, &req_key, &req_iv).unwrap();
             let mut c_up_mask = masking.then(|| ShakeMask::new(&req_iv));
-            write_chunk(&mut client, &mut c_up, &mut c_up_mask, b"hello-vmess-aead")
-                .await
-                .unwrap();
-            write_chunk(&mut client, &mut c_up, &mut c_up_mask, &[])
-                .await
-                .unwrap();
+            let mut wire = Vec::new();
+            encode_chunk_into(&mut c_up, &mut c_up_mask, b"hello-vmess-aead", &mut wire).unwrap();
+            encode_chunk_into(&mut c_up, &mut c_up_mask, &[], &mut wire).unwrap();
+            client.write_all(&wire).await.unwrap();
             client.flush().await.unwrap();
 
             // Read & verify 38-byte AEAD response header
@@ -862,10 +875,12 @@ mod tests {
 
             let mut c_down = BodyCipher::new(security, &resp_key, &resp_iv).unwrap();
             let mut c_down_mask = masking.then(|| ShakeMask::new(&resp_iv));
-            let echoed = read_chunk(&mut client, &mut c_down, &mut c_down_mask)
-                .await
-                .unwrap()
-                .unwrap();
+            let mut echoed = Vec::new();
+            assert!(
+                read_chunk_into(&mut client, &mut c_down, &mut c_down_mask, &mut echoed)
+                    .await
+                    .unwrap()
+            );
             assert_eq!(echoed, b"hello-vmess-aead");
 
             drop(client);

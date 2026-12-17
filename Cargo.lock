@@ -2023,7 +2023,6 @@ dependencies = [
  "blake3",
  "boring",
  "bytes",
- "chacha20poly1305 0.11.0",
  "futures-util",
  "h2",
  "hkdf",

@@ -484,11 +484,22 @@ fn providers_use_sing_box_names_and_assets_live_under_experimental() {
     assert_eq!(reparsed.subscriptions.len(), 1);
     assert_eq!(reparsed.subscriptions[0].name, "sub-main");
 
+    let mut diagnostics = Vec::new();
+    let ignored_top_level = Config::from_json_str_with_detailed_diagnostics(
+        r#"{"assets":{"route":"direct"},"experimental":{"assets":{"route":"routing"}}}"#,
+        &mut diagnostics,
+    )
+    .expect("unknown top-level assets is ignored in lenient mode");
+    assert_eq!(ignored_top_level.experimental.assets.route, "routing");
     assert!(
-        Config::from_json_str(
+        diagnostics.iter().any(|d| d.code == "unknown-config-field"),
+        "{diagnostics:?}"
+    );
+    assert!(
+        Config::check_sing_box_strict(
             r#"{"assets":{"route":"direct"},"experimental":{"assets":{"route":"direct"}}}"#
         )
         .is_err(),
-        "assets set in both places must be rejected"
+        "top-level assets must be rejected in strict mode"
     );
 }

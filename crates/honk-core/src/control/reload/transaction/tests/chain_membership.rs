@@ -14,7 +14,7 @@ fn selected_tcp_v4(cp: &ControlPlane, group: &str) -> uuid::Uuid {
 fn explicit_block_config() -> Config {
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "global": { "nfqueue_enable": false },
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
             "outbounds": [
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
                 { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 }
@@ -60,7 +60,7 @@ async fn public_reload_with_unrelated_chain_keeps_empty_group_blocking() {
 async fn parsed_dae_implicit_group_keeps_all_eligible_nodes_after_chain_binding() {
     let mut parsed = honk_config::Config::from_json_str(
         r#"{
-            "global": { "nfqueue_enable": false },
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
             "outbounds": [
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
                 { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 },
@@ -101,7 +101,7 @@ async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapsh
 
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "global": { "nfqueue_enable": false },
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
             "outbounds": [{ "tag": "source", "type": "selector" }]
         }"#,
     )
@@ -182,7 +182,7 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     let deadline = Duration::from_secs(5);
     let candidate = |entry: &str, exit: std::net::SocketAddr| {
         let raw = serde_json::json!({
-            "global": { "nfqueue_enable": false },
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
             "outbounds": [
                 { "tag": "via", "type": "chain", "hops": [entry, "land"] },
                 { "tag": entry, "type": "socks", "server": front.addr.ip().to_string(), "server_port": front.addr.port() },
@@ -298,8 +298,8 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
 async fn provider_chain_indexes_only_physical_hostnames_for_subtag() {
     let config = honk_config::Config::from_json_str(
         r#"{
-            "global": { "nfqueue_enable": false },
-            "subscriptions": [{ "name": "P", "url": "https://sub.invalid/" }],
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
+            "providers": [{ "type": "remote", "tag": "P", "url": "https://sub.invalid/" }],
             "dns": {
                 "servers": [{ "tag": "via", "type": "udp", "server": "192.0.2.53", "server_port": 53, "detour": "direct" }],
                 "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "P" }] }], "server": "via" }],
@@ -355,7 +355,7 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
     let provider_nodes = |url| parse_subscription_content(&sub, url).unwrap();
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "global": { "nfqueue_enable": false },
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
             "outbounds": [
                 { "tag": "via", "type": "chain", "hops": ["front", "land"] },
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
@@ -637,7 +637,7 @@ async fn public_provider_refresh_ignores_foreign_and_physical_membership_aliases
     let provider_id = provider.id;
     let mut config = honk_config::Config::from_json_str(
         r#"{
-            "global": { "nfqueue_enable": false },
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
             "outbounds": [
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
                 { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 },

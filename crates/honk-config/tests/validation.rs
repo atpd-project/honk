@@ -5,10 +5,12 @@ mod empty_subgroups {
     fn structured_configs_keep_the_assets_block() {
         let json = serde_json::json!({
             "outbounds": [{ "tag": "proxy", "type": "urltest" }],
-            "assets": {
-                "route": "proxy",
-                "geodata": { "auto_update": true, "cron": "0 4 * * *", "checksum": false },
-                "subscription": { "ua": "clash.meta", "interval": 3600, "cache": false }
+            "experimental": {
+                "assets": {
+                    "route": "proxy",
+                    "geodata": { "auto_update": true, "cron": "0 4 * * *", "checksum": false },
+                    "subscription": { "ua": "clash.meta", "interval": 3600, "cache": false }
+                }
             }
         })
         .to_string();
@@ -19,7 +21,10 @@ mod empty_subgroups {
         let restored: Config =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored.experimental.assets, config.experimental.assets);
-        assert!(serde_json::from_str::<Config>(r#"{"assets": {"routes": "direct"}}"#).is_err());
+        assert!(
+            serde_json::from_str::<Config>(r#"{"experimental": {"assets": {"routes": "direct"}}}"#)
+                .is_err()
+        );
     }
 
     #[test]
@@ -36,7 +41,7 @@ mod empty_subgroups {
                 { "tag": "late", "type": "selector", "filters": ["subtag(paid)"] },
                 { "tag": "sibling", "type": "selector", "filters": ["group()", "name(edge)"], "final": "direct" }
             ],
-            "subscriptions": [{ "name": "paid", "url": "https://example.test/sub" }]
+            "providers": [{ "type": "remote", "tag": "paid", "url": "https://example.test/sub" }]
         })
         .to_string();
         let config =
@@ -87,12 +92,14 @@ mod check_targets {
         let cases = [
             (serde_json::json!({}), None),
             (
-                serde_json::json!({"udp_check_dns": defaults}),
+                serde_json::json!({
+                    "inbounds": [{"type": "ebpf", "tag": "ebpf-in", "udp_check_dns": defaults}]
+                }),
                 Some(serde_json::json!(defaults)),
             ),
         ];
         for (structured, expected) in cases {
-            let structured = serde_json::json!({"global": structured}).to_string();
+            let structured = structured.to_string();
             let config = Config::from_json_str(&structured).unwrap();
             let saved = serde_json::to_value(&config).unwrap();
             assert!(saved.get("global").is_none());
@@ -109,13 +116,21 @@ mod check_targets {
                 config.global()
             );
         }
-        let empty = Config::from_json_str(r#"{"global":{"udp_check_dns":[]}}"#).unwrap();
+        let empty = Config::from_json_str(
+            r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","udp_check_dns":[]}]}"#,
+        )
+        .unwrap();
         let saved_empty = serde_json::to_value(empty).unwrap();
         assert_eq!(
             saved_empty["inbounds"][0]["udp_check_dns"],
             serde_json::json!([])
         );
-        assert!(Config::from_json_str(r#"{"global":{"udp_check_dns":null}}"#).is_err());
+        assert!(
+            Config::from_json_str(
+                r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","udp_check_dns":null}]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -812,7 +827,9 @@ mod routing_marks {
     fn global_marks_keep_effective_default() {
         for (raw, effective) in [(0u32, 0x100u32), (16, 16), (512, 512)] {
             let config = Config::from_json_str_with_detailed_diagnostics(
-                &format!(r#"{{"global":{{"so_mark_from_dae":{raw}}}}}"#),
+                &format!(
+                    r#"{{"inbounds":[{{"type":"ebpf","tag":"ebpf-in","so_mark_from_dae":{raw}}}]}}"#
+                ),
                 &mut Vec::new(),
             )
             .unwrap();
@@ -834,7 +851,7 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
     ] {
         let config: Config = serde_json::from_value(serde_json::json!({
             "outbounds": [{"tag": "proxy", "type": "selector"}],
-            "subscriptions": [{"name": "sub", "url": "https://example.test/sub", "download_detour": detour}],
+            "providers": [{"type": "remote", "tag": "sub", "url": "https://example.test/sub", "download_detour": detour}],
         }))
         .unwrap();
         for result in [config.validate_detailed(), config.validate_assembled()] {
@@ -851,7 +868,7 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
         }
     }
     let config = Config::from_json_str_with_detailed_diagnostics(
-        r#"{"subscriptions":[{"name":"own","url":"https://example.test/sub","download_detour":"direct"},{"name":"other","url":"https://example.test/other"}]}"#,
+        r#"{"providers":[{"type":"remote","tag":"own","url":"https://example.test/sub","download_detour":"direct"},{"type":"remote","tag":"other","url":"https://example.test/other"}]}"#,
         &mut Vec::new(),
     )
     .unwrap();
@@ -869,7 +886,7 @@ fn subscription_entry_route_is_validated_as_download_detour() {
         Config::from_json_str_with_detailed_diagnostics(
             &serde_json::json!({
                 "outbounds": [{ "tag": "proxy", "type": "urltest" }],
-                "subscriptions": [{ "name": "own", "url": "https://example.test/sub", "download_detour": route }]
+                "providers": [{ "type": "remote", "tag": "own", "url": "https://example.test/sub", "download_detour": route }]
             })
             .to_string(),
             &mut Vec::new(),

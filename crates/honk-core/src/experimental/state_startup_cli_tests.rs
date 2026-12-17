@@ -55,11 +55,13 @@ async fn a_successor_without_the_instance_lock_leaves_the_state_alone() {
         std::fs::write(
             &config,
             serde_json::json!({
-                "global": {
+                "inbounds": [{
+                    "type": "ebpf",
+                    "tag": "ebpf-in",
                     "data_dir": data_dir.display().to_string(),
                     "store_subscribe": true
-                },
-                "subscriptions": [{ "name": "sub", "url": sub.url }]
+                }],
+                "providers": [{ "type": "remote", "tag": "sub", "url": sub.url }]
             })
             .to_string(),
         )
@@ -146,7 +148,11 @@ async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
     std::fs::write(
         &config,
         serde_json::json!({
-            "global": { "data_dir": data_dir.display().to_string() },
+            "inbounds": [{
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "data_dir": data_dir.display().to_string()
+            }],
             "experimental": {
                 "native_api": {
                     "enabled": true,

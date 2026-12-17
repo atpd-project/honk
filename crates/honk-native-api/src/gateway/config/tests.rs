@@ -153,12 +153,14 @@ impl Fixture {
         };
         let main = serde_json::to_string_pretty(&json!({
             "include": ["auth.json", "editable.json", "locked.json"],
-            "global": {
+            "inbounds": [{
+                "type": "ebpf",
+                "tag": "ebpf-in",
                 "nfqueue_enable": false,
                 "store_subscribe": false,
                 "dial_mode": "ip",
                 "data_dir": directory.path().join("state").display().to_string()
-            },
+            }],
             "route": {
                 "final": "direct"
             }

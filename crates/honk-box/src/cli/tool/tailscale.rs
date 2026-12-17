@@ -526,7 +526,11 @@ mod tests {
         std::fs::write(
             &cfg_path,
             serde_json::json!({
-                "global": { "data_dir": state_dir.display().to_string() },
+                "inbounds": [{
+                    "type": "ebpf",
+                    "tag": "ebpf-in",
+                    "data_dir": state_dir.display().to_string()
+                }],
                 "endpoints": [{
                     "type": "tailscale",
                     "tag": "ts-work",

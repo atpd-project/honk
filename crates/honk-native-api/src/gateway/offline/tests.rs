@@ -4,11 +4,13 @@ use std::collections::HashMap;
 pub(super) fn fixture(directory: &Path, extra: serde_json::Value) -> LoadedConfig {
     let path = directory.join("config.json");
     let mut root = serde_json::json!({
-        "global": {
+        "inbounds": [{
+            "type": "ebpf",
+            "tag": "ebpf-in",
             "data_dir": directory.join("state").display().to_string(),
             "nfqueue_enable": false,
             "dial_mode": "ip"
-        },
+        }],
         "route": {
             "final": "direct"
         }
@@ -579,7 +581,7 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
     fs::write(
         temp.path().join("config.d/providers.json"),
         serde_json::to_string_pretty(&serde_json::json!({
-            "subscriptions": [{ "name": "included", "url": "https://example.invalid/included" }]
+            "providers": [{ "type": "remote", "tag": "included", "url": "https://example.invalid/included" }]
         }))
         .unwrap(),
     )
@@ -588,7 +590,7 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
         temp.path(),
         serde_json::json!({
             "include": ["config.d/providers.json"],
-            "subscriptions": [{ "name": "entry", "url": "https://example.invalid/entry" }]
+            "providers": [{ "type": "remote", "tag": "entry", "url": "https://example.invalid/entry" }]
         }),
     );
     for sub in &mut loaded.config.subscriptions {
@@ -644,7 +646,7 @@ fn an_invalid_included_subscription_names_its_file() {
     fs::write(
         temp.path().join("config.d/providers.json"),
         serde_json::to_string_pretty(&serde_json::json!({
-            "subscriptions": [{ "name": "included", "url": "ftp://example.invalid/nodes" }]
+            "providers": [{ "type": "remote", "tag": "included", "url": "ftp://example.invalid/nodes" }]
         }))
         .unwrap(),
     )
@@ -753,7 +755,7 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
     let loaded = fixture(
         temp.path(),
         serde_json::json!({
-            "subscriptions": [{ "name": "provider", "url": "https://example.invalid/feed" }],
+            "providers": [{ "type": "remote", "tag": "provider", "url": "https://example.invalid/feed" }],
             "outbounds": [
                 { "tag": "via", "type": "chain", "hops": ["front", "land"] },
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },

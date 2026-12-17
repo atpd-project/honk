@@ -207,10 +207,10 @@ fn included_semantic_error_redacts_payload_and_reports_setting() {
     let child = dir.path().join("child.json");
     std::fs::write(
         &root,
-        r#"{"global":{"tproxy_port":12345},"include":["child.json"]}"#,
+        r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","tproxy_port":12345}],"include":["child.json"]}"#,
     )
     .unwrap();
-    std::fs::write(&child, r#"{"global":{"nfqueue_enable":"PRIVATE_INVALID"}}"#).unwrap();
+    std::fs::write(&child, r#"{"log":{"disabled":"PRIVATE_INVALID"}}"#).unwrap();
     let mut diagnostics = Vec::new();
     let error = honk_config::Config::from_json_file_with_sources(
         &root,
@@ -219,10 +219,7 @@ fn included_semantic_error_redacts_payload_and_reports_setting() {
         &mut diagnostics,
     )
     .unwrap_err();
-    assert_eq!(
-        error.diagnostic.setting.to_string(),
-        "global.nfqueue_enable"
-    );
+    assert_eq!(error.diagnostic.setting.to_string(), "log.disabled");
     assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
     assert!(!format!("{diagnostics:?}{error}").contains("PRIVATE_INVALID"));
 }

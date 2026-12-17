@@ -61,7 +61,7 @@ impl HttpProber for PeriodProbe {
 async fn raw_health_only_skips_virtual_chains() {
     let mut config = Config::from_json_str(
         r#"{
-            "global": { "tcp_check_url": [] },
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "tcp_check_url": [] }],
             "outbounds": [
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
                 { "tag": "land", "type": "socks", "server": "::1", "server_port": 1080 }
@@ -598,7 +598,12 @@ async fn udp_dns_resolution_and_transport_share_one_deadline() {
 
 fn dae_urltest_config(tolerance_ms: u64) -> Config {
     let raw = serde_json::json!({
-        "global": { "nfqueue_enable": false, "check_tolerance_ms": tolerance_ms },
+        "inbounds": [{
+            "type": "ebpf",
+            "tag": "ebpf-in",
+            "nfqueue_enable": false,
+            "check_tolerance_ms": tolerance_ms
+        }],
         "outbounds": [
             { "tag": "a", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
             { "tag": "b", "type": "socks", "server": "127.0.0.1", "server_port": 1081 },

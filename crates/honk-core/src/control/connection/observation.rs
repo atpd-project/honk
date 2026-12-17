@@ -972,10 +972,9 @@ fn selection_path(
             }
             let group = selection
                 .config
-                .groups
-                .iter()
-                .rev()
-                .find(|group| &group.name == name)?;
+                .groups()
+                .filter(|group| &group.name == name)
+                .last()?;
             let policy = group.policy.as_str();
             Some(Selection {
                 group_id: group_id.clone(),

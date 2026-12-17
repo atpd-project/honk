@@ -11,17 +11,14 @@ use crate::node::{Group, Node, RawNodeSeed, quote_filter_tag};
 
 pub(crate) const CONFIG_FIELDS: &[&str] = &[
     "log",
-    "global",
     "inbounds",
     "outbounds",
     "endpoints",
     "route",
     "dns",
-    "subscriptions",
-    "assets",
+    "providers",
     "experimental",
     "$schema",
-    "providers",
     "ntp",
     "certificate",
     "certificate_providers",
@@ -49,7 +46,6 @@ enum Field {
     #[serde(rename = "$schema")]
     Schema,
     Log,
-    Global,
     Inbounds,
     Outbounds,
     Endpoints,
@@ -62,8 +58,6 @@ enum Field {
     HttpClients,
     NetworkNamespaces,
     Services,
-    Subscriptions,
-    Assets,
     // Expanded by the source loader before parsing; a seed that still
     // sees it (candidate validation, export reload) ignores it.
     Include,
@@ -93,26 +87,6 @@ impl<'de> DeserializeSeed<'de> for RawConfigSeed<'_> {
     }
 }
 
-fn deser_explicit_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
-    bool::deserialize(d).map(Some)
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct GlobalSeed {
-    #[serde(flatten)]
-    global: crate::config::GlobalConfig,
-    log_level: Option<String>,
-    log_file: Option<String>,
-    syslog_addr: Option<String>,
-    #[serde(default, deserialize_with = "deser_explicit_bool")]
-    syslog_dns_enabled: Option<bool>,
-    #[serde(default, deserialize_with = "deser_explicit_bool")]
-    syslog_cee_enabled: Option<bool>,
-    syslog_hostname: Option<String>,
-    syslog_app_name: Option<String>,
-}
-
 fn normalize_log_level(level: &str) -> String {
     match level.trim().to_ascii_lowercase().as_str() {
         "warning" => "warn".to_owned(),
@@ -130,11 +104,9 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut config = Config::default();
         let mut seen = 0u32;
         let mut log_input: Option<crate::config::LogConfig> = None;
-        let mut legacy_global: Option<GlobalSeed> = None;
         let mut auto_detect_interface = false;
         let mut default_interface: Option<String> = None;
         let mut service_native_api: Option<crate::experimental::NativeApiConfig> = None;
-        let mut experimental_assets = false;
         while let Some(raw_key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
             if raw_key.starts_with('_') {
                 map.next_value::<serde::de::IgnoredAny>()?;
@@ -186,9 +158,6 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.http_clients = map.next_value()?;
                 }
                 Field::Log => log_input = Some(map.next_value()?),
-                Field::Global => {
-                    legacy_global = Some(map.next_value()?);
-                }
                 Field::Inbounds => {
                     config.inbounds = map.next_value_seed(InboundsSeed {
                         diagnostics: self.diagnostics,
@@ -226,32 +195,9 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     }
                     config.services.extend(sys_services);
                 }
-                Field::Subscriptions => {
-                    let subs: Vec<crate::subscription::Subscription> = map.next_value()?;
-                    config.subscriptions.extend(subs);
-                }
-                Field::Assets => {
-                    if experimental_assets {
-                        return Err(A::Error::custom(
-                            "assets is set both at top level and in experimental.assets",
-                        ));
-                    }
-                    config.experimental.assets = map.next_value()?;
-                }
                 Field::Experimental => {
                     let input: ExperimentalInput = map.next_value()?;
-                    let mut experimental = input.into_config(self.diagnostics, &self.source);
-                    if !experimental.assets.is_default() {
-                        if seen & (1u32 << (Field::Assets as u8)) != 0 {
-                            return Err(A::Error::custom(
-                                "assets is set both at top level and in experimental.assets",
-                            ));
-                        }
-                        experimental_assets = true;
-                    } else if seen & (1u32 << (Field::Assets as u8)) != 0 {
-                        experimental.assets = std::mem::take(&mut config.experimental.assets);
-                    }
-                    config.experimental = experimental;
+                    config.experimental = input.into_config(self.diagnostics, &self.source);
                     record_experimental_warnings(
                         &config.experimental,
                         self.diagnostics,
@@ -259,27 +205,6 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     );
                 }
                 Field::Ignore => unreachable!(),
-            }
-        }
-        if let Some(legacy) = legacy_global {
-            if config.has_ebpf_inbound() {
-                config
-                    .inbounds
-                    .retain(|ib| ib.kind != crate::inbound::InboundType::Ebpf);
-                self.diagnostics.push(DetailedDiagnostic::warning(
-                    "ignored-ebpf-inbound",
-                    self.source.clone(),
-                    SettingPath::new("inbounds"),
-                    crate::diagnostic::SafeValue::Redacted,
-                    "ebpf inbound entry is ignored because a top-level global section is present",
-                ));
-            }
-            apply_legacy_global_log(&mut config.log, &legacy);
-            if legacy.global != crate::config::GlobalConfig::default() {
-                config.inbounds.insert(
-                    0,
-                    crate::inbound::InboundConfig::from_ebpf("ebpf-in".to_owned(), legacy.global),
-                );
             }
         }
         if let Some(api) = service_native_api {
@@ -298,7 +223,6 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         apply_log_and_route_hints(
             &mut config,
             log_input,
-            seen & (1u32 << (Field::Global as u8)) != 0,
             auto_detect_interface,
             default_interface,
         );
@@ -307,9 +231,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Config, A::Error> {
         let log_input: Option<crate::config::LogConfig> = seq.next_element()?.unwrap_or(None);
-        let legacy_global: Option<GlobalSeed> = seq.next_element()?.unwrap_or(None);
-        let mut inbounds: Vec<crate::inbound::InboundConfig> =
-            seq.next_element()?.unwrap_or_default();
+        let inbounds: Vec<crate::inbound::InboundConfig> = seq.next_element()?.unwrap_or_default();
         let outbounds = seq
             .next_element_seed(OutboundsSeed {
                 diagnostics: self.diagnostics,
@@ -322,26 +244,12 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let auto_detect_interface = routing.auto_detect_interface;
         let default_interface = routing.default_interface.clone();
         let dns = seq.next_element()?.unwrap_or_default();
-        let subscriptions = seq.next_element()?.unwrap_or_default();
-        let assets: crate::assets::AssetsConfig = seq.next_element()?.unwrap_or_default();
+        let subscriptions = seq.next_element_seed(ProvidersSeed)?.unwrap_or_default();
         let input: ExperimentalInput = seq.next_element()?.unwrap_or_default();
-        let mut experimental = input.into_config(self.diagnostics, &self.source);
-        if experimental.assets.is_default() {
-            experimental.assets = assets;
-        }
+        let experimental = input.into_config(self.diagnostics, &self.source);
         record_experimental_warnings(&experimental, self.diagnostics, &self.source);
-        let mut log = crate::config::LogConfig::default();
-        if let Some(legacy) = legacy_global {
-            apply_legacy_global_log(&mut log, &legacy);
-            if legacy.global != crate::config::GlobalConfig::default() {
-                inbounds.insert(
-                    0,
-                    crate::inbound::InboundConfig::from_ebpf("ebpf-in".to_owned(), legacy.global),
-                );
-            }
-        }
         let mut config = Config {
-            log,
+            log: crate::config::LogConfig::default(),
             inbounds,
             outbounds,
             endpoints,
@@ -356,7 +264,6 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         apply_log_and_route_hints(
             &mut config,
             log_input,
-            false,
             auto_detect_interface,
             default_interface,
         );
@@ -410,78 +317,22 @@ fn record_experimental_warnings(
     }
 }
 
-fn apply_legacy_global_log(log: &mut crate::config::LogConfig, legacy: &GlobalSeed) {
-    if let Some(level) = &legacy.log_level {
-        let normalized = normalize_log_level(level);
-        if normalized == "off" {
-            log.disabled = true;
-            log.level = "off".to_owned();
-        } else {
-            log.level = normalized;
-        }
-    }
-    if let Some(output) = &legacy.log_file {
-        log.output = output.clone();
-    }
-    if let Some(addr) = &legacy.syslog_addr {
-        log.syslog_addr = addr.clone();
-    }
-    if let Some(enabled) = legacy.syslog_dns_enabled {
-        log.syslog_dns_enabled = enabled;
-    }
-    if let Some(enabled) = legacy.syslog_cee_enabled {
-        log.syslog_cee_enabled = enabled;
-    }
-    if let Some(host) = &legacy.syslog_hostname {
-        log.syslog_hostname = host.clone();
-    }
-    if let Some(app) = &legacy.syslog_app_name {
-        log.syslog_app_name = Some(app.clone());
-    }
-}
-
 fn apply_log_and_route_hints(
     config: &mut Config,
     log: Option<crate::config::LogConfig>,
-    had_legacy_global: bool,
     auto_detect_interface: bool,
     default_interface: Option<String>,
 ) {
     if let Some(mut log) = log {
         log.level = normalize_log_level(&log.level);
-        if had_legacy_global {
-            let default_log = crate::config::LogConfig::default();
-            if config.log.level == default_log.level && !config.log.disabled {
-                config.log.disabled = log.disabled;
-                config.log.level = log.level;
-            }
-            if config.log.output.is_empty() && !log.output.is_empty() {
-                config.log.output = log.output;
-            }
-            config.log.timestamp = log.timestamp;
-            if config.log.syslog_addr.is_empty() && !log.syslog_addr.is_empty() {
-                config.log.syslog_addr = log.syslog_addr;
-            }
-            if !config.log.syslog_dns_enabled && log.syslog_dns_enabled {
-                config.log.syslog_dns_enabled = true;
-            }
-            if !config.log.syslog_cee_enabled && log.syslog_cee_enabled {
-                config.log.syslog_cee_enabled = true;
-            }
-            if config.log.syslog_hostname.is_empty() && !log.syslog_hostname.is_empty() {
-                config.log.syslog_hostname = log.syslog_hostname;
-            }
-            if config.log.syslog_app_name.is_none() && log.syslog_app_name.is_some() {
-                config.log.syslog_app_name = log.syslog_app_name;
-            }
-        } else {
-            config.log = log;
-        }
+        config.log = log;
     }
     if let Some(ebpf) = config.inbounds.iter_mut().find_map(|ib| {
-        (ib.kind == crate::inbound::InboundType::Ebpf)
-            .then(|| ib.ebpf.as_deref_mut())
-            .flatten()
+        if ib.kind == crate::inbound::InboundType::Ebpf {
+            ib.ebpf.as_deref_mut()
+        } else {
+            None
+        }
     }) {
         if let Some(iface) = default_interface
             && !iface.trim().is_empty()

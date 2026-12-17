@@ -201,10 +201,14 @@ fn test_config_load_and_validate() {
         "log": {
             "level": "info"
         },
-        "global": {
-            "tproxy_port": 12345,
-            "tproxy_mark": 134217728
-        },
+        "inbounds": [
+            {
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "tproxy_port": 12345,
+                "tproxy_mark": 134217728
+            }
+        ],
         "outbounds": [
             {
                 "tag": "us-proxy",

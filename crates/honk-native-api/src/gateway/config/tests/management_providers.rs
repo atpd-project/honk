@@ -226,7 +226,7 @@ async fn managed_provider_aliases_cannot_transfer_existing_runtime_identity() {
     std::fs::write(
         fixture.path("locked.json"),
         serde_json::to_string_pretty(&json!({
-            "subscriptions": [{"name": "included", "url": url}]
+            "providers": [{"type": "remote", "tag": "included", "url": url}]
         }))
         .unwrap(),
     )

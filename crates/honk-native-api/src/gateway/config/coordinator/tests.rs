@@ -52,7 +52,7 @@ fn source_tree() -> (tempfile::TempDir, PathBuf, LoadedConfig) {
         &entry,
         serde_json::to_string_pretty(&json!({
             "include": ["auth.json"],
-            "global": {"nfqueue_enable": false},
+            "inbounds": [{"type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false}],
             "route": {"final": "direct"}
         }))
         .unwrap(),

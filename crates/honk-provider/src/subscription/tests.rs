@@ -497,7 +497,7 @@ async fn configured_subscription_user_agent_reaches_fetch_request() {
             .unwrap();
     });
     let config = honk_config::Config::from_json_str(&format!(
-        r#"{{"subscriptions":[{{"name":"provider","url":"http://{address}/sub","user_agent":"provider/2.0","update_interval":0,"download_detour":"direct"}}]}}"#
+        r#"{{"providers":[{{"type":"remote","tag":"provider","url":"http://{address}/sub","user_agent":"provider/2.0","update_interval":0,"download_detour":"direct"}}]}}"#
     ))
     .unwrap();
 

@@ -944,9 +944,11 @@ impl Config {
         self.inbounds
             .iter()
             .find_map(|ib| {
-                (ib.kind == crate::inbound::InboundType::Ebpf)
-                    .then(|| ib.ebpf.as_deref())
-                    .flatten()
+                if ib.kind == crate::inbound::InboundType::Ebpf {
+                    ib.ebpf.as_deref()
+                } else {
+                    None
+                }
             })
             .unwrap_or(&DEFAULT_GLOBAL)
     }
@@ -2771,10 +2773,7 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
     for segment in segments {
         match segment {
             Segment::Seq { index }
-                if matches!(
-                    root,
-                    "outbounds" | "inbounds" | "endpoints" | "subscriptions"
-                ) =>
+                if matches!(root, "outbounds" | "inbounds" | "endpoints" | "providers") =>
             {
                 let index = index + 1;
                 setting = setting.index(index);
@@ -2783,8 +2782,10 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
             Segment::Map { key } if !field_seen => {
                 let field = match root {
                     "outbounds" if entry_index.is_some() => outbound_schema_field(key),
-                    "subscriptions" if entry_index.is_some() => [
+                    "providers" if entry_index.is_some() => [
                         "id",
+                        "tag",
+                        "type",
                         "name",
                         "url",
                         "sub_type",
@@ -2800,56 +2801,16 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
                     ]
                     .into_iter()
                     .find(|field| field == key),
-                    "log" => ["level", "output", "disabled", "timestamp"]
-                        .into_iter()
-                        .find(|field| field == key),
-                    "global" => [
-                        "tproxy_port",
-                        "tproxy_mark",
-                        "tproxy_port_protect",
-                        "pprof_port",
-                        "so_mark_from_dae",
-                        "log_level",
-                        "log_file",
+                    "log" => [
+                        "level",
+                        "output",
+                        "disabled",
+                        "timestamp",
                         "syslog_addr",
                         "syslog_dns_enabled",
                         "syslog_cee_enabled",
                         "syslog_hostname",
                         "syslog_app_name",
-                        "disable_waiting_network",
-                        "shutdown_wait_connections",
-                        "lan_interface",
-                        "wan_interface",
-                        "auto_config_kernel_parameter",
-                        "nfqueue_enable",
-                        "data_dir",
-                        "store_subscribe",
-                        "tcp_check_url",
-                        "tcp_check_http_method",
-                        "udp_check_dns",
-                        "check_interval_secs",
-                        "check_tolerance_ms",
-                        "dial_mode",
-                        "allow_insecure",
-                        "sniffing_timeout_ms",
-                        "tls_implementation",
-                        "utls_imitate",
-                        "tls_fragment",
-                        "tls_fragment_length",
-                        "tls_fragment_interval",
-                        "mptcp",
-                        "bootstrap_resolver",
-                        "fallback_resolver",
-                        "bandwidth_max_tx",
-                        "bandwidth_max_rx",
-                        "udphop_interval_secs",
-                        "connect_timeout_ms",
-                        "dns_resolve_timeout_ms",
-                        "relay_idle_timeout_secs",
-                        "preconnect_node_count",
-                        "udp_warm_node_count",
-                        "max_concurrent_dials",
-                        "vpn_server_bypass",
                     ]
                     .into_iter()
                     .find(|field| field == key),
@@ -3504,12 +3465,16 @@ mod builtin_nodes_tests {
             !cfg!(target_os = "android")
         );
 
-        let explicit_on = Config::from_json_str(r#"{"global":{"nfqueue_enable":true}}"#)
-            .expect("explicit true parses");
+        let explicit_on = Config::from_json_str(
+            r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","nfqueue_enable":true}]}"#,
+        )
+        .expect("explicit true parses");
         assert!(explicit_on.global().nfqueue_enable);
 
-        let explicit_off = Config::from_json_str(r#"{"global":{"nfqueue_enable":false}}"#)
-            .expect("explicit false parses");
+        let explicit_off = Config::from_json_str(
+            r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","nfqueue_enable":false}]}"#,
+        )
+        .expect("explicit false parses");
         assert!(!explicit_off.global().nfqueue_enable);
 
         assert!(

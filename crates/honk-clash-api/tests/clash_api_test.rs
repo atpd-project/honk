@@ -639,13 +639,15 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
         "log": {
             "level": "info"
         },
-        "global": {
+        "inbounds": [{
+            "type": "ebpf",
+            "tag": "ebpf-in",
             "wan_interface": ["lo"],
             "lan_interface": ["lo"],
             "auto_config_kernel_parameter": false,
             "nfqueue_enable": false,
             "data_dir": data_dir.path().to_str().unwrap()
-        },
+        }],
         "outbounds": [
             {
                 "tag": "private-node-alpha",

@@ -99,9 +99,9 @@ mod tests {
     fn indexes_named_hosts_of_subscription_nodes_under_a_subtag_rule() {
         let mut config = honk_config::Config::from_json_str(
             r#"{
-                "subscriptions": [
-                    { "name": "MyAirport", "url": "https://sub.invalid/" },
-                    { "name": "Other", "url": "https://other.invalid/" }
+                "providers": [
+                    { "type": "remote", "tag": "MyAirport", "url": "https://sub.invalid/" },
+                    { "type": "remote", "tag": "Other", "url": "https://other.invalid/" }
                 ],
                 "dns": {
                     "servers": [{ "tag": "providerdoh", "type": "udp", "server": "192.0.2.53", "server_port": 53, "detour": "direct" }],
@@ -140,7 +140,7 @@ mod tests {
     fn indexes_the_xhttp_download_host_of_a_subscription_node() {
         let mut config = honk_config::Config::from_json_str(
             r#"{
-                "subscriptions": [{ "name": "MyAirport", "url": "https://sub.invalid/" }],
+                "providers": [{ "type": "remote", "tag": "MyAirport", "url": "https://sub.invalid/" }],
                 "dns": {
                     "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
                 }

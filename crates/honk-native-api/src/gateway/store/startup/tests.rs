@@ -10,7 +10,11 @@ fn tree(data_dir: &Path) -> (tempfile::TempDir, PathBuf) {
         root.join("config.json"),
         serde_json::to_string_pretty(&serde_json::json!({
             "include": ["auth.json"],
-            "global": { "data_dir": data_dir.display().to_string() },
+            "inbounds": [{
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "data_dir": data_dir.display().to_string()
+            }],
             "route": { "final": "direct" }
         }))
         .unwrap(),
@@ -158,7 +162,7 @@ fn stripped_roundtrip_keeps_declared_values_and_derived_node_identity() {
             { "tag": "edge", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
             { "tag": "proxy", "type": "selector", "filters": ["name(edge)"] }
         ],
-        "subscriptions": [{ "name": "feed", "url": "http://127.0.0.1:9/feed" }]
+        "providers": [{ "type": "remote", "tag": "feed", "url": "http://127.0.0.1:9/feed" }]
     }"#;
     let original = honk_config::Config::from_json_str(text).unwrap();
     let mut reparsed = honk_config::Config::from_json_str(text).unwrap();

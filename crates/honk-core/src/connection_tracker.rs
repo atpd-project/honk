@@ -165,10 +165,9 @@ pub(crate) fn captured_groups(
                 ids.get(name).cloned()
             } else {
                 config
-                    .groups
-                    .iter()
-                    .rev()
-                    .find(|group| group.name == *name)
+                    .groups()
+                    .filter(|group| group.name == *name)
+                    .last()
                     .map(|group| group.id.to_string())
             }
         })

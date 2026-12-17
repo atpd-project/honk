@@ -179,10 +179,9 @@ impl super::ControlPlane {
             }
         };
         let group = config
-            .groups
-            .iter()
-            .rev()
-            .find(|group| group.name == name)
+            .groups()
+            .filter(|group| group.name == name)
+            .last()
             .ok_or(ControlError::NotFound)?;
         let group_id = group.id.to_string();
         #[cfg(feature = "native-api")]

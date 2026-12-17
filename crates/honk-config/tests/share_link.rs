@@ -730,7 +730,7 @@ fn test_to_file_and_from_file_by_extension() {
 fn test_from_file_json_fallback_and_dae_rejection() {
     // Extension-less files default to JSON; explicit .dae files are rejected.
     let dir = tempfile::tempdir().unwrap();
-    let json = r#"{"global":{"tproxy_port":12346}}"#;
+    let json = r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","tproxy_port":12346}]}"#;
     let path = dir.path().join("config");
     std::fs::write(&path, json).unwrap();
     let loaded = Config::from_file(path.to_str().unwrap()).unwrap();

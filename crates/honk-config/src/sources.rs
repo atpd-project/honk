@@ -521,7 +521,7 @@ fn resolve_include_paths(
 fn collect_subscription_sources(values: &[Value], sources: &[SourceSnapshot]) -> Vec<SourceRef> {
     let mut sub_sources = Vec::new();
     for (value, snapshot) in values.iter().zip(sources) {
-        if let Some(arr) = value.get("subscriptions").and_then(Value::as_array) {
+        if let Some(arr) = value.get("providers").and_then(Value::as_array) {
             for _ in arr {
                 sub_sources.push(snapshot.source.clone());
             }

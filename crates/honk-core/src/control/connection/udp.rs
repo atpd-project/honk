@@ -544,10 +544,9 @@ impl ControlPlaneHandle {
                                     .map(|id| (name.clone(), id.clone()));
                             }
                             config
-                                .groups
-                                .iter()
-                                .rev()
-                                .find(|group| group.name == *name)
+                                .groups()
+                                .filter(|group| group.name == *name)
+                                .last()
                                 .map(|group| (name.clone(), group.id.to_string()))
                         })
                         .collect()

@@ -1982,12 +1982,11 @@ impl Config {
                     source,
                     SettingPath::new("services").index(index + 1).field("tag"),
                     "duplicate-tag",
-                    format!("duplicate service tag '{tag}'"),
+                    &format!("duplicate service tag '{tag}'"),
                 ));
             }
             match svc {
-                crate::experimental::SystemServiceConfig::SsmApi { listen, .. }
-                | crate::experimental::SystemServiceConfig::Resolved { listen, .. } => {
+                crate::experimental::SystemServiceConfig::SsmApi { listen, .. } => {
                     if listen.parse::<std::net::SocketAddr>().is_err() {
                         return Err(config_validation_error(
                             source,
@@ -1995,7 +1994,22 @@ impl Config {
                                 .index(index + 1)
                                 .field("listen"),
                             "invalid-config-value",
-                            format!("service '{tag}': invalid listen address '{listen}'"),
+                            &format!("service '{tag}': invalid listen address '{listen}'"),
+                        ));
+                    }
+                }
+                crate::experimental::SystemServiceConfig::Resolved { listen, .. } => {
+                    if let Some(addr) = listen.as_deref()
+                        && !addr.trim().is_empty()
+                        && addr.parse::<std::net::SocketAddr>().is_err()
+                    {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services")
+                                .index(index + 1)
+                                .field("listen"),
+                            "invalid-config-value",
+                            &format!("resolved service '{tag}': invalid listen address '{addr}'"),
                         ));
                     }
                 }
@@ -2011,7 +2025,7 @@ impl Config {
                                 .index(index + 1)
                                 .field("listen"),
                             "invalid-config-value",
-                            format!("derp service '{tag}': invalid listen address '{listen}'"),
+                            &format!("derp service '{tag}': invalid listen address '{listen}'"),
                         ));
                     }
                     if let Some(raw_url) = verify_client_url.as_deref()
@@ -2026,7 +2040,7 @@ impl Config {
                                     .index(index + 1)
                                     .field("verify_client_url"),
                                 "invalid-config-value",
-                                format!(
+                                &format!(
                                     "derp service '{tag}': verify_client_url must be a valid http/https URL"
                                 ),
                             ));
@@ -2056,7 +2070,7 @@ impl Config {
                         .index(index + 1)
                         .field("tag"),
                     "duplicate-tag",
-                    format!("duplicate certificate_provider tag '{tag}'"),
+                    &format!("duplicate certificate_provider tag '{tag}'"),
                 ));
             }
             match cp {
@@ -2080,7 +2094,7 @@ impl Config {
                                 .index(index + 1)
                                 .field("key"),
                             "invalid-config-value",
-                            format!(
+                            &format!(
                                 "certificate_provider '{tag}': key or key_path is required when certificate is set"
                             ),
                         ));
@@ -2103,7 +2117,7 @@ impl Config {
                                 .index(index + 1)
                                 .field("domain"),
                             "invalid-config-value",
-                            format!(
+                            &format!(
                                 "acme certificate_provider '{tag}': domain or certificate_path+key_path is required"
                             ),
                         ));

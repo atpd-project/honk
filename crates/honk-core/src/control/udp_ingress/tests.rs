@@ -192,6 +192,7 @@ async fn transparent_dns_refusal_records_flow_evidence_without_dns_log() {
     config.global.nfqueue_enable = false;
     config.global.store_subscribe = false;
     config.experimental.native_api.enabled = true;
+    config.experimental.native_api.allow_anonymous_loopback = true;
     config.experimental.native_api.record_dns_log = false;
     config.ensure_builtin_nodes();
     let mut plane = crate::control::tests::support::control_plane(config.clone());

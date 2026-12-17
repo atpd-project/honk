@@ -199,6 +199,7 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
     config.global.store_subscribe = false;
     config.global.dial_mode = "domain+".into();
     config.experimental.native_api.enabled = true;
+    config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();
     let block = config
         .nodes

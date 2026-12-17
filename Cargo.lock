@@ -1974,6 +1974,7 @@ dependencies = [
  "honk-nfqueue",
  "honk-outbound",
  "honk-platform",
+ "honk-provider",
  "honk-router",
  "honk-service",
  "honk-tailscale",
@@ -2330,6 +2331,45 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "honk-provider"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "honk-adapter",
+ "honk-config",
+ "honk-dns",
+ "honk-ebpf-runtime",
+ "honk-outbound",
+ "honk-router",
+ "http",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "nix 0.32.0",
+ "parking_lot 0.13.0",
+ "rcgen",
+ "rusqlite",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.11.3",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "url",
+ "uuid",
+ "webpki-root-certs",
+ "webpki-roots",
 ]
 
 [[package]]

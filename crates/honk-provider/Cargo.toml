@@ -1,0 +1,65 @@
+[package]
+name = "honk-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Subscription/provider fetching, caching, state database, routed HTTP downloads, and configuration diagnostics (mirroring sing-box/provider/)"
+
+[lib]
+name = "honk_provider"
+path = "src/lib.rs"
+
+[features]
+default = []
+native-api = ["honk-dns/native-api", "honk-router/native-api"]
+test-support = ["honk-dns/test-support"]
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-dns.workspace = true
+honk-outbound = { workspace = true, default-features = false }
+honk-router.workspace = true
+
+anyhow.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+parking_lot.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+honk-ebpf-runtime.workspace = true
+libc.workspace = true
+nix.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs.workspace = true
+
+[dev-dependencies]
+honk-dns = { workspace = true, features = ["test-support"] }
+honk-router = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+rcgen.workspace = true
+rustls-pemfile.workspace = true
+webpki-roots.workspace = true
+
+[lints]
+workspace = true

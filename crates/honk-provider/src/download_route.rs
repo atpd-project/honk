@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout_at};
 use tracing::{debug, warn};
 
 use crate::marked_http::{self, Deadline, Reply};
-use crate::routing::{ConnectionInfo, Router};
+use honk_router::{ConnectionInfo, Router};
 
 /// What a download needs to be routed like user traffic.
 #[derive(Clone, Copy)]
@@ -242,7 +242,7 @@ impl Outbounds<'_> {
             process_name: None,
             mac: None,
             dscp: None,
-            clash_mode: crate::mode::published_mode_id(),
+            clash_mode: honk_adapter::published_mode_id(),
             inbound,
             inbound_type,
             auth_user,

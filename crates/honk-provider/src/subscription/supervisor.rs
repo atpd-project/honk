@@ -9,8 +9,18 @@ use tracing::{debug, info, warn};
 
 use super::route::FetchFailure;
 use super::{SubscriptionManager, SubscriptionStore, SubscriptionUserinfo};
-use crate::control::ControlCommand;
-use crate::control::ReloadOutcome;
+use honk_adapter::ReloadOutcome;
+
+/// Command emitted when a subscription fetch produces a new node list ready to
+/// merge into the active control-plane configuration.
+#[derive(Debug)]
+pub struct MergeSubscriptionCommand {
+    pub subscription_id: uuid::Uuid,
+    pub revision: u64,
+    pub nodes: Vec<honk_config::node::Node>,
+    pub diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
+    pub result: oneshot::Sender<SubscriptionMergeReply>,
+}
 use schedule::{Provider, ProviderSchedule};
 use tokio::time::Instant;
 
@@ -515,7 +525,11 @@ impl SupervisorState {
         }
     }
 
-    fn fetched(&mut self, completion: FetchCompletion, command_tx: &mpsc::Sender<ControlCommand>) {
+    fn fetched<C: From<MergeSubscriptionCommand> + Send + 'static>(
+        &mut self,
+        completion: FetchCompletion,
+        command_tx: &mpsc::Sender<C>,
+    ) {
         let id = completion.authorized.subscription.id;
         match completion.result {
             Some(Ok((nodes, userinfo))) => {
@@ -523,14 +537,14 @@ impl SupervisorState {
                 let command_tx = command_tx.clone();
                 let task = self.publications.spawn(async move {
                     let (result, wait) = oneshot::channel();
-                    let command = ControlCommand::MergeSubscription {
+                    let command = MergeSubscriptionCommand {
                         subscription_id: id,
                         revision: completion.authorized.revision,
                         nodes,
                         diagnostics: completion.diagnostics,
                         result,
                     };
-                    let reply = if command_tx.send(command).await.is_ok() {
+                    let reply = if command_tx.send(C::from(command)).await.is_ok() {
                         wait.await.map_err(|_| ())
                     } else {
                         Err(())
@@ -687,10 +701,10 @@ impl SupervisorState {
         self.fetches.len() + self.publications.len()
     }
 
-    async fn run(
+    async fn run<C: From<MergeSubscriptionCommand> + Send + 'static>(
         mut self,
         mut commands: mpsc::Receiver<SupervisorCommand>,
-        merge_tx: mpsc::Sender<ControlCommand>,
+        merge_tx: mpsc::Sender<C>,
     ) {
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -975,7 +989,10 @@ impl SubscriptionSupervisor {
             .expect("startup diagnostics already taken")
     }
 
-    pub fn start(&mut self, merge_tx: mpsc::Sender<ControlCommand>) {
+    pub fn start<C: From<MergeSubscriptionCommand> + Send + 'static>(
+        &mut self,
+        merge_tx: mpsc::Sender<C>,
+    ) {
         assert!(
             self.task.is_none(),
             "subscription supervisor already started"

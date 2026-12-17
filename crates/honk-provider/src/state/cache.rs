@@ -23,7 +23,7 @@ use super::{Class, StateDb, StateError};
 
 const CHANNEL_CAPACITY: usize = 256;
 /// Rows kept after each DNS batch, earliest expiry evicted first.
-pub(crate) const MAX_DNS_ROWS: i64 = 4096;
+pub const MAX_DNS_ROWS: i64 = 4096;
 const DNS_BUDGET_ROWS: i64 = 2048;
 const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 const POINTS: &str = "state cache point-write batch";
@@ -56,43 +56,43 @@ struct PendingWrite {
 }
 
 /// `(key, expire_at_unix, entry)`.
-pub(crate) type DnsRow = (String, u64, Vec<u8>);
+pub type DnsRow = (String, u64, Vec<u8>);
 
 /// Persisted FakeIP pool ranges and allocation cursors (`fakeip_meta`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FakeIpMetaRow {
-    pub(crate) inet4_range: String,
-    pub(crate) inet6_range: String,
-    pub(crate) inet4_current: String,
-    pub(crate) inet6_current: String,
+pub struct FakeIpMetaRow {
+    pub inet4_range: String,
+    pub inet6_range: String,
+    pub inet4_current: String,
+    pub inet6_current: String,
 }
 
 /// `(ip, domain, is_v6)` loaded from `fakeip_entry`.
-pub(crate) type FakeIpEntryRow = (String, String, bool);
+pub type FakeIpEntryRow = (String, String, bool);
 
 /// Snapshot loaded from `fakeip_meta` and `fakeip_entry`.
-pub(crate) type LoadedFakeIpState = (Option<FakeIpMetaRow>, Vec<FakeIpEntryRow>);
+pub type LoadedFakeIpState = (Option<FakeIpMetaRow>, Vec<FakeIpEntryRow>);
 
 /// What became of a DNS batch that did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DnsWrite {
+pub enum DnsWrite {
     Written,
     /// Dropped because the db is over its cache page budget.
     Skipped,
 }
 
 /// A failed DNS batch hands its rows back to the caller.
-pub(crate) type DnsWriteError = (CacheDbError, Vec<DnsRow>);
+pub type DnsWriteError = (CacheDbError, Vec<DnsRow>);
 
 /// Deletions for one maintenance tick, in one transaction.
 #[derive(Debug, Default)]
-pub(crate) struct Maintenance {
-    pub(crate) groups: Vec<String>,
-    pub(crate) nodes: Vec<String>,
+pub struct Maintenance {
+    pub groups: Vec<String>,
+    pub nodes: Vec<String>,
     /// Delay samples measured before this are deleted.
-    pub(crate) delay_cutoff: u64,
+    pub delay_cutoff: u64,
     /// DNS rows expiring at or before this are deleted.
-    pub(crate) dns_expired_at: Option<u64>,
+    pub dns_expired_at: Option<u64>,
 }
 
 enum Write {
@@ -322,7 +322,11 @@ macro_rules! writer_lost {
 }
 
 fn note_failure(failing: &mut bool, what: &'static str, error: impl std::fmt::Display) {
-    crate::logging::warn_on_entry!(!std::mem::replace(failing, true), %error, "{what} failed");
+    if !std::mem::replace(failing, true) {
+        tracing::warn!(%error, "{what} failed");
+    } else {
+        tracing::debug!(%error, "{what} failed");
+    }
 }
 
 fn note_success(failing: &mut bool, what: &'static str) {
@@ -500,7 +504,7 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
 }
 
 #[cfg(test)]
-pub(crate) struct CacheDbWriterGuard {
+pub struct CacheDbWriterGuard {
     release: mpsc::Sender<()>,
 }
 
@@ -618,7 +622,7 @@ impl CacheDb {
         }
     }
 
-    pub(crate) fn flush_pending(&self) -> Result<(), CacheDbError> {
+    pub fn flush_pending(&self) -> Result<(), CacheDbError> {
         if self
             .pending
             .lock()
@@ -650,7 +654,7 @@ impl CacheDb {
             .map(|value| serde_json::from_str(&value))
     }
 
-    pub(crate) fn save_network_selector(
+    pub fn save_network_selector(
         &self,
         group: &str,
         network: SelectionNetwork,
@@ -725,7 +729,7 @@ impl CacheDb {
     }
 
     /// Writes DNS rows in one transaction; on failure the rows come back.
-    pub(crate) fn write_dns(&self, entries: Vec<DnsRow>) -> Result<DnsWrite, DnsWriteError> {
+    pub fn write_dns(&self, entries: Vec<DnsRow>) -> Result<DnsWrite, DnsWriteError> {
         if entries.is_empty() {
             return Ok(DnsWrite::Written);
         }
@@ -745,10 +749,7 @@ impl CacheDb {
     }
 
     /// Calls `visit(key, entry)` for every DNS row, one row at a time.
-    pub(crate) fn for_each_dns(
-        &self,
-        mut visit: impl FnMut(&str, &[u8]),
-    ) -> Result<(), CacheDbError> {
+    pub fn for_each_dns(&self, mut visit: impl FnMut(&str, &[u8])) -> Result<(), CacheDbError> {
         let conn = self.conn.lock().map_err(|_| CacheDbError::Closed)?;
         let mut statement = conn.prepare("SELECT key, entry FROM dns_answer")?;
         let mut rows = statement.query([])?;
@@ -764,19 +765,19 @@ impl CacheDb {
 
     /// Every DNS row as `(key, entry)`.
     #[cfg(test)]
-    pub(crate) fn load_dns(&self) -> Result<Vec<(String, Vec<u8>)>, CacheDbError> {
+    pub fn load_dns(&self) -> Result<Vec<(String, Vec<u8>)>, CacheDbError> {
         let mut rows = Vec::new();
         self.for_each_dns(|key, entry| rows.push((key.to_owned(), entry.to_vec())))?;
         Ok(rows)
     }
 
     /// Groups with a stored Selector choice.
-    pub(crate) fn selector_groups(&self) -> Result<Vec<String>, CacheDbError> {
+    pub fn selector_groups(&self) -> Result<Vec<String>, CacheDbError> {
         self.keys("SELECT DISTINCT grp FROM selector")
     }
 
     /// Nodes with a stored delay sample.
-    pub(crate) fn delay_nodes(&self) -> Result<Vec<String>, CacheDbError> {
+    pub fn delay_nodes(&self) -> Result<Vec<String>, CacheDbError> {
         self.keys("SELECT node FROM delay_sample")
     }
 
@@ -789,7 +790,7 @@ impl CacheDb {
         Ok(keys)
     }
 
-    pub(crate) fn maintain(&self, work: Maintenance) -> Result<(), CacheDbError> {
+    pub fn maintain(&self, work: Maintenance) -> Result<(), CacheDbError> {
         self.flush_pending()?;
         self.request(|ack| Write::Maintain(work, ack))
     }
@@ -798,7 +799,7 @@ impl CacheDb {
         self.request(Write::FlushDns)
     }
 
-    pub(crate) fn load_fakeip(&self) -> Result<LoadedFakeIpState, CacheDbError> {
+    pub fn load_fakeip(&self) -> Result<LoadedFakeIpState, CacheDbError> {
         use rusqlite::OptionalExtension as _;
         let conn = self.conn.lock().map_err(|_| CacheDbError::Closed)?;
         let meta = conn
@@ -824,7 +825,7 @@ impl CacheDb {
         Ok((meta, rows))
     }
 
-    pub(crate) fn save_fakeip_mapping(
+    pub fn save_fakeip_mapping(
         &self,
         meta: FakeIpMetaRow,
         ip: String,
@@ -843,7 +844,7 @@ impl CacheDb {
         }
     }
 
-    pub(crate) fn reset_fakeip_with_meta(&self, meta: FakeIpMetaRow) -> Result<(), CacheDbError> {
+    pub fn reset_fakeip_with_meta(&self, meta: FakeIpMetaRow) -> Result<(), CacheDbError> {
         self.request(|ack| Write::ResetFakeIp(Some(meta), ack))
     }
 
@@ -952,18 +953,18 @@ impl honk_adapter::DnsCacheStore for CacheDb {
 }
 
 impl CacheDb {
-    pub(crate) fn delete_dns_entries(&self, keys: &[String]) -> Result<(), CacheDbError> {
+    pub fn delete_dns_entries(&self, keys: &[String]) -> Result<(), CacheDbError> {
         self.request(|ack| Write::DeleteDns(keys.to_vec(), ack))
     }
 
     /// A cache over a new state db in `directory`.
     #[cfg(test)]
-    pub(crate) fn in_dir(directory: &std::path::Path) -> Self {
+    pub fn in_dir(directory: &std::path::Path) -> Self {
         Self::open(Arc::new(StateDb::open(directory).expect("state db"))).expect("state cache")
     }
 
     #[cfg(test)]
-    pub(crate) fn set_query_only_for_test(&self, enabled: bool) {
+    pub fn set_query_only_for_test(&self, enabled: bool) {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.pragma_update(None, "query_only", enabled);
         }
@@ -971,7 +972,7 @@ impl CacheDb {
     }
 
     #[cfg(test)]
-    pub(crate) fn lock_for_test(&self) -> CacheDbWriterGuard {
+    pub fn lock_for_test(&self) -> CacheDbWriterGuard {
         let (entered, ready) = mpsc::channel();
         let (release, released) = mpsc::channel();
         self.writer
@@ -982,23 +983,23 @@ impl CacheDb {
     }
 
     #[cfg(test)]
-    pub(crate) fn write_attempted_for_test(&self) -> bool {
+    pub fn write_attempted_for_test(&self) -> bool {
         self.write_attempted
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
 /// Delay samples older than this are pruned.
-pub(crate) const DELAY_SAMPLE_MAX_AGE_SECS: u64 = 24 * 3600;
+pub const DELAY_SAMPLE_MAX_AGE_SECS: u64 = 24 * 3600;
 
 /// Names the config holds when a tick starts.
-pub(crate) struct Live {
+pub struct Live {
     selector_groups: HashSet<String>,
     nodes: HashSet<String>,
 }
 
 impl Live {
-    pub(crate) fn of(config: &honk_config::Config) -> Self {
+    pub fn of(config: &honk_config::Config) -> Self {
         Self {
             selector_groups: config
                 .groups
@@ -1013,7 +1014,7 @@ impl Live {
 
 /// Keys that were missing from the config at the previous tick, one per row.
 #[derive(Default)]
-pub(crate) struct Missing {
+pub struct Missing {
     groups: HashSet<String>,
     nodes: HashSet<String>,
     bodies: HashSet<String>,
@@ -1026,9 +1027,9 @@ pub(crate) struct Missing {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TickOwners {
-    pub(crate) store_dns: bool,
-    pub(crate) store_subscribe: bool,
+pub struct TickOwners {
+    pub store_dns: bool,
+    pub store_subscribe: bool,
 }
 
 /// One maintenance tick. With `store_subscribe`, deletes subscription bodies
@@ -1038,7 +1039,7 @@ pub(crate) struct TickOwners {
 /// older than 24 h and, with `store_dns`, expired DNS rows, then runs
 /// `incremental_vacuum`. The two-tick rule keeps rows across a config that
 /// briefly drops and restores a group, node or subscription.
-pub(crate) fn maintenance_tick(
+pub fn maintenance_tick(
     state: &StateDb,
     db: Option<&CacheDb>,
     live: &Live,

@@ -16,7 +16,7 @@ pub use honk_dns::audit;
 pub mod box_runtime;
 #[cfg(all(unix, feature = "clash-api"))]
 pub mod clash_log;
-pub mod config_diagnostics;
+pub use honk_provider::config_diagnostics;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod configuration;
@@ -31,9 +31,9 @@ pub use honk_ebpf_runtime::degradations;
 #[doc(hidden)]
 pub mod digest;
 pub mod dns;
-pub mod download_route;
 #[cfg(unix)]
 pub use honk_ebpf_runtime::ebpf;
+pub use honk_provider::download_route;
 #[cfg(all(unix, test, feature = "ebpf"))]
 mod ebpf_routing_tests;
 pub mod experimental;
@@ -53,7 +53,7 @@ pub(crate) mod logging {
     }
     pub(crate) use warn_on_entry;
 }
-pub mod marked_http;
+pub use honk_provider::marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(all(unix, feature = "native-api"))]
@@ -77,9 +77,9 @@ pub mod service;
 pub mod sniffing;
 pub use experimental::state;
 pub mod stats;
-pub mod subscription;
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_ebpf_runtime::sysctl;
+pub use honk_provider::subscription;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
 #[cfg(feature = "userspace")]

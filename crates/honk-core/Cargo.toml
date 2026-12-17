@@ -16,6 +16,7 @@ honk-dns.workspace = true
 honk-ebpf-common.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
+honk-provider.workspace = true
 honk-router.workspace = true
 honk-service = { workspace = true, default-features = false }
 honk-inbound = { workspace = true, default-features = false, optional = true }
@@ -97,7 +98,7 @@ ebpf = ["honk-ebpf-runtime/ebpf", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
 clash-api = []
 # Enable Native API observation hooks (HTTP server & embedded UI live in `crates/honk-native-api`)
-native-api = ["honk-dns/native-api", "honk-ebpf-runtime/native-api", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
+native-api = ["honk-dns/native-api", "honk-ebpf-runtime/native-api", "honk-provider/native-api", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # Compatibility alias; embedded Doona UI lives in `crates/honk-native-api` (`honk-native-api/native-ui`).
 native-ui = ["native-api"]
 # Compatibility no-op; global allocator lives in `crates/honk-box`.
@@ -114,7 +115,7 @@ reload-bench = []
 reload-alloc-bench = ["reload-bench"]
 reload-bench-counters = ["reload-bench"]
 # Expose narrow ControlPlane test hooks for sibling integration tests (no global allocator).
-test-support = ["honk-dns/test-support", "honk-ebpf-runtime/test-support"]
+test-support = ["honk-dns/test-support", "honk-ebpf-runtime/test-support", "honk-provider/test-support"]
 
 [dev-dependencies]
 honk-dns = { workspace = true, features = ["test-support"] }

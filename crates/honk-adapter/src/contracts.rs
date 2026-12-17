@@ -129,6 +129,30 @@ impl ModeProvider for AtomicModeProvider {
     }
 }
 
+/// Outcome of a control-plane configuration reload or subscription merge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReloadOutcome {
+    Rejected,
+    Noop { generation: u64 },
+    Committed { generation: u64 },
+    CommittedDegraded { generation: u64 },
+}
+
+impl ReloadOutcome {
+    pub fn accepted(self) -> bool {
+        self.generation().is_some()
+    }
+
+    pub fn generation(self) -> Option<u64> {
+        match self {
+            Self::Rejected => None,
+            Self::Noop { generation }
+            | Self::Committed { generation }
+            | Self::CommittedDegraded { generation } => Some(generation),
+        }
+    }
+}
+
 /// Datapath runtime health & identity summary exposed to API crates without
 /// coupling them to optional eBPF / kernel backend internals
 /// (mirroring `sing-box` `adapter.EBPFDiagnosticsProvider`).

@@ -32,6 +32,8 @@ pub use store::SubscriptionStore;
 pub use store::same_subscription_fetch_identity;
 #[cfg(unix)]
 pub use store::{LegacySubscriptionStore, legacy_store_roots, prune_bodies};
+#[cfg(unix)]
+pub use supervisor::MergeSubscriptionCommand;
 #[cfg(not(unix))]
 pub fn prune_bodies(
     _state: &crate::state::StateDb,

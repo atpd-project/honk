@@ -16,8 +16,8 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
 use crate::download_route::SharedOutbounds;
-use crate::routing::Router;
 use crate::subscription::SubscriptionManager;
+use honk_router::Router;
 
 mod failures;
 mod routed;

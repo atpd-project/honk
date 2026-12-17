@@ -2,10 +2,7 @@
 //! `sing-box/experimental/` (`clashmode`, `cachefile`).
 
 pub mod mode;
+pub use honk_provider::state;
 
-#[cfg(unix)]
-pub mod state;
-
-#[cfg(not(unix))]
-#[path = "state/non_unix.rs"]
-pub mod state;
+#[cfg(all(unix, test))]
+mod state_startup_cli_tests;

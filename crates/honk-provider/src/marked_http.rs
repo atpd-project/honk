@@ -16,7 +16,7 @@ use hyper::body::{Body as _, Incoming};
 use hyper_util::rt::TokioIo;
 use tokio::time::{Instant, timeout_at};
 
-use crate::proxy::AsyncReadWrite;
+use honk_outbound::proxy::AsyncReadWrite;
 
 type Stream = Box<dyn AsyncReadWrite>;
 

@@ -143,7 +143,7 @@ fn direct_routing() -> crate::download_route::SharedOutbounds {
     let config = honk_config::Config::default();
     crate::download_route::SharedOutbounds {
         router: Arc::new(tokio::sync::RwLock::new(
-            crate::routing::Router::new(&[], "direct").unwrap(),
+            honk_router::Router::new(&[], "direct").unwrap(),
         )),
         group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(
             honk_outbound::group::GroupManager::new(&config.groups, &config.nodes),

@@ -171,12 +171,9 @@ async fn replacement_during_fetch_keeps_original_revision_until_publication_fenc
         .unwrap();
     let completion = state.fetches.join_next().await.unwrap().unwrap();
     state.fetched(completion, &commands);
-    let ControlCommand::MergeSubscription {
+    let MergeSubscriptionCommand {
         revision, result, ..
-    } = receiver.recv().await.unwrap()
-    else {
-        panic!("expected merge");
-    };
+    } = receiver.recv().await.unwrap();
     assert_eq!(
         revision, 1,
         "an old fetch must not acquire the replacement authorization"
@@ -223,9 +220,7 @@ async fn shutdown_waits_for_admitted_merge_acknowledgement() {
         .unwrap();
     let completion = state.fetches.join_next().await.unwrap().unwrap();
     state.fetched(completion, &commands);
-    let ControlCommand::MergeSubscription { result, .. } = receiver.recv().await.unwrap() else {
-        panic!("expected merge");
-    };
+    let MergeSubscriptionCommand { result, .. } = receiver.recv().await.unwrap();
     let shutdown = tokio::spawn(async move {
         state.shutdown().await.unwrap();
         state
@@ -327,7 +322,7 @@ async fn shutdown_joins_fetches_and_keeps_the_accepted_load() {
     );
     periodic.subscription.update_interval = 1;
     let startup = authorized(uuid::Uuid::new_v4(), 8, periodic.subscription.url.clone());
-    let (_commands, mut receiver) = mpsc::channel::<ControlCommand>(4);
+    let (_commands, mut receiver) = mpsc::channel::<MergeSubscriptionCommand>(4);
     let mut state = state();
     state.reconcile(vec![periodic.clone(), startup]);
     let accepted_at = SystemTime::UNIX_EPOCH + Duration::from_secs(17);
@@ -704,7 +699,7 @@ async fn deferred_provider_survives_same_revision_reconcile_until_replaced() {
         )
         .await
         .unwrap();
-    let ControlCommand::MergeSubscription {
+    let MergeSubscriptionCommand {
         revision,
         nodes,
         result,
@@ -712,10 +707,7 @@ async fn deferred_provider_survives_same_revision_reconcile_until_replaced() {
     } = tokio::time::timeout(Duration::from_secs(1), merges.recv())
         .await
         .unwrap()
-        .unwrap()
-    else {
-        panic!("expected replacement publication");
-    };
+        .unwrap();
     assert_eq!(revision, 2);
     assert_eq!(nodes[0].name, "replacement");
     assert!(handle.deferred_subscriptions().await.unwrap().is_empty());

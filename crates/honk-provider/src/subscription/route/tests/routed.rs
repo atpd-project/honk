@@ -532,7 +532,8 @@ async fn cached_content_keeps_working_while_the_route_cannot_carry_the_fetch() {
 
     let (routing, _) = routing("own");
     supervisor.route_through(routing);
-    let (merge_tx, _merges) = tokio::sync::mpsc::channel(4);
+    let (merge_tx, _merges) =
+        tokio::sync::mpsc::channel::<crate::subscription::supervisor::MergeSubscriptionCommand>(4);
     supervisor.start(merge_tx);
     let handle = supervisor.handle();
     let load = tokio::time::timeout(Duration::from_secs(5), async {

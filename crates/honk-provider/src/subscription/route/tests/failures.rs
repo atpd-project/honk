@@ -215,7 +215,8 @@ async fn the_supervisor_records_where_a_fetch_failed() {
         .unwrap();
     let (routing, _) = routing_via("proxy", true);
     supervisor.route_through(routing);
-    let (merge_tx, _merges) = tokio::sync::mpsc::channel(4);
+    let (merge_tx, _merges) =
+        tokio::sync::mpsc::channel::<crate::subscription::supervisor::MergeSubscriptionCommand>(4);
     supervisor.start(merge_tx);
     let handle = supervisor.handle();
     let load = tokio::time::timeout(Duration::from_secs(5), async {

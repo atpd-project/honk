@@ -58,10 +58,6 @@ impl Peer {
         }
     }
 
-    pub(crate) fn count(&self) -> usize {
-        self.accepted.load(Ordering::Relaxed)
-    }
-
     pub(crate) async fn finish(self, expected: usize) {
         self.stop.send(()).unwrap();
         let mut task = self.task;
@@ -121,47 +117,6 @@ async fn read_trojan_request(reader: &mut (impl AsyncReadExt + Unpin)) -> Socket
     address(&request[60..66])
 }
 
-pub(crate) async fn trojan_peer(mut stream: TcpStream, targets: &[SocketAddr], dns: SocketAddr) {
-    let target = read_trojan_request(&mut stream).await;
-    assert!(targets.contains(&target), "unexpected target {target}");
-    let mut frame = [0; 11];
-    stream.read_exact(&mut frame).await.unwrap();
-    assert_eq!(frame[0], 1);
-    assert_eq!(address(&frame[1..7]), target);
-    assert_eq!(frame[9..], *b"\r\n");
-    let length = usize::from(u16::from_be_bytes([frame[7], frame[8]]));
-    let mut payload = vec![0; length];
-    stream.read_exact(&mut payload).await.unwrap();
-    let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    assert_eq!(
-        relay.send_to(&payload, target).await.unwrap(),
-        payload.len()
-    );
-    let mut reply = [0; 512];
-    let (len, source) = tokio::select! {
-        biased;
-        // Cancellation can close the owner while the DNS authority holds a reply.
-        read = stream.read_u8() => {
-            assert_eq!(target, dns);
-            assert_eq!(read.unwrap_err().kind(), ErrorKind::UnexpectedEof);
-            return;
-        }
-        reply = relay.recv_from(&mut reply) => reply.unwrap(),
-    };
-    let SocketAddr::V4(source) = source else {
-        panic!("IPv4 fixture peer");
-    };
-    frame[1..5].copy_from_slice(&source.ip().octets());
-    frame[5..7].copy_from_slice(&source.port().to_be_bytes());
-    frame[7..9].copy_from_slice(&(len as u16).to_be_bytes());
-    let mut response = Vec::with_capacity(frame.len() + len);
-    response.extend_from_slice(&frame);
-    response.extend_from_slice(&reply[..len]);
-    stream.write_all(&response).await.unwrap();
-    // The byte after the only request must be EOF, including for recovery misses.
-    assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
-}
-
 /// Relay a QUIC connection over one plaintext Trojan UDP association.
 pub(crate) async fn trojan_quic_peer(stream: TcpStream, target: SocketAddr) {
     let (mut reader, mut writer) = stream.into_split();
@@ -208,17 +163,4 @@ pub(crate) async fn trojan_quic_peer(stream: TcpStream, target: SocketAddr) {
             assert!(matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset));
         }
     }
-}
-
-pub(crate) fn dns_reply(query: &[u8]) -> Vec<u8> {
-    assert_eq!(
-        crate::forwarder::parse_dns_question(query),
-        Some(("google.com".into(), 1))
-    );
-    let mut reply = query.to_vec();
-    reply[2..4].copy_from_slice(&[0x81, 0x80]);
-    reply[6..8].copy_from_slice(&1_u16.to_be_bytes());
-    reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 192, 0, 2, 1]);
-    crate::forwarder::validate_dns_probe_response(query, &reply).unwrap();
-    reply
 }

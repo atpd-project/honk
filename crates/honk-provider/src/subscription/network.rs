@@ -224,7 +224,7 @@ async fn run(
             }
             request = requests.recv(), if active.len() < MAX_REQUESTS => {
                 let Some(Request { subscription, mut reply }) = request else { break; };
-                let client = client.clone();
+                let client = std::sync::Arc::clone(&client);
                 active.spawn(async move {
                     tokio::select! {
                         biased;

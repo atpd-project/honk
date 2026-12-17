@@ -1,5 +1,15 @@
 #![recursion_limit = "256"]
 #![cfg_attr(not(unix), allow(dead_code))]
+// Allocation-hygiene lints guard production paths; test fixtures share Arcs freely.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::clone_on_ref_ptr,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect
+    )
+)]
 
 //! Generation-pinned DNS forwarding, caching, routing, FakeIP, transports,
 //! DNS syslog auditing, and DNS/flow observation.

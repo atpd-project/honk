@@ -31,7 +31,6 @@ use honk_outbound::proxy::{AsyncReadWrite, ProxyRegistry};
 use honk_outbound::runtime::SharedRuntimeRegistry;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{RwLock, watch};
-use tokio::task::JoinHandle;
 use tracing::{debug, info};
 
 use crate::download_route::{Outbounds, Route as UiRoute};

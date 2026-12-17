@@ -13,7 +13,5 @@ pub mod mode;
 pub mod state;
 
 #[cfg(not(unix))]
-pub mod state {
-    #[path = "cache_stub.rs"]
-    pub mod cache;
-}
+#[path = "state/non_unix.rs"]
+pub mod state;

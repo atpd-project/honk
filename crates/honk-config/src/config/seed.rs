@@ -400,15 +400,16 @@ fn apply_log_and_route_hints(
     default_interface: Option<String>,
 ) {
     if let Some(log) = log {
-        if !explicit_log_level
-            && let Some(level) = log.level
-            && !log.disabled.unwrap_or(false)
-        {
-            config.global.log_level = match level.trim().to_ascii_lowercase().as_str() {
-                "warning" => "warn".to_owned(),
-                "fatal" | "panic" => "error".to_owned(),
-                other => other.to_owned(),
-            };
+        if !explicit_log_level {
+            if log.disabled.unwrap_or(false) {
+                config.global.log_level = "off".to_owned();
+            } else if let Some(level) = log.level {
+                config.global.log_level = match level.trim().to_ascii_lowercase().as_str() {
+                    "warning" => "warn".to_owned(),
+                    "fatal" | "panic" => "error".to_owned(),
+                    other => other.to_owned(),
+                };
+            }
         }
         if !explicit_log_file
             && let Some(output) = log.output

@@ -93,8 +93,23 @@ pub struct CacheFileConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// Store DNS cache answers across restarts.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub store_dns: bool,
+    /// Store FakeIP mappings across restarts (`sing-box` `store_fakeip`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub store_fakeip: bool,
+    /// Store rejected DNS response cache (`sing-box` `store_rdrc`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub store_rdrc: bool,
+    /// RDRC entry timeout duration (`sing-box` `rdrc_timeout`, e.g. `"7d"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdrc_timeout: Option<String>,
+    /// Cache write buffer size (`sing-box` `buffer_size`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_size: Option<String>,
+    /// Cache flush interval (`sing-box` `flush_interval`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flush_interval: Option<String>,
     /// Removed from the active schema; read once to find a legacy `cache.db`.
     #[serde(rename = "path", default, skip_serializing)]
     pub(crate) legacy_path: Option<String>,
@@ -118,6 +133,10 @@ impl CacheFileConfig {
 
     pub fn stores_dns(&self) -> bool {
         self.enabled == Some(true) && self.store_dns
+    }
+
+    pub fn stores_fakeip(&self) -> bool {
+        self.enabled == Some(true) && self.store_fakeip
     }
 
     /// `(path, cache_id)` as written, for the one-time `cache.db` import.

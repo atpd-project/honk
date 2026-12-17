@@ -2537,7 +2537,7 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
                     ]
                     .into_iter()
                     .find(|field| field == key),
-                    "log" => ["level", "output", "disabled"]
+                    "log" => ["level", "output", "disabled", "timestamp"]
                         .into_iter()
                         .find(|field| field == key),
                     "global" => [

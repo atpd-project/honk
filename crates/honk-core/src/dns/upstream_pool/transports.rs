@@ -253,8 +253,16 @@ impl UpstreamPool {
             DnsProtocol::H3 => PooledTransport::Doh3(
                 Doh3Client::new_tracked(dial, Arc::clone(&self.active_transport_tasks)).await?,
             ),
-            DnsProtocol::Tailscale => {
-                anyhow::bail!("tailscale:// upstream must be dispatched via MagicDNS exchange");
+            DnsProtocol::Tailscale
+            | DnsProtocol::Local
+            | DnsProtocol::Resolved
+            | DnsProtocol::Dhcp
+            | DnsProtocol::Mdns
+            | DnsProtocol::Group => {
+                anyhow::bail!(
+                    "{:?} upstream must be dispatched via its dedicated exchange",
+                    entry.protocol
+                );
             }
         })
     }

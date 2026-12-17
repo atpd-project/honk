@@ -401,7 +401,46 @@ define_dns_server_wire! {
 }
 
 define_dns_server_wire! {
-    struct LocalDnsServerWire {}
+    struct LocalDnsServerWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detour: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefer_go: Option<bool>,
+    }
+}
+
+define_dns_server_wire! {
+    struct ResolvedDnsServerWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detour: Option<String>,
+    }
+}
+
+define_dns_server_wire! {
+    struct DhcpDnsServerWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interface: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detour: Option<String>,
+    }
+}
+
+define_dns_server_wire! {
+    struct MdnsDnsServerWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detour: Option<String>,
+    }
+}
+
+define_dns_server_wire! {
+    struct GroupDnsServerWire {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strategy: Option<String>,
+    }
 }
 
 define_dns_server_wire! {
@@ -431,6 +470,10 @@ enum DnsServerWire {
     Quic(TlsDnsServerWire),
     Tailscale(TailscaleDnsServerWire),
     Local(LocalDnsServerWire),
+    Resolved(ResolvedDnsServerWire),
+    Dhcp(DhcpDnsServerWire),
+    Mdns(MdnsDnsServerWire),
+    Group(GroupDnsServerWire),
     Rcode(RcodeDnsServerWire),
     FakeIp(FakeIpDnsServerWire),
 }
@@ -596,6 +639,35 @@ impl WireDnsServer {
                 server,
                 detour: u.outbound.clone(),
             }),
+            DnsProtocol::Local => DnsServerWire::Local(LocalDnsServerWire {
+                tag: u.name.clone(),
+                detour: u.outbound.clone(),
+                prefer_go: None,
+            }),
+            DnsProtocol::Resolved => DnsServerWire::Resolved(ResolvedDnsServerWire {
+                tag: u.name.clone(),
+                service: (!u.address.trim().is_empty() && u.address != "systemd-resolved")
+                    .then(|| u.address.clone()),
+                detour: u.outbound.clone(),
+            }),
+            DnsProtocol::Dhcp => DnsServerWire::Dhcp(DhcpDnsServerWire {
+                tag: u.name.clone(),
+                interface: (!u.address.trim().is_empty() && u.address != "auto")
+                    .then(|| u.address.clone()),
+                detour: u.outbound.clone(),
+            }),
+            DnsProtocol::Mdns => DnsServerWire::Mdns(MdnsDnsServerWire {
+                tag: u.name.clone(),
+                detour: u.outbound.clone(),
+            }),
+            DnsProtocol::Group => {
+                let (strategy, members) = u.group_spec();
+                DnsServerWire::Group(GroupDnsServerWire {
+                    tag: u.name.clone(),
+                    servers: members.into_iter().map(str::to_owned).collect(),
+                    strategy: (strategy != "fallback").then(|| strategy.to_owned()),
+                })
+            }
         };
         Self::Typed(typed)
     }
@@ -655,8 +727,88 @@ impl WireDnsServer {
     fn into_upstream(self) -> Result<Option<DnsUpstream>, &'static str> {
         match self {
             Self::Typed(typed) => match typed {
-                DnsServerWire::Local(_) | DnsServerWire::Rcode(_) | DnsServerWire::FakeIp(_) => {
-                    Ok(None)
+                DnsServerWire::Rcode(_) | DnsServerWire::FakeIp(_) => Ok(None),
+                DnsServerWire::Local(w) => Ok(Some(DnsUpstream {
+                    name: if w.tag.trim().is_empty() {
+                        "local".to_owned()
+                    } else {
+                        w.tag
+                    },
+                    address: "local".to_owned(),
+                    protocol: DnsProtocol::Local,
+                    tls_server_name: None,
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: DohMethod::default(),
+                    headers: BTreeMap::new(),
+                })),
+                DnsServerWire::Resolved(w) => Ok(Some(DnsUpstream {
+                    name: if w.tag.trim().is_empty() {
+                        "resolved".to_owned()
+                    } else {
+                        w.tag
+                    },
+                    address: w
+                        .service
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "systemd-resolved".to_owned()),
+                    protocol: DnsProtocol::Resolved,
+                    tls_server_name: None,
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: DohMethod::default(),
+                    headers: BTreeMap::new(),
+                })),
+                DnsServerWire::Dhcp(w) => Ok(Some(DnsUpstream {
+                    name: if w.tag.trim().is_empty() {
+                        "dhcp".to_owned()
+                    } else {
+                        w.tag
+                    },
+                    address: w
+                        .interface
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "auto".to_owned()),
+                    protocol: DnsProtocol::Dhcp,
+                    tls_server_name: None,
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: DohMethod::default(),
+                    headers: BTreeMap::new(),
+                })),
+                DnsServerWire::Mdns(w) => Ok(Some(DnsUpstream {
+                    name: if w.tag.trim().is_empty() {
+                        "mdns".to_owned()
+                    } else {
+                        w.tag
+                    },
+                    address: "224.0.0.251:5353".to_owned(),
+                    protocol: DnsProtocol::Mdns,
+                    tls_server_name: None,
+                    outbound: w.detour.filter(|d| !d.trim().is_empty()),
+                    method: DohMethod::default(),
+                    headers: BTreeMap::new(),
+                })),
+                DnsServerWire::Group(w) => {
+                    let strategy = w
+                        .strategy
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("fallback");
+                    let members = w
+                        .servers
+                        .into_iter()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    Ok(Some(DnsUpstream {
+                        name: w.tag,
+                        address: format!("{strategy}:{members}"),
+                        protocol: DnsProtocol::Group,
+                        tls_server_name: None,
+                        outbound: None,
+                        method: DohMethod::default(),
+                        headers: BTreeMap::new(),
+                    }))
                 }
                 DnsServerWire::Udp(w) => Ok(Some(DnsUpstream {
                     name: w.tag,
@@ -740,10 +892,41 @@ impl WireDnsServer {
             },
             Self::Legacy(w) => {
                 let trimmed = w.address.trim();
-                if trimmed.is_empty() || trimmed == "local" || trimmed == "rcode://success" {
+                if trimmed.is_empty() || trimmed == "rcode://success" {
                     return Ok(None);
                 }
-                let (address, protocol) = if let Some(rest) = trimmed.strip_prefix("udp://") {
+                let (address, protocol) = if trimmed == "local" || trimmed == "local://" {
+                    ("local".to_owned(), DnsProtocol::Local)
+                } else if let Some(rest) = trimmed.strip_prefix("resolved://") {
+                    let svc = rest.trim();
+                    (
+                        if svc.is_empty() {
+                            "systemd-resolved".to_owned()
+                        } else {
+                            svc.to_owned()
+                        },
+                        DnsProtocol::Resolved,
+                    )
+                } else if let Some(rest) = trimmed.strip_prefix("dhcp://") {
+                    let iface = rest.trim();
+                    (
+                        if iface.is_empty() {
+                            "auto".to_owned()
+                        } else {
+                            iface.to_owned()
+                        },
+                        DnsProtocol::Dhcp,
+                    )
+                } else if trimmed == "mdns" || trimmed.starts_with("mdns://") {
+                    ("224.0.0.251:5353".to_owned(), DnsProtocol::Mdns)
+                } else if let Some(rest) = trimmed.strip_prefix("group://") {
+                    let spec = if rest.contains(':') {
+                        rest.to_owned()
+                    } else {
+                        format!("fallback:{rest}")
+                    };
+                    (spec, DnsProtocol::Group)
+                } else if let Some(rest) = trimmed.strip_prefix("udp://") {
                     (rest.to_owned(), DnsProtocol::Udp)
                 } else if let Some(rest) = trimmed.strip_prefix("tcp://") {
                     (rest.to_owned(), DnsProtocol::Tcp)
@@ -1309,6 +1492,27 @@ pub struct DnsUpstream {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub headers: BTreeMap<String, String>,
+}
+
+impl DnsUpstream {
+    /// Parse `(strategy, member_tags)` for a [`DnsProtocol::Group`] upstream.
+    pub fn group_spec(&self) -> (&str, Vec<&str>) {
+        let (strategy, raw_members) = match self.address.split_once(':') {
+            Some((s, m)) => (s.trim(), m),
+            None => ("fallback", self.address.as_str()),
+        };
+        let strategy = if strategy.is_empty() {
+            "fallback"
+        } else {
+            strategy
+        };
+        let members = raw_members
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .collect();
+        (strategy, members)
+    }
 }
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -2181,8 +2385,34 @@ mod tests {
             r#"{"servers":[{"tag":"cf","address":"https://1.1.1.1/dns-query","detour":"direct"},{"tag":"loc","type":"local"},{"tag":"rc","type":"rcode","code":"NOERROR"}]}"#,
         )
         .unwrap();
-        assert_eq!(legacy.upstream.len(), 1);
+        assert_eq!(legacy.upstream.len(), 2);
         assert_eq!(legacy.upstream[0].protocol, DnsProtocol::Https);
+        assert_eq!(legacy.upstream[1].protocol, DnsProtocol::Local);
+
+        let all_five: DnsConfig = serde_json::from_str(
+            r#"{"servers":[
+                {"tag":"sys","type":"local"},
+                {"tag":"sd","type":"resolved","service":"systemd-resolved"},
+                {"tag":"lan","type":"dhcp","interface":"eth0"},
+                {"tag":"bonjour","type":"mdns"},
+                {"tag":"grp","type":"group","servers":["sys","lan"],"strategy":"parallel"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(all_five.upstream.len(), 5);
+        assert_eq!(all_five.upstream[0].protocol, DnsProtocol::Local);
+        assert_eq!(all_five.upstream[1].protocol, DnsProtocol::Resolved);
+        assert_eq!(all_five.upstream[2].protocol, DnsProtocol::Dhcp);
+        assert_eq!(all_five.upstream[2].address, "eth0");
+        assert_eq!(all_five.upstream[3].protocol, DnsProtocol::Mdns);
+        assert_eq!(all_five.upstream[4].protocol, DnsProtocol::Group);
+        assert_eq!(
+            all_five.upstream[4].group_spec(),
+            ("parallel", vec!["sys", "lan"])
+        );
+        all_five
+            .validate_upstream_options_detailed(&crate::diagnostic::SourceRef::unknown())
+            .unwrap();
         assert_eq!(legacy.upstream[0].outbound.as_deref(), Some("direct"));
 
         for bad in [

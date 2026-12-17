@@ -25,6 +25,7 @@ mod lifecycle;
 mod owned_task;
 mod quic;
 mod retry;
+pub(crate) mod special;
 mod tcp_pool;
 mod udp_pool;
 

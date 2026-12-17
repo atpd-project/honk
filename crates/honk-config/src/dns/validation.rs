@@ -91,6 +91,67 @@ impl DnsConfig {
                 error.diagnostic.entry_index = Some(index + 1);
                 return Err(error);
             }
+            if upstream.protocol == DnsProtocol::Group {
+                let (strategy, members) = upstream.group_spec();
+                if !matches!(strategy, "fallback" | "parallel" | "round_robin") {
+                    let mut error = DetailedConfigError::new(
+                        ErrorCategory::Validation,
+                        "invalid-config-value",
+                        source.clone(),
+                        SettingPath::new("dns")
+                            .field("upstream")
+                            .index(index + 1)
+                            .field("strategy"),
+                        "DNS group strategy must be one of fallback, parallel, or round_robin",
+                    );
+                    error.diagnostic.entry_index = Some(index + 1);
+                    return Err(error);
+                }
+                if members.is_empty() {
+                    let mut error = DetailedConfigError::new(
+                        ErrorCategory::Validation,
+                        "invalid-config-value",
+                        source.clone(),
+                        SettingPath::new("dns")
+                            .field("upstream")
+                            .index(index + 1)
+                            .field("servers"),
+                        "DNS group upstream requires at least one member server",
+                    );
+                    error.diagnostic.entry_index = Some(index + 1);
+                    return Err(error);
+                }
+                for member in members {
+                    if member == upstream.name {
+                        let mut error = DetailedConfigError::new(
+                            ErrorCategory::Validation,
+                            "invalid-config-value",
+                            source.clone(),
+                            SettingPath::new("dns")
+                                .field("upstream")
+                                .index(index + 1)
+                                .field("servers"),
+                            "DNS group upstream cannot reference itself",
+                        );
+                        error.diagnostic.entry_index = Some(index + 1);
+                        return Err(error);
+                    }
+                    if !self.upstream.iter().any(|u| u.name == member) {
+                        let mut error = DetailedConfigError::new(
+                            ErrorCategory::Validation,
+                            "unknown-dns-upstream",
+                            source.clone(),
+                            SettingPath::new("dns")
+                                .field("upstream")
+                                .index(index + 1)
+                                .field("servers"),
+                            "DNS group references an undeclared upstream",
+                        );
+                        error.diagnostic.entry_index = Some(index + 1);
+                        return Err(error);
+                    }
+                }
+            }
         }
         Ok(())
     }

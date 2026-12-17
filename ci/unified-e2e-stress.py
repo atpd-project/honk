@@ -666,19 +666,23 @@ def trace_singbox_reality_once(singbox_bin: str, workdir: str, sb_cfg: dict, sb_
                 print(f"--- sing-box trace {role} ({name}) ---\n{f.read()[-6000:]}", flush=True)
 
 
-def build_singbox_client_config(sb_protocols, pub_b64: str, server_base_port: int) -> dict:
-    return {
-        "log": {"level": "warn"},
-        "inbounds": [
-            {
-                "type": "mixed",
-                "tag": f"in-{name}",
-                "listen": "127.0.0.1",
-                "listen_port": cport,
-            }
-            for name, cport in sb_protocols
-        ],
-        "outbounds": [
+def singbox_supports_naive_outbound(singbox_bin: str) -> bool:
+    try:
+        out = subprocess.check_output(
+            [singbox_bin, "version"], stderr=subprocess.STDOUT, text=True, timeout=5
+        )
+        return "with_naive_outbound" in out
+    except Exception:
+        return False
+
+
+def build_singbox_client_config(
+    sb_protocols,
+    pub_b64: str,
+    server_base_port: int,
+    include_naive: bool = True,
+) -> dict:
+    outbounds = [
             {
                 "type": "shadowsocks",
                 "tag": "out-ss-aes256",
@@ -818,6 +822,9 @@ def build_singbox_client_config(sb_protocols, pub_b64: str, server_base_port: in
                     "alpn": ["h3"],
                 },
             },
+    ]
+    if include_naive:
+        outbounds.append(
             {
                 "type": "naive",
                 "tag": "out-naive",
@@ -830,8 +837,20 @@ def build_singbox_client_config(sb_protocols, pub_b64: str, server_base_port: in
                     "server_name": "localhost",
                     "insecure": True,
                 },
-            },
+            }
+        )
+    return {
+        "log": {"level": "warn"},
+        "inbounds": [
+            {
+                "type": "mixed",
+                "tag": f"in-{name}",
+                "listen": "127.0.0.1",
+                "listen_port": cport,
+            }
+            for name, cport in sb_protocols
         ],
+        "outbounds": outbounds,
         "route": {
             "rules": [
                 {"inbound": [f"in-{name}"], "outbound": f"out-{name}"}
@@ -870,10 +889,15 @@ def run_singbox_client_against(
         ("tuic", client_port_base + 16),
         ("naive", client_port_base + 17),
     ]
+    include_naive = singbox_supports_naive_outbound(singbox_bin)
+    if not include_naive:
+        sb_protocols = [item for item in sb_protocols if item[0] != "naive"]
     if selected_protocols is not None:
         sb_protocols = [item for item in sb_protocols if item[0] in selected_protocols]
 
-    sb_client_cfg = build_singbox_client_config(sb_protocols, pub_b64, server_base_port)
+    sb_client_cfg = build_singbox_client_config(
+        sb_protocols, pub_b64, server_base_port, include_naive=include_naive
+    )
     sb_client_cfg_path = os.path.join(workdir, f"singbox_client_{tag}.json")
     with open(sb_client_cfg_path, "w") as f:
         json.dump(sb_client_cfg, f)
@@ -888,8 +912,16 @@ def run_singbox_client_against(
             stdout=sb_client_log,
             stderr=subprocess.STDOUT,
         )
-        for _, cport in sb_protocols:
-            wait_port(cport, timeout=10.0)
+        try:
+            for _, cport in sb_protocols:
+                wait_port(cport, timeout=10.0)
+        except Exception:
+            sb_client_log.flush()
+            with open(sb_client_log_path) as f:
+                cli_tail = f.read()[-2000:]
+            if cli_tail.strip():
+                print(f"=== SING-BOX CLIENT ({tag}) LOG ===\n{cli_tail}", file=sys.stderr, flush=True)
+            raise
 
         for name, cport in sb_protocols:
             print(f"[bench-singbox] running {name} (sing-box client <-> {tag} server)...", flush=True)
@@ -1141,7 +1173,7 @@ def run_singbox_control_group(
         sb_log.close()
 
 
-def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, priv_b64, client_protocols, env):
+def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, priv_b64, pub_b64, client_protocols, env):
     """Swap only the server: the same honk client per protocol against a shoes server on ports 240xx."""
 
     def tls(protocol, vision=False):
@@ -1689,7 +1721,7 @@ def main():
             if args.shoes_bin and os.path.exists(args.shoes_bin):
                 print("\n[server-swap] Starting shoes server group...", flush=True)
                 shoes_results = run_shoes_server_group(
-                    args.shoes_bin, honk_bin, workdir, cert_path, key_path, priv_b64, client_protocols, proc_env
+                    args.shoes_bin, honk_bin, workdir, cert_path, key_path, priv_b64, pub_b64, client_protocols, proc_env
                 )
 
             concord_results = {}

@@ -98,9 +98,9 @@ jobs:
         run: |
           set -euo pipefail
           tag=$(gh api repos/reF1nd/sing-box-releases/releases --jq '[.[] | select(.prerelease == true)][0].tag_name')
-          echo "Downloading reF1nd/sing-box-releases ${tag} (linux-amd64-purego)"
-          gh release download "$tag" -R reF1nd/sing-box-releases -p 'sing-box-*-linux-amd64-purego.tar.gz' -D "$RUNNER_TEMP/ref1nd-dl"
-          tar -xzf "$RUNNER_TEMP"/ref1nd-dl/sing-box-*-linux-amd64-purego.tar.gz -C "$RUNNER_TEMP/ref1nd-dl"
+          echo "Downloading reF1nd/sing-box-releases ${tag} (linux-amd64-glibc)"
+          gh release download "$tag" -R reF1nd/sing-box-releases -p 'sing-box-*-linux-amd64-glibc.tar.gz' -D "$RUNNER_TEMP/ref1nd-dl"
+          tar -xzf "$RUNNER_TEMP"/ref1nd-dl/sing-box-*-linux-amd64-glibc.tar.gz -C "$RUNNER_TEMP/ref1nd-dl"
           bin=$(find "$RUNNER_TEMP/ref1nd-dl" -type f -name 'sing-box' | head -n 1)
           cp "$bin" ./sing-box
           chmod +x ./sing-box

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! Unified `honk-box` cross-platform CLI entrypoint:
 //! - On Unix with `--features core`: runs the full `honk-core` eBPF/DNS/API gateway.
 //! - Otherwise (Windows client-only or Linux userspace server): runs the

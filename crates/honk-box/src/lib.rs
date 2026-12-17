@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! `honk-box`: Windows TUN driver loader, process lookup, route guard, and
 //! L3 TUN adapter bridge backed by `honk-core::userspace::UserspaceRouter`.
 

@@ -105,7 +105,8 @@ fn identity_fields_parse_and_validate_without_header_injection() {
 #[test]
 fn cee_setting_is_a_boolean_and_defaults_to_plain_json() {
     let defaults = serde_json::to_value(Config::default()).unwrap();
-    assert_eq!(defaults["global"]["syslog_cee_enabled"], false);
+    assert!(defaults.get("global").is_none());
+    assert!(defaults["log"].get("syslog_cee_enabled").is_none());
     for expected in [false, true] {
         let config = Config::from_json_str(&format!(
             r#"{{"global":{{"syslog_cee_enabled":{expected}}}}}"#
@@ -113,7 +114,13 @@ fn cee_setting_is_a_boolean_and_defaults_to_plain_json() {
         .unwrap();
         config.validate().unwrap();
         let encoded = serde_json::to_value(&config).unwrap();
-        assert_eq!(encoded["global"]["syslog_cee_enabled"], expected);
+        assert_eq!(
+            encoded["log"]
+                .get("syslog_cee_enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            expected
+        );
         let restored: Config = serde_json::from_value(encoded).unwrap();
         assert_eq!(restored.global, config.global);
     }

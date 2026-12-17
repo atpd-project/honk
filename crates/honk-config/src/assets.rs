@@ -48,6 +48,10 @@ pub struct SubscriptionDefaults {
 }
 
 impl AssetsConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// The subscription an entry starts from before its own options apply.
     pub fn subscription_base(&self) -> Subscription {
         let defaults = Subscription::default();

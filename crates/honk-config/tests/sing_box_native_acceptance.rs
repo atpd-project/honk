@@ -48,7 +48,7 @@ fn sing_box_release_default_config_parses_and_validates() {
       }
     }"#;
 
-    let config = Config::from_json(raw).expect("sing-box release config must parse");
+    let config = Config::from_json_str(raw).expect("sing-box release config must parse");
     config
         .validate()
         .expect("sing-box release config must validate");
@@ -91,7 +91,7 @@ fn sing_box_ebpf_inbound_local_vpn_server_bypass_and_shared_interface() {
     }"#;
 
     let config =
-        Config::from_json(raw).expect("ebpf inbound with local.vpn_server_bypass must parse");
+        Config::from_json_str(raw).expect("ebpf inbound with local.vpn_server_bypass must parse");
     config
         .validate()
         .expect("ebpf inbound with local.vpn_server_bypass must validate");
@@ -144,7 +144,7 @@ fn sing_box_ebpf_inbound_rejects_duplicate_or_default_route_vpn_server_bypass() 
       ]
     }"#;
     assert!(
-        Config::from_json(duplicate).is_err(),
+        Config::from_json_str(duplicate).is_err(),
         "specifying both top-level and local.vpn_server_bypass must fail"
     );
 
@@ -162,7 +162,8 @@ fn sing_box_ebpf_inbound_rejects_duplicate_or_default_route_vpn_server_bypass() 
         }
       ]
     }"#;
-    let parsed = Config::from_json(default_route).expect("deserializes before semantic validation");
+    let parsed =
+        Config::from_json_str(default_route).expect("deserializes before semantic validation");
     assert!(
         parsed.validate().is_err(),
         "0.0.0.0/0 in local.vpn_server_bypass must fail validation"
@@ -221,7 +222,7 @@ fn sing_box_dns_and_route_1_12_fields_and_jsonc_round_trip() {
       },
     }"#;
 
-    let config = Config::from_json(raw).expect("JSONC sing-box 1.12+ config must parse");
+    let config = Config::from_json_str(raw).expect("JSONC sing-box 1.12+ config must parse");
     config
         .validate()
         .expect("JSONC sing-box 1.12+ config must validate");
@@ -289,7 +290,7 @@ fn sing_box_cross_block_route_references_validate_and_fail_closed() {
         "final": "direct"
       }
     }"#;
-    let parsed = Config::from_json(valid).expect("valid cross-block config must parse");
+    let parsed = Config::from_json_str(valid).expect("valid cross-block config must parse");
     parsed
         .validate()
         .expect("valid cross-block references must validate");
@@ -304,7 +305,8 @@ fn sing_box_cross_block_route_references_validate_and_fail_closed() {
         "default_domain_resolver": "missing-dns"
       }
     }"#;
-    let parsed_bad_resolver = Config::from_json(bad_resolver).expect("parses before validation");
+    let parsed_bad_resolver =
+        Config::from_json_str(bad_resolver).expect("parses before validation");
     assert!(
         parsed_bad_resolver.validate().is_err(),
         "unknown route.default_domain_resolver must fail validation"
@@ -315,7 +317,8 @@ fn sing_box_cross_block_route_references_validate_and_fail_closed() {
         "default_http_client": "missing-client"
       }
     }"#;
-    let parsed_bad_client = Config::from_json(bad_http_client).expect("parses before validation");
+    let parsed_bad_client =
+        Config::from_json_str(bad_http_client).expect("parses before validation");
     assert!(
         parsed_bad_client.validate().is_err(),
         "unknown route.default_http_client must fail validation"
@@ -326,9 +329,91 @@ fn sing_box_cross_block_route_references_validate_and_fail_closed() {
         "default_domain_match_strategy": "bogus"
       }
     }"#;
-    let parsed_bad_strategy = Config::from_json(bad_strategy).expect("parses before validation");
+    let parsed_bad_strategy =
+        Config::from_json_str(bad_strategy).expect("parses before validation");
     assert!(
         parsed_bad_strategy.validate().is_err(),
         "invalid route.default_domain_match_strategy must fail validation"
     );
+}
+
+#[test]
+fn sing_box_native_serialize_omits_dae_sections_and_strict_check_rejects_them() {
+    let raw = r#"{
+      "log": {
+        "level": "info"
+      },
+      "inbounds": [
+        {
+          "type": "ebpf",
+          "local": {
+            "enabled": true,
+            "vpn_server_bypass": {
+              "enabled": true,
+              "network": ["udp"],
+              "ip_cidr": ["203.0.113.10/32"],
+              "port": [51820]
+            }
+          },
+          "shared": {
+            "enabled": true,
+            "interface": ["br-lan"]
+          }
+        }
+      ],
+      "providers": [
+        {
+          "tag": "sub-main",
+          "type": "remote",
+          "url": "https://example.com/sub.txt"
+        }
+      ],
+      "route": {
+        "auto_detect_interface": true,
+        "final": "direct"
+      }
+    }"#;
+
+    let parsed =
+        Config::check_sing_box_strict(raw).expect("native sing-box config must pass strict check");
+    let serialized = serde_json::to_value(&parsed).expect("serialize native sing-box config");
+    assert!(
+        serialized.get("global").is_none(),
+        "serialized JSON must not emit legacy dae 'global' section"
+    );
+    assert!(
+        serialized.get("subscriptions").is_none(),
+        "serialized JSON must not emit legacy dae 'subscriptions' section"
+    );
+    assert!(
+        serialized.get("assets").is_none(),
+        "serialized JSON must not emit default 'assets' section"
+    );
+    assert!(serialized.get("providers").is_some());
+    assert!(
+        serialized["inbounds"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|item| item["type"] == "ebpf"))
+    );
+
+    let reparsed = Config::check_sing_box_strict(&serialized.to_string())
+        .expect("serialized native sing-box config must pass strict round-trip");
+    assert_eq!(
+        reparsed.global.vpn_server_bypass,
+        parsed.global.vpn_server_bypass
+    );
+    assert_eq!(reparsed.global.lan_interface, parsed.global.lan_interface);
+    assert_eq!(reparsed.subscriptions.len(), 1);
+
+    for rejected in [
+        r#"{"global":{"tproxy_port":12345}}"#,
+        r#"{"subscriptions":[]}"#,
+        r#"{"assets":{}}"#,
+        r#"{"unknown_top_level_key":true}"#,
+    ] {
+        assert!(
+            Config::check_sing_box_strict(rejected).is_err(),
+            "strict check must reject {rejected}"
+        );
+    }
 }

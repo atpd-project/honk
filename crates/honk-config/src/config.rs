@@ -68,11 +68,43 @@ pub struct Config {
     pub certificate_providers: Vec<crate::experimental::CertificateProviderConfig>,
 }
 
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Serialize)]
 struct WireLog<'a> {
+    #[serde(skip_serializing_if = "is_false_bool")]
+    disabled: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
     level: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     output: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    syslog_addr: &'a str,
+    #[serde(skip_serializing_if = "is_false_bool")]
+    syslog_dns_enabled: bool,
+    #[serde(skip_serializing_if = "is_false_bool")]
+    syslog_cee_enabled: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    syslog_hostname: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    syslog_app_name: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct WireEbpfInbound<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    global: &'a GlobalConfig,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireInboundItem<'a> {
+    Ebpf(WireEbpfInbound<'a>),
+    Inbound(&'a crate::inbound::InboundConfig),
 }
 
 #[derive(Serialize)]
@@ -117,17 +149,17 @@ impl Serialize for Config {
         #[derive(Serialize)]
         struct WireConfig<'a> {
             log: WireLog<'a>,
-            global: &'a GlobalConfig,
             #[serde(skip_serializing_if = "Vec::is_empty")]
-            inbounds: &'a Vec<crate::inbound::InboundConfig>,
+            inbounds: Vec<WireInboundItem<'a>>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             outbounds: Vec<WireOutboundItem<'a>>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             endpoints: Vec<WireEndpointItem<'a>>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            providers: &'a Vec<Subscription>,
             route: &'a RoutingConfig,
             dns: &'a DnsConfig,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            subscriptions: &'a Vec<Subscription>,
+            #[serde(skip_serializing_if = "crate::assets::AssetsConfig::is_default")]
             assets: &'a crate::assets::AssetsConfig,
             experimental: &'a ExperimentalConfig,
             #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -137,6 +169,16 @@ impl Serialize for Config {
             #[serde(skip_serializing_if = "Vec::is_empty")]
             certificate_providers: &'a Vec<crate::experimental::CertificateProviderConfig>,
         }
+        let default_global = GlobalConfig::default();
+        let emit_ebpf = self.global != default_global;
+        let mut inbounds = Vec::with_capacity(self.inbounds.len() + usize::from(emit_ebpf));
+        if emit_ebpf {
+            inbounds.push(WireInboundItem::Ebpf(WireEbpfInbound {
+                kind: "ebpf",
+                global: &self.global,
+            }));
+        }
+        inbounds.extend(self.inbounds.iter().map(WireInboundItem::Inbound));
         let mut outbounds = Vec::with_capacity(self.nodes.len() + self.groups.len());
         outbounds.extend(self.nodes.iter().map(WireOutboundItem::Node));
         outbounds.extend(self.groups.iter().map(WireOutboundItem::Group));
@@ -154,18 +196,29 @@ impl Serialize for Config {
             services.push(WireServiceItem::Mcp(WireMcpService { kind: "mcp", mcp }));
         }
         services.extend(self.services.iter().map(WireServiceItem::System));
+        let log_disabled = self.global.log_level.eq_ignore_ascii_case("off");
         WireConfig {
             log: WireLog {
-                level: &self.global.log_level,
+                disabled: log_disabled,
+                level: if log_disabled {
+                    ""
+                } else {
+                    &self.global.log_level
+                },
                 output: &self.global.log_file,
+                syslog_addr: &self.global.syslog_addr,
+                syslog_dns_enabled: self.global.syslog_dns_enabled,
+                syslog_cee_enabled: self.global.syslog_cee_enabled,
+                syslog_hostname: &self.global.syslog_hostname,
+                syslog_app_name: (self.global.syslog_app_name != default_global.syslog_app_name)
+                    .then_some(self.global.syslog_app_name.as_str()),
             },
-            global: &self.global,
-            inbounds: &self.inbounds,
+            inbounds,
             outbounds,
             endpoints,
+            providers: &self.subscriptions,
             route: &self.routing,
             dns: &self.dns,
-            subscriptions: &self.subscriptions,
             assets: &self.assets,
             experimental: &self.experimental,
             http_clients: &self.http_clients,
@@ -2162,6 +2215,87 @@ impl Config {
     pub fn validate(&self) -> Result<(), crate::ConfigError> {
         self.validate_detailed()
             .map_err(DetailedConfigError::into_legacy)
+    }
+
+    /// Strict native `sing-box` JSON/JSONC parser and validator:
+    /// rejects legacy `dae` top-level sections (`global`, `subscriptions`, `assets`)
+    /// and unknown top-level fields fail-closed, then runs full semantic validation.
+    pub fn check_sing_box_strict(raw: &str) -> Result<Self, DetailedConfigError> {
+        const SING_BOX_TOP_LEVEL_FIELDS: &[&str] = &[
+            "$schema",
+            "log",
+            "dns",
+            "ntp",
+            "certificate",
+            "certificate_providers",
+            "http_clients",
+            "network_namespaces",
+            "endpoints",
+            "inbounds",
+            "outbounds",
+            "providers",
+            "route",
+            "services",
+            "experimental",
+            "include",
+        ];
+        let stripped = crate::jsonc::strip_jsonc(raw);
+        let source = DiagnosticSources::new(None).root();
+        let value: serde_json::Value = serde_json::from_str(&stripped).map_err(|_| {
+            DetailedConfigError::new(
+                ErrorCategory::Syntax,
+                "invalid-json",
+                source.clone(),
+                SettingPath::new("config"),
+                "configuration is not valid JSON/JSONC",
+            )
+        })?;
+        if let Some(obj) = value.as_object() {
+            for key in obj.keys() {
+                if key.starts_with('_') {
+                    continue;
+                }
+                match key.as_str() {
+                    "global" => {
+                        return Err(config_validation_error(
+                            &source,
+                            SettingPath::new("global"),
+                            "removed-dae-section",
+                            "top-level 'global' is legacy dae format; move eBPF settings into inbounds[type=\"ebpf\"]",
+                        ));
+                    }
+                    "subscriptions" => {
+                        return Err(config_validation_error(
+                            &source,
+                            SettingPath::new("subscriptions"),
+                            "removed-dae-section",
+                            "top-level 'subscriptions' is legacy dae format; use 'providers'",
+                        ));
+                    }
+                    "assets" => {
+                        return Err(config_validation_error(
+                            &source,
+                            SettingPath::new("assets"),
+                            "removed-dae-section",
+                            "top-level 'assets' is legacy dae format; move download settings into experimental or providers",
+                        ));
+                    }
+                    other if !SING_BOX_TOP_LEVEL_FIELDS.contains(&other) => {
+                        return Err(config_validation_error(
+                            &source,
+                            SettingPath::new(other),
+                            "unknown-config-field",
+                            "unknown top-level configuration field",
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut diagnostics = Vec::new();
+        let config = Self::from_json_str_with_detailed_diagnostics(&stripped, &mut diagnostics)?;
+        config.validate_detailed()?;
+        Ok(config)
     }
 
     /// Validate operator configuration while retaining typed diagnostics.

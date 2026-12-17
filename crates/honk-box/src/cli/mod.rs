@@ -295,6 +295,11 @@ fn deep_merge(dst: &mut serde_json::Value, src: serde_json::Value) {
 fn cmd_check(global: &GlobalOpts) -> Result<()> {
     let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
     let text = serde_json::to_string(&merged)?;
+    // Strict sing-box top-level validation: fail closed on legacy dae
+    // sections (`global`/`subscriptions`/`assets`) and unknown top-level keys.
+    if let Err(err) = Config::check_sing_box_strict(&text) {
+        return Err(anyhow::anyhow!("{}", err.into_legacy()));
+    }
     // `check` runs before tracing is initialized, so parse diagnostics
     // (ignored settings, legacy keys) are printed here instead of logged.
     let mut diagnostics = Vec::new();

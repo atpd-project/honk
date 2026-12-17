@@ -84,15 +84,24 @@ mod check_targets {
             let structured = serde_json::json!({"global": structured}).to_string();
             let config = Config::from_json_str(&structured).unwrap();
             let saved = serde_json::to_value(&config).unwrap();
-            assert_eq!(saved["global"].get("udp_check_dns"), expected.as_ref());
+            assert!(saved.get("global").is_none());
+            let ebpf_inbound = saved
+                .get("inbounds")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.iter().find(|item| item["type"] == "ebpf"));
+            assert_eq!(
+                ebpf_inbound.and_then(|item| item.get("udp_check_dns")),
+                expected.as_ref()
+            );
             assert_eq!(
                 Config::from_json_str(&saved.to_string()).unwrap().global,
                 config.global
             );
         }
         let empty = Config::from_json_str(r#"{"global":{"udp_check_dns":[]}}"#).unwrap();
+        let saved_empty = serde_json::to_value(empty).unwrap();
         assert_eq!(
-            serde_json::to_value(empty).unwrap()["global"]["udp_check_dns"],
+            saved_empty["inbounds"][0]["udp_check_dns"],
             serde_json::json!([])
         );
         assert!(Config::from_json_str(r#"{"global":{"udp_check_dns":null}}"#).is_err());

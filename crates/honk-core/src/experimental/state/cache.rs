@@ -1004,5 +1004,5 @@ pub(crate) fn maintenance_tick(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

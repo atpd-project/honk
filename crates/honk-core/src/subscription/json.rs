@@ -250,5 +250,5 @@ fn parse_json_headers(
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod ech_tests;

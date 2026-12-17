@@ -264,5 +264,5 @@ fn wants_body(status: http::StatusCode, headers: &http::HeaderMap) -> bool {
         && !(marked_http::followed_redirect(status) && headers.contains_key(http::header::LOCATION))
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

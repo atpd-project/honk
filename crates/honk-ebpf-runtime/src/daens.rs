@@ -776,16 +776,16 @@ fn cleanup_dae0_interface(recorded_ifindex: Option<u32>) {
 /// Link-local addresses (169.254.0.0/16) are used instead of a private
 /// subnet so that the kernel treats daens-originated traffic as local — no
 /// iptables MASQUERADE or TCP MSS clamping is needed.
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", test, feature = "test-support"))]
 pub const DAENS_HOST_IP: &str = "169.254.0.1";
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", test, feature = "test-support"))]
 pub const DAENS_PEER_IP: &str = "169.254.0.11";
 /// IPv6 ULA addresses of the dae0/dae0peer link pair (fd00:686f:6e6b::/64).
 /// The middle hextets are ASCII "honk" (`68 6f 6e 6b`) so the mnemonic
 /// stays readable while remaining a valid IPv6 ULA prefix.
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", test, feature = "test-support"))]
 pub const DAENS_HOST_IPV6: &str = "fd00:686f:6e6b::1";
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", test, feature = "test-support"))]
 pub const DAENS_PEER_IPV6: &str = "fd00:686f:6e6b::2";
 
 /// Whether `path` is a mountpoint (appears in /proc/mounts).

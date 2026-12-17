@@ -1,22 +1,6 @@
 use clap::Parser as _;
 use std::path::{Path, PathBuf};
 
-fn walk(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            out.extend(walk(&path));
-        } else {
-            out.push(path);
-        }
-    }
-    out
-}
-
 fn legacy_store(root: &Path, subscriptions: &[&honk_config::subscription::Subscription]) {
     std::fs::create_dir_all(root).unwrap();
     for sub in subscriptions {
@@ -119,9 +103,10 @@ fn a_reset_state_db_backs_the_subscription_store() {
 
     let degradations = crate::degradations::Degradations::default();
     let (db, reset) =
-        super::open_state_db(false, &config, directory.path(), &degradations).unwrap();
+        crate::state::startup::open_state_db(false, &config, directory.path(), &degradations)
+            .unwrap();
     assert!(db.is_none() && reset);
-    let claimed = super::claim_state(
+    let claimed = crate::state::startup::claim_state(
         db,
         reset,
         &config,

@@ -2202,6 +2202,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures",
+ "h2",
  "hkdf",
  "hmac 0.13.0",
  "honk-adapter",

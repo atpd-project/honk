@@ -103,8 +103,11 @@ use reload::*;
 pub use reload::{LogFiles, StartupDowngrades};
 pub(crate) use resource_budget::{MAX_EFFECTIVE_NOFILE, ResourceBudget};
 use sockets::*;
-#[cfg(all(test, feature = "native-api"))]
-pub(crate) use tests::reload_harness::ReloadBehavior;
+#[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
+#[path = "tests/reload_harness.rs"]
+mod reload_harness;
+#[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
+pub use reload_harness::ReloadBehavior;
 
 /// Re-send `NetworkChanged` with bounded backoff after a rejected refresh.
 /// Duplicate deliveries after the interface-dependent state converges are
@@ -374,7 +377,7 @@ impl ControlPlane {
         self.startup_downgrades.clone()
     }
 
-    pub(crate) async fn install_startup_diagnostics(
+    pub async fn install_startup_diagnostics(
         &self,
         buckets: crate::config_diagnostics::DiagnosticBuckets,
     ) {
@@ -495,7 +498,7 @@ impl ControlPlane {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn attach_subscriptions(
+    pub fn attach_subscriptions(
         &mut self,
         subscriptions: crate::subscription::SubscriptionSupervisorHandle,
     ) {

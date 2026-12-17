@@ -3,8 +3,6 @@ use super::*;
 use crate::control::retirement_worker::RetirementPort;
 use crate::control::udp_endpoint::UdpEndpoint;
 use crate::dns::query::{IngressProfile, is_exact_dns_query, validate_exact_dns_query};
-#[cfg(feature = "native-api")]
-pub(super) mod reload_harness;
 pub(super) mod support;
 #[cfg(all(feature = "ebpf", target_os = "linux"))]
 use support::KernelUdpReplySocketFactory;

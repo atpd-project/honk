@@ -3,13 +3,13 @@ use crate::ebpf;
 
 #[async_trait]
 impl EbpfBackend for MockEbpfBackend {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn validate_runtime_config(&self, config: &honk_config::Config) -> anyhow::Result<()> {
         honk_platform::validate_android_datapath_config(config, self.android_config_profile)
     }
 
     fn observe_datapath(&self) -> ebpf::DatapathObservation {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(observation) = &self.datapath_observation_fixture {
             return observation.clone();
         }
@@ -63,7 +63,7 @@ impl EbpfBackend for MockEbpfBackend {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn pname_support(&self) -> ebpf::PnameSupport {
         self.pname_support
     }
@@ -77,7 +77,7 @@ impl EbpfBackend for MockEbpfBackend {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn inject_projection_fault(
         &mut self,
         operation: ProjectionMapOperation,
@@ -88,13 +88,13 @@ impl EbpfBackend for MockEbpfBackend {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn inject_domain_bitmap_add_fault(&mut self, times: usize) -> anyhow::Result<()> {
         self.domain_bitmap_add_faults = times;
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn projection_map_snapshot(&self) -> Vec<([u8; 20], DomainRouting)> {
         let mut snapshot = self
             .routing_generation
@@ -119,12 +119,12 @@ impl EbpfBackend for MockEbpfBackend {
         snapshot
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn projection_write_log(&self) -> Vec<ProjectionMapOperation> {
         self.projection_writes.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn clear_projection_write_log(&mut self) {
         self.projection_writes.clear();
     }
@@ -155,7 +155,7 @@ impl EbpfBackend for MockEbpfBackend {
         );
         self.listener_sockets_published = false;
         for key in 0..10 {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if self.listener_clear_fault_at == Some(key) {
                 self.listener_clear_fault_at = None;
                 anyhow::bail!("injected listener clear failure");
@@ -181,7 +181,7 @@ impl EbpfBackend for MockEbpfBackend {
                 obs.interface = None;
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.datapath_flags_writes_after_arm =
                 self.datapath_flags_writes_after_arm.saturating_add(1);
@@ -220,7 +220,7 @@ impl EbpfBackend for MockEbpfBackend {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn arm_datapath_flags_write_fault(&mut self, nth: usize) -> anyhow::Result<()> {
         anyhow::ensure!(nth != 0, "datapath flags write ordinal must be non-zero");
         self.datapath_flags_fault_nth = Some(nth);
@@ -228,27 +228,27 @@ impl EbpfBackend for MockEbpfBackend {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn arm_quiesce_fault(&mut self) {
         self.fail_next_quiesce = true;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn mark_datapath_flags_write_origin(&mut self, origin: DatapathFlagsWriteOrigin) {
         self.datapath_flags_write_origin = origin;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn datapath_flags_write_log(&self) -> Vec<u32> {
         self.datapath_flags_writes.lock().clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn datapath_flags_write_trace(&self) -> Vec<DatapathFlagsWriteTrace> {
         self.datapath_flags_write_trace.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn clear_datapath_flags_write_log(&mut self) {
         self.datapath_flags_writes.lock().clear();
         self.datapath_flags_write_trace.clear();
@@ -256,9 +256,9 @@ impl EbpfBackend for MockEbpfBackend {
     }
 
     fn quiesce_udp_staging(&mut self) -> anyhow::Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.quiesce_datapath_ready.lock().push(self.datapath_ready);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if std::mem::take(&mut self.fail_next_quiesce) {
             anyhow::bail!("injected quiesce failure");
         }
@@ -382,7 +382,7 @@ impl EbpfBackend for MockEbpfBackend {
         ip_key: &LpmKey,
         bitmap: &DomainRouting,
     ) -> anyhow::Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.domain_bitmap_add_faults > 0 {
             self.domain_bitmap_add_faults -= 1;
             anyhow::bail!("injected domain bitmap write failure");
@@ -404,7 +404,7 @@ impl EbpfBackend for MockEbpfBackend {
         ip_key: &LpmKey,
         bitmap: &DomainRouting,
     ) -> Result<(), ebpf::DomainRouteWriteError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.take_projection_fault(ProjectionMapOperation::Set)?;
         let generation = self.routing_generation.as_mut().ok_or_else(|| {
             ebpf::DomainRouteWriteError::Other(anyhow::anyhow!("no active routing generation"))
@@ -418,7 +418,7 @@ impl EbpfBackend for MockEbpfBackend {
         &mut self,
         ip_key: &LpmKey,
     ) -> Result<(), ebpf::DomainRouteWriteError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.take_projection_fault(ProjectionMapOperation::Remove)?;
         let generation = self.routing_generation.as_mut().ok_or_else(|| {
             ebpf::DomainRouteWriteError::Other(anyhow::anyhow!("no active routing generation"))
@@ -435,7 +435,7 @@ impl EbpfBackend for MockEbpfBackend {
             .copied())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn tcp_conn_state_store(&mut self, key: &TuplesKey, state: &ConnState) -> anyhow::Result<()> {
         self.tcp_conn_states
             .insert(Self::tuples_key_bytes(key), *state);
@@ -447,7 +447,7 @@ impl EbpfBackend for MockEbpfBackend {
         token: u32,
         state: Option<ConnState>,
     ) -> anyhow::Result<ebpf::UdpFlowOwner> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         anyhow::ensure!(
             !self.commit_fence_unresolved,
             "retirement ownership is unresolved"
@@ -463,7 +463,7 @@ impl EbpfBackend for MockEbpfBackend {
         ebpf::UdpFlowOwner::new(token, (state.incarnation != 0).then_some(state.incarnation))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn udp_conn_state_store(&mut self, key: &TuplesKey, state: &ConnState) -> anyhow::Result<()> {
         self.udp_conn_states
             .insert(Self::tuples_key_bytes(key), *state);
@@ -476,12 +476,12 @@ impl EbpfBackend for MockEbpfBackend {
         token: u32,
         transition: UdpDecisionTransition,
     ) -> anyhow::Result<UdpDecisionCommitResult> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         anyhow::ensure!(
             !self.commit_fence_unresolved,
             "retirement ownership is unresolved"
         );
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(delay) = self.commit_delay {
             std::thread::sleep(delay);
         }
@@ -496,7 +496,7 @@ impl EbpfBackend for MockEbpfBackend {
         if state.decision_token != token {
             return Ok(UdpDecisionCommitResult::TokenMismatch);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if !matches!(transition, UdpDecisionTransition::ActivateDirect(_))
             && std::mem::take(&mut self.commit_barrier_fault)
         {
@@ -524,7 +524,7 @@ impl EbpfBackend for MockEbpfBackend {
             None => {}
         }
         self.udp_conn_states.insert(key_bytes, plan.state);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.commit_trace.lock().push((token, transition));
         Ok(UdpDecisionCommitResult::Applied)
     }
@@ -534,7 +534,7 @@ impl EbpfBackend for MockEbpfBackend {
         requests: &[ebpf::UdpDecisionCommit],
         visit: &mut ebpf::UdpCommitVisit<'_>,
     ) -> anyhow::Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         anyhow::ensure!(
             !self.commit_fence_unresolved,
             "retirement ownership is unresolved"
@@ -554,9 +554,9 @@ impl EbpfBackend for MockEbpfBackend {
                 "noncanonical UDP commit tuple"
             );
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let delay = self.commit_delay.take();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let fenced = requests.iter().any(|request| {
             request.token != 0
                 && self
@@ -564,7 +564,7 @@ impl EbpfBackend for MockEbpfBackend {
                     .contains_key(&Self::tuples_key_bytes(&request.key))
         });
         let result = (|| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 self.commit_batch_sizes.lock().push(requests.len());
                 if let Some(delay) = delay
@@ -577,7 +577,7 @@ impl EbpfBackend for MockEbpfBackend {
                 }
             }
             for (index, request) in requests.iter().enumerate() {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 if let Some((delayed, duration)) = self.commit_item_delay
                     && delayed == index
                 {
@@ -587,20 +587,20 @@ impl EbpfBackend for MockEbpfBackend {
                     self.commit_udp_decision(&request.key, request.token, request.transition)
                 })?;
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(delay) = self.commit_release_delay
                 && fenced
             {
                 std::thread::sleep(delay);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if fenced && std::mem::take(&mut self.commit_release_fault) {
                 self.commit_fence_unresolved = true;
                 anyhow::bail!("injected UDP commit fence release failure");
             }
             Ok(())
         })();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.commit_delay = delay;
         }
@@ -612,7 +612,7 @@ impl EbpfBackend for MockEbpfBackend {
         tuples: &TuplesKey,
         _errors: ebpf::TcpPinErrorSink,
     ) -> anyhow::Result<ebpf::TcpAdoption> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self
             .adopt_proof_pending
             .try_update(
@@ -634,7 +634,7 @@ impl EbpfBackend for MockEbpfBackend {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn tcp_socket_ownership(
         &self,
         _fd: std::os::fd::BorrowedFd<'_>,
@@ -647,7 +647,7 @@ impl EbpfBackend for MockEbpfBackend {
     }
 
     fn conn_state_occupancy(&self) -> anyhow::Result<(u64, u64)> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         anyhow::ensure!(
             !self.telemetry_faults.lock().conn_occupancy,
             "injected conn occupancy read failure"
@@ -656,7 +656,7 @@ impl EbpfBackend for MockEbpfBackend {
     }
 
     fn aux_occupancy(&self) -> anyhow::Result<(u64, u64)> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         anyhow::ensure!(
             !self.telemetry_faults.lock().aux_occupancy,
             "injected auxiliary occupancy read failure"
@@ -761,7 +761,7 @@ impl EbpfBackend for MockEbpfBackend {
             .copied())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn redirect_track_store(
         &mut self,
         key: &RedirectTuple,
@@ -827,7 +827,7 @@ impl EbpfBackend for MockEbpfBackend {
     }
 
     fn get_bpf_stats(&self, key: u32) -> anyhow::Result<Option<u64>> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         anyhow::ensure!(
             !self.telemetry_faults.lock().stats,
             "injected BPF stats read failure"
@@ -918,7 +918,7 @@ impl EbpfBackend for MockEbpfBackend {
         &self,
         _programs: &[ebpf::interface::TcProgram],
     ) -> anyhow::Result<Option<ebpf::real::programs::TcProgramPreparation>> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(prepare) = self.tc_program_preparation.0.lock().take() {
             return Ok(Some(prepare));
         }

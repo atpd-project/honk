@@ -119,6 +119,7 @@ test-support = ["honk-dns/test-support", "honk-ebpf-runtime/test-support", "honk
 
 [dev-dependencies]
 honk-dns = { workspace = true, features = ["test-support"] }
+honk-provider = { workspace = true, features = ["test-support"] }
 honk-router = { workspace = true, features = ["test-support"] }
 # Test utilities
 tokio = { workspace = true, features = ["test-util"] }

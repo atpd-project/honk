@@ -59,6 +59,7 @@ pub(super) fn spawn() {
 // serial creation made the loader wait for their sum.
 fn create_all() -> Created {
     std::thread::scope(|scope| {
+        #[allow(clippy::needless_collect)]
         let tasks: Vec<_> = MAPS
             .iter()
             .map(|&(name, type_, key, value, entries)| {

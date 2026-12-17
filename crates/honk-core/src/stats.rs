@@ -1005,7 +1005,7 @@ impl StatsManager {
             .add_bytes(tx, rx);
     }
 
-    pub(crate) fn byte_counters(
+    pub fn byte_counters(
         &self,
         outbound: &str,
         kind: OutboundKind,

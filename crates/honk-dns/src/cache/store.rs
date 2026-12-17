@@ -24,7 +24,7 @@ impl DnsCacheService {
         self.get_slot(&CacheSlot::Legacy(key.to_owned()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn get_exact(&self, key: &CacheKey) -> Option<CachedEntry> {
         self.get_slot(&CacheSlot::Exact(key.clone()))
     }
@@ -171,7 +171,7 @@ impl DnsCacheService {
         let _ = self.put_slot(CacheSlot::Legacy(key), response.into(), ttl, true, None);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Publish a positive answer. `refreshing` is the slot revision a background
     /// refresh started from; `None` publishes unconditionally.
     pub fn put_exact(
@@ -275,7 +275,7 @@ impl DnsCacheService {
         Some(revision)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn insert_expired_for_test(&self, key: String, response: Vec<u8>, min_ttl: u32) {
         let key = CacheSlot::Legacy(key);
         let index = self.shard_index(&key);
@@ -295,7 +295,7 @@ impl DnsCacheService {
         );
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn insert_expired_exact_for_test(&self, key: CacheKey, response: Vec<u8>, min_ttl: u32) {
         let key = CacheSlot::Exact(key);
         let index = self.shard_index(&key);
@@ -314,7 +314,7 @@ impl DnsCacheService {
             ),
         );
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn expire_positive_exact_for_test(&self, key: &CacheKey) {
         let key = CacheSlot::Exact(key.clone());
         let index = self.shard_index(&key);
@@ -323,7 +323,7 @@ impl DnsCacheService {
             .expect("positive cache fixture") = Instant::now() - Duration::from_secs(1);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn insert_expired_negative_exact_for_test(&self, key: CacheKey, rcode: u8) {
         let key = CacheSlot::Exact(key);
         let index = self.shard_index(&key);
@@ -339,7 +339,7 @@ impl DnsCacheService {
         shard.put_negative(key, negative, revision);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn insert_beyond_stale_retention_for_test(
         &self,
         key: String,
@@ -381,7 +381,7 @@ impl DnsCacheService {
         );
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn put_negative_exact(&self, key: CacheKey, ttl: u32, rcode: u8) {
         let publication = lock(&self.publication);
         if publication.accepting {
@@ -463,7 +463,7 @@ impl DnsCacheService {
         self.negative_hit_slot(&CacheSlot::Legacy(key.to_owned()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn negative_hit_exact(&self, key: &CacheKey) -> Option<NegativeCacheHit> {
         self.negative_hit_slot(&CacheSlot::Exact(key.clone()))
     }

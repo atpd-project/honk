@@ -1,11 +1,11 @@
 use super::*;
+use crate::gateway::NativeServer;
 use honk_config::{Config, node::Node};
 use honk_core::{
     control::{ControlCommand, ControlPlane},
     dns::DnsResolver,
     download_route::Via,
     ebpf::mock::MockEbpfBackend,
-    native_api::NativeServer,
     routing::Router,
     subscription::{SubscriptionStore, SubscriptionSupervisor},
 };

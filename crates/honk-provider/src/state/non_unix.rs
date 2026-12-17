@@ -117,7 +117,7 @@ impl StateDb {
         self.strict.lock()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_for_test(data_dir: &Path, max_page_count: i64) -> Self {
         Self::open_with_ceiling(data_dir, max_page_count).expect("state db")
     }

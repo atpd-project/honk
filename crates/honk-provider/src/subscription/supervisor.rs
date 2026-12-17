@@ -158,7 +158,7 @@ impl SubscriptionAuthorizations {
         self.active.get(&subscription_id) == Some(&revision)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn revision(&self, subscription_id: uuid::Uuid) -> Option<u64> {
         self.active.get(&subscription_id).copied()
     }

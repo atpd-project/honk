@@ -17,7 +17,7 @@ ebpf = ["dep:aya", "dep:aya-obj", "dep:aya-log", "dep:honk-platform", "honk-rout
 native-api = ["dep:uuid", "honk-dns/native-api", "honk-router/native-api"]
 dns-bench = []
 reload-bench-counters = []
-test-support = ["honk-dns/test-support"]
+test-support = ["dep:honk-platform", "honk-dns/test-support"]
 
 [dependencies]
 honk-adapter.workspace = true

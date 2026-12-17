@@ -56,10 +56,10 @@ mod lifecycle {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) struct ProjectionTerminationProbe(Arc<ProjectionLifecycle>);
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     impl ProjectionTerminationProbe {
         pub(super) fn new(lifecycle: Arc<ProjectionLifecycle>) -> Self {
             Self(lifecycle)
@@ -78,7 +78,7 @@ mod reconcile;
 mod state;
 mod worker;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use lifecycle::ProjectionTerminationProbe;
 use lifecycle::{ProjectionLifecycle, TerminationGuard};
 use state::DesiredState;
@@ -129,7 +129,7 @@ pub struct ProjectionCounters {
 }
 
 impl ProjectionCounters {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn snapshot(&self) -> ProjectionCounterSnapshot {
         ProjectionCounterSnapshot {
             write_failures: self.write_failures.load(Ordering::Relaxed),
@@ -141,7 +141,7 @@ impl ProjectionCounters {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectionCounterSnapshot {
     pub write_failures: u64,
@@ -247,7 +247,7 @@ impl RoutingProjection {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn update_snapshot(&self, snapshot: Arc<RoutingProjectionSnapshot>) {
         assert!(self.try_mutate(snapshot.generation(), |state| {
             state.update_snapshot(&snapshot);
@@ -255,7 +255,7 @@ impl RoutingProjection {
         }));
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submit(
         &self,
         snapshot: Arc<RoutingProjectionSnapshot>,
@@ -267,7 +267,7 @@ impl RoutingProjection {
         );
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn project(&self, snapshot: &RoutingProjectionSnapshot) -> Vec<(IpAddr, DomainRouting)> {
         self.state.lock().project(snapshot).into_iter().collect()
     }
@@ -381,7 +381,7 @@ impl RoutingProjection {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn counters(&self) -> ProjectionCounterSnapshot {
         self.counters.snapshot()
     }
@@ -462,7 +462,7 @@ impl RoutingProjection {
         self.wake_pending.store(false, Ordering::Release);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn termination_probe_for_test(&self) -> ProjectionTerminationProbe {
         ProjectionTerminationProbe::new(Arc::clone(&self.lifecycle))
     }

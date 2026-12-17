@@ -449,7 +449,7 @@ impl ReceiveTrace {
             .map_err(io::Error::other)?;
         self.registered_sockets.fetch_add(1, Ordering::Relaxed);
         Ok(ReceiveRegistration {
-            _trace: self.clone(),
+            _trace: Arc::clone(self),
             map,
             fd,
             cookie,

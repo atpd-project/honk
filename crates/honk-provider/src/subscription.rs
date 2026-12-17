@@ -42,7 +42,7 @@ pub fn prune_bodies(
     Ok(())
 }
 
-#[cfg(all(test, feature = "native-api"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
 pub use route::FetchFailure;
 #[cfg(unix)]
 pub use route::{failure_code, failure_stage};

@@ -8,6 +8,7 @@
 pub mod cache;
 pub mod import;
 pub mod startup;
+pub use cache::CacheDb;
 
 use std::fs::File;
 use std::os::fd::AsRawFd as _;
@@ -294,7 +295,7 @@ impl StateDb {
         self.max_page_count - STRICT_HEADROOM_PAGES
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_for_test(data_dir: &Path, max_page_count: i64) -> Self {
         Self::open_with_ceiling(data_dir, max_page_count).expect("state db")
     }

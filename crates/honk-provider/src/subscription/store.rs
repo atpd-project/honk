@@ -109,22 +109,22 @@ impl SubscriptionStore {
     }
 
     /// A store over a new state db in `data_dir`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_dir(data_dir: &Path) -> Self {
         Self::new(Arc::new(StateDb::open(data_dir).expect("state db")))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn key(sub: &Subscription) -> String {
         subscription_filename(sub)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn state(&self) -> &StateDb {
         &self.state
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn remove_body(&self, sub: &Subscription) {
         self.state
             .strict()
@@ -136,7 +136,7 @@ impl SubscriptionStore {
     }
 
     /// Makes every later write fail.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn refuse_writes(&self) {
         self.state
             .strict()
@@ -144,7 +144,7 @@ impl SubscriptionStore {
             .unwrap();
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn body(&self, sub: &Subscription) -> Option<String> {
         read_body(&self.state.strict(), &subscription_filename(sub))
             .unwrap()

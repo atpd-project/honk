@@ -1,10 +1,35 @@
 use super::*;
 use crate::gateway::pages::{MAX_SNAPSHOTS, SNAPSHOT_TTL};
 use honk_config::group::GroupPolicy;
-use honk_core::observe::catalog::{Catalog, tests::fixture};
+use honk_core::observe::catalog::Catalog;
 use honk_outbound::alive::IpVersion;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+fn fixture() -> Config {
+    let mut config = Config::default();
+    config.nodes = (1..=3)
+        .map(|number| honk_config::node::Node {
+            id: uuid::Uuid::from_u128(number),
+            name: format!("node-{number}"),
+            ..Default::default()
+        })
+        .collect();
+    config.groups = vec![
+        honk_config::group::Group {
+            name: "parent".into(),
+            nodes: vec![config.nodes[0].id],
+            groups: vec!["child".into()],
+            ..Default::default()
+        },
+        honk_config::group::Group {
+            name: "child".into(),
+            nodes: vec![config.nodes[1].id, config.nodes[2].id],
+            ..Default::default()
+        },
+    ];
+    config
+}
 
 async fn body(response: Response) -> Value {
     let bytes = axum::body::to_bytes(response.into_body(), MAX_SNAPSHOT_BYTES + 1024)

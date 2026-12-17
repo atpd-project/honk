@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, oneshot};
 /// How the test engine answers `ReloadConfig`; fixtures share it as an `AtomicU8`.
 #[derive(Clone, Copy)]
 #[repr(u8)]
-pub(crate) enum ReloadBehavior {
+pub enum ReloadBehavior {
     Apply,
     /// Answer `Rejected` without applying.
     Reject,
@@ -30,7 +30,7 @@ impl ReloadBehavior {
 impl ControlPlane {
     /// Serve commands without binding a datapath, rewriting reload replies on the
     /// way in, then tear down like a startup that failed before binding.
-    pub(crate) async fn run_native_config_test_commands(
+    pub async fn run_native_config_test_commands(
         &mut self,
         reloads: Arc<AtomicUsize>,
         gate: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,

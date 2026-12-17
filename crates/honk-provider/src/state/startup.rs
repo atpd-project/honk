@@ -55,7 +55,7 @@ fn open_state_db_inner(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_state_db(
     db_store: bool,
     config: &Config,

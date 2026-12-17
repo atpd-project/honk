@@ -115,9 +115,9 @@ enum Write {
         mpsc::Sender<Result<(), CacheDbError>>,
     ),
     DeleteDns(Vec<String>, mpsc::Sender<Result<(), CacheDbError>>),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     SetQueryOnly(bool, mpsc::Sender<Result<(), CacheDbError>>),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Block(mpsc::Sender<()>, mpsc::Receiver<()>),
 }
 
@@ -154,7 +154,7 @@ struct Writer {
     skipped: u64,
     points_failing: bool,
     delays_failing: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     timer_wakeups: Arc<std::sync::atomic::AtomicU64>,
     // The directory lock must outlive the writer connection.
     _state: Arc<StateDb>,
@@ -346,7 +346,7 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
             Some(at) => match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(write) => write,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     writer
                         .timer_wakeups
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -482,7 +482,7 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
                 .map_err(CacheDbError::from);
                 let _ = ack.send(result);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Write::SetQueryOnly(enabled, ack) => {
                 let result = writer
                     .connection
@@ -490,7 +490,7 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
                     .map_err(CacheDbError::from);
                 let _ = ack.send(result);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Write::Block(entered, release) => {
                 let _ = entered.send(());
                 let _ = release.recv();
@@ -503,12 +503,12 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct CacheDbWriterGuard {
     release: mpsc::Sender<()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for CacheDbWriterGuard {
     fn drop(&mut self) {
         let _ = self.release.send(());
@@ -524,9 +524,9 @@ pub struct CacheDb {
     /// Set once the writer thread is gone or the pending map is poisoned;
     /// neither recovers, so only the first rejection is an ERROR.
     writer_lost: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     timer_wakeups: Arc<std::sync::atomic::AtomicU64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     write_attempted: std::sync::atomic::AtomicBool,
     _state: Arc<StateDb>,
 }
@@ -544,7 +544,7 @@ impl CacheDb {
     pub fn open(state: Arc<StateDb>) -> Result<Self, StateError> {
         let reader = state.connect(Class::Cache)?;
         let pending = Arc::new(Mutex::new(HashMap::new()));
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let timer_wakeups = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let thread = Writer {
             connection: state.connect(Class::Cache)?,
@@ -553,7 +553,7 @@ impl CacheDb {
             skipped: 0,
             points_failing: false,
             delays_failing: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             timer_wakeups: Arc::clone(&timer_wakeups),
             _state: Arc::clone(&state),
         };
@@ -569,9 +569,9 @@ impl CacheDb {
             writer,
             next_sequence: std::sync::atomic::AtomicU64::new(1),
             writer_lost: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             timer_wakeups,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             write_attempted: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -733,7 +733,7 @@ impl CacheDb {
         if entries.is_empty() {
             return Ok(DnsWrite::Written);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.write_attempted
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let (ack, result) = mpsc::channel();
@@ -764,7 +764,7 @@ impl CacheDb {
     }
 
     /// Every DNS row as `(key, entry)`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load_dns(&self) -> Result<Vec<(String, Vec<u8>)>, CacheDbError> {
         let mut rows = Vec::new();
         self.for_each_dns(|key, entry| rows.push((key.to_owned(), entry.to_vec())))?;
@@ -958,12 +958,12 @@ impl CacheDb {
     }
 
     /// A cache over a new state db in `directory`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_dir(directory: &std::path::Path) -> Self {
         Self::open(Arc::new(StateDb::open(directory).expect("state db"))).expect("state cache")
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_query_only_for_test(&self, enabled: bool) {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.pragma_update(None, "query_only", enabled);
@@ -971,7 +971,7 @@ impl CacheDb {
         let _ = self.request(|ack| Write::SetQueryOnly(enabled, ack));
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn lock_for_test(&self) -> CacheDbWriterGuard {
         let (entered, ready) = mpsc::channel();
         let (release, released) = mpsc::channel();
@@ -982,7 +982,7 @@ impl CacheDb {
         CacheDbWriterGuard { release }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn write_attempted_for_test(&self) -> bool {
         self.write_attempted
             .load(std::sync::atomic::Ordering::SeqCst)

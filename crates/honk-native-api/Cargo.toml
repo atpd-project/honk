@@ -68,6 +68,8 @@ brotli = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+honk-core = { workspace = true, features = ["test-support"] }
+h2.workspace = true
 tower.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

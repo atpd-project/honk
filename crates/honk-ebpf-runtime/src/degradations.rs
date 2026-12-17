@@ -115,6 +115,7 @@ impl Degradations {
 
     #[cfg(any(
         test,
+        feature = "test-support",
         all(
             feature = "native-api",
             feature = "ebpf",

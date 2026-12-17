@@ -439,7 +439,9 @@ fn is_zero_u32(v: &u32) -> bool {
 
 enum ParsedWireRule {
     Rule(Box<RoutingRule>),
-    ActionOnly,
+    /// sing-box action with no honk-box routing equivalent; carries the
+    /// action name so the drop can be reported instead of silent.
+    ActionOnly(&'static str),
 }
 
 impl WireRule {
@@ -478,8 +480,13 @@ impl WireRule {
             (Some(out), _) => out,
             (None, Some("reject")) => RoutingOutbound::Simple("block".to_owned()),
             (None, Some("direct")) => RoutingOutbound::Simple("direct".to_owned()),
-            (None, Some("sniff" | "resolve" | "hijack-dns" | "route-options")) => {
-                return Ok(ParsedWireRule::ActionOnly);
+            (None, Some("sniff")) => return Ok(ParsedWireRule::ActionOnly("sniff")),
+            (None, Some("resolve")) => return Ok(ParsedWireRule::ActionOnly("resolve")),
+            (None, Some("hijack-dns")) => {
+                return Ok(ParsedWireRule::ActionOnly("hijack-dns"));
+            }
+            (None, Some("route-options")) => {
+                return Ok(ParsedWireRule::ActionOnly("route-options"));
             }
             (None, Some(_)) => return Err("unsupported route rule action"),
             (None, None) => return Err("route rule requires outbound or action"),
@@ -517,7 +524,7 @@ impl<'de> Deserialize<'de> for RoutingRule {
         let wire = WireRule::deserialize(deserializer)?;
         match wire.into_parsed().map_err(serde::de::Error::custom)? {
             ParsedWireRule::Rule(rule) => Ok(*rule),
-            ParsedWireRule::ActionOnly => Err(serde::de::Error::custom(
+            ParsedWireRule::ActionOnly(_) => Err(serde::de::Error::custom(
                 "action-only rule cannot be deserialized as standalone RoutingRule",
             )),
         }
@@ -800,6 +807,10 @@ pub struct RoutingConfig {
     /// Fallback direct mark (0 = no mark).
     pub default_mark: u32,
     complex_rule_sources: HashMap<String, String>,
+    /// Action-only rules dropped while parsing, as (one-based rule
+    /// ordinal, action name); the config loader turns these into
+    /// warnings so the drop is not silent. Never serialized.
+    pub(crate) dropped_action_only_rules: Vec<(usize, &'static str)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -834,11 +845,13 @@ impl<'de> Deserialize<'de> for RoutingConfig {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = WireRouting::deserialize(deserializer)?;
         let mut rules = Vec::with_capacity(wire.rules.len());
-        for raw in wire.rules {
-            if let ParsedWireRule::Rule(rule) =
-                raw.into_parsed().map_err(serde::de::Error::custom)?
-            {
-                rules.push(*rule);
+        let mut dropped_action_only_rules = Vec::new();
+        for (index, raw) in wire.rules.into_iter().enumerate() {
+            match raw.into_parsed().map_err(serde::de::Error::custom)? {
+                ParsedWireRule::Rule(rule) => rules.push(*rule),
+                ParsedWireRule::ActionOnly(action) => {
+                    dropped_action_only_rules.push((index + 1, action));
+                }
             }
         }
         Ok(Self {
@@ -848,6 +861,7 @@ impl<'de> Deserialize<'de> for RoutingConfig {
             default_must: wire.default_must,
             default_mark: wire.default_mark,
             complex_rule_sources: HashMap::new(),
+            dropped_action_only_rules,
         })
     }
 }
@@ -865,6 +879,7 @@ impl Default for RoutingConfig {
             default_must: false,
             default_mark: 0,
             complex_rule_sources: HashMap::new(),
+            dropped_action_only_rules: Vec::new(),
         }
     }
 }

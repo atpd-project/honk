@@ -417,6 +417,7 @@ fn cmd_schema() {
             "providers": { "type": "array" },
             "route": { "type": "object" },
             "services": { "type": "array" },
+            "include": { "type": "array" },
             "experimental": { "type": "object" }
         }
     });

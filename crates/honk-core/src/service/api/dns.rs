@@ -75,10 +75,6 @@ impl DnsApi {
     pub(crate) fn log_capability(&self) -> Value {
         log::capability(self.recorder.history())
     }
-    #[cfg(test)]
-    pub(crate) fn log_page_for_test(&self) -> Response {
-        log::page_for_test(self.recorder.history())
-    }
 }
 
 pub(super) fn validate_name(name: &str) -> bool {

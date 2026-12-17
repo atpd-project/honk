@@ -284,7 +284,7 @@ mod tests {
         let pool = TxPool::new(1, 64, Default::default());
         let held = pool.take_free().unwrap();
         let flag = Arc::new(Flag(Default::default()));
-        let waker = Waker::from(flag.clone());
+        let waker = Waker::from(Arc::clone(&flag));
         assert!(pool.poll_take_free(Some(&waker)).is_pending());
         pool.release(held);
         assert!(flag.0.load(Ordering::SeqCst));

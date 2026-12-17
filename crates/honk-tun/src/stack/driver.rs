@@ -483,9 +483,9 @@ mod owner_tests {
             }
             let source = Arc::new(Count::default());
             let queue = driver.replies.queue().upgrade().unwrap();
-            queue.adopt("10.0.0.2:5000".parse().unwrap(), source.clone());
+            queue.adopt("10.0.0.2:5000".parse().unwrap(), Arc::clone(&source));
             let woken = Arc::new(Count::default());
-            let waker = std::task::Waker::from(woken.clone());
+            let waker = std::task::Waker::from(Arc::clone(&woken));
             let mut cx = Context::from_waker(&waker);
 
             assert!(driver.poll_run(&mut cx).is_pending());

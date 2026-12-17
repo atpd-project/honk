@@ -13,7 +13,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-ebpf = ["dep:aya", "dep:aya-obj", "dep:aya-log", "honk-router/ebpf"]
+ebpf = ["dep:aya", "dep:aya-obj", "dep:aya-log", "dep:honk-platform", "honk-router/ebpf"]
 native-api = ["dep:uuid", "honk-dns/native-api", "honk-router/native-api"]
 dns-bench = []
 reload-bench-counters = []
@@ -46,6 +46,7 @@ aya = { workspace = true, optional = true }
 aya-log = { workspace = true, optional = true }
 aya-obj = { workspace = true, optional = true }
 dashmap.workspace = true
+honk-platform = { workspace = true, optional = true }
 libc.workspace = true
 nix.workspace = true
 
@@ -58,6 +59,7 @@ stats_alloc = "0.1.10"
 
 [target.'cfg(unix)'.dev-dependencies]
 aya-ebpf-bindings.workspace = true
+honk-platform.workspace = true
 
 [lints]
 workspace = true

@@ -2098,6 +2098,7 @@ dependencies = [
  "honk-dns",
  "honk-ebpf-common",
  "honk-outbound",
+ "honk-platform",
  "honk-router",
  "ipnet",
  "libc",

@@ -179,7 +179,7 @@ pub fn validate_udp_query_profile(raw: &[u8]) -> u16 {
 }
 
 pub fn observability_snapshot_checksum() -> u64 {
-    let snapshot = crate::stats::dns_snapshot();
+    let snapshot = honk_dns::stats::dns_snapshot();
     snapshot
         .cache_hit
         .wrapping_add(snapshot.cache_miss)

@@ -331,6 +331,7 @@ mod syslog_tests {
                 advertise_routes: Vec::new(),
                 advertise_tags: Vec::new(),
                 id: uuid::Uuid::nil(),
+                ..Default::default()
             });
 
         let mut routing_only = current.clone();

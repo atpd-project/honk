@@ -37,8 +37,47 @@ pub struct TailscaleConfig {
     pub advertise_routes: Vec<ipnet::IpNet>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advertise_tags: Vec<String>,
+    /// Optional UDP port for Tailscale Peer Relay (`relay_server_port`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_server_port: Option<u16>,
+    /// Optional local directory for incoming Taildrop file transfers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taildrop_dir: Option<String>,
+    /// Enable Tailscale SSH endpoint handling when supported.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ssh: bool,
+    /// Attach Tailscale to a host system TUN interface (`system_interface`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub system_interface: bool,
+    /// Optional name for the host system TUN interface (`system_interface_name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_interface_name: Option<String>,
     #[serde(default, skip_serializing_if = "uuid::Uuid::is_nil")]
     pub id: uuid::Uuid,
+}
+
+impl Default for TailscaleConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            control_url: default_control_url(),
+            auth_key: None,
+            hostname: None,
+            ephemeral: false,
+            detour: None,
+            accept_routes: false,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            advertise_tags: Vec::new(),
+            relay_server_port: None,
+            taildrop_dir: None,
+            ssh: false,
+            system_interface: false,
+            system_interface_name: None,
+            id: uuid::Uuid::nil(),
+        }
+    }
 }
 
 fn is_false(v: &bool) -> bool {

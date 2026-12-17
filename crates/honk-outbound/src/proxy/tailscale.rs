@@ -303,6 +303,7 @@ mod tests {
                 false,
                 None,
             ),
+            ..Default::default()
         };
         let node = Config::builtin_tailscale_node(&ts_cfg);
 

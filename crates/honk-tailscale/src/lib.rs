@@ -9,6 +9,8 @@ pub mod engine;
 pub mod filter;
 pub mod keys;
 pub use honk_netstack::sharded as netstack;
+pub mod relay;
+pub mod taildrop;
 mod tls;
 pub mod transport;
 pub mod wg;

@@ -1424,6 +1424,7 @@ mod tests {
                     true,
                     None,
                 ),
+                ..Default::default()
             });
         cfg.ensure_builtin_nodes();
         let manager = crate::tailscale::TailscaleManager::start_all_with_transport(

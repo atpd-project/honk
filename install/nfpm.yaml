@@ -14,7 +14,7 @@ description: ${PKG_DESCRIPTION}
 section: net
 priority: optional
 changelog: ./changelog.yml
-homepage: https://github.com/daeuniverse/honk
+homepage: https://github.com/atpd-project/honk-box
 license: GPL-3.0-only
 scripts:
   postinstall: ./package-after-install.sh

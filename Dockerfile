@@ -17,15 +17,15 @@ RUN --mount=type=bind,source=.github/ci/pins.env,target=/tmp/pins.env \
         *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     . /tmp/pins.env; \
-    pkg="honk-core-v${HONK_VERSION}-${arch}-unknown-linux-musl-full"; \
-    release="https://github.com/daeuniverse/honk/releases/download/v${HONK_VERSION}"; \
+    pkg="honk-box-linux-${arch}-musl"; \
+    release="https://github.com/atpd-project/honk-box/releases/download/v${HONK_VERSION}"; \
     mkdir /work /out; \
     cd /work; \
     wget -q "$release/SHA256SUMS" "$release/$pkg.tar.gz"; \
     grep "  $pkg.tar.gz\$" SHA256SUMS | sha256sum -c -; \
     tar -xzof "$pkg.tar.gz"; \
-    install -D -m 0755 "$pkg/honk-core" /out/usr/local/bin/honk-core; \
-    rm "$pkg/honk-core"; \
+    install -D -m 0755 "$pkg/honk-box" /out/usr/local/bin/honk-box; \
+    rm "$pkg/honk-box"; \
     mkdir -p /out/usr/local/share/doc; \
     mv "$pkg" /out/usr/local/share/doc/honk; \
     share=/out/usr/local/share/honk; \
@@ -44,6 +44,6 @@ FROM alpine:3.24
 RUN apk add --no-cache iproute2 nftables
 
 COPY --from=fetch /out/ /
-COPY --chmod=0600 install/docker.dae /etc/honk/config.dae
+COPY --chmod=0600 install/docker.json /etc/honk/config.json
 
-ENTRYPOINT ["honk-core", "--config", "/etc/honk/config.dae"]
+ENTRYPOINT ["honk-box", "--config", "/etc/honk/config.json"]

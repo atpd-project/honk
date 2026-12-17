@@ -127,7 +127,7 @@ fn a_reset_state_db_backs_the_subscription_store() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
     const CHILD: &str = "HONK_NATIVE_BIND_ROLLBACK_CHILD";
-    const NAME: &str = "experimental::state::startup::state_claim_tests::a_native_bind_failure_rolls_back_started_owners_before_returning";
+    const NAME: &str = "experimental::state_startup_cli_tests::a_native_bind_failure_rolls_back_started_owners_before_returning";
     // Startup installs a process-wide data directory, unlike the other state fixtures.
     if crate::test_support::run_exact_in_child(CHILD, NAME) {
         return;

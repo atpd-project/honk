@@ -306,7 +306,6 @@ pub mod programs;
 pub mod receive_trace;
 mod retirement;
 pub mod routing;
-pub use interface_startup::start_interfaces;
 #[cfg(any(target_os = "android", test))]
 mod socket_registration;
 #[cfg(not(target_os = "android"))]
@@ -318,7 +317,7 @@ mod tests;
 
 pub use events::*;
 pub use iface_watch::IfaceWatcher;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use interface_startup::start_interfaces;
 pub use interface_startup::start_interfaces_with_btf;
 

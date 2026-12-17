@@ -119,7 +119,7 @@ impl SubscriptionStore {
         subscription_filename(sub)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn state(&self) -> &StateDb {
         &self.state
     }
@@ -136,7 +136,7 @@ impl SubscriptionStore {
     }
 
     /// Makes every later write fail.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn refuse_writes(&self) {
         self.state
             .strict()
@@ -144,7 +144,7 @@ impl SubscriptionStore {
             .unwrap();
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn body(&self, sub: &Subscription) -> Option<String> {
         read_body(&self.state.strict(), &subscription_filename(sub))
             .unwrap()

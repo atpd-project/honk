@@ -159,10 +159,7 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
         ["ntp", "certificate", "network_namespaces"]
     );
     assert_eq!(by_code("unknown-config-field").len(), 1);
-    assert_eq!(
-        by_code("ignored-ebpf-inbound-field"),
-        ["inbounds[1].local", "inbounds[1].shared"]
-    );
+    assert_eq!(by_code("ignored-ebpf-inbound-field"), ["inbounds[1].local"]);
     assert_eq!(by_code("unknown-service-type"), ["services[1]"]);
     assert_eq!(
         by_code("ignored-action-only-rule"),

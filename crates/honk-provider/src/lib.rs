@@ -29,6 +29,7 @@ pub mod test_support {
         "AD7+DQA6AQAgACBCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQgAEAAEAAUALZXhhbXBsZS5jb20AAA==";
 
     pub fn run_exact_in_child(env: &str, name: &str) -> bool {
+        let name = name.strip_prefix("experimental::").unwrap_or(name);
         if std::env::var(env).as_deref() == Ok(name) {
             return false;
         }

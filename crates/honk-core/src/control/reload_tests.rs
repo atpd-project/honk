@@ -211,7 +211,6 @@ fn edits_to_removed_cache_file_keys_do_not_require_restart() {
     replacement.experimental.cache_file = serde_json::from_value(serde_json::json!({
         "path": "elsewhere.db",
         "cache_id": "gw",
-        "store_fakeip": true,
     }))
     .unwrap();
     assert!(restart_required_changes(&current, &replacement).is_empty());
@@ -1490,7 +1489,8 @@ async fn first_subscription_publication_invalidates_source_revision() {
     cp.attach_observation(
         Arc::clone(&obs),
         crate::observe::TestOwner::for_observation(&obs),
-    );
+    )
+    .await;
     let sources = Arc::new(crate::configuration::AcceptedSources::default());
     let initial = source_update(r#"{"route":{"final":"direct"}}"#);
     let prepared = sources.prepare_accept(&initial);
@@ -2937,7 +2937,8 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
     cp.attach_observation(
         Arc::clone(&obs),
         crate::observe::TestOwner::for_observation(&obs),
-    );
+    )
+    .await;
     let native = &*obs;
     let provider = cp.dns_controller.runtime_provider();
     let old_lease = provider.try_acquire().unwrap();

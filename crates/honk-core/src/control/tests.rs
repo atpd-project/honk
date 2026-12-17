@@ -1831,10 +1831,12 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
         ));
         let cfg = plane.config.read().await.as_ref().clone();
         let obs = crate::observe::Observation::for_test(&cfg);
-        plane.attach_observation(
-            Arc::clone(&obs),
-            crate::observe::TestOwner::for_observation(&obs),
-        );
+        plane
+            .attach_observation(
+                Arc::clone(&obs),
+                crate::observe::TestOwner::for_observation(&obs),
+            )
+            .await;
     }
     let handle = plane.spawn_handle();
     let retirement = support::TestRetirement::start(&handle);
@@ -5079,10 +5081,12 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 let cfg = control.config.read().await.as_ref().clone();
                 let obs = crate::observe::Observation::for_test(&cfg);
                 obs.flows.set_recording(true);
-                control.attach_observation(
-                    Arc::clone(&obs),
-                    crate::observe::TestOwner::for_observation(&obs),
-                );
+                control
+                    .attach_observation(
+                        Arc::clone(&obs),
+                        crate::observe::TestOwner::for_observation(&obs),
+                    )
+                    .await;
                 obs
             };
             control.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(

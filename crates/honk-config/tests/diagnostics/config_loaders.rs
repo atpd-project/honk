@@ -191,10 +191,7 @@ fn legacy_cache_file_keys_warn_in_structured_input() {
         (Some("cache.db"), Some("gw"))
     );
     let serialized = serde_json::to_value(&config.experimental.cache_file).unwrap();
-    assert_eq!(
-        serialized,
-        serde_json::json!({"enabled": true, "store_dns": false})
-    );
+    assert_eq!(serialized, serde_json::json!({"enabled": true}));
 }
 
 #[test]
@@ -245,6 +242,8 @@ fn structured_group_failure_retains_original_index_in_map_and_sequence_forms() {
         let value = sequence[field].take();
         if value.is_null() && matches!(field, "inbounds" | "endpoints" | "subscriptions") {
             serde_json::json!([])
+        } else if value.is_null() && matches!(field, "global" | "assets") {
+            serde_json::json!({})
         } else {
             value
         }

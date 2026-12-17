@@ -154,7 +154,7 @@ struct Writer {
     skipped: u64,
     points_failing: bool,
     delays_failing: bool,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     timer_wakeups: Arc<std::sync::atomic::AtomicU64>,
     // The directory lock must outlive the writer connection.
     _state: Arc<StateDb>,
@@ -346,7 +346,7 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
             Some(at) => match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(write) => write,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    #[cfg(any(test, feature = "test-support"))]
+                    #[cfg(test)]
                     writer
                         .timer_wakeups
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -524,7 +524,7 @@ pub struct CacheDb {
     /// Set once the writer thread is gone or the pending map is poisoned;
     /// neither recovers, so only the first rejection is an ERROR.
     writer_lost: std::sync::atomic::AtomicBool,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     timer_wakeups: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
     write_attempted: std::sync::atomic::AtomicBool,
@@ -544,7 +544,7 @@ impl CacheDb {
     pub fn open(state: Arc<StateDb>) -> Result<Self, StateError> {
         let reader = state.connect(Class::Cache)?;
         let pending = Arc::new(Mutex::new(HashMap::new()));
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         let timer_wakeups = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let thread = Writer {
             connection: state.connect(Class::Cache)?,
@@ -553,7 +553,7 @@ impl CacheDb {
             skipped: 0,
             points_failing: false,
             delays_failing: false,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             timer_wakeups: Arc::clone(&timer_wakeups),
             _state: Arc::clone(&state),
         };
@@ -569,7 +569,7 @@ impl CacheDb {
             writer,
             next_sequence: std::sync::atomic::AtomicU64::new(1),
             writer_lost: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             timer_wakeups,
             #[cfg(any(test, feature = "test-support"))]
             write_attempted: std::sync::atomic::AtomicBool::new(false),

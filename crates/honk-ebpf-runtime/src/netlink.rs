@@ -381,7 +381,7 @@ impl NlSock {
     }
 
     /// Create an L2 netkit pair when supported, otherwise a veth pair.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn add_link_pair(&mut self, name: &str, peer: &str) -> io::Result<LinkPairKind> {
         self.add_link_pair_in(name, peer, None)
     }

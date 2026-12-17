@@ -65,7 +65,7 @@ impl Dae0Setup {
 
     /// Read through the netlink socket's own namespace, never sysfs (whose
     /// view is per-mount and ignores a scoped setns).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn read_links(nl: &mut netlink::NlSock, dae0: &str, peer: &str) -> anyhow::Result<Self> {
         use anyhow::Context as _;
         let (ifindex, _) = nl.get_link(dae0).with_context(|| format!("read {dae0}"))?;
@@ -73,7 +73,7 @@ impl Dae0Setup {
         Self::new(ifindex, peer_ifindex, peer_mac)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn read(nl: &mut netlink::NlSock) -> anyhow::Result<Self> {
         Self::read_links(nl, "dae0", "dae0peer")
     }

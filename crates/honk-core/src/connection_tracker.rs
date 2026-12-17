@@ -229,6 +229,31 @@ pub struct ConnectionEntry {
     pub process_path: Option<String>,
 }
 
+impl Default for ConnectionEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            source: String::new(),
+            destination: String::new(),
+            proxy: String::new(),
+            #[cfg(feature = "native-api")]
+            routed_outbound: None,
+            #[cfg(feature = "native-api")]
+            native_flow_id: None,
+            rule: String::new(),
+            rule_payload: String::new(),
+            chains: Vec::new(),
+            upload: Arc::new(AtomicU64::new(0)),
+            download: Arc::new(AtomicU64::new(0)),
+            start_time: Instant::now(),
+            domain: None,
+            network: String::new(),
+            process: None,
+            process_path: None,
+        }
+    }
+}
+
 impl ConnectionEntry {
     /// Create a read-only snapshot of the current entry state.
     pub fn snapshot(&self) -> ConnectionSnapshot {
@@ -400,6 +425,7 @@ impl ConnectionTracker {
     }
 
     /// Closes every connection `snapshot_close` selects and tallies the outcomes.
+    #[allow(clippy::result_unit_err)]
     pub async fn close_matching(
         &self,
         network: Option<&str>,

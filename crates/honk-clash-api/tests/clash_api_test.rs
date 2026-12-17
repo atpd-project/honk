@@ -1419,10 +1419,6 @@ async fn test_connections_snapshot_and_delete() {
         source: "10.0.0.2:12345".into(),
         destination: "142.250.72.14:443".into(),
         proxy: "proxy".into(),
-        #[cfg(feature = "native-api")]
-        routed_outbound: None,
-        #[cfg(feature = "native-api")]
-        native_flow_id: None,
         rule: "suffix".into(),
         rule_payload: "example.com".into(),
         chains: vec!["node-a".into(), "hk".into(), "proxy".into()],
@@ -1433,6 +1429,7 @@ async fn test_connections_snapshot_and_delete() {
         network: "tcp".into(),
         process: Some("curl".into()),
         process_path: Some("/usr/bin/curl".into()),
+        ..ConnectionEntry::default()
     });
     // A LAN-forwarded flow carries no process attribution.
     app.state.connection_tracker.register(ConnectionEntry {
@@ -1440,10 +1437,6 @@ async fn test_connections_snapshot_and_delete() {
         source: "[2001:db8::10]:4321".into(),
         destination: "[2001:db8::20]:443".into(),
         proxy: "proxy".into(),
-        #[cfg(feature = "native-api")]
-        routed_outbound: None,
-        #[cfg(feature = "native-api")]
-        native_flow_id: None,
         rule: "Match".into(),
         rule_payload: String::new(),
         chains: vec!["node-a".into(), "proxy".into()],
@@ -1454,6 +1447,7 @@ async fn test_connections_snapshot_and_delete() {
         network: "udp".into(),
         process: None,
         process_path: None,
+        ..ConnectionEntry::default()
     });
 
     let body: serde_json::Value = client
@@ -1527,10 +1521,6 @@ async fn test_connections_totals_accumulate_across_closed_connections() {
         source: "10.0.0.2:1111".into(),
         destination: "1.1.1.1:443".into(),
         proxy: "proxy".into(),
-        #[cfg(feature = "native-api")]
-        routed_outbound: None,
-        #[cfg(feature = "native-api")]
-        native_flow_id: None,
         rule: "Match".into(),
         rule_payload: String::new(),
         chains: vec!["node-a".into(), "proxy".into()],
@@ -1541,6 +1531,7 @@ async fn test_connections_totals_accumulate_across_closed_connections() {
         network: "tcp".into(),
         process: None,
         process_path: None,
+        ..ConnectionEntry::default()
     });
     app.state.connection_tracker.remove(&first_id);
 
@@ -1549,10 +1540,6 @@ async fn test_connections_totals_accumulate_across_closed_connections() {
         source: "10.0.0.2:2222".into(),
         destination: "8.8.8.8:443".into(),
         proxy: "proxy".into(),
-        #[cfg(feature = "native-api")]
-        routed_outbound: None,
-        #[cfg(feature = "native-api")]
-        native_flow_id: None,
         rule: "Match".into(),
         rule_payload: String::new(),
         chains: vec!["node-a".into(), "proxy".into()],
@@ -1563,6 +1550,7 @@ async fn test_connections_totals_accumulate_across_closed_connections() {
         network: "tcp".into(),
         process: None,
         process_path: None,
+        ..ConnectionEntry::default()
     });
 
     let body: serde_json::Value = client
@@ -2214,10 +2202,6 @@ async fn test_connections_ws_stream() {
         source: "10.0.0.3:5555".into(),
         destination: "1.1.1.1:443".into(),
         proxy: "proxy".into(),
-        #[cfg(feature = "native-api")]
-        routed_outbound: None,
-        #[cfg(feature = "native-api")]
-        native_flow_id: None,
         rule: "Match".into(),
         rule_payload: String::new(),
         chains: vec!["node-a".into(), "proxy".into()],
@@ -2228,6 +2212,7 @@ async fn test_connections_ws_stream() {
         network: "tcp".into(),
         process: None,
         process_path: None,
+        ..ConnectionEntry::default()
     });
 
     let ws_url = format!("ws://{}/connections?interval=200", app.addr);

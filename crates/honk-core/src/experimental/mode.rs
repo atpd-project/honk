@@ -192,7 +192,7 @@ impl ModeState {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn is_native(&self) -> bool {
+    pub fn is_native(&self) -> bool {
         matches!(self.selection, Selection::Target(_))
     }
 

@@ -119,6 +119,29 @@ impl Observation {
         }
         self.events.publish("runtime.updated", json!({}), None);
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(config: &Config) -> Arc<Self> {
+        let instance_id = uuid::Uuid::new_v4().to_string();
+        let events: Arc<dyn Events> = Arc::new(TestEvents::new(instance_id.clone()));
+        let flows = Arc::new(FlowStore::new(instance_id.clone(), Arc::clone(&events)));
+        flows.set_recording(
+            config.experimental.native_api.enabled && config.experimental.native_api.record_flows,
+        );
+        let dns = Arc::new(DnsRecorder::new(
+            instance_id.clone(),
+            Arc::downgrade(&flows),
+            config.experimental.native_api.enabled && config.experimental.native_api.record_dns_log,
+        ));
+        Arc::new(Self::new(
+            instance_id,
+            flows,
+            Arc::new(Catalog::new(config)),
+            dns,
+            events,
+            Arc::default(),
+        ))
+    }
 }
 
 pub(crate) fn timestamp(time: SystemTime) -> String {

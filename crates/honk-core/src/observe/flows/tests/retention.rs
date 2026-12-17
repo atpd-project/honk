@@ -439,12 +439,7 @@ fn detached_begin_records_nothing_without_locking() {
         instance.clone(),
         Arc::new(crate::observe::TestEvents::new(instance)),
     ));
-    flows.set_recording(
-        honk_config::Config::default()
-            .experimental
-            .native_api
-            .record_flows,
-    );
+    flows.set_recording(false);
     assert!(!flows.recording.load(Ordering::Acquire));
     let inner = flows.inner.lock();
     assert!(try_begin(&flows, Network::Tcp).is_none());

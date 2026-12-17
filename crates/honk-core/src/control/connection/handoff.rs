@@ -923,16 +923,15 @@ fn handoff_capture_follows_admission_without_changing_authority() {
         ..Default::default()
     };
     for admitted in [false, true] {
-        let native =
-            crate::native_api::observation::NativeObservation::new(&honk_config::Config::default());
-        native.core.flows.set_recording(admitted);
+        let core = crate::observe::Observation::for_test(&honk_config::Config::default());
+        core.flows.set_recording(admitted);
         let observation = ConnectionObservation::begin(
-            Some(&native.core),
+            Some(&core),
             crate::observe::vocab::Network::Tcp,
             "127.0.0.1:31000".parse().unwrap(),
             "127.0.0.1:443".parse().unwrap(),
         );
-        native.core.flows.set_recording(!admitted);
+        core.flows.set_recording(!admitted);
         let result = HandoffResult::captured(&backend, &TuplesKey::default(), entry, &observation);
         assert_eq!(result.capture_gap, Some("kernel_trace_not_captured"));
         assert_eq!(

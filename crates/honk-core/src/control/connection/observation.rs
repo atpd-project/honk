@@ -997,9 +997,9 @@ mod tests {
 
     #[test]
     fn detached_connection_begin_has_no_recorded_guard() {
-        let native = crate::native_api::observation::NativeObservation::new(&Config::default());
+        let core = crate::observe::Observation::for_test(&Config::default());
         let observation = ConnectionObservation::begin(
-            Some(&native.core),
+            Some(&core),
             Network::Tcp,
             "127.0.0.1:31000".parse().unwrap(),
             "127.0.0.2:443".parse().unwrap(),

@@ -482,6 +482,18 @@ impl ControlPlane {
         self.udp_warm_task.lock().await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn inject_routing_fault_for_test(
+        &self,
+        phase: crate::ebpf::RoutingPushPhase,
+        countdown: usize,
+    ) -> anyhow::Result<()> {
+        self.ebpf
+            .write()
+            .await
+            .inject_routing_fault(phase, countdown)
+    }
+
     #[cfg(feature = "native-api")]
     pub(crate) fn attach_subscriptions(
         &mut self,

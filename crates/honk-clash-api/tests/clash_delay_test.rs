@@ -438,7 +438,8 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, unrelated).await;
-            let successor = control.runtime_registry().read();
+            let registry = control.runtime_registry();
+            let successor = registry.read();
             assert!(!Arc::ptr_eq(
                 &prior.get(&a).unwrap(),
                 &successor.get(&a).unwrap()
@@ -461,7 +462,8 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, replaced_exit).await;
-            let successor = control.runtime_registry().read();
+            let registry = control.runtime_registry();
+            let successor = registry.read();
             let exit = config_a.nodes[2].id;
             assert!(!Arc::ptr_eq(
                 &prior.get(&exit).unwrap(),
@@ -647,7 +649,7 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
     let runtime = || control.runtime_registry().read().get(&id).unwrap();
     let history = || {
         control
-            .alive_set
+            .alive_set()
             .get_probe_history(id, ProbeDomain::Tcp, IpVersion::V4)
     };
 
@@ -684,10 +686,8 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
     let (response, ()) = delay
         .measure("204 No Content", async {
             control
-                .ebpf
-                .write()
+                .inject_routing_fault_for_test(RoutingPushPhase::Root, 1)
                 .await
-                .inject_routing_fault(RoutingPushPhase::Root, 1)
                 .unwrap();
             assert!(
                 !control
@@ -880,13 +880,13 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
     }
     assert_eq!(
         control
-            .alive_set
+            .alive_set()
             .get_last_real_sample(id, ProbeDomain::Tcp, IpVersion::V4),
         Some((restored, restored_at))
     );
     assert!(
         control
-            .alive_set
+            .alive_set()
             .get_probe_history(id, ProbeDomain::Tcp, IpVersion::V4)
             .is_empty()
     );
@@ -951,7 +951,7 @@ async fn clash_ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
     assert_eq!(delay.visible_delay("measured").await, None);
     assert!(
         control
-            .alive_set
+            .alive_set()
             .get_probe_history(id, ProbeDomain::Tcp, IpVersion::V4)
             .is_empty()
     );
@@ -991,7 +991,7 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
     assert_eq!(delay.visible_delay("old").await, None);
     assert!(
         control
-            .alive_set
+            .alive_set()
             .get_probe_history(old_id, ProbeDomain::Tcp, IpVersion::V4)
             .is_empty()
     );
@@ -1010,7 +1010,7 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
     assert_eq!(delay.visible_delay("new").await, Some(measured));
     assert_eq!(
         control
-            .group_manager
+            .group_manager()
             .read()
             .get_urltest_selection("pool")
             .as_deref(),
@@ -1060,7 +1060,7 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
     delay.success(response);
     assert!(
         control
-            .alive_set
+            .alive_set()
             .get_probe_history(id, ProbeDomain::Tcp, IpVersion::V4)
             .is_empty()
     );
@@ -1081,7 +1081,7 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
     delay.success(response);
     assert!(
         control
-            .alive_set
+            .alive_set()
             .get_probe_history(id, ProbeDomain::Tcp, IpVersion::V4)
             .is_empty()
     );

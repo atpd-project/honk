@@ -299,6 +299,18 @@ pub struct DnsConfig {
     /// Per-domain fixed TTL overrides. Key = domain, value = TTL seconds.
     /// A value of 0 means "never cache".
     pub fixed_domain_ttl: HashMap<String, u32>,
+    /// Keep an independent DNS cache per upstream server (`sing-box` `dns.independent_cache`).
+    pub independent_cache: bool,
+    /// Store reverse IP→domain mappings for answered records (`sing-box` `dns.reverse_mapping`).
+    pub reverse_mapping: bool,
+    /// Disable DNS caching (`sing-box` `dns.disable_cache`).
+    pub disable_cache: bool,
+    /// Disable DNS cache TTL expiration (`sing-box` `dns.disable_expire`).
+    pub disable_expire: bool,
+    /// Optional DNS cache capacity (`sing-box` `dns.cache_capacity`).
+    pub cache_capacity: Option<u32>,
+    /// Optional default DNS query timeout duration string (`sing-box` `dns.timeout`).
+    pub timeout: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1236,6 +1248,18 @@ struct WireDns {
     cache: DnsCacheConfig,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     fixed_domain_ttl: HashMap<String, u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    independent_cache: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    reverse_mapping: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_cache: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_expire: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_capacity: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeout: Option<String>,
 }
 
 impl Serialize for DnsConfig {
@@ -1284,6 +1308,12 @@ impl Serialize for DnsConfig {
             strategy: self.strategy,
             cache: self.cache.clone(),
             fixed_domain_ttl: self.fixed_domain_ttl.clone(),
+            independent_cache: self.independent_cache,
+            reverse_mapping: self.reverse_mapping,
+            disable_cache: self.disable_cache,
+            disable_expire: self.disable_expire,
+            cache_capacity: self.cache_capacity,
+            timeout: self.timeout.clone(),
         }
         .serialize(serializer)
     }
@@ -1355,6 +1385,16 @@ impl<'de> Deserialize<'de> for DnsConfig {
             }
         };
         bind_fakeip_action(&mut fallback, fakeip_tag);
+        let mut cache = wire.cache;
+        if wire.disable_cache {
+            cache.enabled = false;
+        }
+        if let Some(cap) = wire.cache_capacity
+            && cap > 0
+            && cache.max_size == default_cache_size()
+        {
+            cache.max_size = cap as usize;
+        }
         Ok(Self {
             bind: wire.bind,
             hosts: wire.use_host,
@@ -1372,8 +1412,14 @@ impl<'de> Deserialize<'de> for DnsConfig {
                 fallback: default_fallback(),
             },
             strategy: wire.strategy,
-            cache: wire.cache,
+            cache,
             fixed_domain_ttl: wire.fixed_domain_ttl,
+            independent_cache: wire.independent_cache,
+            reverse_mapping: wire.reverse_mapping,
+            disable_cache: wire.disable_cache,
+            disable_expire: wire.disable_expire,
+            cache_capacity: wire.cache_capacity,
+            timeout: wire.timeout,
         })
     }
 }
@@ -2018,6 +2064,12 @@ impl Default for DnsConfig {
                 max_size: 10000,
             },
             fixed_domain_ttl: HashMap::new(),
+            independent_cache: false,
+            reverse_mapping: false,
+            disable_cache: false,
+            disable_expire: false,
+            cache_capacity: None,
+            timeout: None,
         }
     }
 }

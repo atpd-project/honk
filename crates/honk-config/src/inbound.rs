@@ -47,7 +47,7 @@ pub enum InboundType {
 impl InboundType {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "mixed" | "socks5" | "http" => Some(Self::Mixed),
+            "mixed" | "socks" | "socks5" | "http" => Some(Self::Mixed),
             "ss" | "shadowsocks" => Some(Self::SS),
             "hysteria2" | "hy2" => Some(Self::Hysteria2),
             "vless" => Some(Self::VLess),

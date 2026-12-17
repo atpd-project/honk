@@ -108,15 +108,6 @@ struct LogInput {
     syslog_app_name: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RouteInput {
-    #[serde(flatten)]
-    routing: crate::routing::RoutingConfig,
-    auto_detect_interface: bool,
-    default_interface: Option<String>,
-}
-
 impl<'de> Visitor<'de> for RawConfigSeed<'_> {
     type Value = Config;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -216,15 +207,11 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.subscriptions.extend(providers);
                 }
                 Field::Route => {
-                    let input: RouteInput = map.next_value()?;
-                    record_dropped_action_only_rules(
-                        &input.routing,
-                        self.diagnostics,
-                        &self.source,
-                    );
-                    config.routing = input.routing;
-                    auto_detect_interface = input.auto_detect_interface;
-                    default_interface = input.default_interface;
+                    let routing: crate::routing::RoutingConfig = map.next_value()?;
+                    record_dropped_action_only_rules(&routing, self.diagnostics, &self.source);
+                    auto_detect_interface = routing.auto_detect_interface;
+                    default_interface = routing.default_interface.clone();
+                    config.routing = routing;
                 }
                 Field::Dns => config.dns = map.next_value()?,
                 Field::Services => {
@@ -659,14 +646,16 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
         let mut inbounds = Vec::new();
         let mut ebpf_global = None;
         let mut index = 0usize;
-        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+        while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
             index += 1;
             let kind = item
                 .get("type")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase());
             if kind.as_deref() == Some("ebpf") {
-                if let Some(obj) = item.as_object() {
+                let mut local_vpn_bypass: Option<crate::config::VpnServerBypassConfig> = None;
+                let mut shared_interfaces: Vec<String> = Vec::new();
+                if let Some(obj) = item.as_object_mut() {
                     for removed in [
                         "vpn_server_ip",
                         "vpn_server_port",
@@ -679,11 +668,70 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                             )));
                         }
                     }
+                    // Extract `sing-box` `local.vpn_server_bypass` (`EBPFLocalOptions.VPNServerBypass`).
+                    if let Some(local_val) = obj.get_mut("local")
+                        && let Some(local_obj) = local_val.as_object_mut()
+                    {
+                        if let Some(bypass_val) = local_obj.remove("vpn_server_bypass") {
+                            if obj.contains_key("vpn_server_bypass") {
+                                return Err(A::Error::custom(
+                                    "invalid ebpf inbound: specify 'vpn_server_bypass' either at top level or under 'local', not both",
+                                ));
+                            }
+                            let parsed: crate::config::VpnServerBypassConfig =
+                                serde_json::from_value(bypass_val).map_err(|e| {
+                                    A::Error::custom(format!(
+                                        "invalid ebpf inbound local.vpn_server_bypass: {e}"
+                                    ))
+                                })?;
+                            local_vpn_bypass = Some(parsed);
+                        }
+                        let has_unsupported_local = local_obj.keys().any(|k| k != "enabled");
+                        if has_unsupported_local {
+                            self.diagnostics.push(DetailedDiagnostic::warning(
+                                "ignored-ebpf-inbound-field",
+                                self.source.clone(),
+                                SettingPath::new("inbounds").index(index).field("local"),
+                                crate::diagnostic::SafeValue::Redacted,
+                                "unsupported sing-box ebpf local setting is ignored; only local.vpn_server_bypass is mapped",
+                            ));
+                        }
+                    }
+                    // Extract `sing-box` `shared.interface` into `lan_interface` when unset.
+                    if let Some(shared_val) = obj.get_mut("shared")
+                        && let Some(shared_obj) = shared_val.as_object_mut()
+                    {
+                        if let Some(iface_val) = shared_obj.remove("interface") {
+                            match iface_val {
+                                serde_json::Value::String(s) if !s.trim().is_empty() => {
+                                    shared_interfaces.push(s);
+                                }
+                                serde_json::Value::Array(items) => {
+                                    for v in items {
+                                        if let Some(s) = v.as_str()
+                                            && !s.trim().is_empty()
+                                        {
+                                            shared_interfaces.push(s.to_owned());
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let has_unsupported_shared = shared_obj.keys().any(|k| k != "enabled");
+                        if has_unsupported_shared {
+                            self.diagnostics.push(DetailedDiagnostic::warning(
+                                "ignored-ebpf-inbound-field",
+                                self.source.clone(),
+                                SettingPath::new("inbounds").index(index).field("shared"),
+                                crate::diagnostic::SafeValue::Redacted,
+                                "unsupported sing-box ebpf shared setting is ignored; only shared.interface is mapped",
+                            ));
+                        }
+                    }
                     // sing-box ebpf capture settings have no honk-box
                     // equivalent: the entry only carries global settings.
                     for key in [
-                        "local",
-                        "shared",
                         "cgroup_enabled",
                         "cgroup_path",
                         "data_plane",
@@ -712,8 +760,14 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                         "multiple ebpf inbound entries: this entry replaces the earlier one",
                     ));
                 }
-                let global = crate::config::GlobalConfig::deserialize(item)
+                let mut global = crate::config::GlobalConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid ebpf inbound: {e}")))?;
+                if let Some(bypass) = local_vpn_bypass {
+                    global.vpn_server_bypass = bypass;
+                }
+                if global.lan_interface.is_empty() && !shared_interfaces.is_empty() {
+                    global.lan_interface = shared_interfaces;
+                }
                 ebpf_global = Some(global);
             } else {
                 let inbound = crate::inbound::InboundConfig::deserialize(item)

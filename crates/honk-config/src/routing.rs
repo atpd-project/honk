@@ -793,6 +793,39 @@ fn default_rule_set_format() -> String {
     "binary".to_string()
 }
 
+/// `sing-box` `route.default_domain_resolver` value (either a DNS server tag
+/// string or an options object).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DomainResolverConfig {
+    Server(String),
+    Options(DomainResolverOptions),
+}
+
+impl DomainResolverConfig {
+    pub fn server(&self) -> &str {
+        match self {
+            Self::Server(tag) => tag.as_str(),
+            Self::Options(opts) => opts.server.as_str(),
+        }
+    }
+}
+
+/// Structured form of `sing-box` `route.default_domain_resolver`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DomainResolverOptions {
+    pub server: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disable_cache: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite_ttl: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_subnet: Option<String>,
+}
+
 /// Routing configuration (`"route"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutingConfig {
@@ -806,6 +839,28 @@ pub struct RoutingConfig {
     pub default_must: bool,
     /// Fallback direct mark (0 = no mark).
     pub default_mark: u32,
+    /// Enable process discovery for `process_name` / `process_path` rules (`sing-box` `route.find_process`).
+    pub find_process: bool,
+    /// Automatically bind to the default outbound interface (`sing-box` `route.auto_detect_interface`).
+    pub auto_detect_interface: bool,
+    /// Accept Android VPN traffic (`sing-box` `route.override_android_vpn`).
+    pub override_android_vpn: bool,
+    /// Explicit default outbound interface (`sing-box` `route.default_interface`).
+    pub default_interface: Option<String>,
+    /// Default DNS server used to resolve domain names in outbound dialers (`sing-box` `route.default_domain_resolver`).
+    pub default_domain_resolver: Option<DomainResolverConfig>,
+    /// Default network strategy (`sing-box` `route.default_network_strategy`).
+    pub default_network_strategy: Option<String>,
+    /// Preferred outbound interface types (`sing-box` `route.default_network_type`).
+    pub default_network_type: Vec<String>,
+    /// Fallback outbound interface types (`sing-box` `route.default_fallback_network_type`).
+    pub default_fallback_network_type: Vec<String>,
+    /// Delay before falling back to secondary network types (`sing-box` `route.default_fallback_delay`).
+    pub default_fallback_delay: Option<String>,
+    /// Default named HTTP client tag (`sing-box` `route.default_http_client`).
+    pub default_http_client: Option<String>,
+    /// Default domain matching strategy (`sing-box` `route.default_domain_match_strategy`).
+    pub default_domain_match_strategy: Option<String>,
     complex_rule_sources: HashMap<String, String>,
     /// Action-only rules dropped while parsing, as (one-based rule
     /// ordinal, action name); the config loader turns these into
@@ -826,6 +881,36 @@ struct WireRouting {
     default_must: bool,
     #[serde(skip_serializing_if = "is_zero_u32")]
     default_mark: u32,
+    #[serde(skip_serializing_if = "is_false")]
+    find_process: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    auto_detect_interface: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    override_android_vpn: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_domain_resolver: Option<DomainResolverConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_network_strategy: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    default_network_type: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    default_fallback_network_type: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_fallback_delay: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_http_client: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_domain_match_strategy: Option<String>,
 }
 
 impl Serialize for RoutingConfig {
@@ -836,6 +921,17 @@ impl Serialize for RoutingConfig {
             final_outbound: self.default_outbound.clone(),
             default_must: self.default_must,
             default_mark: self.default_mark,
+            find_process: self.find_process,
+            auto_detect_interface: self.auto_detect_interface,
+            override_android_vpn: self.override_android_vpn,
+            default_interface: self.default_interface.clone(),
+            default_domain_resolver: self.default_domain_resolver.clone(),
+            default_network_strategy: self.default_network_strategy.clone(),
+            default_network_type: self.default_network_type.clone(),
+            default_fallback_network_type: self.default_fallback_network_type.clone(),
+            default_fallback_delay: self.default_fallback_delay.clone(),
+            default_http_client: self.default_http_client.clone(),
+            default_domain_match_strategy: self.default_domain_match_strategy.clone(),
         }
         .serialize(serializer)
     }
@@ -860,6 +956,17 @@ impl<'de> Deserialize<'de> for RoutingConfig {
             default_outbound: wire.final_outbound,
             default_must: wire.default_must,
             default_mark: wire.default_mark,
+            find_process: wire.find_process,
+            auto_detect_interface: wire.auto_detect_interface,
+            override_android_vpn: wire.override_android_vpn,
+            default_interface: wire.default_interface,
+            default_domain_resolver: wire.default_domain_resolver,
+            default_network_strategy: wire.default_network_strategy,
+            default_network_type: wire.default_network_type,
+            default_fallback_network_type: wire.default_fallback_network_type,
+            default_fallback_delay: wire.default_fallback_delay,
+            default_http_client: wire.default_http_client,
+            default_domain_match_strategy: wire.default_domain_match_strategy,
             complex_rule_sources: HashMap::new(),
             dropped_action_only_rules,
         })
@@ -878,6 +985,17 @@ impl Default for RoutingConfig {
             default_outbound: "direct".to_string(),
             default_must: false,
             default_mark: 0,
+            find_process: false,
+            auto_detect_interface: false,
+            override_android_vpn: false,
+            default_interface: None,
+            default_domain_resolver: None,
+            default_network_strategy: None,
+            default_network_type: vec![],
+            default_fallback_network_type: vec![],
+            default_fallback_delay: None,
+            default_http_client: None,
+            default_domain_match_strategy: None,
             complex_rule_sources: HashMap::new(),
             dropped_action_only_rules: Vec::new(),
         }

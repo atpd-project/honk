@@ -1,30 +1,34 @@
 # Experimental Configuration Reference
 
-`experimental { ... }` configures the Clash-compatible HTTP API, the native API and persistent runtime state. It shares its name with the Clash/mihomo `experimental` section but not its keys.
+The top-level JSON `experimental` object configures the Clash-compatible HTTP API, the native API and persistent runtime state. It shares its name with the Clash/mihomo `experimental` section but not its keys.
 
 ## Example
 
-```dae
-experimental {
-    clash_api {
-        external_controller: '127.0.0.1:9090'
-        external_ui: 'zashboard'
-        secret: 'replace-me'
-        default_mode: Rule
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "zashboard",
+      "secret": "replace-me",
+      "default_mode": "Rule"
+    },
+    "cache_file": {
+      "enabled": true,
+      "store_dns": true
     }
-    cache_file {
-        enabled: true
-        store_dns: true
-    }
+  }
 }
 ```
 
-```dae
-assets {
-    ui {
-        url: 'https://example.com/dashboard.zip'
-        route: proxy
-    }
+Dashboard download defaults are internal `assets` model fields (see the [assets reference](./assets.md)); as a fragment:
+
+```json
+{
+  "ui": {
+    "url": "https://example.com/dashboard.zip",
+    "route": "proxy"
+  }
 }
 ```
 
@@ -41,18 +45,24 @@ Every effective key in `native_api`, `clash_api` and `cache_file` is startup-own
 
 ### `udp_nfqueue`
 
-`udp_nfqueue { enabled: ... }` is deprecated; set `global.nfqueue_enable` instead. Dae and structured loaders still accept the section and print a migration warning. They read its `enabled` value for `global.nfqueue_enable` only when the global key is absent. `enabled` takes a boolean and defaults to `false`, so an empty `udp_nfqueue {}` disables NFQUEUE. Delete the section to keep the global setting, which defaults to `true`.
+`experimental.udp_nfqueue` is deprecated; set `nfqueue_enable` on the eBPF inbound (internal `global.nfqueue_enable`) instead. The JSON loader still accepts the object and prints a migration warning. It reads its `enabled` value for `global.nfqueue_enable` only when the global key is absent. `enabled` takes a boolean and defaults to `false`, so an empty `"udp_nfqueue": {}` disables NFQUEUE. Delete the object to keep the global setting, which defaults to `true`.
 
 The global key wins in this example, so NFQUEUE stays off:
 
-```dae
-global {
-    nfqueue_enable: false
-}
-experimental {
-    udp_nfqueue {
-        enabled: true
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "nfqueue_enable": false
     }
+  ],
+  "experimental": {
+    "udp_nfqueue": {
+      "enabled": true
+    }
+  }
 }
 ```
 
@@ -60,11 +70,11 @@ experimental {
 
 The `native_api` section requires the opt-in `native-api` Cargo feature. Build with `--features native-api` or `--features native-ui`, or use a full release or a release whose name contains `-native-api`. It does not require `clash-api`. The listener is off by default, and enabling it in a build without the feature fails startup.
 
-These startup errors point at a misplaced setting. `native API setting belongs inside native_api { }` means the field sits directly under `experimental`; move it into the nested block. `unknown experimental setting` means the key is not part of any experimental section; `enabled` and `secret` also produce it because they belong to several blocks. `native-api feature is required` means the build lacks the feature while `enabled` is true.
+These startup errors point at a misplaced setting. `native API setting belongs inside native_api { }` means the field sits directly under `experimental`; move it into `experimental.native_api`. `unknown experimental setting` means the key is not part of any experimental section; `enabled` and `secret` also produce it because they belong to several blocks. `native-api feature is required` means the build lacks the feature while `enabled` is true.
 
-Unknown fields, nested scalar blocks, malformed booleans and empty security-list members are errors.
+Unknown fields, wrongly-typed values, malformed booleans and empty security-list members are errors.
 
-Boolean keys take `true` or `false`; the loader also accepts `yes`/`no`, `1`/`0` and `on`/`off` in any case. Any other spelling, such as `t`, produces an `invalid-config-value` error. The [dialect reference](./dialect.md) lists the strict settings.
+Boolean keys take JSON `true` or `false`; any other value produces an `invalid-config-value` error. The legacy `.dae` DSL has been removed; see the [dialect page](./dialect.md), which is now a stub recording that removal.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -84,15 +94,17 @@ Boolean keys take `true` or `false`; the loader also accepts `yes`/`no`, `1`/`0`
 | `record_dns_log` | `true` | Permit client DNS history under a successful `/dns/log` GET or an explicit runtime pin, bounded to 512 records and 8 MiB. |
 | `config_write` | `false` | Allow whole-source replacement and reload of the accepted main file and includes. See [`native_api.config_write`](#native_apiconfig_write). |
 
-```dae
-experimental {
-    native_api {
-        enabled: true
-        listen: '127.0.0.1:9527'
-        secret: 'operator-supplied-random-token'
-        allow_anonymous_loopback: false
-        ui: '/usr/share/doona'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "enabled": true,
+      "listen": "127.0.0.1:9527",
+      "secret": "operator-supplied-random-token",
+      "allow_anonymous_loopback": false,
+      "ui": "/usr/share/doona"
     }
+  }
 }
 ```
 
@@ -112,12 +124,14 @@ Use an unpredictable token of at least 16 bytes. In token mode, an enabled non-l
 
 `true` permits credential-free requests only when `secret` is empty, `password_auth` is `false`, and the actual listening IP is loopback. The default is `false`.
 
-```dae
-experimental {
-    native_api {
-        listen: '127.0.0.1:9527'
-        allow_anonymous_loopback: true
+```json
+{
+  "experimental": {
+    "native_api": {
+      "listen": "127.0.0.1:9527",
+      "allow_anonymous_loopback": true
     }
+  }
 }
 ```
 
@@ -129,11 +143,16 @@ experimental {
 
 Additional explicit HTTP(S) origins allowed for browser pages, without paths, credentials, query, fragment, `null` or wildcards. An omitted port means 80 for `http` and 443 for `https`. The default is an empty list.
 
-```dae
-experimental {
-    native_api {
-        allow_origins: 'http://localhost:3000', 'https://panel.example'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "allow_origins": [
+        "http://localhost:3000",
+        "https://panel.example"
+      ]
     }
+  }
 }
 ```
 
@@ -141,11 +160,16 @@ experimental {
 
 Additional explicit HTTP Host authorities accepted, without URL schemes, paths, credentials or wildcards. An omitted port means 80, not the listener's port. The default is an empty list.
 
-```dae
-experimental {
-    native_api {
-        allowed_hosts: 'panel.example', 'panel.example:443'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "allowed_hosts": [
+        "panel.example",
+        "panel.example:443"
+      ]
     }
+  }
 }
 ```
 
@@ -153,17 +177,19 @@ experimental {
 
 `""` disables hosting. Otherwise the value is a trusted local directory with a readable `index.html`, or `embedded` / `embedded-lite` with the default-off `native-ui` feature. `embedded-lite` is the lighter doona lite edition (preview). honk performs no download, extraction or frontend build at startup.
 
-```dae
-experimental {
-    native_api {
-        ui: '/usr/share/doona'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "ui": "/usr/share/doona"
     }
+  }
 }
 ```
 
 ### `native_api.config_write`
 
-Allow whole-source replacement and reload of the accepted main file and of every accepted include, and allow creating new `.dae` files that an include loads. Listener-credential-bearing sources are excluded. The key requires a nonempty `secret` or `password_auth: true`.
+Allow whole-source replacement and reload of the accepted main file and of every accepted include, and allow creating new JSON files that an include loads. Listener-credential-bearing sources are excluded. The key requires a nonempty `secret` or `"password_auth": true`.
 
 ### Authentication modes
 
@@ -184,13 +210,13 @@ Host and Origin checks apply independently of authentication:
 - By default, Host must name the concrete listening authority. A loopback listener also accepts `localhost`, `127.0.0.1` and `[::1]` at that port.
 - A wildcard bind accepts any IP-literal Host, and `localhost`, at the listening port, because these name the listener itself on whichever interface received the request. A DNS name still needs authorization, because a name can be rebound.
 - Only directly corresponding plain-HTTP origins are automatically allowed. On a wildcard bind, the origin must name the request's own Host. A page served from another address at the same port needs `allow_origins`.
-- A TLS proxy preserving `Host: panel.example` needs `allowed_hosts: 'panel.example'` and `allow_origins: 'https://panel.example'`. If it preserves `Host: panel.example:443`, add `allowed_hosts: 'panel.example', 'panel.example:443'`.
+- A TLS proxy preserving `Host: panel.example` needs `"allowed_hosts": ["panel.example"]` and `"allow_origins": ["https://panel.example"]`. If it preserves `Host: panel.example:443`, add `"allowed_hosts": ["panel.example", "panel.example:443"]`.
 
 Forwarded headers do not grant authorization.
 
 A host in either list is an IPv4 address, a bracketed IPv6 address such as `[::1]:9527`, or an ASCII DNS name. A DNS name uses letters, digits and inner hyphens only: no underscores, empty labels or trailing dot. An explicit port is 1 to 65535.
 
-Lists are comma-separated, such as `allow_origins: 'http://localhost:3000', 'https://panel.example'`. Entries may be quoted individually or left bare. Omit a list to leave it empty. JSON brackets and a single aggregate-quoted list are not accepted.
+Lists are JSON arrays of strings, such as `"allow_origins": ["http://localhost:3000", "https://panel.example"]`. Omit a list to leave it empty.
 
 ### UI directory search
 
@@ -198,7 +224,7 @@ A relative `ui` path follows the existing dependency search: an existing path un
 
 ### Embedded UI
 
-To serve the UI from a single binary, use a full release build. Alternatively, build with `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-core --features native-ui`, then set `ui: embedded` or `ui: embedded-lite`. The `native-ui` feature includes `native-api` without requiring Clash. Enabled embedded hosting fails startup in a build without it. The assets receive no injected credentials; sign-in and administrator setup are described in the [doona manual](https://daeuniverse.org/doona/). The [API reference](./api.md#embedded-doona-provenance) documents asset and source identities, corresponding-source distribution, and the management contract.
+To serve the UI from a single binary, use a full release build. Alternatively, build with `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-box --features native-ui`, then set `"ui": "embedded"` or `"ui": "embedded-lite"`. The `native-ui` feature includes `native-api` without requiring Clash. Enabled embedded hosting fails startup in a build without it. The assets receive no injected credentials; sign-in and administrator setup are described in the [doona manual](https://daeuniverse.org/doona/). The [API reference](./api.md#embedded-doona-provenance) documents asset and source identities, corresponding-source distribution, and the management contract.
 
 ### Geodata sources
 
@@ -218,7 +244,7 @@ Automatic flow, log and DNS-log capture each have their own 60-second grace. Ord
 
 ### Configuration management trust boundary
 
-Configuration metadata, validation and reload operations require a genuine `.dae` source snapshot captured at startup. Programmatic configs and compatibility serde loaders do not supply one.
+Configuration metadata, validation and reload operations require a genuine JSON source snapshot captured at startup. Programmatic configs do not supply one.
 
 - Reads return the accepted content and mask only declared listener-secret values. This covers duplicate and overridden declarations, and every other occurrence of the same value. Admitted anonymous loopback requests read the same data as bearer-authenticated requests.
 - Credential-bearing sources stay read-only and retain original-byte hashes.
@@ -235,7 +261,7 @@ To save a source, send its opaque source ID with an RFC 9110 `If-Match` header o
 
 Probe targets come only from accepted configuration. Resolution, IPv4-mapped IPv6 normalization and selected-IP pinning still apply. Callers cannot supply URLs, and probes do not follow redirects. Probes, geodata and shared downloads use configured targets without an address or port allowlist: whoever can write the configuration or control subscription content decides those targets, and provider content is trusted configuration.
 
-`probe_allowed_cidrs` and `probe_allowed_ports` are removed. Both keys are still accepted in dae configuration and in compatibility structured loaders, with one warning per key. Their values are ignored, the keys can be deleted, and neither key is serialized.
+`probe_allowed_cidrs` and `probe_allowed_ports` are removed. The JSON loader still accepts both keys, with one warning per key. Their values are ignored, the keys can be deleted, and neither key is serialized.
 
 ## `clash_api`
 
@@ -255,11 +281,13 @@ The `clash_api` section requires the default-on `clash-api` Cargo feature. A bui
 
 A listen address as an IP and port, such as `127.0.0.1:9090` or `[::1]:9090`. `:9090` means `0.0.0.0:9090`. Hostnames are not accepted. An empty value disables the API server. An invalid address logs a warning and the engine starts without the listener.
 
-```dae
-experimental {
-    clash_api {
-        external_controller: '127.0.0.1:9090'
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090"
     }
+  }
 }
 ```
 
@@ -267,11 +295,13 @@ experimental {
 
 An API authentication token; an empty value disables authentication. A value shorter than 8 bytes is not masked in native API responses.
 
-```dae
-experimental {
-    clash_api {
-        secret: 'replace-me'
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "secret": "replace-me"
     }
+  }
 }
 ```
 
@@ -305,12 +335,17 @@ With the native API enabled, both APIs share one transient mode owner. It does n
 
 Declares custom Clash modes, as sing-box `clash_api` modes do. The effective list is `Rule`, `Global`, `Direct`, then the custom names in declaration order; `GET /configs` reports it as `mode-list`, and `PATCH /configs` accepts any entry. Built-in names in the list are skipped, so a copied Clash `mode-list` is accepted.
 
-```dae
-experimental {
-    clash_api {
-        default_mode: Rule
-        mode_list: 'Google VPN', AllowAds
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "default_mode": "Rule",
+      "mode_list": [
+        "Google VPN",
+        "AllowAds"
+      ]
     }
+  }
 }
 ```
 
@@ -332,11 +367,13 @@ experimental {
 
 Upgrade note: set `enabled: true` to keep the Clash mode and GLOBAL selection, and `store_dns: true` separately to keep DNS answers. Explicit `false` disables these runtime-cache stores. It does not affect configuration, credential or subscription storage.
 
-```dae
-experimental {
-    cache_file {
-        enabled: true
+```json
+{
+  "experimental": {
+    "cache_file": {
+      "enabled": true
     }
+  }
 }
 ```
 
@@ -344,12 +381,14 @@ experimental {
 
 With `enabled: true`, also persist and restore DNS cache answers. The default is `false`.
 
-```dae
-experimental {
-    cache_file {
-        enabled: true
-        store_dns: true
+```json
+{
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "store_dns": true
     }
+  }
 }
 ```
 
@@ -367,7 +406,7 @@ When neither `--store db` nor `native_api.password_auth` is set, database failur
 
 - Corrupt database: after taking the instance lock, honk moves `honk.db` and `honk.db-wal` to `honk.db.corrupt` and `honk.db.corrupt-wal`, then starts a new file.
 - Existing `honk.db.corrupt`: honk keeps both files and runs without persistence until one is removed.
-- Unavailable, unsafe or reset-locked database: honk warns and runs without persistence. An unsafe database is not a private file owned by the honk user. A reset lock belongs to `honk-core admin reset`.
+- Unavailable, unsafe or reset-locked database: honk warns and runs without persistence. An unsafe database is not a private file owned by the honk user. A reset lock belongs to `honk-box admin reset`.
 
 For an unsafe path, the `persistence_unavailable` degradation adds `rule` in addition to `reason`, with these values: `not_owner`, `group_or_other_bits`, `not_directory`, `not_file`, `symlink` or `identity_changed`. The log names the path and how to fix it.
 

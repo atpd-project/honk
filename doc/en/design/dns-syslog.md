@@ -5,7 +5,7 @@ query to a TCP syslog receiver. Build honk with your usual eBPF and API
 features:
 
 ```sh
-cargo build --release -p honk-core --features dns-syslog
+cargo build --release -p honk-box --features dns-syslog
 ```
 
 The feature is off by default and is not implied by `native-api` or `native-ui`.
@@ -16,13 +16,15 @@ explicitly.
 
 Configure a TCP syslog receiver in `global`:
 
-```dae
-global {
-    syslog_addr: '192.0.2.10:514'
-    syslog_dns_enabled: true
-    syslog_cee_enabled: true
-    syslog_hostname: 'router01'
-    syslog_app_name: 'honk'
+```json
+{
+  "log": {
+    "syslog_addr": "192.0.2.10:514",
+    "syslog_dns_enabled": true,
+    "syslog_cee_enabled": true,
+    "syslog_hostname": "router01",
+    "syslog_app_name": "honk"
+  }
 }
 ```
 

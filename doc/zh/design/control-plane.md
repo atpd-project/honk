@@ -33,7 +33,7 @@
 
 启动时保持内核 admission 关闭，直到用户态能够接收每个重定向流：
 
-1. 真实模式取得 `/run/honk-core.lock`，最多等待 240 秒让前一个实例退出，并把进程 PID 发布到已锁文件；`honk-core reload` 读取该 PID 并发送 `SIGHUP`。未取得锁的后继实例在读取配置和打开状态数据库之前退出。Mock 模式不取得进程全局锁。
+1. 真实模式取得 `/run/honk-core.lock`，最多等待 240 秒让前一个实例退出，并把进程 PID 发布到已锁文件；`honk-box reload` 读取该 PID 并发送 `SIGHUP`。未取得锁的后继实例在读取配置和打开状态数据库之前退出。Mock 模式不取得进程全局锁。
 2. 加载并校验配置、选择 `global.data_dir`，在任何网络 I/O 前初始化进程 bypass mark，提升 `RLIMIT_NOFILE`，并取得一次不可变的描述符预算快照。
 3. 在网络刷新前恢复持久化订阅。只有没有有效已恢复内容的订阅，才参与五秒首次拉取宽限期。
 4. 真实实例完成锁交接后，再探测固定 NFQUEUE 队列的前置条件。mock 模式、不带 `ebpf` 的模式，或前置检查失败时，记 warning，只在本进程关掉 NFQUEUE；前置检查不会拒绝保留的 nftables table，因为安装阶段会回收残留的自有状态。
@@ -180,7 +180,7 @@ NFQUEUE 入口由 `PendingUdpVerdicts` 持有 token/generation、phase、FIFO ve
 
 每个 UDP 流最多保留 64 个 datagram，首包也算在内。所有流共享精确的 8 MiB payload permit 预算。admission 在复制之前取得每流 slot 和全局 byte permit；FIFO 饱和时丢弃最新的 datagram。NFQUEUE 有独立的 ingest actor，限制为 256 个条目和 8 MiB 排队 payload。
 
-启动时，`honk-core` 会尝试提升软 `RLIMIT_NOFILE`，只快照一次活动值，并把预算输入
+启动时，`honk-box` 会尝试提升软 `RLIMIT_NOFILE`，只快照一次活动值，并把预算输入
 上限设为 1,048,576。DNS socket 先独立分出 `min(transient_dials, 256)`，同时受剩
 余描述符约束。接下来按 `min(after_dns / 8, 8192)` 分配 VLESS carrier，再用剩下的
 预算决定 UDP endpoint 数量。到了上限时，固定分区如下：
@@ -358,7 +358,7 @@ UI 和 geodata 的生效设置里，包含从 `assets.route` 继承来的值。�
 启用 `global.store_subscribe` 后，校验通过的原始响应会存进固定状态数据库 `<data_dir>/state/honk.db` 的 `subscription_body` 表。key 由请求 URL、配置的 user-agent 覆盖值和有序 headers 决定。完整内容在一次 SQLite 事务里替换，单份最多 8 MiB，总量最多 32 MiB。启动时会从 `<data_dir>`、`/var/share/honk` 和 CWD 下找到的第一个私有旧 `.sub` 目录，一次性导入已启用订阅的内容；已有行优先，复制过的文件和临时文件会被删除，没导入的内容保留，等后续符合条件的启动再处理。迁移和失败细节见[订阅参考](../reference/subscription.md#拉取持久化与恢复)。
 
 - `src/subscription.rs` 负责拉取和解析；`subscription/store.rs` 持有 SQLite 内容存储，以及相对 FD 的旧存储导入。`subscription/supervisor.rs` 持有授权和在途工作；`supervisor/schedule.rs` 管理 provider 的刷新期限，`supervisor/startup.rs` 恢复缓存内容，并执行只限 direct 的共用五秒启动宽限。启动和稳态用同一份 supervisor state；在途工作独立保留捕获的 revision 和发布确认，关闭时会等它结束，reconcile 不会丢弃可能已经提交的确认。
-- 守护进程的拉取和恢复路径，与 `honk-tool sub` 的本地文件共用内容格式检测。
+- 守护进程拉取和恢复路径的本地文件共用内容格式检测。
   `Simple`/`Custom` 接受 BOM、可换行的标准 Base64 和 URL-safe Base64、原始分享链
   接、Clash YAML/JSON、SIP008、sing-box JSON，以及 Surge、Surfboard、Loon、
   Quantumult X 的记录。`src/subscription/json.rs` 和 `records.rs` 规范化外部记录，
@@ -395,7 +395,7 @@ TCP copy 成功读取与 splice 成功写入实时累加既有逐出站 atomics�
 
 出站读取保留共用计数的 `kind/name` 与完整 UInt64，reload 不重置计数生命周期。`telemetry.rs` 复用唯一的一秒 sampler（Skip），无客户端也保留各 600 点/600 秒的流量与内存历史。关闭对应记录开关并重启后释放缓冲，不插值或补零。内存读取实际 RSS/cgroup v2 文件，未知值为 null，未实现 kernel memory 核算。
 
-`configuration/accepted.rs` 持有启动捕获的 `.dae` accepted 源及发布 fence，`native_api/config.rs` 只投影权限与 HTTP。原生协调器在读盘前串行化 API 写入和 SIGHUP 加载，`configuration::Activation` 为 native 与 nonnative 调用方共用 reload、reply、订阅 reconciliation 链。HTTP 断开不取消 daemon-owned 任务，同 scope/key/body 重放共用结果；PUT 的 202 仅代表耐久写入且真实 reload 已排队。外部编辑器仍可能在最后检查与 rename 间 race，rename 后目录 fsync 失败必须报告已写但耐久性未确认，不能称为回滚。
+`configuration/accepted.rs` 持有启动捕获的 JSON accepted 源及发布 fence，`native_api/config.rs` 只投影权限与 HTTP。原生协调器在读盘前串行化 API 写入和 SIGHUP 加载，`configuration::Activation` 为 native 与 nonnative 调用方共用 reload、reply、订阅 reconciliation 链。HTTP 断开不取消 daemon-owned 任务，同 scope/key/body 重放共用结果；PUT 的 202 仅代表耐久写入且真实 reload 已排队。外部编辑器仍可能在最后检查与 rename 间 race，rename 后目录 fsync 失败必须报告已写但耐久性未确认，不能称为回滚。
 
 `native_api/config/http.rs` 持有源 HTTP adapter。协调器持续负责数据库记录，直到 awaited blocking promotion 结束；HTTP 取消与关闭不改变该所有权。待记录的新 accepted 源不会被错误标成旧的持久化 revision。
 

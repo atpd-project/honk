@@ -1,28 +1,30 @@
 # Nodes and share links
 
-`node { ... }` declares dialable outbounds from share links and assigns each one a stable runtime identity.
+`outbounds[]` entries declare dialable nodes in the JSON configuration; subscription share links decode into the same node model. Each node has a stable runtime identity.
 
 ## Example
 
-```dae
-node {
-    iris: 'socks5://10.10.10.1:2077'
-    'hk1': 'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@hk1.example.com:8388#fragment-name'
-    'trojan://secret@example.com:443?sni=example.com#trojan1'
-    socks5://10.10.10.2:1080
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "iris", "server": "10.10.10.1", "server_port": 2077 },
+    { "type": "shadowsocks", "tag": "hk1", "server": "hk1.example.com", "server_port": 8388, "encryption": "aes-256-gcm", "password": "password" },
+    { "type": "trojan", "tag": "trojan1", "server": "example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "example.com" },
+    { "type": "socks", "tag": "socks5-10.10.10.2", "server": "10.10.10.2", "server_port": 1080 }
+  ]
 }
 ```
 
 ## Fields
 
-The Node model exposes the fields below. Share links fill the operator-facing fields from the scheme, userinfo, authority, fragment and query; structured loaders, import and runtime fill the rest. None of these fields is a separate key inside dae `node {}`: declare nodes as links or [proxy chains](#proxy-chains) under [`node {}` declarations](#node--declarations).
+The Node model exposes the fields below. Share links fill the operator-facing fields from the scheme, userinfo, authority, fragment and query; structured loaders, import and runtime fill the rest. In JSON configuration a node is an `outbounds[]` entry with `type`, `tag`, `server` and `server_port` plus its protocol fields; a [proxy chain](#proxy-chains) is a `type: chain` entry with a `hops` array. Share links themselves arrive through [subscriptions](./subscription.md) and fill the same fields.
 
 Flat structured input requires `name`, `protocol`, `address` and `port`, even when `host` is set. A chain gives `protocol: chain`, `address: ""`, `port: 0` and a `hops` list. Defaults in the table are model defaults.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `id` | UUID | derived | Stable content identity; nil is invalid at runtime. See [Node identity](#node-identity). |
-| `name` | string | `""` | Dae tag, decoded fragment, `remark` query, VMess `ps`, or the credential-free `{scheme}-{host}` fallback. |
+| `name` | string | `""` | Outbound `tag`, decoded fragment, `remark` query, VMess `ps`, or the credential-free `{scheme}-{host}` fallback. |
 | `protocol` | enum | `ss` | Derived from the share-link scheme; `chain` for a proxy chain. |
 | `address` | string | `""` | `host:port` parsed from the link; it does not supply a missing port. |
 | `host` | string | `""` | Explicit server host; otherwise `Node::host()` derives it from `address`. |
@@ -79,8 +81,8 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `anytls_padding_scheme` / `anytls_disable_reuse` | string? / bool | omitted | Optional custom AnyTLS initial padding scheme (`stop=...`) and single-use session mode (`disable_reuse`). |
 | `hops` | string[] | omitted | Chain hop node names from entry to exit. Other protocols discard the field and warn if the list is nonempty. |
 | `snell_cipher` / `snell_userkey` / `snell_obfs_uri` | string? | omitted | Snell v3 cipher (`aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), optional per-user client key (1–255 bytes), and HTTP simple-obfs request path (`/`-prefixed). |
-| `mark` | u32? | `null` | Structured-model outbound `SO_MARK`; not a dae share-link query. |
-| `tags` | string[] | `[]` | Classification metadata; not a dae share-link query. |
+| `mark` | u32? | `null` | Structured-model outbound `SO_MARK`; not a share-link query. |
+| `tags` | string[] | `[]` | Classification metadata; not a share-link query. |
 | `subscription_id` / `group_id` | UUID? | `null` | Import and runtime ownership metadata. |
 | `created_at` / `updated_at` | datetime | current time | Runtime metadata. |
 
@@ -140,9 +142,11 @@ Selects Hysteria2 port hopping: the `mport` port list and the `mhop` hop interva
 
 Valid specifications keep their spelling.
 
-```dae
-node {
-    hy2: 'hysteria2://secret@example.com:443?mport=20000-30000&mhop=30#hy2'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "hy2_port_hopping": "20000-30000", "hy2_hop_interval": 30 }
+  ]
 }
 ```
 
@@ -166,9 +170,11 @@ In a share link, a malformed or out-of-range `mtu` is ignored rather than reject
 
 Hysteria2 and TUIC share links check `disablePathMTUDiscovery`, `disable_mtu_discovery`, then `disable-mtu-discovery`. The first spelling present wins, using its last occurrence. `1` or ASCII case-insensitive `true` disables discovery. All other values, including an empty string or `true` with surrounding whitespace, are accepted as `false`.
 
-```dae
-node {
-    quic_mtu: 'tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?mtu=1300#quic-mtu'
+```json
+{
+  "outbounds": [
+    { "type": "tuic", "tag": "quic_mtu", "server": "edge.example", "server_port": 443, "tuic_uuid": "00000000-0000-4000-8000-000000000001", "tuic_password": "secret", "quic_mtu": 1300 }
+  ]
 }
 ```
 
@@ -180,9 +186,11 @@ The link sources are `pinSHA256` and, when that is absent, `pin_sha256`. The def
 
 honk rejects an empty or malformed pin; it never falls back to PKI.
 
-```dae
-node {
-    hy2_pin: 'hysteria2://secret@example.com:443?pinSHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef#hy2-pin'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2_pin", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "tls_pin_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+  ]
 }
 ```
 
@@ -222,7 +230,7 @@ TUIC share links and feeds accept absent, empty, `native`, or `quic` (`udp-relay
 | Clash | Accept case-insensitive Salamander with a nonblank password. |
 | sing-box | Require an exact lowercase type; reject active incomplete obfuscation objects. |
 
-Duration conversion rejects negative, nonfinite, and out-of-range values instead of saturating them. Structured feed seconds fields round integer milliseconds up: `500ms` and `1000ms` both become `1`, and zero stays zero. Aliases are compared after that conversion. In share links, Hy2 `mhop` follows [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). AnyTLS share-link durations keep the seconds parser, and dae millisecond settings keep bare/ms/s syntax while truncating fractional milliseconds.
+Duration conversion rejects negative, nonfinite, and out-of-range values instead of saturating them. Structured feed seconds fields round integer milliseconds up: `500ms` and `1000ms` both become `1`, and zero stays zero. Aliases are compared after that conversion. In share links, Hy2 `mhop` follows [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). AnyTLS share-link durations keep the seconds parser, and legacy `.dae` millisecond settings kept bare/ms/s syntax while truncating fractional milliseconds.
 
 Sing-box `hop_interval`, `idle_session_timeout`, and `idle_session_check_interval` preserve native numeric zero as an explicit value; missing or null remains absent. Hysteria2 records compare every `mhop`, `hop-interval`, and `hop_interval` occurrence after conversion to seconds, rejecting conflicts and invalid values even beside a valid alias.
 
@@ -233,7 +241,7 @@ Every canonical adapter completion applies intrinsic validation: ordinary share 
 - UUID-based protocols require valid UUIDs. Unsupported cipher, transport, packet capability, flow, ALPN context, or hopping sets reject before identity derivation.
 - Without VLESS Encryption, Vision requires TLS or REALITY. Constructed nodes also reject empty SNI/flow/network values that adapters normalize away.
 - Feed-only nonempty-password requirements remain format-specific. Optional SOCKS authentication and handler-supported empty credentials remain valid.
-- Invalid dae node lines and feed entries retain their existing skip policy; valid siblings survive.
+- Invalid node entries and feed entries retain their existing skip policy; valid siblings survive.
 - Parse-only Config fragments remain parse-only, except that invalid contained nodes now reject at construction.
 - Standalone serde preserves a supplied ID; runtime identity admission is separate.
 
@@ -243,37 +251,23 @@ Detailed Config loaders and configuration/registry admission keep the intrinsic 
 
 For VMess JSON with `net: "ws"`, an omitted or empty `host` uses the endpoint host in the WebSocket handshake. A supplied nonempty `host` remains the explicit override.
 
-## `node {}` declarations
+## Node declarations
 
-Each non-comment line is one share link. Tags and links may be quoted or bare. The [example](#example) covers both forms.
+Static nodes are `outbounds[]` entries in the JSON configuration (see the [example](#example)); share links are supplied by [subscriptions](./subscription.md), one link per line in a share-link list. The legacy `.dae` dialect and its entry syntax have been removed; the [dialect reference](./dialect.md) is now a stub pointing at the JSON configuration docs.
 
-Outside matching quotes, `#` starts a comment at the start of a statement or immediately after an ASCII space or tab.
-
-| Position of `#` | Result | Example |
-| --- | --- | --- |
-| After whitespace in a bare link | Starts a comment | `ss://…#hk1 # note` keeps the name `hk1`. |
-| Joined to text in a bare link | Remains link data | `ss://…#hk2#note` keeps `hk2#note`. |
-| Immediately after a closing link quote | Starts a compatibility comment and emits `legacy-glued-hash` at that byte | `'ss://…#hk1'#note` keeps `hk1`. |
-
-Put whitespace before a comment. honk skips the entry with `trailing-entry-text` when other text follows a closing quote. See the [dialect reference](./dialect.md) for quote-error and block rules.
-
-The parser accepts both tagged and untagged entries. A nonempty dae tag names the node. Otherwise a URL link takes its nonempty decoded fragment, then a nonempty `remark` query value, then `{scheme}-{host}`.
-
-An absent or empty VMess JSON `ps` remark uses `vmess-{host}` before validation. A non-empty dae tag then replaces it.
-
-In quoted tags and links, a backslash escapes the next character when locating the closing quote; the source escape is retained in the parsed text.
+A share link's name comes from its nonempty decoded fragment, then a nonempty `remark` query value, then `{scheme}-{host}`. An absent or empty VMess JSON `ps` remark uses `vmess-{host}` before validation.
 
 The parser handles invalid entries as follows:
 
 | Input | Result |
 | --- | --- |
 | Malformed link with a recognized scheme | Drop the entry with a warning. Known invalid fields retain a specific safe reason and schema path; unknown parse failures use `invalid-node-entry`. |
-| Unknown scheme or removed VLESS `vless_mode` | Reject the configuration. |
+| Unknown scheme or removed VLESS `vless_mode` | Reject the configuration (static entry) or drop the entry (subscription). |
 | Standalone `mux:` or `mux=` line | Reject the configuration. Use the link's exact `packetEncoding=`, `mux=`, and `udp=` query parameters for VLESS packet and carrier choices. |
 
 Diagnostics retain the original node-entry ordinal and source location. They never contain the raw link, value, or node name. Data entrypoints return diagnostics without logging; plain entrypoints report them once.
 
-An accepted link warns only with `legacy-*` codes. Any other warning on a node entry means the parser dropped it. A client validating a single `node { name: 'link' }` declaration in `syntax` mode can distinguish skipped and accepted links by code alone.
+An accepted link warns only with `legacy-*` codes. Any other warning on a node entry means the parser dropped it.
 
 In the legacy `ss://base64(method:password@host:port)` form, honk treats decoded credentials as literal text and does not URL-decode them: `%20` stays `%20`, and `?`, `/`, `#`, `:` and `@` remain password characters. The last `@` separates the endpoint; the userinfo may itself be `base64(method:password)`. A decoded payload without `@`, or credentials that cannot supply a method and password, is rejected. URL userinfo forms still percent-decode their credentials. The endpoint, path, query (including `/?plugin=...`) and fragment keep the usual URL handling.
 
@@ -380,9 +374,9 @@ A reply from a previously uncontacted peer is delivered with that peer's source 
 
 For protocols that own `network`, flat structured input accepts comma-separated `tcp`/`udp` tokens, ignoring token whitespace and ASCII case. `tcp` disables UDP, while `udp` and `tcp,udp` both permit it. Empty or whitespace-only text becomes absent and keeps the protocol's default capability. An unknown token such as `quic`, or an empty token inside a nonempty list, rejects the node. This controls UDP admission only; `udp` adds no TCP rejection policy.
 
-VMess and VLESS nodes still parse without the `rprx` Cargo feature, but no handler is registered and dialing fails with `No handler for protocol`. Normal feature-off builds do not allocate VLESS pools or carrier semaphores. `honk-core` and `honk-tool` enable `rprx` by default.
+VMess and VLESS nodes still parse without the `rprx` Cargo feature, but no handler is registered and dialing fails with `No handler for protocol`. Normal feature-off builds do not allocate VLESS pools or carrier semaphores. `honk-box` (the sole binary; `honk-core` is a library crate) enables `rprx` by default.
 
-`honk-core` injects `direct` and `block` at startup and reload with fixed reserved IDs. User nodes may use neither those names nor those protocols. Groups do not draw them from the pool: only `filter: name(direct)` or `name(block)` spelled exactly admits one; see the [group reference](./groups.md#filter-resolution).
+The honk-box engine injects `direct` and `block` at startup and reload with fixed reserved IDs. User nodes may use neither those names nor those protocols. Groups do not draw them from the pool: only a `filters` entry spelled exactly `"name('direct')"` or `"name('block')"` admits one; see the [group reference](./groups.md#filter-resolution).
 
 ## Protocol parameters
 
@@ -435,10 +429,12 @@ Outside XHTTP, a repeated query key takes its last value, and `serviceName` and 
 
 WebSocket paths and gRPC service names are percent-encoded where a URI cannot carry a character as is, such as a space or non-ASCII text. Existing `%XX` escapes and query delimiters stay unchanged; spaces and non-ASCII text in query values are also encoded (for example, `?tag=a b` becomes `?tag=a%20b`). XHTTP keeps its own escaping rules below.
 
-```dae
-node {
-    trojan_ws: 'trojan://secret@example.com:443?type=ws&sni=example.com&host=example.com&path=/path#trojan_ws'
-    vless_grpc: 'vless://00000000-0000-4000-8000-000000000001@example.com:443?security=tls&type=grpc&serviceName=GunService#vless_grpc'
+```json
+{
+  "outbounds": [
+    { "type": "trojan", "tag": "trojan_ws", "server": "example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "example.com", "transport": "ws", "ws_host": "example.com", "ws_path": "/path" },
+    { "type": "vless", "tag": "vless_grpc", "server": "example.com", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "transport": "grpc", "grpc_service": "GunService" }
+  ]
 }
 ```
 
@@ -452,7 +448,7 @@ The v2rayN JSON form requires `add`, a UUID `id` and a `port` from 1 to 65535, w
 {"add":"edge.example","port":443,"id":"00000000-0000-4000-8000-000000000001","ps":"vmess-tls","tls":"tls"}
 ```
 
-Base64-encode the whole object and append it to `vmess://`. A `?query` or `#fragment` after the Base64 makes the link invalid; name the node with `ps` or a dae tag.
+Base64-encode the whole object and append it to `vmess://`. A `?query` or `#fragment` after the Base64 makes the link invalid; name the node with `ps`.
 
 VMess JSON `net` and Shadowrocket transport options select the stream transport. In v2rayN JSON, `"udp_over_tcp": true` is a honk extension. Omission or `false` leaves UoT off. Other types, including `null`, reject the link. On a Shadowrocket encoded-authority link, `packetEncoding=uot-v2` enables UoT and `packetEncoding=none` leaves it off. `udp=0` disables UDP even with UoT enabled. `udp=1` alone keeps the TCP-only default, as does a standalone Clash `udp: true`.
 
@@ -478,9 +474,11 @@ Trojan, VMess and VLESS share this outbound transport. A single-hop VMess node c
 
 There is no H1/H3 fallback.
 
-```dae
-node {
-    xhttp: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&type=xhttp&mode=stream-up&path=%2Fxhttp%2F&sni=edge.example&alpn=h2#xhttp'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "xhttp", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "sni": "edge.example", "transport": "xhttp", "tls_alpn": ["h2"], "xhttp": { "mode": "stream-up", "path": "/xhttp/" } }
+  ]
 }
 ```
 
@@ -528,11 +526,13 @@ VMess JSON accepts `extra` as an object or as a string holding the same JSON. In
 }
 ```
 
-Compacted and percent-encoded, it becomes this link:
+As a structured outbound, the same options are:
 
-```dae
-node {
-    xhttp_split: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&type=xhttp&extra=%7B%22headers%22%3A%7B%22X-Client%22%3A%22honk%22%7D%2C%22xPaddingBytes%22%3A%22100-200%22%2C%22downloadSettings%22%3A%7B%22address%22%3A%22download.example%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22security%22%3A%22tls%22%2C%22tlsSettings%22%3A%7B%22serverName%22%3A%22download.example%22%2C%22alpn%22%3A%5B%22h2%22%5D%7D%2C%22xhttpSettings%22%3A%7B%22path%22%3A%22%2Fdownload%2F%22%2C%22host%22%3A%22cdn.example%22%7D%7D%7D#xhttp-split'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "xhttp_split", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "transport": "xhttp", "xhttp": { "headers": { "x-client": "honk" }, "x_padding_bytes": "100-200", "download": { "address": "download.example", "port": 443, "server_name": "download.example", "path": "/download/", "host": "cdn.example" } } }
+  ]
 }
 ```
 
@@ -586,7 +586,7 @@ Extra `downloadSettings` is an Xray StreamConfig that sends the GET to a separat
 
 The download peer independently validates `none`, `tls` (including `allowInsecure` and ECH when configured), or `reality` (`publicKey`/`shortId`/`spiderX`/`mldsa65Verify`). `sockopt`, download `headers` or `extra`, and unknown members reject. Download settings also reject with `stream-one` mode, while REALITY upload split modes are supported.
 
-Each peer has its own carrier pool. A Trojan or VMess node can therefore hold four reusable carriers outside the VLESS process permit. Delay probes and `honk-tool sub` address-family columns describe only the upload endpoint.
+Each peer has its own carrier pool. A Trojan or VMess node can therefore hold four reusable carriers outside the VLESS process permit. Delay probes describe only the upload endpoint.
 
 XHTTP does not permit TCP Mux.Cool, but UDP-only XUDP carriers remain supported. Existing VLESS UDP permission, packet encoding and UDP/443 policy are unchanged. Packet-up has no wire upload-EOF marker. Shutdown flushes accepted upload bytes and retains the GET for the application's final reply, and closing the logical flow retires its requests.
 
@@ -629,9 +629,11 @@ Both `hysteria2://` and `hy2://` are accepted. The entire percent-decoded userin
 
 `mport` takes comma-separated ports and inclusive ranges such as `443,5000-5010`; empty segments are skipped. Malformed or out-of-range `upmbps`, `downmbps`, receive-window and `mtu` values are ignored rather than rejecting the link. TUIC parses its receive windows and `mtu` the same way.
 
-```dae
-node {
-    hy2: 'hysteria2://secret@example.com:443?sni=example.com&obfs=salamander&obfs-password=obfspw&upmbps=50&downmbps=200&mport=20000-30000&mhop=30#hy2'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "sni": "example.com", "hy2_obfs": "obfspw", "hy2_up_mbps": 50, "hy2_down_mbps": 200, "hy2_port_hopping": "20000-30000", "hy2_hop_interval": 30 }
+  ]
 }
 ```
 
@@ -671,15 +673,17 @@ Original Clash/Mihomo `proxies` entries materialize `h3` when TUIC `alpn` is mis
 
 Durations are whole seconds, bare or with an `s`, `m` or `h` suffix. `ms` values round up to whole seconds, so `500ms` becomes 1 s. Invalid values are ignored and keep the default.
 
-```dae
-node {
-    anytls: 'anytls://secret@edge.example:443?sni=edge.example&min_idle_session=1&idle_session_timeout=1m#anytls'
+```json
+{
+  "outbounds": [
+    { "type": "anytls", "tag": "anytls", "server": "edge.example", "server_port": 443, "anytls_password": "secret", "sni": "edge.example", "anytls_min_idle_session": 1, "anytls_idle_session_timeout": 60 }
+  ]
 }
 ```
 
 ### Snell
 
-Snell has no share-link scheme, so it cannot be written as a share link in a dae `node {}` block. Snell nodes come from Clash subscriptions (`type: snell`).
+Snell has no share-link scheme. Declare it as a structured outbound, or import it from Clash subscriptions (`type: snell`).
 
 | Clash field | Node field / behavior |
 | --- | --- |
@@ -729,12 +733,14 @@ H2MUX owns both paths, so the fallback encoding does not replace its UDP path. I
 
 Canonical examples (with a synthetic UUID) are:
 
-```dae
-node {
-    auto: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=off&udp=1#auto'
-    h2_padded: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=h2mux&padding=true&udp=1#h2-padded'
-    xray_shared: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=xray&concurrency=0&xudpConcurrency=0&xudpProxyUDP443=skip&udp=1#xray-shared'
-    vision_udp_pool: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&flow=xtls-rprx-vision&packetEncoding=auto&mux=xray&concurrency=-1&xudpConcurrency=8&xudpProxyUDP443=skip&udp=1#vision-udp-pool'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "auto", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "off" } },
+    { "type": "vless", "tag": "h2_padded", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "h2", "padding": true } },
+    { "type": "vless", "tag": "xray_shared", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "xray", "tcp": 8, "udp": "shared-tcp", "udp443": "skip" } },
+    { "type": "vless", "tag": "vision_udp_pool", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "flow": "xtls-rprx-vision", "packet_encoding": "auto", "multiplex": { "protocol": "xray", "tcp": null, "udp": { "separate": 8 }, "udp443": "skip" } }
+  ]
 }
 ```
 
@@ -760,7 +766,7 @@ Omitted members default to `padding: false`, `tcp: null`, `udp: "protocol"` and 
 
 #### Migration from `vless_mode`
 
-**Breaking configuration change:** `vless_mode` is removed, not a deprecated alias. Migrate static links and provider content before upgrading. A static `node {}` entry containing it rejects the candidate configuration. A subscription drops that entry but keeps other valid nodes. An all-old-mode cached subscription body cannot restore nodes offline, so keep a migrated body available locally before an offline upgrade, and do not delete usable Selector or delay state. Failure to restore one provider does not itself abort startup, though the assembled configuration must still validate.
+**Breaking configuration change:** `vless_mode` is removed, not a deprecated alias. Migrate static links and provider content before upgrading. A static outbound entry containing it rejects the candidate configuration. A subscription drops that entry but keeps other valid nodes. An all-old-mode cached subscription body cannot restore nodes offline, so keep a migrated body available locally before an offline upgrade, and do not delete usable Selector or delay state. Failure to restore one provider does not itself abort startup, though the assembled configuration must still validate.
 
 Every old mode has a direct capability-preserving replacement:
 
@@ -888,30 +894,22 @@ QUIC and AnyTLS nodes share `Node::uses_tls()` preflight and offline dependency 
 
 ## Proxy chains
 
-A chain node reaches its destination through other nodes in turn. List its hop names from entry to exit, separated by `->`:
+A chain node reaches its destination through other nodes in turn. List its hop tags from entry to exit in the `hops` array:
 
-```dae
-node {
-    front: 'socks5://127.0.0.1:1080'
-    'hk: east': 'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@hk.example.com:8388'
-    land: 'trojan://secret@land.example.com:443?sni=land.example.com'
-
-    via_hk: front -> 'hk: east' -> land
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "front", "server": "127.0.0.1", "server_port": 1080 },
+    { "type": "shadowsocks", "tag": "hk: east", "server": "hk.example.com", "server_port": 8388, "encryption": "aes-256-gcm", "password": "password" },
+    { "type": "trojan", "tag": "land", "server": "land.example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "land.example.com" },
+    { "type": "chain", "tag": "via_hk", "hops": ["front", "hk: east", "land"] }
+  ]
 }
 ```
 
-honk connects to the entry's server as for any other proxy. Each later hop runs its handshake inside the stream opened by the preceding hops, and the exit connects to the destination. Groups select a chain through `filter` or the group's `final`, and routing rules reach it through a group.
+honk connects to the entry's server as for any other proxy. Each later hop runs its handshake inside the stream opened by the preceding hops, and the exit connects to the destination. Groups select a chain through the group's `filters` or `final`, and routing rules reach it through a group.
 
-The entry syntax is a honk extension; see the [dialect reference](./dialect.md).
-
-| Input | Result |
-| --- | --- |
-| `->` outside quotes | A chain. Spaces around `->` are optional. |
-| A hop name containing `->`, `://` or a `#` after whitespace | Quote that hop: `front -> 'a->b'`. Unquoted, `->` splits the hop, `://` makes the value a share link and ` #` starts a comment. A `:` or a space inside a hop name needs no quotes. |
-| An unquoted `://` in the value | A share link even when it contains `->`. For example, `land: trojan://…#hk->jp` declares a Trojan node. See [Share-link schemes](#share-link-schemes). |
-| The whole value quoted, `via: 'front -> land'` | A malformed link. The entry is dropped with `invalid-node-entry`. |
-| No unquoted `->`, `via: front` | Not a chain: the value is read as a share link, and the entry is dropped with `invalid-node-entry`. |
-| No tag, more than four hops, an empty hop, or the chain's own name as a hop | Reject the configuration. Unlike a malformed share link, an invalid chain entry is not skipped. |
+Chains are declared in JSON as above; the legacy `.dae` entry syntax has been removed (see the [dialect reference](./dialect.md) stub).
 
 Hops resolve by name after honk assembles the static and subscription nodes. A configuration, reload, or subscription refresh that fails a check is rejected. The active configuration stays in place.
 
@@ -941,7 +939,7 @@ A chain has no server endpoint, credential, or share-link scheme. JSON, YAML, an
 - A tunneled VLESS exit uses native UDP even under `auto`, for every permitted port. Each flow opens its own transport, with replies limited to its destination peer.
 - A configured chain with a Trojan or eligible VMess UoT v2 exit can share one association and receiver across destinations of the same client source, within the same chain runtime and reply-address mode. A synthesized multi-hop group route uses one transport per flow. A route that collapses to one node uses that node's ordinary UDP transport.
 - A chain has no pool or preconnect of its own. Each dial opens a logical entry stream and repeats every later handshake. The physical first-hop runtime can reuse a suitable session.
-- A dae group with neither node filters nor subgroups includes both the chain and its physical hops. Use `filter` to exclude an exit that cannot be reached directly.
+- A group with neither `filters` nor subgroups includes both the chain and its physical hops. Use `filters` to exclude an exit that cannot be reached directly.
 - If either snapshot contains a chain, a subscription refresh rebinds an explicit, unfiltered member list and removes vanished members without adding unrelated nodes. Between two chain-free snapshots, an unfiltered group without subgroups keeps its legacy behavior: it also takes new ordinary nodes. That refresh does not declare a wildcard for a later chain.
 - TCP dial results and ordinary TCP health use the chain's own ID. Score retains the chain as the selected leaf when the policy selects it. With an HTTP check target, TCP health probes dial through the whole chain. With `tcp_check_url` empty, raw TCP health checks are inapplicable to a chain and leave its TCP health alone. Ordinary nodes, including flat nodes with an empty `address`, keep the existing raw probe behavior. Successful TCP traffic that still reaches a dead chain can revive its TCP health. Two consecutive successful manual Clash delay checks can restore its TCP IPv4 health. A reload that rekeys the chain starts a new live health registration. See [native probes](./api.md#bounded-probes), [Clash delay](./api.md#delay-measurement), and [CLI delay](./cli.md#delay).
 - Routed UDP health follows the bound physical hops and ordered prefixes. A delivered UDP reply can confirm the path. See [Exit liveness](./groups.md#exit-liveness) for scoped failure handling and recovery.
@@ -971,7 +969,7 @@ honk executes `simple-obfs` (`obfs`, `obfs-local`, or `simple-obfs` with `http` 
 
 SOCKS5 offers username/password authentication only when the link has both; each must fit in 255 bytes.
 
-A share link ignores its text from the first `->` on. Node names come from the dae tag, `#fragment`, `remark`, VMess `ps` or `{scheme}-{host}`, never from the raw URI or userinfo, so credentials do not leak into them.
+A share link ignores its text from the first `->` on. Node names come from the outbound `tag`, `#fragment`, `remark`, VMess `ps` or `{scheme}-{host}`, never from the raw URI or userinfo, so credentials do not leak into them.
 
 ## Related docs
 

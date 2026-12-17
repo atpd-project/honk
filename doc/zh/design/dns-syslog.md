@@ -3,7 +3,7 @@
 `dns-syslog` 是可选的 feature，可以和原有的 eBPF/API 编译选项组合，构建时显式打开：
 
 ```sh
-cargo build --release -p honk-core --features dns-syslog
+cargo build --release -p honk-box --features dns-syslog
 ```
 
 这个 feature 默认关闭，`native-api` 和 `native-ui` 都不会自动带上它。如果二进制
@@ -13,13 +13,15 @@ cargo build --release -p honk-core --features dns-syslog
 
 在 `global` 配置 TCP syslog 接收端：
 
-```dae
-global {
-    syslog_addr: '192.0.2.10:514'
-    syslog_dns_enabled: true
-    syslog_cee_enabled: true
-    syslog_hostname: 'router01'
-    syslog_app_name: 'honk'
+```json
+{
+  "log": {
+    "syslog_addr": "192.0.2.10:514",
+    "syslog_dns_enabled": true,
+    "syslog_cee_enabled": true,
+    "syslog_hostname": "router01",
+    "syslog_app_name": "honk"
+  }
 }
 ```
 

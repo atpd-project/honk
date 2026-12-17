@@ -1,58 +1,49 @@
 # 订阅参考
 
-`subscription {}` 配置远程节点列表。
+`providers[]` 条目（`"type": "remote"`）在 JSON 配置中配置远程节点列表（订阅）。
 
-```dae
-subscription {
-    primary: 'https://example.com/sub'
-    'https://example.com/no_tag_link'
-    detailed: 'https://example.org/sub' {
-        ua: 'honk/1.0'
-        interval: 6h
-        cache: false
-        route: direct
-    }
+```json
+{
+  "providers": [
+    { "tag": "primary", "type": "remote", "url": "https://example.com/sub" },
+    { "tag": "example.com", "type": "remote", "url": "https://example.com/no_tag_link" },
+    { "tag": "detailed", "type": "remote", "url": "https://example.org/sub", "user_agent": "honk/1.0", "update_interval": 21600, "cache": false, "download_detour": "direct" }
+  ]
 }
 ```
 
 ## 字段
 
-给单个订阅设置选项时，在带引号的 URL 后面追加一个块，每行一个 key。四个选项都可省略。省略的选项先取 `assets.subscription` 里对应的默认值（`route` 取 `assets.route`），再取内置默认值。见 [Assets 配置参考](./assets.md)。
+每个订阅是一个 `providers[]` 对象，带 `tag`、`type: "remote"` 与 `url`；下列选项是同一对象上的其他 key。四个选项都可省略。省略的选项先取 `assets.subscription` 里对应的默认值（`route` 取 `assets.route`），再取内置默认值。见 [Assets 配置参考](./assets.md)。
 
 | Key | 默认值 | 含义 |
 | --- | --- | --- |
-| `ua` | `honk/<version>` | 覆盖请求的 `User-Agent`；见 [`ua`](#ua)。 |
-| `interval` | `86400s` | 设置定期刷新间隔；见 [`interval`](#interval)。 |
+| `user_agent` | `honk/<version>` | 覆盖请求的 `User-Agent`；见 [`ua`](#ua)。 |
+| `update_interval` | `86400` | 设置定期刷新间隔；见 [`interval`](#interval)。 |
 | `cache` | `true` | 把该订阅的正文保存在订阅存储中；见 [`cache`](#cache)。 |
-| `route` | `routing` | 选择拉取出口；见 [`route`](#route)。 |
+| `download_detour` | `routing` | 选择拉取出口；见 [`route`](#route)。 |
 
 ### `ua`
 
 把该值作为请求的 `User-Agent` 发送。默认是 `honk/<version>`。
 
-`ua: ''` 把继承来的 `assets.subscription.ua` 重置为 `honk/<version>`，不会删掉 `User-Agent` header。值不是合法的 HTTP header 值时，拉取失败。
+`"user_agent": ""` 把继承来的 `assets.subscription.ua` 重置为 `honk/<version>`，不会删掉 `User-Agent` header。值不是合法的 HTTP header 值时，拉取失败。
 
 ### `interval`
 
-设置刷新间隔。默认是 `86400s`；`0` 关闭定期刷新和失败重试。
-
-取整数秒，可以不带单位，也可以带小写的 `s`、`m` 或 `h` 后缀。`ms` 表示毫秒，向上取整到秒。`d`、`1h30m` 这类组合值，以及 `0.5s` 这类小数都无效。
-
-值无效时产生 warning，并把 `interval` 设为 `0`；honk 不会改用继承来的值。
+以 `update_interval` 设置刷新间隔，单位为整数秒（例如六小时写 `21600`）。默认是 `86400`；`0` 关闭定期刷新和失败重试。
 
 ### `cache`
 
 启用 `global.store_subscribe` 时，把该订阅拉取到的正文保存在订阅存储中，供离线启动恢复使用。默认是 `true`。
 
-`cache` 接受 `true`、`yes`、`1`、`on`、`false`、`no`、`0` 和 `off`，不区分大小写。
-
-`false` 既不保存也不恢复正文，维护任务会删掉此前保存的正文。值无效时产生 warning，并把 `cache` 设为 `true`。
+`cache` 是 JSON 布尔值。`false` 既不保存也不恢复正文，维护任务会删掉此前保存的正文。
 
 修改 `global.store_subscribe` 需要重启；SIGHUP 会拒绝这项修改。
 
 ### `route`
 
-选择拉取该订阅 URL 的出口。默认是 `routing`。
+以 `download_detour` 选择拉取该订阅 URL 的出口。默认是 `routing`。
 
 | 出口 | 行为 |
 | --- | --- |
@@ -60,66 +51,28 @@ subscription {
 | 组名 | 强制经过该组。 |
 | `direct` | 使用引导解析器和 bypass mark 直连主机，不经过路由。沿用原来的直连传输。 |
 
-`route` 为空时，所有构建都跟随路由。honk 在校验时拒绝未知组。如果这条出口要在首次启动时就能用，见[首次启动时订阅 URL 被阻断](#首次启动时订阅-url-被阻断)。
+`download_detour` 为空时，所有构建都跟随路由。honk 在校验时拒绝未知组。如果这条出口要在首次启动时就能用，见[首次启动时订阅 URL 被阻断](#首次启动时订阅-url-被阻断)。
 
 ## 条目语法
 
-URL 写在条目行上。两种旧写法仍可解析，且不产生 warning：
+每个订阅是一个 `providers[]` 对象：`tag` 是名称，`type` 为 `"remote"`，`url` 是 HTTP(S) 拉取 URL。`file://`、`http-file://` 与 `https-file://` URL 仍不受支持。旧 `.dae` 条目语法（裸写或带引号的 URL、`(UA)` 后缀、内嵌标签）已移除；[方言参考](./dialect.md) 现在是 stub，指向 JSON 配置文档。
 
-| 写法 | 示例 |
-| --- | --- |
-| 带引号的 URL 后追加 `(UA)` | `compatible: 'https://example.net/sub'(honk/1.0 like)` |
-| URL 写在块内 | `detailed: { url: '…' ua: '…' }` |
-
-只有把 URL 写在块里的写法接受 `download_detour`，作为 `route` 的别名。两个都设置会产生 `conflicting-subscription-route` 错误。URL 写在条目行上时，`download_detour` 是未知 key，会触发 warning 并被忽略。下文的后缀规则和紧接注释规则只适用于 `(UA)` 写法。
-
-标签可以省略。标签和 URL 都能用成对的单引号或双引号。
-
-| 条目形式 | 标签解析规则 |
-| --- | --- |
-| 裸条目 | 第一个 `:` 之前的文本是标签，除非这个冒号属于 `://`。URL 里后面的冒号不再拆出标签。 |
-| 带引号的标签后接 `:` | 显式标签。 |
-| 没有显式标签的带引号 URL | 去掉外层引号后，按首个冒号规则处理。`'paid:https://example.com/sub'` 的标签是 `paid`；`'https://example.com/sub'` 没有标签。 |
-
-整体加引号的 `'paid:https://example.com/sub'` 会产生 `legacy-embedded-tag` warning，应改写成 `paid: 'https://example.com/sub'`。
-
-`(UA)` 后缀要求 URL 带引号，避免和裸 URL 里的括号混淆。两种形式都保留 `sub_type: simple`，自动识别下文支持的正文格式。
-
-解析器先处理链接后缀，再规范化引号里的标签。
-`'paid:https://example.com/sub'(agent)` 和 `'paid:https://example.com/sub'#note`
-都保留标签 `paid`。诊断里的条目序号按源顺序计算，块形式和行内声明一样，被跳过的
-条目也占一个序号。
-
-条目以引号开头时，只有紧接结束引号后的冒号才算显式标签，中间可以有空白。未加引号
-的 User-Agent，或紧贴链接的注释后缀里的冒号，都仍算后缀数据：
-`'https://example.com/sub'(agent:1)` 依然是不带标签的条目。
-
-不带标签的条目用 URL 的主机名作名称，`'https://example.com/sub'` 的名称就是 `example.com`。解析不出主机名时，名称留空，配置校验会拒绝该条目。校验不要求名称唯一：显式标签 `example.com` 和同一主机上不带标签的 URL 都匹配 `subtag(example.com)`，这个筛选条件会选中两个订阅的节点。按主机名生成名称只在 dae 里适用；JSON、YAML 和 TOML 仍要求提供 `name`。
-
-不带标签且不含 `://` 的文本，honk 会直接忽略。带显式标签的条目仍要过配置校验：名称必须非空，URL 必须用 HTTP(S)。`file://`、`http-file://` 和 `https-file://` 仍不受支持。
-
-在条目行里，成对引号之外的 `#` 只要位于语句开头，或者紧跟 ASCII 空格、制表符，就开始注释。裸 URL 里紧贴前文的 `#` 仍是数据，前一个字符是括号也一样，例如 `https://example.com/sub?filter=(hk)#token`。User-Agent 里如果有前面带空格的 `#`，要给 UA 加引号，写成 `'https://example.com/sub'('agent # build')`，否则注释会把这段后缀截断。
-
-URL 带引号时，紧贴结束引号或完整 `(UA)` 后缀的 `#` 会被当作注释接受，并在该字节处产生 `legacy-glued-hash` warning，提示在注释前加空白。`'http://q'#c` 和 `'http://q'(ua)#c` 都保留 URL `http://q`，只有后者设置 UA `ua`。成对引号里的括号不计入嵌套深度。后缀内部紧贴前文的 `#` 仍是 UA 数据，例如 `(Mozilla/5.0 (X11; (Linux)#build))` 里的 `#`。其他尾随文本会让 honk 跳过该条目，并产生 `trailing-entry-text` 或 `legacy-ua-boundary` 诊断，例如 `(ua)(x)` 或 `(agent) junk`。
-
-这种紧贴尾部的兼容截断发生在块结构识别之后，不算词法注释。`sub: 'http://q'(ua)# }` 里独立的 `}` 仍会关闭订阅块，后面的条目就会落到块外。应写成 `(ua) # }`，让花括号变成注释数据。
-
-引号错误和块结构规则见[方言参考](./dialect.md)。
+名称唯一性不强制：两个 provider 共用同一 `tag` 时，共享同一条 `subtag('<tag>')` filter 字符串，选中两个订阅的节点。
 
 ## 内部模型
 
-| 字段 | 类型 | 默认值 | 可在 dae 中设置 | 含义 |
+| 字段 | 类型 | 默认值 | JSON 字段 | 含义 |
 | --- | --- | --- | --- | --- |
 | `id` | UUID | 随机 UUID | 否 | 运行时订阅身份。SIGHUP 时，如果拉取身份与已有订阅匹配，就保留这个值；拉取身份由 URL、配置的 `ua` 和 header 组成。结构化配置设置 `id` 时，值不能为 nil，并且要在所有条目中唯一。 |
-| `name` | string | `""` | 是，作为标签；省略时取 URL 主机名 | 显示标签，也是代理组 `subtag(...)` 过滤条件和 DNS `subtag(...)` 规则用的值。 |
-| `url` | string | `""` | 是 | HTTP(S) 拉取 URL。 |
+| `name` | string | `""` | `tag` | 显示标签，也是代理组 `subtag('...')` filter 字符串和 DNS `subtag(...)` 规则用的值。 |
+| `url` | string | `""` | `url` | HTTP(S) 拉取 URL。 |
 | `sub_type` | enum | `simple` | 否 | 正文解析器：`simple`、`clash`、`sip008` 或 `custom`。 |
-| `update_interval` | u64 | `86400` | 是，对应 `interval` | 定期刷新间隔，单位为秒；`0` 禁用定期刷新。 |
-| `user_agent` | string 或 null | null | 是，对应 `ua` | 可选的 `User-Agent` 覆盖值；为 null 或空时发送 `honk/<version>`。 |
+| `update_interval` | u64 | `86400` | `update_interval` | 定期刷新间隔，单位为秒；`0` 禁用定期刷新。 |
+| `user_agent` | string 或 null | null | `user_agent` | 可选的 `User-Agent` 覆盖值；为 null 或空时发送 `honk/<version>`。 |
 | `headers` | `{key,value}[]` | `[]` | 否 | 按顺序发送的额外请求 header；同名 header 逐条发送。header 名称或值无效时，拉取失败。 |
-| `download_detour` | string | `""` | 是，对应 `route` | 拉取的出口；见 [`route`](#route)。 |
+| `download_detour` | string | `""` | `download_detour` | 拉取的出口；见 [`route`](#route)。 |
 | `enabled` | bool | `true` | 否 | 禁用的订阅不恢复、不拉取、不刷新。 |
-| `cache` | bool | `true` | 是，对应 `cache` | 正文缓存，供离线启动恢复；见 [`cache`](#cache)。 |
+| `cache` | bool | `true` | `cache` | 正文缓存，供离线启动恢复；见 [`cache`](#cache)。 |
 | `last_updated` | datetime 或 null | null | 否 | 模型元数据；当前 core 运行时不会更新该字段。 |
 | `node_count` | u32 | `0` | 否 | 模型元数据；当前 core 运行时不会更新该字段。 |
 | `created_at` | datetime | 构造时间 | 否 | 模型构造时间。 |
@@ -133,7 +86,7 @@ URL 带引号时，紧贴结束引号或完整 `(UA)` 后缀的 `#` 会被当作
 | `sip008` | SIP008 `servers` 对象或裸服务器数组；不是分享链接列表。 |
 | `custom` | 与 `simple` 使用相同的格式识别。 |
 
-`honk-tool sub` 对下载的正文和本地文件使用同一个解析器。
+`providers` 加载路径用同一个解析器解析下载的正文。
 
 ## 拉取、持久化与恢复
 
@@ -159,9 +112,9 @@ URL 带引号时，紧贴结束引号或完整 `(UA)` 后缀的 `#` 会被当作
 
 导入前旧进程已经退出，所以它最后写入的正文和其他正文一样会被复制。此后旧版本再启动时，只能找到保留下来的正文，其余订阅会重新拉取。
 
-订阅正文及其产生的节点都属于运行时状态，不会写回 dae 配置。
+订阅正文及其产生的节点都属于运行时状态，不会写回 JSON 配置。
 
-除非条目的 [`route`](#route) 或 `assets.route` 另有指定，订阅拉取默认走路由，和 honk 发起的其他下载一样。
+除非条目的 [`download_detour`](#route) 或 `assets.route` 另有指定，订阅拉取默认走路由，和 honk 发起的其他下载一样。
 
 经路由的请求与 Geo 数据、外部 UI 下载共用路由决策和隧道，并保留同样的 `User-Agent`、header 和下载限制：
 
@@ -176,7 +129,7 @@ URL 带引号时，紧贴结束引号或完整 `(UA)` 后缀的 `#` 会被当作
 
 未启用 `native-api` 的构建使用相同的订阅拉取路由规则。
 
-订阅可能经由它自己提供的节点拉取，比如规则把订阅 URL 发往一个只含该订阅节点的组。全新安装时这些节点还不存在。honk 不会退回直连：所选路由没有可用节点时，拉取失败，错误信息给出订阅名和出站，说明这条路由暂时承载不了这次下载，并建议为该订阅设置 `route: direct`。原生 API 的 provider 状态里 `last_error.code` 是 `route_unavailable`。这期间，从已存正文恢复的节点照常生效。
+订阅可能经由它自己提供的节点拉取，比如规则把订阅 URL 发往一个只含该订阅节点的组。全新安装时这些节点还不存在。honk 不会退回直连：所选路由没有可用节点时，拉取失败，错误信息给出订阅名和出站，说明这条路由暂时承载不了这次下载，并建议为该订阅设置 "download_detour": "direct"。原生 API 的 provider 状态里 `last_error.code` 是 `route_unavailable`。这期间，从已存正文恢复的节点照常生效。
 
 启动时先恢复节点，再刷新订阅：
 
@@ -204,25 +157,19 @@ SIGHUP 时，拉取身份相同的订阅保留运行时 ID；拉取身份由 URL
 ## 首次启动时订阅 URL 被阻断
 
 订阅 URL 被阻断，或它的域名被 DNS 污染时，可以先添加一个可达的静态代理节点，再把
-订阅的 `route` 指向只含这个节点的组。该组在首次启动时就能用，不依赖任何订阅提供
+订阅的 `download_detour` 指向只含这个节点的组。该组在首次启动时就能用，不依赖任何订阅提供
 的节点。示例里的 SOCKS5 地址要换成能访问 provider 的代理地址，订阅 URL 换成实际
 地址。
 
-```dae
-node {
-    bootstrap: 'socks5://192.168.1.2:1080'
-}
-
-group {
-    Bootstrap {
-        filter: name(bootstrap)
-    }
-}
-
-subscription {
-    provider: 'https://example.com/sub' {
-        route: Bootstrap
-    }
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "bootstrap", "server": "192.168.1.2", "server_port": 1080 },
+    { "type": "selector", "tag": "Bootstrap", "filters": ["name('bootstrap')"] }
+  ],
+  "providers": [
+    { "tag": "provider", "type": "remote", "url": "https://example.com/sub", "download_detour": "Bootstrap" }
+  ]
 }
 ```
 
@@ -445,14 +392,7 @@ Quantumult X 里有效的 `tls-cert-sha256` / `tls-pubkey-sha256` 固定证书�
 
 ## 离线解析与探测
 
-`honk-tool sub` 接受需要拉取的订阅 URL，也接受任一种受支持正文格式的本地文件。本地文件不会触发订阅下载，可以离线解析；之后命令仍会执行配置的连通性和延迟探测：
-
-```console
-honk-tool sub ./share-links.txt --limit 10
-honk-tool sub https://example.com/sub --ua honk-tool
-```
-
-传入 `-` 时，从标准输入读一个 HTTP(S) 订阅 URL，不读订阅正文。探测参数和输出见 [CLI 参考](./cli.md)。
+旧 `honk-tool sub` 命令（拉取订阅 URL 或离线解析本地文件，再执行连通性和延迟探测）已随 `honk-tool` crate 一并退役。`honk-box` 没有现行等价子命令：订阅正文由引擎拉取或恢复时经 `providers` 加载路径解析，如上文所述。
 
 ## 相关文档
 

@@ -1,28 +1,30 @@
 # 節點與分享連結
 
-`node { ... }` 從分享連結宣告可撥號的出站，並為每個節點分配穩定的執行時身分。
+`outbounds[]` 條目在 JSON 設定中宣告可撥號的節點；訂閱分享連結解碼為同一節點模型。每個節點都有穩定的執行時身分。
 
 ## 範例
 
-```dae
-node {
-    iris: 'socks5://10.10.10.1:2077'
-    'hk1': 'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@hk1.example.com:8388#fragment-name'
-    'trojan://secret@example.com:443?sni=example.com#trojan1'
-    socks5://10.10.10.2:1080
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "iris", "server": "10.10.10.1", "server_port": 2077 },
+    { "type": "shadowsocks", "tag": "hk1", "server": "hk1.example.com", "server_port": 8388, "encryption": "aes-256-gcm", "password": "password" },
+    { "type": "trojan", "tag": "trojan1", "server": "example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "example.com" },
+    { "type": "socks", "tag": "socks5-10.10.10.2", "server": "10.10.10.2", "server_port": 1080 }
+  ]
 }
 ```
 
 ## 欄位
 
-Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位址部分、片段和查詢參數填入供使用者設定的欄位；其餘欄位由結構化 loader、匯入或執行時填入。這些欄位都不是 dae `node {}` 裡的獨立 key；節點寫成帶標籤的連結或[鏈式節點](#鏈式節點)，見 [`node {}` 宣告](#node--宣告)。
+Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位址部分、片段和查詢參數填入供使用者設定的欄位；其餘欄位由結構化 loader、匯入或執行時填入。在 JSON 設定中，節點是一條 `outbounds[]` 條目，帶 `type`、`tag`、`server`、`server_port` 與協定欄位；[鏈式節點](#鏈式節點)是帶 `hops` 陣列的 `type: chain` 條目。分享連結本身經[訂閱](./subscription.md)進入，填入同一組欄位。
 
 扁平結構化輸入必須包含 `name`、`protocol`、`address` 和 `port`，即使已設定 `host`。鏈式節點寫 `protocol: chain`、`address: ""`、`port: 0` 和 `hops` 清單。表中的預設值是模型預設值。
 
 | Key | 型別 | 預設值 | 意義 |
 | --- | --- | --- | --- |
 | `id` | UUID | 派生 | 穩定內容身分；執行時不允許 nil。見[節點身分](#節點身分)。 |
-| `name` | string | `""` | dae 標籤、解碼後的片段、`remark` 查詢參數、VMess `ps` 或不含憑據的 `{scheme}-{host}` 回退名稱。 |
+| `name` | string | `""` | 出站 `tag`、解碼後的片段、`remark` 查詢參數、VMess `ps` 或不含憑據的 `{scheme}-{host}` 回退名稱。 |
 | `protocol` | enum | `ss` | 從分享連結協定方案派生；鏈式節點為 `chain`。 |
 | `address` | string | `""` | 從連結解析的 `host:port`；它不補充缺失的埠。 |
 | `host` | string | `""` | 明確伺服器端主機；否則 `Node::host()` 從 `address` 派生。 |
@@ -73,8 +75,8 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `anytls_padding_scheme` / `anytls_disable_reuse` | string? / bool | 省略 | 可選的 AnyTLS 自訂初始 padding 方案（`stop=...`）與單連線不複用模式（`disable_reuse`）。 |
 | `hops` | string[] | 省略 | 鏈式節點從入口到出口的各跳節點名稱。其他協定帶有非空清單時，honk 會移除該清單並發出警告。 |
 | `snell_cipher` / `snell_userkey` / `snell_obfs_uri` | string? | 省略 | Snell v3 加密方式（`aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`）、可選每使用者 key（1–255 位元組）與 `obfs = http` 請求路徑（`/` 開頭）。 |
-| `mark` | u32? | `null` | 結構化模型中的出站 `SO_MARK`；不是 dae 分享連結查詢參數。 |
-| `tags` | string[] | `[]` | 分類後設資料；不是 dae 分享連結查詢參數。 |
+| `mark` | u32? | `null` | 結構化模型中的出站 `SO_MARK`；不是分享連結查詢參數。 |
+| `tags` | string[] | `[]` | 分類後設資料；不是分享連結查詢參數。 |
 | `subscription_id` / `group_id` | UUID? | `null` | 匯入與執行時歸屬後設資料。 |
 | `created_at` / `updated_at` | datetime | 目前時間 | 執行時後設資料。 |
 
@@ -134,9 +136,11 @@ honk 拒絕非 WebSocket 流傳輸上的非空 map。沒有流傳輸的協定會
 
 有效設定保留原寫法。
 
-```dae
-node {
-    hy2: 'hysteria2://secret@example.com:443?mport=20000-30000&mhop=30#hy2'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "hy2_port_hopping": "20000-30000", "hy2_hop_interval": 30 }
+  ]
 }
 ```
 
@@ -160,9 +164,11 @@ conn 視窗同時是每連線記憶體預算，因此慢消費者最多緩衝約
 
 Hysteria2 和 TUIC 分享連結依序檢查 `disablePathMTUDiscovery`、`disable_mtu_discovery` 和 `disable-mtu-discovery`。優先採用第一個存在的參數名稱，同名參數取最後一次出現的值。值為 `1` 或 `true` 時停用探索，`true` 不區分 ASCII 大小寫。其他值均視為 `false` 並接受連結，包括空字串及前後帶有空白的 `true`。
 
-```dae
-node {
-    quic_mtu: 'tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?mtu=1300#quic-mtu'
+```json
+{
+  "outbounds": [
+    { "type": "tuic", "tag": "quic_mtu", "server": "edge.example", "server_port": 443, "tuic_uuid": "00000000-0000-4000-8000-000000000001", "tuic_password": "secret", "quic_mtu": 1300 }
+  ]
 }
 ```
 
@@ -174,9 +180,11 @@ node {
 
 honk 會拒絕空值或格式錯誤的 pin，不回退到 PKI。
 
-```dae
-node {
-    hy2_pin: 'hysteria2://secret@example.com:443?pinSHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef#hy2-pin'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2_pin", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "tls_pin_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+  ]
 }
 ```
 
@@ -216,7 +224,7 @@ TUIC 分享連結和訂閱的轉發模式接受未指定、空值、`native` 或
 | Clash | 接受不區分大小寫的 Salamander，要求非空白密碼。 |
 | sing-box | 要求小寫型別；拒絕已設定有效欄位但缺少型別或密碼的混淆物件。 |
 
-時長轉換會拒絕負數、非有限值和超出範圍的值，不再截斷為零或上限。結構化訂閱的秒數欄位先把整數毫秒向上取整，`500ms` 和 `1000ms` 都變成 `1`，零仍為零，然後再比較別名。Hy2 分享連結的 `mhop` 遵循 [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval)。AnyTLS 分享連結保留自己的秒數解析規則；dae 毫秒欄位仍只接受裸數值、ms 或 s，不足一毫秒的部分截去。
+時長轉換會拒絕負數、非有限值和超出範圍的值，不再截斷為零或上限。結構化訂閱的秒數欄位先把整數毫秒向上取整，`500ms` 和 `1000ms` 都變成 `1`，零仍為零，然後再比較別名。Hy2 分享連結的 `mhop` 遵循 [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval)。AnyTLS 分享連結保留自己的秒數解析規則；舊 `.dae` 毫秒欄位只接受裸數值、ms 或 s，不足一毫秒的部分截去。
 
 sing-box 的 `hop_interval`、`idle_session_timeout` 和 `idle_session_check_interval` 保留原生數字零，缺失或 null 仍表示未提供。Hysteria2 記錄會將每個 `mhop`、`hop-interval` 和 `hop_interval` 值轉換為秒後比較；即使存在有效別名，衝突或無效值仍會使記錄被拒絕。
 
@@ -227,7 +235,7 @@ sing-box 的 `hop_interval`、`idle_session_timeout` 和 `idle_session_check_int
 - 使用 UUID 的協定要求有效 UUID。不支援的加密方式、傳輸型別、封包 capability、flow、ALPN 上下文或埠跳躍集合，會在派生身分前被拒絕。
 - 未啟用 VLESS Encryption 時，Vision 要求 TLS 或 REALITY。直接構造的節點也不能帶空 SNI、flow 或 network，這些值本應由配接器正規化掉。
 - 訂閱格式特有的非空密碼要求仍由對應配接器執行。SOCKS 可選認證及 handler 支援的空憑據仍然有效。
-- 無效 dae 節點行和訂閱條目仍依原策略略過，有效條目保留。
+- 無效節點條目和訂閱條目仍依原策略略過，有效條目保留。
 - 僅解析 Config 片段的 API 仍不執行整份設定 admission，但片段內的無效節點現在會在構造時被拒絕。
 - 獨立反序列化保留傳入的 ID；執行時身分 admission 是另一項檢查。
 
@@ -237,39 +245,19 @@ sing-box 的 `hop_interval`、`idle_session_timeout` 和 `idle_session_check_int
 
 VMess JSON 使用 `net: "ws"` 時，缺失或為空的 `host` 會讓 WebSocket 握手使用節點伺服器主機；提供非空 `host` 時仍以它為明確覆蓋值。
 
-## `node {}` 宣告
+## 節點宣告
 
-每個非註釋行是一個分享連結。標籤與連結都可加引號或裸寫。兩種寫法都見[範例](#範例)。
+靜態節點是 JSON 設定中的 `outbounds[]` 條目（見[範例](#範例)）；分享連結由[訂閱](./subscription.md)提供，分享連結清單中每行一條。舊 `.dae` 方言及其條目語法已移除；[方言參考](./dialect.md) 現在是 stub，指向 JSON 設定文件。
 
-配對引號之外，如果 `#` 位於語句開頭，或緊跟 ASCII 空格、製表符，就表示註釋開始。
-
-| `#` 的位置 | 處理結果 | 範例 |
-| --- | --- | --- |
-| 裸連結的空白之後 | 開始註釋 | `ss://…#hk1 # note` 保留名稱 `hk1`。 |
-| 緊接裸連結中的文字 | 保留為連結資料 | `ss://…#hk2#note` 保留 `hk2#note`。 |
-| 緊接連結的結束引號 | 依相容規則開始註釋，並在該位元組處產生 `legacy-glued-hash` warning | `'ss://…#hk1'#note` 保留 `hk1`。 |
-
-註釋前應留空白。結束引號後出現其他文字時，honk 略過該條目，並產生 `trailing-entry-text` 診斷。引號錯誤與塊結構規則見[方言參考](./dialect.md)。
-
-解析器同時接受帶標籤和不帶標籤的條目。非空 dae 標籤就是節點名稱；沒有標籤時，URL 連結依次取非空的解碼後片段、非空的 `remark` 查詢值、`{scheme}-{host}`。
-
-VMess JSON 的 `ps` 備註缺失或為空時，節點先以 `vmess-{host}` 通過驗證；非空 dae 標籤隨後替換該名稱。
-
-確定標籤與連結的結束引號位置時，反斜槓轉義下一個字元；解析後的文字保留原始轉義序列。
+分享連結的名稱依序取非空的解碼後片段、非空的 `remark` 查詢值、`{scheme}-{host}`。VMess JSON 的 `ps` 備註缺失或為空時，節點先以 `vmess-{host}` 通過驗證。
 
 解析器依以下規則處理無效條目：
 
-| 輸入 | 處理結果 |
-| --- | --- |
-| 協定已識別但格式錯誤的連結 | 丟棄條目並產生 warning。已知無效欄位保留具體的安全原因和模式路徑；未知解析失敗使用 `invalid-node-entry`。 |
-| 未知協定或已刪除的 VLESS `vless_mode` | 拒絕設定。 |
-| 獨立的 `mux:` 或 `mux=` 行 | 拒絕設定。VLESS 封包與 carrier 選項須使用連結中的精確查詢參數 `packetEncoding=`、`mux=` 和 `udp=`。 |
+診斷會保留原始節點條目的序號和來源位置，但不含原始連結、值或節點名稱。回傳資料的介面只把診斷交給呼叫方，不寫日誌；一般介面只報告一次。
 
-診斷會保留原始節點條目的序號和來源位置，但不含原始連結、值或節點名稱。傳回資料的介面只把診斷交給呼叫方，不寫日誌；普通介面只報告一次。
+被接受的連結只會產生 `legacy-*` 代碼的 warning；節點條目上出現其他 warning，就表示解析器已丟棄該條目。
 
-被接受的連結只會產生 `legacy-*` 程式碼的 warning；節點條目上出現其他 warning，就說明解析器已丟棄該條目。用戶端可以用 `syntax` 模式驗證單條 `node { name: 'link' }` 宣告，只看診斷程式碼就能區分被略過和被接受的連結。
-
-舊版 `ss://base64(method:password@host:port)` 格式把解碼後的憑據當作字面值，不再做 URL 解碼：`%20` 保持為 `%20`，`?`、`/`、`#`、`:` 和 `@` 仍是密碼字元。憑據與 endpoint 由最後一個 `@` 分隔，userinfo 本身也可以是 `base64(method:password)`。解碼後的酬載缺少 `@`，或憑據拆不出方法和密碼時，解析失敗。URL userinfo 格式仍會對憑據做百分號解碼。endpoint、路徑、查詢參數和片段繼續依 URL 處理，查詢參數包括 `/?plugin=...`。
+舊版 `ss://base64(method:password@host:port)` 格式把解碼後的憑據當作字面值，不再做 URL 解碼：`%20` 保持為 `%20`，`?`、`/`、`#`、`:` 和 `@` 仍是密碼字元。憑據與 endpoint 由最後一個 `@` 分隔，userinfo 本身也可以是 `base64(method:password)`。解碼後的載荷缺少 `@`，或憑據拆不出方法和密碼時，解析失敗。URL userinfo 格式仍會對憑據做百分號解碼。endpoint、路徑、查詢參數和片段繼續按 URL 處理，查詢參數包括 `/?plugin=...`。
 
 ## 節點身分
 
@@ -372,9 +360,9 @@ VLESS 原生 UDP 是例外，其流只指定一個目標。這包括明確 `nati
 
 在支援 `network` 的協定中，扁平結構化輸入接受逗號分隔的 `tcp`/`udp`，忽略各項首尾空白和 ASCII 大小寫。`tcp` 關閉 UDP；`udp` 與 `tcp,udp` 都允許 UDP。空字串或純空白正規化為未指定，保留協定的預設 capability。`quic` 等未知值，或非空清單中的空項，會使節點被拒絕。該欄位只控制 UDP admission；`udp` 不會額外禁止 TCP。
 
-未啟用 Cargo feature `rprx` 時，VMess 與 VLESS 節點仍能解析，但不會註冊 handler，撥號以 `No handler for protocol` 失敗；未啟用該 feature 的正常建置不會分配 VLESS 池或 carrier 訊號量。`honk-core` 與 `honk-tool` 預設啟用 `rprx`。
+未啟用 Cargo feature `rprx` 時，VMess 與 VLESS 節點仍能解析，但不會註冊 handler，撥號以 `No handler for protocol` 失敗；未啟用該 feature 的正常建置不會分配 VLESS 池或 carrier 訊號量。`honk-box`（唯一二進位；`honk-core` 是函式庫 crate）預設啟用 `rprx`。
 
-`honk-core` 在啟動和 reload 時注入具有固定保留 ID 的 `direct` 與 `block`。使用者節點不得使用這些名稱或協定。群組不會自動從節點池納入它們；只有精確符合名稱的 `filter: name(direct)` 或 `name(block)` 才會選中，見[群組參考](./groups.md#過濾解析)。
+honk-box 引擎在啟動和 reload 時注入具有固定保留 ID 的 `direct` 與 `block`。使用者節點不得使用這些名稱或協定。群組不會自動從節點池納入它們；只有 `filters` 陣列中精確寫成 `"name('direct')"` 或 `"name('block')"` 的條目才會選中，見[群組參考](./groups.md#過濾解析)。
 
 ## 協定參數
 
@@ -417,10 +405,12 @@ XHTTP 以外，重複的查詢 key 取最後一個值，`serviceName` 和 `pinSH
 
 WebSocket 路徑和 gRPC 服務名稱裡無法直接放進 URI 的字元會做百分號編碼，例如空格和非 ASCII 文字。已有的 `%XX` 轉義和查詢分隔符保持不變；查詢值裡的空格和非 ASCII 文字也會編碼，例如 `?tag=a b` 變成 `?tag=a%20b`。XHTTP 沿用下文的轉義規則。
 
-```dae
-node {
-    trojan_ws: 'trojan://secret@example.com:443?type=ws&sni=example.com&host=example.com&path=/path#trojan_ws'
-    vless_grpc: 'vless://00000000-0000-4000-8000-000000000001@example.com:443?security=tls&type=grpc&serviceName=GunService#vless_grpc'
+```json
+{
+  "outbounds": [
+    { "type": "trojan", "tag": "trojan_ws", "server": "example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "example.com", "transport": "ws", "ws_host": "example.com", "ws_path": "/path" },
+    { "type": "vless", "tag": "vless_grpc", "server": "example.com", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "transport": "grpc", "grpc_service": "GunService" }
+  ]
 }
 ```
 
@@ -434,7 +424,7 @@ v2rayN JSON 形式要求 `add`、UUID 格式的 `id`，以及 1 到 65535 之間
 {"add":"edge.example","port":443,"id":"00000000-0000-4000-8000-000000000001","ps":"vmess-tls","tls":"tls"}
 ```
 
-用 Base64 編碼整個物件，接在 `vmess://` 之後。Base64 後再接 `?query` 或 `#fragment` 會使連結無效；節點名稱用 `ps` 或 dae 標籤指定。
+用 Base64 編碼整個物件，接在 `vmess://` 之後。Base64 後再接 `?query` 或 `#fragment` 會使連結無效；節點名稱用 `ps` 指定。
 
 VMess JSON 的 `net` 與 Shadowrocket 的傳輸參數只選擇串流傳輸方式。v2rayN JSON 可用 honk 擴充欄位 `"udp_over_tcp": true` 啟用 UoT。省略或設為 `false` 時停用，其他型別（含 `null`）會使連結遭拒。Shadowrocket 的編碼位址連結用 `packetEncoding=uot-v2` 啟用 UoT，`packetEncoding=none` 維持停用。即使已啟用 UoT，`udp=0` 仍會停用 UDP。單獨設定 `udp=1` 或 Clash 的 `udp: true` 都不會啟用 UoT。
 
@@ -456,9 +446,11 @@ Trojan、VMess 與 VLESS 共用該出站傳輸。單跳 VMess 節點可透過 XH
 
 不提供 H1/H3 回退。
 
-```dae
-node {
-    xhttp: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&type=xhttp&mode=stream-up&path=%2Fxhttp%2F&sni=edge.example&alpn=h2#xhttp'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "xhttp", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "sni": "edge.example", "transport": "xhttp", "tls_alpn": ["h2"], "xhttp": { "mode": "stream-up", "path": "/xhttp/" } }
+  ]
 }
 ```
 
@@ -506,11 +498,13 @@ VMess JSON 的 `extra` 可以是物件，也可以是內容為同一 JSON 的字
 }
 ```
 
-壓縮並百分號編碼後，得到以下連結：
+寫成結構化出站時，同一組選項為：
 
-```dae
-node {
-    xhttp_split: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&type=xhttp&extra=%7B%22headers%22%3A%7B%22X-Client%22%3A%22honk%22%7D%2C%22xPaddingBytes%22%3A%22100-200%22%2C%22downloadSettings%22%3A%7B%22address%22%3A%22download.example%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22security%22%3A%22tls%22%2C%22tlsSettings%22%3A%7B%22serverName%22%3A%22download.example%22%2C%22alpn%22%3A%5B%22h2%22%5D%7D%2C%22xhttpSettings%22%3A%7B%22path%22%3A%22%2Fdownload%2F%22%2C%22host%22%3A%22cdn.example%22%7D%7D%7D#xhttp-split'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "xhttp_split", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "transport": "xhttp", "xhttp": { "headers": { "x-client": "honk" }, "x_padding_bytes": "100-200", "download": { "address": "download.example", "port": 443, "server_name": "download.example", "path": "/download/", "host": "cdn.example" } } }
+  ]
 }
 ```
 
@@ -564,7 +558,7 @@ Extra 中的 `downloadSettings` 是 Xray StreamConfig，用於把 GET 發往獨�
 
 下載端依設定驗證 `none`、`tls`（含依需設定的 `allowInsecure` 與 ECH）或 `reality`（`publicKey`/`shortId`/`spiderX`/`mldsa65Verify`）。`sockopt`、下載端 `headers` 或 `extra` 以及未知成員都會使節點被拒絕。下載設定仍不能與 `stream-one` 模式組合，上傳端為 REALITY 時的分離模式已支援。
 
-每個對端各有獨立的 carrier 池。因此，Trojan 或 VMess 節點最多可持有四條不佔 VLESS 行程 permit 的可重複使用 carrier。延遲探測與 `honk-tool sub` 的位址族列只反映上傳 endpoint。
+每個對端各有獨立的 carrier 池。因此，Trojan 或 VMess 節點最多可持有四條不佔 VLESS 行程 permit 的可重複使用 carrier。延遲探測只反映上傳 endpoint。
 
 XHTTP 禁止 TCP Mux.Cool，但保留 UDP-only XUDP carrier。已有 VLESS UDP permission、封包編碼與 UDP/443 策略不變。Packet-up 的協定裡沒有表示上傳 EOF 的標記：shutdown 會送出已經接受的上傳位元組，並保留 GET 等待應用的最終回覆；只有關閉邏輯流才結束該請求。
 
@@ -607,9 +601,11 @@ Clash 匯入會比較 `servername`、`server-name` 和 `sni`；記錄格式還�
 
 `mport` 接受逗號分隔的埠和包含兩端的範圍，例如 `443,5000-5010`；空段會被略過。格式錯誤或超出範圍的 `upmbps`、`downmbps`、接收視窗和 `mtu` 會被忽略，不會使連結被拒絕。TUIC 的接收視窗和 `mtu` 依同樣方式解析。
 
-```dae
-node {
-    hy2: 'hysteria2://secret@example.com:443?sni=example.com&obfs=salamander&obfs-password=obfspw&upmbps=50&downmbps=200&mport=20000-30000&mhop=30#hy2'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "sni": "example.com", "hy2_obfs": "obfspw", "hy2_up_mbps": 50, "hy2_down_mbps": 200, "hy2_port_hopping": "20000-30000", "hy2_hop_interval": 30 }
+  ]
 }
 ```
 
@@ -624,9 +620,11 @@ node {
 | `mtu`、`sni`、insecure 別名、pin、ECH | 共用 QUIC/TLS 參數 |
 | `disablePathMTUDiscovery`（及別名） | 設定 `quic_disable_mtu_discovery`；見 [`quic_mtu`](#quic_mtu)。 |
 
-```dae
-node {
-    tuic: 'tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?congestion_control=bbr&alpn=h3#tuic'
+```json
+{
+  "outbounds": [
+    { "type": "tuic", "tag": "tuic", "server": "edge.example", "server_port": 443, "tuic_uuid": "00000000-0000-4000-8000-000000000001", "tuic_password": "secret", "tuic_congestion": "bbr", "tuic_alpn": "h3" }
+  ]
 }
 ```
 
@@ -647,9 +645,11 @@ node {
 
 時長為整數秒，可不帶字尾，也可帶 `s`、`m` 或 `h` 字尾。`ms` 值向上取整為秒，因此 `500ms` 為 1 秒。無效值會被忽略，保留預設值。
 
-```dae
-node {
-    anytls: 'anytls://secret@edge.example:443?sni=edge.example&min_idle_session=1&idle_session_timeout=1m#anytls'
+```json
+{
+  "outbounds": [
+    { "type": "anytls", "tag": "anytls", "server": "edge.example", "server_port": 443, "anytls_password": "secret", "sni": "edge.example", "anytls_min_idle_session": 1, "anytls_idle_session_timeout": 60 }
+  ]
 }
 ```
 
@@ -683,12 +683,14 @@ H2MUX 接管兩類路徑，因此回退編碼不會替換其 UDP 路徑。H2MUX 
 
 以下是標準範例（使用合成 UUID）：
 
-```dae
-node {
-    auto: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=off&udp=1#auto'
-    h2_padded: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=h2mux&padding=true&udp=1#h2-padded'
-    xray_shared: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=xray&concurrency=0&xudpConcurrency=0&xudpProxyUDP443=skip&udp=1#xray-shared'
-    vision_udp_pool: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&flow=xtls-rprx-vision&packetEncoding=auto&mux=xray&concurrency=-1&xudpConcurrency=8&xudpProxyUDP443=skip&udp=1#vision-udp-pool'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "auto", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "off" } },
+    { "type": "vless", "tag": "h2_padded", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "h2", "padding": true } },
+    { "type": "vless", "tag": "xray_shared", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "xray", "tcp": 8, "udp": "shared-tcp", "udp443": "skip" } },
+    { "type": "vless", "tag": "vision_udp_pool", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "flow": "xtls-rprx-vision", "packet_encoding": "auto", "multiplex": { "protocol": "xray", "tcp": null, "udp": { "separate": 8 }, "udp443": "skip" } }
+  ]
 }
 ```
 
@@ -714,7 +716,7 @@ node {
 
 #### 從 `vless_mode` 遷移
 
-**破壞性設定變更：** `vless_mode` 已刪除，不是相容別名。升級前應遷移靜態連結與 provider 內容。靜態 `node {}` 中出現該欄位會拒絕候選設定；訂閱只丟棄對應條目，保留其他有效節點。如果訂閱快取全部使用舊模式，離線狀態下無法恢復節點。離線升級前應確保本地已有遷移後的正文，並且不要刪除仍可用的 Selector 或延遲狀態。單一 provider 恢復失敗本身不導致啟動退出，但最終組裝的設定仍須通過驗證。
+**破壞性設定變更：** `vless_mode` 已刪除，不是相容別名。升級前應遷移靜態連結與 provider 內容。靜態出站條目中出現該欄位會拒絕候選設定；訂閱只丟棄對應條目，保留其他有效節點。如果訂閱快取全部使用舊模式，離線狀態下無法恢復節點。離線升級前應確保本地已有遷移後的正文，並且不要刪除仍可用的 Selector 或延遲狀態。單一 provider 恢復失敗本身不導致啟動退出，但最終組裝的設定仍須通過驗證。
 
 每種舊模式都有保留原有 capability 的替代組合：
 
@@ -842,21 +844,22 @@ QUIC 與 AnyTLS 節點即使 `tls` 為 `false`，也與一般非 REALITY TCP TLS
 
 ## 鏈式節點
 
-鏈式節點依次經過其他節點到達目的地。依入口到出口的順序列出各跳的節點名，以 `->` 分隔：
+鏈式節點依次經過其他節點到達目的地。依入口到出口的順序，把各跳的 tag 列入 `hops` 陣列：
 
-```dae
-node {
-    front: 'socks5://127.0.0.1:1080'
-    'hk: east': 'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@hk.example.com:8388'
-    land: 'trojan://secret@land.example.com:443?sni=land.example.com'
-
-    via_hk: front -> 'hk: east' -> land
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "front", "server": "127.0.0.1", "server_port": 1080 },
+    { "type": "shadowsocks", "tag": "hk: east", "server": "hk.example.com", "server_port": 8388, "encryption": "aes-256-gcm", "password": "password" },
+    { "type": "trojan", "tag": "land", "server": "land.example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "land.example.com" },
+    { "type": "chain", "tag": "via_hk", "hops": ["front", "hk: east", "land"] }
+  ]
 }
 ```
 
-honk 像連線到其他節點一樣連線到入口的伺服器。之後每一跳都在前面各跳建立的串流裡完成自己的握手，最後由出口連線到目的地。鏈式節點是一般節點：群組可以用 `filter` 或群組的 `final` 選中它，路由規則透過這樣的群組到達它，API 列出它時協定為 `chain`（Clash 類型為 `Chain`）。
+honk 像連線到其他節點一樣連線到入口的伺服器。之後每一跳都在前面各跳建立的串流裡完成自己的握手，最後由出口連線到目的地。鏈式節點是一般節點：群組可以用 `filters` 或群組的 `final` 選中它，路由規則透過這樣的群組到達它，API 列出它時協定為 `chain`（Clash 類型為 `Chain`）。
 
-這種條目寫法是 honk 的擴充，見[方言參考](./dialect.md)。
+鏈式節點按上例以 JSON 宣告；舊 `.dae` 條目語法已移除（見[方言參考](./dialect.md) stub）。
 
 | 輸入 | 處理結果 |
 | --- | --- |
@@ -884,7 +887,7 @@ honk 像連線到其他節點一樣連線到入口的伺服器。之後每一跳
 
 在 TCP 鏈中，Hysteria2、TUIC 與 AnyTLS 只能作為入口。VMess 與 VLESS 各跳須啟用 `rprx` 才能撥號。入口之後，一般 TLS 拒絕需要本機 DNS 查詢的 ECH 自動探索。靜態 ECH 設定以及有效 TLS 伺服器名稱為 IP 字面值的情況都無須進行該查詢，REALITY 則採用自己的交握路徑。各跳仍須符合上表的協定條件。
 
-鏈式節點沒有自己的伺服器位址、連接埠、憑據或分享連結。dae 宣告和扁平 JSON、YAML、TOML 的 `hops` 清單都依入口到出口的順序參照 2–4 個節點名稱。設定組裝後，從協定 `chain` 和依序解析出的各實體節點 ID 衍生鏈 ID。只更改鏈名，或只更改某一跳的名稱並同步更新參照，都會保留鏈 ID。替換任一跳且使該跳的實體節點 ID 改變（例如更新位址、憑據或協定），或改變各跳 ID 的順序、數量，都會產生新的鏈 ID。兩條鏈的各跳 ID 及順序相同時，設定會以 `duplicate-node-id` 遭拒。
+鏈式節點沒有自己的伺服器位址、連接埠、憑據或分享連結。`hops` 清單依入口到出口的順序參照 2–4 個節點名稱。設定組裝後，從協定 `chain` 和依序解析出的各實體節點 ID 衍生鏈 ID。只更改鏈名，或只更改某一跳的名稱並同步更新參照，都會保留鏈 ID。替換任一跳且使該跳的實體節點 ID 改變（例如更新位址、憑據或協定），或改變各跳 ID 的順序、數量，都會產生新的鏈 ID。兩條鏈的各跳 ID 及順序相同時，設定會以 `duplicate-node-id` 遭拒。
 
 限制：
 
@@ -894,7 +897,7 @@ honk 像連線到其他節點一樣連線到入口的伺服器。之後每一跳
 - 設定鏈使用 Trojan 或符合條件的 VMess UoT v2 出口時，在同一條鏈的執行階段和同一回覆位址模式下，同一用戶端來源的多個目的地可以共用一個關聯和接收器。由群組出口組成的多跳路由會為每條流各自開啟傳輸。折疊成單一節點的路由會使用該節點的一般 UDP 傳輸。
 - 鏈本身沒有連線池，也不預熱。每次撥號都會經入口開啟新的邏輯串流，入口仍可依自身協定重用現有實體工作階段。後續各跳（包括出口）會重新交握。
 - 入口伺服器依一般節點的規則解析。後續跳的伺服器網域名稱隨連線請求交給前一跳的伺服器解析，honk 不會在本機查詢這些位址。
-- dae 中既無節點篩選條件、也無子群組的群組預設納入全部代理節點，其中也包括鏈和各實體跳。出口無法直接連線時，用 `filter` 將它排除。
+- 既無 `filters`、也無子群組的群組預設納入全部代理節點，其中也包括鏈和各實體跳。出口無法直接連線時，用 `filters` 將它排除。
 - 訂閱重新整理前後只要有一份設定含鏈，明確指定且無節點篩選條件的成員清單只會重新繫結或移除成員，不會自動加入無關節點。前後均無鏈時，沒有篩選條件也沒有子群組的群組沿用原行為，也會納入新增的一般節點；這次重新整理不會讓該群組日後自動納入鏈。
 - TCP 撥號結果與一般 TCP 健康狀態歸屬於鏈自己的 ID。策略選定鏈時，Score 使用該鏈作為選定的葉節點。重新載入產生新鏈 ID 時，新鏈不會承接舊鏈的健康狀態。設定 HTTP 檢查目標時，TCP 探測會經過整條鏈。缺少 HTTP 檢查目標時，原始 TCP 探測不會為沒有伺服器端點的鏈記錄樣本，兩種位址族的 TCP 健康狀態都維持原狀。一般扁平節點即使 `address` 為空，仍依原有規則處理。仍能透過失效鏈成功連線的 TCP 流量或符合復原條件的 HTTP 探測，可以復原 TCP 健康狀態。另見[原生探測](./api.md#有界探測)與 [Clash 延遲測量](./api.md#延遲測量)。
 - 路由 UDP 健康狀態依繫結的實體跳點及有序前綴記錄。實際送達的 UDP 回覆可以確認路徑。故障歸屬和復原條件見[出口存活](./groups.md#出口存活)。
@@ -925,7 +928,7 @@ honk 會在 Shadowsocks TCP 上執行 `simple-obfs`（`obfs`、`obfs-local` 或 
 
 SOCKS5 只在連結同時帶有使用者名稱和密碼時提供使用者名稱/密碼認證，兩者各不得超過 255 位元組。
 
-分享連結從第一個 `->` 起的文字會被忽略。節點名稱來自 dae 標籤、`#fragment`、`remark`、VMess `ps` 或 `{scheme}-{host}`，從不使用原始 URI 或 userinfo，因此名稱不會洩露憑據。
+分享連結從第一個 `->` 起的文字會被忽略。節點名稱來自出站 `tag`、`#fragment`、`remark`、VMess `ps` 或 `{scheme}-{host}`，從不使用原始 URI 或 userinfo，因此名稱不會洩露憑據。
 
 ## 相關文件
 

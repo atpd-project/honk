@@ -44,7 +44,7 @@ flowchart TB
 ## Unimplemented and deferred items
 
 - **Capability ACLs & host-bound services**: `PacketFilter` / `PacketFilters` are enforced, but `cap:` selectors and peer capability grants match nothing, and honk does not terminate Tailscale SSH, Taildrop, Serve, Funnel, or general peer-to-host listeners.
-- **Runtime `advertise_*` / instance topology mutations**: dynamically adding/removing `tailscale` instances or modifying `advertise_*` without restarting remains deferred (`exit_node` hot-switching and `reauth` are live via the Native API and `honk-tool tailscale`).
+- **Runtime `advertise_*` / instance topology mutations**: dynamically adding/removing `tailscale` instances or modifying `advertise_*` without restarting remains deferred (`exit_node` hot-switching and `reauth` are live via the Native API and `honk-box api tailscale`).
 - **Live SaaS / Headscale interoperability tests**: CI tests use loopback TS2021/DERP/STUN servers and deterministic in-memory packet impairment rather than live internet accounts.
 
 ## Related docs

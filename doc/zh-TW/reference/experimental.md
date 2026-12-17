@@ -1,30 +1,34 @@
 # Experimental 設定參考
 
-`experimental { ... }` 設定 Clash 相容 HTTP API、原生 API 和執行時狀態的持久化。它與 Clash/mihomo 的 `experimental` 設定段同名，但鍵不同。
+頂層 JSON `experimental` 物件設定 Clash 相容 HTTP API、原生 API 和執行時狀態的持久化。它與 Clash/mihomo 的 `experimental` 設定段同名，但鍵不同。
 
 ## 範例
 
-```dae
-experimental {
-    clash_api {
-        external_controller: '127.0.0.1:9090'
-        external_ui: 'zashboard'
-        secret: 'replace-me'
-        default_mode: Rule
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "zashboard",
+      "secret": "replace-me",
+      "default_mode": "Rule"
+    },
+    "cache_file": {
+      "enabled": true,
+      "store_dns": true
     }
-    cache_file {
-        enabled: true
-        store_dns: true
-    }
+  }
 }
 ```
 
-```dae
-assets {
-    ui {
-        url: 'https://example.com/dashboard.zip'
-        route: proxy
-    }
+面板下載預設值是內部 `assets` 模型欄位（見 [Assets 參考](./assets.md)）；以片段形式表示：
+
+```json
+{
+  "ui": {
+    "url": "https://example.com/dashboard.zip",
+    "route": "proxy"
+  }
 }
 ```
 
@@ -41,18 +45,24 @@ assets {
 
 ### `udp_nfqueue`
 
-`udp_nfqueue { enabled: ... }` 已棄用，改用 `global.nfqueue_enable`。dae 載入器和結構化設定載入器仍接受這一段，並輸出遷移 warning。只有沒設定全域鍵時，載入器才把這裡的 `enabled` 值當作 `global.nfqueue_enable`。`enabled` 取布林值，預設 `false`，所以空段 `udp_nfqueue {}` 會關掉 NFQUEUE；想保留預設開啟的全域設定，就把整段刪掉。
+`experimental.udp_nfqueue` 已棄用，改用 eBPF 入站上的 `nfqueue_enable`（內部 `global.nfqueue_enable`）。JSON 載入器仍接受該物件，並輸出遷移 warning。只有沒設定全域鍵時，載入器才把這裡的 `enabled` 值當作 `global.nfqueue_enable`。`enabled` 取布林值，預設 `false`，所以空物件 `"udp_nfqueue": {}` 會關掉 NFQUEUE；想保留預設開啟的全域設定，就把該物件刪掉。
 
 下例中全域鍵優先，NFQUEUE 保持關閉：
 
-```dae
-global {
-    nfqueue_enable: false
-}
-experimental {
-    udp_nfqueue {
-        enabled: true
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "nfqueue_enable": false
     }
+  ],
+  "experimental": {
+    "udp_nfqueue": {
+      "enabled": true
+    }
+  }
 }
 ```
 
@@ -60,11 +70,11 @@ experimental {
 
 原生 API 需要明確啟用的 `native-api` Cargo feature。用 `--features native-api` 或 `--features native-ui` 建置，或直接用 full 釋出版本、名稱裡帶 `-native-api` 的釋出版本。它不依賴 `clash-api`。listener 預設關閉；沒編譯該 feature 卻在設定裡啟用時，啟動會報錯。
 
-欄位直接寫在 `experimental` 下時，啟動會回報 `native API setting belongs inside native_api { }`；把欄位移進巢狀區塊。`unknown experimental setting` 表示該 key 不屬於任何 experimental 小節；`enabled` 和 `secret` 也會回報這個錯誤，因為它們屬於多個區塊。`native-api feature is required` 表示建置缺少該 feature，而 `enabled` 為 true。
+欄位直接寫在 `experimental` 下時，啟動會回報 `native API setting belongs inside native_api { }`；把欄位移進 `experimental.native_api`。`unknown experimental setting` 表示該 key 不屬於任何 experimental 小節；`enabled` 和 `secret` 也會回報這個錯誤，因為它們屬於多個區塊。`native-api feature is required` 表示建置缺少該 feature，而 `enabled` 為 true。
 
-未知欄位、在純量欄位裡嵌區塊、無效布林值，以及白名單裡的空成員，都會報錯。
+未知欄位、型別錯誤的值、無效布林值，以及白名單裡的空成員，都會報錯。
 
-布林鍵寫 `true` 或 `false`；載入器也接受 `yes`/`no`、`1`/`0` 和 `on`/`off`，不區分大小寫。其他寫法會報 `invalid-config-value` 錯誤，例如 `t`。採用嚴格解析的設定清單見[設定方言參考](./dialect.md)。
+布林鍵寫 JSON `true` 或 `false`；其他值會報 `invalid-config-value` 錯誤。舊 `.dae` DSL 已移除；見[方言頁](./dialect.md)，該頁現在只是記錄移除的 stub。
 
 | Key | 預設值 | 含義 |
 | --- | --- | --- |
@@ -84,15 +94,17 @@ experimental {
 | `record_dns_log` | `true` | 在成功的 `/dns/log` GET 或明確的執行時設定下，允許記錄用戶端 DNS 歷史，最多 512 條、8 MiB。 |
 | `config_write` | `false` | 允許整份來源替換並 reload 已接受的主檔案和 `include`。見 [`native_api.config_write`](#native_apiconfig_write)。 |
 
-```dae
-experimental {
-    native_api {
-        enabled: true
-        listen: '127.0.0.1:9527'
-        secret: 'operator-supplied-random-token'
-        allow_anonymous_loopback: false
-        ui: '/usr/share/doona'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "enabled": true,
+      "listen": "127.0.0.1:9527",
+      "secret": "operator-supplied-random-token",
+      "allow_anonymous_loopback": false,
+      "ui": "/usr/share/doona"
     }
+  }
 }
 ```
 
@@ -112,12 +124,14 @@ token 至少 16 位元組，並且不可預測。token 模式下，已啟用的 
 
 設為 `true` 時允許不帶認證資訊的請求，但要同時滿足三個條件：`secret` 為空、`password_auth` 為 `false`、實際監聽 IP 是 loopback 位址。預設 `false`。
 
-```dae
-experimental {
-    native_api {
-        listen: '127.0.0.1:9527'
-        allow_anonymous_loopback: true
+```json
+{
+  "experimental": {
+    "native_api": {
+      "listen": "127.0.0.1:9527",
+      "allow_anonymous_loopback": true
     }
+  }
 }
 ```
 
@@ -129,11 +143,16 @@ experimental {
 
 額外放行的完整 HTTP(S) Origin，供瀏覽器頁面使用；不能含路徑、認證資訊、查詢字串、片段、`null` 或萬用字元。省略連接埠時，`http` 按 80 算，`https` 按 443 算。預設空清單。
 
-```dae
-experimental {
-    native_api {
-        allow_origins: 'http://localhost:3000', 'https://panel.example'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "allow_origins": [
+        "http://localhost:3000",
+        "https://panel.example"
+      ]
     }
+  }
 }
 ```
 
@@ -141,11 +160,16 @@ experimental {
 
 額外放行的 HTTP Host 位址和連接埠；不能含 URL 協定、路徑、認證資訊或萬用字元。省略連接埠時按 80 算，不是按監聽連接埠算。預設空清單。
 
-```dae
-experimental {
-    native_api {
-        allowed_hosts: 'panel.example', 'panel.example:443'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "allowed_hosts": [
+        "panel.example",
+        "panel.example:443"
+      ]
     }
+  }
 }
 ```
 
@@ -153,17 +177,19 @@ experimental {
 
 `""` 關閉託管。其他值可以是本機目錄，要求目錄可信並含可讀的 `index.html`；也可以是啟用預設關閉的 `native-ui` feature 後的 `embedded` 或 `embedded-lite`。`embedded-lite` 是更輕量的 doona lite 預覽版。啟動階段不下載、不解壓縮，也不建置前端。
 
-```dae
-experimental {
-    native_api {
-        ui: '/usr/share/doona'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "ui": "/usr/share/doona"
     }
+  }
 }
 ```
 
 ### `native_api.config_write`
 
-允許整份來源替換並 reload 已接受的主檔案和每個已接受的 `include`，也允許新建由 `include` 載入的 `.dae` 檔案。含 listener secret 的來源除外。本鍵要求 `secret` 非空或 `password_auth: true`。
+允許整份來源替換並 reload 已接受的主檔案和每個已接受的 `include`，也允許新建由 `include` 載入的 JSON 檔案。含 listener secret 的來源除外。本鍵要求 `secret` 非空或 `"password_auth": true`。
 
 ### 認證模式
 
@@ -184,13 +210,13 @@ Host 和 Origin 的檢查獨立於認證：
 - 預設情況下，Host 必須對應具體的監聽位址和連接埠。loopback listener 還接受同一連接埠的 `localhost`、`127.0.0.1` 和 `[::1]`。
 - 萬用字元繫結接受同一連接埠的任意 IP 字面量 Host 和 `localhost`，因為這些位址都指向接收請求的 listener 自己。DNS 名稱不行，仍要寫進白名單，因為網域名稱可能被重新繫結。
 - 只有直接對應的明文 HTTP Origin 會自動放行。萬用字元繫結時，Origin 必須和請求自己的 Host 一致；同一連接埠其他位址上的頁面要寫進 `allow_origins`。
-- TLS 反向代理如果保留 `Host: panel.example`，就要設定 `allowed_hosts: 'panel.example'` 和 `allow_origins: 'https://panel.example'`。如果保留 `Host: panel.example:443`，則改用 `allowed_hosts: 'panel.example', 'panel.example:443'`。
+- TLS 反向代理如果保留 `Host: panel.example`，就要設定 `"allowed_hosts": ["panel.example"]` 和 `"allow_origins": ["https://panel.example"]`。如果保留 `Host: panel.example:443`，則改用 `"allowed_hosts": ["panel.example", "panel.example:443"]`。
 
 轉送的 header 不會帶來額外權限。
 
 兩個清單裡的主機可以寫 IPv4 位址、帶方括號的 IPv6 位址（例如 `[::1]:9527`），或 ASCII DNS 名稱。名稱只能含字母、數字和中間的連字號，不能有底線、空標籤或結尾的點。明確連接埠的範圍是 1 到 65535。
 
-清單用逗號分隔，例如 `allow_origins: 'http://localhost:3000', 'https://panel.example'`。每項可以單獨加引號，也可以不加。省略該項就是空清單。不要寫 JSON 方括號，也不要用一對引號把整個清單包起來。
+清單是 JSON 字串陣列，例如 `"allow_origins": ["http://localhost:3000", "https://panel.example"]`。省略該項就是空清單。
 
 ### UI 目錄查詢
 
@@ -198,7 +224,7 @@ Host 和 Origin 的檢查獨立於認證：
 
 ### 內嵌 UI
 
-單一檔案部署可以用 full 釋出產物，也可以執行 `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-core --features native-ui` 自行建置，然後把 `ui` 設為 `embedded` 或 `embedded-lite`。`native-ui` 隱含 `native-api`，不需要 Clash。建置產物裡沒有 `native-ui` 卻啟用內嵌託管，啟動會失敗。靜態資源裡不注入認證資訊；登入與管理員設定見 [doona 手冊](https://daeuniverse.org/doona/)。產物與原始碼的身分、對應原始碼的散布方式和管理契約見 [API 參考](./api.md#內嵌-doona-來源)。
+單一檔案部署可以用 full 釋出產物，也可以執行 `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-box --features native-ui` 自行建置，然後把 `ui` 設為 `"embedded"` 或 `"embedded-lite"`。`native-ui` 隱含 `native-api`，不需要 Clash。建置產物裡沒有 `native-ui` 卻啟用內嵌託管，啟動會失敗。靜態資源裡不注入認證資訊；登入與管理員設定見 [doona 手冊](https://daeuniverse.org/doona/)。產物與原始碼的身分、對應原始碼的散布方式和管理契約見 [API 參考](./api.md#內嵌-doona-來源)。
 
 ### Geodata 來源
 
@@ -218,7 +244,7 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 
 ### 設定管理的信任邊界
 
-只有在啟動時真正載入 `.dae` 檔案，才能擷取設定來源。在程式碼裡建構的設定和 serde 載入都沒有這種來源快照。
+只有在啟動時真正載入 JSON 檔案，才能擷取設定來源。在程式碼裡建構的設定沒有這種來源快照。
 
 - 讀取操作傳回已接受的內容，只遮蔽宣告過的 listener secret 值。重複宣告的、已被覆寫的，以及同一值在別處出現的，也一併遮蔽。透過檢查的匿名 loopback 請求和 Bearer 認證請求讀到的是同一份資料。
 - 含認證資訊的來源檔案保持唯讀，hash 仍依原始位元組計算。
@@ -235,7 +261,7 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 
 探測目標只來自已接受的設定。honk 仍會解析位址、把 IPv4-mapped IPv6 正規化為 IPv4，並固定選中的 IP。呼叫端不能提供 URL，探測也不跟隨重新導向。探測、geodata 和共享下載都使用設定裡的目標，沒有位址或連接埠白名單：誰能寫設定、誰能控制訂閱內容，誰就決定這些目標；provider 內容按可信設定處理。
 
-`probe_allowed_cidrs` 和 `probe_allowed_ports` 已移除。兩個 key 仍能出現在 dae 設定和相容的結構化載入器裡，每個 key 產生一條 warning。honk 忽略它們的值，可以直接刪掉；序列化設定時也不會輸出這兩個 key。
+`probe_allowed_cidrs` 和 `probe_allowed_ports` 已移除。JSON 載入器仍接受這兩個 key，每個 key 產生一條 warning。honk 忽略它們的值，可以直接刪掉；序列化設定時也不會輸出這兩個 key。
 
 ## `clash_api`
 
@@ -255,11 +281,13 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 
 監聽位址，由 IP 和連接埠組成，例如 `127.0.0.1:9090` 或 `[::1]:9090`；`:9090` 等於 `0.0.0.0:9090`。不接受主機名稱。空值關閉 API 服務。位址無效時記一條 warning，引擎照常啟動，只是沒有這個 listener。
 
-```dae
-experimental {
-    clash_api {
-        external_controller: '127.0.0.1:9090'
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090"
     }
+  }
 }
 ```
 
@@ -267,11 +295,13 @@ experimental {
 
 API 認證 token；空值關閉認證。短於 8 位元組的值不會在原生 API 回應裡遮蔽。
 
-```dae
-experimental {
-    clash_api {
-        secret: 'replace-me'
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "secret": "replace-me"
     }
+  }
 }
 ```
 
@@ -305,12 +335,17 @@ experimental {
 
 宣告自訂 Clash 模式，與 sing-box `clash_api` 的模式一致。有效清單依序是 `Rule`、`Global`、`Direct`，再按宣告順序排列自訂名稱；`GET /configs` 以 `mode-list` 回傳該清單，`PATCH /configs` 接受其中任一項。清單裡的內建名稱會被略過，因此可以直接照搬 Clash 的 `mode-list`。
 
-```dae
-experimental {
-    clash_api {
-        default_mode: Rule
-        mode_list: 'Google VPN', AllowAds
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "default_mode": "Rule",
+      "mode_list": [
+        "Google VPN",
+        "AllowAds"
+      ]
     }
+  }
 }
 ```
 
@@ -332,11 +367,13 @@ experimental {
 
 升級提示：想儲存 Clash 模式和 GLOBAL 選擇，要把 `enabled` 明確設為 `true`；DNS 應答還要另外開啟 `store_dns: true`。明確寫 `false` 會關掉這些執行時快取儲存，但設定、認證資訊和訂閱各自的儲存不受影響。
 
-```dae
-experimental {
-    cache_file {
-        enabled: true
+```json
+{
+  "experimental": {
+    "cache_file": {
+      "enabled": true
     }
+  }
 }
 ```
 
@@ -344,12 +381,14 @@ experimental {
 
 `enabled: true` 時，同時持久化和恢復 DNS 快取應答。預設 `false`。
 
-```dae
-experimental {
-    cache_file {
-        enabled: true
-        store_dns: true
+```json
+{
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "store_dns": true
     }
+  }
 }
 ```
 
@@ -367,7 +406,7 @@ experimental {
 
 - 資料庫損毀：honk 取得實例鎖後，把 `honk.db` 和 `honk.db-wal` 改名成 `honk.db.corrupt` 和 `honk.db.corrupt-wal`，再建一個新檔案。
 - 已有 `honk.db.corrupt`：honk 保留這兩份檔案，在刪掉其中一份之前不做持久化。
-- 資料庫不可用、不安全，或被重置操作鎖住：honk 記一條 warning，然後在不做持久化的情況下執行。不安全是指資料庫不是 honk 使用者所有的私有檔案；重置鎖由 `honk-core admin reset` 持有。
+- 資料庫不可用、不安全，或被重置操作鎖住：honk 記一條 warning，然後在不做持久化的情況下執行。不安全是指資料庫不是 honk 使用者所有的私有檔案；重置鎖由 `honk-box admin reset` 持有。
 
 路徑不安全時，`persistence_unavailable` 降級除了 `reason`，還會帶一個 `rule`，取值是 `not_owner`、`group_or_other_bits`、`not_directory`、`not_file`、`symlink` 或 `identity_changed`。日誌裡給出路徑和修復方法。
 

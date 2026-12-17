@@ -33,7 +33,7 @@ honk 在初始化 tracing 之前就收集設定診斷。載入或設定驗證提
 
 啟動時保持核心 admission 關閉，直到使用者態能夠接收每個重新導向流：
 
-1. 真實模式取得 `/run/honk-core.lock`，最多等待 240 秒讓前一個執行個體退出，並把行程 PID 發布到已鎖檔案；`honk-core reload` 讀取該 PID 並送出 `SIGHUP`。未取得鎖的後繼執行個體在讀取設定和開啟狀態資料庫之前退出。Mock 模式不取得行程全域鎖。
+1. 真實模式取得 `/run/honk-core.lock`，最多等待 240 秒讓前一個執行個體退出，並把行程 PID 發布到已鎖檔案；`honk-box reload` 讀取該 PID 並送出 `SIGHUP`。未取得鎖的後繼執行個體在讀取設定和開啟狀態資料庫之前退出。Mock 模式不取得行程全域鎖。
 2. 載入並驗證設定、選擇 `global.data_dir`，在任何網路 I/O 前初始化行程 bypass mark，提升 `RLIMIT_NOFILE`，並取得一次不可變的描述符預算快照。
 3. 在網路重新整理前恢復持久化訂閱。只有沒有有效已恢復內容的訂閱，才參與五秒首次拉取寬限期。
 4. 真實執行個體完成鎖交接後，再探測固定 NFQUEUE 佇列的前置條件。mock 模式、不帶 `ebpf` 的模式，或前置檢查失敗時，記錄一則 warning，只在目前行程關閉 NFQUEUE；前置檢查不會拒絕保留的 nftables table，因為安裝階段會回收殘留的自有狀態。
@@ -180,7 +180,7 @@ NFQUEUE 入口由 `PendingUdpVerdicts` 持有 token/generation、phase、FIFO ve
 
 每個 UDP 流最多保留 64 個 datagram，首包也算在內。所有流共享精確的 8 MiB payload permit 預算。admission 在複製之前取得每流 slot 和全域 byte permit；FIFO 飽和時丟棄最新的 datagram。NFQUEUE 有獨立的 ingest actor，限制為 256 個條目和 8 MiB 排隊 payload。
 
-啟動時，`honk-core` 會嘗試提升軟 `RLIMIT_NOFILE`，只快照一次實際生效值，並把預算輸入
+啟動時，`honk-box` 會嘗試提升軟 `RLIMIT_NOFILE`，只快照一次實際生效值，並把預算輸入
 上限設為 1,048,576。DNS socket 先獨立分出 `min(transient_dials, 256)`，同時受剩
 餘描述符約束。接下來依 `min(after_dns / 8, 8192)` 分配 VLESS carrier，再用剩下的
 預算決定 UDP endpoint 數量。到了上限時，固定分割如下：
@@ -358,7 +358,7 @@ UI 和 geodata 的生效設定裡，包含從 `assets.route` 繼承來的值。�
 啟用 `global.store_subscribe` 後，驗證通過的原始回應會存進固定狀態資料庫 `<data_dir>/state/honk.db` 的 `subscription_body` 表。key 由請求 URL、設定的 user-agent 覆蓋值和有序 headers 決定。完整內容在一次 SQLite 交易裡替換，單份最多 8 MiB，總量最多 32 MiB。啟動時會從 `<data_dir>`、`/var/share/honk` 和 CWD 下找到的第一個私有舊 `.sub` 目錄，一次性匯入已啟用訂閱的內容；已有行優先，複製過的檔案和臨時檔案會被刪除，沒匯入的內容保留，等後續符合條件的啟動再處理。遷移和失敗細節見[訂閱參考](../reference/subscription.md#抓取持久化與恢復)。
 
 - `src/subscription.rs` 負責拉取和解析；`subscription/store.rs` 持有 SQLite 內容儲存，以及相對 FD 的舊儲存匯入。`subscription/supervisor.rs` 持有授權和在途工作；`supervisor/schedule.rs` 管理 provider 的重新整理期限，`supervisor/startup.rs` 恢復快取內容，並執行只限 direct 的共用五秒啟動寬限。啟動和穩態用同一份 supervisor state；在途工作獨立保留擷取的 revision 和發布確認，關閉時會等它結束，reconcile 不會丟棄可能已經提交的確認。
-- 常駐程式的拉取和恢復路徑，與 `honk-tool sub` 的本地檔案共用內容格式檢測。
+- 常駐程式拉取和恢復路徑的本地檔案共用內容格式檢測。
   `Simple`/`Custom` 接受 BOM、可換行的標準 Base64 和 URL-safe Base64、原始分享鏈
   接、Clash YAML/JSON、SIP008、sing-box JSON，以及 Surge、Surfboard、Loon、
   Quantumult X 的記錄。`src/subscription/json.rs` 和 `records.rs` 正規化外部記錄，
@@ -395,7 +395,7 @@ TCP copy 成功讀取與 splice 成功寫入即時累加既有逐出站 atomics�
 
 出站讀取保留共用計數的 `kind/name` 與完整 UInt64，reload 不重置計數生命週期。`telemetry.rs` 沿用唯一的一秒 sampler（Skip），無用戶端也保留各 600 點/600 秒的流量與記憶體歷史。關閉對應記錄開關並重啟後釋放緩衝，不插值或補零。記憶體讀取實際 RSS/cgroup v2 檔案，未知值為 null，未實作 kernel memory 核算。
 
-`configuration/accepted.rs` 持有啟動擷取的 `.dae` accepted 來源及發布 fence，`native_api/config.rs` 只投影權限與 HTTP。原生協調器在讀盤前序列化 API 寫入和 SIGHUP 載入，`configuration::Activation` 為 native 與 nonnative 呼叫方共用 reload、reply、訂閱 reconciliation 鏈。HTTP 斷開不取消 daemon-owned 任務，同 scope/key/body 重放共用結果；PUT 的 202 僅代表耐久寫入且真實 reload 已排隊。外部編輯器仍可能在最後檢查與 rename 間 race，rename 後目錄 fsync 失敗必須報告已寫但耐久性未確認，不能稱為復原。
+`configuration/accepted.rs` 持有啟動擷取的 JSON accepted 來源及發布 fence，`native_api/config.rs` 只投影權限與 HTTP。原生協調器在讀盤前序列化 API 寫入和 SIGHUP 載入，`configuration::Activation` 為 native 與 nonnative 呼叫方共用 reload、reply、訂閱 reconciliation 鏈。HTTP 斷開不取消 daemon-owned 任務，同 scope/key/body 重放共用結果；PUT 的 202 僅代表耐久寫入且真實 reload 已排隊。外部編輯器仍可能在最後檢查與 rename 間 race，rename 後目錄 fsync 失敗必須報告已寫但耐久性未確認，不能稱為復原。
 
 `native_api/config/http.rs` 持有來源 HTTP adapter。協調器持續負責資料庫記錄，直到 awaited blocking promotion 結束；HTTP 取消與關閉不改變該所有權。待記錄的新 accepted 來源不會被錯誤標成舊的持久化 revision。
 

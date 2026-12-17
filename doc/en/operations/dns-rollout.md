@@ -21,7 +21,7 @@ This deployment checklist has not been run in the local development environment.
    just dns-smoke
    ```
 
-   This command builds the debug `honk-core` and runs it with `--mock-ebpf`. It verifies the configured loopback listener over UDP and a persistent TCP connection before and after an unchanged SIGHUP. It stops the process and removes all temporary resources before returning.
+   This command builds the debug `honk-box` and runs it with `--mock-ebpf`. It verifies the configured loopback listener over UDP and a persistent TCP connection before and after an unchanged SIGHUP. It stops the process and removes all temporary resources before returning.
 3. Quiesce the installed service using its normal service manager. Copy the current binary and config to timestamped, read-only rollback paths.
 4. Back up the persisted state (`<data_dir>/state/`, or `cache.db`) while the service is quiesced, and preserve ownership and mode. With `global.store_subscribe`, back up the legacy subscription store as well: the first private `.sub` directory found among `<data_dir>/.sub`, `/var/share/honk/.sub`, and `./.sub`. A candidate with the state db imports and deletes its `*.sub` bodies on the first start. Record checksums for the binary, config, state, and `.sub` backups. Do not delete, rewrite, compact, or migrate the database.
 5. Restart the previous version and run its UDP/TCP DNS smoke before you continue. This proves that the rollback bundle works.
@@ -34,7 +34,7 @@ This deployment checklist has not been run in the local development environment.
 
    ```bash
    just build-ebpf
-   cargo build --release -p honk-core --features ebpf
+   cargo build --release -p honk-box --features ebpf
    ```
 
    Confirm that the eBPF object contains `.BTF` and retain the build log.

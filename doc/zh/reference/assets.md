@@ -1,26 +1,26 @@
 # Assets 配置参考
 
-`assets {}` 设置 geodata、外部 Clash 面板和订阅的下载默认值，也设置 geodata 的自动更新计划和校验开关。
+`assets` 是内部下载默认值模型（`assets.route`、`assets.geodata.*`、`assets.ui.*`、`assets.subscription.*`）：它设置 geodata、外部 Clash 面板和订阅的下载默认值，也设置 geodata 的自动更新计划和校验开关。示例 JSON 配置（`config.json` / `config.min.json`）没有顶层 `assets` 键，因此下面的 JSON 片段只展示内部字段名与嵌套，不声称顶层 JSON 路径。每个订阅的值写在 `providers` 条目上（例如 `user_agent`）；面板与 geodata 下载字段也以本页末尾列出的旧 `experimental` 别名形式存在。
 
-```dae
-assets {
-    route: routing
-    geodata {
-        geosite: 'https://example.org/geosite.dat'
-        geoip: 'https://example.org/geoip.dat'
-        route: direct
-        auto_update: true
-        cron: '0 3 * * *'
-        checksum: true
-    }
-    ui {
-        url: 'https://example.org/dashboard.zip'
-    }
-    subscription {
-        ua: 'clash.meta'
-        interval: 6h
-        cache: true
-    }
+```json
+{
+  "route": "routing",
+  "geodata": {
+    "geosite": "https://example.org/geosite.dat",
+    "geoip": "https://example.org/geoip.dat",
+    "route": "direct",
+    "auto_update": true,
+    "cron": "0 3 * * *",
+    "checksum": true
+  },
+  "ui": {
+    "url": "https://example.org/dashboard.zip"
+  },
+  "subscription": {
+    "ua": "clash.meta",
+    "interval": "6h",
+    "cache": true
+  }
 }
 ```
 
@@ -51,9 +51,9 @@ assets {
 
 未知组会在配置校验时被拒绝。文件没有指定出口时，已通过 API 保存的 geodata 出口继续生效。
 
-```dae
-assets {
-    route: Proxy
+```json
+{
+  "route": "Proxy"
 }
 ```
 
@@ -63,11 +63,11 @@ assets {
 
 没有状态数据库时，必须配置 URL 才能更新。有状态数据库时，该资产默认使用[内置 URL](#geodata-url-规则)。
 
-```dae
-assets {
-    geodata {
-        geosite: 'https://example.org/geosite.dat'
-    }
+```json
+{
+  "geodata": {
+    "geosite": "https://example.org/geosite.dat"
+  }
 }
 ```
 
@@ -75,11 +75,11 @@ assets {
 
 已加载的 geoip 资产的 HTTP(S) 来源。限制和默认值与 [`geodata.geosite`](#geodatageosite) 相同。
 
-```dae
-assets {
-    geodata {
-        geoip: 'https://example.org/geoip.dat'
-    }
+```json
+{
+  "geodata": {
+    "geoip": "https://example.org/geoip.dat"
+  }
 }
 ```
 
@@ -87,11 +87,11 @@ assets {
 
 Geodata 下载及校验请求的出口。
 
-```dae
-assets {
-    geodata {
-        route: direct
-    }
+```json
+{
+  "geodata": {
+    "route": "direct"
+  }
 }
 ```
 
@@ -101,11 +101,11 @@ assets {
 
 只有启用原生 API 且有状态数据库时才运行，见[Geodata 来源与自动更新](./api.md#geodata-来源与自动更新)。
 
-```dae
-assets {
-    geodata {
-        auto_update: true
-    }
+```json
+{
+  "geodata": {
+    "auto_update": true
+  }
 }
 ```
 
@@ -121,11 +121,11 @@ assets {
 
 步长只能跟在 `*` 或范围后面，范围也不能回绕：`0 */6 * * *` 有效，`0 3/2 * * *` 和 `23-2` 无效。
 
-```dae
-assets {
-    geodata {
-        cron: '0 3 * * *'
-    }
+```json
+{
+  "geodata": {
+    "cron": "0 3 * * *"
+  }
 }
 ```
 
@@ -135,11 +135,11 @@ honk 请求与每个文件一同发布的 `.sha256sum`。服务器返回 404 时
 
 校验文件的首个字段与文件的 SHA-256 不符，或出现其他失败时，honk 拒绝这个 URL 并尝试下一个。设为 `false` 时不发该请求，文件不校验直接使用。
 
-```dae
-assets {
-    geodata {
-        checksum: true
-    }
+```json
+{
+  "geodata": {
+    "checksum": true
+  }
 }
 ```
 
@@ -149,11 +149,11 @@ assets {
 
 只有配置的外部 UI 目录缺失或为空时才下载。
 
-```dae
-assets {
-    ui {
-        url: 'https://example.org/dashboard.zip'
-    }
+```json
+{
+  "ui": {
+    "url": "https://example.org/dashboard.zip"
+  }
 }
 ```
 
@@ -169,7 +169,7 @@ assets {
 
 默认定期刷新间隔。`0` 关闭定期刷新。
 
-语法与条目的 [`interval`](./subscription.md) 相同。
+语法与 provider 条目的 [`interval`](./subscription.md) 相同。
 
 ### subscription.cache
 
@@ -198,16 +198,16 @@ Geodata URL 必须是 HTTP(S)，不能带 userinfo 和 fragment，最长 4096 �
 
 条目里的设置优先于 `assets.subscription` 和 `assets.route`。`geodata.route` 与 `ui.route` 又优先于 `assets.route`。两处都没设置时才用内置默认值。
 
-条目语法见[订阅参考](./subscription.md)，已存储的 geodata 设置见 [API 参考](./api.md#geodata-来源与自动更新)。
+provider 条目字段见[订阅参考](./subscription.md)，已存储的 geodata 设置见 [API 参考](./api.md#geodata-来源与自动更新)。
 
 `geodata.route` 或 `ui.route` 为空时继承 `assets.route`。若要让 geodata 走路由规则、其他下载经过某个组，需显式设置 `routing`：
 
-```dae
-assets {
-    route: Proxy
-    geodata {
-        route: routing
-    }
+```json
+{
+  "route": "Proxy",
+  "geodata": {
+    "route": "routing"
+  }
 }
 ```
 
@@ -227,13 +227,13 @@ assets {
 
 `geodata.auto_update`、`geodata.cron` 或 `geodata.checksum` 的值无法解析时，honk 会发出 warning 并忽略该值，效果和没写一样。
 
-`geodata.auto_update` 和 `geodata.checksum` 接受 `true`、`yes`、`1`、`on`、`false`、`no`、`0` 和 `off`，不区分大小写。
+在内部模型中，`geodata.auto_update` 和 `geodata.checksum` 接受 `true`、`yes`、`1`、`on`、`false`、`no`、`0` 和 `off`，不区分大小写；配置中写 JSON 布尔值（`true` / `false`）。
 
 `subscription.interval` 的值无效时产生 warning 并变为 `0`；`subscription.cache` 的值无效时产生 warning 并变为 `true`。
 
 ## 旧 experimental 别名
 
-以下 `experimental` 字段仍按别名读取。每出现一次，都会在那一行产生一条 `legacy-assets-key` warning。
+JSON 加载器仍把以下 `experimental` 字段按别名读取。每出现一次，都会产生一条 `legacy-assets-key` warning。
 
 | 旧配置项 | 新配置项 |
 | --- | --- |
@@ -243,12 +243,10 @@ assets {
 | `experimental.clash_api.external_ui_download_url` | `assets.ui.url` |
 | `experimental.clash_api.external_ui_download_detour` | `assets.ui.route` |
 
-旧配置项的值非空，又同时设置了对应的 `assets` 设置时，报 `conflicting-assets-setting`；旧值为空不算冲突。`assets` 子块没有对应的出口时，旧出口设置仍可覆盖 `assets.route`。
+旧配置项的值非空，又同时设置了对应的 `assets` 设置时，报 `conflicting-assets-setting`；旧值为空不算冲突。`assets` 没有对应的出口时，旧出口设置仍可覆盖 `assets.route`。
 
-## 非 dae 格式
+## JSON 位置
 
-只有 `.dae` 配置会解析 `assets`。JSON、YAML 和 TOML 配置保存的是已解析的下载字段。
+旧 `.dae` DSL 解析器已移除，配置使用 JSON。`assets` 仍是记录已解析下载默认值的内部模型，本页记录其字段名。在 JSON 中，有对应位置时直接设置 `experimental` 下载字段和各 provider 条目自己的字段（例如 `user_agent`）。
 
-用这些格式时，`assets` 只记录默认值，不会再次应用；请直接设置 `experimental` 下载字段和各订阅自己的字段。
-
-`assets.geodata.auto_update`、`cron` 和 `checksum` 没有对应的 `experimental` 字段，任何格式都从 `assets` 读取。
+`assets.geodata.auto_update`、`cron` 和 `checksum` 没有对应的 `experimental` 字段，从 `assets` 模型读取。

@@ -2389,30 +2389,27 @@ mod tests {
         assert_eq!(legacy.upstream[0].protocol, DnsProtocol::Https);
         assert_eq!(legacy.upstream[1].protocol, DnsProtocol::Local);
 
-        let all_five: DnsConfig = serde_json::from_str(
-            r#"{"servers":[
+        let cfg = crate::Config::from_json_str(
+            r#"{"dns":{"servers":[
                 {"tag":"sys","type":"local"},
                 {"tag":"sd","type":"resolved","service":"systemd-resolved"},
                 {"tag":"lan","type":"dhcp","interface":"eth0"},
                 {"tag":"bonjour","type":"mdns"},
                 {"tag":"grp","type":"group","servers":["sys","lan"],"strategy":"parallel"}
-            ]}"#,
+            ]}}"#,
         )
         .unwrap();
-        assert_eq!(all_five.upstream.len(), 5);
-        assert_eq!(all_five.upstream[0].protocol, DnsProtocol::Local);
-        assert_eq!(all_five.upstream[1].protocol, DnsProtocol::Resolved);
-        assert_eq!(all_five.upstream[2].protocol, DnsProtocol::Dhcp);
-        assert_eq!(all_five.upstream[2].address, "eth0");
-        assert_eq!(all_five.upstream[3].protocol, DnsProtocol::Mdns);
-        assert_eq!(all_five.upstream[4].protocol, DnsProtocol::Group);
+        assert_eq!(cfg.dns.upstream.len(), 5);
+        assert_eq!(cfg.dns.upstream[0].protocol, DnsProtocol::Local);
+        assert_eq!(cfg.dns.upstream[1].protocol, DnsProtocol::Resolved);
+        assert_eq!(cfg.dns.upstream[2].protocol, DnsProtocol::Dhcp);
+        assert_eq!(cfg.dns.upstream[2].address, "eth0");
+        assert_eq!(cfg.dns.upstream[3].protocol, DnsProtocol::Mdns);
+        assert_eq!(cfg.dns.upstream[4].protocol, DnsProtocol::Group);
         assert_eq!(
-            all_five.upstream[4].group_spec(),
+            cfg.dns.upstream[4].group_spec(),
             ("parallel", vec!["sys", "lan"])
         );
-        all_five
-            .validate_upstream_options_detailed(&crate::diagnostic::SourceRef::unknown())
-            .unwrap();
         assert_eq!(legacy.upstream[0].outbound.as_deref(), Some("direct"));
 
         for bad in [

@@ -12,11 +12,7 @@
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
 //!   Clash/Native APIs, and control plane.
 
-#[cfg_attr(not(feature = "dns-syslog"), path = "audit/inert.rs")]
-mod audit;
-#[cfg(all(test, not(feature = "dns-syslog")))]
-#[path = "audit/inert_tests.rs"]
-mod audit_feature_tests;
+pub use honk_dns::audit;
 pub mod box_runtime;
 #[cfg(all(unix, feature = "clash-api"))]
 pub mod clash_log;

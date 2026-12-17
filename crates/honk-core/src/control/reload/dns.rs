@@ -124,7 +124,7 @@ impl ControlPlane {
         dns_upstream_pool.set_runtime_generation(runtime_generation)?;
         #[cfg(feature = "tailscale")]
         if let Some(manager) = self.tailscale_manager() {
-            dns_upstream_pool.sync_tailscale_manager(manager);
+            dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
         }
         let fakeip_store = match &config.dns.fakeip {
             Some(fakeip_cfg) => {

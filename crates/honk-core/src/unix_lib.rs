@@ -1165,7 +1165,7 @@ pub async fn run_with_apis(
             )
             .await?;
             manager.register_outbounds(&control_plane.proxy_registry());
-            dns_upstream_pool.sync_tailscale_manager(&manager);
+            dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
             drop(cfg);
             control_plane.set_tailscale_manager(Arc::clone(&manager));
             Some(manager)

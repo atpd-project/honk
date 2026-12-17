@@ -5,10 +5,10 @@ use honk_ebpf_common::OutboundStats;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-pub mod dns;
 #[cfg(test)]
 pub(crate) use dns::dns_snapshot;
 pub(crate) use dns::{DnsStatEvent, record_dns_event};
+pub use honk_dns::stats as dns;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboundKind {

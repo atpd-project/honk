@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
+honk-dns.workspace = true
 honk-ebpf-common.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
@@ -88,7 +89,7 @@ webpki-root-certs.workspace = true
 [features]
 default = ["clash-api", "jemalloc", "native-api", "rprx", "tailscale"]
 # Enable pure-Rust Tailscale/Headscale tailnet support
-tailscale = ["honk-outbound/tailscale", "dep:honk-tailscale"]
+tailscale = ["honk-dns/tailscale", "honk-outbound/tailscale", "dep:honk-tailscale"]
 # Cross-platform userspace InboundRouter (Router + GroupManager + OutboundRuntimeRegistry)
 userspace = ["dep:honk-inbound", "dep:honk-endpoint", "honk-service/ssmapi"]
 # Enable multi-protocol proxy server inbounds (mixed, ss, vless, hysteria2)
@@ -100,7 +101,7 @@ ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
 clash-api = []
 # Enable Native API observation hooks (HTTP server & embedded UI live in `crates/honk-native-api`)
-native-api = ["honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
+native-api = ["honk-dns/native-api", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # Compatibility alias; embedded Doona UI lives in `crates/honk-native-api` (`honk-native-api/native-ui`).
 native-ui = ["native-api"]
 # Compatibility no-op; global allocator lives in `crates/honk-box`.
@@ -110,16 +111,17 @@ jemalloc-stats = ["jemalloc"]
 # VLESS / VMess proxy handlers (xtls-rprx-vision flow support)
 rprx = ["honk-outbound/rprx"]
 # Compile optional client DNS syslog auditing.
-dns-syslog = []
-dns-bench = []
+dns-syslog = ["honk-dns/dns-syslog"]
+dns-bench = ["honk-dns/dns-bench"]
 udp-bench = []
 reload-bench = []
 reload-alloc-bench = ["reload-bench"]
 reload-bench-counters = ["reload-bench"]
 # Expose narrow ControlPlane test hooks for sibling integration tests (no global allocator).
-test-support = []
+test-support = ["honk-dns/test-support"]
 
 [dev-dependencies]
+honk-dns = { workspace = true, features = ["test-support"] }
 honk-router = { workspace = true, features = ["test-support"] }
 # Test utilities
 tokio = { workspace = true, features = ["test-util"] }

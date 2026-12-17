@@ -1,13 +1,17 @@
 //! Engine-side observation contract: identities and evidence the data path
 //! records, independent of the native HTTP surface that serves them.
 
-pub mod catalog;
-pub mod dns;
-pub mod flows;
-pub mod rules;
-pub mod vocab;
+#[cfg(any(test, feature = "test-support"))]
+pub use honk_dns::observe::TestEvents;
+pub use honk_dns::observe::{
+    DnsObserver, DnsOperation, DnsRecorder, Events, MAX_SAFE_UINT, catalog, dns, rules, scope_pin,
+    timestamp, vocab,
+};
 
-pub use dns::{DnsObserver, DnsOperation, DnsRecorder};
+pub mod flows {
+    pub use honk_dns::observe::flows::*;
+    pub mod kernel;
+}
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,19 +19,10 @@ use std::time::SystemTime;
 
 use futures::future::BoxFuture;
 use honk_config::Config;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use catalog::{Catalog, CatalogIdentity};
 use flows::FlowStore;
-
-/// Largest integer a JSON reader can hold exactly (2^53 - 1).
-pub const MAX_SAFE_UINT: u64 = 9_007_199_254_740_991;
-
-/// Where recorded evidence announces itself to readers.
-pub trait Events: Send + Sync {
-    fn publish(&self, kind: &'static str, data: Value, flow_id: Option<&str>);
-    fn flow_updated(&self, flow_id: &str, revision: u64);
-}
 
 /// The observation surface that owns the recorders' runtime settings.
 pub trait Owner: Send + Sync {
@@ -144,20 +139,6 @@ impl Observation {
     }
 }
 
-pub fn timestamp(time: SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-/// Pins `$future` in place for a scope hook, which borrows it so the hook's
-/// own state stays small. Inert hooks take the future by value, so their twin
-/// of this macro leaves it unpinned and adds nothing to the caller's state.
-macro_rules! scope_pin {
-    ($future:ident) => {
-        let $future = std::pin::pin!($future);
-    };
-}
-pub use scope_pin;
-
 #[cfg(test)]
 pub struct TestOwner {
     flows: Arc<FlowStore>,
@@ -182,33 +163,5 @@ impl Owner for TestOwner {
 
     fn pause_probes(&self) -> BoxFuture<'_, anyhow::Result<()>> {
         Box::pin(async { Ok(()) })
-    }
-}
-
-#[cfg(test)]
-#[derive(Default)]
-pub struct TestEvents {
-    kinds: parking_lot::Mutex<Vec<&'static str>>,
-}
-
-#[cfg(test)]
-impl TestEvents {
-    pub fn new(_instance_id: String) -> Self {
-        Self::default()
-    }
-
-    pub fn buffered_kinds(&self) -> Vec<&'static str> {
-        self.kinds.lock().clone()
-    }
-}
-
-#[cfg(test)]
-impl Events for TestEvents {
-    fn publish(&self, kind: &'static str, _data: Value, _flow_id: Option<&str>) {
-        self.kinds.lock().push(kind);
-    }
-
-    fn flow_updated(&self, _flow_id: &str, _revision: u64) {
-        self.kinds.lock().push("flow.updated");
     }
 }

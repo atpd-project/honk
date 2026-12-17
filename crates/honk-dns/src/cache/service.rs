@@ -74,7 +74,7 @@ impl CacheShard {
         self.entries.cap()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn retained(&self) -> usize {
         self.retained
     }

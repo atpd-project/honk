@@ -4,11 +4,11 @@
 //! data structures instead of real kernel eBPF. All operations use
 //! HashMap storage.
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use super::RetireKind;
 #[cfg(any(test, feature = "test-support"))]
 use super::TcpSocketOwnership;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use super::retirement::retire_fixture;
 use super::retirement::{
     Owners, RedirectEffect, account_retirement, plan_retirement, plan_udp_commit, retire_staged_udp,

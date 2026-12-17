@@ -24,7 +24,7 @@ pub struct FlowExpiryHint {
     pub incarnation: u64,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy)]
 pub enum TcpSocketOwnership {
     Kernel(TcpSocketBinding),

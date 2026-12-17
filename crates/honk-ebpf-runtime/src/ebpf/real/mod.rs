@@ -11,7 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::TcpSocketOwnership;
 use super::retirement::AuxDeleteTally;
 use super::{
@@ -1105,7 +1105,7 @@ impl EbpfBackend for RealEbpfBackend {
         tcp_binding::adopt(self, fd, tuples, errors)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn tcp_socket_ownership(&self, fd: BorrowedFd<'_>) -> anyhow::Result<TcpSocketOwnership> {
         anyhow::ensure!(
             !self.retirement_failed,

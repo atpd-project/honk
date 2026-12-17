@@ -2243,7 +2243,7 @@ impl Config {
         let source = DiagnosticSources::new(None).root();
         let value: serde_json::Value = serde_json::from_str(&stripped).map_err(|_| {
             DetailedConfigError::new(
-                ErrorCategory::Syntax,
+                ErrorCategory::Parse,
                 "invalid-json",
                 source.clone(),
                 SettingPath::new("config"),

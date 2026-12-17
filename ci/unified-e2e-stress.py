@@ -782,6 +782,55 @@ def build_singbox_client_config(sb_protocols, pub_b64: str, server_base_port: in
                 "psk": SNELL_PSK,
                 "mode": "default",
             },
+            {
+                "type": "vmess",
+                "tag": "out-vmess",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 14,
+                "uuid": UUID_STR,
+                "security": "aes-128-gcm",
+                "alter_id": 0,
+            },
+            {
+                "type": "anytls",
+                "tag": "out-anytls",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 15,
+                "password": TROJAN_PASS,
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "insecure": True,
+                },
+            },
+            {
+                "type": "tuic",
+                "tag": "out-tuic",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 16,
+                "uuid": UUID_STR,
+                "password": TROJAN_PASS,
+                "congestion_control": "bbr",
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "insecure": True,
+                    "alpn": ["h3"],
+                },
+            },
+            {
+                "type": "naive",
+                "tag": "out-naive",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 17,
+                "username": "alice",
+                "password": TROJAN_PASS,
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "insecure": True,
+                },
+            },
         ],
         "route": {
             "rules": [
@@ -816,6 +865,10 @@ def run_singbox_client_against(
         ("trojan-tls", client_port_base + 7),
         ("hysteria2", client_port_base + 8),
         ("snell-v6", client_port_base + 10),
+        ("vmess", client_port_base + 14),
+        ("anytls", client_port_base + 15),
+        ("tuic", client_port_base + 16),
+        ("naive", client_port_base + 17),
     ]
     if selected_protocols is not None:
         sb_protocols = [item for item in sb_protocols if item[0] in selected_protocols]
@@ -997,6 +1050,54 @@ def run_singbox_control_group(
                 "psk": SNELL_PSK,
                 "mode": "default",
             },
+            {
+                "type": "vmess",
+                "tag": "sb-vmess",
+                "listen": "127.0.0.1",
+                "listen_port": 22014,
+                "users": [{"uuid": UUID_STR, "alterId": 0}],
+            },
+            {
+                "type": "anytls",
+                "tag": "sb-anytls",
+                "listen": "127.0.0.1",
+                "listen_port": 22015,
+                "users": [{"name": "alice", "password": TROJAN_PASS}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "certificate_path": cert_path,
+                    "key_path": key_path,
+                },
+            },
+            {
+                "type": "tuic",
+                "tag": "sb-tuic",
+                "listen": "127.0.0.1",
+                "listen_port": 22016,
+                "users": [{"uuid": UUID_STR, "password": TROJAN_PASS}],
+                "congestion_control": "bbr",
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "certificate_path": cert_path,
+                    "key_path": key_path,
+                    "alpn": ["h3"],
+                },
+            },
+            {
+                "type": "naive",
+                "tag": "sb-naive",
+                "listen": "127.0.0.1",
+                "listen_port": 22017,
+                "users": [{"username": "alice", "password": TROJAN_PASS}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "certificate_path": cert_path,
+                    "key_path": key_path,
+                },
+            },
         ],
         "outbounds": [{"type": "direct", "tag": "direct"}],
     }
@@ -1013,7 +1114,7 @@ def run_singbox_control_group(
     )
     results = {}
     try:
-        for p in [22002, 22003, 22004, 22005, 22006, 22007, 22010, 22012, 22013]:
+        for p in [22002, 22003, 22004, 22005, 22006, 22007, 22010, 22012, 22013, 22014, 22015, 22017]:
             wait_port(p, timeout=10.0)
         sb_log.flush()
         results = run_singbox_client_against(
@@ -1175,6 +1276,14 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
         return {"tag": name, "type": "hysteria2", "server": "127.0.0.1", "server_port": sport, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "snell-v6":
         return {"tag": name, "type": "snell", "server": "127.0.0.1", "server_port": sport, "psk": SNELL_PSK, "version": 6, "mode": "default"}
+    if name == "vmess":
+        return {"tag": name, "type": "vmess", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "security": "aes-128-gcm"}
+    if name == "anytls":
+        return {"tag": name, "type": "anytls", "server": "127.0.0.1", "server_port": sport, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+    if name == "tuic":
+        return {"tag": name, "type": "tuic", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
+    if name == "naive":
+        return {"tag": name, "type": "naive", "server": "127.0.0.1", "server_port": sport, "username": "alice", "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     raise ValueError(name)
 
 
@@ -1257,12 +1366,17 @@ def parse_protocols(raw: str) -> set[str] | None:
         "trojan-tls",
         "hysteria2",
         "snell-v6",
+        "vmess",
+        "anytls",
+        "tuic",
+        "naive",
     }
     aliases = {
         "hy2": "hysteria2",
         "vless-vision": "vless-tls-vision",
         "ss-aead": "ss-aes256",
         "snell": "snell-v6",
+        "tuic-v5": "tuic",
     }
     selected: set[str] = set()
     unknown: list[str] = []
@@ -1315,6 +1429,10 @@ def main():
                         {"tag": "in_shadowtls", "type": "shadowtls", "listen": "127.0.0.1:20011", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20002"},
                         {"tag": "in_ss2022", "type": "ss", "listen": "127.0.0.1:20012", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
                         {"tag": "in_ss2022_multi", "type": "ss", "listen": "127.0.0.1:20013", "method": "2022-blake3-aes-128-gcm", "password": SS2022_IPSK, "users": [{"name": "alice", "credential": SS2022_UPSK}]},
+                        {"tag": "in_vmess", "type": "vmess", "listen": "127.0.0.1:20014", "uuid": UUID_STR},
+                        {"tag": "in_anytls", "type": "anytls", "listen": "127.0.0.1:20015", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_tuic", "type": "tuic", "listen": "127.0.0.1:20016", "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_naive", "type": "naive", "listen": "127.0.0.1:20017", "users": [{"name": "alice", "credential": TROJAN_PASS}], "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
                     ],
                     "route": {"final": "direct"},
                 },
@@ -1360,6 +1478,26 @@ def main():
                 21010,
                 f"snell://{SNELL_PSK}@127.0.0.1:20010?version=6&mode=default#snell-v6",
             ),
+            (
+                "vmess",
+                21014,
+                f"vmess://{UUID_STR}@127.0.0.1:20014#vmess",
+            ),
+            (
+                "anytls",
+                21015,
+                f"anytls://{TROJAN_PASS}@127.0.0.1:20015?sni=localhost&insecure=1#anytls",
+            ),
+            (
+                "tuic",
+                21016,
+                f"tuic://{UUID_STR}:{TROJAN_PASS}@127.0.0.1:20016?sni=localhost&allow_insecure=1#tuic",
+            ),
+            (
+                "naive",
+                21017,
+                f"naive+https://alice:{TROJAN_PASS}@127.0.0.1:20017?sni=localhost&insecure=1#naive",
+            ),
         ]
         if selected_protocols is not None:
             client_protocols = [item for item in client_protocols if item[0] in selected_protocols]
@@ -1379,7 +1517,7 @@ def main():
         )
         client_procs = []
         try:
-            for p in [20001, 20002, 20003, 20004, 20005, 20006, 20007, 20009, 20010, 20011, 20012, 20013]:
+            for p in [20001, 20002, 20003, 20004, 20005, 20006, 20007, 20009, 20010, 20011, 20012, 20013, 20014, 20015, 20017]:
                 wait_port(p, timeout=15.0)
 
             # Spawn one lightweight client honk per protocol (routing all traffic to its node).
@@ -1467,6 +1605,9 @@ def main():
                 ("vless-plain-udp", "vless-plain", 21004),
                 ("trojan-tls-udp", "trojan-tls", 21007),
                 ("hysteria2-udp", "hysteria2", 21008),
+                ("vmess-udp", "vmess", 21014),
+                ("anytls-udp", "anytls", 21015),
+                ("tuic-udp", "tuic", 21016),
             ]
             for label, proto_key, cport in udp_cases:
                 if proto_key is not None and selected_protocols is not None and proto_key not in selected_protocols:

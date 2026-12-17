@@ -653,7 +653,10 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
             Some(guard) => guard,
             None => read_fut.await,
         };
-        let diag = reader_cp.diagnostics_handle().snapshot();
+        let diag = reader_cp
+            .diagnostics_handle()
+            .read()
+            .snapshot(&cfg.subscriptions);
         (cfg.global.log_level.clone(), diag)
     });
     tokio::time::timeout(Duration::from_secs(2), reader_polled.notified())

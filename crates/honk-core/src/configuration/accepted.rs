@@ -69,11 +69,11 @@ pub struct PreparedAcceptance {
 }
 
 impl AcceptedSources {
-    pub(crate) fn invalidate(&self) {
+    pub fn invalidate(&self) {
         *self.accepted.write() = None;
     }
 
-    pub(crate) fn generation_committed(&self, config_revision: &str, generation: u64) {
+    pub fn generation_committed(&self, config_revision: &str, generation: u64) {
         if let Some(accepted) = self.accepted.write().as_mut() {
             if !accepted.config_key.is_empty() && accepted.config_key != config_revision {
                 accepted.revision = uuid::Uuid::new_v4().to_string();
@@ -83,17 +83,17 @@ impl AcceptedSources {
         }
     }
 
-    pub(crate) fn revision(&self) -> Option<String> {
+    pub fn revision(&self) -> Option<String> {
         self.accepted
             .read()
             .as_ref()
             .map(|accepted| accepted.revision.clone())
     }
 
-    pub(crate) fn available(&self) -> bool {
+    pub fn available(&self) -> bool {
         self.accepted.read().is_some()
     }
-    pub(crate) fn prepare_accept(&self, update: &SourceUpdate) -> PreparedAcceptance {
+    pub fn prepare_accept(&self, update: &SourceUpdate) -> PreparedAcceptance {
         let current = self.accepted.read().clone();
         let expected = current
             .as_ref()
@@ -189,13 +189,13 @@ impl AcceptedSources {
         }
     }
 
-    pub(crate) fn can_accept(&self, prepared: &PreparedAcceptance) -> bool {
+    pub fn can_accept(&self, prepared: &PreparedAcceptance) -> bool {
         let current = self.accepted.read();
         same_identity(current.as_ref(), &prepared.expected)
     }
 
     /// Called only under the config publication barrier, after preparation and identity recheck.
-    pub(crate) fn accept(&self, mut prepared: PreparedAcceptance, generation: u64) -> bool {
+    pub fn accept(&self, mut prepared: PreparedAcceptance, generation: u64) -> bool {
         let mut current = self.accepted.write();
         if !same_identity(current.as_ref(), &prepared.expected) {
             return false;

@@ -39,26 +39,19 @@ async fn native_tcp_delete_closes_both_peers_without_recording() -> anyhow::Resu
                 .len(),
             1
         );
-        let path = format!("{}/connections/{}", fixture.api, connection.id);
-        let response = fixture
-            .http
-            .delete(&path)
-            .header("idempotency-key", "close-once")
-            .send()
-            .await?;
-        assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+        assert_eq!(
+            tracker.close_id(&connection.id).await,
+            crate::connection_tracker::CloseOutcome::Closed
+        );
         assert_eq!(fixture.client.read(&mut bytes).await?, 0);
         assert_eq!(upstream.read(&mut bytes).await?, 0);
         (&mut fixture.task).await??;
         assert!(tracker.snapshot().is_empty());
         assert_eq!(fixture.handle.stats.snapshot()["outer"].tx_bytes, 4);
-        let again = fixture
-            .http
-            .delete(&path)
-            .header("idempotency-key", "close-once")
-            .send()
-            .await?;
-        assert_eq!(again.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(
+            tracker.close_id(&connection.id).await,
+            crate::connection_tracker::CloseOutcome::Gone
+        );
         fixture.finish_removals().await?;
         fixture.server.shutdown().await;
         Ok::<_, anyhow::Error>(())
@@ -141,40 +134,27 @@ async fn native_bulk_oversize_counts_unowned_mapped_sources_before_any_close() -
                 process_path: None,
             });
         }
-        let base = format!("{}/connections", fixture.api);
-        let unfiltered = fixture
-            .http
-            .delete(format!("{base}?type=all"))
-            .send()
-            .await?;
-        assert_eq!(unfiltered.status(), reqwest::StatusCode::BAD_REQUEST);
-        let oversized = fixture
-            .http
-            .delete(format!("{base}?type=tcp&src=127.0.0.1"))
-            .send()
-            .await?;
-        assert_eq!(oversized.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(
+            tracker
+                .close_matching(Some("tcp"), Some("127.0.0.1".parse().unwrap()), 1000)
+                .await
+                .is_err()
+        );
         fixture.client.write_all(b"y").await?;
         upstream.read_exact(&mut byte).await?;
         assert_eq!(&byte, b"y");
-        let unowned = fixture
-            .http
-            .delete(format!("{base}/observed-0"))
-            .send()
-            .await?;
-        assert_eq!(unowned.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(
+            tracker.close_id("observed-0").await,
+            crate::connection_tracker::CloseOutcome::NotClosable
+        );
         for index in 0..1000 {
             tracker.remove(&format!("observed-{index}"));
         }
-        let closed: Value = fixture
-            .http
-            .delete(format!("{base}?type=tcp&src=::ffff:127.0.0.1"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        assert_eq!(closed, serde_json::json!({"closed":1,"skipped":0}));
+        let closed = tracker
+            .close_matching(Some("tcp"), Some("::ffff:127.0.0.1".parse().unwrap()), 1000)
+            .await
+            .unwrap();
+        assert_eq!((closed.closed, closed.skipped), (1, 0));
         assert_eq!(fixture.client.read(&mut byte).await?, 0);
         assert_eq!(upstream.read(&mut byte).await?, 0);
         (&mut fixture.task).await??;

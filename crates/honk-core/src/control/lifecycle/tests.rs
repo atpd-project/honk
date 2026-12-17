@@ -45,11 +45,9 @@ impl ControlPlane {
 struct Fixture {
     commands: mpsc::Sender<ControlCommand>,
     phase: watch::Receiver<EnginePhase>,
-    native: Arc<crate::native_api::observation::NativeObservation>,
     backend: Arc<RwLock<Box<dyn EbpfBackend>>>,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<(ControlPlane, anyhow::Result<()>)>,
-    api: crate::native_api::NativeServer,
     tproxy: SocketAddr,
     peer: tokio::net::TcpListener,
 }
@@ -168,22 +166,11 @@ impl Fixture {
             crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into()),
         )));
         plane.start_datapath_flags_coordinator()?;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let state = crate::native_api::NativeState::new(
-            &mut plane,
-            address,
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
-        )
-        .await?;
         let phase = plane.observe_phase();
-        let native = Arc::clone(&state.observation);
         let commands = plane.command_sender();
         let backend = plane.ebpf_handle();
         let shutdown = plane.shutdown_requested.clone();
         plane.alive_set().shutdown_health_checks().await?;
-        let api = crate::native_api::NativeServer::start(listener, Arc::new(state));
         let task = tokio::spawn(async move {
             let result = plane.run().await;
             (plane, result)
@@ -191,19 +178,15 @@ impl Fixture {
         let fixture = Self {
             commands,
             phase,
-            native,
             backend,
             shutdown,
             task,
-            api,
             tproxy,
             peer,
         };
         tokio::time::timeout(WAIT, async {
             loop {
-                if *fixture.phase.borrow() == EnginePhase::Running
-                    && fixture.native.probes.running()
-                {
+                if *fixture.phase.borrow() == EnginePhase::Running {
                     break;
                 }
                 assert!(
@@ -257,7 +240,6 @@ impl Fixture {
             failure,
             "unexpected lifecycle result: {result:?}"
         );
-        self.api.shutdown().await;
         plane
     }
 }

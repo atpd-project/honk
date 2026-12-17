@@ -71,7 +71,7 @@ impl<T> FamilyResponses<T> {
 }
 
 #[cfg(feature = "native-api")]
-pub(crate) struct PinnedNameResolver {
+pub struct PinnedNameResolver {
     service: DnsService,
     runtime: Option<crate::dns::runtime::RuntimeLease>,
     forwarder: Arc<DnsForwarder>,
@@ -145,7 +145,7 @@ impl PinnedNameResolver {
     }
 
     /// One captured generation owns the lookup through any bootstrap fallback.
-    pub(crate) async fn resolve_node_server(&self, host: &str) -> anyhow::Result<Vec<IpAddr>> {
+    pub async fn resolve_node_server(&self, host: &str) -> anyhow::Result<Vec<IpAddr>> {
         let domain = normalize_domain(host)?;
         if let Ok(ip) = domain.parse::<IpAddr>() {
             return Ok(vec![ip]);
@@ -153,7 +153,7 @@ impl PinnedNameResolver {
         self.resolve_domain(&domain, false).await
     }
 
-    pub(crate) async fn resolve_physical_server(
+    pub async fn resolve_physical_server(
         &self,
         host: &str,
         destination_ip: Option<IpAddr>,
@@ -236,7 +236,7 @@ impl PinnedNameResolver {
 
 impl DnsService {
     #[cfg(feature = "native-api")]
-    pub(crate) fn pin_name_resolution(
+    pub fn pin_name_resolution(
         &self,
         bootstrap: Option<BootstrapResolver>,
     ) -> anyhow::Result<PinnedNameResolver> {
@@ -256,7 +256,7 @@ impl DnsService {
         })
     }
 
-    pub(crate) async fn resolve_name(&self, domain: &str) -> anyhow::Result<ResolvedAddr> {
+    pub async fn resolve_name(&self, domain: &str) -> anyhow::Result<ResolvedAddr> {
         self.resolve_name_with_fallback(domain, |name| async move {
             honk_outbound::bootstrap::resolve(&name)
                 .await
@@ -265,7 +265,7 @@ impl DnsService {
         .await
     }
 
-    pub(crate) async fn resolve_name_without_fallback(
+    pub async fn resolve_name_without_fallback(
         &self,
         domain: &str,
     ) -> anyhow::Result<ResolvedAddr> {
@@ -287,7 +287,7 @@ impl DnsService {
         Ok(resolved)
     }
 
-    pub(crate) async fn resolve_name_for_source(
+    pub async fn resolve_name_for_source(
         &self,
         domain: &str,
         source: SocketAddr,
@@ -310,7 +310,7 @@ impl DnsService {
         Ok(resolved)
     }
 
-    pub(crate) async fn resolve_name_with_fallback<F, Fut>(
+    pub async fn resolve_name_with_fallback<F, Fut>(
         &self,
         domain: &str,
         fallback: F,
@@ -423,10 +423,7 @@ impl DnsService {
     /// a node host would: through its own `subtag()` claim, else bootstrap.
     /// `None` when nothing claims the host. Once its alias target or `subtag()`
     /// path is selected, that path's failure is authoritative.
-    pub(crate) async fn resolve_node_host(
-        &self,
-        domain: &str,
-    ) -> anyhow::Result<Option<Vec<IpAddr>>> {
+    pub async fn resolve_node_host(&self, domain: &str) -> anyhow::Result<Option<Vec<IpAddr>>> {
         let Ok(domain) = normalize_domain(domain) else {
             return Ok(None);
         };
@@ -470,7 +467,7 @@ impl DnsService {
 
     /// Whether the current generation's hosts aliases or `subtag()` rules
     /// claim `host`.
-    pub(crate) fn claims_node_host(&self, host: &str) -> bool {
+    pub fn claims_node_host(&self, host: &str) -> bool {
         let forwarder = self.forwarder();
         let aliases = forwarder.has_hosts_aliases();
         (aliases || !forwarder.node_host_upstreams.is_empty())

@@ -287,48 +287,39 @@ fn wildcard_ipv6_sockets_explicitly_enable_dual_stack() {
 #[cfg(feature = "native-api")]
 #[tokio::test]
 async fn native_log_feed_admits_the_listener_start() {
-    use futures::StreamExt;
-    if crate::native_api::logs::tests::run_isolated(
-        "control::dns_listener::tests::native_log_feed_admits_the_listener_start",
-    ) {
-        return;
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
-    use tracing_subscriber::prelude::*;
-    let store = Arc::new(crate::native_api::logs::LogStore::new(
-        "listener-start".into(),
-        true,
-        "info",
-    ));
-    let (layer, binding) = crate::native_api::logs::tracing_layer();
-    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    binding.bind(Arc::downgrade(&store));
-    let mut stream = store.stream_for_test().into_body().into_data_stream();
-    let mut next = async || {
-        let frame = tokio::time::timeout(Duration::from_secs(1), stream.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        String::from_utf8(frame.to_vec()).unwrap()
-    };
-    assert!(next().await.starts_with("event: stream.ready\n"));
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer({
+            let captured = Arc::clone(&captured);
+            move || Capture(Arc::clone(&captured))
+        })
+        .finish();
+    let dispatch = tracing::Dispatch::new(subscriber);
     let (controller, _) = controller([192, 0, 2, 10]);
     let (mut listener, _, drain) = tracing::dispatcher::with_default(&dispatch, || {
         start_listener("udp://127.0.0.1:0", controller)
     });
-    let frame = next().await;
-    let record: serde_json::Value = serde_json::from_str(
-        frame
-            .lines()
-            .find_map(|line| line.strip_prefix("data: "))
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(record["message"], "Standalone DNS listener started");
+    let output = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    let record: serde_json::Value = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|row| row["fields"]["message"] == "Standalone DNS listener started")
+        .expect("listener start event was logged");
     assert_eq!(record["fields"]["tcp"], false);
     assert_eq!(record["fields"]["udp"], true);
     stop_listener(&mut listener, &drain).await;
-    store.shutdown();
 }
 
 #[tokio::test]

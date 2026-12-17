@@ -10,8 +10,6 @@ use crate::DEFAULT_BPF_OBJECT;
 use crate::VERSION;
 #[cfg(feature = "ebpf")]
 use crate::ebpf;
-#[cfg(feature = "native-api")]
-use crate::native_api;
 use crate::platform;
 #[cfg(all(feature = "ebpf", target_os = "android"))]
 use crate::raise_memlock_rlimit;
@@ -152,12 +150,10 @@ pub fn preload_startup_btf(cli: &Cli) {
 }
 
 pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
-    #[cfg(feature = "native-api")]
-    let bridge = native_api::GatewayNativeApiBridge::new();
     handle_clash_command_with_native(
         cli,
         #[cfg(feature = "native-api")]
-        Some(&bridge),
+        None,
     )
     .await
 }

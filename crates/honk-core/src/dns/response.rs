@@ -15,7 +15,7 @@ const TC: u16 = 0x0200;
 const OPCODE_MASK: u16 = 0x7800;
 const RA: u16 = 0x0080;
 const QUERY_ECHO_MASK: u16 = OPCODE_MASK | 0x0110;
-pub(crate) fn is_truncated(response: &[u8]) -> bool {
+pub fn is_truncated(response: &[u8]) -> bool {
     let Some(flags) = response.get(2..4) else {
         return false;
     };
@@ -23,7 +23,7 @@ pub(crate) fn is_truncated(response: &[u8]) -> bool {
 }
 
 /// Read the full twelve-bit RCODE without allocating a query or record list.
-pub(crate) fn response_rcode(wire: &[u8]) -> Result<u16, ResponseError> {
+pub fn response_rcode(wire: &[u8]) -> Result<u16, ResponseError> {
     checked_response_rcode(None, wire)
 }
 
@@ -104,7 +104,7 @@ pub struct ResponseTemplate {
 }
 
 impl ResponseTemplate {
-    pub(crate) fn check(request: &QueryContext, response: &[u8]) -> Result<(), ResponseError> {
+    pub fn check(request: &QueryContext, response: &[u8]) -> Result<(), ResponseError> {
         visit_layout(request, response, |_| {}).map(|_| ())
     }
 
@@ -118,10 +118,7 @@ impl ResponseTemplate {
         })
     }
 
-    pub(crate) fn validate_owned(
-        request: &QueryContext,
-        response: Bytes,
-    ) -> Result<Self, ResponseError> {
+    pub fn validate_owned(request: &QueryContext, response: Bytes) -> Result<Self, ResponseError> {
         let (question_end, records) = validate_layout(request, &response)?;
         Ok(Self {
             request_identity: request.canonical_wire_arc(),
@@ -130,7 +127,7 @@ impl ResponseTemplate {
             records,
         })
     }
-    pub(crate) fn wire(&self) -> Bytes {
+    pub fn wire(&self) -> Bytes {
         self.wire.clone()
     }
 
@@ -330,7 +327,7 @@ fn write_u16(response: &mut [u8], offset: usize, value: u16) -> Result<(), Respo
     Ok(())
 }
 
-pub(crate) fn dns_error_flags(query: &[u8], rcode: u8) -> u16 {
+pub fn dns_error_flags(query: &[u8], rcode: u8) -> u16 {
     let request_flags = query
         .get(2..4)
         .map(|flags| u16::from_be_bytes([flags[0], flags[1]]))
@@ -339,7 +336,7 @@ pub(crate) fn dns_error_flags(query: &[u8], rcode: u8) -> u16 {
 }
 
 /// Build a minimal DNS error response while preserving the request payload.
-pub(crate) fn build_dns_error_response(query: &[u8], rcode: u8) -> Vec<u8> {
+pub fn build_dns_error_response(query: &[u8], rcode: u8) -> Vec<u8> {
     if query.len() < HEADER_LEN {
         return vec![0u8; HEADER_LEN];
     }
@@ -348,11 +345,11 @@ pub(crate) fn build_dns_error_response(query: &[u8], rcode: u8) -> Vec<u8> {
     response
 }
 
-pub(crate) fn build_dns_servfail(query: &[u8]) -> Vec<u8> {
+pub fn build_dns_servfail(query: &[u8]) -> Vec<u8> {
     build_dns_error_response(query, 2)
 }
 
-pub(crate) fn build_dns_refused(query: &[u8]) -> Vec<u8> {
+pub fn build_dns_refused(query: &[u8]) -> Vec<u8> {
     build_dns_error_response(query, 5)
 }
 

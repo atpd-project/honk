@@ -11,7 +11,7 @@ use crate::degradations::{Component, Degradations, Issue};
 type Key = (NonZeroU32, Direction);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum EntryState {
+pub enum EntryState {
     Bound,
     /// Absent, or `auto` without a default route: appears later on its own.
     Pending,
@@ -22,7 +22,7 @@ pub(crate) enum EntryState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Entry {
+pub struct Entry {
     /// The configured entry as written.
     pub name: String,
     pub state: EntryState,
@@ -32,7 +32,7 @@ pub(crate) struct Entry {
 /// A binding that failed to bind or to verify, kept as text so a pass that does
 /// not re-verify can carry it forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BindFailure {
+pub struct BindFailure {
     pub key: Key,
     pub program: &'static str,
     pub interface: String,
@@ -40,7 +40,7 @@ pub(crate) struct BindFailure {
 }
 
 impl BindFailure {
-    pub(crate) fn new(binding: &Binding, error: &anyhow::Error) -> Self {
+    pub fn new(binding: &Binding, error: &anyhow::Error) -> Self {
         Self {
             key: binding.key(),
             program: binding.program.name(),
@@ -52,11 +52,7 @@ impl BindFailure {
 
 /// State of every configured entry after a pass. `owned` is what the owner
 /// holds once the pass committed; `failures` what could not be bound or verified.
-pub(crate) fn entry_states(
-    plan: &InterfacePlan,
-    owned: &[Key],
-    failures: &[BindFailure],
-) -> Vec<Entry> {
+pub fn entry_states(plan: &InterfacePlan, owned: &[Key], failures: &[BindFailure]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = plan
         .unbound
         .iter()
@@ -104,7 +100,7 @@ pub(crate) fn entry_states(
 
 /// The `interface_binding` reason: `attach_failed` > `unsupported_type` >
 /// `pending`; `None` when every configured entry is bound.
-pub(crate) fn degradation_reason(entries: &[Entry]) -> Option<EntryState> {
+pub fn degradation_reason(entries: &[Entry]) -> Option<EntryState> {
     entries
         .iter()
         .map(|entry| entry.state)
@@ -126,7 +122,7 @@ fn interface_issue(state: EntryState) -> Option<Issue> {
     })
 }
 
-pub(crate) fn publish(degradations: &Degradations, state: Option<EntryState>) {
+pub fn publish(degradations: &Degradations, state: Option<EntryState>) {
     match state.and_then(interface_issue) {
         Some(issue) => degradations.set(Component::InterfaceBinding, issue),
         None => degradations.clear(Component::InterfaceBinding),
@@ -134,7 +130,7 @@ pub(crate) fn publish(degradations: &Degradations, state: Option<EntryState>) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Transition {
+pub enum Transition {
     /// A new unbound condition for the entry: WARN (ERROR when unsupported).
     Begins,
     /// A bound or partly bound entry disappeared: INFO.
@@ -147,13 +143,13 @@ pub(crate) enum Transition {
 
 /// One log episode per configured entry, bounded by the configured list.
 #[derive(Debug, Default)]
-pub(crate) struct Episodes {
+pub struct Episodes {
     last: HashMap<String, EntryState>,
 }
 
 impl Episodes {
     /// Transitions for this pass, in `entries` order; quiet entries are omitted.
-    pub(crate) fn observe(&mut self, entries: &[Entry]) -> Vec<(usize, Transition)> {
+    pub fn observe(&mut self, entries: &[Entry]) -> Vec<(usize, Transition)> {
         let mut transitions = Vec::new();
         for (at, entry) in entries.iter().enumerate() {
             let previous = self.last.insert(entry.name.clone(), entry.state);
@@ -174,7 +170,7 @@ impl Episodes {
     }
 }
 
-pub(crate) fn log_entry(entry: &Entry, transition: Transition) {
+pub fn log_entry(entry: &Entry, transition: Transition) {
     let (name, detail) = (&entry.name, &entry.detail);
     match (transition, entry.state) {
         (Transition::Bound, _) => info!(interface = %name, "configured interface is bound"),
@@ -199,14 +195,14 @@ pub(crate) fn log_entry(entry: &Entry, transition: Transition) {
 /// The blocking stage of a reconcile that failed as a whole, which leaves the
 /// existing bindings (and the degradation) as they were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReconcileStep {
+pub enum ReconcileStep {
     Topology,
     Snapshot,
     Join,
 }
 
 impl ReconcileStep {
-    pub(crate) fn what(self) -> &'static str {
+    pub fn what(self) -> &'static str {
         match self {
             Self::Topology => "read the network topology",
             Self::Snapshot => "snapshot interface bindings",
@@ -216,19 +212,19 @@ impl ReconcileStep {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StepTransition {
+pub enum StepTransition {
     Begins,
     Continues,
 }
 
 /// WARN once per failing step, DEBUG while it persists, INFO on recovery.
 #[derive(Debug, Default)]
-pub(crate) struct StepEpisode {
+pub struct StepEpisode {
     step: Option<ReconcileStep>,
 }
 
 impl StepEpisode {
-    pub(crate) fn failed(&mut self, step: ReconcileStep) -> StepTransition {
+    pub fn failed(&mut self, step: ReconcileStep) -> StepTransition {
         if self.step.replace(step) == Some(step) {
             StepTransition::Continues
         } else {
@@ -236,7 +232,7 @@ impl StepEpisode {
         }
     }
 
-    pub(crate) fn recovered(&mut self) -> Option<ReconcileStep> {
+    pub fn recovered(&mut self) -> Option<ReconcileStep> {
         self.step.take()
     }
 }

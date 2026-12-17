@@ -39,9 +39,9 @@ const CONN_STATE_STEADY_INTERVAL_SECS: u64 = 60;
 /// Conn-state sweep interval between the elevated and pressure watermarks.
 const CONN_STATE_ELEVATED_INTERVAL_SECS: u64 = 15;
 /// Occupancy fraction of CONN_STATE_MAP that shortens the sweep interval.
-pub(crate) const CONN_STATE_ELEVATED_WATERMARK: f64 = 0.70;
+pub const CONN_STATE_ELEVATED_WATERMARK: f64 = 0.70;
 /// Occupancy fraction that latches pressure mode (sweep every tick).
-pub(crate) const CONN_STATE_PRESSURE_WATERMARK: f64 = 0.85;
+pub const CONN_STATE_PRESSURE_WATERMARK: f64 = 0.85;
 
 /// Visit granularity for backends without `BPF_MAP_LOOKUP_BATCH`; the batch
 /// path streams fixed-size kernel batches instead.
@@ -52,8 +52,8 @@ const JANITOR_MAX_CANDIDATES: usize = 4096;
 const JANITOR_BASE_SCAN_BUDGET: Duration = Duration::from_millis(100);
 const JANITOR_ELEVATED_SCAN_BUDGET: Duration = Duration::from_millis(150);
 const JANITOR_PRESSURE_SCAN_BUDGET: Duration = Duration::from_millis(200);
-pub(crate) const AUX_MAP_CAPACITY: usize = 65_536;
-pub(crate) const AUX_MAP_PRESSURE_WATERMARK: f64 = 0.80;
+pub const AUX_MAP_CAPACITY: usize = 65_536;
+pub const AUX_MAP_PRESSURE_WATERMARK: f64 = 0.80;
 
 /// Number of consecutive ticks without conn-state overflow after which
 /// pressure mode is switched off.
@@ -149,7 +149,7 @@ pub struct JanitorTelemetrySnapshot {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct JanitorTelemetry {
+pub struct JanitorTelemetry {
     sweeps_total: AtomicU64,
     last_sweep_at: parking_lot::Mutex<Option<SystemTime>>,
     last_duration_ms: AtomicU64,
@@ -166,7 +166,7 @@ pub(crate) struct JanitorTelemetry {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct JanitorSweepSample {
+pub struct JanitorSweepSample {
     pub duration_ms: u64,
     pub conn_scanned: u64,
     pub conn_deleted: u64,
@@ -177,7 +177,7 @@ pub(crate) struct JanitorSweepSample {
 }
 
 impl JanitorTelemetry {
-    pub(crate) fn record_tick(&self, pressure_active: bool, admission_pressure: bool, cadence: u8) {
+    pub fn record_tick(&self, pressure_active: bool, admission_pressure: bool, cadence: u8) {
         let prev = self
             .pressure_active
             .swap(pressure_active, Ordering::Relaxed);
@@ -189,7 +189,7 @@ impl JanitorTelemetry {
         self.cadence_mode.store(cadence, Ordering::Relaxed);
     }
 
-    pub(crate) fn record_sweep(&self, sample: JanitorSweepSample) {
+    pub fn record_sweep(&self, sample: JanitorSweepSample) {
         self.sweeps_total.fetch_add(1, Ordering::Relaxed);
         self.last_duration_ms
             .store(sample.duration_ms, Ordering::Relaxed);

@@ -56,10 +56,7 @@ impl SubscriptionStore {
     /// Records the enabled subscriptions of the configuration being published;
     /// `put_body` may delete any other body to stay under the cap, and
     /// maintenance deletes the body of one with `cache` off.
-    pub(crate) fn set_enabled<'a>(
-        &self,
-        subscriptions: impl IntoIterator<Item = &'a Subscription>,
-    ) {
+    pub fn set_enabled<'a>(&self, subscriptions: impl IntoIterator<Item = &'a Subscription>) {
         self.state.set_enabled_subscriptions(
             subscriptions
                 .into_iter()
@@ -100,11 +97,7 @@ impl SubscriptionStore {
             .map_err(|error| anyhow::anyhow!(error.to_string()))
     }
 
-    pub(crate) async fn store_content(
-        &self,
-        sub: &Subscription,
-        content: String,
-    ) -> anyhow::Result<()> {
+    pub async fn store_content(&self, sub: &Subscription, content: String) -> anyhow::Result<()> {
         if !sub.cache {
             return Ok(());
         }
@@ -117,12 +110,12 @@ impl SubscriptionStore {
 
     /// A store over a new state db in `data_dir`.
     #[cfg(test)]
-    pub(crate) fn in_dir(data_dir: &Path) -> Self {
+    pub fn in_dir(data_dir: &Path) -> Self {
         Self::new(Arc::new(StateDb::open(data_dir).expect("state db")))
     }
 
     #[cfg(test)]
-    pub(crate) fn key(sub: &Subscription) -> String {
+    pub fn key(sub: &Subscription) -> String {
         subscription_filename(sub)
     }
 
@@ -132,7 +125,7 @@ impl SubscriptionStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn remove_body(&self, sub: &Subscription) {
+    pub fn remove_body(&self, sub: &Subscription) {
         self.state
             .strict()
             .execute(
@@ -161,7 +154,7 @@ impl SubscriptionStore {
 
 /// Stored bodies read through a read-only connection, for offline validation.
 #[cfg(feature = "native-api")]
-pub(crate) struct StoredBodies {
+pub struct StoredBodies {
     data_dir: PathBuf,
     connection: Connection,
     _directory: File,
@@ -170,7 +163,7 @@ pub(crate) struct StoredBodies {
 #[cfg(feature = "native-api")]
 impl StoredBodies {
     /// `None` when `data_dir` has no state db: nothing was ever stored.
-    pub(crate) fn open(data_dir: &Path) -> io::Result<Option<Self>> {
+    pub fn open(data_dir: &Path) -> io::Result<Option<Self>> {
         let path = data_dir
             .join(crate::state::STATE_DIR)
             .join(crate::state::DB_FILE);
@@ -189,7 +182,7 @@ impl StoredBodies {
     }
 
     /// The stored body, not yet read, so its length can be checked first.
-    pub(crate) fn find(&self, sub: &Subscription) -> io::Result<Option<StoredBody<'_>>> {
+    pub fn find(&self, sub: &Subscription) -> io::Result<Option<StoredBody<'_>>> {
         if !sub.cache {
             return Ok(None);
         }
@@ -209,17 +202,17 @@ impl StoredBodies {
 }
 
 #[cfg(feature = "native-api")]
-pub(crate) struct StoredBody<'a> {
+pub struct StoredBody<'a> {
     /// The dependency label naming the body.
-    pub(crate) label: PathBuf,
-    pub(crate) length: usize,
+    pub label: PathBuf,
+    pub length: usize,
     blob: rusqlite::blob::Blob<'a>,
 }
 
 #[cfg(feature = "native-api")]
 impl StoredBody<'_> {
     /// Allocated once at its final size and filled in place.
-    pub(crate) fn read(mut self) -> io::Result<Arc<[u8]>> {
+    pub fn read(mut self) -> io::Result<Arc<[u8]>> {
         let mut body: Arc<[u8]> = std::iter::repeat_n(0, self.length).collect();
         self.blob
             .read_exact(Arc::get_mut(&mut body).expect("a new Arc is unique"))?;
@@ -330,10 +323,7 @@ fn put_body_in(
 
 /// Deletes bodies whose key was outside the enabled set at this call and the
 /// previous one; `previous` carries the keys between calls.
-pub(crate) fn prune_bodies(
-    state: &StateDb,
-    previous: &mut HashSet<String>,
-) -> rusqlite::Result<()> {
+pub fn prune_bodies(state: &StateDb, previous: &mut HashSet<String>) -> rusqlite::Result<()> {
     let mut connection = state.strict();
     let enabled = state.enabled_subscriptions();
     let Some(enabled_keys) = enabled.as_ref() else {
@@ -366,7 +356,7 @@ pub(crate) fn prune_bodies(
 
 /// A `.sub` directory from before the state db; the copied files are removed
 /// after the instance lock by `remove`.
-pub(crate) struct LegacySubscriptionStore {
+pub struct LegacySubscriptionStore {
     root: PathBuf,
     directory: File,
     /// Files whose body the state db now holds.
@@ -379,7 +369,7 @@ impl LegacySubscriptionStore {
     /// rows win. Other bodies, and those that could not be copied, stay for a
     /// later start that enables them. `None` when there is no store or the
     /// copy failed. Nothing is removed here.
-    pub(crate) fn import(
+    pub fn import(
         state: &StateDb,
         roots: impl IntoIterator<Item = PathBuf>,
         subscriptions: &[Subscription],
@@ -405,7 +395,7 @@ impl LegacySubscriptionStore {
     /// Unlinks the copied `*.sub` and every `.*.tmp` in the directory through
     /// its FD, then removes the directory if that left it empty. Other legacy
     /// locations are not touched.
-    pub(crate) fn remove(self) {
+    pub fn remove(self) {
         let result = (|| -> io::Result<()> {
             use std::os::fd::AsRawFd as _;
             // The listing goes through the held FD, so a replaced path is not read.
@@ -483,7 +473,7 @@ fn copy_legacy(
 }
 
 /// Where older releases kept `.sub`, in their search order.
-pub(crate) fn legacy_store_roots() -> [PathBuf; 3] {
+pub fn legacy_store_roots() -> [PathBuf; 3] {
     [
         honk_config::paths::data_dir().join(SUBSCRIPTION_STORE_DIR),
         Path::new(honk_config::paths::LEGACY_DATA_DIR).join(SUBSCRIPTION_STORE_DIR),
@@ -499,7 +489,7 @@ fn subscription_cache_user_agent(sub: &Subscription) -> &str {
 /// Full fetch identity, matching the cache filename key: URL plus configured
 /// UA plus headers. URL-only reload matching can swap identities between
 /// same-URL subscriptions with different fetch options.
-pub(crate) fn same_subscription_fetch_identity(a: &Subscription, b: &Subscription) -> bool {
+pub fn same_subscription_fetch_identity(a: &Subscription, b: &Subscription) -> bool {
     a.url == b.url
         && subscription_cache_user_agent(a) == subscription_cache_user_agent(b)
         && a.headers == b.headers

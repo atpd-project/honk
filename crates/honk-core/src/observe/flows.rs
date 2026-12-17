@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 use super::{Events, MAX_SAFE_UINT, timestamp};
 
-pub(crate) mod dns;
-pub(crate) mod kernel;
+pub mod dns;
+pub mod kernel;
 pub mod producer;
 pub mod record;
 use honk_outbound::runtime::flow_observation::{GapReason, TransportStatus};
@@ -166,7 +166,7 @@ impl Store {
 }
 
 impl FlowStore {
-    pub(crate) fn new(instance_id: String, events: Arc<dyn Events>) -> Self {
+    pub fn new(instance_id: String, events: Arc<dyn Events>) -> Self {
         Self {
             instance_id,
             events,
@@ -175,7 +175,7 @@ impl FlowStore {
         }
     }
 
-    pub(crate) fn set_recording(&self, enabled: bool) {
+    pub fn set_recording(&self, enabled: bool) {
         let mut store = self.inner.lock();
         if store.recording == enabled {
             return;
@@ -189,7 +189,7 @@ impl FlowStore {
         self.gap(&store, "recording_changed");
     }
 
-    pub(crate) fn set_limits(&self, max_records: usize, retention_seconds: u64) {
+    pub fn set_limits(&self, max_records: usize, retention_seconds: u64) {
         let mut store = self.inner.lock();
         if max_records < store.max_records
             || Duration::from_secs(retention_seconds) < store.retention
@@ -206,14 +206,14 @@ impl FlowStore {
         store.snapshots.shrink_to_fit();
     }
 
-    pub(crate) fn maintain(&self) {
+    pub fn maintain(&self) {
         if !self.recording.load(Ordering::Acquire) {
             return;
         }
         self.prune(&mut self.inner.lock(), Instant::now());
     }
 
-    pub(crate) fn begin(
+    pub fn begin(
         self: &Arc<Self>,
         network: Network,
         src: SocketAddr,
@@ -298,7 +298,7 @@ impl FlowStore {
         })
     }
 
-    pub(crate) fn connection_evidence(&self, flow_id: &str) -> Option<ConnectionEvidence> {
+    pub fn connection_evidence(&self, flow_id: &str) -> Option<ConnectionEvidence> {
         let mut store = self.inner.lock();
         self.prune(&mut store, Instant::now());
         let record = store.records.iter().find(|record| record.id() == flow_id)?;
@@ -356,7 +356,7 @@ impl FlowStore {
         }
     }
 
-    pub(crate) fn record_step(&self, id: &str, generation: Option<u64>, data: StepData) -> bool {
+    pub fn record_step(&self, id: &str, generation: Option<u64>, data: StepData) -> bool {
         self.record_with(id, generation, |_| Some(data))
     }
 
@@ -400,7 +400,7 @@ impl FlowStore {
         accepted && retained
     }
 
-    pub(crate) fn mark_gap(&self, id: &str, reason: GapReason) {
+    pub fn mark_gap(&self, id: &str, reason: GapReason) {
         self.mutate(id, |record| record.mark_gap(reason));
     }
 
@@ -500,11 +500,7 @@ impl FlowStore {
         store.earliest_ended = earliest_ended;
     }
 
-    pub(crate) fn page(
-        &self,
-        filters: Filters,
-        cursor: Option<&str>,
-    ) -> Result<Value, PageRefusal> {
+    pub fn page(&self, filters: Filters, cursor: Option<&str>) -> Result<Value, PageRefusal> {
         let mut store = self.inner.lock();
         self.prune(&mut store, Instant::now());
         if let Some(cursor) = cursor {
@@ -594,7 +590,7 @@ impl FlowStore {
         })
     }
 
-    pub(crate) fn get(&self, flow_id: &str) -> Result<Value, FlowMissing> {
+    pub fn get(&self, flow_id: &str) -> Result<Value, FlowMissing> {
         let mut store = self.inner.lock();
         self.prune(&mut store, Instant::now());
         if let Some(record) = store.records.iter().find(|record| record.id() == flow_id) {
@@ -612,13 +608,13 @@ impl FlowStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_detail(&self, flow_id: &str) -> Value {
+    pub fn test_detail(&self, flow_id: &str) -> Value {
         self.get(flow_id).unwrap()
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum PageRefusal {
+pub enum PageRefusal {
     /// The cursor is unknown, expired or past its snapshot.
     Expired,
     /// The cursor belongs to a walk under other filters or page size.
@@ -627,7 +623,7 @@ pub(crate) enum PageRefusal {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FlowMissing {
+pub enum FlowMissing {
     Expired,
     NotFound,
 }
@@ -863,7 +859,7 @@ fn missing_source_evidence(data: &StepData) -> bool {
 }
 
 impl Filters {
-    pub(crate) fn new(
+    pub fn new(
         network: String,
         state: String,
         connection_id: Option<String>,

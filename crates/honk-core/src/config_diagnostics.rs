@@ -10,7 +10,7 @@ pub struct DiagnosticBuckets {
     pub providers: Vec<(Uuid, Vec<DetailedDiagnostic>)>,
 }
 
-pub(crate) enum DiagnosticUpdate {
+pub enum DiagnosticUpdate {
     Preserve,
     Replace(DiagnosticBuckets),
     Rebase {
@@ -39,7 +39,7 @@ impl DiagnosticBuckets {
         }
     }
 
-    pub(crate) fn apply(&mut self, update: DiagnosticUpdate) {
+    pub fn apply(&mut self, update: DiagnosticUpdate) {
         match update {
             DiagnosticUpdate::Preserve => {}
             DiagnosticUpdate::Replace(buckets) => *self = buckets,
@@ -89,7 +89,7 @@ impl DiagnosticBuckets {
 
 /// Point body diagnostics at the file that declares the subscription. Their
 /// lines and columns count in the fetched body, not in that file.
-pub(crate) fn declare_provider_diagnostics(
+pub fn declare_provider_diagnostics(
     subscription: &Subscription,
     diagnostics: &mut [DetailedDiagnostic],
 ) {
@@ -99,7 +99,7 @@ pub(crate) fn declare_provider_diagnostics(
 }
 
 /// Point body diagnostics at `source`, clearing coordinates that count in the body.
-pub(crate) fn declare_diagnostics(source: &SourceRef, diagnostics: &mut [DetailedDiagnostic]) {
+pub fn declare_diagnostics(source: &SourceRef, diagnostics: &mut [DetailedDiagnostic]) {
     for diagnostic in diagnostics {
         diagnostic.source = source.clone();
         diagnostic.span = None;

@@ -33,7 +33,7 @@ const HOSTS_TTL_SECS: u32 = 60;
 const MAX_ALIAS_DEPTH: usize = 8;
 
 #[derive(Debug, Default)]
-pub(crate) struct HostsFile {
+pub struct HostsFile {
     entries: HashMap<String, HostsTarget>,
     rules: Vec<HostsRule>,
     /// Lets node-host lookups decline without normalizing the host when no
@@ -49,25 +49,25 @@ enum HostsTarget {
 
 /// What a hosts match means for one DNS query.
 #[allow(clippy::large_enum_variant)] // matched at once; boxing would allocate per hosts answer
-pub(crate) enum HostsResolution<'h> {
+pub enum HostsResolution<'h> {
     Answered(DnsOutcome),
     /// The alias targets in chain order; the last one is resolved normally.
     Alias(Vec<&'h str>),
 }
 
 /// Where a hosts alias sends a node server host.
-pub(crate) enum NodeHostAlias {
+pub enum NodeHostAlias {
     Addresses(Vec<IpAddr>),
     Name(String),
 }
 
 #[derive(Clone)]
-pub(crate) struct HostsSnapshot {
+pub struct HostsSnapshot {
     fingerprint: [u8; 32],
     hosts: Option<Arc<HostsFile>>,
 }
 
-pub(crate) struct HostsSourceSet {
+pub struct HostsSourceSet {
     fingerprint: [u8; 32],
     sources: Vec<(bool, String)>,
 }
@@ -82,17 +82,17 @@ impl Default for HostsSnapshot {
 }
 
 impl HostsSnapshot {
-    pub(crate) fn new(fingerprint: [u8; 32], hosts: Option<Arc<HostsFile>>) -> Self {
+    pub fn new(fingerprint: [u8; 32], hosts: Option<Arc<HostsFile>>) -> Self {
         Self { fingerprint, hosts }
     }
 
-    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+    pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
 }
 
 impl HostsSourceSet {
-    pub(crate) fn load(config: &honk_config::dns::DnsConfig) -> anyhow::Result<Self> {
+    pub fn load(config: &honk_config::dns::DnsConfig) -> anyhow::Result<Self> {
         Self::load_captured(config, |source| {
             let path = honk_config::paths::resolve_dependency_path(source);
             fs::read_to_string(&path)
@@ -101,7 +101,7 @@ impl HostsSourceSet {
         })
     }
 
-    pub(crate) fn load_captured<E>(
+    pub fn load_captured<E>(
         config: &honk_config::dns::DnsConfig,
         mut read: impl FnMut(&str) -> Result<String, E>,
     ) -> Result<Self, E> {
@@ -120,9 +120,7 @@ impl HostsSourceSet {
         })
     }
 
-    pub(crate) fn probe_fingerprint(
-        config: &honk_config::dns::DnsConfig,
-    ) -> anyhow::Result<[u8; 32]> {
+    pub fn probe_fingerprint(config: &honk_config::dns::DnsConfig) -> anyhow::Result<[u8; 32]> {
         let mut hash = Sha256::new();
         for source in &config.hosts {
             let rules = source != honk_config::dns::SYSTEM_HOSTS_PATH;
@@ -136,11 +134,11 @@ impl HostsSourceSet {
         Ok(hash.finalize().into())
     }
 
-    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+    pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
 
-    pub(crate) fn parse(self) -> io::Result<HostsSnapshot> {
+    pub fn parse(self) -> io::Result<HostsSnapshot> {
         let mut hosts = HostsFile::default();
         for (rules, contents) in self.sources {
             let loaded = if rules {
@@ -219,7 +217,7 @@ enum AliasChainError {
 }
 
 impl HostsSnapshot {
-    pub(crate) fn hosts(&self) -> Option<Arc<HostsFile>> {
+    pub fn hosts(&self) -> Option<Arc<HostsFile>> {
         self.hosts.clone()
     }
 }
@@ -527,7 +525,7 @@ fn normalize_hostname(hostname: &str) -> String {
 }
 
 impl DnsForwarder {
-    pub(crate) fn resolve_hosts(
+    pub fn resolve_hosts(
         &self,
         engine: &DnsEngine,
         parsed: &ParsedQuery,
@@ -561,7 +559,7 @@ impl DnsForwarder {
     /// composed answer is local, so it bypasses the cache like other hosts
     /// answers; the target lookup keeps the caller's cache policy.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn resolve_hosts_alias(
+    pub async fn resolve_hosts_alias(
         &self,
         engine: &DnsEngine,
         parsed: &ParsedQuery,
@@ -591,11 +589,11 @@ impl DnsForwarder {
             .map(|outcome| outcome.with_alias_target(target))
     }
 
-    pub(crate) fn has_hosts_aliases(&self) -> bool {
+    pub fn has_hosts_aliases(&self) -> bool {
         self.hosts.as_deref().is_some_and(|hosts| hosts.has_aliases)
     }
 
-    pub(crate) fn is_hosts_alias(&self, domain: &str) -> bool {
+    pub fn is_hosts_alias(&self, domain: &str) -> bool {
         self.hosts.as_deref().is_some_and(|hosts| {
             hosts.has_aliases && matches!(hosts.target_for(domain), Some(HostsTarget::Alias(_)))
         })
@@ -603,7 +601,7 @@ impl DnsForwarder {
 
     /// Follow a hosts alias for a node server host. Direct address matches
     /// do not claim the original host; an alias may end at an address entry.
-    pub(crate) fn node_host_alias(&self, host: &str) -> anyhow::Result<Option<NodeHostAlias>> {
+    pub fn node_host_alias(&self, host: &str) -> anyhow::Result<Option<NodeHostAlias>> {
         let Some(hosts) = self.hosts.as_deref().filter(|hosts| hosts.has_aliases) else {
             return Ok(None);
         };

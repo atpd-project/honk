@@ -6,8 +6,8 @@
 //! `NORMAL`. Both share one `max_page_count` ceiling.
 
 pub mod cache;
-pub(crate) mod import;
-pub(crate) mod startup;
+pub mod import;
+pub mod startup;
 
 use std::fs::File;
 use std::os::fd::AsRawFd as _;
@@ -20,10 +20,10 @@ use nix::sys::stat::{Mode, mkdirat};
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
-pub(crate) const STATE_DIR: &str = "state";
-pub(crate) const DB_FILE: &str = "honk.db";
-pub(crate) const APPLICATION_ID: i64 = 0x686f_6e6b;
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub const STATE_DIR: &str = "state";
+pub const DB_FILE: &str = "honk.db";
+pub const APPLICATION_ID: i64 = 0x686f_6e6b;
+pub const SCHEMA_VERSION: i64 = 5;
 const PAGE_SIZE: i64 = 4096;
 /// 112 MiB of 4 KiB pages.
 const MAX_PAGE_COUNT: i64 = 28672;
@@ -32,7 +32,7 @@ const MAX_PAGE_COUNT: i64 = 28672;
 const STRICT_HEADROOM_PAGES: i64 = 6144;
 /// Free pages one `incremental_vacuum` returns to the filesystem (1 MiB), so a
 /// tick after a large deletion does not rewrite the whole free list at once.
-pub(crate) const VACUUM_PAGES: i64 = 256;
+pub const VACUUM_PAGES: i64 = 256;
 const CACHE_KIB: i64 = 256;
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
 
@@ -102,7 +102,7 @@ pub enum StateError {
 
 impl StateError {
     /// Stable cause code for the runtime degradation list.
-    pub(crate) fn reason(&self) -> &'static str {
+    pub fn reason(&self) -> &'static str {
         match self {
             Self::Unavailable => "unavailable",
             Self::Unsafe(_) => "unsafe",
@@ -118,18 +118,18 @@ impl StateError {
 /// so the API can report the rule without the operator's local paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refusal {
-    pub(crate) target: Target,
-    pub(crate) rule: Rule,
+    pub target: Target,
+    pub rule: Rule,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Target {
+pub enum Target {
     StateDir,
     Database,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rule {
+pub enum Rule {
     NotOwner,
     GroupOrOtherBits,
     NotDirectory,
@@ -141,7 +141,7 @@ pub(crate) enum Rule {
 
 impl Target {
     /// Relative to the data directory.
-    pub(crate) fn relative_path(self) -> &'static str {
+    pub fn relative_path(self) -> &'static str {
         match self {
             Self::StateDir => STATE_DIR,
             Self::Database => "state/honk.db",
@@ -154,7 +154,7 @@ impl Target {
 }
 
 impl Rule {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::NotOwner => "not_owner",
             Self::GroupOrOtherBits => "group_or_other_bits",
@@ -172,7 +172,7 @@ impl Refusal {
     }
 
     /// How an operator fixes `path`, the refused path, for the log.
-    pub(crate) fn fix(&self, path: &Path) -> String {
+    pub fn fix(&self, path: &Path) -> String {
         let path = path.display();
         match (self.rule, self.target.directory()) {
             (Rule::GroupOrOtherBits, true) => format!("chmod 700 {path}"),
@@ -199,7 +199,7 @@ impl From<Refusal> for StateError {
 
 /// Connection class; it decides `synchronous` and `foreign_keys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
+pub enum Class {
     Strict,
     Cache,
 }
@@ -269,19 +269,19 @@ impl StateDb {
         })
     }
 
-    pub(crate) fn set_enabled_subscriptions(&self, keys: std::collections::HashSet<String>) {
+    pub fn set_enabled_subscriptions(&self, keys: std::collections::HashSet<String>) {
         *self.enabled_subscriptions.lock() = Some(keys);
     }
 
     /// Pins publication until body cleanup has committed. Acquire after `strict`.
-    pub(crate) fn enabled_subscriptions(
+    pub fn enabled_subscriptions(
         &self,
     ) -> MutexGuard<'_, Option<std::collections::HashSet<String>>> {
         self.enabled_subscriptions.lock()
     }
 
     /// A new connection to the same file, configured for `class`.
-    pub(crate) fn connect(&self, class: Class) -> Result<Connection, StateError> {
+    pub fn connect(&self, class: Class) -> Result<Connection, StateError> {
         let connection =
             open_checked(&self.path, self.identity, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure(&connection, class, self.max_page_count)?;
@@ -290,17 +290,17 @@ impl StateDb {
 
     /// Pages cache writes may fill before they prune or skip, so that a strict
     /// write always finds `STRICT_HEADROOM_PAGES` below the ceiling.
-    pub(crate) fn cache_budget_pages(&self) -> i64 {
+    pub fn cache_budget_pages(&self) -> i64 {
         self.max_page_count - STRICT_HEADROOM_PAGES
     }
 
     #[cfg(test)]
-    pub(crate) fn open_for_test(data_dir: &Path, max_page_count: i64) -> Self {
+    pub fn open_for_test(data_dir: &Path, max_page_count: i64) -> Self {
         Self::open_with_ceiling(data_dir, max_page_count).expect("state db")
     }
 
     /// The strict connection, `synchronous = FULL`.
-    pub(crate) fn strict(&self) -> MutexGuard<'_, Connection> {
+    pub fn strict(&self) -> MutexGuard<'_, Connection> {
         self.strict.lock()
     }
 }
@@ -395,10 +395,7 @@ pub fn clear_inactive(state: &StateDb, owners: ActiveOwners) -> Result<(), State
 
 /// Loads persisted Tailscale node identity bytes for `name`, or `Ok(None)` if absent.
 #[allow(dead_code)]
-pub(crate) fn load_tailscale_identity(
-    db: &StateDb,
-    name: &str,
-) -> Result<Option<Vec<u8>>, StateError> {
+pub fn load_tailscale_identity(db: &StateDb, name: &str) -> Result<Option<Vec<u8>>, StateError> {
     db.strict()
         .query_row(
             "SELECT record FROM tailscale_state WHERE name = ?1",
@@ -411,11 +408,7 @@ pub(crate) fn load_tailscale_identity(
 
 /// Persists serialized Tailscale node identity bytes for `name` using the strict db connection.
 #[allow(dead_code)]
-pub(crate) fn save_tailscale_identity(
-    db: &StateDb,
-    name: &str,
-    payload: &[u8],
-) -> Result<(), StateError> {
+pub fn save_tailscale_identity(db: &StateDb, name: &str, payload: &[u8]) -> Result<(), StateError> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -555,7 +548,7 @@ pub fn inspect_tailscale_state(
 
 /// Returns up to `VACUUM_PAGES` free pages to the filesystem. The pragma
 /// frees pages as it is stepped, so it is stepped to the end.
-pub(crate) fn incremental_vacuum(connection: &Connection) -> rusqlite::Result<()> {
+pub fn incremental_vacuum(connection: &Connection) -> rusqlite::Result<()> {
     let mut statement =
         connection.prepare(&format!("PRAGMA incremental_vacuum({VACUUM_PAGES})"))?;
     let mut rows = statement.query([])?;
@@ -564,7 +557,7 @@ pub(crate) fn incremental_vacuum(connection: &Connection) -> rusqlite::Result<()
 }
 
 /// Pages in use: the file's pages minus its free list.
-pub(crate) fn used_pages(connection: &Connection) -> rusqlite::Result<i64> {
+pub fn used_pages(connection: &Connection) -> rusqlite::Result<i64> {
     connection.query_row(
         "SELECT (SELECT page_count FROM pragma_page_count()) - (SELECT freelist_count FROM pragma_freelist_count())",
         [],
@@ -642,7 +635,7 @@ pub fn reset_corrupt(data_dir: &Path) -> Result<Option<StateDb>, StateError> {
 /// Only `application_id` and `user_version` are checked, so it can read a file
 /// that fails `quick_check`.
 #[cfg(feature = "native-api")]
-pub(crate) fn open_read_only(data_dir: &Path) -> Result<(File, Connection), StateError> {
+pub fn open_read_only(data_dir: &Path) -> Result<(File, Connection), StateError> {
     let directory = state_directory(data_dir, false, private)?;
     let file = existing(&directory)?;
     private(&file, Target::Database)?;
@@ -888,7 +881,7 @@ fn run_pragma(connection: &Connection, statement: &str) -> Result<(), StateError
         .map_err(sql)
 }
 
-pub(crate) fn pragma(connection: &Connection, name: &str) -> Result<i64, StateError> {
+pub fn pragma(connection: &Connection, name: &str) -> Result<i64, StateError> {
     connection
         .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
         .map_err(sql)
@@ -951,7 +944,7 @@ fn check_private(file: &File, target: Target) -> Result<Option<(Rule, u32)>, Sta
     Ok(Some((rule, mode)))
 }
 
-pub(crate) fn effective_uid() -> u32 {
+pub fn effective_uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
@@ -967,7 +960,7 @@ fn path_error(target: Target, error: Errno) -> StateError {
 /// Renames `from` to `to` within `directory`, failing with `EEXIST` rather
 /// than replacing `to`. A raw `renameat2` syscall: nix wraps it only for glibc,
 /// and releases also target musl.
-pub(crate) fn rename_noreplace<P1, P2>(directory: &File, from: &P1, to: &P2) -> nix::Result<()>
+pub fn rename_noreplace<P1, P2>(directory: &File, from: &P1, to: &P2) -> nix::Result<()>
 where
     P1: ?Sized + nix::NixPath,
     P2: ?Sized + nix::NixPath,
@@ -991,12 +984,12 @@ where
     Errno::result(result).map(drop)
 }
 
-pub(crate) fn log_sql(error: &rusqlite::Error) {
+pub fn log_sql(error: &rusqlite::Error) {
     let code = error.sqlite_error().map(|error| error.extended_code);
     tracing::debug!(sqlite_code = ?code, "state database operation failed");
 }
 
-pub(crate) fn sql(error: rusqlite::Error) -> StateError {
+pub fn sql(error: rusqlite::Error) -> StateError {
     log_sql(&error);
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) => {

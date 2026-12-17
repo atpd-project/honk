@@ -15,25 +15,25 @@ use tokio::sync::{mpsc, oneshot};
 use crate::control::{ControlCommand, ReloadOutcome, ReloadReply};
 use crate::subscription::SubscriptionSupervisorHandle;
 
-pub(crate) struct ActivationRequest {
-    pub(crate) candidate: Config,
-    pub(crate) diagnostics: Vec<DetailedDiagnostic>,
+pub struct ActivationRequest {
+    pub candidate: Config,
+    pub diagnostics: Vec<DetailedDiagnostic>,
     #[cfg(feature = "native-api")]
-    pub(crate) sources: Option<SourceUpdate>,
+    pub sources: Option<SourceUpdate>,
     #[cfg(feature = "native-api")]
-    pub(crate) expected_group_revision: Option<String>,
+    pub expected_group_revision: Option<String>,
     #[cfg(feature = "native-api")]
-    pub(crate) deferred_provider: Option<uuid::Uuid>,
+    pub deferred_provider: Option<uuid::Uuid>,
 }
 
-pub(crate) struct PendingActivation {
+pub struct PendingActivation {
     reply: oneshot::Receiver<ReloadReply>,
     #[cfg(feature = "native-api")]
     deferred_provider: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ActivationFailure {
+pub enum ActivationFailure {
     EngineUnavailable,
     Unconfirmed,
     Rejected,
@@ -41,16 +41,16 @@ pub(crate) enum ActivationFailure {
     Reconciliation(Option<u64>),
 }
 
-pub(crate) type ActivationCompletion = Result<ReloadOutcome, ActivationFailure>;
+pub type ActivationCompletion = Result<ReloadOutcome, ActivationFailure>;
 
-pub(crate) struct Activation {
+pub struct Activation {
     commands: mpsc::Sender<ControlCommand>,
     subscriptions: SubscriptionSupervisorHandle,
     request_id: u64,
 }
 
 impl Activation {
-    pub(crate) fn new(
+    pub fn new(
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
     ) -> Self {
@@ -61,7 +61,7 @@ impl Activation {
         }
     }
 
-    pub(crate) async fn dispatch(
+    pub async fn dispatch(
         &mut self,
         request: ActivationRequest,
     ) -> Result<PendingActivation, ActivationFailure> {
@@ -87,7 +87,7 @@ impl Activation {
         })
     }
 
-    pub(crate) async fn complete(&self, pending: PendingActivation) -> ActivationCompletion {
+    pub async fn complete(&self, pending: PendingActivation) -> ActivationCompletion {
         let reply = pending
             .reply
             .await
@@ -120,11 +120,11 @@ impl Activation {
         }
     }
 
-    pub(crate) async fn activate(&mut self, request: ActivationRequest) -> ActivationCompletion {
+    pub async fn activate(&mut self, request: ActivationRequest) -> ActivationCompletion {
         let pending = self.dispatch(request).await?;
         self.complete(pending).await
     }
 }
 
 #[cfg(feature = "native-api")]
-pub(crate) use crate::digest::{digest, encode_digest};
+pub use crate::digest::{digest, encode_digest};

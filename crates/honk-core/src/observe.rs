@@ -121,7 +121,7 @@ impl Observation {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(config: &Config) -> Arc<Self> {
+    pub fn for_test(config: &Config) -> Arc<Self> {
         let instance_id = uuid::Uuid::new_v4().to_string();
         let events: Arc<dyn Events> = Arc::new(TestEvents::new(instance_id.clone()));
         let flows = Arc::new(FlowStore::new(instance_id.clone(), Arc::clone(&events)));
@@ -144,7 +144,7 @@ impl Observation {
     }
 }
 
-pub(crate) fn timestamp(time: SystemTime) -> String {
+pub fn timestamp(time: SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
@@ -156,16 +156,16 @@ macro_rules! scope_pin {
         let $future = std::pin::pin!($future);
     };
 }
-pub(crate) use scope_pin;
+pub use scope_pin;
 
 #[cfg(test)]
-pub(crate) struct TestOwner {
+pub struct TestOwner {
     flows: Arc<FlowStore>,
 }
 
 #[cfg(test)]
 impl TestOwner {
-    pub(crate) fn for_observation(obs: &Observation) -> Arc<dyn Owner> {
+    pub fn for_observation(obs: &Observation) -> Arc<dyn Owner> {
         Arc::new(Self {
             flows: Arc::clone(&obs.flows),
         })
@@ -187,17 +187,17 @@ impl Owner for TestOwner {
 
 #[cfg(test)]
 #[derive(Default)]
-pub(crate) struct TestEvents {
+pub struct TestEvents {
     kinds: parking_lot::Mutex<Vec<&'static str>>,
 }
 
 #[cfg(test)]
 impl TestEvents {
-    pub(crate) fn new(_instance_id: String) -> Self {
+    pub fn new(_instance_id: String) -> Self {
         Self::default()
     }
 
-    pub(crate) fn buffered_kinds(&self) -> Vec<&'static str> {
+    pub fn buffered_kinds(&self) -> Vec<&'static str> {
         self.kinds.lock().clone()
     }
 }

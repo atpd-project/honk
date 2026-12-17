@@ -40,14 +40,14 @@ async fn native_tcp_success_keeps_decision_path_after_selector_change() -> anyho
         let rule_id = format!("{}:0:fallback", before["instance_id"].as_str().unwrap());
         assert_eq!(before["rule_id"], rule_id);
         assert_eq!(before["rule_source"], "recomputed");
-        let flows: Value = fixture
-            .http
-            .get(format!("{}/flows", fixture.api))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let flows = fixture
+            .obs
+            .flows
+            .page(
+                crate::observe::flows::Filters::new("all".into(), "all".into(), None, false, 100),
+                None,
+            )
+            .unwrap();
         let summary = flows["flows"]
             .as_array()
             .unwrap()
@@ -172,16 +172,23 @@ async fn native_tcp_success_keeps_decision_path_after_selector_change() -> anyho
         let after = fixture.flow("active").await?;
         assert_eq!(leaf_attempts(&after), attempts);
         assert_eq!(after["chain"], before["chain"]);
-        let connections: Value = fixture
-            .http
-            .get(format!("{}/connections", fixture.api))
-            .send()
-            .await?
-            .json()
-            .await?;
-        assert_eq!(connections["tcp"][0]["flow_id"], before["id"]);
-        assert_eq!(connections["tcp"][0]["rule_id"], rule_id);
-        assert_eq!(connections["tcp"][0]["rule_source"], "recomputed");
+        let mut flow_id = None;
+        fixture.handle.connection_tracker.visit(|entry, _| {
+            if entry.network == "tcp" {
+                flow_id = entry.native_flow_id.clone();
+            }
+        });
+        assert_eq!(flow_id.as_deref(), before["id"].as_str());
+        let evidence = fixture
+            .obs
+            .flows
+            .connection_evidence(before["id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(evidence.rule_id.as_deref(), Some(rule_id.as_str()));
+        assert_eq!(
+            evidence.rule_source,
+            crate::observe::vocab::RuleSource::Recomputed
+        );
         fixture.client.shutdown().await?;
         upstream.shutdown().await?;
         (&mut fixture.task).await??;

@@ -8,7 +8,7 @@ use honk_config::Config;
 /// e.g. `2026-09-12T02:30:15.123456+10:00`. The default timer prints UTC,
 /// which does not line up with a router's syslog or an operator's clock.
 /// chrono reads the zone itself, so this stays sound after threads exist.
-pub(crate) struct LocalTime;
+pub struct LocalTime;
 
 impl tracing_subscriber::fmt::time::FormatTime for LocalTime {
     fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
@@ -43,7 +43,7 @@ macro_rules! warn_on_entry {
         }
     };
 }
-pub(crate) use warn_on_entry;
+pub use warn_on_entry;
 
 /// [`warn_on_entry!`] for a failure that repeats per query with no episode
 /// boundary: WARN at most once per 10 s per call site, DEBUG in between.
@@ -54,10 +54,10 @@ macro_rules! warn_throttled {
         $crate::logging::warn_on_entry!($crate::logging::warn_due(&LAST), $($arg)+)
     }};
 }
-pub(crate) use warn_throttled;
+pub use warn_throttled;
 
 /// Monotonic clock: a wall-clock step must not mute the alarm.
-pub(crate) fn warn_due(last: &parking_lot::Mutex<Option<std::time::Instant>>) -> bool {
+pub fn warn_due(last: &parking_lot::Mutex<Option<std::time::Instant>>) -> bool {
     let mut last = last.lock();
     let due = last.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(10));
     if due {
@@ -68,13 +68,13 @@ pub(crate) fn warn_due(last: &parking_lot::Mutex<Option<std::time::Instant>>) ->
 
 /// Colour belongs on a terminal only: a service manager (procd, syslog) stores
 /// the escape codes verbatim. A non-empty `NO_COLOR` turns it off everywhere.
-pub(crate) fn console_ansi(is_terminal: bool, no_color: Option<&std::ffi::OsStr>) -> bool {
+pub fn console_ansi(is_terminal: bool, no_color: Option<&std::ffi::OsStr>) -> bool {
     is_terminal && no_color.is_none_or(|value| value.is_empty())
 }
 
 /// The console layer, with or without the local timestamp. The file layer
 /// always stamps: a file has no journal in front of it.
-pub(crate) fn console_log_layer<S, W, F>(
+pub fn console_log_layer<S, W, F>(
     disable_timestamp: bool,
     ansi: bool,
     writer: W,
@@ -105,7 +105,7 @@ where
     }
 }
 
-pub(crate) fn resolved_log_file_path(
+pub fn resolved_log_file_path(
     config: &Config,
     cli_override: Option<&std::path::Path>,
 ) -> Option<PathBuf> {
@@ -117,7 +117,7 @@ pub(crate) fn resolved_log_file_path(
         })
 }
 
-pub(crate) fn open_log_file(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
+pub fn open_log_file(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     if let Some(parent) = path.parent() {
@@ -142,10 +142,10 @@ pub(crate) fn open_log_file(path: &std::path::Path) -> anyhow::Result<std::fs::F
 
 /// The log file rotates at this size: it becomes `<name>.1`, replacing an
 /// older copy, so the file and its copy together stay under twice the limit.
-pub(crate) const LOG_FILE_LIMIT: u64 = 10 * 1024 * 1024;
+pub const LOG_FILE_LIMIT: u64 = 10 * 1024 * 1024;
 
 /// The tracing writer for `global.log_file`, rotating at `limit`.
-pub(crate) struct RotatingLogFile {
+pub struct RotatingLogFile {
     path: std::path::PathBuf,
     file: std::fs::File,
     size: u64,
@@ -156,11 +156,11 @@ pub(crate) struct RotatingLogFile {
     /// Whether the one warning about dropped lines was printed.
     dropping: bool,
     #[cfg(test)]
-    pub(crate) fail_reopen: bool,
+    pub fail_reopen: bool,
 }
 
 impl RotatingLogFile {
-    pub(crate) fn open(path: &std::path::Path, limit: u64) -> anyhow::Result<Self> {
+    pub fn open(path: &std::path::Path, limit: u64) -> anyhow::Result<Self> {
         let file = open_log_file(path)?;
         let size = file.metadata()?.len();
         Ok(Self {

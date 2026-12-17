@@ -13,14 +13,14 @@ use std::time::Duration;
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
-pub(crate) const STATE_DIR: &str = "state";
-pub(crate) const DB_FILE: &str = "honk.db";
-pub(crate) const APPLICATION_ID: i64 = 0x686f_6e6b;
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub const STATE_DIR: &str = "state";
+pub const DB_FILE: &str = "honk.db";
+pub const APPLICATION_ID: i64 = 0x686f_6e6b;
+pub const SCHEMA_VERSION: i64 = 5;
 const PAGE_SIZE: i64 = 4096;
 const MAX_PAGE_COUNT: i64 = 28672;
 const STRICT_HEADROOM_PAGES: i64 = 6144;
-pub(crate) const VACUUM_PAGES: i64 = 256;
+pub const VACUUM_PAGES: i64 = 256;
 const CACHE_KIB: i64 = 256;
 const BUSY_TIMEOUT: Duration = Duration::from_millis(2000);
 
@@ -69,7 +69,7 @@ pub enum StateError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
+pub enum Class {
     Strict,
     Cache,
 }
@@ -102,23 +102,23 @@ impl StateDb {
         })
     }
 
-    pub(crate) fn connect(&self, class: Class) -> Result<Connection, StateError> {
+    pub fn connect(&self, class: Class) -> Result<Connection, StateError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&self.path, flags).map_err(sql)?;
         configure(&conn, class, self.max_page_count)?;
         Ok(conn)
     }
 
-    pub(crate) fn cache_budget_pages(&self) -> i64 {
+    pub fn cache_budget_pages(&self) -> i64 {
         self.max_page_count - STRICT_HEADROOM_PAGES
     }
 
-    pub(crate) fn strict(&self) -> MutexGuard<'_, Connection> {
+    pub fn strict(&self) -> MutexGuard<'_, Connection> {
         self.strict.lock()
     }
 
     #[cfg(test)]
-    pub(crate) fn open_for_test(data_dir: &Path, max_page_count: i64) -> Self {
+    pub fn open_for_test(data_dir: &Path, max_page_count: i64) -> Self {
         Self::open_with_ceiling(data_dir, max_page_count).expect("state db")
     }
 }
@@ -162,7 +162,7 @@ fn init_schema(conn: &Connection) -> Result<(), StateError> {
     .map_err(sql)
 }
 
-pub(crate) fn incremental_vacuum(connection: &Connection) -> rusqlite::Result<()> {
+pub fn incremental_vacuum(connection: &Connection) -> rusqlite::Result<()> {
     let mut statement =
         connection.prepare(&format!("PRAGMA incremental_vacuum({VACUUM_PAGES})"))?;
     let mut rows = statement.query([])?;
@@ -170,7 +170,7 @@ pub(crate) fn incremental_vacuum(connection: &Connection) -> rusqlite::Result<()
     Ok(())
 }
 
-pub(crate) fn used_pages(connection: &Connection) -> rusqlite::Result<i64> {
+pub fn used_pages(connection: &Connection) -> rusqlite::Result<i64> {
     connection.query_row(
         "SELECT (SELECT page_count FROM pragma_page_count()) - (SELECT freelist_count FROM pragma_freelist_count())",
         [],
@@ -179,10 +179,7 @@ pub(crate) fn used_pages(connection: &Connection) -> rusqlite::Result<i64> {
 }
 
 #[allow(dead_code)]
-pub(crate) fn load_tailscale_identity(
-    db: &StateDb,
-    name: &str,
-) -> Result<Option<Vec<u8>>, StateError> {
+pub fn load_tailscale_identity(db: &StateDb, name: &str) -> Result<Option<Vec<u8>>, StateError> {
     db.strict()
         .query_row(
             "SELECT record FROM tailscale_state WHERE name = ?1",
@@ -194,11 +191,7 @@ pub(crate) fn load_tailscale_identity(
 }
 
 #[allow(dead_code)]
-pub(crate) fn save_tailscale_identity(
-    db: &StateDb,
-    name: &str,
-    payload: &[u8],
-) -> Result<(), StateError> {
+pub fn save_tailscale_identity(db: &StateDb, name: &str, payload: &[u8]) -> Result<(), StateError> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

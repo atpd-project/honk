@@ -55,7 +55,7 @@ fn open_state_db_inner(
 }
 
 #[cfg(test)]
-pub(crate) fn open_state_db(
+pub fn open_state_db(
     db_store: bool,
     config: &Config,
     data_dir: &std::path::Path,
@@ -65,10 +65,10 @@ pub(crate) fn open_state_db(
     open_state_db_inner(strict, needed, data_dir, degradations)
 }
 
-pub(crate) type StateDbOpenTask =
+pub type StateDbOpenTask =
     std::thread::JoinHandle<anyhow::Result<(Option<Arc<state::StateDb>>, bool)>>;
 
-pub(crate) fn spawn_open_state_db(
+pub fn spawn_open_state_db(
     db_store: bool,
     config: &Config,
     data_dir: PathBuf,
@@ -90,7 +90,7 @@ pub(crate) fn spawn_open_state_db(
 
 /// Moves a corrupt, non-strict state db aside; any failure, including another
 /// process still holding the db, leaves honk running without persistence.
-pub(crate) fn reset_non_strict(
+pub fn reset_non_strict(
     data_dir: &std::path::Path,
     degradations: &degradations::Degradations,
 ) -> Option<Arc<state::StateDb>> {
@@ -143,19 +143,19 @@ fn persistence_lost(
 }
 
 /// The state db and subscription store for this run.
-pub(crate) struct ClaimedState {
-    pub(crate) state_db: Option<Arc<state::StateDb>>,
-    pub(crate) subscriptions: Option<subscription::SubscriptionStore>,
+pub struct ClaimedState {
+    pub state_db: Option<Arc<state::StateDb>>,
+    pub subscriptions: Option<subscription::SubscriptionStore>,
 }
 
-pub(crate) struct DeferredClaimSpec {
+pub struct DeferredClaimSpec {
     owners: state::ActiveOwners,
     store_subscribe: bool,
     subscriptions: Vec<honk_config::subscription::Subscription>,
 }
 
 impl DeferredClaimSpec {
-    pub(crate) fn from_config(config: &Config) -> Self {
+    pub fn from_config(config: &Config) -> Self {
         let experimental = &config.experimental;
         Self {
             owners: state::ActiveOwners {
@@ -171,7 +171,7 @@ impl DeferredClaimSpec {
 }
 
 /// Whether the Clash API owns the persisted mode and GLOBAL rows.
-pub(crate) fn clash_owner_active(config: &Config) -> bool {
+pub fn clash_owner_active(config: &Config) -> bool {
     let experimental = &config.experimental;
     experimental.cache_file.stores_mode()
         && cfg!(feature = "clash-api")
@@ -183,7 +183,7 @@ pub(crate) fn clash_owner_active(config: &Config) -> bool {
 /// reset of a corrupt non-strict db, clearing disabled owners' tables, and the
 /// legacy `.sub` import and removal. The previous instance has exited, so a
 /// legacy body it wrote last is copied before its store is removed.
-pub(crate) fn claim_state(
+pub fn claim_state(
     state_db: Option<Arc<state::StateDb>>,
     reset: bool,
     config: &Config,
@@ -195,7 +195,7 @@ pub(crate) fn claim_state(
     claim_state_with_spec(state_db, reset, &spec, data_dir, legacy_roots, degradations)
 }
 
-pub(crate) fn claim_state_with_spec(
+pub fn claim_state_with_spec(
     state_db: Option<Arc<state::StateDb>>,
     reset: bool,
     spec: &DeferredClaimSpec,

@@ -25,7 +25,7 @@ pub mod packet_sniffer;
 mod preconnect;
 mod probers;
 pub mod quic;
-pub(crate) mod reload;
+pub mod reload;
 #[cfg(test)]
 mod reload_tests;
 mod resource_budget;
@@ -98,9 +98,9 @@ pub use commands::{ControlCommand, ReloadOutcome, ReloadReply};
 use connection::*;
 use probers::*;
 #[cfg(feature = "native-api")]
-pub(crate) use reload::restart_required_fields;
+pub use reload::restart_required_fields;
 use reload::*;
-pub(crate) use reload::{LogFiles, StartupDowngrades};
+pub use reload::{LogFiles, StartupDowngrades};
 pub(crate) use resource_budget::{MAX_EFFECTIVE_NOFILE, ResourceBudget};
 use sockets::*;
 #[cfg(all(test, feature = "native-api"))]
@@ -367,10 +367,10 @@ impl ControlPlane {
         self.config.clone()
     }
     #[cfg(feature = "native-api")]
-    pub(crate) fn log_files(&self) -> LogFiles {
+    pub fn log_files(&self) -> LogFiles {
         self.log_files.clone()
     }
-    pub(crate) fn startup_downgrades(&self) -> StartupDowngrades {
+    pub fn startup_downgrades(&self) -> StartupDowngrades {
         self.startup_downgrades.clone()
     }
 

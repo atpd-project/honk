@@ -737,12 +737,12 @@ impl DnsRouter {
         )
     }
 
-    pub(crate) fn geo_requirements(dns_config: &DnsConfig) -> GeoRequirements {
+    pub fn geo_requirements(dns_config: &DnsConfig) -> GeoRequirements {
         let request = dns_config.routing.effective_request();
         requirements(&request, &dns_config.routing.response)
     }
 
-    pub(crate) fn new_with_geo_sources(
+    pub fn new_with_geo_sources(
         dns_config: &DnsConfig,
         modes: &[String],
         geo_sources: &GeoSourceSet,
@@ -756,7 +756,7 @@ impl DnsRouter {
     }
 
     /// Builds with matchers shared with the traffic router of the same build.
-    pub(crate) fn new_sharing(
+    pub fn new_sharing(
         dns_config: &DnsConfig,
         modes: &[String],
         geo_sources: &GeoSourceSet,
@@ -807,7 +807,7 @@ impl DnsRouter {
 
     /// Select a request route for a domain that has already been normalized to
     /// ASCII lowercase by the DNS query parser.
-    pub(crate) fn select_request_normalized(
+    pub fn select_request_normalized(
         &self,
         domain: &str,
         qtype: u16,
@@ -818,7 +818,7 @@ impl DnsRouter {
     }
 
     #[cfg_attr(not(feature = "native-api"), allow(clippy::unused_enumerate_index))]
-    pub(crate) fn select_request_with_source(
+    pub fn select_request_with_source(
         &self,
         domain: &str,
         qtype: u16,
@@ -887,7 +887,7 @@ impl DnsRouter {
     /// Select a response route for a domain that has already been normalized
     /// to ASCII lowercase by the DNS query parser.
     #[cfg_attr(not(feature = "native-api"), allow(clippy::unused_enumerate_index))]
-    pub(crate) fn select_response_normalized(
+    pub fn select_response_normalized(
         &self,
         domain: &str,
         qtype: u16,
@@ -973,7 +973,7 @@ impl DnsRouter {
         self.fixed_domain_ttl.get(domain).copied()
     }
 
-    pub(crate) fn upstream_names(&self) -> BTreeSet<String> {
+    pub fn upstream_names(&self) -> BTreeSet<String> {
         let request = self
             .request_rules
             .iter()
@@ -995,20 +995,20 @@ impl DnsRouter {
         self.rule_count
     }
 
-    pub(crate) fn geo_fingerprint(&self) -> [u8; 32] {
+    pub fn geo_fingerprint(&self) -> [u8; 32] {
         self.geo_fingerprint
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn geo_assets(&self) -> &[crate::routing::GeoAssetSnapshot] {
+    pub fn geo_assets(&self) -> &[crate::routing::GeoAssetSnapshot] {
         &self.geo_assets
     }
 
-    pub(crate) fn geo_requirements_snapshot(&self) -> &GeoRequirements {
+    pub fn geo_requirements_snapshot(&self) -> &GeoRequirements {
         &self.geo_requirements
     }
     #[cfg(test)]
-    pub(crate) fn geosite_matchers(&self) -> Vec<&std::sync::Arc<crate::routing::GeositeMatcher>> {
+    pub fn geosite_matchers(&self) -> Vec<&std::sync::Arc<crate::routing::GeositeMatcher>> {
         self.request_rules
             .iter()
             .flat_map(|rule| &rule.conditions)
@@ -1022,7 +1022,7 @@ impl DnsRouter {
     }
 
     #[cfg(test)]
-    pub(crate) fn answer_ip_tries(&self) -> Vec<&std::sync::Arc<crate::routing::BinaryLpmTrie>> {
+    pub fn answer_ip_tries(&self) -> Vec<&std::sync::Arc<crate::routing::BinaryLpmTrie>> {
         self.response_rules
             .iter()
             .flat_map(|rule| &rule.conditions)
@@ -1033,7 +1033,7 @@ impl DnsRouter {
             .collect()
     }
 
-    pub(crate) fn select_upstream_normalized(&self, domain: &str) -> &str {
+    pub fn select_upstream_normalized(&self, domain: &str) -> &str {
         let evaluation = Evaluation::request(domain, 1, None, crate::mode::published_mode_id());
         for rule in &self.request_rules {
             if eval_conditions(&rule.conditions, &evaluation) {
@@ -1047,7 +1047,7 @@ impl DnsRouter {
         self.select_upstream_normalized(&domain.to_ascii_lowercase())
     }
 
-    pub(crate) fn has_node_rules(&self) -> bool {
+    pub fn has_node_rules(&self) -> bool {
         self.request_rules.iter().any(|rule| {
             rule.conditions
                 .iter()
@@ -1058,11 +1058,7 @@ impl DnsRouter {
     /// The upstream of the first `subtag()` request rule matching a node's
     /// lowercase server host and subscription tags. Rules without `subtag()`
     /// never claim node hosts: those keep the bootstrap resolver.
-    pub(crate) fn select_node_upstream(
-        &self,
-        domain: &str,
-        subscriptions: &[String],
-    ) -> Option<&str> {
+    pub fn select_node_upstream(&self, domain: &str, subscriptions: &[String]) -> Option<&str> {
         let evaluation =
             Evaluation::node_host(domain, subscriptions, crate::mode::published_mode_id());
         self.request_rules

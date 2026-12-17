@@ -65,15 +65,8 @@ uuid.workspace = true
 # Global jemalloc allocator lives in `crates/honk-box/src/main.rs`; `honk-core`
 # retains these feature names as no-ops for build-script compatibility.
 
-# Independent HTTP APIs; only Clash needs WebSocket support.
-axum = { workspace = true, optional = true }
-tower = { workspace = true, optional = true }
-tower-http = { workspace = true, optional = true }
-subtle = { workspace = true, optional = true }
-hmac = { workspace = true, optional = true }
-serde_path_to_error = { workspace = true, optional = true }
-# The embedded UI keeps only compressed text; clients without gzip or br get it decoded.
-flate2 = { workspace = true, optional = true }
+# HTTP control-plane APIs (`honk-clash-api`, `honk-native-api`, `honk-mcp`) live
+# in dedicated sibling crates above `honk-core`.
 
 [target.'cfg(unix)'.dependencies]
 aes-gcm.workspace = true
@@ -106,9 +99,10 @@ mcp = ["dep:honk-mcp"]
 ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
 clash-api = []
-native-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:hmac", "dep:serde_path_to_error", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
-# Embed pinned doona from HONK_DOONA_DIR and doona lite from its -lite sibling.
-native-ui = ["native-api", "dep:brotli", "dep:flate2"]
+# Enable Native API observation hooks (HTTP server & embedded UI live in `crates/honk-native-api`)
+native-api = ["honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
+# Compatibility alias; embedded Doona UI lives in `crates/honk-native-api` (`honk-native-api/native-ui`).
+native-ui = ["native-api"]
 # Compatibility no-op; global allocator lives in `crates/honk-box`.
 jemalloc = []
 # Compatibility no-op; global allocator lives in `crates/honk-box`.
@@ -125,11 +119,6 @@ reload-bench-counters = ["reload-bench"]
 # Expose narrow ControlPlane test hooks for sibling integration tests (no global allocator).
 test-support = []
 
-[build-dependencies]
-anyhow.workspace = true
-brotli = { workspace = true, optional = true }
-flate2 = { workspace = true, optional = true }
-
 [dev-dependencies]
 honk-router = { workspace = true, features = ["test-support"] }
 # Test utilities
@@ -140,7 +129,6 @@ tempfile.workspace = true
 chrono.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
-axum.workspace = true
 honk-clash-api.workspace = true
 aya-ebpf-bindings.workspace = true
 # Independent Shadowsocks AEAD key schedule in the full-cone fixtures.
@@ -153,12 +141,10 @@ rcgen.workspace = true
 tokio-rustls.workspace = true
 rustls-pemfile.workspace = true
 webpki-roots.workspace = true
-brotli.workspace = true
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 futures-util = "0.3"
 stats_alloc = "0.1.10"
 tikv-jemallocator = "0.7"
-jsonschema = { version = "0.64", default-features = false }
 
 [[bench]]
 name = "dns"

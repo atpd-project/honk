@@ -19,29 +19,29 @@ const MAX_REFRESH_QUEUE: usize = 16;
 
 #[derive(Debug)]
 pub struct SubscriptionMergeReply {
-    pub(crate) outcome: ReloadOutcome,
-    pub(crate) node_count: usize,
-    pub(crate) authorized: Vec<AuthorizedSubscription>,
+    pub outcome: ReloadOutcome,
+    pub node_count: usize,
+    pub authorized: Vec<AuthorizedSubscription>,
     /// The configuration diagnostic code that rejected the publication.
-    pub(crate) rejection: Option<&'static str>,
+    pub rejection: Option<&'static str>,
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct ProviderLoad {
-    pub(crate) updated_at: Option<SystemTime>,
-    pub(crate) userinfo: SubscriptionUserinfo,
-    pub(crate) cached: bool,
-    pub(crate) error: Option<&'static str>,
+pub struct ProviderLoad {
+    pub updated_at: Option<SystemTime>,
+    pub userinfo: SubscriptionUserinfo,
+    pub cached: bool,
+    pub error: Option<&'static str>,
     /// The configuration diagnostic code behind a `publication_rejected` error.
-    pub(crate) rejection: Option<&'static str>,
+    pub rejection: Option<&'static str>,
     /// Classified fetch diagnostics associated with the current load error, when available.
-    pub(crate) fetch: Option<FetchFailure>,
+    pub fetch: Option<FetchFailure>,
 }
 
 /// Why the supervisor refused an explicit provider refresh.
 #[cfg(feature = "native-api")]
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum RefreshRefusal {
+pub enum RefreshRefusal {
     /// No supervised worker owns the provider.
     NotRefreshable,
     /// A refresh is in flight or the provider's worker spec is changing.
@@ -53,7 +53,7 @@ pub(crate) enum RefreshRefusal {
 /// Receives the lifecycle of one explicit provider refresh, so the supervisor
 /// reports progress without depending on the API that asked for it.
 #[cfg(feature = "native-api")]
-pub(crate) trait RefreshReport: Send + Sync {
+pub trait RefreshReport: Send + Sync {
     fn accept(&self);
     fn running(&self);
     fn reject(self: Box<Self>, refusal: RefreshRefusal);
@@ -74,8 +74,8 @@ type Observations = Arc<parking_lot::RwLock<HashMap<uuid::Uuid, ObservedProvider
 
 #[derive(Clone, Debug)]
 pub struct AuthorizedSubscription {
-    pub(crate) subscription: Subscription,
-    pub(crate) revision: u64,
+    pub subscription: Subscription,
+    pub revision: u64,
 }
 
 fn same_worker_spec(left: &Subscription, right: &Subscription) -> bool {
@@ -94,7 +94,7 @@ pub fn same_subscription_source_spec(left: &Subscription, right: &Subscription) 
         && left.download_detour == right.download_detour
 }
 
-pub(crate) fn same_subscription_worker_set(left: &[Subscription], right: &[Subscription]) -> bool {
+pub fn same_subscription_worker_set(left: &[Subscription], right: &[Subscription]) -> bool {
     // ponytail: subscription lists are tiny; index by UUID if config scale changes.
     left.len() == right.len()
         && left.iter().all(|subscription| {
@@ -105,13 +105,13 @@ pub(crate) fn same_subscription_worker_set(left: &[Subscription], right: &[Subsc
 }
 
 #[derive(Debug)]
-pub(crate) struct SubscriptionAuthorizations {
+pub struct SubscriptionAuthorizations {
     next_revision: u64,
     active: HashMap<uuid::Uuid, u64>,
 }
 
 impl SubscriptionAuthorizations {
-    pub(crate) fn new(subscriptions: &[Subscription]) -> anyhow::Result<Self> {
+    pub fn new(subscriptions: &[Subscription]) -> anyhow::Result<Self> {
         validate_subscription_ids(subscriptions)?;
         let mut authorizations = Self {
             next_revision: 0,
@@ -121,7 +121,7 @@ impl SubscriptionAuthorizations {
         Ok(authorizations)
     }
 
-    pub(crate) fn publish(&mut self, current: &[Subscription], next: &[Subscription]) {
+    pub fn publish(&mut self, current: &[Subscription], next: &[Subscription]) {
         let mut active = HashMap::new();
         for subscription in next.iter().filter(|subscription| subscription.enabled) {
             let unchanged = current
@@ -144,16 +144,16 @@ impl SubscriptionAuthorizations {
         self.active = active;
     }
 
-    pub(crate) fn authorizes(&self, subscription_id: uuid::Uuid, revision: u64) -> bool {
+    pub fn authorizes(&self, subscription_id: uuid::Uuid, revision: u64) -> bool {
         self.active.get(&subscription_id) == Some(&revision)
     }
 
     #[cfg(test)]
-    pub(crate) fn revision(&self, subscription_id: uuid::Uuid) -> Option<u64> {
+    pub fn revision(&self, subscription_id: uuid::Uuid) -> Option<u64> {
         self.active.get(&subscription_id).copied()
     }
 
-    pub(crate) fn committed(&self, subscriptions: &[Subscription]) -> Vec<AuthorizedSubscription> {
+    pub fn committed(&self, subscriptions: &[Subscription]) -> Vec<AuthorizedSubscription> {
         subscriptions
             .iter()
             .filter(|subscription| subscription.enabled)
@@ -165,7 +165,7 @@ impl SubscriptionAuthorizations {
     }
 }
 
-pub(crate) fn validate_subscription_ids(subscriptions: &[Subscription]) -> anyhow::Result<()> {
+pub fn validate_subscription_ids(subscriptions: &[Subscription]) -> anyhow::Result<()> {
     let mut ids = HashSet::with_capacity(subscriptions.len());
     for subscription in subscriptions {
         anyhow::ensure!(
@@ -185,7 +185,7 @@ pub(crate) fn validate_subscription_ids(subscriptions: &[Subscription]) -> anyho
 /// Drops the nodes whose IDs another provider already published, so an
 /// endpoint served by two providers stays with the first one instead of
 /// rejecting the whole publication of the second.
-pub(crate) fn drop_nodes_published_elsewhere(
+pub fn drop_nodes_published_elsewhere(
     published: &[Node],
     subscriptions: &[Subscription],
     provider: uuid::Uuid,
@@ -819,17 +819,17 @@ pub struct SubscriptionSupervisorHandle {
 
 impl SubscriptionSupervisorHandle {
     #[cfg(feature = "native-api")]
-    pub(crate) fn running(&self) -> bool {
+    pub fn running(&self) -> bool {
         !self.command_tx.is_closed()
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn caches(&self) -> bool {
+    pub fn caches(&self) -> bool {
         self.caches
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn observation(&self, subscription: &Subscription) -> ProviderLoad {
+    pub fn observation(&self, subscription: &Subscription) -> ProviderLoad {
         self.observations
             .read()
             .get(&subscription.id)
@@ -839,7 +839,7 @@ impl SubscriptionSupervisorHandle {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn refresh(
+    pub fn refresh(
         &self,
         subscription: Subscription,
         operation: Box<dyn RefreshReport>,
@@ -856,10 +856,7 @@ impl SubscriptionSupervisorHandle {
         Ok(())
     }
 
-    pub(crate) async fn reconcile(
-        &self,
-        authorized: Vec<AuthorizedSubscription>,
-    ) -> anyhow::Result<()> {
+    pub async fn reconcile(&self, authorized: Vec<AuthorizedSubscription>) -> anyhow::Result<()> {
         let (done, wait) = oneshot::channel();
         self.command_tx
             .send(SupervisorCommand::Reconcile { authorized, done })
@@ -870,7 +867,7 @@ impl SubscriptionSupervisorHandle {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) async fn reconcile_managed(
+    pub async fn reconcile_managed(
         &self,
         authorized: Vec<AuthorizedSubscription>,
         deferred: uuid::Uuid,
@@ -889,7 +886,7 @@ impl SubscriptionSupervisorHandle {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) async fn deferred_subscriptions(&self) -> anyhow::Result<Vec<Subscription>> {
+    pub async fn deferred_subscriptions(&self) -> anyhow::Result<Vec<Subscription>> {
         let (done, wait) = oneshot::channel();
         self.command_tx
             .send(SupervisorCommand::DeferredSubscriptions { done })
@@ -900,7 +897,7 @@ impl SubscriptionSupervisorHandle {
     }
 }
 
-pub(crate) struct SubscriptionSupervisor {
+pub struct SubscriptionSupervisor {
     prepared: Option<SupervisorState>,
     startup_diagnostics: Option<DiagnosticBuckets>,
     #[cfg(feature = "native-api")]
@@ -912,7 +909,7 @@ pub(crate) struct SubscriptionSupervisor {
 }
 
 impl SubscriptionSupervisor {
-    pub(crate) async fn prepare(
+    pub async fn prepare(
         config: &mut Config,
         store: Option<SubscriptionStore>,
         static_diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
@@ -945,7 +942,7 @@ impl SubscriptionSupervisor {
     /// Attaches the state database store before [`start`], used when the DB
     /// was opened asynchronously in the background for a config with no initial
     /// subscriptions.
-    pub(crate) fn set_store(&mut self, store: Option<SubscriptionStore>) {
+    pub fn set_store(&mut self, store: Option<SubscriptionStore>) {
         if let Some(state) = self.prepared.as_mut() {
             if let Some(store) = &store {
                 store.set_enabled(
@@ -964,7 +961,7 @@ impl SubscriptionSupervisor {
     }
 
     /// Routed fetches wait for this, so it hands over routing before `start`.
-    pub(crate) fn route_through(&self, routing: crate::download_route::SharedOutbounds) {
+    pub fn route_through(&self, routing: crate::download_route::SharedOutbounds) {
         self.prepared
             .as_ref()
             .expect("subscription supervisor already started")
@@ -972,13 +969,13 @@ impl SubscriptionSupervisor {
             .route_through(routing);
     }
 
-    pub(crate) fn take_startup_diagnostics(&mut self) -> DiagnosticBuckets {
+    pub fn take_startup_diagnostics(&mut self) -> DiagnosticBuckets {
         self.startup_diagnostics
             .take()
             .expect("startup diagnostics already taken")
     }
 
-    pub(crate) fn start(&mut self, merge_tx: mpsc::Sender<ControlCommand>) {
+    pub fn start(&mut self, merge_tx: mpsc::Sender<ControlCommand>) {
         assert!(
             self.task.is_none(),
             "subscription supervisor already started"
@@ -996,7 +993,7 @@ impl SubscriptionSupervisor {
         self.task = Some(tokio::spawn(state.run(commands, merge_tx)));
     }
 
-    pub(crate) fn handle(&self) -> SubscriptionSupervisorHandle {
+    pub fn handle(&self) -> SubscriptionSupervisorHandle {
         SubscriptionSupervisorHandle {
             #[cfg(feature = "native-api")]
             observations: Arc::clone(&self.observations),
@@ -1010,7 +1007,7 @@ impl SubscriptionSupervisor {
         }
     }
 
-    pub(crate) async fn shutdown(mut self) -> anyhow::Result<usize> {
+    pub async fn shutdown(mut self) -> anyhow::Result<usize> {
         let remaining = if let Some(command_tx) = self.command_tx.take() {
             let (done, wait) = oneshot::channel();
             if command_tx

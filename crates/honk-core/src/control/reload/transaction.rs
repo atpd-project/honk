@@ -13,7 +13,7 @@ impl Drop for PreDnsPublicationHookGuard<'_> {
     }
 }
 
-pub(crate) fn rebase_subscription_nodes(
+pub fn rebase_subscription_nodes(
     current: &Config,
     candidate: &mut Config,
 ) -> std::collections::HashSet<uuid::Uuid> {

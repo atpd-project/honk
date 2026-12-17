@@ -25,15 +25,15 @@ mod store;
 mod supervisor;
 
 #[cfg(all(unix, feature = "native-api"))]
-pub(crate) use store::StoredBodies;
+pub use store::StoredBodies;
 #[cfg(unix)]
 pub use store::SubscriptionStore;
 #[cfg(unix)]
-pub(crate) use store::same_subscription_fetch_identity;
+pub use store::same_subscription_fetch_identity;
 #[cfg(unix)]
-pub(crate) use store::{LegacySubscriptionStore, legacy_store_roots, prune_bodies};
+pub use store::{LegacySubscriptionStore, legacy_store_roots, prune_bodies};
 #[cfg(not(unix))]
-pub(crate) fn prune_bodies(
+pub fn prune_bodies(
     _state: &crate::state::StateDb,
     _previous: &mut std::collections::HashSet<String>,
 ) -> rusqlite::Result<()> {
@@ -41,9 +41,9 @@ pub(crate) fn prune_bodies(
 }
 
 #[cfg(all(test, feature = "native-api"))]
-pub(crate) use route::FetchFailure;
+pub use route::FetchFailure;
 #[cfg(unix)]
-pub(crate) use route::{failure_code, failure_stage};
+pub use route::{failure_code, failure_stage};
 #[cfg(unix)]
 pub use supervisor::SubscriptionMergeReply;
 #[cfg(all(unix, feature = "native-api"))]
@@ -51,9 +51,9 @@ pub use supervisor::same_subscription_source_spec;
 #[cfg(unix)]
 pub use supervisor::{AuthorizedSubscription, SubscriptionSupervisorHandle};
 #[cfg(all(unix, feature = "native-api"))]
-pub(crate) use supervisor::{ProviderLoad, RefreshRefusal, RefreshReport};
+pub use supervisor::{ProviderLoad, RefreshRefusal, RefreshReport};
 #[cfg(unix)]
-pub(crate) use supervisor::{
+pub use supervisor::{
     SubscriptionAuthorizations, SubscriptionSupervisor, drop_nodes_published_elsewhere,
     same_subscription_worker_set, validate_subscription_ids,
 };
@@ -394,10 +394,9 @@ fn follow_subscription_redirect(
 }
 
 const SUBSCRIPTION_STORE_DIR: &str = ".sub";
-pub(crate) const DEFAULT_SUBSCRIPTION_USER_AGENT: &str =
-    concat!("honk/", env!("CARGO_PKG_VERSION"));
+pub const DEFAULT_SUBSCRIPTION_USER_AGENT: &str = concat!("honk/", env!("CARGO_PKG_VERSION"));
 
-pub(crate) fn effective_subscription_user_agent(sub: &Subscription) -> &str {
+pub fn effective_subscription_user_agent(sub: &Subscription) -> &str {
     sub.user_agent
         .as_deref()
         .filter(|value| !value.is_empty())
@@ -409,11 +408,11 @@ fn subscription_client() -> anyhow::Result<crate::marked_http::Client> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SubscriptionUserinfo {
-    pub(crate) upload: Option<u64>,
-    pub(crate) download: Option<u64>,
-    pub(crate) total: Option<u64>,
-    pub(crate) expire: Option<u64>,
+pub struct SubscriptionUserinfo {
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+    pub expire: Option<u64>,
 }
 
 fn parse_subscription_userinfo(header: &str) -> SubscriptionUserinfo {
@@ -540,7 +539,7 @@ impl SubscriptionManager {
     }
 
     /// Hands routed fetches the outbounds user traffic uses.
-    pub(crate) fn route_through(&self, routing: route::Routing) {
+    pub fn route_through(&self, routing: route::Routing) {
         let _ = self.routing.set(routing);
     }
 

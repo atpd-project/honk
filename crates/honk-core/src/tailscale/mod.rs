@@ -711,7 +711,7 @@ impl TailscaleManager {
     }
 
     /// Start all instances with an explicit transport factory (used by unit/loopback tests).
-    pub(crate) async fn start_all_with_transport(
+    pub async fn start_all_with_transport(
         config: &Config,
         state: Option<Arc<StateDb>>,
         outbounds: Option<SharedOutbounds>,
@@ -937,7 +937,7 @@ impl TailscaleManager {
 
     /// Snapshot the loaded/generated [`NodeIdentity`] for `name`.
     #[cfg(test)]
-    pub(crate) fn identity(&self, name: &str) -> Option<&NodeIdentity> {
+    pub fn identity(&self, name: &str) -> Option<&NodeIdentity> {
         self.instances.get(name).map(|entry| &entry.identity)
     }
 

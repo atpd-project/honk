@@ -1,7 +1,7 @@
 //! eBPF backend abstraction.
 
 #[cfg(feature = "ebpf")]
-pub(crate) mod interface;
+pub mod interface;
 pub mod map_snapshot;
 pub mod maps;
 pub mod mock;
@@ -851,7 +851,7 @@ pub struct DatapathDiagnosticsObservation {
 
 /// Live `CONN_STATE_MAP` entries from the per-CPU insert and delete gauges and
 /// the userspace delete count, capped at the map's capacity when known.
-pub(crate) fn conn_state_entries(
+pub fn conn_state_entries(
     inserts: u64,
     ebpf_deletes: u64,
     userspace_deletes: u64,
@@ -863,11 +863,7 @@ pub(crate) fn conn_state_entries(
     capacity.map_or(live, |capacity| live.min(u64::from(capacity)))
 }
 
-pub(crate) fn gauge_map_pressure(
-    name: &str,
-    entries: u64,
-    max_entries: u32,
-) -> DatapathMapPressure {
+pub fn gauge_map_pressure(name: &str, entries: u64, max_entries: u32) -> DatapathMapPressure {
     if max_entries == 0 {
         return DatapathMapPressure::Unavailable;
     }

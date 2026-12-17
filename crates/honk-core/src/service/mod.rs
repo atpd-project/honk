@@ -5,9 +5,6 @@
 
 pub use honk_adapter::{Service, ServiceManager, StartStage};
 
-#[cfg(all(unix, feature = "native-api"))]
-pub mod api;
-
 #[cfg(feature = "mcp")]
 pub mod mcp;
 

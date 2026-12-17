@@ -12,12 +12,17 @@ mod closure;
 #[path = "tcp_native_flow_tests/recording.rs"]
 mod recording;
 
+struct NoopServer;
+
+impl NoopServer {
+    async fn shutdown(self) {}
+}
+
 struct Fixture {
     plane: ControlPlane,
     handle: ControlPlaneHandle,
-    server: crate::native_api::NativeServer,
-    http: reqwest::Client,
-    api: String,
+    obs: Arc<crate::observe::Observation>,
+    server: NoopServer,
     listener: tokio::net::TcpListener,
     client: TcpStream,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -78,6 +83,8 @@ impl Fixture {
         config.experimental.native_api.record_flows = recording;
         config.experimental.native_api.allow_anonymous_loopback = true;
         configure(&mut config);
+        let obs = crate::observe::Observation::for_test(&config);
+        obs.flows.set_recording(recording);
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
         let mut plane = ControlPlane::new(
             config,
@@ -87,21 +94,7 @@ impl Fixture {
             DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
             test_dns_forwarder(),
         )?;
-        let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = api_listener.local_addr()?;
-        let state = crate::native_api::NativeState::new(
-            &mut plane,
-            address,
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
-        )
-        .await?;
-        let server = crate::native_api::NativeServer::start(api_listener, Arc::new(state));
-        let http = reqwest::Client::builder().no_proxy().build()?;
-        http.get(format!("http://{address}/api/v1/flows"))
-            .send()
-            .await?
-            .error_for_status()?;
+        plane.attach_observation(Arc::clone(&obs), Arc::new(crate::observe::TestOwner));
         let handle = plane.spawn_handle();
         handle.connection_tracker.disable_api();
         store_active_tcp_flow(&handle, destination, source).await?;
@@ -119,9 +112,8 @@ impl Fixture {
         Ok(Self {
             plane,
             handle,
-            server,
-            http,
-            api: format!("http://{address}/api/v1"),
+            obs,
+            server: NoopServer,
             listener,
             client,
             task,
@@ -143,27 +135,25 @@ impl Fixture {
     async fn flow(&self, state: &str) -> anyhow::Result<Value> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let list: Value = self
-                    .http
-                    .get(format!("{}/flows", self.api))
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
+                let list = self
+                    .obs
+                    .flows
+                    .page(
+                        crate::observe::flows::Filters::new(
+                            "all".into(),
+                            "all".into(),
+                            None,
+                            false,
+                            100,
+                        ),
+                        None,
+                    )
+                    .unwrap();
                 if let Some(row) = list["flows"].as_array().and_then(|rows| rows.first())
                     && row["state"] == state
                 {
                     let id = row["id"].as_str().unwrap();
-                    return self
-                        .http
-                        .get(format!("{}/flows/{id}", self.api))
-                        .send()
-                        .await?
-                        .error_for_status()?
-                        .json::<Value>()
-                        .await
-                        .map_err(anyhow::Error::from);
+                    return Ok(self.obs.flows.get(id).unwrap());
                 }
                 tokio::task::yield_now().await;
             }

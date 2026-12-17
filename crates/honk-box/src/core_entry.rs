@@ -57,15 +57,26 @@ pub fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
 
 async fn async_main(cli: Cli) -> anyhow::Result<()> {
     if cli.command.is_some() {
-        return honk_core::handle_clash_command(&cli).await;
+        #[cfg(feature = "native-api")]
+        let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new();
+        return honk_core::handle_clash_command_with_native(
+            &cli,
+            #[cfg(feature = "native-api")]
+            Some(&bridge),
+        )
+        .await;
     }
 
-    #[cfg(feature = "clash-api")]
-    let result =
-        honk_core::run_with_clash_api(cli, Some(Box::new(honk_clash_api::gateway::from_launch)))
-            .await;
-    #[cfg(not(feature = "clash-api"))]
-    let result = honk_core::run(cli).await;
+    let result = honk_core::run_with_apis(
+        cli,
+        #[cfg(feature = "clash-api")]
+        Some(Box::new(honk_clash_api::gateway::from_launch)),
+        #[cfg(feature = "native-api")]
+        Some(Box::new(
+            honk_native_api::gateway::GatewayNativeApiBridge::new(),
+        )),
+    )
+    .await;
     if let Err(error) = &result {
         tracing::error!("fatal error, shutting down: {error:#}");
     }

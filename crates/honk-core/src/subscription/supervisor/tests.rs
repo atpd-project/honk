@@ -256,18 +256,34 @@ async fn shutdown_waits_for_admitted_merge_acknowledgement() {
 #[cfg(feature = "native-api")]
 #[tokio::test]
 async fn refresh_queue_refusal_wakes_idempotent_waiters_and_shutdown_settles_accepted_jobs() {
-    use crate::native_api::{
-        events::EventHub,
-        operations::{OperationKind, OperationStore},
-        providers::RefreshOperation,
-    };
-    use axum::response::IntoResponse;
+    #[derive(Default)]
+    struct Recorded {
+        accepted: std::sync::atomic::AtomicBool,
+        refusal: parking_lot::Mutex<Option<RefreshRefusal>>,
+        finished: parking_lot::Mutex<Option<Result<(), &'static str>>>,
+    }
+    struct MockReport(Arc<Recorded>);
+    impl RefreshReport for MockReport {
+        fn accept(&self) {
+            self.0
+                .accepted
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        fn running(&self) {}
+        fn reject(self: Box<Self>, refusal: RefreshRefusal) {
+            *self.0.refusal.lock() = Some(refusal);
+        }
+        fn finish(
+            self: Box<Self>,
+            _subscription: &Subscription,
+            _load: ProviderLoad,
+            result: Result<SubscriptionMergeReply, &'static str>,
+        ) {
+            *self.0.finished.lock() = Some(result.map(|_| ()));
+        }
+    }
+
     let mut state = state();
-    let instance = uuid::Uuid::new_v4().to_string();
-    let operations = Arc::new(OperationStore::new(
-        instance.clone(),
-        Arc::new(EventHub::new(instance.clone())),
-    ));
     let mut accepted = Vec::new();
     for index in 0..=MAX_REFRESH_QUEUE {
         let authorized = authorized(
@@ -279,61 +295,25 @@ async fn refresh_queue_refusal_wakes_idempotent_waiters_and_shutdown_settles_acc
             authorized.subscription.id,
             Provider::new(authorized.clone()),
         );
-        let path = format!("/api/v1/providers/{}/refresh", authorized.subscription.id);
-        let reservation = operations
-            .reserve(
-                "control",
-                "POST",
-                &path,
-                Some("key"),
-                b"",
-                OperationKind::ProviderRefresh,
-            )
-            .unwrap();
-        let replay = operations
-            .reserve(
-                "control",
-                "POST",
-                &path,
-                Some("key"),
-                b"",
-                OperationKind::ProviderRefresh,
-            )
-            .unwrap();
+        let record = Arc::new(Recorded::default());
         state.refresh(
             authorized.subscription.clone(),
-            Box::new(RefreshOperation {
-                display_name: authorized.subscription.name.clone(),
-                display_url: authorized.subscription.url.clone(),
-                display_download: None,
-                reservation,
-                operations: Arc::clone(&operations),
-                instance: instance.clone(),
-            }),
+            Box::new(MockReport(Arc::clone(&record))),
         );
         if index == MAX_REFRESH_QUEUE {
-            assert_eq!(
-                replay
-                    .admission()
-                    .await
-                    .unwrap_err()
-                    .into_response()
-                    .status(),
-                axum::http::StatusCode::SERVICE_UNAVAILABLE
-            );
+            assert!(!record.accepted.load(std::sync::atomic::Ordering::Acquire));
+            assert!(matches!(
+                *record.refusal.lock(),
+                Some(RefreshRefusal::QueueFull)
+            ));
         } else {
-            accepted.push(replay.admission().await.unwrap().operation_id);
+            assert!(record.accepted.load(std::sync::atomic::Ordering::Acquire));
+            accepted.push(record);
         }
     }
     state.shutdown().await.unwrap();
-    for id in accepted {
-        let response = operations.get(&id).unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["status"], "failed");
-        assert_eq!(value["error"]["code"], "supervisor_stopped");
+    for record in accepted {
+        assert_eq!(*record.finished.lock(), Some(Err("supervisor_stopped")));
     }
 }
 
@@ -473,11 +453,30 @@ fn shutdown_joins_queued_blocking_persistence() {
 #[cfg(feature = "native-api")]
 #[tokio::test]
 async fn shutdown_cancels_periodic_and_explicit_fetches_without_losing_replay() {
-    use crate::native_api::{
-        events::EventHub,
-        operations::{OperationKind, OperationStore},
-        providers::RefreshOperation,
-    };
+    #[derive(Default)]
+    struct Recorded {
+        accepted: std::sync::atomic::AtomicBool,
+        finished: parking_lot::Mutex<Option<Result<(), &'static str>>>,
+    }
+    struct MockReport(Arc<Recorded>);
+    impl RefreshReport for MockReport {
+        fn accept(&self) {
+            self.0
+                .accepted
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        fn running(&self) {}
+        fn reject(self: Box<Self>, _refusal: RefreshRefusal) {}
+        fn finish(
+            self: Box<Self>,
+            _subscription: &Subscription,
+            _load: ProviderLoad,
+            result: Result<SubscriptionMergeReply, &'static str>,
+        ) {
+            *self.0.finished.lock() = Some(result.map(|_| ()));
+        }
+    }
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut periodic = authorized(
         uuid::Uuid::new_v4(),
@@ -493,37 +492,15 @@ async fn shutdown_cancels_periodic_and_explicit_fetches_without_losing_replay() 
         state.pending.retain(|pending| *pending != id);
         state.flights.remove(&id);
     }
-    let instance = uuid::Uuid::new_v4().to_string();
-    let operations = Arc::new(OperationStore::new(
-        instance.clone(),
-        Arc::new(EventHub::new(instance.clone())),
-    ));
     let mut admitted = Vec::new();
     for subscription in [&explicit, &queued] {
-        let path = format!("/api/v1/providers/{}/refresh", subscription.subscription.id);
-        let reservation = operations
-            .reserve(
-                "control",
-                "POST",
-                &path,
-                Some("keep"),
-                b"",
-                OperationKind::ProviderRefresh,
-            )
-            .unwrap();
-        let id = reservation.id.clone();
+        let record = Arc::new(Recorded::default());
         state.refresh(
             subscription.subscription.clone(),
-            Box::new(RefreshOperation {
-                display_name: subscription.subscription.name.clone(),
-                display_url: subscription.subscription.url.clone(),
-                display_download: None,
-                reservation,
-                operations: Arc::clone(&operations),
-                instance: instance.clone(),
-            }),
+            Box::new(MockReport(Arc::clone(&record))),
         );
-        admitted.push((path, id));
+        assert!(record.accepted.load(std::sync::atomic::Ordering::Acquire));
+        admitted.push(record);
         if subscription.subscription.id == explicit.subscription.id {
             state.start_pending(MAX_ACTIVE_FETCHES);
         }
@@ -548,26 +525,8 @@ async fn shutdown_cancels_periodic_and_explicit_fetches_without_losing_replay() 
             std::io::ErrorKind::UnexpectedEof
         );
     }
-    for (path, id) in admitted {
-        let replay = operations
-            .reserve(
-                "control",
-                "POST",
-                &path,
-                Some("keep"),
-                b"",
-                OperationKind::ProviderRefresh,
-            )
-            .unwrap();
-        assert!(!replay.fresh);
-        assert_eq!(replay.admission().await.unwrap().operation_id, id);
-        let response = operations.get(&id).unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["status"], "failed");
-        assert_eq!(value["error"]["code"], "supervisor_stopped");
+    for record in admitted {
+        assert_eq!(*record.finished.lock(), Some(Err("supervisor_stopped")));
     }
     assert_eq!(state.owned_task_count(), 0);
 }

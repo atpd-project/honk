@@ -456,7 +456,7 @@ mod hosts;
 mod refresh;
 pub(crate) use hosts::{HostsResolution, NodeHostAlias};
 #[cfg(unix)]
-pub(crate) use hosts::{HostsSnapshot, HostsSourceSet};
+pub use hosts::{HostsSnapshot, HostsSourceSet};
 mod message {
     use crate::dns::query::parse_name;
     use std::net::{IpAddr, SocketAddr};

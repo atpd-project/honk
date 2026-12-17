@@ -31,12 +31,12 @@ core = [
     "dep:url",
 ]
 server = ["core", "honk-core/server"]
-ebpf = ["core", "honk-core/ebpf"]
+ebpf = ["core", "honk-core/ebpf", "honk-native-api?/ebpf"]
 rprx = ["core", "honk-core/rprx"]
-clash-api = ["honk-core/clash-api", "dep:honk-clash-api"]
+clash-api = ["honk-core/clash-api", "dep:honk-clash-api", "honk-native-api?/clash-api"]
 native-api = ["honk-core/native-api", "dep:honk-native-api", "honk-clash-api?/native-api"]
-native-ui = ["honk-core/native-ui"]
-tailscale = ["honk-core/tailscale"]
+native-ui = ["native-api", "honk-native-api/native-ui"]
+tailscale = ["honk-core/tailscale", "honk-native-api?/tailscale"]
 mcp = ["honk-core/mcp"]
 dns-syslog = ["core", "honk-core/dns-syslog"]
 

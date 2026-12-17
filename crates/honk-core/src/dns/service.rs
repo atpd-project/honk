@@ -16,7 +16,7 @@ mod name_resolution;
 #[cfg(feature = "native-api")]
 pub(crate) use diagnostic::{DiagnosticError, DiagnosticFailure};
 #[cfg(feature = "native-api")]
-pub(crate) use name_resolution::PinnedNameResolver;
+pub use name_resolution::PinnedNameResolver;
 
 #[derive(Clone)]
 pub struct DnsService {

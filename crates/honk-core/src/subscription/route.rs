@@ -9,10 +9,10 @@ use tokio::time::Instant;
 use crate::download_route::{Detour, Failed, NoUsableNode, Request, Via};
 use crate::marked_http::{self, Reply};
 
-pub(crate) type Routing = crate::download_route::SharedOutbounds;
+pub type Routing = crate::download_route::SharedOutbounds;
 
 /// The subscription is fetched straight from its host, outside routing.
-pub(crate) fn direct(subscription: &Subscription) -> bool {
+pub fn direct(subscription: &Subscription) -> bool {
     matches!(Detour::parse(&subscription.download_detour), Detour::Direct)
 }
 
@@ -22,14 +22,14 @@ pub(crate) fn direct(subscription: &Subscription) -> bool {
 #[error(
     "subscription '{subscription}': its download route '{outbound}' has no usable node yet, so it cannot carry this download; set route: direct for this subscription to fetch it outside routing"
 )]
-pub(crate) struct RouteUnavailable {
+pub struct RouteUnavailable {
     subscription: String,
     outbound: String,
 }
 
 /// Classified download failure with selected-outbound metadata when available.
 #[derive(Debug)]
-pub(crate) struct DownloadFailed {
+pub struct DownloadFailed {
     subscription: String,
     stage: &'static str,
     via: Option<Via>,
@@ -52,11 +52,7 @@ impl DownloadFailed {
 
     /// The server answered with a client or server error, as an expired
     /// subscription token does. Geodata stages the same statuses alike.
-    pub(crate) fn status(
-        subscription: &Subscription,
-        status: http::StatusCode,
-        via: Option<Via>,
-    ) -> Self {
+    pub fn status(subscription: &Subscription, status: http::StatusCode, via: Option<Via>) -> Self {
         Self {
             status: Some(status),
             ..Self::new(
@@ -115,16 +111,16 @@ impl std::error::Error for DownloadFailed {}
 
 /// Where and why a fetch failed, for the provider status.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FetchFailure {
-    pub(crate) stage: &'static str,
-    pub(crate) via: Option<Via>,
+pub struct FetchFailure {
+    pub stage: &'static str,
+    pub via: Option<Via>,
 }
 
 /// The stage a failed fetch stopped at: a download stage, or `parse_failed`
 /// when the body arrived but is not a usable subscription. Content errors are
 /// the only `DetailedConfigError`s a fetch returns. `None` for failures that
 /// name no stage, such as an invalid URL.
-pub(crate) fn failure_stage(error: &anyhow::Error) -> Option<FetchFailure> {
+pub fn failure_stage(error: &anyhow::Error) -> Option<FetchFailure> {
     if let Some(failed) = error.downcast_ref::<DownloadFailed>() {
         return Some(FetchFailure {
             stage: failed.stage,
@@ -140,7 +136,7 @@ pub(crate) fn failure_stage(error: &anyhow::Error) -> Option<FetchFailure> {
 }
 
 /// The provider status code for a failed fetch.
-pub(crate) fn failure_code(error: &anyhow::Error) -> &'static str {
+pub fn failure_code(error: &anyhow::Error) -> &'static str {
     if error.downcast_ref::<RouteUnavailable>().is_some() {
         "route_unavailable"
     } else {

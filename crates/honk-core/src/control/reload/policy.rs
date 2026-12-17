@@ -3,9 +3,9 @@ use super::*;
 /// The log file the process opened at startup and the CLI override, which
 /// takes precedence over any candidate's `global.log_file`.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LogFiles {
-    pub(crate) cli_override: Option<PathBuf>,
-    pub(crate) effective: Option<PathBuf>,
+pub struct LogFiles {
+    pub cli_override: Option<PathBuf>,
+    pub effective: Option<PathBuf>,
 }
 
 /// Settings this process turned off at startup because the host cannot honour
@@ -13,12 +13,12 @@ pub(crate) struct LogFiles {
 /// never apply neither reads as a restart-only change nor reaches the active
 /// configuration.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct StartupDowngrades {
+pub struct StartupDowngrades {
     nfqueue: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StartupDowngrades {
-    pub(crate) fn record_nfqueue_unavailable(&self) {
+    pub fn record_nfqueue_unavailable(&self) {
         self.nfqueue
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -27,7 +27,7 @@ impl StartupDowngrades {
         self.nfqueue.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn apply(&self, config: &mut Config) {
+    pub fn apply(&self, config: &mut Config) {
         if self.nfqueue_unavailable() {
             config.global.nfqueue_enable = false;
         }
@@ -36,9 +36,9 @@ impl StartupDowngrades {
 
 /// A restart-only setting that differs, with a safe message naming it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RestartField {
-    pub(crate) path: &'static str,
-    pub(crate) message: &'static str,
+pub struct RestartField {
+    pub path: &'static str,
+    pub message: &'static str,
 }
 
 macro_rules! field {
@@ -53,7 +53,7 @@ macro_rules! field {
 /// Restart-only settings that differ between the running configuration and a
 /// candidate. Reload rejects such a candidate; the native API refuses it
 /// before writing.
-pub(crate) fn restart_required_fields(
+pub fn restart_required_fields(
     current: &Config,
     candidate: &Config,
     log_files: &LogFiles,
@@ -92,7 +92,7 @@ pub(super) fn restart_required_fields_with_udp_dns(
 
 /// Fields whose current consumers are process-scoped and therefore cannot be
 /// swapped safely by runtime generation publication.
-pub(crate) fn restart_required_changes(
+pub fn restart_required_changes(
     current: &Config,
     candidate: &Config,
     current_log_file: Option<&Path>,

@@ -1,14 +1,17 @@
-#[cfg(test)]
-pub(crate) mod test_support {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    #[cfg(test)]
     #[global_allocator]
     pub(crate) static GLOBAL: &stats_alloc::StatsAlloc<std::alloc::System> =
         &stats_alloc::INSTRUMENTED_SYSTEM;
 
-    #[cfg(feature = "ebpf")]
+    #[cfg(all(test, feature = "ebpf"))]
     pub(crate) mod optmem;
+    #[cfg(test)]
     pub(crate) mod routed_udp;
 
-    pub(crate) fn run_exact_in_child(env: &str, name: &str) -> bool {
+    pub fn run_exact_in_child(env: &str, name: &str) -> bool {
         if std::env::var(env).as_deref() == Ok(name) {
             return false;
         }
@@ -35,12 +38,12 @@ pub(crate) mod test_support {
 
     /// A no-auth SOCKS5 server that relays IPv4 CONNECT requests over real
     /// sockets and records each requested target.
-    pub(crate) struct Socks5Relay {
-        pub(crate) addr: std::net::SocketAddr,
-        pub(crate) requests: std::sync::Arc<parking_lot::Mutex<Vec<std::net::SocketAddr>>>,
+    pub struct Socks5Relay {
+        pub addr: std::net::SocketAddr,
+        pub requests: std::sync::Arc<parking_lot::Mutex<Vec<std::net::SocketAddr>>>,
     }
 
-    pub(crate) async fn socks5_relay() -> Socks5Relay {
+    pub async fn socks5_relay() -> Socks5Relay {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -78,7 +81,7 @@ pub(crate) mod test_support {
     }
 
     /// A chain `via` from a SOCKS5 `front` to a SOCKS5 `land`, then its hops.
-    pub(crate) fn socks5_chain(
+    pub fn socks5_chain(
         front: &Socks5Relay,
         land: &Socks5Relay,
     ) -> [honk_config::node::Node; 3] {
@@ -102,7 +105,7 @@ pub(crate) mod test_support {
     }
 
     /// Minimal RFC 9849 (`0xfe0d`) ECHConfigList accepted by both `honk-config` and BoringSSL.
-    pub(crate) const VALID_ECH_CONFIG_B64: &str =
+    pub const VALID_ECH_CONFIG_B64: &str =
         "AD7+DQA6AQAgACBCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQgAEAAEAAUALZXhhbXBsZS5jb20AAA==";
 }
 
@@ -122,11 +125,12 @@ pub use platform::configure_process_environment;
 use honk_config::Config;
 use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
 use honk_config::error::DetailedConfigError;
-use configuration::load_operator_config;
+pub use configuration::load_operator_config;
 #[cfg(feature = "native-api")]
-pub(crate) use configuration::{admit_operator_config, load_operator_config_captured};
+pub use configuration::{admit_operator_config, load_operator_config_captured};
+pub use logging::console_log_layer;
 use logging::{
-    LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi, console_log_layer,
+    LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi,
     resolved_log_file_path,
 };
 #[cfg(test)]
@@ -493,7 +497,7 @@ pub async fn run_with_clash_api(
         #[cfg(feature = "clash-api")]
         clash_api_factory,
         #[cfg(feature = "native-api")]
-        Some(Box::new(native_api::GatewayNativeApiBridge::new())),
+        None,
     )
     .await
 }

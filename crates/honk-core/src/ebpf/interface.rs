@@ -26,7 +26,7 @@ use crate::netlink::{
     FR_ACT_UNREACHABLE, LinkSnapshot, NlSock, RuleSnapshot,
 };
 
-pub(crate) mod status;
+pub mod status;
 
 const DUMP_ATTEMPTS: usize = 3;
 

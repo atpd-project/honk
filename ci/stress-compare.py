@@ -814,7 +814,8 @@ def write_honk_config(
         target_group = "proxy"
     elif outbound_mode == "snell-v6":
         subscriptions.append({
-            "name": "snell_sub",
+            "tag": "snell_sub",
+            "type": "remote",
             "url": f"http://{TARGET_IP}/{snell_sub_name}",
             "cache": False,
             "download_detour": "direct",
@@ -840,24 +841,28 @@ def write_honk_config(
 
     payload: dict[str, object] = {
         "log": {"level": "info"},
-        "global": {
-            "wan_interface": ["p_wan0"],
-            "lan_interface": ["p_lan0"],
-            "data_dir": str(data_dir),
-            "dial_mode": "ip",
-            "allow_insecure": True,
-            "auto_config_kernel_parameter": True,
-            "nfqueue_enable": True,
-            "udp_warm_node_count": 0,
-            "preconnect_node_count": 0,
-            "tcp_check_url": [f"http://{TARGET_IP}/healthz"],
-            "tcp_check_http_method": "HEAD",
-            "udp_check_dns": [f"{TARGET_IP}:53"],
-            "check_interval_secs": 300,
-            "check_tolerance_ms": 30,
-        },
+        "inbounds": [
+            {
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "wan_interface": ["p_wan0"],
+                "lan_interface": ["p_lan0"],
+                "data_dir": str(data_dir),
+                "dial_mode": "ip",
+                "allow_insecure": True,
+                "auto_config_kernel_parameter": True,
+                "nfqueue_enable": True,
+                "udp_warm_node_count": 0,
+                "preconnect_node_count": 0,
+                "tcp_check_url": [f"http://{TARGET_IP}/healthz"],
+                "tcp_check_http_method": "HEAD",
+                "udp_check_dns": [f"{TARGET_IP}:53"],
+                "check_interval_secs": 300,
+                "check_tolerance_ms": 30,
+            }
+        ],
         "outbounds": outbounds,
-        "subscriptions": subscriptions,
+        "providers": subscriptions,
         "dns": {
             "servers": [
                 {"tag": "bench_dns", "type": "udp", "server": TARGET_IP, "server_port": 53}

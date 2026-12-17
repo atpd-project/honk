@@ -199,7 +199,6 @@ def main() -> int:
         cfg_path = Path(tmpdir) / "config.json"
         log_path = Path(tmpdir) / "honk.log"
         cfg = {
-            "global": {"connect_timeout_ms": 5000},
             "inbounds": [
                 {
                     "tag": "tun-in",

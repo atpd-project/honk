@@ -536,7 +536,6 @@ def main() -> int:
         cfg_path = tmpdir / "config.json"
         log_path = tmpdir / "honk.log"
         cfg = {
-            "global": {"connect_timeout_ms": 5000},
             "outbounds": [
                 {
                     "tag": "socks-echo",

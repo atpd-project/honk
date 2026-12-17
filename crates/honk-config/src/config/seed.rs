@@ -140,12 +140,11 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             }
             seen |= bit;
             match field {
-                Field::Schema
-                | Field::Ntp
-                | Field::Certificate
-                | Field::CertificateProviders
-                | Field::NetworkNamespaces => {
+                Field::Schema | Field::Ntp | Field::Certificate | Field::NetworkNamespaces => {
                     map.next_value::<serde::de::IgnoredAny>()?;
+                }
+                Field::CertificateProviders => {
+                    config.certificate_providers = map.next_value()?;
                 }
                 Field::HttpClients => {
                     config.http_clients = map.next_value()?;
@@ -187,13 +186,14 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Dns => config.dns = map.next_value()?,
                 Field::Services => {
-                    let (api, mcp) = map.next_value_seed(ServicesSeed)?;
+                    let (api, mcp, sys_services) = map.next_value_seed(ServicesSeed)?;
                     if api.is_some() {
                         service_native_api = api;
                     }
                     if mcp.is_some() {
                         service_mcp = mcp;
                     }
+                    config.services.extend(sys_services);
                 }
                 Field::Subscriptions => {
                     let subs: Vec<crate::subscription::Subscription> = map.next_value()?;
@@ -668,6 +668,7 @@ struct ServicesSeed;
 type ParsedServices = (
     Option<crate::experimental::NativeApiConfig>,
     Option<crate::experimental::McpServiceConfig>,
+    Vec<crate::experimental::SystemServiceConfig>,
 );
 
 impl<'de> DeserializeSeed<'de> for ServicesSeed {
@@ -685,20 +686,19 @@ impl<'de> Visitor<'de> for ServicesSeed {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut native_api = None;
         let mut mcp_service = None;
+        let mut system_services = Vec::new();
         while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
             let kind = item
                 .get("type")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase());
-            if let Some(obj) = item.as_object_mut() {
-                obj.remove("type");
-            }
             match kind.as_deref() {
                 Some("api" | "native_api") => {
-                    let explicit_enabled = item.get("enabled").is_some();
                     if let Some(obj) = item.as_object_mut() {
+                        obj.remove("type");
                         obj.remove("tag");
                     }
+                    let explicit_enabled = item.get("enabled").is_some();
                     let mut api = crate::experimental::NativeApiConfig::deserialize(item)
                         .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
                     if !explicit_enabled {
@@ -707,6 +707,9 @@ impl<'de> Visitor<'de> for ServicesSeed {
                     native_api = Some(api);
                 }
                 Some("mcp") => {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("type");
+                    }
                     let explicit_enabled = item.get("enabled").is_some();
                     let mut mcp = crate::experimental::McpServiceConfig::deserialize(item)
                         .map_err(|e| A::Error::custom(format!("invalid mcp service: {e}")))?;
@@ -715,10 +718,28 @@ impl<'de> Visitor<'de> for ServicesSeed {
                     }
                     mcp_service = Some(mcp);
                 }
+                Some("oomkiller" | "oom_killer" | "ssmapi" | "ssm_api" | "derp" | "resolved") => {
+                    if let Some(obj) = item.as_object_mut() {
+                        let canonical = match kind.as_deref() {
+                            Some("oomkiller" | "oom_killer") => "oom_killer",
+                            Some("ssmapi" | "ssm_api") => "ssm_api",
+                            Some("derp") => "derp",
+                            Some("resolved") => "resolved",
+                            _ => unreachable!(),
+                        };
+                        obj.insert(
+                            "type".to_owned(),
+                            serde_json::Value::String(canonical.to_owned()),
+                        );
+                    }
+                    let svc = crate::experimental::SystemServiceConfig::deserialize(item)
+                        .map_err(|e| A::Error::custom(format!("invalid system service: {e}")))?;
+                    system_services.push(svc);
+                }
                 _ => {}
             }
         }
-        Ok((native_api, mcp_service))
+        Ok((native_api, mcp_service, system_services))
     }
 }
 

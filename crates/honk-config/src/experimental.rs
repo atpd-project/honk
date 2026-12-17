@@ -254,6 +254,116 @@ impl McpServiceConfig {
     }
 }
 
+/// Background ecosystem service entry inside top-level `"services": [...]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SystemServiceConfig {
+    /// Memory watermark watchdog (`oomkiller`).
+    OomKiller {
+        #[serde(default = "default_oomkiller_tag")]
+        tag: String,
+        /// Memory ceiling in bytes (e.g. `536870912` for 512 MiB).
+        #[serde(default)]
+        memory_limit: u64,
+        /// Polling interval in seconds (default `5`).
+        #[serde(default = "default_oomkiller_interval_secs")]
+        check_interval_secs: u64,
+        /// Exit cleanly with code 137 when RSS exceeds `memory_limit` (default `false`: pressure/warn only).
+        #[serde(default)]
+        kill_on_exceed: bool,
+    },
+    /// Shadowsocks Server Management API HTTP server (`ssmapi`).
+    SsmApi {
+        #[serde(default = "default_ssmapi_tag")]
+        tag: String,
+        /// HTTP listen address (`ip:port`, e.g. `127.0.0.1:9095`).
+        listen: String,
+        /// Optional Bearer token secret (required for non-loopback listen).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        secret: String,
+        /// Managed Shadowsocks inbound tags exposed by this API (empty = all registered managed SS inbounds).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<String>,
+    },
+    /// Tailscale DERP relay server (`derp`).
+    Derp {
+        #[serde(default = "default_derp_tag")]
+        tag: String,
+        listen: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verify_client_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stun_port: Option<u16>,
+    },
+    /// `systemd-resolved` integration service (`resolved`).
+    Resolved {
+        #[serde(default = "default_resolved_tag")]
+        tag: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        listen: Option<String>,
+    },
+}
+
+fn default_oomkiller_tag() -> String {
+    "oomkiller".to_owned()
+}
+fn default_oomkiller_interval_secs() -> u64 {
+    5
+}
+fn default_ssmapi_tag() -> String {
+    "ssmapi".to_owned()
+}
+fn default_derp_tag() -> String {
+    "derp".to_owned()
+}
+fn default_resolved_tag() -> String {
+    "resolved".to_owned()
+}
+
+/// Top-level `"certificate_providers": [...]` entry (`acme` / `origin_ca`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CertificateProviderConfig {
+    /// ACME / Let's Encrypt certificate provider.
+    Acme {
+        tag: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        domain: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        email: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        certificate_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_path: Option<String>,
+    },
+    /// Origin CA / local PEM certificate provider.
+    OriginCa {
+        tag: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        domain: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        certificate_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        certificate: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        key: Vec<String>,
+    },
+}
+
+impl CertificateProviderConfig {
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Acme { tag, .. } | Self::OriginCa { tag, .. } => tag,
+        }
+    }
+}
+
 /// Independent, opt-in native HTTP API. All settings require a restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

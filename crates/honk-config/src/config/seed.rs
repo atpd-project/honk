@@ -133,7 +133,13 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut service_mcp: Option<crate::experimental::McpServiceConfig> = None;
         let mut explicit_log_level = false;
         let mut explicit_log_file = false;
-        while let Some(field) = map.next_key::<Field>()? {
+        while let Some(raw_key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            if raw_key.starts_with('_') {
+                map.next_value::<serde::de::IgnoredAny>()?;
+                continue;
+            }
+            let field =
+                Field::deserialize(serde::de::value::StrDeserializer::<A::Error>::new(&raw_key))?;
             if matches!(field, Field::Ignore) {
                 map.next_value::<serde::de::IgnoredAny>()?;
                 // The key name is operator-supplied and stays out of the

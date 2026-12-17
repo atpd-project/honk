@@ -83,7 +83,9 @@ impl Fixture {
         config.global_mut().preconnect_node_count = 0;
         config.global_mut().udp_warm_node_count = 0;
         config.global_mut().check_interval_secs = 3600;
-        config.global_mut().bootstrap_resolver = "127.0.0.1:9".into();
+        config.routing.default_domain_resolver = Some(
+            honk_config::routing::DomainResolverConfig::Server("127.0.0.1:9".into()),
+        );
         config.global_mut().tcp_check_url.clear();
         config.global_mut().udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
         let tproxy = SocketAddr::from(([127, 0, 0, 1], config.global().tproxy_port));
@@ -122,7 +124,7 @@ impl Fixture {
                 config.nodes_vec(),
                 config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global().bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?,

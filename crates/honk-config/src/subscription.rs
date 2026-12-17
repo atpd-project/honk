@@ -17,7 +17,10 @@ pub struct Subscription {
     #[serde(default)]
     pub sub_type: SubscriptionType,
     /// Update interval in seconds (0 = manual)
-    #[serde(default = "default_update_interval")]
+    #[serde(
+        default = "default_update_interval",
+        deserialize_with = "deserialize_update_interval"
+    )]
     pub update_interval: u64,
     #[serde(default)]
     pub user_agent: Option<String>,
@@ -65,6 +68,72 @@ fn default_provider_type() -> String {
 
 fn default_update_interval() -> u64 {
     86400 // 24 hours
+}
+
+fn deserialize_update_interval<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    struct UpdateIntervalVisitor;
+
+    impl serde::de::Visitor<'_> for UpdateIntervalVisitor {
+        type Value = u64;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an integer number of seconds or a duration string like \"12h\"")
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            u64::try_from(v).map_err(|_| E::custom("update_interval must be non-negative"))
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(parse_duration_secs(v))
+        }
+    }
+
+    deserializer.deserialize_any(UpdateIntervalVisitor)
+}
+
+fn parse_duration_secs(raw: &str) -> u64 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return default_update_interval();
+    }
+    let mut total = 0u64;
+    let mut num = 0u64;
+    let mut has_digits = false;
+    for &b in s.as_bytes() {
+        if b.is_ascii_digit() {
+            num = num.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+            has_digits = true;
+            continue;
+        }
+        if !has_digits {
+            return default_update_interval();
+        }
+        let mult = match b {
+            b'd' | b'D' => 86_400,
+            b'h' | b'H' => 3_600,
+            b'm' | b'M' => 60,
+            b's' | b'S' => 1,
+            _ => return default_update_interval(),
+        };
+        total = total.saturating_add(num.saturating_mul(mult));
+        num = 0;
+        has_digits = false;
+    }
+    if has_digits {
+        total = total.saturating_add(num);
+    }
+    if total == 0 {
+        default_update_interval()
+    } else {
+        total
+    }
 }
 
 impl Default for Subscription {

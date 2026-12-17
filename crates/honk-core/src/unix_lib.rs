@@ -386,7 +386,7 @@ async fn prepare_control_plane_inputs(
                 config.nodes_vec(),
                 config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global().bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?
@@ -819,11 +819,12 @@ pub async fn run_with_apis(
     // DNS path — without it a restart can deadlock: nodes are unreachable
     // because their hostnames do not resolve, and the hostnames do not
     // resolve because no node is reachable yet.
+    let bootstrap_server = config.routing.default_domain_resolver_server();
     honk_outbound::bootstrap::set_global(honk_outbound::bootstrap::BootstrapResolver::parse(
-        &config.global().bootstrap_resolver,
+        bootstrap_server,
     ));
-    if !config.global().bootstrap_resolver.is_empty() {
-        info!("Bootstrap resolver: {}", config.global().bootstrap_resolver);
+    if !bootstrap_server.is_empty() {
+        info!("Bootstrap resolver: {}", bootstrap_server);
     }
 
     #[cfg(feature = "native-api")]
@@ -1192,7 +1193,7 @@ pub async fn run_with_apis(
                 let has_non_ts_endpoints = cfg_snapshot
                     .endpoints
                     .iter()
-                    .any(|e| e.kind != honk_config::endpoint::EndpointType::Tailscale);
+                    .any(|e| e.kind() != honk_config::endpoint::EndpointType::Tailscale);
                 let has_userspace_inbounds = cfg_snapshot
                     .inbounds
                     .iter()
@@ -1236,7 +1237,7 @@ pub async fn run_with_apis(
                 let non_ts_endpoints: Vec<_> = cfg_snapshot
                     .endpoints
                     .iter()
-                    .filter(|e| e.kind != honk_config::endpoint::EndpointType::Tailscale)
+                    .filter(|e| e.kind() != honk_config::endpoint::EndpointType::Tailscale)
                     .cloned()
                     .collect();
                 #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
@@ -1248,9 +1249,7 @@ pub async fn run_with_apis(
                         if let Some(handle) = ts_mgr.get(&ts.name)
                             && ep_mgr.get(&ts.name).is_none()
                         {
-                            let ep = honk_endpoint::TailscaleEndpoint::new(
-                                honk_config::endpoint::EndpointConfig::from_tailscale(ts.clone()),
-                            );
+                            let ep = honk_endpoint::TailscaleEndpoint::new(ts.clone());
                             ep.attach_handle(handle);
                             let _ = ep_mgr.register(Arc::new(ep));
                         }

@@ -22,7 +22,6 @@
       "tcp_check_http_method": "HEAD",
       "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
       "check_interval_secs": 300,
-      "bootstrap_resolver": "1.1.1.1:53",
       "store_subscribe": true,
       "nfqueue_enable": true,
       "udp_warm_node_count": 0,
@@ -351,6 +350,7 @@
         "outbound": "omg"
       }
     ],
+    "default_domain_resolver": "1.1.1.1:53",
     "final": "direct"
   },
   "experimental": {

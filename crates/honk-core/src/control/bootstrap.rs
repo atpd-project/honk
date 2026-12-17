@@ -57,7 +57,7 @@ impl PreparedControlPlane {
             crate::outbound::AliveDialerSet::new()
                 .with_so_mark(config.global().effective_so_mark()),
         );
-        let direct_target = direct_check_addr(&config.global().bootstrap_resolver);
+        let direct_target = direct_check_addr(config.routing.default_domain_resolver_server());
         alive_set.set_direct_check_addr(direct_target.clone());
         let mut reachable = build_outbound_id_map(&config);
         let (added, _) = alive_set.sync_registrations(health_registrations(&config, &reachable));
@@ -188,7 +188,7 @@ impl ControlPlane {
                 config.nodes_vec(),
                 config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global().bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?

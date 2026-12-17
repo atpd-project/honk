@@ -253,7 +253,7 @@ pub async fn handle_clash_command_with_native(
             honk_outbound::util::init_bypass_mark(config.global().effective_so_mark())?;
             honk_outbound::bootstrap::set_global(
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global().bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
             );
             let target_node = config

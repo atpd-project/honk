@@ -203,12 +203,10 @@ pub struct GlobalConfig {
     pub tproxy_port: u16,
     #[serde(default = "default_tproxy_mark")]
     pub tproxy_mark: u32,
-    #[serde(default = "crate::types::default_true")]
-    pub tproxy_port_protect: bool,
     #[serde(default)]
     pub pprof_port: u16,
     #[serde(default)]
-    pub so_mark_from_dae: u32,
+    pub routing_mark: u32,
     /// Reject removed formatting controls in structured configuration.
     #[doc(hidden)]
     #[serde(
@@ -278,8 +276,6 @@ pub struct GlobalConfig {
     pub tls_fragment_interval: String,
     #[serde(default)]
     pub mptcp: bool,
-    #[serde(default)]
-    pub bootstrap_resolver: String,
     #[serde(default = "default_fallback_resolver")]
     pub fallback_resolver: String,
     #[serde(default)]
@@ -566,10 +562,10 @@ impl GlobalConfig {
 
     /// Process socket mark; zero retains the historical bypass mark.
     pub fn effective_so_mark(&self) -> u32 {
-        if self.so_mark_from_dae == 0 {
+        if self.routing_mark == 0 {
             0x100
         } else {
-            self.so_mark_from_dae
+            self.routing_mark
         }
     }
 }
@@ -801,9 +797,8 @@ impl Default for GlobalConfig {
         Self {
             tproxy_port: default_tproxy_port(),
             tproxy_mark: default_tproxy_mark(),
-            tproxy_port_protect: true,
             pprof_port: 0,
-            so_mark_from_dae: 0,
+            routing_mark: 0,
             syslog_dns_template: (),
             syslog_dns_json: (),
             disable_waiting_network: false,
@@ -828,7 +823,6 @@ impl Default for GlobalConfig {
             tls_fragment_length: String::new(),
             tls_fragment_interval: String::new(),
             mptcp: false,
-            bootstrap_resolver: String::new(),
             fallback_resolver: default_fallback_resolver(),
             bandwidth_max_tx: String::new(),
             bandwidth_max_rx: String::new(),
@@ -1014,14 +1008,14 @@ impl Config {
     pub fn tailscales(&self) -> impl Iterator<Item = &TailscaleConfig> {
         self.endpoints
             .iter()
-            .filter_map(|ep| ep.tailscale.as_deref())
+            .filter_map(crate::endpoint::EndpointConfig::as_tailscale)
     }
 
     /// Mutably iterate over all configured Tailscale endpoints inside `endpoints[]`.
     pub fn tailscales_mut(&mut self) -> impl Iterator<Item = &mut TailscaleConfig> {
         self.endpoints
             .iter_mut()
-            .filter_map(|ep| ep.tailscale.as_deref_mut())
+            .filter_map(crate::endpoint::EndpointConfig::as_tailscale_mut)
     }
 
     /// Whether at least one Tailscale endpoint is configured.
@@ -1152,7 +1146,7 @@ impl Config {
             .chain(
                 self.endpoints
                     .iter()
-                    .filter_map(|ep| ep.tailscale.as_deref())
+                    .filter_map(crate::endpoint::EndpointConfig::as_tailscale)
                     .map(Self::builtin_tailscale_node),
             )
             .collect();
@@ -1392,7 +1386,7 @@ impl Config {
                     crate::node::OutboundConfig::Tailscale => {
                         let ts = endpoints
                             .iter()
-                            .filter_map(|ep| ep.tailscale.as_deref())
+                            .filter_map(crate::endpoint::EndpointConfig::as_tailscale)
                             .find(|ts| ts.name == node.name)?;
                         node.id = ts.id;
                         false
@@ -1565,12 +1559,12 @@ impl Config {
         }
         let reserved = crate::routing::DATAPATH_RESERVED_MARK_MASK;
         // Transparent listeners carry the global mark; daens routes the TPROXY bit to local delivery.
-        if global.so_mark_from_dae & (reserved | DEFAULT_TPROXY_MARK) != 0 {
+        if global.routing_mark & (reserved | DEFAULT_TPROXY_MARK) != 0 {
             return Err(config_validation_error(
                 source,
-                SettingPath::new("global").field("so_mark_from_dae"),
+                SettingPath::new("global").field("routing_mark"),
                 "invalid-config-value",
-                "so_mark_from_dae overlaps datapath-reserved or TPROXY mark bits",
+                "routing_mark overlaps datapath-reserved or TPROXY mark bits",
             ));
         }
         for (index, rule) in self.routing.rules.iter().enumerate() {
@@ -2028,7 +2022,7 @@ impl Config {
                     "invalid endpoint configuration",
                 ));
             }
-            if !seen_endpoints.insert(ep.name.as_str()) {
+            if !seen_endpoints.insert(ep.tag()) {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("endpoints").index(index + 1).field("tag"),
@@ -2089,8 +2083,15 @@ impl Config {
         }
         if let Some(resolver) = self.routing.default_domain_resolver.as_ref() {
             let server = resolver.server().trim();
+            let is_direct_addr = server
+                .strip_prefix("udp://")
+                .or_else(|| server.strip_prefix("tcp://"))
+                .unwrap_or(server)
+                .parse::<std::net::SocketAddr>()
+                .is_ok();
             let exists = !server.is_empty()
-                && (self.dns.upstream.iter().any(|u| u.name == server)
+                && (is_direct_addr
+                    || self.dns.upstream.iter().any(|u| u.name == server)
                     || self.dns.fakeip.as_ref().is_some_and(|f| f.tag == server));
             if !exists {
                 return Err(config_validation_error(
@@ -3097,14 +3098,11 @@ mod builtin_nodes_tests {
             DEFAULT_TPROXY_MARK,
             DEFAULT_TPROXY_MARK | 0x100,
         ] {
-            config.global_mut().so_mark_from_dae = global;
+            config.global_mut().routing_mark = global;
             let error = config.validate_detailed().unwrap_err();
-            assert_eq!(
-                error.diagnostic.setting.to_string(),
-                "global.so_mark_from_dae"
-            );
+            assert_eq!(error.diagnostic.setting.to_string(), "global.routing_mark");
         }
-        config.global_mut().so_mark_from_dae = 0x37ff_ffff;
+        config.global_mut().routing_mark = 0x37ff_ffff;
         assert!(config.validate().is_ok());
     }
 

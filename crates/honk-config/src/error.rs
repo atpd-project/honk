@@ -202,7 +202,7 @@ impl DetailedConfigError {
                 ("global.data_dir", "global", "data_dir"),
                 ("global.check_interval", "global", "check_interval"),
                 ("global.tproxy_mark", "global", "tproxy_mark"),
-                ("global.so_mark_from_dae", "global", "so_mark_from_dae"),
+                ("global.routing_mark", "global", "routing_mark"),
                 (
                     "invalid udp_warm_node_count",
                     "global",
@@ -252,7 +252,7 @@ impl DetailedConfigError {
                             "data_dir" => "expected a non-empty absolute path",
                             "check_interval" => "expected a positive duration",
                             "tproxy_mark" => "expected the compiled datapath mark",
-                            "so_mark_from_dae" => {
+                            "routing_mark" => {
                                 "expected a mark clear of datapath-reserved and TPROXY bits"
                             }
                             "bind" => {

@@ -38,7 +38,7 @@ pub trait TailscaleTransport: Send + Sync + 'static {
 /// Direct socket transport setting Linux `SO_MARK` (`bypass_mark`) on every socket.
 #[derive(Debug, Clone)]
 pub struct MarkedDirectTransport {
-    /// Netfilter / eBPF bypass mark (`global.so_mark_from_dae` / `0x100`).
+    /// Netfilter / eBPF bypass mark (`global.routing_mark` / `0x100`).
     pub mark: u32,
     /// Optional detour node/group reserved for future `dial_over` proxy chaining.
     pub detour: Option<String>,

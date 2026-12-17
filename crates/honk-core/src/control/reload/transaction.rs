@@ -614,7 +614,10 @@ impl ControlPlane {
         let idle_groups = idle_group_registrations(&new_config);
         let check_urls = group_check_url_registrations(&new_config);
         extend_route_health_dependencies(&new_config, &new_group_manager, &mut new_outbound_id_map);
-        let bootstrap = new_config.global().bootstrap_resolver.clone();
+        let bootstrap = new_config
+            .routing
+            .default_domain_resolver_server()
+            .to_owned();
         let direct_target = super::direct_check_addr(&bootstrap);
         let bootstrap_resolver = honk_outbound::bootstrap::BootstrapResolver::parse(&bootstrap);
         let new_plan = if reuse_routing_state {

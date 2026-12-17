@@ -8,7 +8,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose};
 use bytes::Bytes;
 use honk_adapter::InboundRouter;
-use honk_config::endpoint::{EndpointConfig, EndpointType};
+use honk_config::endpoint::{EndpointType, MasqueEndpointConfig};
 use honk_config::node::parse_wireguard_local_ip;
 use honk_outbound::proxy::hysteria2::codec::{
     h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields, read_varint_stream,
@@ -35,13 +35,13 @@ const CAPSULE_DATAGRAM: u64 = 0x00;
 const CAPSULE_ADDRESS_ASSIGN: u64 = 0x01;
 
 pub struct MasqueEndpoint {
-    cfg: EndpointConfig,
+    cfg: MasqueEndpointConfig,
     ready: AtomicBool,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MasqueEndpoint {
-    pub fn new(cfg: EndpointConfig) -> Self {
+    pub fn new(cfg: MasqueEndpointConfig) -> Self {
         Self {
             cfg,
             ready: AtomicBool::new(false),
@@ -53,7 +53,7 @@ impl MasqueEndpoint {
 #[async_trait::async_trait]
 impl Endpoint for MasqueEndpoint {
     fn tag(&self) -> &str {
-        &self.cfg.name
+        &self.cfg.tag
     }
 
     fn kind(&self) -> EndpointType {
@@ -73,23 +73,20 @@ impl Endpoint for MasqueEndpoint {
             EndpointStartStage::Initialize => {
                 self.cfg.validate().map_err(anyhow::Error::msg)?;
                 let _ = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
-                if self.cfg.tls_cert.is_none() || self.cfg.tls_key.is_none() {
-                    anyhow::bail!("masque endpoint requires tls_cert and tls_key");
+                if self.cfg.tls_cert().is_none() || self.cfg.tls_key().is_none() {
+                    anyhow::bail!("masque endpoint requires tls.certificate_path and tls.key_path");
                 }
                 Ok(())
             }
             EndpointStartStage::Start => {
                 let listen = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
-                let cert_path = self
-                    .cfg
-                    .tls_cert
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("masque endpoint requires tls_cert"))?;
+                let cert_path = self.cfg.tls_cert().ok_or_else(|| {
+                    anyhow::anyhow!("masque endpoint requires tls.certificate_path")
+                })?;
                 let key_path = self
                     .cfg
-                    .tls_key
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("masque endpoint requires tls_key"))?;
+                    .tls_key()
+                    .ok_or_else(|| anyhow::anyhow!("masque endpoint requires tls.key_path"))?;
 
                 let crypto = BoringQuicServerConfig::from_pem_files(cert_path, key_path, &[b"h3"])?;
                 let mut transport = TransportConfig::default();
@@ -105,7 +102,7 @@ impl Endpoint for MasqueEndpoint {
                 let endpoint = QuicEndpoint::server(server_cfg, listen)?;
                 let cfg = Arc::new(self.cfg.clone());
                 info!(
-                    endpoint = %cfg.name,
+                    endpoint = %cfg.tag,
                     kind = "masque",
                     %listen,
                     "Starting bidirectional L3 endpoint"
@@ -146,14 +143,14 @@ impl Endpoint for MasqueEndpoint {
     ) -> anyhow::Result<ProxyStream> {
         anyhow::bail!(
             "masque server endpoint '{}' does not support outbound TCP dialing",
-            self.cfg.name
+            self.cfg.tag
         )
     }
 
     async fn dial_udp(&self, _target: SocketAddr) -> anyhow::Result<Arc<dyn PacketTransport>> {
         anyhow::bail!(
             "masque server endpoint '{}' does not support outbound UDP dialing",
-            self.cfg.name
+            self.cfg.tag
         )
     }
 }
@@ -186,7 +183,7 @@ fn h3_masque_server_preface() -> Vec<u8> {
 
 async fn handle_masque_conn(
     conn: quinn::Connection,
-    cfg: Arc<EndpointConfig>,
+    cfg: Arc<MasqueEndpointConfig>,
     router: Arc<dyn InboundRouter>,
 ) {
     let _control = match conn.open_uni().await {
@@ -256,7 +253,7 @@ async fn handle_masque_conn(
                     return;
                 }
 
-                if let Some(assign_capsule) = encode_address_assign(&cfg.local_address) {
+                if let Some(assign_capsule) = encode_address_assign(&cfg.address) {
                     let mut frame = Vec::with_capacity(8 + assign_capsule.len());
                     write_varint(&mut frame, H3_FRAME_DATA);
                     write_varint(&mut frame, assign_capsule.len() as u64);
@@ -266,7 +263,7 @@ async fn handle_masque_conn(
 
                 let mut bridge = L3Bridge::spawn(
                     cfg.effective_mtu(),
-                    cfg.name.clone(),
+                    cfg.tag.clone(),
                     "masque-endpoint",
                     router,
                 );

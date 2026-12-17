@@ -60,8 +60,8 @@ fn legacy_fallbacks_name_the_field_and_expected_form_but_not_the_value() {
             "expected the compiled datapath mark",
         ),
         (
-            validation("global.so_mark_from_dae PRIVATE"),
-            "global.so_mark_from_dae",
+            validation("global.routing_mark PRIVATE"),
+            "global.routing_mark",
             "expected a mark clear of datapath-reserved and TPROXY bits",
         ),
         (

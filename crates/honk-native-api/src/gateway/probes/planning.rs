@@ -105,7 +105,7 @@ pub(super) async fn capture(state: &NativeState, request: ProbeRequest) -> Resul
     let dns = state
         .dns
         .pin_name_resolution(honk_outbound::bootstrap::BootstrapResolver::parse(
-            &config.global().bootstrap_resolver,
+            config.routing.default_domain_resolver_server(),
         ))
         .map_err(|_| state.require_running().err().unwrap_or_else(unavailable))?;
     let result = plan(state, request, config, manager, registry, identity, dns);

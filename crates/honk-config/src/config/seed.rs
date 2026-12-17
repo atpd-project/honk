@@ -174,7 +174,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.endpoints = map.next_value()?;
                 }
                 Field::Providers => {
-                    let providers = map.next_value_seed(ProvidersSeed)?;
+                    let providers: Vec<crate::subscription::Subscription> = map.next_value()?;
                     config.subscriptions.extend(providers);
                 }
                 Field::Route => {
@@ -196,8 +196,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.services.extend(sys_services);
                 }
                 Field::Experimental => {
-                    let input: ExperimentalInput = map.next_value()?;
-                    config.experimental = input.into_config(self.diagnostics, &self.source);
+                    config.experimental = map.next_value()?;
                     record_experimental_warnings(
                         &config.experimental,
                         self.diagnostics,
@@ -244,9 +243,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let auto_detect_interface = routing.auto_detect_interface;
         let default_interface = routing.default_interface.clone();
         let dns = seq.next_element()?.unwrap_or_default();
-        let subscriptions = seq.next_element_seed(ProvidersSeed)?.unwrap_or_default();
-        let input: ExperimentalInput = seq.next_element()?.unwrap_or_default();
-        let experimental = input.into_config(self.diagnostics, &self.source);
+        let subscriptions: Vec<crate::subscription::Subscription> =
+            seq.next_element()?.unwrap_or_default();
+        let experimental: crate::experimental::ExperimentalConfig =
+            seq.next_element()?.unwrap_or_default();
         record_experimental_warnings(&experimental, self.diagnostics, &self.source);
         let mut config = Config {
             log: crate::config::LogConfig::default(),
@@ -343,62 +343,6 @@ fn apply_log_and_route_hints(
             ebpf.wan_interface = vec!["auto".to_owned()];
         }
     }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct ExperimentalInput {
-    clash_api: crate::experimental::ClashApiConfig,
-    cache_file: crate::experimental::CacheFileConfig,
-    native_api: NativeApiInput,
-    /// honk download defaults; the native home of the legacy top-level `assets`.
-    assets: crate::assets::AssetsConfig,
-}
-
-impl ExperimentalInput {
-    fn into_config(
-        self,
-        diagnostics: &mut Vec<DetailedDiagnostic>,
-        source: &SourceRef,
-    ) -> crate::experimental::ExperimentalConfig {
-        for (key, present) in [
-            ("probe_allowed_cidrs", self.native_api.probe_allowed_cidrs),
-            ("probe_allowed_ports", self.native_api.probe_allowed_ports),
-        ] {
-            if present {
-                diagnostics.push(DetailedDiagnostic::warning(
-                    "legacy-config-warning",
-                    source.clone(),
-                    SettingPath::new("experimental")
-                        .field("native_api")
-                        .field(key),
-                    crate::diagnostic::SafeValue::Redacted,
-                    "setting was removed and can be deleted; its value is ignored",
-                ));
-            }
-        }
-        crate::experimental::ExperimentalConfig {
-            clash_api: self.clash_api,
-            cache_file: self.cache_file,
-            native_api: self.native_api.config,
-            assets: self.assets,
-        }
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NativeApiInput {
-    #[serde(flatten)]
-    config: crate::experimental::NativeApiConfig,
-    #[serde(default, deserialize_with = "removed_setting")]
-    probe_allowed_cidrs: bool,
-    #[serde(default, deserialize_with = "removed_setting")]
-    probe_allowed_ports: bool,
-}
-
-fn removed_setting<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
 }
 
 fn is_group_type(kind: &str) -> bool {
@@ -677,71 +621,6 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
         }
         Ok(inbounds)
     }
-}
-
-struct ProvidersSeed;
-
-impl<'de> DeserializeSeed<'de> for ProvidersSeed {
-    type Value = Vec<crate::subscription::Subscription>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for ProvidersSeed {
-    type Value = Vec<crate::subscription::Subscription>;
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a providers sequence")
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut out = Vec::new();
-        while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
-            if let Some(obj) = item.as_object_mut()
-                && let Some(serde_json::Value::String(raw_dur)) = obj.get("update_interval")
-            {
-                let secs = parse_duration_secs(raw_dur);
-                obj.insert("update_interval".into(), serde_json::json!(secs));
-            }
-            let sub = crate::subscription::Subscription::deserialize(item)
-                .map_err(|e| A::Error::custom(format!("invalid provider: {e}")))?;
-            out.push(sub);
-        }
-        Ok(out)
-    }
-}
-
-fn parse_duration_secs(raw: &str) -> u64 {
-    let s = raw.trim();
-    if s.is_empty() {
-        return 86400;
-    }
-    let mut total = 0u64;
-    let mut num = 0u64;
-    let mut has_digits = false;
-    for &b in s.as_bytes() {
-        if b.is_ascii_digit() {
-            num = num.saturating_mul(10).saturating_add(u64::from(b - b'0'));
-            has_digits = true;
-            continue;
-        }
-        if !has_digits {
-            return 86400;
-        }
-        let mult = match b {
-            b'd' | b'D' => 86_400,
-            b'h' | b'H' => 3_600,
-            b'm' | b'M' => 60,
-            b's' | b'S' => 1,
-            _ => return 86400,
-        };
-        total = total.saturating_add(num.saturating_mul(mult));
-        num = 0;
-        has_digits = false;
-    }
-    if has_digits {
-        total = total.saturating_add(num);
-    }
-    if total == 0 { 86400 } else { total }
 }
 
 struct ServicesSeed<'a> {

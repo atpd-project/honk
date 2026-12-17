@@ -134,14 +134,11 @@ pub fn restart_required_changes(
     if old_global.tproxy_mark != new_global.tproxy_mark {
         changed.push(field!("global.tproxy_mark"));
     }
-    if old_global.tproxy_port_protect != new_global.tproxy_port_protect {
-        changed.push(field!("global.tproxy_port_protect"));
-    }
     if old_global.pprof_port != new_global.pprof_port {
         changed.push(field!("global.pprof_port"));
     }
-    if old_global.so_mark_from_dae != new_global.so_mark_from_dae {
-        changed.push(field!("global.so_mark_from_dae"));
+    if old_global.routing_mark != new_global.routing_mark {
+        changed.push(field!("global.routing_mark"));
     }
     if current.log.syslog_addr != candidate.log.syslog_addr {
         changed.push(field!("global.syslog_addr"));

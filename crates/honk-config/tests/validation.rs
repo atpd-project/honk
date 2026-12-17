@@ -631,32 +631,14 @@ mod native_api {
     use honk_config::Config;
 
     #[test]
-    fn removed_destination_settings_warn_and_are_not_serialized() {
-        let mut diagnostics = Vec::new();
-        let config = Config::from_json_str_with_detailed_diagnostics(
+    fn removed_destination_settings_are_rejected() {
+        let error = Config::from_json_str_with_detailed_diagnostics(
             r#"{"experimental":{"native_api":{"probe_allowed_cidrs":"PRIVATE","probe_allowed_ports":[0,65536]}}}"#,
-            &mut diagnostics,
+            &mut Vec::new(),
         )
-        .unwrap();
-        config.validate_detailed().unwrap();
-        assert_eq!(config.experimental.native_api, Default::default());
-        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-        for (notice, key) in [
-            (&diagnostics[0], "probe_allowed_cidrs"),
-            (&diagnostics[1], "probe_allowed_ports"),
-        ] {
-            assert_eq!(notice.code, "legacy-config-warning");
-            assert_eq!(
-                notice.setting.to_string(),
-                format!("experimental.native_api.{key}")
-            );
-            assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
-            assert!(
-                notice.message.contains("removed") && notice.message.contains("can be deleted")
-            );
-            assert!(!format!("{notice:?}").contains("PRIVATE"));
-            assert!(!serde_json::to_string(&config).unwrap().contains(key));
-        }
+        .unwrap_err();
+        assert_eq!(error.diagnostic.setting.to_string(), "experimental");
+        assert!(!format!("{error:?}").contains("PRIVATE"));
     }
 
     #[test]
@@ -805,12 +787,12 @@ mod routing_marks {
         for reserved in [0x4000_0000, 0x8000_0000, 0xc000_0000] {
             for setting in [
                 "routing.rules[1].mark",
-                "global.so_mark_from_dae",
+                "global.routing_mark",
                 "routing.fallback",
             ] {
                 let value = |owner: &str| if setting == owner { reserved } else { 0 };
                 config.routing.rules[0].mark = value("routing.rules[1].mark");
-                config.global_mut().so_mark_from_dae = value("global.so_mark_from_dae");
+                config.global_mut().routing_mark = value("global.routing_mark");
                 config.routing.default_mark = value("routing.fallback");
                 let body = serde_json::to_string(&config).unwrap();
                 let path = dir.path().join("config.json");
@@ -828,12 +810,12 @@ mod routing_marks {
         for (raw, effective) in [(0u32, 0x100u32), (16, 16), (512, 512)] {
             let config = Config::from_json_str_with_detailed_diagnostics(
                 &format!(
-                    r#"{{"inbounds":[{{"type":"ebpf","tag":"ebpf-in","so_mark_from_dae":{raw}}}]}}"#
+                    r#"{{"inbounds":[{{"type":"ebpf","tag":"ebpf-in","routing_mark":{raw}}}]}}"#
                 ),
                 &mut Vec::new(),
             )
             .unwrap();
-            assert_eq!(config.global().so_mark_from_dae, raw);
+            assert_eq!(config.global().routing_mark, raw);
             assert_eq!(config.global().effective_so_mark(), effective);
         }
     }

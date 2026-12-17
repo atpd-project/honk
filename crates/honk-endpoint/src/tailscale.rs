@@ -10,7 +10,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use honk_adapter::InboundRouter;
-use honk_config::endpoint::{EndpointConfig, EndpointType};
+use honk_config::endpoint::EndpointType;
+use honk_config::tailscale::TailscaleConfig;
 use honk_outbound::proxy::{PacketTransport, ProxyStream};
 use honk_tailscale::engine::TailscaleHandle;
 use parking_lot::Mutex;
@@ -61,13 +62,13 @@ impl AsyncWrite for TailscaleStream {
 /// in the exact same outbound & lifecycle contract as `WireGuardEndpoint` and
 /// `MasqueEndpoint`.
 pub struct TailscaleEndpoint {
-    cfg: EndpointConfig,
+    cfg: TailscaleConfig,
     handle: Mutex<Option<TailscaleHandle>>,
     started: AtomicBool,
 }
 
 impl TailscaleEndpoint {
-    pub fn new(cfg: EndpointConfig) -> Self {
+    pub fn new(cfg: TailscaleConfig) -> Self {
         Self {
             cfg,
             handle: Mutex::new(None),
@@ -112,7 +113,12 @@ impl Endpoint for TailscaleEndpoint {
         _router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<()> {
         match stage {
-            EndpointStartStage::Initialize => self.cfg.validate().map_err(anyhow::Error::msg),
+            EndpointStartStage::Initialize => {
+                if self.cfg.name.trim().is_empty() {
+                    anyhow::bail!("endpoint name must not be empty");
+                }
+                Ok(())
+            }
             EndpointStartStage::Start => {
                 self.started.store(true, Ordering::Release);
                 Ok(())

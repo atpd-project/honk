@@ -106,7 +106,7 @@ impl ControlPlane {
                 config.nodes_vec(),
                 config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global().bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?

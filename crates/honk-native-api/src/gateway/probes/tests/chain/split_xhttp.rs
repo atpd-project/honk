@@ -498,7 +498,10 @@ async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
         let leaf = Node::from_share_link(&format!("socks5://plain.chain.test:{}#plain", plain.local_addr().unwrap().port())).unwrap();
         let id = leaf.id;
         config.push_node(leaf);
-        config.global_mut().bootstrap_resolver = admitted.local_addr().unwrap().to_string();
+        config.routing.default_domain_resolver =
+            Some(honk_config::routing::DomainResolverConfig::Server(
+                admitted.local_addr().unwrap().to_string(),
+            ));
         config.global_mut().tcp_check_url = vec![format!("http://127.0.0.1:{APP_PORT}/probe")];
         config.global_mut().udp_warm_node_count = 0;
         config.dns.routing.request.fallback = honk_config::dns::DnsRequestAction::AsIs;
@@ -513,7 +516,10 @@ async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
             plans.push(capture(&state, serde_json::from_value(input).unwrap()).await.unwrap());
         }
         let mut replacement = state.config.read().await.as_ref().clone();
-        replacement.global_mut().bootstrap_resolver = new_resolver;
+        replacement.routing.default_domain_resolver =
+            Some(honk_config::routing::DomainResolverConfig::Server(
+                new_resolver,
+            ));
         assert!(control.reload_runtime_config(replacement, Default::default()).await);
 
         let serve = async {
@@ -663,7 +669,10 @@ async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_che
         download.local_addr().unwrap().port(),
     );
     config.global_mut().tcp_check_url = vec![format!("http://{DOWNLOAD}:{APP_PORT}/probe")];
-    config.global_mut().bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
+    config.routing.default_domain_resolver =
+        Some(honk_config::routing::DomainResolverConfig::Server(
+            bootstrap.local_addr().unwrap().to_string(),
+        ));
     config.global_mut().udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
     let dns = Config::from_json_str(
@@ -787,7 +796,10 @@ async fn check_url_alias_request_rejection_has_no_bootstrap_or_dial() {
         "127.0.0.1",
         download.local_addr().unwrap().port(),
     );
-    config.global_mut().bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
+    config.routing.default_domain_resolver =
+        Some(honk_config::routing::DomainResolverConfig::Server(
+            bootstrap.local_addr().unwrap().to_string(),
+        ));
     config.global_mut().udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
     let mut dns = honk_config::dns::DnsConfig::default();

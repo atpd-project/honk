@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use honk_adapter::InboundRouter;
-use honk_config::endpoint::{EndpointConfig, EndpointType};
+use honk_config::endpoint::{EndpointType, WireGuardEndpointConfig};
 use honk_config::node::{decode_wireguard_key, parse_wireguard_local_ip};
 use honk_netstack::sharded::ShardedNetstack;
 use honk_outbound::proxy::{PacketTransport, ProxyStream};
@@ -35,7 +35,7 @@ struct RunningState {
 }
 
 pub struct WireGuardEndpoint {
-    cfg: EndpointConfig,
+    cfg: WireGuardEndpointConfig,
     local_v4: Option<IpAddr>,
     local_v6: Option<IpAddr>,
     ready: AtomicBool,
@@ -43,10 +43,10 @@ pub struct WireGuardEndpoint {
 }
 
 impl WireGuardEndpoint {
-    pub fn new(cfg: EndpointConfig) -> Self {
+    pub fn new(cfg: WireGuardEndpointConfig) -> Self {
         let mut local_v4 = None;
         let mut local_v6 = None;
-        for raw in &cfg.local_address {
+        for raw in &cfg.address {
             if let Some(ip) = parse_wireguard_local_ip(raw) {
                 match ip {
                     IpAddr::V4(_) if local_v4.is_none() => local_v4 = Some(ip),
@@ -69,14 +69,14 @@ impl WireGuardEndpoint {
             IpAddr::V4(_) => self.local_v4.ok_or_else(|| {
                 anyhow::anyhow!(
                     "wireguard endpoint '{}' has no IPv4 local_address for {}",
-                    self.cfg.name,
+                    self.cfg.tag,
                     target
                 )
             }),
             IpAddr::V6(_) => self.local_v6.ok_or_else(|| {
                 anyhow::anyhow!(
                     "wireguard endpoint '{}' has no IPv6 local_address for {}",
-                    self.cfg.name,
+                    self.cfg.tag,
                     target
                 )
             }),
@@ -121,7 +121,7 @@ impl WireGuardEndpoint {
 #[async_trait::async_trait]
 impl Endpoint for WireGuardEndpoint {
     fn tag(&self) -> &str {
-        &self.cfg.name
+        &self.cfg.tag
     }
 
     fn kind(&self) -> EndpointType {
@@ -149,7 +149,7 @@ impl Endpoint for WireGuardEndpoint {
                 let mut peers = self.build_peers()?;
                 let socket = Arc::new(UdpSocket::bind(listen).await?);
                 let mtu = self.cfg.effective_mtu();
-                let name = self.cfg.name.clone();
+                let name = self.cfg.tag.clone();
                 info!(
                     endpoint = %name,
                     kind = "wireguard",
@@ -250,7 +250,7 @@ impl Endpoint for WireGuardEndpoint {
             .as_ref()
             .map(|s| Arc::clone(&s.netstack))
             .ok_or_else(|| {
-                anyhow::anyhow!("wireguard endpoint '{}' is not started", self.cfg.name)
+                anyhow::anyhow!("wireguard endpoint '{}' is not started", self.cfg.tag)
             })?;
         let stream = netstack.dial_tcp(src_ip, target, connect_timeout).await?;
         Ok(ProxyStream {
@@ -268,7 +268,7 @@ impl Endpoint for WireGuardEndpoint {
             .as_ref()
             .map(|s| Arc::clone(&s.netstack))
             .ok_or_else(|| {
-                anyhow::anyhow!("wireguard endpoint '{}' is not started", self.cfg.name)
+                anyhow::anyhow!("wireguard endpoint '{}' is not started", self.cfg.tag)
             })?;
         let sock = netstack
             .open_udp(src_ip, target)

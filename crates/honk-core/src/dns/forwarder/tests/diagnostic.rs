@@ -194,12 +194,12 @@ async fn source_resolution_logs_real_ipv6_client_but_diagnostic_does_not() {
             .with_configured_upstreams(&config),
     );
     let service = crate::dns::DnsService::with_forwarder(forwarder.clone());
-    let api = Arc::new(crate::native_api::dns::DnsApi::new(
+    let recorder = Arc::new(crate::observe::DnsRecorder::new(
         "client-resolution".into(),
-        true,
         std::sync::Weak::new(),
+        true,
     ));
-    service.attach_observer(Arc::downgrade(&api.recorder));
+    service.attach_observer(Arc::downgrade(&recorder));
     let source: SocketAddr = "[2001:db8::1]:53123".parse().unwrap();
     let resolved = service
         .resolve_name_for_source("example.com", source)
@@ -215,14 +215,11 @@ async fn source_resolution_logs_real_ipv6_client_but_diagnostic_does_not() {
         )
         .await
         .unwrap();
-    let page = api.log_page_for_test();
-    let body = axum::body::to_bytes(page.into_body(), 262_144)
-        .await
-        .unwrap();
-    let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(page["total"], 1);
-    assert_eq!(page["records"][0]["src"], "[2001:db8::1]:53123");
-    assert_eq!(page["records"][0]["answers"][0]["data"], "192.0.2.1");
+    let entries = recorder.history().view();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].source, Some(source));
+    assert!(entries[0].response.ends_with(&[192, 0, 2, 1]));
+    drop(entries);
     worker.abort();
     let _ = worker.await;
     forwarder.shutdown_background_tasks().await;

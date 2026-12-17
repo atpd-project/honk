@@ -26,14 +26,14 @@ async fn udp_client_limit_cannot_consume_the_combined_query_ceiling() {
 async fn native_log_captures_transparent_udp_completion_with_full_source() {
     let query = query_with_txid("example.com", 0x1111);
     let (controller, _) = test_controller(a_response(&query, [192, 0, 2, 5]), Duration::ZERO);
-    let api = Arc::new(crate::native_api::dns::DnsApi::new(
+    let recorder = Arc::new(crate::observe::DnsRecorder::new(
         "udp-log".into(),
-        true,
         std::sync::Weak::new(),
+        true,
     ));
     controller
         .dns_service()
-        .attach_observer(Arc::downgrade(&api.recorder));
+        .attach_observer(Arc::downgrade(&recorder));
     let source: SocketAddr = "[2001:db8::12]:53000".parse().unwrap();
     let admission = controller.try_admit_query(true).unwrap();
     controller
@@ -46,14 +46,10 @@ async fn native_log_captures_transparent_udp_completion_with_full_source() {
             None,
         )
         .await;
-    let response = api.log_page_for_test();
-    let bytes = axum::body::to_bytes(response.into_body(), 262144)
-        .await
-        .unwrap();
-    let log: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(log["total"], 1);
-    assert_eq!(log["records"][0]["src"], source.to_string());
-    assert_eq!(log["records"][0]["answers"][0]["data"], "192.0.2.5");
+    let entries = recorder.history().view();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].source, Some(source));
+    assert!(entries[0].response.ends_with(&[192, 0, 2, 5]));
 }
 
 #[cfg(feature = "dns-syslog")]

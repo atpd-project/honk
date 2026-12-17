@@ -5,14 +5,14 @@ use super::*;
 async fn native_log_records_one_client_completion_not_internal_resolution() {
     let (controller, _) =
         test_controller(response_with_txid("example.com", 0x1234), Duration::ZERO);
-    let api = Arc::new(crate::native_api::dns::DnsApi::new(
+    let recorder = Arc::new(crate::observe::DnsRecorder::new(
         "tcp-log".into(),
-        true,
         std::sync::Weak::new(),
+        true,
     ));
     controller
         .dns_service()
-        .attach_observer(Arc::downgrade(&api.recorder));
+        .attach_observer(Arc::downgrade(&recorder));
     let query = query_with_txid("example.com", 0x1234);
     controller
         .dns_service()
@@ -32,15 +32,11 @@ async fn native_log_records_one_client_completion_not_internal_resolution() {
     assert_eq!(response[3] & 15, 0);
     drop(client);
     task.await.unwrap();
-    let response = api.log_page_for_test();
-    let body = axum::body::to_bytes(response.into_body(), 262144)
-        .await
-        .unwrap();
-    let log: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(log["total"], 1);
-    assert_eq!(log["records"][0]["src"], source.to_string());
-    assert_eq!(log["records"][0]["status"], "NOERROR");
-    assert_eq!(log["records"][0]["question"]["name"], "example.com.");
+    let entries = recorder.history().view();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].source, Some(source));
+    assert_eq!(entries[0].response[3] & 15, 0);
+    assert_eq!(entries[0].question.name, "example.com.");
 }
 
 #[cfg(feature = "native-api")]
@@ -60,14 +56,14 @@ async fn native_log_keeps_admission_refusal_and_forward_failure() {
         action: honk_config::dns::DnsRequestAction::Upstream("default".into()),
     }];
     let controller = controller_with_dns_config(upstream, &config);
-    let api = Arc::new(crate::native_api::dns::DnsApi::new(
+    let recorder = Arc::new(crate::observe::DnsRecorder::new(
         "tcp-errors".into(),
-        true,
         std::sync::Weak::new(),
+        true,
     ));
     controller
         .dns_service()
-        .attach_observer(Arc::downgrade(&api.recorder));
+        .attach_observer(Arc::downgrade(&recorder));
     let held: Vec<_> = (0..2048)
         .map(|_| controller.try_admit_query(false).unwrap())
         .collect();
@@ -86,16 +82,18 @@ async fn native_log_keeps_admission_refusal_and_forward_failure() {
     assert_eq!(read_tcp_response(&mut client).await[3] & 15, 2);
     drop(client);
     task.await.unwrap();
-    let response = api.log_page_for_test();
-    let body = axum::body::to_bytes(response.into_body(), 262144)
-        .await
-        .unwrap();
-    let log: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(log["total"], 2);
-    assert_eq!(log["records"][0]["status"], "SERVFAIL");
-    assert_eq!(log["records"][1]["status"], "REFUSED");
-    assert_eq!(log["records"][0]["route"]["source"], "dns.routing");
-    assert_eq!(log["records"][1]["route"]["source"], "default");
+    let entries = recorder.history().view();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].response[3] & 15, 5);
+    assert_eq!(entries[1].response[3] & 15, 2);
+    assert_eq!(
+        serde_json::to_value(&entries[0].route).unwrap()["source"],
+        "default"
+    );
+    assert_eq!(
+        serde_json::to_value(&entries[1].route).unwrap()["source"],
+        "dns.routing"
+    );
 }
 
 #[tokio::test]

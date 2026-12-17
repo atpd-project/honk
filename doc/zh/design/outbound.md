@@ -180,7 +180,7 @@ source 的所有目的地。它只有一个连到服务端的带 mark socket 和
 功后提交。外层 socket 仍连接服务端，所以未经请求的对端能否到达客户端，取决于服务
 端自己的 NAT 行为。
 
-`honk-core` 和 `honk-tool` 默认启用 `rprx`。关闭后仍可解析 VMess 和 VLESS 节点。
+`honk-box` 默认启用 `rprx`。关闭后仍可解析 VMess 和 VLESS 节点。
 普通 UDP 组选路会跳过这些叶子节点，直接拨号会返回 `MissingProtocolHandler`。
 该构建不会分配 VLESS 运行时池或载体信号量。`cfg(test)` 保留后端单元测试，功能边界集成测试链接常规构建的库。
 
@@ -415,7 +415,7 @@ socket mark 和安全配置保持一致。TCP TLS 建立与 QUIC 协议初始化
 证，只在胜出的 transport 上执行；QUIC TLS 握手也参与地址 race。错误按原始地址顺
 序确定性地上报。
 
-`crates/honk-outbound/src/util.rs` 提供 `connect_marked`、`connect_outbound` 和 `udp_marked_bind`。`connect_marked` 与 `connect_outbound` 负责 TCP `SO_MARK`、保活和超时。`marked_udp_socket` 请求 8 MiB 的 `SO_RCVBUF`/`SO_SNDBUF`；Linux 会分别按 `rmem_max`/`wmem_max` 限制，并报告两倍的记账值。honk-core 在非 mock 启动时尝试把 `net.core.rmem_max`/`wmem_max` 提高到 16 MiB，失败时只记录 warning。208 KiB 的默认窗口会让 QUIC 在 1 ms RTT 下大约受限于 2 Gbps。必须遵守 runtime 的 Bypass mark 不变量，否则 `wan_egress` 会把 socket 循环导入 `daens`。
+`crates/honk-outbound/src/util.rs` 提供 `connect_marked`、`connect_outbound` 和 `udp_marked_bind`。`connect_marked` 与 `connect_outbound` 负责 TCP `SO_MARK`、保活和超时。`marked_udp_socket` 请求 8 MiB 的 `SO_RCVBUF`/`SO_SNDBUF`；Linux 会分别按 `rmem_max`/`wmem_max` 限制，并报告两倍的记账值。honk-box 在非 mock 启动时尝试把 `net.core.rmem_max`/`wmem_max` 提高到 16 MiB，失败时只记录 warning。208 KiB 的默认窗口会让 QUIC 在 1 ms RTT 下大约受限于 2 Gbps。必须遵守 runtime 的 Bypass mark 不变量，否则 `wan_egress` 会把 socket 循环导入 `daens`。
 
 ## TLS、指纹、ECH 与 pin
 

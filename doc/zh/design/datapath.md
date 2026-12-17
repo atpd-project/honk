@@ -148,7 +148,7 @@ TC 入口点是原始函数，接受 `*mut __sk_buff`，带 `#[unsafe(no_mangle)
 | `ADMISSION_PRESSURE` | janitor 写入的 conn-state 压力锁存。辅助 map 有压力不会置位它。 |
 | `NEW_FLOW_RATE` | 16,384 项 per-CPU LRU hash，key 是 LAN 源地址。每个 CPU 为单源新流限制保存一个一秒的 `(second, count)` 窗口。 |
 | `FRAG_VERDICT` | 4,096 项 LRU，key 是源、目的和 IP identification，IPv4 还要加协议；见[分片处置记录](#重定向数据报的分片)。 |
-| `BPF_STATS_MAP` | 由 [`honk-tool bpf stats`](../reference/cli.md#bpf) 公开的计数器。标签与布局不匹配的说明见该参考页。 |
+| `BPF_STATS_MAP` | 由 [`honk-box api ebpf stats`](../reference/cli.md#api-ebpf原-bpf) 公开的计数器。标签与布局不匹配的说明见该参考页。 |
 | `EVENT_RINGBUF` | 262,144 字节的 ring，每条记录 80 字节，其中有实际使用的 tuple/incarnation 过期提示。producer 直接在 ring 存储里预留并初始化事件，不再经过有界 TC 栈复制。 |
 | `FLOW_EXPIRY_HINT` | 私有的 4,096 项 per-CPU LRU hash，key 是 tuple，保存最近一次提示的 incarnation 和时间戳。它只尽力抑制重复的 `FlowExpired` 提示，从不持有流，也没有回收 authority。 |
 | `UDP_DECISION_SEQUENCE` | NFQUEUE 决策身份的单槽 pinned allocator 状态。协议细节见 [NFQUEUE](./nfqueue.md)。 |
@@ -250,7 +250,7 @@ UDP53 不创建普通 UDP conn-state 或 decision token。LAN 查询分片需要
 
 ### 单源新流限制
 
-每个 LAN 源地址都有始终开启、不可配置的预算：每 CPU 每秒 8192 次新流尝试，按固定的一秒窗口计。计数范围包括纯 TCP SYN，含重传；未缓存流的第一个普通 UDP 包；以及未在 `REDIRECT_TRACK` 中缓存的任一端口为 53 的被路由 UDP 包。direct 流和代理流共用这份预算；同一个 NAT 路由器或接入点后面的所有客户端也共用；每个 IPv6 地址各算一个源。超额的尝试在分配状态前丢弃，并计入 `honk-tool bpf stats` 的 `new_flow_rate_limited`；计数增长时 janitor 记 WARN。本地服务回复学习也用这份预算，但请求不会被丢弃，见[反向学习](#反向-udp-学习与-conn-压力)。LRU 淘汰会忘掉近期计数。限制不覆盖主机发起的 WAN 流量、已缓存流的辅助项重建、已缓存无状态 UDP/53 元组的原地刷新，以及大量伪造或轮换的源地址。
+每个 LAN 源地址都有始终开启、不可配置的预算：每 CPU 每秒 8192 次新流尝试，按固定的一秒窗口计。计数范围包括纯 TCP SYN，含重传；未缓存流的第一个普通 UDP 包；以及未在 `REDIRECT_TRACK` 中缓存的任一端口为 53 的被路由 UDP 包。direct 流和代理流共用这份预算；同一个 NAT 路由器或接入点后面的所有客户端也共用；每个 IPv6 地址各算一个源。超额的尝试在分配状态前丢弃，并计入 `honk-box api ebpf stats` 的 `new_flow_rate_limited`；计数增长时 janitor 记 WARN。本地服务回复学习也用这份预算，但请求不会被丢弃，见[反向学习](#反向-udp-学习与-conn-压力)。LRU 淘汰会忘掉近期计数。限制不覆盖主机发起的 WAN 流量、已缓存流的辅助项重建、已缓存无状态 UDP/53 元组的原地刷新，以及大量伪造或轮换的源地址。
 
 窗口按 CPU 计，所以有效上限是 CPU 数乘以 8192/s。这份预算只减缓、并不限制单个源占用共享辅助 map：一个 CPU 的预算即可在突发下填满 65,536 项的 `REDIRECT_TRACK`（空闲 120 秒过期）或 `ROUTING_HANDOFF`（30 秒过期）。janitor 的压力节奏和回收是兜底；map 写满由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 计数。
 

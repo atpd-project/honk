@@ -12,11 +12,11 @@
 | `-native-api` | 有 | 無 | 無 |
 | `-clash-api` | 無 | 無 | 有 |
 
-listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api`](./experimental.md#native_api)。設定格式仍是 `.dae`。取得寫入授權後，原生 API 可以讀取並替換 `-c` 指定的已接受原始檔；也可以加上 `--store db`，把修訂記錄存進 SQLite 設定資料庫，見[設定資料庫](#設定資料庫--store-db)。
+listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api`](./experimental.md#native_api)。設定格式是 JSON。取得寫入授權後，原生 API 可以讀取並替換 `-c` 指定的已接受原始檔；也可以加上 `--store db`，把修訂記錄存進 SQLite 設定資料庫，見[設定資料庫](#設定資料庫--store-db)。
 
 原生契約來自 [api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f](https://github.com/daeuniverse/api-standardize/tree/e6b0dbab5599689d965bc18a71be67c809d99d0f)，涵蓋認證、節點與 provider 管理、geodata 與自動策略覆寫，另有 `read_only_reason`、geodata cron 排程等本地擴充功能。本地測試使用的契約定義在 `crates/honk-core/tests/fixtures/native_api_openapi.yaml`。原生執行模式尚未開放，honk 不宣告 `full_transparency`。
 
-來源管理要求 honk 從真實的 `.dae` 檔案啟動。若要寫入，還需要啟用 `config_write`，並設定非空 `secret` 或 `password_auth`。某項功能是否可用，要看 capability 宣告與每個來源的權限，不要依路由名稱推斷。
+來源管理要求 honk 從真實的 JSON 檔案啟動。若要寫入，還需要啟用 `config_write`，並設定非空 `secret` 或 `password_auth`。某項功能是否可用，要看 capability 宣告與每個來源的權限，不要依路由名稱推斷。
 
 | 方法 | 路徑 | 說明 |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api
 | GET | `/api/v1/groups/{groupId}/config` | 回傳群組的 `policy` 與 `config`，並以設定修訂作為 `ETag`。 |
 | PUT | `/api/v1/groups/{groupId}/selection` | 依直接成員 ID 設定 `tcp`、`udp` 或 `both` 的選擇。寫入 Selector 會替換它的選擇；寫入自動代理群組會固定成員。 |
 | DELETE | `/api/v1/groups/{groupId}/selection` | 清除自動代理群組在 `tcp`、`udp` 或 `both` 上的固定成員。 |
-| PATCH | `/api/v1/groups/{groupId}/config` | 對可寫的 `.dae` 來源套用受限的 JSON Patch，並回傳實際執行的更新操作。 |
+| PATCH | `/api/v1/groups/{groupId}/config` | 對可寫的 JSON 來源套用受限的 JSON Patch，並回傳實際執行的更新操作。 |
 | GET | `/api/v1/events` | 有界、需認證的 SSE。續傳游標會繫結過濾器。 |
 | GET | `/api/v1/runtime/outbounds` | 依 `kind/name` 區分出站計數，生命週期與共用計數器一致。 |
 | GET | `/api/v1/runtime/memory` | 回傳實際行程 RSS，以及可讀的 cgroup v2 記憶體資料。 |
@@ -69,7 +69,7 @@ listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api
 | GET | `/api/v1/config/sources/{source_id}` | 認證後回傳單一已接受來源的中繼資料與內容；只遮蔽 listener secret 值。 |
 | POST | `/api/v1/config/validate` | `syntax` 或離線 `full` 驗證；不寫入磁碟，也不 reload。 |
 | PUT | `/api/v1/config/sources/{source_id}` | 在 RFC 9110 `If-Match` 保護下替換單一來源的原文。寫入磁碟後排入實際 reload，並回傳對應操作。 |
-| POST | `/api/v1/config/sources` | 新建一個由 include 模式載入的 `.dae` 檔案。寫入磁碟後排入實際 reload，並回傳對應操作。 |
+| POST | `/api/v1/config/sources` | 新建一個由 include 模式載入的 `.json` 檔案。寫入磁碟後排入實際 reload，並回傳對應操作。 |
 | POST | `/api/v1/operations/reload` | 從磁碟 reload，回傳常駐程式持有的操作。內容留空或為 `{}`。 |
 | POST | `/api/v1/operations/suspend`、`/api/v1/operations/resume` | 已註冊但不可用，回傳 `404 capability_not_supported`。 |
 | GET | `/api/v1/operations/{id}` | 查詢操作的排隊、執行與終態結果。 |
@@ -312,7 +312,7 @@ session token 是 `hnk1_…` 形式的不透明值，以 `Authorization: Bearer 
 
 首次設定一旦佔用憑證狀態，發現介面就回傳 `setup_required:false`，即使持久化結果還沒確認也一樣。無法確認寫入時回傳 503 與 `durability_confirmed:false`，不帶 `Retry-After`，也不會聲稱 `written:true`；要重啟才能重新確認資料庫中的帳戶狀態。
 
-honk 不提供 HTTP 密碼重設。需要恢復存取時，先停掉 honk，執行 `honk-core admin reset`，重啟後重新設定管理員。把 `<data_dir>/state` 整個移走也能恢復，但會丟掉其他所有持久化狀態。
+honk 不提供 HTTP 密碼重設。需要恢復存取時，先停掉 honk，執行 `honk-box admin reset`，重啟後重新設定管理員。把 `<data_dir>/state` 整個移走也能恢復，但會丟掉其他所有持久化狀態。
 
 重設命令在檢查資料庫是否存在之前，先取得狀態目錄的排他鎖，因此不會和正在建立資料庫的首次啟動發生 race。
 
@@ -548,7 +548,7 @@ Last-Event-ID: <previous-opaque-cursor>
 
 這裡的順序指投遞與重放的位置，不是游標位元組的排序。
 
-發布的事件有 `stream.ready`、`runtime.updated`、`flow.updated`、`flow.gap`、`generation.changed`，以及反映實際操作狀態變化的 `operation.updated`。操作 store 不依賴有沒有可寫的 `.dae` 來源。generation 事件只來自已接受的發布，不來自收到 reload 請求這個動作。
+發布的事件有 `stream.ready`、`runtime.updated`、`flow.updated`、`flow.gap`、`generation.changed`，以及反映實際操作狀態變化的 `operation.updated`。操作 store 不依賴有沒有可寫的 JSON 來源。generation 事件只來自已接受的發布，不來自收到 reload 請求這個動作。
 
 事件中只有有界的安全 ID 與狀態，不含封包內容或原始設定。flow 與 event 記錄只存在記憶體中，不是持久化日誌。
 
@@ -598,9 +598,9 @@ RSS 來自 `/proc/self/status`。cgroup v2 依實際的 membership 與 mountinfo
 
 ### 設定來源、驗證與操作
 
-只有從真實 `.dae` 啟動、載入時擷取到的來源集合，才會啟用設定管理。在程式裡建構的 Config，或以 serde 格式載入的設定，都不是無損來源，其設定 capability 不可用。GET 回傳最後已接受的快照，不會臨時重新掃描磁碟。
+只有從真實 JSON 啟動、載入時擷取到的來源集合，才會啟用設定管理。在程式裡建構的 Config，或以 serde 格式載入的設定，都不是無損來源，其設定 capability 不可用。GET 回傳最後已接受的快照，不會臨時重新掃描磁碟。
 
-來源 ID 不含路徑。來源的 `path` 與規則的 `file` 保留正規化後、相對入口目錄的名稱，例如 `config.d/routing.dae`；來源的 `absolute_path` 另外給出正規化絕對路徑。原文 SHA-256、位元組數、載入時間與每個來源的 `writable` 分別提供。來源集合與驗證最多 32 個來源、8 MiB 原始位元組；依賴每載入一次，也各計一份來源數量與位元組預算。
+來源 ID 不含路徑。來源的 `path` 與規則的 `file` 保留正規化後、相對入口目錄的名稱，例如 `config.d/routing.json`；來源的 `absolute_path` 另外給出正規化絕對路徑。原文 SHA-256、位元組數、載入時間與每個來源的 `writable` 分別提供。來源集合與驗證最多 32 個來源、8 MiB 原始位元組；依賴每載入一次，也各計一份來源數量與位元組預算。
 
 `GET /config` 回傳 `{generation_id,revision,sources,diagnostics,secrets_redacted,x-honk:{store}}`。每個來源含 `id`、`path`、`kind`（`main` 或 `include`）、`content_sha256`、`content`、`bytes`、`line_count`、`writable` 與 `loaded_at`。唯讀來源另含 `read_only_reason`；檔案模式另含 `absolute_path`。`GET /config/sources/{source_id}` 回傳單一來源物件，不含 `writable`、`read_only_reason` 與 `loaded_at`。
 
@@ -616,7 +616,7 @@ honk 用解析器給出的範圍來識別憑證值，非憑證文字與行結構
 
 不足八位元組的值既不遮蔽，也不拒絕寫入，可以寫進一般來源，讀出來是原樣。`secrets_redacted` 是必備欄位，布林值，表示這次有沒有遮蔽 listener secret 值。遮蔽之後的內容不能拿去編輯再回寫。
 
-啟用 `config_write`、並設定了非空 secret 或 `password_auth` 時，已接受且不含憑證的主檔案與所有不含憑證的 include 都可以寫。只有已接受的來源 ID 才能授權替換；新建只接受由 include 模式載入的新 `.dae` 路徑，呼叫方給的路徑不能用來授權寫入任意檔案。generated 與 subscription 來源不可寫。
+啟用 `config_write`、並設定了非空 secret 或 `password_auth` 時，已接受且不含憑證的主檔案與所有不含憑證的 include 都可以寫。只有已接受的來源 ID 才能授權替換；新建只接受由 include 模式載入的新 `.json` 路徑，呼叫方給的路徑不能用來授權寫入任意檔案。generated 與 subscription 來源不可寫。
 
 一般 include 仍然沿用原來的語意：入口相對 glob、排序、無匹配以及重複或越界檢查。API 不允許修改原生設定，也不允許改變或移動 API 憑證。要編輯含憑證的主檔案，先在本地把憑證遷到專門的唯讀 include，然後重啟；這個遷移無法透過 API 完成。
 
@@ -664,7 +664,7 @@ warning 中有來源 ID 與依清單方式遮蔽的路徑。換成任何來源�
 
 `full` 模式下，第一份文件對應入口主檔案，額外的路徑必須落在入口根目錄之內。完整離線 admission 會用到 overlay、已放行的本地 include、唯讀訂閱快取，以及實際的本地 geodata/hosts/ECH 依賴。從未抓取過的訂閱依 warning 等級 admission，不會產生快取節點。
 
-已經有相同抓取設定的使用中節點仍然可以 rebase。其他缺少或無效的依賴都算錯誤。`full` 模式下，如果第一份文件的 `path` 不是入口主檔案、不是 `.dae`，或者跑到入口根目錄之外，回傳 `400 invalid_request`。
+已經有相同抓取設定的使用中節點仍然可以 rebase。其他缺少或無效的依賴都算錯誤。`full` 模式下，如果第一份文件的 `path` 不是入口主檔案、不是 `.json`，或者跑到入口根目錄之外，回傳 `400 invalid_request`。
 
 驗證不連網，不建立目錄，也不改權限，不啟動 worker，不發布 generation。執行完成但無效的 dry-run 回傳 `200` 與 `valid:false`。它代替不了之後真實 reload 時的執行時驗證，也不保證 reload 一定成功。
 
@@ -706,7 +706,7 @@ reload 會拒絕那些修改了需重啟設定的候選設定，但已經寫入�
 
 `POST /api/v1/config/sources` 用來新建一個原始檔。只有 `config.writable` 為 true 時，capability 中的 `config.create` 才為 true。設定不可用或不可寫時，回應與 PUT 相同。
 
-設定可寫但 `config.create` 為 false 時回傳 `404 capability_not_supported`。請求內容是 `{"path":"config.d/proxies.dae","content":"..."}`。`path` 相對入口目錄，只含一般路徑段，以 `.dae` 結尾，不超過 1024 位元組，不含控制字元。
+設定可寫但 `config.create` 為 false 時回傳 `404 capability_not_supported`。請求內容是 `{"path":"config.d/proxies.json","content":"..."}`。`path` 相對入口目錄，只含一般路徑段，以 `.json` 結尾，不超過 1024 位元組，不含控制字元。
 
 父目錄必須位於入口根目錄之內；透過符號連結指向根目錄外同樣會被拒絕。不滿足時回傳 `400 invalid_request`。路徑已經在磁碟上存在，或屬於已接受的來源時，回傳 `409 state_conflict`，不覆寫。
 
@@ -758,11 +758,11 @@ admission 的結果是 `{operation_id,kind,status,href}`。輪詢 `href` 回傳�
 
 ### 設定資料庫（`--store db`）
 
-`honk-core --store db` 把受管理的 `.dae` 來源以修訂形式存進狀態資料庫 `<data_dir>/state/honk.db`。`data_dir` 取自 `--data-dir`（預設 `/var/lib/honk`），必須與 `global.data_dir` 一致，不會退回工作目錄。`state` 目錄權限 0700，檔案 0600；兩者都屬於常駐程式使用者，且不能是符號連結。
+`honk-box --store db` 把受管理的 JSON 來源以修訂形式存進狀態資料庫 `<data_dir>/state/honk.db`。`data_dir` 取自 `--data-dir`（預設 `/var/lib/honk`），必須與 `global.data_dir` 一致，不會退回工作目錄。`state` 目錄權限 0700，檔案 0600；兩者都屬於常駐程式使用者，且不能是符號連結。
 
-啟動時，或執行 `honk-core admin reset` 時，如果這兩者屬於常駐程式使用者、只是多了群組或其他使用者的讀取與執行權限，honk 會移除這些權限並記錄一條 warning。其他情況一律拒絕，群組或其他使用者可以寫入時也一樣。`config export` 與其他離線讀取遇到 0700 與 0600 以外的權限時一律拒絕，也不改權限。
+啟動時，或執行 `honk-box admin reset` 時，如果這兩者屬於常駐程式使用者、只是多了群組或其他使用者的讀取與執行權限，honk 會移除這些權限並記錄一條 warning。其他情況一律拒絕，群組或其他使用者可以寫入時也一樣。`config export` 與其他離線讀取遇到 0700 與 0600 以外的權限時一律拒絕，也不改權限。
 
-資料庫使用 WAL 模式，同目錄下的 `honk.db-wal` 與 `honk.db-shm` 權限與主檔案相同。檔案系統不支援 WAL 時，例如不支援共用記憶體，honk 退回回滾日誌 `honk.db-journal` 並記錄一條 warning。設定中只有 `.dae` 來源會進資料庫。
+資料庫使用 WAL 模式，同目錄下的 `honk.db-wal` 與 `honk.db-shm` 權限與主檔案相同。檔案系統不支援 WAL 時，例如不支援共用記憶體，honk 退回回滾日誌 `honk.db-journal` 並記錄一條 warning。設定中只有 JSON 來源會進資料庫。
 
 訂閱內容在兩種模式下都儲存在資料庫中。hosts、ECH 與 geodata 仍然在磁碟上，依 `data_dir` 解析。匯入來源樹所在的目錄不授權任何依賴。
 
@@ -789,13 +789,13 @@ listener secret 與修訂分開儲存，從不回傳。寫入不能改 listener 
 
 JSON 轉義會讓修訂比原始檔本身更大。單一修訂的 JSON 超過 16 MiB 時拒絕寫入。
 
-新的已接受來源已經發布、但耐久記錄還沒完成時，`store.recorded` 為 false，匯出檔名是 `honk.dae`；`revision` 與 `parent` 仍然描述耐久的 head。如果讀到的舊已接受來源本身沒變，仍可回報為已記錄。協調器要等阻塞的 SQLite promotion 結束，才完成操作、處理下一項修改或確認關閉。
+新的已接受來源已經發布、但耐久記錄還沒完成時，`store.recorded` 為 false，匯出檔名是 `honk.json`；`revision` 與 `parent` 仍然描述耐久的 head。如果讀到的舊已接受來源本身沒變，仍可回報為已記錄。協調器要等阻塞的 SQLite promotion 結束，才完成操作、處理下一項修改或確認關閉。
 
 以下路由與欄位是 honk 擴充，依契約的 Engine extensions 規則放在 `x-honk` 下。`GET /config` 增加 `x-honk.store {kind, revision, parent, recorded}`，`kind` 為 `file` 或 `db`。capabilities 增加 `config.x-honk.store`，並在 `resources.x-honk` 中增加 `config_export {available}`、`config_import {available, replace_required}` 與 `config_revisions {available, can_activate, max_revisions}`。
 
 已放行的發現介面在 `links.x-honk` 中給出以上擴充連結（含 `datapath_diagnostics`）。下列路徑都位於 `/api/v1/x-honk` 下。
 
-- `GET /config/export` 把已接受的來源合併成一份文件回傳，帶 `text/plain; charset=utf-8`、`Content-Disposition: attachment; filename="honk-r<n>.dae"`、以內容為基礎的強 `ETag` 與 `Cache-Control: no-store`。檔案模式下檔名是 `honk.dae`。內容不含 listener secret。有憑證被省略時，第一行是 `# listener secrets omitted`，補回憑證之後才能執行。兩種模式都能用。
+- `GET /config/export` 把已接受的來源合併成一份文件回傳，帶 `text/plain; charset=utf-8`、`Content-Disposition: attachment; filename="honk-r<n>.json"`、以內容為基礎的強 `ETag` 與 `Cache-Control: no-store`。檔案模式下檔名是 `honk.json`。內容不含 listener secret，補回憑證之後才能執行。兩種模式都能用。
 - `POST /config/import` 用於資料庫模式，要求可寫。它接受嚴格 JSON `{"replace":bool}`，必須帶 `Idempotency-Key`。它會重新讀取 `-c` 來源樹，透過 reload 操作記錄成 origin 為 `import` 的新修訂。因為啟動過程總會記錄修訂 1，這裡必須提交 `replace:true`，其他請求回傳 `409 state_conflict`。憑證副本在刪除後還有殘留時回傳 `422 unsupported_value`。來源樹必須保持入口路徑、listener secret、`native_api` 設定與 `data_dir` 不變，否則回傳 403。
 - `GET /config/revisions` 用於資料庫模式，回傳 `{active, max_revisions, revisions:[{revision, parent, created_at, principal, origin, content_sha256, bytes, sources:[{path, sha256}]}]}`，由新到舊排列，不含內容。`active` 與各列來自同一個資料庫快照。父修訂被留存清理刪掉後，`parent` 為 null。
 - `POST /config/revisions/{n}/activate` 用於資料庫模式，要求可寫。它接受空內容或 `{}`，`Idempotency-Key` 可選。它會驗證並啟用修訂 `n`，再記錄成 origin 為 `activate` 的新修訂。`store.recorded` 為 true 時，啟用目前修訂不會產生變更。未知的 `n` 回傳 `404 resource_not_found`。
@@ -806,7 +806,7 @@ JSON 轉義會讓修訂比原始檔本身更大。單一修訂的 JSON 超過 16
 
 ### Tailscale 狀態
 
-`GET /api/v1/x-honk/tailscale` 需要呼叫方認證，並拒絕未知查詢參數。它回傳 `{"instances": [...]}`（當 `honk-core` 未啟用 `tailscale` feature 或未設定 `tailscale { ... }` 執行個體時回傳 `{"instances": []}`）。`instances` 中每個物件包含：
+`GET /api/v1/x-honk/tailscale` 需要呼叫方認證，並拒絕未知查詢參數。它回傳 `{"instances": [...]}`（當 `honk-box` 未啟用 `tailscale` feature 或未設定 `tailscale { ... }` 執行個體時回傳 `{"instances": []}`）。`instances` 中每個物件包含：
 
 | 欄位 | 型別 | 意義 |
 | --- | --- | --- |
@@ -829,23 +829,23 @@ JSON 轉義會讓修訂比原始檔本身更大。單一修訂的 JSON 超過 16
 - `PUT /api/v1/x-honk/tailscale/{name}/exit-node` 接受嚴格 JSON `{"exit_node": string | null}`（`Content-Type: application/json`），要求引擎正在執行，成功後回傳更新後的執行個體快照（`200 OK`）。未知執行個體回傳 `404 resource_not_found`；在 `advertise_exit_node` 啟用期間選擇 `exit_node` 回傳 `409 state_conflict`；針對已載入的對端映射比對到未知或有歧義的選擇器時回傳 `422 unsupported_value`，且不改動目前啟用的 `exit_node`。
 - `POST /api/v1/x-honk/tailscale/{name}/reauth` 要求引擎正在執行，向執行中的 TS2021 工作階段發出訊號以輪換 `NodeKey`（提交 `OldNodeKey`）並重新註冊；成功後回傳 `{"name": "<name>", "reauth_requested": true}`（`200 OK`），未知執行個體回傳 `404 resource_not_found`。
 
-當 `honk-core` 未開啟 `tailscale` feature 建置時，上述兩個修改端點皆回傳 `404 capability_not_supported`。
+當 `honk-box` 未開啟 `tailscale` feature 建置時，上述兩個修改端點皆回傳 `404 capability_not_supported`。
 
 參閱 [Tailscale 設定參考](./tailscale.md) 與 [Tailscale 架構設計](../../en/design/tailscale.md)。
 
 要恢復檔案模式：
 
-1. 執行 `honk-core config export --out /etc/honk/config.dae`。
+1. 執行 `honk-box config export --out /etc/honk/config.json`。
 2. 去掉 `--store db` 後重啟。
 
 之後再用資料庫模式啟動時，從 `head` 繼續。對檔案的改動只能透過 `replace:true` 的匯入進資料庫。
 
 恢復損壞的資料庫：
 
-1. 執行 `honk-core config export --out exported.dae`。匯出只檢查應用 ID 與模式版本，因此仍可能讀取損壞的檔案。
+1. 執行 `honk-box config export --out exported.json`。匯出只檢查應用 ID 與模式版本，因此仍可能讀取損壞的檔案。
 2. 停止 honk。
 3. 執行 `mv <data_dir>/state <data_dir>/state.bad`，移走整個目錄，確保 `honk.db-wal` 與主檔案一起移動。
-4. 以 `--store db -c exported.dae` 啟動。
+4. 以 `--store db -c exported.json` 啟動。
 
 ### 有界探測
 
@@ -1012,7 +1012,7 @@ DNS 查詢、快取與日誌的完整 JSON 回應上限都是 262144 位元組�
 
 歷史 flow 不會從目前字典重建；核心 final 的來源仍然可能是 unknown。編輯時請用來源 ID 與對應的內容權限，不要從顯示標籤推導檔案系統路徑。
 
-對已接受 `.dae` 設定中的規則，包括含憑證來源的規則，`/rules` 與 `/routing/trace` 的規則 `expression` 保留編寫時的條件值，包括 geosite/geoip 名稱、否定與帶引號引數，同時去掉註解與出站子句。追蹤的逐條件表示式依實際編譯後的順序，以 dae 寫法顯示設定值，不加引號：一個 `domain(...)` 中的一般網域名稱候選與 geosite 會合成一個聯集條件，否定作用於整個聯集。目標 IP 與 geoip 候選同樣共用一個條件。
+對已接受 JSON 設定中的規則，包括含憑證來源的規則，`/rules` 與 `/routing/trace` 的規則 `expression` 保留編寫時的條件值，包括 geosite/geoip 名稱、否定與帶引號引數，同時去掉註解與出站子句。追蹤的逐條件表示式依實際編譯後的順序，以不加引號的文字顯示設定值：一個 `domain(...)` 中的一般網域名稱候選與 geosite 會合成一個聯集條件，否定作用於整個聯集。目標 IP 與 geoip 候選同樣共用一個條件。
 
 listener secret 值仍然被遮蔽。一般條件文字不需要寫入權限就能讀到。沒有已接受來源中繼資料的規則，顯示編譯後的條件值，來源保持 null。
 
@@ -1096,7 +1096,7 @@ GET 與成功的 PATCH 回傳內部一致的記錄器設定快照，含 `source:
 
 capability 宣告的是取值範圍，不是目前值：`logs.min_buffered_records`、`dns_log.min_records` 與 `flows.min_flows` 都是 64；`flows` capability 宣告回傳 `max_flows` 與 `retention_seconds` 的上限，即 1024 與 300。修改 `log.level` 會同時替換主控台與日誌檔案的過濾器，包括由 `RUST_LOG` 或 `--debug` 設下的過濾器。Clash `/logs` 仍依各請求的等級過濾。
 
-這些執行時覆寫值不會寫進 `.dae` 或快取資料庫。每次明確的設定啟用被接受時，包括 no-op 或提交後 degraded 的啟用，都會恢復設定中的等級、啟動時的主控台與日誌檔案過濾器、初始留存上限，並把記錄模式重設成 `"auto"`。啟用被拒絕、provider 重新整理或網路重新整理時，執行時設定保留。
+這些執行時覆寫值不會寫進 JSON 設定或快取資料庫。每次明確的設定啟用被接受時，包括 no-op 或提交後 degraded 的啟用，都會恢復設定中的等級、啟動時的主控台與日誌檔案過濾器、初始留存上限，並把記錄模式重設成 `"auto"`。啟用被拒絕、provider 重新整理或網路重新整理時，執行時設定保留。
 
 `geodata` 單獨儲存，不受啟用影響，見 [Geodata 來源與自動更新](#geodata-來源與自動更新)。
 
@@ -1447,7 +1447,7 @@ API 自身不提供 TLS。請把它繫結到 localhost，或在前方放一個 T
 
 Clash listener 允許任意 CORS 來源，沒有原生 API 那樣的 Host 與 Origin 檢查。
 
-隨附的 `config.dae` 繫結的是 `127.0.0.1:9090`。如果控制器位址不是 loopback、`secret` 又為空，啟動會發出一條 warning，但仍然允許監聽；這時不管有沒有設防火牆，通配位址與已分配的介面位址都適用。
+隨附的 `config.json` 繫結的是 `127.0.0.1:9090`。如果控制器位址不是 loopback、`secret` 又為空，啟動會發出一條 warning，但仍然允許監聽；這時不管有沒有設防火牆，通配位址與已分配的介面位址都適用。
 
 ## endpoint 表
 
@@ -1465,7 +1465,7 @@ Clash listener 允許任意 CORS 來源，沒有原生 API 那樣的 Host 與 Or
 | PUT | `/proxies/{name}` | 用 `{"name":"member"}` 選擇 Selector 群組的直接成員；也可修改合成的 `GLOBAL` Selector。包括 Score 在內的自動群組會拒絕寫入。 |
 | GET | `/proxies/{name}/delay` | 使用呼叫方的 `?url=`，對節點或群組執行按需代理延遲測試。已預熱的傳輸會重用；每個尚未預熱的可重用 session 或 QUIC 用戶端都會先在臨時執行時中預熱，再開始計時。 |
 | GET | `/group/{name}/delay` | 使用呼叫方的 `?url=` 測試全部群組成員，最多並行 `URLTEST_MAX_CONCURRENT`（10）次代理撥號，並以相同計時語意回傳成功成員的延遲。 |
-| GET | `/rules` | 每條路由回傳一列。簡單 matcher 使用原生 Clash rule type；組合、取反與 `must` 規則使用 `complex`，並保留完整 dae 語句。 |
+| GET | `/rules` | 每條路由回傳一列。簡單 matcher 使用原生 Clash rule type；組合、取反與 `must` 規則使用 `complex`，並保留完整語句。 |
 | GET | `/connections` | 回傳連線快照；WebSocket 升級後改為推送快照。 |
 | DELETE | `/connections` | 關閉所有已追蹤連線。 |
 | DELETE | `/connections/{id}` | 關閉一個已追蹤連線。 |

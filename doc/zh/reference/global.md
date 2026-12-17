@@ -1,46 +1,59 @@
 # 全局配置参考
 
-`global { ... }` 定义进程级设置。
+进程级设置在 JSON 配置中位于顶层 `log` 对象和 `inbounds` 里 `"type": "ebpf"` 的条目；内部模型仍称之为 `global.*`（`GlobalConfig`），本页按内部字段名列出。日志字段映射到 `log`（`log_level` → `log.level`，`log_file` → `log.output`，`syslog_*` → `log.syslog_*`）。`config.json` / `config.min.json` 中出现的网卡、拨号模式、健康检查与运行时路径字段映射到 eBPF 入站（`check_interval` → `check_interval_secs`，`check_tolerance` → `check_tolerance_ms`；列表字段是 JSON 数组）。在这些示例 JSON 配置中没有对应位置的字段，下文保留其内部字段名；其 JSON 位置未经核实，不要猜测路径。
 
 ## 示例
 
-```dae
-global {
-    tproxy_port: 12345
-    log_level: info
-    log_file: 'honk.log'
-    data_dir: '/var/lib/honk'
-    store_subscribe: true
-    nfqueue_enable: true
-
-    lan_interface: br0
-    wan_interface: auto
-
-    tcp_check_url: 'https://www.gstatic.com/generate_204'
-    tcp_check_http_method: HEAD
-    # 显式列出目标才会授权路由 UDP 恢复。
-    # udp_check_dns: 'dns.google:53', '8.8.8.8', '2001:4860:4860::8888'
-    check_interval: 30s
-    check_tolerance: 50ms
-
-    dial_mode: domain++
-    bootstrap_resolver: '223.5.5.5:53'
-
-    preconnect_node_count: 'auto'
-    udp_warm_node_count: 0
-    max_concurrent_dials: 64
+```json
+{
+  "log": {
+    "level": "info",
+    "output": "honk.log"
+  },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "lan_interface": [
+        "br0"
+      ],
+      "wan_interface": [
+        "auto"
+      ],
+      "data_dir": "/var/lib/honk",
+      "store_subscribe": true,
+      "nfqueue_enable": true,
+      "tcp_check_url": [
+        "https://www.gstatic.com/generate_204"
+      ],
+      "tcp_check_http_method": "HEAD",
+      "udp_check_dns": [
+        "dns.google:53",
+        "8.8.8.8",
+        "2001:4860:4860::8888"
+      ],
+      "check_interval_secs": 30,
+      "check_tolerance_ms": 50,
+      "dial_mode": "domain++",
+      "bootstrap_resolver": "223.5.5.5:53",
+      "preconnect_node_count": "auto",
+      "udp_warm_node_count": 0
+    }
+  ]
 }
 ```
 
+如需授权经路由的 UDP 恢复，请显式列出 `udp_check_dns` 目标。JSON 位置未经核实的内部字段（如 `tproxy_port`、`max_concurrent_dials`）不在本例中展示；见字段表。
+
 ## 字段
 
-下表列出 `global` 的字段及其运行时效果。部分 key 只为兼容已有的 dae 配置而接受：解析器会把它们存入 `GlobalConfig`，运行时并不读取；每个这样的字段都在含义栏或所链接的小节里注明。
+下表列出 `global` 的字段及其运行时效果。部分 key 只为兼容旧 dae 配置而在内部模型中保留：honk 把它们存入 `GlobalConfig`，运行时并不读取；每个这样的字段都在含义栏或所链接的小节里注明。旧 `.dae` DSL 解析器已移除，配置使用 JSON（见[配置指南](../configuration.md)）。
 
 所有字段都可省略，省略时使用表中的默认值。启用 DNS 审计时，`syslog_addr` 必填。
 
 以下字段需重启才能改动：`tproxy_port`、`tproxy_port_protect`、`pprof_port`、`so_mark_from_dae`、`log_level`、`log_file`（解析后的实际目标变化时）、`syslog_addr`、`syslog_dns_enabled`、`syslog_cee_enabled`、`syslog_hostname`、`syslog_app_name`、`lan_interface`、`wan_interface`、`vpn_server_ip`、`vpn_server_port`、`vpn_server_l4proto`、`vpn_interface_address`、`auto_config_kernel_parameter`、`nfqueue_enable`（启动时确实降级的情况除外）、`data_dir`、`store_subscribe`，以及 [reload 健康检查与 TLS 模式](#reload-健康检查与-tls-模式) 列出的健康检查输入。reload 若改动健康检查输入会被拒绝，当前生效配置保持不变。
 
-Key 栏为 `—（dae 语法中不可配置）` 的五行是 dae 语法无法设置的内部字段。
+Key 栏为 `—（仅内部字段）` 的五行是没有配置键的内部字段。
 
 | Key | 内部字段 | 默认值 | 含义 |
 | --- | -------- | ------ | ---- |
@@ -57,8 +70,8 @@ Key 栏为 `—（dae 语法中不可配置）` 的五行是 dae 语法无法设
 | `syslog_app_name` | `syslog_app_name` | `"honk"` | RFC 5424 头中的应用名：1–48 字节、不含空格的可打印 ASCII。 |
 | `disable_waiting_network` | `disable_waiting_network` | `false` | 兼容 key；当前启动路径不读取它。未解析的 `auto` 网卡本就保持待定，不会阻塞启动。 |
 | `shutdown_wait_connections` | `shutdown_wait_connections` | `false` | 退出时给业务连接的宽限等待；见[关闭](#关闭)。 |
-| `lan_interface` | `lan_interface` | `[]` | 逗号分隔的 LAN 网卡，其 hook 拦截转发流量；见[网卡语义](#网卡语义)。 |
-| `wan_interface` | `wan_interface` | `[]` | 逗号分隔的 WAN 网卡，其 hook 拦截本机发起的 TCP/UDP；见[网卡语义](#网卡语义)。 |
+| `lan_interface` | `lan_interface` | `[]` | LAN 网卡（JSON 数组），其 hook 拦截转发流量；见[网卡语义](#网卡语义)。 |
+| `wan_interface` | `wan_interface` | `[]` | WAN 网卡（JSON 数组），其 hook 拦截本机发起的 TCP/UDP；见[网卡语义](#网卡语义)。 |
 | `vpn_server_ip` | `vpn_server_ip` | `[]` | 本机发起的 VPN 服务端绕过目标 IP 或 CIDR；为空时禁用该门控。参见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)。 |
 | `vpn_server_port` | `vpn_server_port` | `[]` | VPN 服务端直连绕过的目标端口或端口范围。配置 `vpn_server_ip` 时为必填；未配置时必须为空。参见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)。 |
 | `vpn_server_l4proto` | `vpn_server_l4proto` | `[]`（`tcp` 与 `udp`） | VPN 服务端直连绕过的传输层协议（`tcp`、`udp`）。默认为两者均启用。参见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)。 |
@@ -83,32 +96,32 @@ Key 栏为 `—（dae 语法中不可配置）` 的五行是 dae 语法无法设
 | `mptcp` | `mptcp` | `false` | MPTCP 兼容开关；当前拨号路径不读取它。 |
 | `bootstrap_resolver` | `bootstrap_resolver` | `""` | 节点主机名和控制面拨号使用的带 mark UDP/TCP resolver；见 [`bootstrap_resolver`](#bootstrap_resolver)。 |
 | `fallback_resolver` | `fallback_resolver` | `"8.8.8.8:53"` | 回退 resolver 兼容值；当前运行时不读取它。 |
-| `bandwidth_max_tx` | `bandwidth_max_tx` | `""` | 发送带宽提示兼容值，例如 `'200 mbps'`；当前运行时不读取它。 |
+| `bandwidth_max_tx` | `bandwidth_max_tx` | `""` | 发送带宽提示兼容值，例如 `"200 mbps"`；当前运行时不读取它。 |
 | `bandwidth_max_rx` | `bandwidth_max_rx` | `""` | 接收带宽提示兼容值；当前运行时不读取它。 |
 | `preconnect_node_count` | `preconnect_node_count` | `"auto"` | 启动时预热裸 TCP 的节点数；见 [`preconnect_node_count`](#preconnect_node_count)。 |
 | `udp_warm_node_count` | `udp_warm_node_count` | `0` | 每个代理组的 UDP 预热候选数；见 [`udp_warm_node_count`](#udp_warm_node_count)。 |
 | `max_concurrent_dials` | `max_concurrent_dials` | `64` | 每个 generation 的代理连接和握手上限；见 [`max_concurrent_dials`](#max_concurrent_dials)。 |
-| —（dae 语法中不可配置） | `tproxy_mark` | `0x08000000` | 用户态策略路由与编译后的 eBPF 数据路径共享的固定 fwmark。 |
-| —（dae 语法中不可配置） | `udphop_interval_secs` | `30s` | 旧全局 UDP hop 间隔。当前拨号器不读取它；协议特定的端口跳跃使用节点字段。 |
-| —（dae 语法中不可配置） | `connect_timeout_ms` | `3000ms` | 代理连接、协议准备、预连接、健康检查和控制面拨号使用的阶段超时。透明 TCP 候选 race 与 UDP transport preparation 还共用绝对总预算 `max(10s, 4 × connect_timeout)`；不新增配置 key。 |
-| —（dae 语法中不可配置） | `dns_resolve_timeout_ms` | `2000ms` | 控制面 DNS 解析超时，包括拨号前必须转换为 IP 的目标。 |
-| —（dae 语法中不可配置） | `relay_idle_timeout_secs` | `300s` | 旧中继空闲超时；当前中继路径不读取它。 |
+| —（仅内部字段） | `tproxy_mark` | `0x08000000` | 用户态策略路由与编译后的 eBPF 数据路径共享的固定 fwmark。 |
+| —（仅内部字段） | `udphop_interval_secs` | `30s` | 旧全局 UDP hop 间隔。当前拨号器不读取它；协议特定的端口跳跃使用节点字段。 |
+| —（仅内部字段） | `connect_timeout_ms` | `3000ms` | 代理连接、协议准备、预连接、健康检查和控制面拨号使用的阶段超时。透明 TCP 候选 race 与 UDP transport preparation 还共用绝对总预算 `max(10s, 4 × connect_timeout)`；不新增配置 key。 |
+| —（仅内部字段） | `dns_resolve_timeout_ms` | `2000ms` | 控制面 DNS 解析超时，包括拨号前必须转换为 IP 的目标。 |
+| —（仅内部字段） | `relay_idle_timeout_secs` | `300s` | 旧中继空闲超时；当前中继路径不读取它。 |
 
 ### tproxy_port
 
 把 TCP/UDP 透明代理端口写入用户态 listener 和 eBPF 数据路径。
 
-取值为十进制端口号。其他文本（包括十六进制）会产生 `legacy-config-warning`，并回退到 `12345`。
+取值为端口号。无效值会产生 `legacy-config-warning`，并回退到 `12345`。
 
 ### pprof_port
 
 pprof HTTP 端口兼容字段；`0` 表示关闭。honk 当前不启动 pprof 服务，也不读取该字段。
 
-不是十进制端口号的值会产生 warning，并回退到 `0`。
+无效的端口值会产生 warning，并回退到 `0`。
 
 ### log_level
 
-启动时的日志过滤器，语法同 `RUST_LOG`，例如 `info` 或 `'info,honk_core=debug'`。值为空白时按 `info` 处理。
+启动时的日志过滤器，语法同 `RUST_LOG`，例如 `"info"` 或 `"info,honk_core=debug"`。值为空白时按 `info` 处理。
 
 优先级从高到低是有效的 `RUST_LOG`、`--debug`、该值。
 
@@ -186,7 +199,7 @@ Android 默认值为 `false`，仅支持本机 WAN 拦截。即使显式设置 `
 
 ### tcp_check_url
 
-设置逗号分隔的 TCP/HTTP 健康检查 URL。健康检查循环只用第一个值；首项缺失或为空时退回普通 TCP 检查。
+设置 TCP/HTTP 健康检查 URL（JSON 字符串数组）。健康检查循环只用第一个值；首项缺失或为空时退回普通 TCP 检查。
 
 只支持 `http://`、`https://` 和没有 scheme 的 URL。其他 scheme 或端口 `0` 仍能加载，但每次 HTTP 探测都会因为请求无效而失败。
 
@@ -196,15 +209,23 @@ URI 解析分别处理 userinfo、带方括号的 IPv6、端口、路径、查�
 
 第一个 URL 同时也是 Score 的 QUIC 探测目标；见 [reload 健康检查与 TLS 模式](#reload-健康检查与-tls-模式)。
 
-```dae
-global {
-    tcp_check_url: 'https://www.gstatic.com/generate_204'
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "tcp_check_url": [
+        "https://www.gstatic.com/generate_204"
+      ]
+    }
+  ]
 }
 ```
 
 ### udp_check_dns
 
-设置逗号分隔的 UDP 健康检查 DNS 目标。裸 IPv4/IPv6、`[IPv6]` 和域名默认使用端口 `53`；显式端口必须是 `1..65535` 内的整数。
+设置 UDP 健康检查的 DNS 目标（JSON 字符串数组）。裸 IPv4/IPv6、`[IPv6]` 和域名默认使用端口 `53`；显式端口必须是 `1..65535` 内的整数。
 
 括号或端口无效时，校验失败并产生带位置的诊断。
 
@@ -212,35 +233,57 @@ global {
 
 对于[路由 UDP 恢复](./groups.md#出口存活)，请列出授权 honk 经受影响的链或组出口查询的 DNS 服务器。省略该项或提供空列表时，不会发出恢复查询。恢复优先选择配置中第一个与受影响的健康地址族相同的 IP 字面量。没有时，仅使用配置的 DNS 服务查找已配置域名的同族地址，不回退到 bootstrap DNS。封装 UDP 的跳点必须允许目的端口。
 
-```dae
-global {
-    udp_check_dns: 'dns.google:53', '8.8.8.8', '2001:4860:4860::8888'
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "udp_check_dns": [
+        "dns.google:53",
+        "8.8.8.8",
+        "2001:4860:4860::8888"
+      ]
+    }
+  ]
 }
 ```
 
 ### check_interval
 
-设置全局健康检查间隔，单位是整秒。取整数，可以不带后缀，也可以带 `s`、`m`、`h`；`ms` 值向上取整到秒（`500ms` 变为 `1s`），`1.5s` 无效。
+设置全局健康检查间隔，单位是整秒，在 eBPF 入站上写作 JSON 数字 `check_interval_secs`。
 
-该值必须为正。解析失败的值会变成零，在校验时被拒绝。
+该值必须为正；零会在校验时被拒绝。
 
 UDP 预热协调器也使用该间隔，但实际下限为 10 秒。
 
-```dae
-global {
-    check_interval: 30s
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "check_interval_secs": 30
+    }
+  ]
 }
 ```
 
 ### check_tolerance
 
-设置 URLTest 切换所选成员前要求的延迟改善量，单位为整毫秒。接受裸毫秒数、带 `ms` 的整数或带 `s` 的值，包括零。
+设置 URLTest 切换所选成员前要求的延迟改善量，单位为整毫秒，在 eBPF 入站上写作 JSON 数字 `check_tolerance_ms`，包括零。
 
-不足一毫秒的部分被截去，因此 `0.0005s` 变为 `0ms`，`0.5ms` 无效。其他写法保留默认值 `50ms` 并记录 warning。
+无效值保留默认值 `50ms` 并记录 warning。
 
-```dae
-global {
-    check_tolerance: 50ms
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "check_tolerance_ms": 50
+    }
+  ]
 }
 ```
 
@@ -250,9 +293,15 @@ global {
 
 未知名称以 `invalid-config-value` 拒绝校验。各模式见[拨号模式](#拨号模式)。
 
-```dae
-global {
-    dial_mode: domain++
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "dial_mode": "domain++"
+    }
+  ]
 }
 ```
 
@@ -264,7 +313,7 @@ global {
 
 ### sniffing_timeout
 
-嗅探超时兼容字段；当前控制面不使用它。解析规则和无效值处理同 [`check_tolerance`](#check_tolerance)，无效值保留默认的 `30ms` 并记录 warning。
+嗅探超时兼容字段；当前控制面不使用它。无效值处理同 [`check_tolerance`](#check_tolerance)，无效值保留默认的 `30ms` 并记录 warning。
 
 ### utls_imitate
 
@@ -284,9 +333,15 @@ bootstrap 为空或查询失败时，honk 先查 `/etc/hosts`，再向 `/etc/res
 
 DNS [`subtag()` 规则](./dns.md#节点服务器域名)可以改为接管某个订阅的节点主机名。
 
-```dae
-global {
-    bootstrap_resolver: '223.5.5.5:53'
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "bootstrap_resolver": "223.5.5.5:53"
+    }
+  ]
 }
 ```
 
@@ -314,9 +369,9 @@ Ready pool 命中、已热 transport 上的逻辑流以及 `direct`/`block` 不�
 
 ## 列表取值
 
-默认值栏中的 `[]` 表示空列表。dae 没有列表字面量，`lan_interface: []` 会创建名为 `[]` 的网卡；清空网卡列表请写 `lan_interface: ''` 或 `wan_interface: ''`。`tcp_check_url: ''` 保留一个空项，从而关闭 HTTP 探测。
+默认值栏中的 `[]` 表示空 JSON 数组。清空网卡列表请写 `"lan_interface": []` 或 `"wan_interface": []`。`"tcp_check_url": [""]` 保留一个空项，从而关闭 HTTP 探测。
 
-`tcp_check_url` 和 `udp_check_dns` 的列表项应逐项加引号或不加引号。整串加引号，例如 `'dns.google:53,8.8.8.8'`，仍可使用，但会产生 `legacy-quoted-list` warning。
+`tcp_check_url` 和 `udp_check_dns` 是 JSON 字符串数组，每项一个元素；单个逗号拼接的字符串只算一项，不是多项。
 
 ## 已移除的键
 
@@ -340,9 +395,9 @@ HTTP 探测把 `200–499` 的任何最终状态码视为成功，因此重定�
 
 ## socket mark
 
-`so_mark_from_dae: 0` 或省略该项时，保留历史上的实际 mark `0x100`。非零值替换 `0x100`，不会和它按位 OR。honk 在 connect/send 之前原样应用该 mark，作用于代理 carrier、bootstrap/DNS、健康检查、订阅和 UI 下载。数据路径按配置值做精确旁路匹配，仅仅带有 `0x100` 这一位并不能免于拦截。透明 listener socket 使用同一个 mark 供内核识别；accept 得到的 TCP 客户端 socket 会清除这个 mark。独立 `dns.bind` 入口仍是普通的无 mark 本地服务。
+`so_mark_from_dae` 设为 `0` 或省略该项时，保留历史上的实际 mark `0x100`。非零值替换 `0x100`，不会和它按位 OR。honk 在 connect/send 之前原样应用该 mark，作用于代理 carrier、bootstrap/DNS、健康检查、订阅和 UI 下载。数据路径按配置值做精确旁路匹配，仅仅带有 `0x100` 这一位并不能免于拦截。透明 listener socket 使用同一个 mark 供内核识别；accept 得到的 TCP 客户端 socket 会清除这个 mark。独立 `dns.bind` 入口仍是普通的无 mark 本地服务。
 
-dae 全局标量沿用 honk 既有的十六进制优先规则：`10` 和 `0x10` 都表示 16。格式错误或溢出的文本会产生诊断，并回退到原始值 `0`，实际生效的是 `0x100`，建议显式写 `0x`。这与[直连规则 mark](./routing.md#策略路由-mark) 不同：后者无前缀时按十进制解析，错误值直接拒绝配置。
+mark 写成普通数字（例如 `0x100` 写 `256`）；JSON 没有十六进制字面量。这与[直连规则 mark](./routing.md#策略路由-mark) 不同：后者的错误值直接拒绝配置。
 
 全局与规则 mark 的校验都拒绝保留位 `0xc0000000`；全局 mark 还拒绝 TPROXY 位 `0x08000000`，daens 会把该位路由到自己的 listener，因此全局 mark 保留的是 `0xc8000000`。
 
@@ -358,7 +413,7 @@ dae 全局标量沿用 honk 既有的十六进制优先规则：`10` 和 `0x10` 
 - 普通节点探测用到的 `udp_check_dns` 生效目标。选择时去除首尾空白、忽略空项，依次取第一个 IP 字面量、第一个域名或最终的 `8.8.8.8:53`。reload 检查只比较配置中的地址或域名及其端口，不解析 DNS。域名比较不区分大小写，并忽略一个尾随句点，因此 `dns.example:53` 和 `DNS.EXAMPLE.:53` 是同一目标。保留该生效目标时，reload 可以更新路由恢复所用的显式列表。
 - `tls_implementation` 在原生 TLS 与 uTLS 之间的切换。比较 `utls` 时不区分大小写。
 
-dae 配置中的 `check_tolerance` 仍可通过 reload 更新 URLTest 组的容差。组级检查 URL 和直接连接探测仍沿现有路径动态更新。reload `utls_imitate` 只保存兼容配置值，不改变指纹。
+`check_tolerance_ms` 仍可通过 reload 更新 URLTest 组的容差。组级检查 URL 和直接连接探测仍沿现有路径动态更新。reload `utls_imitate` 只保存兼容配置值，不改变指纹。
 
 Score 组还会对第一个 `tcp_check_url` 发起 QUIC 握手探测。该 URL 必须以小写 `https://` 开头，否则此探测关闭，Score 只使用其他探测，并由 `quic_probe` 降级项报告。QUIC 目标只在启动时建立，因此 reload 新增第一个 Score 组时会报告原因 `restart_required`，直到下次重启。
 
@@ -379,11 +434,11 @@ honk 没有 TUN 入站，也没有 `mixed-port`、`redir-port` 或 HTTP/SOCKS �
 
 `lan_interface` 为空时，honk 不安装 LAN TC hook，也绝不会用 `lo` 替代。WAN-only 网关因此只使用 `wan_interface`；经过这些 WAN hook 的本机 TCP/UDP 流量仍会被代理，但不会额外安装 LAN 拦截。
 
-多个网卡使用 `lan_interface: 'eth0', 'eth1'`，`wan_interface` 也采用相同语法。将整个逗号分隔列表放在一组引号内，例如 `lan_interface: 'eth0,eth1'`，会创建一个网卡名称，而不是两个。
+多个网卡使用 JSON 数组，例如 `"lan_interface": ["eth0", "eth1"]`；`wan_interface` 相同。单个逗号拼接的字符串如 `"eth0,eth1"` 是一个网卡名称，而不是两个。
 
 在以太网父设备上，VID 非零的 VLAN 标签帧属于 VLAN 设备。要管理该子网，请列出 `eth1.20`；VLAN-aware bridge 则列出 `br0.N`。VLAN-aware bridge 拓扑还没有经过真实流量验证。参见[接口 hook 集合](../design/datapath.md#接口-hook-集合)。
 
-`auto` 在所有使用处都会去除首尾空白，并不区分 ASCII 大小写，所以 `AUTO`、` auto ` 和只剩空白的条目都算 `auto`。`.dae` 的列表解析器会丢弃真正为空的项，因此空列表仍表示没有接口。`auto` 解析为 main 表中拥有 metric 最低 IPv4 默认路由的网卡。main 表没有 IPv4 默认路由时（例如 Android，netd 把每个网络的默认路由放在各自的表里），honk 以本机 root 进程发出的无标记报文身份，按优先级遍历 IPv4 策略路由规则，选用第一个默认路由出口网卡已启用且有载波的查找表。这条路径会跳过 `lo`、`dae0`/`dae0peer`、dummy 和 WireGuard 链路，以及名称以 `dummy`、`tun`、`ipsec`、`wg`、`warp` 或 `tailscale` 开头的网卡，并继续匹配下一条规则；该列表是按名称的启发式判断。命中的 `unreachable`、`prohibit` 或 `blackhole` 规则或默认路由会结束遍历，视为没有默认路由。由于 honk 跟随规则而不是比较各表的 metric，Wi-Fi 和蜂窝网络同时保有默认路由时，它会选中当前活动的网络。使用 Android VPN（例如 `ipsec1` 上的 Google VPN）时，`auto` 仍停留在底层的 Wi-Fi 或蜂窝网卡上，honk 不挂载隧道。应用流量经 netd 的 VPN 规则进入隧道，WAN hook 只看到加密后的外层报文；请把 VPN 服务端写进 `vpn_server_*`，让这些报文绕过代理（见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)）。在 Android 上，honk 会用 `SO_BINDTODEVICE` 把自己带绕过标记的 socket（代理、DNS、探测、下载和 Tailscale 连接）绑定到 `auto` 解析出的网卡，与 `wan_interface` 写的是什么无关；网络切换后，新建的 socket 绑定到新网卡。netd 的 VPN 规则按 uid 范围捕获 root socket，fwmarkd 还会在 connect 时改写其标记，所以未绑定的 socket 会进入 VPN，或在 VPN 连接期间命中 netd 的 `unreachable` 规则；绑定后的 socket 会先命中 netd 按网卡匹配的 `oif` 规则。发往回环地址的 socket 和 `direct(mark: ...)` 的 socket 不绑定。没有解析出网卡时，socket 保持未绑定。没有这条路由时，该项保持待定，绝不回退到 `lo`，直到默认路由出现。同一列表里显式命名的网卡照常工作。只有存在 `auto` 项时才会读取路由表和规则；路由表读不出来是错误，不能当作没有默认路由：启动时失败，运行期间失败则保持现有绑定不变。
+`auto` 在所有使用处都会去除首尾空白，并不区分 ASCII 大小写，所以 `AUTO`、` auto ` 和只剩空白的条目都算 `auto`。真正为空的项会被丢弃，因此空列表仍表示没有接口。`auto` 解析为 main 表中拥有 metric 最低 IPv4 默认路由的网卡。main 表没有 IPv4 默认路由时（例如 Android，netd 把每个网络的默认路由放在各自的表里），honk 以本机 root 进程发出的无标记报文身份，按优先级遍历 IPv4 策略路由规则，选用第一个默认路由出口网卡已启用且有载波的查找表。这条路径会跳过 `lo`、`dae0`/`dae0peer`、dummy 和 WireGuard 链路，以及名称以 `dummy`、`tun`、`ipsec`、`wg`、`warp` 或 `tailscale` 开头的网卡，并继续匹配下一条规则；该列表是按名称的启发式判断。命中的 `unreachable`、`prohibit` 或 `blackhole` 规则或默认路由会结束遍历，视为没有默认路由。由于 honk 跟随规则而不是比较各表的 metric，Wi-Fi 和蜂窝网络同时保有默认路由时，它会选中当前活动的网络。使用 Android VPN（例如 `ipsec1` 上的 Google VPN）时，`auto` 仍停留在底层的 Wi-Fi 或蜂窝网卡上，honk 不挂载隧道。应用流量经 netd 的 VPN 规则进入隧道，WAN hook 只看到加密后的外层报文；请把 VPN 服务端写进 `vpn_server_*`，让这些报文绕过代理（见 [VPN 服务端直连绕过](#vpn-服务端直连绕过)）。在 Android 上，honk 会用 `SO_BINDTODEVICE` 把自己带绕过标记的 socket（代理、DNS、探测、下载和 Tailscale 连接）绑定到 `auto` 解析出的网卡，与 `wan_interface` 写的是什么无关；网络切换后，新建的 socket 绑定到新网卡。netd 的 VPN 规则按 uid 范围捕获 root socket，fwmarkd 还会在 connect 时改写其标记，所以未绑定的 socket 会进入 VPN，或在 VPN 连接期间命中 netd 的 `unreachable` 规则；绑定后的 socket 会先命中 netd 按网卡匹配的 `oif` 规则。发往回环地址的 socket 和 `direct(mark: ...)` 的 socket 不绑定。没有解析出网卡时，socket 保持未绑定。没有这条路由时，该项保持待定，绝不回退到 `lo`，直到默认路由出现。同一列表里显式命名的网卡照常工作。只有存在 `auto` 项时才会读取路由表和规则；路由表读不出来是错误，不能当作没有默认路由：启动时失败，运行期间失败则保持现有绑定不变。
 
 网卡存在即绑定，不要求 `IFF_UP`。角色按网卡区分，见[接口 hook 集合](../design/datapath.md#接口-hook-集合)，因此 LAN/WAN 共用的网卡不会改变其他 LAN 网卡的 hook。bond、bridge 或其他 master 的成员通过该 master 绑定，`vrf` 和 `openvswitch` 的成员则保持自身。LAN bridge 还会以 LAN 角色绑定它的端口；bond 的 hook 只挂在逻辑 master 上，不挂成员。
 
@@ -414,12 +469,23 @@ IP6GRE 如果只有单播 remote、没有显式 local 地址，可能不带 `IFF
 
 用于本机运行的 VPN 应用；就绪判定仅识别 `tun*` 和 `ipsec*` 接口（例如 Android VpnService 应用或 OpenVPN），因此 Linux `wg*` WireGuard 接口以及没有 `ipsec*` XFRM 接口的 IPsec 配置绝不会被检测为就绪。`wan_interface` 上本机发起、目标地址属于 `vpn_server_ip` **且** 协议与目标端口属于 `vpn_server_l4proto`/`vpn_server_port` 的流量，视为 VPN 服务端流量。
 
-```dae
-global {
-    wan_interface: wlan0
-    vpn_server_ip: 203.0.113.0/24
-    vpn_server_port: 500, 4500
-    vpn_interface_address: 10.8.0.0/16
+`vpn_server_*` / `vpn_interface_address` 是内部模型字段；下面的片段只展示字段名与取值，不声称已核实的 JSON 路径（`wan_interface` 位于 eBPF 入站）：
+
+```json
+{
+  "wan_interface": [
+    "wlan0"
+  ],
+  "vpn_server_ip": [
+    "203.0.113.0/24"
+  ],
+  "vpn_server_port": [
+    500,
+    4500
+  ],
+  "vpn_interface_address": [
+    "10.8.0.0/16"
+  ]
 }
 ```
 

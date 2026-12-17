@@ -1,16 +1,27 @@
 # Command-Line Reference
 
-`honk-core` runs the engine; `honk-tool` provides diagnostics.
+`honk-box` is the sole binary: it runs the engine (`honk-core` is a library crate, not an executable) and carries the management/diagnostic subcommands that used to live in the retired `honk-tool` crate.
 
-## `honk-core`
+## `honk-box run` (engine)
 
-`honk-core` loads the configuration, initializes the control plane, and selects either the real eBPF backend or the mock backend.
+With no management subcommand (or with `run`), `honk-box` loads the JSON configuration, initializes the control plane, and selects either the real eBPF backend or the mock backend.
 
 ### Invocation
 
 ```text
-honk-core [OPTIONS] [COMMAND]
+honk-box [GLOBAL OPTIONS] [run] [OPTIONS] [COMMAND]
 ```
+
+Global options (accepted before or after the subcommand; see `crates/honk-box/src/cli/mod.rs`):
+
+| Key | Meaning |
+| --- | --- |
+| `-D`, `--directory DIR` | Create if missing and switch working directory. |
+| `-c`, `--config PATH` | JSON configuration file (repeatable; fragments deep-merge). |
+| `-C`, `--config-directory DIR` | Directory of `*.json` fragments (repeatable). |
+| `--disable-color` | Disable ANSI color output (sets `NO_COLOR`). |
+
+Engine options:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -24,12 +35,12 @@ honk-core [OPTIONS] [COMMAND]
 | `--store file\|db` | Omitted; `file` | Run from the revisions in `<data-dir>/state/honk.db`. See [`--store`](#--store). |
 | `--data-dir PATH` | Omitted; `/var/lib/honk` | Data directory holding `state/honk.db`. See [`--data-dir`](#--data-dir). |
 
-Both binaries provide `-h`/`--help` and `-v`/`--version`.
+`honk-box version` prints the version, environment, and build tags; `-h`/`--help` is available on the engine and diagnostic subcommands.
 
 ### --config
 
 ```text
-honk-core --config /etc/honk/config.json
+honk-box --config /etc/honk/config.json
 ```
 
 Configuration entry file.
@@ -41,7 +52,7 @@ With `--store db`, the file is read only while the db is empty, or by an API imp
 ### --log-file
 
 ```text
-honk-core --log-file honk.log
+honk-box --log-file honk.log
 ```
 
 Overrides `global.log_file` for this engine process without rewriting the configuration. Relative paths resolve below `global.data_dir`.
@@ -53,7 +64,7 @@ While set, SIGHUP ignores changes to the overridden config value unless the effe
 ### --disable-timestamp
 
 ```text
-honk-core --disable-timestamp
+honk-box --disable-timestamp
 ```
 
 Omits the timestamp from console log lines. Use it under systemd or another logger that stamps each line itself.
@@ -63,7 +74,7 @@ The file selected by `--log-file` or `global.log_file` keeps its timestamps.
 ### --mock-ebpf
 
 ```text
-honk-core --mock-ebpf
+honk-box --mock-ebpf
 ```
 
 Uses `MockEbpfBackend` instead of loading kernel eBPF.
@@ -73,7 +84,7 @@ If the configuration requests `global.nfqueue_enable: true`, honk logs a warning
 ### --store
 
 ```text
-honk-core --store db --data-dir /var/lib/honk
+honk-box --store db --data-dir /var/lib/honk
 ```
 
 `db` runs from the revisions in `<data-dir>/state/honk.db` and imports `-c` into an empty db. It needs a `native-api` build. See the [configuration db](./api.md#configuration-db---store-db).
@@ -81,7 +92,7 @@ honk-core --store db --data-dir /var/lib/honk
 ### --data-dir
 
 ```text
-honk-core --store db --data-dir /var/lib/honk
+honk-box --store db --data-dir /var/lib/honk
 ```
 
 Data directory holding the state db, `state/honk.db`. Used by `--store db`, `config export`, and `admin reset`.
@@ -118,9 +129,9 @@ Levels carry fixed meanings, so the default `info` stays low-rate:
 | --- | --- |
 | `android-check` | Load anonymous kernel programs and inspect Android prerequisites without attaching. See [`android-check`](#android-check). |
 | `reload` | Send `SIGHUP` to the process that holds the engine lock. See [`reload`](#reload). |
-| `mode` | Write the supplied mode into `experimental.clash_api.default_mode` in a structured-format file. See [`mode`](#mode). |
+| `mode` | Write the supplied mode into `experimental.clash_api.default_mode` in the JSON config file. See [`mode`](#mode). |
 | `proxy` | Print the requested selection for a group and a node. See [`proxy`](#proxy). |
-| `config export` | Write the active configuration revision as one `.dae` file. See [`config export`](#config-export). |
+| `config export` | Write the active configuration revision as one JSON file. See [`config export`](#config-export). |
 | `admin reset` | Delete the password-mode administrator from the state db. See [`admin reset`](#admin-reset). |
 | `delay` | Time a direct TCP dial to a node. See [`delay`](#delay). |
 
@@ -129,8 +140,8 @@ With `--store db`, `proxy` and `delay` read the active revision and need a `nati
 #### android-check
 
 ```text
-honk-core android-check --so-mark 256
-honk-core --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
+honk-box android-check --so-mark 256
+honk-box --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
 ```
 
 Requires a rooted Android build with `ebpf`. `--so-mark` is a decimal integer,
@@ -168,7 +179,7 @@ evidence; see [the Android 6.6 evidence](../../../ANDROID-66-EVIDENCE.md).
 #### reload
 
 ```text
-honk-core reload
+honk-box reload
 ```
 
 Reads the PID from the locked `/run/honk-core.lock` and sends `SIGHUP`.
@@ -180,19 +191,19 @@ A real-datapath process holds the lock for its lifetime, and `reload` verifies t
 #### mode
 
 ```text
-honk-core mode <rule|global|direct|CUSTOM>
+honk-box mode <rule|global|direct|CUSTOM>
 ```
 
-Loads `--config`, resolves the supplied string case-insensitively against `Rule`, `Global`, `Direct` and `experimental.clash_api.mode_list`, assigns the declared spelling to `experimental.clash_api.default_mode`, and validates before rewriting structured-format files.
+Loads `--config`, resolves the supplied string case-insensitively against `Rule`, `Global`, `Direct` and `experimental.clash_api.mode_list`, assigns the declared spelling to `experimental.clash_api.default_mode`, and validates before rewriting the JSON file.
 
-`.dae` files are rejected unchanged: the writer cannot preserve dae syntax, comments, or includes. Edit those sources directly, or use `.toml`, `.yaml`, or `.json`.
+Only JSON configuration files are supported; the `.dae` dialect parser has been removed.
 
 The command is file-only. It does not contact the running engine or change dial mode. The accepted strings differ from the normal dial-mode values `ip`, `domain`, `domain+`, and `domain++`.
 
 #### proxy
 
 ```text
-honk-core proxy <group> <node>
+honk-box proxy <group> <node>
 ```
 
 Checks that the group and node names each exist, then prints the requested selection. It does not check membership.
@@ -202,10 +213,10 @@ Nothing is written and no running engine is contacted.
 #### config export
 
 ```text
-honk-core config export --out PATH [--without-secrets]
+honk-box config export --out PATH [--without-secrets]
 ```
 
-Needs a `native-api` build. Writes the active revision of the configuration db as one `.dae` file, with listener secrets restored unless `--without-secrets`.
+Needs a `native-api` build. Writes the active revision of the configuration db as one JSON file, with listener secrets restored unless `--without-secrets`.
 
 The command reads the db through a query-only connection that opens read-write, whether or not a daemon runs. Closing the connection never checkpoints or deletes `honk.db-wal`. Apart from the `-shm` index SQLite may create, the only write it can cause is rolling back a journal a crash left.
 
@@ -214,17 +225,17 @@ It publishes the file only once it is complete. It creates `PATH` with mode 0600
 #### admin reset
 
 ```text
-honk-core admin reset
+honk-box admin reset
 ```
 
 Deletes the password-mode administrator from the state db under `--data-dir`, so the next start opens setup again.
 
-Refused while any honk-core, mock mode included, has that state db open.
+Refused while any honk-box engine process, mock mode included, has that state db open.
 
 #### delay
 
 ```text
-honk-core delay <node> [-u|--url HOST:PORT]
+honk-box delay <node> [-u|--url HOST:PORT]
 ```
 
 Resolves the address, connects over direct TCP and prints the elapsed milliseconds, resolution included. Without `--url`, it uses the node server address. A [proxy chain](./nodes.md#proxy-chains) has no server address of its own, so `delay` refuses one without `--url`.
@@ -241,28 +252,28 @@ An exhausted [compiled-routing publication counter](../design/routing.md#synchro
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `RUST_LOG` | Omitted; `warn` in `honk-tool` | Tracing filter for both binaries. See [log-level precedence](#log-level-precedence). |
-| `NO_COLOR` | Omitted; unset | `honk-core` console: a nonempty value disables ANSI color. Otherwise color is on only when stdout is a terminal. |
+| `RUST_LOG` | Omitted; unset | Tracing filter. See [log-level precedence](#log-level-precedence). |
+| `NO_COLOR` | Omitted; unset | Console: a nonempty value disables ANSI color. Otherwise color is on only when stdout is a terminal. |
 | `HONK_UI_DOWNLOAD_URL` | Omitted; unset | Highest-precedence dashboard ZIP URL; overrides `assets.ui.url`. See [`HONK_UI_DOWNLOAD_URL`](#honk_ui_download_url). |
 | `HONK_POOL_DISABLE` | Omitted; unset | Bypass the ready-stream and bare-TCP pools. See [`HONK_POOL_DISABLE`](#honk_pool_disable). |
 | `HONK_QUIC_GSO` | Omitted; unset | Force UDP GSO on or off for QUIC outbounds. See [`HONK_QUIC_GSO`](#honk_quic_gso). |
 | `HONK_QUIC_BBR` | Omitted; `v3` | Select the BBR implementation behind `congestion_control: bbr`. See [`HONK_QUIC_BBR`](#honk_quic_bbr). |
-| `TOKIO_WORKER_THREADS` | Omitted; core count | Tokio worker count for `honk-core`. See [`TOKIO_WORKER_THREADS`](#tokio_worker_threads). |
+| `TOKIO_WORKER_THREADS` | Omitted; core count | Tokio worker count. See [`TOKIO_WORKER_THREADS`](#tokio_worker_threads). |
 | `HONK_VMLINUX_BTF` | Omitted; `/sys/kernel/btf/vmlinux`, then `/usr/lib/debug/boot/vmlinux` | Raw kernel BTF override for process-name routing and native UDP receive tracing. See [`HONK_VMLINUX_BTF`](#honk_vmlinux_btf). |
-| `DAE_LOCATION_ASSET` | Omitted; unset | Directory that `honk-core` and `honk-tool` check first for `geoip.dat` and `geosite.dat`. |
+| `DAE_LOCATION_ASSET` | Omitted; unset | Directory checked first for `geoip.dat` and `geosite.dat`. |
 
 ### HONK_UI_DOWNLOAD_URL
 
 ```text
-HONK_UI_DOWNLOAD_URL=https://example.org/dashboard.zip honk-core
+HONK_UI_DOWNLOAD_URL=https://example.org/dashboard.zip honk-box
 ```
 
-Highest-precedence dashboard ZIP URL for `honk-core` with `clash-api`. It overrides `assets.ui.url` when a configured external-UI directory needs downloading.
+Highest-precedence dashboard ZIP URL with `clash-api`. It overrides `assets.ui.url` when a configured external-UI directory needs downloading.
 
 ### HONK_POOL_DISABLE
 
 ```text
-HONK_POOL_DISABLE=1 honk-core
+HONK_POOL_DISABLE=1 honk-box
 ```
 
 Bypasses both ready-stream and bare-TCP pools and performs fresh dials.
@@ -272,7 +283,7 @@ The value is cached on first use. `1` and case-insensitive `true` enable it.
 ### HONK_QUIC_GSO
 
 ```text
-HONK_QUIC_GSO=1 honk-core
+HONK_QUIC_GSO=1 honk-box
 ```
 
 `1` or case-insensitive `true` forces UDP GSO on. Any other value, empty included, forces it off. The value is cached on first use.
@@ -282,7 +293,7 @@ Without an override, GSO is enabled by default with batches capped at 16 segment
 ### HONK_QUIC_BBR
 
 ```text
-HONK_QUIC_BBR=v1 honk-core
+HONK_QUIC_BBR=v1 honk-box
 ```
 
 Selects the controller behind the `bbr` congestion setting: TUIC `congestion_control: bbr` and Hysteria2 without an upload rate.
@@ -294,10 +305,10 @@ The default is `v3`. Other values warn and keep the default.
 ### TOKIO_WORKER_THREADS
 
 ```text
-TOKIO_WORKER_THREADS=4 honk-core
+TOKIO_WORKER_THREADS=4 honk-box
 ```
 
-Tokio's own worker count for `honk-core`. `honk-core` builds a default multi-thread runtime, so the count follows the core count.
+Tokio's own worker count. `honk-box` builds a default multi-thread runtime, so the count follows the core count.
 
 The value must be a positive integer: `0` or a non-number makes Tokio panic at startup.
 
@@ -308,7 +319,7 @@ The relay path runs on these workers, so size the value to the traffic.
 ### HONK_VMLINUX_BTF
 
 ```text
-HONK_VMLINUX_BTF=/path/to/vmlinux.btf honk-core
+HONK_VMLINUX_BTF=/path/to/vmlinux.btf honk-box
 ```
 
 Overrides the raw kernel BTF shared by process-name routing and native UDP receive tracing. The file must match the running kernel.
@@ -355,185 +366,53 @@ honk searches `DAE_LOCATION_ASSET` first, then `global.data_dir`, legacy `/var/s
 
 See the [global configuration reference](./global.md).
 
-## `honk-tool`
+## Management and diagnostic subcommands
 
-`honk-tool` is a diagnostics and control toolbox for subscription probing, pinned-map inspection, engine health checks, Tailscale inspection/control, and offline Geo asset searches. It does not load or attach eBPF programs.
+The former `honk-tool` toolbox is merged into `honk-box` (see `crates/honk-box/src/cli/mod.rs`, `cli/api.rs`, `cli/tool/mod.rs`):
+
+| Subcommand | Meaning |
+| --- | --- |
+| `check` | Merge `-c`/`-C` JSON sources, validate, and dry-run route/runtime assembly. |
+| `format [-w]` | Pretty-print JSON config fragments (`-w` writes in place). |
+| `merge [PATH]` | Deep-merge JSON fragments to PATH or stdout. |
+| `version` | Print version, environment, and build tags. |
+| `schema` | Print the JSON Schema for the configuration. |
+| `rule-set`, `geoip`, `geosite` | Rule-set and offline Geo asset tools (formerly `honk-tool geoip/geosite`). |
+| `generate warp-masque` | WARP/MASQUE registration (formerly part of `honk-tool`). |
+| `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash-API client commands. |
+| `api ebpf [diagnose\|--deep\|<map-cmd>]` | Pinned-map inspection and health checks (formerly `honk-tool bpf` / `honk-tool diagnose`); Unix + `core` feature only. |
+| `api tailscale <status\|set-exit-node\|reauth>` | Tailscale inspection/control (formerly `honk-tool tailscale`); Unix + `core` feature only. |
+| `tools <connect\|dns\|fetch\|stun>` | Small network probes. |
+
+Subscription probing formerly exposed as `honk-tool sub` was retired with `honk-tool` and has no current subcommand equivalent; see below.
 
 ### Build and deployment
 
-Build for development:
+Diagnostics ship in the same `honk-box` binary and release archives as the engine; there is no separate tool to build or copy. `api ebpf` / `api tailscale` require a Unix build with the `core` feature.
 
-```bash
-cargo build --release -p honk-tool
-```
-
-For a gateway, build the static musl binary (requires Docker or Podman) and copy it:
-
-```bash
-just build-musl-tool   # or: ci/build-musl.sh honk-tool
-scp target/x86_64-unknown-linux-musl/release/honk-tool root@GATEWAY:/tmp/
-```
-
-On `aarch64`, the target directory uses `aarch64-unknown-linux-musl`. `just build-musl` and `just deploy-vyos` handle only `honk-core`; a GNU-linked build may not execute on a musl-only gateway.
-
-### Command families
+### Command families (former honk-tool names)
 
 | Key | Meaning |
 | --- | --- |
-| `sub` | Fetch or parse nodes and probe TCP-family, URLTest, and supported UDP paths. |
+| `sub` | Retired with `honk-tool`; no current equivalent (see below). |
 | `bpf` | Read and decode maps already pinned by the running engine. |
 | `diagnose` | Run a read-only engine, network-plumbing, map, and API health check. |
 | `geosite` | List, inspect, and reverse-search `geosite.dat`. |
 | `geoip` | List, inspect, and longest-prefix search `geoip.dat`. |
 | `tailscale` | Query Native API status, switch/clear `exit_node`, trigger `reauth`, or inspect offline `honk.db` public keys. |
 
-The binary provides `-h`/`--help` and `-v`/`--version`. Each command family and action has its own help.
+Each command family and action has its own `-h`/`--help`.
 
-### `sub`
+### Subscription probing (formerly `sub`, retired)
 
-```text
-honk-tool sub <url|file|-> [--target HOST:PORT] [--url TEST_URL]
-              [--udp-check HOST[:PORT]]
-              [--timeout SECS] [--concurrency N] [--limit N] [--ua UA]
-              [--tls-implementation tls|utls] [--utls-imitate PROFILE]
-              [--v4-target IP:PORT] [--v6-target [IP]:PORT]
-```
+The former `honk-tool sub` command — fetch or parse a subscription and probe TCP-family, URLTest, and supported UDP paths — was retired with the `honk-tool` crate and has **no current subcommand equivalent** in `honk-box` (`honk-box tools` only provides `connect`, `dns`, `fetch`, and `stun`). Subscription bodies are still parsed by the engine's provider loading path; see the [subscription reference](./subscription.md). Node delay probing is available through the Clash/Native API group delay endpoints.
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `<url\|file\|->` | Required | HTTP(S) subscription URL, an existing local subscription file, or `-`. `-` reads exactly one HTTP(S) subscription URL from stdin and never a subscription body. |
-| `--target HOST:PORT` | Omitted; `cp.cloudflare.com:443` | Probe target host and port. See [`--target`](#--target). |
-| `--udp-check HOST[:PORT]` | Omitted; `dns.google:53`, `8.8.8.8`, `2001:4860:4860::8888` | UDP DNS check targets. See [`--udp-check`](#--udp-check). |
-| `--url TEST_URL` | Omitted; `https://www.gstatic.com/generate_204` | Proxied URLTest target. |
-| `--timeout SECS` | Omitted; `5` | Per-probe timeout. `0` is a zero timeout, not unlimited. |
-| `--concurrency N` | Omitted; `10` | Maximum node probe tasks in flight. `0` probes nothing, prints an empty summary, and does not mean unlimited. |
-| `--limit N` | Omitted; `0` | Probe only the first `N` nodes; `0` means all. |
-| `--ua UA` | Omitted; unset | `User-Agent` for a remote subscription fetch. |
-| `--tls-implementation tls\|utls` | Omitted; `tls` | Process-wide TLS ClientHello implementation for probes. |
-| `--utls-imitate PROFILE` | Omitted; `chrome_auto` | Fingerprint profile used with `utls`. The current validator accepts only names beginning with `chrome`. |
-| `--v4-target IP:PORT` | Omitted; `1.1.1.1:443` | Numeric IPv4 address the v4 probe connects to. The address family is not checked. |
-| `--v6-target [IP]:PORT` | Omitted; `[2606:4700:4700::1111]:443` | Numeric IPv6 address the v6 probe connects to. The address family is not checked. |
-
-#### --target
+### `api ebpf` (formerly `bpf`)
 
 ```text
-honk-tool sub nodes.txt --target one.one.one.one:443 \
-  --v4-target 1.0.0.1:443 --v6-target '[2606:4700:4700::1001]:443'
-```
-
-The host forms the family probes' HTTPS request URL, TLS SNI and Host header. Host and port serve QUIC.
-
-The family probes still connect to `--v4-target` and `--v6-target`, so change those with it. `--udp-check` selects the UDP DNS probe target separately.
-
-#### --udp-check
-
-```text
-honk-tool sub nodes.txt --udp-check 'dns.google:53,8.8.8.8'
-```
-
-UDP DNS check targets, defaulting to the engine list in `honk-config`. Repeat the flag or use commas.
-
-`honk-tool` uses the first IP or socket-address literal in the list. Without a literal, it resolves the first entry, and only for eligible UDP DNS probes. An omitted port means `53`.
-
-#### Source formats
-
-Remote subscriptions and local files share the engine's automatic format detection:
-
-- Encoded or raw share links.
-- Clash YAML/JSON, SIP008, and sing-box JSON.
-- Supported Surge/Surfboard/Loon/Quantumult X records.
-
-Unsupported nodes are skipped without printing their raw input. Passing `-` as the source keeps a credential-bearing provider URL out of argv and process listings.
-
-#### Exit status
-
-Once the subscription loads, the exit status is `0` even when every probe fails or every node is skipped. A crashed probe task prints `probe task failed` and leaves the exit status `0`. Scripts must read the summary line to judge connectivity.
-
-#### Output
-
-For each node, the command reports:
-
-- Server address families.
-- Full proxied IPv4 and IPv6 exchanges.
-- Proxied URLTest latency.
-- A DNS query through the packet handler.
-- A real QUIC handshake through that handler.
-
-VLESS rows use this redacted format, without the endpoint, UUID, REALITY key, SNI, or URL query:
-
-```text
-vless/{plain|tls|reality}/{tcp|ws|grpc|xhttp}[/vision]/tcp={plain|h2mux|mux-cool}/{udp-fallback=auto|native|xudp|uot-v2|udp=disabled}[/padding=true|false][/mux=TCP:UDP:POLICY]
-```
-
-| VLESS output field | Meaning |
-| --- | --- |
-| `tcp=` | Effective TCP path. |
-| `udp-fallback=` | Normalized fallback, even when H2MUX or Xray mux owns the target UDP path. |
-| `udp=disabled` | Packet dialing is forbidden. |
-| `padding=` | Present only for H2MUX. |
-| Xray mux `TCP` | Effective logical-child concurrency per TCP carrier; `0` means disabled. |
-| Xray mux `UDP` | `protocol`, `shared`, or the logical-child concurrency per carrier in a separate UDP pool. |
-| Xray mux `POLICY` | UDP/443 policy: `reject`, `skip`, or `allow`. |
-
-Example shapes:
-
-- `vless/tls/tcp/tcp=plain/udp-fallback=native`
-- `vless/reality/grpc/tcp=h2mux/udp-fallback=auto/padding=true`
-- `vless/tls/tcp/vision/tcp=plain/udp-fallback=auto/mux=0:8:allow`
-
-`xhttp` identifies the H2 XHTTP transport; the row does not expose its path, HTTP host, extra headers or padding contents. The transport's mode and supported parameter profile are documented in the [node reference](./nodes.md#xhttp-over-h2).
-
-#### Probe eligibility
-
-| Probe eligibility | Network work |
-| --- | --- |
-| `supported` | Eligible for probes. |
-| `invalid-uuid`, `invalid-reality`, `invalid-config` | Entry remains visible but performs no network work. |
-| `unsupported-transport`, `unsupported-flow`, `vision-without-tls`, `vision-non-tcp` | Entry remains visible but performs no network work. |
-
-Vision TCP requires an eligible direct carrier; UDP-only Xray mux remains valid. VLESS Encryption can combine with Vision. Only unencrypted Vision additionally requires TLS 1.3 or REALITY on raw TCP.
-
-`n/a` means a probe was not applicable, for example because packet dialing is disabled or UDP/443 policy rejects that target. A local carrier-capacity refusal is an attempted terminal failure and appears as `FAIL(...)`, not `n/a`. It does not affect remote endpoint health.
-
-The shared global file-descriptor budget can admit fewer physical VLESS carriers than the per-node mux limits request.
-
-#### Time limits
-
-UDP DNS target resolution, packet-transport setup, send, and receive share one `--timeout` budget. A resolution failure or timeout is reported only in the DNS column. TCP, URLTest, and QUIC probes continue. Unsupported UDP nodes skip this resolution, and a failed hostname is never replaced with another target.
-
-| Probe column | Time limit |
-| --- | --- |
-| Each non-QUIC column | `--timeout` plus one second, independently per column. |
-| QUIC | Two additional seconds for joined teardown. Cleanup time is not a latency sample. |
-
-URLTest and family probes give dial, target TLS, and each exchange their own `--timeout`. Slow cold-carrier setup can therefore reach the column cap. That column reports `timeout`, or `n/a` when UDP policy rejects the target. Other columns retain their results.
-
-#### DNS target resolution
-
-UDP DNS hostname targets use a shared asynchronous resolver, not a blocking NSS lookup. It uses the first numeric nameserver in `/etc/resolv.conf`, on UDP port `53`, plus `/etc/hosts` when present. This path does not apply NSS plugins or resolver search suffixes.
-
-An unavailable resolver is a DNS-column `resolve` failure, not a fallback to a public resolver. Literal targets need no resolver.
-
-#### Reuse and identity
-
-VLESS carrier and session reuse follow the runtime and the normalized wire shape. Changing the canonical UDP or mux queries can therefore change node identity and pool reuse.
-
-Shared physical-carrier capacity is global. XUDP's 8-byte Global ID is scoped by honk's runtime/client/path/destination source identity rather than treated as a process-wide collision-free NAT key.
-
-See the [node reference](./nodes.md#vless-udp-and-multiplexing) and canonical [VLESS outbound design](../design/outbound.md#sourcesession-ownership-and-capacity).
-
-#### Failure codes
-
-Probe failure codes are `resolve`, `timeout`, `exchange`, `handler`, and `admission`.
-
-Probe rows never render credentials, endpoint details, SNI, REALITY keys, URL query data, or raw errors. The one exception is stderr: a failed probe runtime cleanup prints `probe runtime cleanup failed: <error>` with the raw error.
-
-### `bpf`
-
-```text
-honk-tool bpf show <conn-state|redirect-track|domain-routing|routing-handoff>
+honk-box api ebpf show <conn-state|redirect-track|domain-routing|routing-handoff>
                    [--ip IP] [--limit N] [--pin-root PATH]
-honk-tool bpf stats [--pin-root PATH]
+honk-box api ebpf stats [--pin-root PATH]
 ```
 
 | Key | Default | Meaning |
@@ -581,10 +460,10 @@ The commands read pins through raw `bpf(2)` without loading programs or attachin
 | `7` | `new_flow_rate_limited` | LAN flow attempts dropped by the per-source, per-CPU new-flow limit. |
 | `8` | `udp_reverse_learning_suspended` | Reverse UDP learning attempts skipped under conn pressure after a conn-state lookup miss. |
 
-### `diagnose`
+### `api ebpf diagnose` (formerly `diagnose`)
 
 ```text
-honk-tool diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tproxy-mark VALUE]
+honk-box api ebpf diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tproxy-mark VALUE]
 ```
 
 | Key | Default | Meaning |
@@ -597,7 +476,7 @@ honk-tool diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tproxy-mark
 #### --api
 
 ```text
-honk-tool diagnose --api http://127.0.0.1:9090
+honk-box api ebpf diagnose --api http://127.0.0.1:9090
 ```
 
 Plain-HTTP Clash API base URL. The port is required, as in `http://panel.example:80`; HTTPS is not supported.
@@ -612,7 +491,7 @@ The API check has no timeout, so a stalled peer can hang the command. Wrap it in
 
 The check is read-only and inspects:
 
-- an engine process named `honk-core`, `honk`, or `dae`;
+- an engine process named `honk-box`, `honk-core`, `honk`, or `dae`;
 - `/var/run/netns/daens` and `/sys/class/net/dae0`;
 - the fwmark rule inside `daens`;
 - required pinned maps and readable occupancy/overflow statistics;
@@ -632,12 +511,12 @@ The statistics check has the same possible-CPU file and pinned-map layout prereq
 ### `geosite` and `geoip`
 
 ```text
-honk-tool geosite [--file PATH] list [FILTER]
-honk-tool geosite [--file PATH] show <category> [--attr ATTR]
-honk-tool geosite [--file PATH] find <domain>
-honk-tool geoip [--file PATH] list [FILTER]
-honk-tool geoip [--file PATH] show <code>
-honk-tool geoip [--file PATH] lookup <ip>
+honk-box geosite [--file PATH] list [FILTER]
+honk-box geosite [--file PATH] show <category> [--attr ATTR]
+honk-box geosite [--file PATH] find <domain>
+honk-box geoip [--file PATH] list [FILTER]
+honk-box geoip [--file PATH] show <code>
+honk-box geoip [--file PATH] lookup <ip>
 ```
 
 | Key | Behavior |
@@ -664,7 +543,7 @@ Without `--file`, the tool selects the first existing regular file in this order
 8. `/usr/share/dae/<name>.dat`
 9. `/etc/dae/<name>.dat`
 
-Unlike `honk-core`, the tool does not load a config to discover a custom `global.data_dir`. Output is one record per line. A closed downstream pipe does not cause a panic.
+The Geo tools do not load a config to discover a custom `global.data_dir`. Output is one record per line. A closed downstream pipe does not cause a panic.
 
 | Command | Line format |
 | --- | --- |
@@ -673,13 +552,13 @@ Unlike `honk-core`, the tool does not load a config to discover a custom `global
 | `geoip list` | `CODE CIDR_COUNT` |
 | `geoip show`, `geoip lookup` | `CODE CIDR` |
 
-### `tailscale`
+### `api tailscale` (formerly `tailscale`)
 
 ```text
-honk-tool tailscale status [--api URL] [--secret TOKEN] [--config PATH] [--json]
-honk-tool tailscale set-exit-node <NAME> <EXIT_NODE> [--api URL] [--secret TOKEN] [--json]
-honk-tool tailscale set-exit-node <NAME> --clear [--api URL] [--secret TOKEN] [--json]
-honk-tool tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
+honk-box api tailscale status [--api URL] [--secret TOKEN] [--config PATH] [--json]
+honk-box api tailscale set-exit-node <NAME> <EXIT_NODE> [--api URL] [--secret TOKEN] [--json]
+honk-box api tailscale set-exit-node <NAME> --clear [--api URL] [--secret TOKEN] [--json]
+honk-box api tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 ```
 
 | Key | Default / Env | Behavior |
@@ -694,7 +573,7 @@ honk-tool tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 
 The CLI and Clash API share a build-time version. Release builds strip the leading `v` from the GitHub tag name (such as `0.1.0-beta.8` for tag `v0.1.0-beta.8`). Local Git builds strip the leading `v` on an exact `v*` tag, or format `<nearest_tag>-<short_hash>` when ahead of the nearest `v*` tag. Without usable Git metadata, the Cargo package version (plus `-<short_hash>` when `HEAD` is known) is used. Git is not required at runtime.
 
-`honk-tool` reports the same build version as `honk-core`. Use matching `honk-core`, `honk-tool`, and BPF object versions; incompatible objects and pinned handoff layouts are rejected under the [datapath ABI contract](../design/datapath.md#map-inventory).
+Diagnostics and engine are one binary, so versions always match. Use a BPF object matching the binary; incompatible objects and pinned handoff layouts are rejected under the [datapath ABI contract](../design/datapath.md#map-inventory).
 
 ## Related docs
 

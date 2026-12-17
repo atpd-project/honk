@@ -155,7 +155,7 @@ A change to a link, address, route, or interface role updates topology observati
 | `ADMISSION_PRESSURE` | Janitor-written conn-state pressure latch; auxiliary-map pressure does not set it. |
 | `NEW_FLOW_RATE` | 16,384-entry per-CPU LRU hash keyed by LAN source address. Each CPU holds a one-second `(second, count)` window for the per-source new-flow limit. |
 | `FRAG_VERDICT` | 4,096-entry LRU keyed by source, destination and IP identification (plus the protocol for IPv4); [fragment verdict retention](#fragments-of-redirected-datagrams). |
-| `BPF_STATS_MAP` | Counters exposed by [`honk-tool bpf stats`](../reference/cli.md#bpf); labels and layout-mismatch guidance live there. |
+| `BPF_STATS_MAP` | Counters exposed by [`honk-box api ebpf stats`](../reference/cli.md#api-ebpf-formerly-bpf); labels and layout-mismatch guidance live there. |
 | `EVENT_RINGBUF` | 262,144-byte ring of 80-byte events, including functional tuple/incarnation expiry hints. Producers reserve and initialize ring storage directly instead of copying an event through the bounded TC stack. |
 | `FLOW_EXPIRY_HINT` | Private 4,096-entry per-CPU LRU hash keyed by tuple, storing the last hinted incarnation and timestamp. Best-effort suppression of repeated `FlowExpired` hints, never flow ownership or reclamation authority. |
 | `UDP_DECISION_SEQUENCE` | Persistent one-slot pinned, spin-locked allocator state for NFQUEUE decision identities; protocol details live in [NFQUEUE](./nfqueue.md). |
@@ -263,7 +263,7 @@ Each LAN source has an always-on, nonconfigurable budget of 8192 new-flow attemp
 - the first ordinary UDP packet of an uncached flow;
 - any routed UDP packet with either port 53 whose tuple is not already cached in `REDIRECT_TRACK`.
 
-Direct and proxied flows share this budget, as do all clients behind one NAT-router or access-point source address; each IPv6 address is its own source. Excess attempts drop before state allocation, increment `new_flow_rate_limited` in `honk-tool bpf stats`, and trigger a janitor WARN when the counter grows. Local-service reply learning shares the budget without dropping requests; see [reverse learning](#reverse-udp-learning-and-conn-pressure). LRU eviction forgets recent counts. Host-originated WAN traffic, cached-flow auxiliary rebuilds, cached stateless UDP/53 refreshes and many spoofed or rotating source addresses are not covered.
+Direct and proxied flows share this budget, as do all clients behind one NAT-router or access-point source address; each IPv6 address is its own source. Excess attempts drop before state allocation, increment `new_flow_rate_limited` in `honk-box api ebpf stats`, and trigger a janitor WARN when the counter grows. Local-service reply learning shares the budget without dropping requests; see [reverse learning](#reverse-udp-learning-and-conn-pressure). LRU eviction forgets recent counts. Host-originated WAN traffic, cached-flow auxiliary rebuilds, cached stateless UDP/53 refreshes and many spoofed or rotating source addresses are not covered.
 
 Because the window is per CPU, the effective ceiling is the CPU count times 8192/s. The budget slows but does not bound one source's use of the shared auxiliary maps: one CPU's budget can fill `REDIRECT_TRACK` (65,536 entries, 120-second idle expiry) or `ROUTING_HANDOFF` (65,536 entries, 30-second expiry). Janitor pressure cadence and reclamation are the backstop, and a full map is counted by `redirect_track_insert_failure` / `routing_handoff_insert_failure`.
 

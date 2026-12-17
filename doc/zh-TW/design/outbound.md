@@ -177,7 +177,7 @@ source 的所有目的地。它只有一個連到伺服器的帶 mark socket 和
 功後提交。外層 socket 仍連線伺服器，所以未經請求的對端能否到達用戶端，取決於伺服器
 端自己的 NAT 行為。
 
-`honk-core` 與 `honk-tool` 預設啟用 `rprx`。停用後仍可解析 VMess 與 VLESS 節點。
+`honk-box` 預設啟用 `rprx`。停用後仍可解析 VMess 與 VLESS 節點。
 一般 UDP 群組選路會略過這些葉節點，直接撥號會傳回 `MissingProtocolHandler`。
 此建置不會配置 VLESS 執行階段集區或載體號誌。`cfg(test)` 保留後端單元測試，功能邊界整合測試連結一般建置的函式庫。
 
@@ -412,7 +412,7 @@ socket mark 和安全設定保持一致。TCP TLS 建立與 QUIC 協定初始化
 證，只在勝出的 transport 上執行；QUIC TLS 握手也參與位址 race。錯誤按原始位址順
 序確定性地回報。
 
-`crates/honk-outbound/src/util.rs` 提供 `connect_marked`、`connect_outbound` 和 `udp_marked_bind`。`connect_marked` 與 `connect_outbound` 負責 TCP `SO_MARK`、keepalive 和逾時。`marked_udp_socket` 請求 8 MiB 的 `SO_RCVBUF`/`SO_SNDBUF`；Linux 會分別按 `rmem_max`/`wmem_max` 限制，並報告兩倍的記帳值。honk-core 在非 mock 啟動時嘗試把 `net.core.rmem_max`/`wmem_max` 提高到 16 MiB，失敗時只記錄 warning。208 KiB 的預設視窗會讓 QUIC 在 1 ms RTT 下大約受限於 2 Gbps。必須遵守 runtime 的 Bypass mark 不變量，否則 `wan_egress` 會把 socket 繞回 `daens`。
+`crates/honk-outbound/src/util.rs` 提供 `connect_marked`、`connect_outbound` 和 `udp_marked_bind`。`connect_marked` 與 `connect_outbound` 負責 TCP `SO_MARK`、keepalive 和逾時。`marked_udp_socket` 請求 8 MiB 的 `SO_RCVBUF`/`SO_SNDBUF`；Linux 會分別按 `rmem_max`/`wmem_max` 限制，並報告兩倍的記帳值。honk-box 在非 mock 啟動時嘗試把 `net.core.rmem_max`/`wmem_max` 提高到 16 MiB，失敗時只記錄 warning。208 KiB 的預設視窗會讓 QUIC 在 1 ms RTT 下大約受限於 2 Gbps。必須遵守 runtime 的 Bypass mark 不變量，否則 `wan_egress` 會把 socket 繞回 `daens`。
 
 ## TLS、指紋、ECH 與 pin
 

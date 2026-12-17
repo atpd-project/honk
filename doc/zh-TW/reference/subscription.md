@@ -1,58 +1,49 @@
 # 訂閱參考
 
-`subscription {}` 設定遠端節點清單。
+`providers[]` 條目（`"type": "remote"`）在 JSON 設定中設定遠端節點清單（訂閱）。
 
-```dae
-subscription {
-    primary: 'https://example.com/sub'
-    'https://example.com/no_tag_link'
-    detailed: 'https://example.org/sub' {
-        ua: 'honk/1.0'
-        interval: 6h
-        cache: false
-        route: direct
-    }
+```json
+{
+  "providers": [
+    { "tag": "primary", "type": "remote", "url": "https://example.com/sub" },
+    { "tag": "example.com", "type": "remote", "url": "https://example.com/no_tag_link" },
+    { "tag": "detailed", "type": "remote", "url": "https://example.org/sub", "user_agent": "honk/1.0", "update_interval": 21600, "cache": false, "download_detour": "direct" }
+  ]
 }
 ```
 
 ## 欄位
 
-要為單一訂閱設定選項時，在帶引號的 URL 後面追加一個區塊，每行一個 key。四個選項都可省略。省略的選項先取 `assets.subscription` 裡對應的預設值（`route` 取 `assets.route`），再取內建預設值。見 [Assets 設定參考](./assets.md)。
+每個訂閱是一個 `providers[]` 物件，帶 `tag`、`type: "remote"` 與 `url`；下列選項是同一物件上的其他 key。四個選項都可省略。省略的選項先取 `assets.subscription` 裡對應的預設值（`route` 取 `assets.route`），再取內建預設值。見 [Assets 設定參考](./assets.md)。
 
 | Key | 預設值 | 意義 |
 | --- | --- | --- |
-| `ua` | `honk/<version>` | 覆寫請求的 `User-Agent`；見 [`ua`](#ua)。 |
-| `interval` | `86400s` | 設定定期重新整理間隔；見 [`interval`](#interval)。 |
+| `user_agent` | `honk/<version>` | 覆寫請求的 `User-Agent`；見 [`ua`](#ua)。 |
+| `update_interval` | `86400` | 設定定期重新整理間隔；見 [`interval`](#interval)。 |
 | `cache` | `true` | 把該訂閱的正文儲存在訂閱儲存中；見 [`cache`](#cache)。 |
-| `route` | `routing` | 選擇抓取出口；見 [`route`](#route)。 |
+| `download_detour` | `routing` | 選擇抓取出口；見 [`route`](#route)。 |
 
 ### `ua`
 
 把該值當作請求的 `User-Agent` 傳送。預設是 `honk/<version>`。
 
-`ua: ''` 把繼承來的 `assets.subscription.ua` 重設為 `honk/<version>`，不會刪掉 `User-Agent` header。值不是合法的 HTTP header 值時，抓取失敗。
+`"user_agent": ""` 把繼承來的 `assets.subscription.ua` 重設為 `honk/<version>`，不會刪掉 `User-Agent` header。值不是合法的 HTTP header 值時，抓取失敗。
 
 ### `interval`
 
-設定重新整理間隔。預設是 `86400s`；`0` 關閉定期重新整理和失敗重試。
-
-取整數秒，可以省略單位，也可以帶小寫的 `s`、`m` 或 `h` 字尾。`ms` 表示毫秒，向上取整到秒。`d`、`1h30m` 這類組合值，以及 `0.5s` 這類小數都無效。
-
-值無效時產生 warning，並把 `interval` 設為 `0`；honk 不會改用繼承來的值。
+以 `update_interval` 設定重新整理間隔，單位為整數秒（例如六小時寫 `21600`）。預設是 `86400`；`0` 關閉定期重新整理和失敗重試。
 
 ### `cache`
 
 啟用 `global.store_subscribe` 時，把該訂閱抓取到的正文儲存在訂閱儲存中，供離線啟動恢復使用。預設是 `true`。
 
-`cache` 接受 `true`、`yes`、`1`、`on`、`false`、`no`、`0` 和 `off`，不區分大小寫。
-
-`false` 既不儲存也不恢復正文，維護任務會刪掉此前儲存的正文。值無效時產生 warning，並把 `cache` 設為 `true`。
+`cache` 是 JSON 布林值。`false` 既不儲存也不恢復正文，維護任務會刪掉此前儲存的正文。
 
 修改 `global.store_subscribe` 需要重啟；SIGHUP 會拒絕這項修改。
 
 ### `route`
 
-選擇抓取該訂閱 URL 的出口。預設是 `routing`。
+以 `download_detour` 選擇抓取該訂閱 URL 的出口。預設是 `routing`。
 
 | 出口 | 行為 |
 | --- | --- |
@@ -60,66 +51,28 @@ subscription {
 | 群組名 | 強制經過該群組。 |
 | `direct` | 使用引導解析器和 bypass mark 直連主機，不經過路由。沿用原來的直連傳輸。 |
 
-`route` 為空時，所有建置都跟隨路由。honk 在驗證時拒絕未知群組。如果這條出口要在首次啟動時就能用，見[首次啟動時訂閱 URL 被阻斷](#首次啟動時訂閱-url-被阻斷)。
+`download_detour` 為空時，所有建置都跟隨路由。honk 在驗證時拒絕未知群組。如果這條出口要在首次啟動時就能用，見[首次啟動時訂閱 URL 被阻斷](#首次啟動時訂閱-url-被阻斷)。
 
 ## 條目語法
 
-URL 寫在條目行上。兩種舊寫法仍可解析，且不產生 warning：
+每個訂閱是一個 `providers[]` 物件：`tag` 是名稱，`type` 為 `"remote"`，`url` 是 HTTP(S) 抓取 URL。`file://`、`http-file://` 與 `https-file://` URL 仍不受支援。舊 `.dae` 條目語法（裸寫或帶引號的 URL、`(UA)` 字尾、內嵌標籤）已移除；[方言參考](./dialect.md) 現在是 stub，指向 JSON 設定文件。
 
-| 寫法 | 範例 |
-| --- | --- |
-| 帶引號的 URL 後追加 `(UA)` | `compatible: 'https://example.net/sub'(honk/1.0 like)` |
-| URL 寫在區塊內 | `detailed: { url: '…' ua: '…' }` |
-
-只有把 URL 寫在區塊裡的寫法接受 `download_detour`，作為 `route` 的別名。兩個都設定會產生 `conflicting-subscription-route` 錯誤。URL 寫在條目行上時，`download_detour` 是未知 key，會觸發 warning 並被忽略。下文的字尾規則和緊貼註釋規則只適用於 `(UA)` 寫法。
-
-標籤可以省略。標籤和 URL 都能用成對的單引號或雙引號。
-
-| 條目形式 | 標籤解析規則 |
-| --- | --- |
-| 裸條目 | 第一個 `:` 之前的文字是標籤，除非這個冒號屬於 `://`。URL 裡後面的冒號不再拆出標籤。 |
-| 帶引號的標籤後接 `:` | 明確標籤。 |
-| 沒有明確標籤的帶引號 URL | 去掉外層引號後，按首個冒號規則處理。`'paid:https://example.com/sub'` 的標籤是 `paid`；`'https://example.com/sub'` 沒有標籤。 |
-
-整體加引號的 `'paid:https://example.com/sub'` 會產生 `legacy-embedded-tag` warning，應改寫成 `paid: 'https://example.com/sub'`。
-
-`(UA)` 字尾要求 URL 帶引號，避免和裸 URL 裡的括號混淆。兩種形式都保留 `sub_type: simple`，自動識別下文支援的正文格式。
-
-解析器先處理連結字尾，再正規化引號裡的標籤。
-`'paid:https://example.com/sub'(agent)` 和 `'paid:https://example.com/sub'#note`
-都保留標籤 `paid`。診斷裡的條目序號按來源順序計算，區塊形式和行內宣告一樣，被略過的
-條目也佔一個序號。
-
-條目以引號開頭時，只有緊接結束引號後的冒號才算明確標籤，中間可以有空白。未加引號
-的 User-Agent，或緊貼連結的註釋字尾裡的冒號，都仍算字尾資料：
-`'https://example.com/sub'(agent:1)` 依然是不帶標籤的條目。
-
-不帶標籤的條目用 URL 的主機名當名稱，`'https://example.com/sub'` 的名稱就是 `example.com`。解析不出主機名時，名稱留空，設定驗證會拒絕該條目。驗證不要求名稱唯一：明確標籤 `example.com` 和同一主機上不帶標籤的 URL 都匹配 `subtag(example.com)`，這個篩選條件會選中兩個訂閱的節點。按主機名產生名稱只在 dae 裡適用；JSON、YAML 和 TOML 仍要求提供 `name`。
-
-不帶標籤且不含 `://` 的文字，honk 會直接忽略。帶明確標籤的條目仍要過設定驗證：名稱必須非空，URL 必須用 HTTP(S)。`file://`、`http-file://` 和 `https-file://` 仍不受支援。
-
-在條目行裡，成對引號之外的 `#` 只要位於語句開頭，或者緊跟 ASCII 空格、Tab 字元，就開始註釋。裸 URL 裡緊貼前文的 `#` 仍是資料，前一個字元是括號也一樣，例如 `https://example.com/sub?filter=(hk)#token`。User-Agent 裡如果有前面帶空格的 `#`，要給 UA 加引號，寫成 `'https://example.com/sub'('agent # build')`，否則註釋會把這段字尾截斷。
-
-URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作註釋接受，並在該位元組處產生 `legacy-glued-hash` warning，提示在註釋前加空白。`'http://q'#c` 和 `'http://q'(ua)#c` 都保留 URL `http://q`，只有後者設定 UA `ua`。成對引號裡的括號不計入巢狀深度。字尾內部緊貼前文的 `#` 仍是 UA 資料，例如 `(Mozilla/5.0 (X11; (Linux)#build))` 裡的 `#`。其他尾隨文字會讓 honk 略過該條目，並產生 `trailing-entry-text` 或 `legacy-ua-boundary` 診斷，例如 `(ua)(x)` 或 `(agent) junk`。
-
-這種緊貼尾部的相容截斷發生在區塊結構識別之後，不算詞法註釋。`sub: 'http://q'(ua)# }` 裡獨立的 `}` 仍會關閉訂閱區塊，後面的條目就會落到區塊外。應寫成 `(ua) # }`，讓大括號變成註釋資料。
-
-引號錯誤和區塊結構規則見[方言參考](./dialect.md)。
+名稱唯一性不強制：兩個 provider 共用同一 `tag` 時，共享同一條 `subtag('<tag>')` filter 字串，選中兩個訂閱的節點。
 
 ## 內部模型
 
-| 欄位 | 型別 | 預設值 | 可在 dae 中設定 | 意義 |
+| 欄位 | 型別 | 預設值 | JSON 欄位 | 意義 |
 | --- | --- | --- | --- | --- |
 | `id` | UUID | 隨機 UUID | 否 | 執行時訂閱身分。SIGHUP 時，如果抓取身分與已有訂閱匹配，就保留這個值；抓取身分由 URL、設定的 `ua` 和 header 組成。結構化設定 `id` 時，值不能為 nil，並且要在所有條目中唯一。 |
-| `name` | string | `""` | 是，作為標籤；省略時取 URL 主機名 | 顯示標籤，也是代理群組 `subtag(...)` 過濾條件和 DNS `subtag(...)` 規則用的值。 |
-| `url` | string | `""` | 是 | HTTP(S) 抓取 URL。 |
+| `name` | string | `""` | `tag` | 顯示標籤，也是代理群組 `subtag(...)` 過濾條件和 DNS `subtag(...)` 規則用的值。 |
+| `url` | string | `""` | `url` | HTTP(S) 抓取 URL。 |
 | `sub_type` | enum | `simple` | 否 | 正文解析器：`simple`、`clash`、`sip008` 或 `custom`。 |
-| `update_interval` | u64 | `86400` | 是，對應 `interval` | 定期重新整理間隔，單位為秒；`0` 停用定期重新整理。 |
-| `user_agent` | string 或 null | null | 是，對應 `ua` | 可選的 `User-Agent` 覆寫值；為 null 或空時傳送 `honk/<version>`。 |
+| `update_interval` | u64 | `86400` | `update_interval` | 定期重新整理間隔，單位為秒；`0` 停用定期重新整理。 |
+| `user_agent` | string 或 null | null | `user_agent` | 可選的 `User-Agent` 覆寫值；為 null 或空時傳送 `honk/<version>`。 |
 | `headers` | `{key,value}[]` | `[]` | 否 | 按順序傳送的額外請求 header；同名 header 逐條傳送。header 名稱或值無效時，抓取失敗。 |
-| `download_detour` | string | `""` | 是，對應 `route` | 抓取的出口；見 [`route`](#route)。 |
+| `download_detour` | string | `""` | `download_detour` | 抓取的出口；見 [`route`](#route)。 |
 | `enabled` | bool | `true` | 否 | 停用的訂閱不恢復、不抓取、不重新整理。 |
-| `cache` | bool | `true` | 是，對應 `cache` | 正文快取，供離線啟動恢復；見 [`cache`](#cache)。 |
+| `cache` | bool | `true` | `cache` | 正文快取，供離線啟動恢復；見 [`cache`](#cache)。 |
 | `last_updated` | datetime 或 null | null | 否 | 模型中繼資料；目前 core 執行時不會更新該欄位。 |
 | `node_count` | u32 | `0` | 否 | 模型中繼資料；目前 core 執行時不會更新該欄位。 |
 | `created_at` | datetime | 構造時間 | 否 | 模型構造時間。 |
@@ -133,7 +86,7 @@ URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作
 | `sip008` | SIP008 `servers` 物件或裸伺服器陣列；不是分享連結清單。 |
 | `custom` | 與 `simple` 使用相同的格式識別。 |
 
-`honk-tool sub` 對下載的正文和本地檔案使用同一個解析器。
+`providers` 載入路徑用同一個解析器解析下載的正文。
 
 ## 抓取、持久化與恢復
 
@@ -159,9 +112,9 @@ URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作
 
 匯入前舊行程已經退出，所以它最後寫入的正文和其他正文一樣會被複製。此後舊版本再啟動時，只能找到保留下來的正文，其餘訂閱會重新抓取。
 
-訂閱正文及其產生的節點都屬於執行時狀態，不會寫回 dae 設定。
+訂閱正文及其產生的節點都屬於執行時狀態，不會寫回 JSON 設定。
 
-除非條目的 [`route`](#route) 或 `assets.route` 另有指定，訂閱抓取預設走路由，和 honk 發起的其他下載一樣。
+除非條目的 [`download_detour`](#route) 或 `assets.route` 另有指定，訂閱抓取預設走路由，和 honk 發起的其他下載一樣。
 
 經路由的請求與 Geo 資料、外部 UI 下載共用路由決策和隧道，並保留同樣的 `User-Agent`、header 和下載限制：
 
@@ -176,7 +129,7 @@ URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作
 
 未啟用 `native-api` 的建置使用相同的訂閱抓取路由規則。
 
-訂閱可能經由它自己提供的節點抓取，例如規則把訂閱 URL 發往一個只含該訂閱節點的群組。全新安裝時這些節點還不存在。honk 不會退回直連：所選路由沒有可用節點時，抓取失敗，錯誤訊息給出訂閱名和出站，說明這條路由暫時承載不了這次下載，並建議為該訂閱設定 `route: direct`。原生 API 的 provider 狀態裡 `last_error.code` 是 `route_unavailable`。這期間，從已存正文恢復的節點照常生效。
+訂閱可能經由它自己提供的節點抓取，例如規則把訂閱 URL 發往一個只含該訂閱節點的群組。全新安裝時這些節點還不存在。honk 不會退回直連：所選路由沒有可用節點時，抓取失敗，錯誤訊息給出訂閱名和出站，說明這條路由暫時承載不了這次下載，並建議為該訂閱設定 "download_detour": "direct"。原生 API 的 provider 狀態裡 `last_error.code` 是 `route_unavailable`。這期間，從已存正文恢復的節點照常生效。
 
 啟動時先恢復節點，再重新整理訂閱：
 
@@ -204,25 +157,19 @@ SIGHUP 時，抓取身分相同的訂閱保留執行時 ID；抓取身分由 URL
 ## 首次啟動時訂閱 URL 被阻斷
 
 訂閱 URL 被阻斷，或它的網域被 DNS 汙染時，可以先新增一個可達的靜態代理節點，再把
-訂閱的 `route` 指向只含這個節點的群組。該群組在首次啟動時就能用，不依賴任何訂閱提供
+訂閱的 `download_detour` 指向只含這個節點的群組。該群組在首次啟動時就能用，不依賴任何訂閱提供
 的節點。範例裡的 SOCKS5 位址要換成能存取 provider 的代理位址，訂閱 URL 換成實際
 位址。
 
-```dae
-node {
-    bootstrap: 'socks5://192.168.1.2:1080'
-}
-
-group {
-    Bootstrap {
-        filter: name(bootstrap)
-    }
-}
-
-subscription {
-    provider: 'https://example.com/sub' {
-        route: Bootstrap
-    }
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "bootstrap", "server": "192.168.1.2", "server_port": 1080 },
+    { "type": "selector", "tag": "Bootstrap", "filters": ["name('bootstrap')"] }
+  ],
+  "providers": [
+    { "tag": "provider", "type": "remote", "url": "https://example.com/sub", "download_detour": "Bootstrap" }
+  ]
 }
 ```
 
@@ -444,14 +391,7 @@ Quantumult X 裡有效的 `tls-cert-sha256` / `tls-pubkey-sha256` 固定憑證�
 
 ## 離線解析與探測
 
-`honk-tool sub` 接受需要抓取的訂閱 URL，也接受任一種受支援正文格式的本機檔案。本機檔案不會觸發訂閱下載，可以離線解析；之後命令仍會執行設定的連通性和延遲探測：
-
-```console
-honk-tool sub ./share-links.txt --limit 10
-honk-tool sub https://example.com/sub --ua honk-tool
-```
-
-傳入 `-` 時，從標準輸入讀一個 HTTP(S) 訂閱 URL，不讀訂閱正文。探測參數和輸出見 [CLI 參考](./cli.md)。
+舊 `honk-tool sub` 命令（抓取訂閱 URL 或離線解析本機檔案，再執行連通性和延遲探測）已隨 `honk-tool` crate 一併退役。`honk-box` 沒有現行等價子命令：訂閱正文由引擎抓取或恢復時經 `providers` 載入路徑解析，如上文所述。
 
 ## 相關文件
 

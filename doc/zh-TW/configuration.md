@@ -158,7 +158,7 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 
 ## 宣告節點
 
-`node` 行通常是一條分享連結，寫成 `tag: 'scheme://...'`，或只寫帶引號的連結。明確的 tag 會成為路由和 API 中使用的名稱，並蓋過連結裡內嵌的名稱；沒有 tag 的連結使用 fragment 或產生的協定/主機名稱。憑證、TLS/REALITY、傳輸和協定調校都放在連結的 userinfo 與查詢參數裡。格式錯誤的連結會附上診斷後跳過。未知或已移除的協定、已移除的 VLESS `vless_mode` 參數，以及單獨的 `mux` 行，都是設定錯誤；`mux=` 要寫在每條 VLESS 連結上。用不帶引號的 `->` 連接節點名稱的帶 tag 行（如 `via: front -> land`）宣告的是[鏈式節點](./reference/nodes.md#鏈式節點)；無效的鏈式節點是設定錯誤。
+每個節點宣告為一條 `outbounds` 條目，帶 `type` 與 `tag`；tag 即路由/API 中使用的名稱。訂閱分享連結會被解碼成同一出站模型。憑據、TLS/REALITY、傳輸與協定調校寫在出站欄位中（訂閱節點則在分享連結的 userinfo 與 query 參數中）。格式錯誤的訂閱連結會附診斷後跳過。[鏈式節點](./reference/nodes.md#鏈式節點)在出站設定中宣告；無效鏈是設定錯誤。
 
 `direct` 和 `block` 保留給內建出站，不能當作節點名稱。群組名稱不能和節點名稱相同。
 
@@ -168,11 +168,11 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 
 依下列順序建置群組：
 
-1. 選擇成員：靜態名稱使用 `filter: name(...)`，訂閱來源使用 `filter: subtag(...)`，巢狀群組使用 `filter: group(...)`。
-2. `name(...)` 和 `subtag(...)` 謂詞用 `&&` 組合表示 AND，用 `!` 否定單一謂詞。`group(...)` 必須獨佔整個 `filter:` 值，與 `&&` 或 `!` 組合在一起的行會附上診斷後被忽略。多個 `filter:` 行之間是 OR。既沒有過濾條件也沒有巢狀群組時會包含全部節點；只有巢狀群組時不會自動包含全部節點。
-3. 選擇策略：可用 `selector`/`fixed`、`urltest`/`min_moving_avg`、`loadbalance`/`roundrobin`、`fallback` 或 `score`。用 `final` 指定策略選不出成員時的結果。
+1. 用組的 `filters` 陣列選擇成員：靜態名稱 `name(...)`、訂閱來源 `subtag(...)`、巢狀組 `group(...)`。
+2. 謂詞用 `&&` 表示 AND、用 `!` 對單個謂詞取反；不同 filter 條目之間是 OR。
+3. 選擇組 `type`：`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`。
 
-群組宣告的區塊標頭，以及 `->`、`fallback:` 後面的群組名稱，即使含空格也不要加引號。這些位置的引號會成為名稱的一部分，所以 `fallback: 'proxy'` 找不到群組 `proxy`。`group(...)`、`final` 和 `default` 會去掉引號。子群組和節點選擇要放在不同的過濾行：
+組 tag 是 JSON 字串，可以含空格：
 
 ```json
 {
@@ -197,7 +197,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 ## 撰寫路由規則
 
-規則依 `priority` 升序執行，dae 解析器依原始碼順序分配 `0, 1, ...`，同優先順序的規則保持原始碼順序。目標可以是 `direct`、`block` 或群組；直接寫節點名稱會在載入時遭拒，要先把節點加進群組，例如 `filter: name('node')`。`(must)` 決策是最終結果：跳過嗅探，Clash Global/Direct 模式也蓋不過 `must` 或 `block`。GeoIP 用 `dip(geoip: private)`/`dip(geoip: cn)`，geosite 用 `domain(geosite: category)`。
+`route.rules` 中的規則按順序求值。目標寫在 `outbound` 欄位：`direct`、`block`、組名或節點 tag。帶 `"must": true` 的規則是最終結果：跳過嗅探，Clash Global/Direct 模式也覆蓋不了 `must` 或 `block`。GeoIP/geosite 用規則的 `geoip`/`geosite` 欄位，兜底出站用 `route.final`。
 
 閘道器管理存取和私網 DNS 繞過依[顯式本機路由遷移](./reference/routing.md#顯式本地路由)設定；honk 不會自動產生介面規則。
 
@@ -207,7 +207,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 ## DNS 設定
 
-上游可以只寫 `host:port`，預設走 UDP，也可以用 `udp://`、`tcp://`、`tcp+udp://`/`udp+tcp://`、`tls://`、`https://`、`quic://`，以及 `h3://` 或其別名 `http3://`。加上 `-> node-or-group` 可以強制撥號路徑；只要所選葉節點具備對應 capability，上面這些 transport 都能走代理出站。DoQ 和 DoH3 要求葉節點提供支援 UDP 的 `PacketTransport`；缺少代理 registry 或 packet capability 時會 fail-closed。請求路由選擇 `reject`、`asis` 或某個具名上游；回應路由選擇 `accept`、`reject`，或用於有界重新查詢的具名上游：
+上游在 `dns.servers` 中宣告，帶 `type`（`udp`、`tcp`、`tls`、`https`、`quic`、`h3`、`local`、`rcode` 或 `fakeip`）、`tag`，以及適用的 `server`/`server_port`。把 `detour` 設為節點或組 tag 可強制撥號路徑。請求規則在 `dns.rules` 中按 tag 選擇伺服器，或用 `reject`/`fakeip` 等 `action`；`dns.final` 是兜底伺服器：
 
 ```json
 {
@@ -250,7 +250,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 要使用原生 API，編譯時要加上 `native-api`：用 `--features native-api` 或 `--features native-ui` 建置，full 和 `-native-api` 發行產物已經包含它。listener 需要 `experimental.native_api.enabled: true`，還要滿足下列三個條件之一：設定 bearer `secret`、設定 `password_auth: true`，或在 loopback `listen` 上設定 `allow_anonymous_loopback: true`。honk 不限制 `secret` 的最短長度，請用夠長的隨機值。預設監聽位址是 `127.0.0.1:9527`，匿名 loopback 存取只用於本機開發。生效的原生欄位都需要重新啟動。使用者空間觀測、事件和有界歷史獨立於 Clash；流量和記憶體歷史預設最多保留 600 點、600 秒。可選的 `ui` 目錄裡要已經有可讀的 `index.html`；也可以用 `--features native-ui` 配合 `ui: embedded`，內嵌固定版本的 doona。執行階段不會下載也不會建置 UI。`ui: embedded-lite` 會選擇更輕量的 doona lite 預覽版，同樣需要 `native-ui`。
 
-啟動時已經擷取來源的 `.dae` 設定，其來源中繼資料、離線驗證和實際的 reload 操作都走現有的引擎。讀取設定時傳回已接受的內容，只遮蔽 listener secret 的值，重複的、被覆蓋的以及出現在其他位置的值同樣遮蔽。含憑證的原始檔仍然唯讀，hash 仍依原始位元組計算。來源的 `path` 保持相對路徑，`absolute_path` 另外給出正規化後的絕對路徑。通過 admission 的匿名 loopback 請求讀到和 bearer 驗證請求相同的資料。`config_write` 預設 false，需要非空 secret 或 `password_auth` 才能開啟。主檔案裡節點和 provider 的建立與刪除、已授權的整源 PUT，以及對受限群組的 PATCH，都沿用同一套寫入授權。啟用 `config_write` 後，所有已被接受且不含憑證的 include 都能編輯原始檔，但不能藉此刪除專用條目。設定的 geodata 更新會把驗證過的不可變位元組交給同一個 reload owner。啟用失敗後，已寫入的位元組不會自動回滾，所以要避免同時進行外部編輯。詳見[原生設定](./reference/experimental.md#native_api)與[主檔案條目與 geodata 契約](./reference/api.md#主檔案項目與-geodata-管理)。
+啟動時已經擷取來源的 JSON 設定，其來源中繼資料、離線驗證和實際的 reload 操作都走現有的引擎。讀取設定時傳回已接受的內容，只遮蔽 listener secret 的值，重複的、被覆蓋的以及出現在其他位置的值同樣遮蔽。含憑證的原始檔仍然唯讀，hash 仍依原始位元組計算。來源的 `path` 保持相對路徑，`absolute_path` 另外給出正規化後的絕對路徑。通過 admission 的匿名 loopback 請求讀到和 bearer 驗證請求相同的資料。`config_write` 預設 false，需要非空 secret 或 `password_auth` 才能開啟。主檔案裡節點和 provider 的建立與刪除、已授權的整源 PUT，以及對受限群組的 PATCH，都沿用同一套寫入授權。啟用 `config_write` 後，所有已被接受且不含憑證的 include 都能編輯原始檔，但不能藉此刪除專用條目。設定的 geodata 更新會把驗證過的不可變位元組交給同一個 reload owner。啟用失敗後，已寫入的位元組不會自動回滾，所以要避免同時進行外部編輯。詳見[原生設定](./reference/experimental.md#native_api)與[主檔案條目與 geodata 契約](./reference/api.md#主檔案項目與-geodata-管理)。
 
 使用 `--store db` 時，honk 執行資料庫中的目前修訂版；啟動時只在資料庫為空時匯入 `-c` 檔案，見[設定資料庫](./reference/api.md#設定資料庫--store-db)。
 

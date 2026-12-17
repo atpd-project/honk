@@ -1,26 +1,26 @@
 # Assets configuration reference
 
-`assets {}` sets download defaults for geodata, the external Clash dashboard, and subscriptions. It also sets the geodata update schedule and checksum verification.
+`assets` is the internal download-defaults model (`assets.route`, `assets.geodata.*`, `assets.ui.*`, `assets.subscription.*`): it sets download defaults for geodata, the external Clash dashboard, and subscriptions, plus the geodata update schedule and checksum verification. The example JSON configs (`config.json` / `config.min.json`) show no top-level `assets` key, so the JSON fragments below show the internal field names and nesting without claiming a top-level JSON path. Per-subscription values are set on `providers` entries (for example `user_agent`); dashboard and geodata download fields also exist as the legacy `experimental` aliases listed at the end of this page.
 
-```dae
-assets {
-    route: routing
-    geodata {
-        geosite: 'https://example.org/geosite.dat'
-        geoip: 'https://example.org/geoip.dat'
-        route: direct
-        auto_update: true
-        cron: '0 3 * * *'
-        checksum: true
-    }
-    ui {
-        url: 'https://example.org/dashboard.zip'
-    }
-    subscription {
-        ua: 'clash.meta'
-        interval: 6h
-        cache: true
-    }
+```json
+{
+  "route": "routing",
+  "geodata": {
+    "geosite": "https://example.org/geosite.dat",
+    "geoip": "https://example.org/geoip.dat",
+    "route": "direct",
+    "auto_update": true,
+    "cron": "0 3 * * *",
+    "checksum": true
+  },
+  "ui": {
+    "url": "https://example.org/dashboard.zip"
+  },
+  "subscription": {
+    "ua": "clash.meta",
+    "interval": "6h",
+    "cache": true
+  }
 }
 ```
 
@@ -51,9 +51,9 @@ Default route for the downloads this file configures: geodata, the external dash
 
 An unknown group fails validation. When the file sets no route, a geodata route stored through the API stays in effect.
 
-```dae
-assets {
-    route: Proxy
+```json
+{
+  "route": "Proxy"
 }
 ```
 
@@ -63,11 +63,11 @@ HTTP(S) source for the loaded geosite asset. The URL follows the [geodata URL ru
 
 Without a state db, updates require a configured URL. With one, the asset defaults to the [built-in URLs](#geodata-url-rules).
 
-```dae
-assets {
-    geodata {
-        geosite: 'https://example.org/geosite.dat'
-    }
+```json
+{
+  "geodata": {
+    "geosite": "https://example.org/geosite.dat"
+  }
 }
 ```
 
@@ -75,11 +75,11 @@ assets {
 
 HTTP(S) source for the loaded geoip asset. Limits and defaults match [`geodata.geosite`](#geodatageosite).
 
-```dae
-assets {
-    geodata {
-        geoip: 'https://example.org/geoip.dat'
-    }
+```json
+{
+  "geodata": {
+    "geoip": "https://example.org/geoip.dat"
+  }
 }
 ```
 
@@ -87,11 +87,11 @@ assets {
 
 Route for geodata downloads, including checksum requests.
 
-```dae
-assets {
-    geodata {
-        route: direct
-    }
+```json
+{
+  "geodata": {
+    "route": "direct"
+  }
 }
 ```
 
@@ -101,11 +101,11 @@ Automatic updates of the geodata files that routing or DNS loaded. A file that w
 
 Updates run only with the native API enabled and a state db. See [geodata sources and automatic updates](./api.md#geodata-sources-and-automatic-updates).
 
-```dae
-assets {
-    geodata {
-        auto_update: true
-    }
+```json
+{
+  "geodata": {
+    "auto_update": true
+  }
 }
 ```
 
@@ -121,11 +121,11 @@ Parsing is zone-independent. The parser refuses names, macros such as `@daily`, 
 
 A step applies only to `*` or a range, and a range cannot wrap: `0 */6 * * *` is valid, `0 3/2 * * *` and `23-2` are not.
 
-```dae
-assets {
-    geodata {
-        cron: '0 3 * * *'
-    }
+```json
+{
+  "geodata": {
+    "cron": "0 3 * * *"
+  }
 }
 ```
 
@@ -135,11 +135,11 @@ Fetch the `.sha256sum` published beside each file. A 404 accepts the file unveri
 
 If the first token does not match the file's SHA-256, or the request fails otherwise, honk rejects that URL and tries the next one. `false` skips the request and accepts files unverified.
 
-```dae
-assets {
-    geodata {
-        checksum: true
-    }
+```json
+{
+  "geodata": {
+    "checksum": true
+  }
 }
 ```
 
@@ -149,11 +149,11 @@ External dashboard ZIP source. `HONK_UI_DOWNLOAD_URL` overrides it.
 
 A missing or empty configured external-UI directory triggers the download.
 
-```dae
-assets {
-    ui {
-        url: 'https://example.org/dashboard.zip'
-    }
+```json
+{
+  "ui": {
+    "url": "https://example.org/dashboard.zip"
+  }
 }
 ```
 
@@ -169,7 +169,7 @@ Default request User-Agent for subscription entries.
 
 Default periodic refresh interval. `0` disables scheduled refresh.
 
-The value uses the same grammar as an entry's [`interval`](./subscription.md).
+The value uses the same grammar as a provider entry's [`interval`](./subscription.md).
 
 ### subscription.cache
 
@@ -198,16 +198,16 @@ With a state db, honk writes the configured geodata URLs, route, schedule and ch
 
 An entry's options override `assets.subscription` and `assets.route`. `geodata.route` and `ui.route` override `assets.route`. Built-in defaults apply only when neither the entry nor `assets` sets a value.
 
-See the [subscription reference](./subscription.md) for entry syntax and the [API reference](./api.md#geodata-sources-and-automatic-updates) for stored geodata settings.
+See the [subscription reference](./subscription.md) for provider entry fields and the [API reference](./api.md#geodata-sources-and-automatic-updates) for stored geodata settings.
 
 An empty `geodata.route` or `ui.route` inherits `assets.route`. To send geodata through routing while other downloads use a group, set `routing` explicitly:
 
-```dae
-assets {
-    route: Proxy
-    geodata {
-        route: routing
-    }
+```json
+{
+  "route": "Proxy",
+  "geodata": {
+    "route": "routing"
+  }
 }
 ```
 
@@ -227,13 +227,13 @@ On Linux, honk's locked chrono 0.4.45 uses `TZ` when set. An empty value selects
 
 If a `geodata.auto_update`, `geodata.cron` or `geodata.checksum` value does not parse, honk warns and ignores it, as if the key were absent.
 
-`geodata.auto_update` and `geodata.checksum` accept `true`, `yes`, `1`, `on`, `false`, `no`, `0` and `off`, in any case.
+In the internal model, `geodata.auto_update` and `geodata.checksum` accept `true`, `yes`, `1`, `on`, `false`, `no`, `0` and `off`, in any case; write JSON booleans (`true` / `false`) in configuration.
 
 An invalid `subscription.interval` warns and becomes `0`. An invalid `subscription.cache` warns and becomes `true`.
 
 ## Legacy experimental aliases
 
-The parser accepts the following `experimental` fields as aliases. Each occurrence emits a `legacy-assets-key` warning at that line.
+The JSON loader accepts the following `experimental` fields as aliases. Each occurrence emits a `legacy-assets-key` warning.
 
 | Legacy setting | Replacement |
 | --- | --- |
@@ -243,12 +243,10 @@ The parser accepts the following `experimental` fields as aliases. Each occurren
 | `experimental.clash_api.external_ui_download_url` | `assets.ui.url` |
 | `experimental.clash_api.external_ui_download_detour` | `assets.ui.route` |
 
-A nonempty legacy value together with the matching `assets` setting fails with `conflicting-assets-setting`; an empty legacy value does not conflict. A legacy route setting without a corresponding `assets` sub-block route can still override `assets.route`.
+A nonempty legacy value together with the matching `assets` setting fails with `conflicting-assets-setting`; an empty legacy value does not conflict. A legacy route setting without a corresponding `assets` route can still override `assets.route`.
 
-## Non-dae formats
+## JSON placement
 
-Only `.dae` configs resolve `assets`. JSON, YAML and TOML configs store the resolved download fields.
+The legacy `.dae` DSL parser has been removed; configuration is JSON. `assets` remains the internal model that records the resolved download defaults, and this page documents its field names. In JSON, set the `experimental` download fields and each provider entry's own fields (such as `user_agent`) directly where they exist.
 
-In those formats, `assets` records the defaults but is not applied again. Set the `experimental` download fields and each subscription's own fields directly in those formats.
-
-`assets.geodata.auto_update`, `cron` and `checksum` have no `experimental` field and are read from `assets` in every format.
+`assets.geodata.auto_update`, `cron` and `checksum` have no `experimental` counterpart and are read from the `assets` model.

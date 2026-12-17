@@ -146,7 +146,7 @@ TC 入口點是原始函式，接受 `*mut __sk_buff`，帶 `#[unsafe(no_mangle)
 | `ADMISSION_PRESSURE` | janitor 寫入的 conn-state 壓力鎖存。輔助 map 有壓力不會置位它。 |
 | `NEW_FLOW_RATE` | 16,384 項 per-CPU LRU hash，key 是 LAN 源位址。每個 CPU 為單源新流限制儲存一個一秒的 `(second, count)` 視窗。 |
 | `FRAG_VERDICT` | 4,096 項 LRU，key 是源、目的和 IP identification，IPv4 還要加協定；見[分片處置記錄](#重新導向封包的分片)。 |
-| `BPF_STATS_MAP` | 由 [`honk-tool bpf stats`](../reference/cli.md#bpf) 公開的計數器。標籤與佈局不匹配的說明見該參考頁。 |
+| `BPF_STATS_MAP` | 由 [`honk-box api ebpf stats`](../reference/cli.md#api-ebpf原-bpf) 公開的計數器。標籤與佈局不匹配的說明見該參考頁。 |
 | `EVENT_RINGBUF` | 262,144 位元組的 ring，每條記錄 80 位元組，其中有實際使用的 tuple/incarnation 過期提示。producer 直接在 ring 儲存裡預留並初始化事件，不再經過有界 TC 堆疊複製。 |
 | `FLOW_EXPIRY_HINT` | 私有的 4,096 項 per-CPU LRU hash，key 是 tuple，儲存最近一次提示的 incarnation 和時間戳。它只盡力抑制重複的 `FlowExpired` 提示，從不持有流，也沒有回收 authority。 |
 | `UDP_DECISION_SEQUENCE` | NFQUEUE 決策身分的單槽 pinned allocator 狀態。協定細節見 [NFQUEUE](./nfqueue.md)。 |
@@ -248,7 +248,7 @@ UDP53 不建立一般 UDP conn-state 或 decision token。LAN 查詢分片需要
 
 ### 單源新流限制
 
-每個 LAN 源位址都有始終開啟、不可設定的預算：每 CPU 每秒 8192 次新流嘗試，按固定的一秒視窗計。計數範圍包括純 TCP SYN，含重傳；未快取流的第一個一般 UDP 封包；以及未在 `REDIRECT_TRACK` 中快取的任一埠為 53 的被路由 UDP 封包。direct 流和代理流共用這份預算；同一個 NAT 路由器或存取點後面的所有用戶端也共用；每個 IPv6 位址各算一個源。超額的嘗試在分配狀態前丟棄，並計入 `honk-tool bpf stats` 的 `new_flow_rate_limited`；計數成長時 janitor 記 WARN。本機服務回覆學習也用這份預算，但請求不會被丟棄，見[反向學習](#反向-udp-學習與-conn-壓力)。LRU 淘汰會忘掉近期計數。限制不覆蓋主機發起的 WAN 流量、已快取流的輔助項重建、已快取無狀態 UDP/53 元組的原地重新整理，以及大量偽造或輪換的源位址。
+每個 LAN 源位址都有始終開啟、不可設定的預算：每 CPU 每秒 8192 次新流嘗試，按固定的一秒視窗計。計數範圍包括純 TCP SYN，含重傳；未快取流的第一個一般 UDP 封包；以及未在 `REDIRECT_TRACK` 中快取的任一埠為 53 的被路由 UDP 封包。direct 流和代理流共用這份預算；同一個 NAT 路由器或存取點後面的所有用戶端也共用；每個 IPv6 位址各算一個源。超額的嘗試在分配狀態前丟棄，並計入 `honk-box api ebpf stats` 的 `new_flow_rate_limited`；計數成長時 janitor 記 WARN。本機服務回覆學習也用這份預算，但請求不會被丟棄，見[反向學習](#反向-udp-學習與-conn-壓力)。LRU 淘汰會忘掉近期計數。限制不覆蓋主機發起的 WAN 流量、已快取流的輔助項重建、已快取無狀態 UDP/53 元組的原地重新整理，以及大量偽造或輪換的源位址。
 
 視窗按 CPU 計，所以有效上限是 CPU 數乘以 8192/s。這份預算只減緩、並不限制單個源佔用共享輔助 map：一個 CPU 的預算即可在突發下填滿 65,536 項的 `REDIRECT_TRACK`（空閒 120 秒過期）或 `ROUTING_HANDOFF`（30 秒過期）。janitor 的壓力節奏和回收是最後防線；map 寫滿由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 計數。
 

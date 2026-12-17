@@ -15,7 +15,9 @@ pub mod userspace_native_api;
 pub mod mcp;
 
 pub mod cert_provider;
+pub mod derp;
 pub mod oomkiller;
+pub mod resolved;
 
 #[cfg(feature = "userspace")]
 pub mod ssmapi;

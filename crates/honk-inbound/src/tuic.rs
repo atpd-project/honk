@@ -694,16 +694,21 @@ mod tests {
         drop(probe);
 
         let uuid_str = "550e8400-e29b-41d4-a716-446655440000";
-        let mut cfg = InboundConfig::default();
-        cfg.name = "tuic-test".into();
-        cfg.kind = honk_config::inbound::InboundType::Tuic;
-        cfg.listen = listen.to_string();
-        cfg.uuid = Some(uuid_str.into());
-        cfg.password = Some("secret-pw".into());
-        cfg.congestion_control = Some("bbr".into());
-        cfg.tls.enabled = true;
-        cfg.tls.certificate = vec![cert_pem];
-        cfg.tls.key = vec![key_pem];
+        let cfg = InboundConfig {
+            name: "tuic-test".into(),
+            kind: honk_config::inbound::InboundType::Tuic,
+            listen: listen.to_string(),
+            uuid: Some(uuid_str.into()),
+            password: Some("secret-pw".into()),
+            congestion_control: Some("bbr".into()),
+            tls: honk_config::inbound::InboundTlsConfig {
+                enabled: true,
+                certificate: vec![cert_pem],
+                key: vec![key_pem],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
         let task = spawn(cfg, listen, Arc::new(EchoRouter))
             .await

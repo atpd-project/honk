@@ -119,25 +119,41 @@ mod userspace_entry {
             .await
             .context("failed to prepare remote rule_sets")?;
 
-        let excluded_ifaces = if cli.tun {
-            vec![cli.tun_name.clone()]
-        } else {
-            Vec::new()
-        };
-        let iface_monitor = honk_platform::DefaultInterfaceMonitor::start(
-            excluded_ifaces,
-            std::time::Duration::from_secs(2),
-        );
-        if let Some(iface) = iface_monitor.current() {
-            honk_core::userspace::set_wan_device(Some(&iface.name));
-        }
-        let mut iface_rx = iface_monitor.subscribe();
-        let _iface_watch_task = tokio::spawn(async move {
-            while iface_rx.changed().await.is_ok() {
-                let name = iface_rx.borrow().as_ref().map(|i| i.name.clone());
-                honk_core::userspace::set_wan_device(name.as_deref());
+        let has_tun = cli.tun
+            || cfg
+                .inbounds
+                .iter()
+                .any(|i| i.kind == honk_config::inbound::InboundType::Tun);
+        let _iface_watch_task = if has_tun {
+            let mut excluded_ifaces = Vec::new();
+            if cli.tun {
+                excluded_ifaces.push(cli.tun_name.clone());
             }
-        });
+            for ib in &cfg.inbounds {
+                if ib.kind == honk_config::inbound::InboundType::Tun
+                    && let Some(name) = ib.tun.as_ref().and_then(|t| t.interface_name.as_deref())
+                    && !name.is_empty()
+                {
+                    excluded_ifaces.push(name.to_owned());
+                }
+            }
+            let iface_monitor = honk_platform::DefaultInterfaceMonitor::start(
+                excluded_ifaces,
+                std::time::Duration::from_secs(2),
+            );
+            if let Some(iface) = iface_monitor.current() {
+                honk_core::userspace::set_wan_device(Some(&iface.name));
+            }
+            let mut iface_rx = iface_monitor.subscribe();
+            Some(tokio::spawn(async move {
+                while iface_rx.changed().await.is_ok() {
+                    let name = iface_rx.borrow().as_ref().map(|i| i.name.clone());
+                    honk_core::userspace::set_wan_device(name.as_deref());
+                }
+            }))
+        } else {
+            None
+        };
 
         let userspace = Arc::new(UserspaceRouter::from_config(
             &cfg,

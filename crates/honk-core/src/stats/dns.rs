@@ -155,13 +155,6 @@ pub(crate) fn record_dns_event(event: DnsStatEvent) {
     DNS_STATS.record(event);
 }
 
-#[cfg_attr(
-    all(not(test), not(feature = "dns-bench"), not(feature = "clash-api")),
-    expect(
-        dead_code,
-        reason = "DNS statistics are exposed only with the Clash API"
-    )
-)]
 pub fn dns_snapshot() -> DnsStatsSnapshot {
     DNS_STATS.snapshot()
 }

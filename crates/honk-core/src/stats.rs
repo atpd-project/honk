@@ -1096,7 +1096,7 @@ impl StatsManager {
         self.udp.snapshot()
     }
     #[cfg(any(feature = "clash-api", test))]
-    pub(crate) fn tcp_snapshot(&self) -> TcpStatsSnapshot {
+    pub fn tcp_snapshot(&self) -> TcpStatsSnapshot {
         TcpStatsSnapshot {
             limit: self.tcp.limit.load(Ordering::Relaxed),
             active_flows: self.tcp.active_flows.load(Ordering::Relaxed),

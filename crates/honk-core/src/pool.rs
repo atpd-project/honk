@@ -400,7 +400,7 @@ impl ConnectionPool {
     }
 
     #[cfg(any(test, feature = "clash-api"))]
-    pub(crate) fn ready_metrics(&self) -> ReadyPoolMetrics {
+    pub fn ready_metrics(&self) -> ReadyPoolMetrics {
         let state = self.state.lock();
         ReadyPoolMetrics {
             hits: self.ready_hits.load(Ordering::Relaxed),

@@ -40,7 +40,7 @@ async fn deferred_target_extension_failure_stays_unbindable_and_retries() {
         .publish_routing_plan(&direct, &[])
         .expect("initial generation");
     let variant = TcProgram::WanEgressL3;
-    let prepare = backend.prepare_tc_programs(&[variant]).unwrap();
+    let prepare = backend.prepare_tc_programs(&[variant]).unwrap().unwrap();
     let mut batch = tokio::task::spawn_blocking(prepare).await.unwrap();
     let mut prepared = batch.pop().unwrap().1.unwrap();
     prepared.routing.as_mut().unwrap()[backend.active_routing_slot().unwrap() as usize]
@@ -63,7 +63,7 @@ async fn deferred_target_extension_failure_stays_unbindable_and_retries() {
     backend
         .publish_routing_plan(&block, &[])
         .expect("new generation after failure");
-    let prepare = backend.prepare_tc_programs(&[variant]).unwrap();
+    let prepare = backend.prepare_tc_programs(&[variant]).unwrap().unwrap();
     let batch = tokio::task::spawn_blocking(prepare).await.unwrap();
     backend
         .commit_tc_programs(batch)

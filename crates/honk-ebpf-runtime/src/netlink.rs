@@ -438,7 +438,7 @@ impl NlSock {
     }
 
     /// Create a veth pair (`name` ↔ `peer_name`).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn add_veth_pair(&mut self, name: &str, peer: &str) -> io::Result<()> {
         self.add_veth_pair_in(name, peer, None)
     }
@@ -485,7 +485,7 @@ impl NlSock {
     }
 
     /// Move a link into the namespace held by `ns_fd`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_link_netns_fd(&mut self, ifindex: u32, ns_fd: &OwnedFd) -> io::Result<()> {
         let header = ifinfo(ifindex as i32, 0, 0);
         let fd_no = ns_fd.as_raw_fd() as u32;

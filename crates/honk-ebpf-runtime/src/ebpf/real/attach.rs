@@ -611,7 +611,7 @@ impl RealEbpfBackend {
             }
         };
         let tcp_live_pins = tcp_binding::take_live_pins(&mut bpf)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let routing_test_targets = routing::prepare_test_target(&mut bpf)?;
         let (programs, maps) = programs::ProgramLoader::new(
             bpf,
@@ -651,7 +651,7 @@ impl RealEbpfBackend {
             Self {
                 maps: Some(maps),
                 programs: Some(programs),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 routing_test_targets,
                 pin_root: pin_root.to_path_buf(),
                 pinned_maps: std::mem::take(&mut pinned_maps.names),
@@ -672,7 +672,7 @@ impl RealEbpfBackend {
                 retirement_grace_inner,
                 retirement_owner: 0,
                 retirement_failed: false,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 retirement_faults: Default::default(),
                 tcp_proof_link: Some(tcp_proof_link),
                 cap_lookup_batch: BatchCapability::new(),

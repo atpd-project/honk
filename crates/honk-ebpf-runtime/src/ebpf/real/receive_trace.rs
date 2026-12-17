@@ -292,7 +292,7 @@ fn attach_kprobes(
 }
 
 impl ReceiveTrace {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn load_unattached_for_test() -> anyhow::Result<(Ebpf, Vec<u8>, Btf)> {
         crate::raise_memlock_rlimit();
         let (data, kernel_btf) = super::btf::load_kernel()?;
@@ -306,7 +306,7 @@ impl ReceiveTrace {
         Ok((bpf, data, kernel_btf))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load_for_test() -> anyhow::Result<(Ebpf, Arc<Self>)> {
         let (mut bpf, _, kernel_btf) = Self::load_unattached_for_test()?;
         let map = bpf.take_map("RECEIVE_TRACE");

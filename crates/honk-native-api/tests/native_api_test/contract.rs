@@ -324,24 +324,25 @@ fn check_json(label: &str, pointer: &str, bytes: &[u8]) {
 }
 
 fn check_value(label: &str, pointer: &str, instance: &Value) {
-    let validator = VALIDATORS
-        .lock()
-        .unwrap()
-        .entry(pointer.to_owned())
-        .or_insert_with(|| {
-            // JSON pointers in a URI fragment are percent-encoded.
-            let fragment = pointer.replace('{', "%7B").replace('}', "%7D");
-            let schema = serde_json::json!({ "$ref": format!("{CONTRACT_URL}#{fragment}") });
-            let validator = jsonschema::options()
-                .with_draft(Draft::Draft202012)
-                // 2020-12 treats `format` as an annotation unless asked.
-                .should_validate_formats(true)
-                .with_registry(&REGISTRY)
-                .build(&schema)
-                .unwrap_or_else(|error| panic!("contract: {label}: {error}"));
-            Arc::new(validator)
-        })
-        .clone();
+    let validator = Arc::clone(
+        VALIDATORS
+            .lock()
+            .unwrap()
+            .entry(pointer.to_owned())
+            .or_insert_with(|| {
+                // JSON pointers in a URI fragment are percent-encoded.
+                let fragment = pointer.replace('{', "%7B").replace('}', "%7D");
+                let schema = serde_json::json!({ "$ref": format!("{CONTRACT_URL}#{fragment}") });
+                let validator = jsonschema::options()
+                    .with_draft(Draft::Draft202012)
+                    // 2020-12 treats `format` as an annotation unless asked.
+                    .should_validate_formats(true)
+                    .with_registry(&REGISTRY)
+                    .build(&schema)
+                    .unwrap_or_else(|error| panic!("contract: {label}: {error}"));
+                Arc::new(validator)
+            }),
+    );
     let errors: Vec<_> = validator
         .iter_errors(instance)
         .filter(|error| {

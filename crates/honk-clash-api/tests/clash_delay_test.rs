@@ -328,14 +328,32 @@ async fn read_head(peer: &mut BufReader<TcpStream>) {
     }
 }
 
-#[tokio::test]
-async fn clash_node_delay_is_registration_scoped() {
-    Box::pin(delay_is_registration_scoped("/proxies/via/delay", "delay")).await;
+fn run_with_large_stack<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(fut);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
-#[tokio::test]
-async fn clash_group_delay_is_registration_scoped() {
-    Box::pin(delay_is_registration_scoped("/group/pool/delay", "via")).await;
+#[test]
+fn clash_node_delay_is_registration_scoped() {
+    run_with_large_stack(delay_is_registration_scoped("/proxies/via/delay", "delay"));
+}
+
+#[test]
+fn clash_group_delay_is_registration_scoped() {
+    run_with_large_stack(delay_is_registration_scoped("/group/pool/delay", "via"));
 }
 
 async fn spawn_clash(config: Config) -> (Arc<ControlPlane>, SocketAddr, JoinHandle<()>) {
@@ -1020,8 +1038,14 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
     server.abort();
 }
 
-#[tokio::test]
-async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_aba() {
+#[test]
+fn clash_unregistered_direct_delay_survives_reload_but_not_registration_aba() {
+    run_with_large_stack(
+        clash_unregistered_direct_delay_survives_reload_but_not_registration_aba_inner(),
+    );
+}
+
+async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_aba_inner() {
     let direct = Config::builtin_direct_node();
     let id = direct.id;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);

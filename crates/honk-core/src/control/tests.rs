@@ -1862,17 +1862,24 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     assert_eq!((totals["G"].tx_bytes, totals["G"].rx_bytes), (6, 8));
     #[cfg(feature = "native-api")]
     {
-        let before = handle.connection_tracker.snapshot();
+        let mut before = Vec::new();
+        handle.connection_tracker.visit(|entry, _| {
+            before.push((entry.id.clone(), entry.routed_outbound.clone()));
+        });
         assert_eq!(before.len(), 1);
-        assert_eq!(before[0].proxy, "G");
+        assert_eq!(before[0].1.as_deref(), Some("G"));
         handle
             .group_manager
             .read()
             .set_selector_choice("G", "block", honk_outbound::group::SelectorNetworks::Both)
             .unwrap();
-        let after = handle.connection_tracker.snapshot();
-        assert_eq!(after[0].id, before[0].id);
-        assert_eq!(after[0].proxy, "G");
+        let mut after = Vec::new();
+        handle.connection_tracker.visit(|entry, _| {
+            after.push((entry.id.clone(), entry.routed_outbound.clone()));
+        });
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].0, before[0].0);
+        assert_eq!(after[0].1.as_deref(), Some("G"));
     }
 
     client.shutdown().await?;

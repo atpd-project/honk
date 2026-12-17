@@ -547,7 +547,7 @@ async fn native_sse_heartbeat_survives_connection_lifetime_and_shutdown_releases
             .expect("healthy SSE closed");
         assert!(std::str::from_utf8(&chunk).unwrap().contains(": heartbeat"));
     }
-    let weak = app.state.clone();
+    let weak = std::sync::Weak::clone(&app.state);
     app.shutdown().await;
     let ended = timeout(IO_TIMEOUT, response.chunk()).await.unwrap();
     assert!(matches!(ended, Ok(None) | Err(_)));

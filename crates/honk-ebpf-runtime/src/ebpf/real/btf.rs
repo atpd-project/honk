@@ -113,7 +113,7 @@ impl Endian {
     }
 }
 
-pub(super) struct Btf<'a> {
+pub struct Btf<'a> {
     data: &'a [u8],
     types: Range<usize>,
     strings: Range<usize>,
@@ -121,7 +121,7 @@ pub(super) struct Btf<'a> {
 }
 
 impl<'a> Btf<'a> {
-    pub(super) fn parse(data: &'a [u8]) -> Option<Self> {
+    pub fn parse(data: &'a [u8]) -> Option<Self> {
         if data.len() < BTF_HEADER_LEN {
             return None;
         }
@@ -157,7 +157,7 @@ impl<'a> Btf<'a> {
 
     /// Word at an absolute record offset; reads past the type section fail
     /// instead of decoding string-table bytes as type records.
-    pub(super) fn u32_at(&self, offset: usize) -> Option<u32> {
+    pub fn u32_at(&self, offset: usize) -> Option<u32> {
         if offset.checked_add(4)? > self.types.end {
             return None;
         }
@@ -181,7 +181,7 @@ impl<'a> Btf<'a> {
     }
 
     /// Cursor of the first type of `kind` named `name`.
-    pub(super) fn find_type(&self, kind: u32, name: &str) -> Option<usize> {
+    pub fn find_type(&self, kind: u32, name: &str) -> Option<usize> {
         let mut cursor = self.types.start;
         while cursor < self.types.end {
             let name_offset = read_u32(self.data, cursor, self.endian)?;
@@ -264,7 +264,7 @@ impl<'a> Btf<'a> {
     }
 
     /// Offset of a complete, non-bitfield member of exactly `width` bytes.
-    pub(super) fn sized_member_offset(
+    pub fn sized_member_offset(
         &self,
         type_name: &str,
         member_name: &str,

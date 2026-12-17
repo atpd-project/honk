@@ -85,7 +85,7 @@ impl DnsCacheService {
         crate::digest::encode_digest(&digest.finalize())
     }
 
-    #[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
+    #[cfg(any(test, all(feature = "test-support", feature = "native-api")))]
     pub fn entry_id(&self, key: &CacheKey) -> Option<String> {
         let slot = CacheSlot::Exact(key.clone());
         let shard = lock(&self.shards[self.shard_index(&slot)]);

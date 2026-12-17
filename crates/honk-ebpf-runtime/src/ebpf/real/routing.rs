@@ -120,7 +120,7 @@ pub(super) fn prepare_targets_cached(
     ])
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn prepare_test_target(bpf: &mut Ebpf) -> anyhow::Result<Option<[Target; 2]>> {
     let Some(program) = bpf.program_mut("routing_test") else {
         return Ok(None);
@@ -185,7 +185,7 @@ fn btf_bytes(fd: &OwnedFd) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Validate the freplace input and output before reading or writing generated fields.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn validate_routing_decision_abi(data: &[u8], slot: &str) -> anyhow::Result<()> {
     let parsed = btf::Btf::parse(data).ok_or_else(|| {
         anyhow::anyhow!("incompatible RoutingDecision ABI for {slot}; rebuild the eBPF object")
@@ -667,7 +667,7 @@ impl RealEbpfBackend {
 
     fn routing_targets(&self, slot: usize) -> anyhow::Result<Vec<Target>> {
         let targets = self.bindings.routing_targets(slot);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let targets = targets.chain(
             self.routing_test_targets
                 .as_ref()
@@ -766,7 +766,7 @@ impl RealEbpfBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl RealEbpfBackend {
     /// Load the production object without attaching any network or cgroup hook.
     /// The resulting backend can publish a real generated policy and exercise

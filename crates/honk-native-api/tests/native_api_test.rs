@@ -655,7 +655,7 @@ async fn shutdown_reclaims_an_authenticated_incomplete_body_and_state() {
         .unwrap();
     assert_eq!(&continued, b"HTTP/1.1 100 Continue\r\n\r\n");
     stream.write_all(b"x").await.unwrap();
-    let weak = app.state.clone();
+    let weak = std::sync::Weak::clone(&app.state);
     app.shutdown().await;
     let mut remaining = Vec::new();
     timeout(IO_TIMEOUT, stream.read_to_end(&mut remaining))

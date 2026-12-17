@@ -55,7 +55,7 @@ fn kernel_version() -> Option<(u32, u32, u32)> {
 pub struct RealEbpfBackend {
     maps: Option<programs::KernelMaps>,
     programs: Option<std::sync::Arc<programs::ProgramLoader>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     routing_test_targets: Option<[routing::Target; 2]>,
     pin_root: PathBuf,
     /// Map names this instance claimed at attach, so cleanup unlinks what it owns instead of
@@ -84,9 +84,9 @@ pub struct RealEbpfBackend {
     expiry_hints: Option<tokio::sync::mpsc::Receiver<FlowExpiryHint>>,
     retirement_grace_inner: AyaArray<AyaMapData, u32>,
     retirement_owner: u64,
-    retirement_failed: bool,
-    #[cfg(test)]
-    retirement_faults: retirement::RetirementFaults,
+    pub retirement_failed: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub retirement_faults: retirement::RetirementFaults,
     tcp_proof_link: Option<aya::programs::sock_ops::SockOpsLink>,
     #[cfg(target_os = "android")]
     socket_registration: Option<honk_outbound::util::SocketRegistrationGuard>,
@@ -98,7 +98,7 @@ pub struct RealEbpfBackend {
     routing_generation: Option<routing::RoutingGeneration>,
     routing_slot: u32,
     routing_generation_counter: u64,
-    routing_generation_sequence: AyaArray<AyaMapData, u64>,
+    pub routing_generation_sequence: AyaArray<AyaMapData, u64>,
     next_trace_policy: u32,
     #[cfg(feature = "native-api")]
     trace_dictionaries: crate::kernel::KernelTraceDictionaries,
@@ -206,7 +206,7 @@ impl Drop for InternalTcLink {
 }
 
 impl RealEbpfBackend {
-    fn publish_listener_socket_maps(
+    pub fn publish_listener_socket_maps(
         &mut self,
         tcp4_fd: RawFd,
         tcp6_fd: Option<RawFd>,
@@ -248,13 +248,13 @@ impl RealEbpfBackend {
     }
 
     #[inline(always)]
-    fn maps(&self) -> anyhow::Result<&programs::KernelMaps> {
+    pub fn maps(&self) -> anyhow::Result<&programs::KernelMaps> {
         self.maps
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("eBPF object not loaded"))
     }
 
-    fn maps_mut(&mut self) -> anyhow::Result<&mut programs::KernelMaps> {
+    pub fn maps_mut(&mut self) -> anyhow::Result<&mut programs::KernelMaps> {
         self.maps
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("eBPF object not loaded"))
@@ -270,8 +270,8 @@ impl RealEbpfBackend {
         Ok(programs.startup_object_mut())
     }
 
-    #[cfg(test)]
-    fn bpf(&self) -> anyhow::Result<parking_lot::MutexGuard<'_, Ebpf>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bpf(&self) -> anyhow::Result<parking_lot::MutexGuard<'_, Ebpf>> {
         Ok(self
             .programs
             .as_ref()
@@ -279,8 +279,8 @@ impl RealEbpfBackend {
             .object())
     }
 
-    #[cfg(test)]
-    fn bpf_mut(&mut self) -> anyhow::Result<&mut Ebpf> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bpf_mut(&mut self) -> anyhow::Result<&mut Ebpf> {
         self.startup_object_mut()
     }
 }
@@ -304,7 +304,7 @@ mod process_name;
 pub mod programs;
 #[cfg(feature = "native-api")]
 pub mod receive_trace;
-mod retirement;
+pub mod retirement;
 pub mod routing;
 #[cfg(any(target_os = "android", test))]
 mod socket_registration;
@@ -585,7 +585,7 @@ fn set_array_value<V: Pod>(
 type ChunkVisitor<'a, K, V> = dyn FnMut(&[(K, V)]) -> bool + 'a;
 
 impl RealEbpfBackend {
-    fn hash_map<'a, K: Pod, V: Pod>(
+    pub fn hash_map<'a, K: Pod, V: Pod>(
         &'a self,
         name: &str,
     ) -> anyhow::Result<AyaHashMap<&'a AyaMapData, K, V>> {
@@ -630,7 +630,7 @@ impl RealEbpfBackend {
             .map_err(|error| anyhow::anyhow!("map '{name}' insert: {error}"))
     }
 
-    fn hash_insert_noexist<K: Pod, V: Pod>(
+    pub fn hash_insert_noexist<K: Pod, V: Pod>(
         &mut self,
         name: &str,
         key: &K,
@@ -642,7 +642,7 @@ impl RealEbpfBackend {
             .map_err(|error| anyhow::anyhow!("map '{name}' no-exist insert: {error}"))
     }
 
-    fn hash_lookup<K: Pod, V: Pod>(&self, name: &str, key: &K) -> anyhow::Result<Option<V>> {
+    pub fn hash_lookup<K: Pod, V: Pod>(&self, name: &str, key: &K) -> anyhow::Result<Option<V>> {
         match self.hash_map(name)?.get(key, 0) {
             Ok(value) => Ok(Some(value)),
             Err(MapError::KeyNotFound) => Ok(None),
@@ -786,7 +786,7 @@ impl RealEbpfBackend {
         Ok(totals)
     }
 
-    fn hash_remove<K: Pod, V: Pod>(&mut self, name: &str, key: &K) -> anyhow::Result<()> {
+    pub fn hash_remove<K: Pod, V: Pod>(&mut self, name: &str, key: &K) -> anyhow::Result<()> {
         match self.hash_map_mut::<K, V>(name)?.remove(key) {
             Ok(()) => Ok(()),
             Err(error) if Self::map_error_is_missing(&error) => Ok(()),
@@ -795,7 +795,7 @@ impl RealEbpfBackend {
     }
 
     fn hash_remove_present<K: Pod, V: Pod>(&mut self, name: &str, key: &K) -> anyhow::Result<bool> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if name != RETIRE_FENCE_MAP {
             retirement::inject_indexed_fault(&mut self.retirement_faults.delete, "delete")?;
         }
@@ -834,7 +834,7 @@ impl RealEbpfBackend {
         )
     }
 
-    fn array_get<V: Pod>(&self, name: &str, index: u32) -> anyhow::Result<Option<V>> {
+    pub fn array_get<V: Pod>(&self, name: &str, index: u32) -> anyhow::Result<Option<V>> {
         let map = self
             .maps()?
             .get(name)

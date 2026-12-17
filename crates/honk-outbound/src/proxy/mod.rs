@@ -76,7 +76,6 @@ use direct::DirectHandler;
 use honk_config::node::Node;
 #[cfg(test)]
 use honk_config::types::NodeProtocol;
-use std::fmt::Debug;
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::sync::Arc;
@@ -93,25 +92,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// The `as_any`/`into_any` accessors let the relay layer downcast back to a
 /// concrete `TcpStream` so direct (unwrapped) connections can use the
 /// zero-copy `splice(2)` datapath.
-pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Send + Unpin + Debug {
-    /// Borrow this stream as `Any` for type checks.
-    fn as_any(&self) -> &dyn std::any::Any;
-    /// Consume this boxed stream as `Any` for owned downcasts.
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any>;
-}
-
-impl<T> AsyncReadWrite for T
-where
-    T: AsyncRead + AsyncWrite + Send + Unpin + Debug + 'static,
-{
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
-        self
-    }
-}
+pub use honk_adapter::AsyncReadWrite;
 
 /// Opaque owner guard (e.g. a carrier semaphore permit) that must remain alive
 /// while a spliced raw [`tokio::net::TcpStream`] is in use.

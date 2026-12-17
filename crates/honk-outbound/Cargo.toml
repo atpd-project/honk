@@ -7,6 +7,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+honk-adapter.workspace = true
 honk-config.workspace = true
 honk-ebpf-common.workspace = true
 honk-tailscale = { workspace = true, optional = true }

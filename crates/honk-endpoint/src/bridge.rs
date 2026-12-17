@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use honk_inbound::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_netstack::sharded::wire::{ipv4_header_checksum, l4_checksum};
 use honk_netstack::sharded::{
     InboundTcpConn, InboundUdpPacket, L3PacketSink, NetstackError, NetstackUdpSocket,
@@ -74,7 +74,10 @@ impl L3Bridge {
                     };
                     let target = TargetAddr::Ip(conn.dst);
                     match router.open_tcp(&meta, &target).await {
-                        Ok(upstream) => relay_bidirectional(conn.stream, upstream, &name).await,
+                        Ok(mut upstream) => {
+                            let mut stream = conn.stream;
+                            let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+                        }
                         Err(err) => {
                             debug!(
                                 endpoint = %name,

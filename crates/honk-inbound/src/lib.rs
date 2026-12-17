@@ -46,65 +46,11 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use async_trait::async_trait;
+pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_config::inbound::{InboundConfig, InboundType};
-use honk_outbound::proxy::{AsyncReadWrite, PacketTransport};
+use honk_outbound::proxy::AsyncReadWrite;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
-
-/// Target address decoded from an inbound protocol handshake.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum TargetAddr {
-    Ip(SocketAddr),
-    Domain(String, u16),
-}
-
-impl TargetAddr {
-    pub fn port(&self) -> u16 {
-        match self {
-            Self::Ip(addr) => addr.port(),
-            Self::Domain(_, port) => *port,
-        }
-    }
-
-    pub fn host_string(&self) -> String {
-        match self {
-            Self::Ip(addr) => addr.ip().to_string(),
-            Self::Domain(host, _) => host.clone(),
-        }
-    }
-}
-
-/// Metadata attached to every accepted inbound connection/flow.
-#[derive(Debug, Clone)]
-pub struct InboundMeta {
-    pub inbound_name: String,
-    pub inbound_type: &'static str,
-    pub protocol: &'static str,
-    pub auth_user: Option<String>,
-    pub src_addr: SocketAddr,
-}
-
-/// Bridge from `honk-inbound` listeners into `honk-core`'s `Router` & outbounds.
-#[async_trait]
-pub trait InboundRouter: Send + Sync + 'static {
-    async fn open_tcp(
-        &self,
-        meta: &InboundMeta,
-        target: &TargetAddr,
-    ) -> io::Result<Box<dyn AsyncReadWrite>>;
-
-    async fn open_udp(
-        &self,
-        meta: &InboundMeta,
-        target: &TargetAddr,
-    ) -> io::Result<Arc<dyn PacketTransport>>;
-
-    /// Optionally reply directly to L3 ICMP/ICMPv6 Echo packets (e.g. FakeIP ping).
-    fn handle_l3_icmp(&self, _packet: &[u8]) -> Option<Vec<u8>> {
-        None
-    }
-}
 
 /// Manages active inbound server listeners and aborts them cleanly on drop.
 pub struct InboundServer {

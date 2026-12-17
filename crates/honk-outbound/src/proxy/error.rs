@@ -376,30 +376,7 @@ pub(crate) fn quic_carrier_io_error(error: std::io::Error) -> std::io::Error {
     }
 }
 
-/// A local packet refusal that must not be treated as transport health.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
-pub enum PacketRejection {
-    #[error("UDP target rejected by policy")]
-    Policy,
-    #[error("UDP packet size is invalid")]
-    InvalidSize,
-    #[error("UDP transport capacity is exhausted")]
-    Capacity,
-    #[error("UDP transport preparation was cancelled")]
-    Cancelled,
-}
-
-impl From<PacketRejection> for std::io::Error {
-    fn from(rejection: PacketRejection) -> Self {
-        let kind = match rejection {
-            PacketRejection::Policy => std::io::ErrorKind::PermissionDenied,
-            PacketRejection::InvalidSize => std::io::ErrorKind::InvalidInput,
-            PacketRejection::Capacity => std::io::ErrorKind::WouldBlock,
-            PacketRejection::Cancelled => std::io::ErrorKind::ConnectionAborted,
-        };
-        Self::new(kind, rejection)
-    }
-}
+pub use honk_adapter::PacketRejection;
 
 /// A frame write on a stream shared by every destination of a source was
 /// cancelled or failed partway, so the stream holds a partial frame and no

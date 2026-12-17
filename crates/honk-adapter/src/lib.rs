@@ -4,6 +4,12 @@
 //! - [`Service`] & [`ServiceManager`]: pluggable system/ecosystem service contract
 //!   (`derp`, `acme`, `ssmapi`, `resolved`, etc.).
 
+pub mod transport;
+pub use transport::{
+    AsyncReadWrite, InboundMeta, InboundRouter, PacketRejection, PacketTransport, QuicSendToken,
+    TargetAddr,
+};
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 

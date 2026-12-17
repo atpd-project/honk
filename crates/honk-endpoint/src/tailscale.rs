@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use honk_adapter::InboundRouter;
 use honk_config::endpoint::{EndpointConfig, EndpointType};
-use honk_inbound::InboundRouter;
 use honk_outbound::proxy::{PacketTransport, ProxyStream};
 use honk_tailscale::engine::TailscaleHandle;
 use parking_lot::Mutex;

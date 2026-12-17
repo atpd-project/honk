@@ -1508,7 +1508,10 @@ def main():
         proc_env["RUST_LOG"] = "warn"
         server_log = open(os.path.join(workdir, "server.log"), "w")
         # Also logs each server TLS handshake timeline (honk_inbound::tls_trace).
-        server_env = {**proc_env, "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug"}
+        server_env = {
+            **proc_env,
+            "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug,honk_inbound::tuic=debug",
+        }
         server_proc = subprocess.Popen(
             [honk_bin, "--config", server_cfg],
             stdout=server_log,
@@ -1556,11 +1559,19 @@ def main():
                         indent=2,
                     )
                 clog = open(os.path.join(workdir, f"client_{name}.log"), "w")
+                cenv = (
+                    {
+                        **proc_env,
+                        "RUST_LOG": "warn,honk_inbound::socks5=debug,honk_outbound::proxy::tuic=debug,honk_outbound::quic=debug",
+                    }
+                    if name == "tuic"
+                    else proc_env
+                )
                 proc = subprocess.Popen(
                     [honk_bin, "--config", ccfg],
                     stdout=clog,
                     stderr=subprocess.STDOUT,
-                    env=proc_env,
+                    env=cenv,
                 )
                 client_procs.append((name, cport, proc, clog))
                 wait_port(cport, timeout=10.0)

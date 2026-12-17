@@ -387,8 +387,7 @@ impl Service for DerpService {
                         }
                     }
                 });
-                let mut tasks = self.tasks.lock();
-                tasks.push(tcp_task);
+                self.tasks.lock().push(tcp_task);
 
                 if let Some(stun_port) = self.stun_port {
                     let stun_bind = SocketAddr::new(local.ip(), stun_port);
@@ -396,14 +395,15 @@ impl Service for DerpService {
                     let stun_local = sock.local_addr()?;
                     *self.stun_addr.lock() = Some(stun_local);
                     info!(service = %self.tag, stun = %stun_local, "DERP STUN server listening");
-                    tasks.push(tokio::spawn(async move {
+                    let stun_task = tokio::spawn(async move {
                         let mut buf = [0u8; 1500];
                         while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
                             if let Some(resp) = build_stun_binding_response(&buf[..n], peer) {
                                 let _ = sock.send_to(&resp, peer).await;
                             }
                         }
-                    }));
+                    });
+                    self.tasks.lock().push(stun_task);
                 }
 
                 self.ready.store(true, Ordering::Release);

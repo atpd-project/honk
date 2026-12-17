@@ -102,6 +102,7 @@ impl Fixture {
             .await;
         let handle = plane.spawn_handle();
         handle.connection_tracker.disable_api();
+        handle.connection_tracker.enable_native();
         store_active_tcp_flow(&handle, destination, source).await?;
         let (fatal_tx, removal_errors) = mpsc::unbounded_channel();
         let removals = spawn_retirement_worker(

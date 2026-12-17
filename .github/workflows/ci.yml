@@ -1432,13 +1432,15 @@ jobs:
         run: |
           set -euo pipefail
           for test_name in audit_feature_tests::disabled_feature_uses_zero_sized_inert_hooks audit_feature_tests::enabling_without_feature_is_rejected_before_sender_start; do
-            test "$(cargo test -p honk-core --no-default-features --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+            test "$(cargo test -p honk-dns --no-default-features --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
           done
-          cargo test -p honk-core --no-default-features --lib audit_feature_tests::
-          for test_name in audit::tests::fixed_json_frames_preserve_events_with_and_without_cee control::dns_control::tests::udp::transparent_udp_completion_is_exported_to_dns_syslog; do
-            test "$(cargo test -p honk-core --no-default-features --features dns-syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          done
-          cargo test -p honk-core --no-default-features --features dns-syslog --lib -- audit:: syslog
+          cargo test -p honk-dns --no-default-features --lib audit_feature_tests::
+          test_name=audit::tests::fixed_json_frames_preserve_events_with_and_without_cee
+          test "$(cargo test -p honk-dns --no-default-features --features dns-syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+          cargo test -p honk-dns --no-default-features --features dns-syslog --lib -- audit::
+          test_name=control::dns_control::tests::udp::transparent_udp_completion_is_exported_to_dns_syslog
+          test "$(cargo test -p honk-core --no-default-features --features dns-syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+          cargo test -p honk-core --no-default-features --features dns-syslog --lib -- syslog
 
   windows-lint:
     name: Windows clippy & unit tests

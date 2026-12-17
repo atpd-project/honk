@@ -236,7 +236,7 @@ fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
     let submitted = [
         (
             loaded.sources[0].path.clone(),
-            loaded.sources[0].content.clone(),
+            Arc::clone(&loaded.sources[0].content),
         ),
         (temp.path().join("unused.json"), Arc::from(unused)),
     ];

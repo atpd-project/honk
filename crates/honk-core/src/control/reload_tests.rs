@@ -1491,12 +1491,11 @@ async fn first_subscription_publication_invalidates_source_revision() {
         crate::observe::TestOwner::for_observation(&obs),
     )
     .await;
-    let sources = Arc::new(crate::configuration::AcceptedSources::default());
+    let sources = Arc::clone(&obs.sources);
     let initial = source_update(r#"{"route":{"final":"direct"}}"#);
     let prepared = sources.prepare_accept(&initial);
     assert!(sources.accept(prepared, 1));
     sources.generation_committed("initial-key", 1);
-    cp.configuration = Some(Arc::clone(&sources));
     let before = sources.accepted.read().clone().unwrap();
     let provider = uuid::Uuid::new_v4();
     let node = canonical_socks5("first-derived-member", "127.0.0.1", 1080, Some(provider));

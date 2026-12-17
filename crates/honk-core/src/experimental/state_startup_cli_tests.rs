@@ -158,11 +158,94 @@ async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
         .to_string(),
     )
     .unwrap();
+    struct BindTestNativeBridge;
+
+    #[async_trait::async_trait]
+    impl crate::native_bridge::NativeApiBridge for BindTestNativeBridge {
+        fn open_db(
+            &self,
+            _entry: &std::path::Path,
+            _data_dir: &std::path::Path,
+            _diagnostics: &mut Vec<honk_config::diagnostic::DetailedDiagnostic>,
+        ) -> anyhow::Result<crate::native_bridge::NativeDbStartup> {
+            unreachable!("file store test")
+        }
+
+        fn record_db(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn export_db(
+            &self,
+            _data_dir: &std::path::Path,
+            _with_secrets: bool,
+        ) -> anyhow::Result<String> {
+            unreachable!("file store test")
+        }
+
+        fn export_db_to(
+            &self,
+            _data_dir: &std::path::Path,
+            _out: &std::path::Path,
+            _with_secrets: bool,
+        ) -> anyhow::Result<()> {
+            unreachable!("file store test")
+        }
+
+        fn tracing_layer(
+            &self,
+        ) -> Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync>
+        {
+            Box::new(tracing_subscriber::layer::Identity::new())
+        }
+
+        async fn attach_observation(&self, _control_plane: &mut crate::control::ControlPlane) {}
+
+        async fn start_listener(
+            &self,
+            control_plane: &mut crate::control::ControlPlane,
+            _started_at: std::time::SystemTime,
+            _started: std::time::Instant,
+            _engine_level: crate::native_bridge::EngineLevel,
+        ) -> anyhow::Result<()> {
+            let listen = control_plane
+                .config_handle()
+                .read()
+                .await
+                .experimental
+                .native_api
+                .listen
+                .clone();
+            tokio::net::TcpListener::bind(&listen)
+                .await
+                .map_err(|err| anyhow::anyhow!("native API listener bind failed: {err}"))?;
+            Ok(())
+        }
+
+        async fn start_configuration(
+            &self,
+            _control_plane: &mut crate::control::ControlPlane,
+            _sources: Option<crate::configuration::SourceUpdate>,
+            _config_path: &std::path::Path,
+            _commands: tokio::sync::mpsc::Sender<crate::control::ControlCommand>,
+            _subscriptions: crate::subscription::SubscriptionSupervisorHandle,
+        ) -> crate::native_bridge::NativeSighupHandle {
+            unreachable!("listener bind fails before configuration starts")
+        }
+
+        async fn shutdown(&self, _control_plane: &crate::control::ControlPlane, _failed: bool) {}
+    }
+
     let cli = crate::Cli::parse_from(["honk-core", "--mock-ebpf", "-c", config.to_str().unwrap()]);
 
-    let error = crate::run(cli)
-        .await
-        .expect_err("an occupied native listener must refuse startup");
+    let error = crate::run_with_apis(
+        cli,
+        #[cfg(feature = "clash-api")]
+        None,
+        Some(Box::new(BindTestNativeBridge)),
+    )
+    .await
+    .expect_err("an occupied native listener must refuse startup");
     assert!(
         error
             .to_string()

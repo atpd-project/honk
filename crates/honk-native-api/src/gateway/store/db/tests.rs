@@ -382,7 +382,6 @@ fn export_closing_last_leaves_the_wal_in_place() {
 
 #[test]
 fn cache_writes_stop_at_the_budget_so_a_large_revision_still_commits() {
-    use honk_adapter::DnsCacheStore as _;
     use honk_config::sources::{SourceLimits, parse_json_sources};
 
     let directory = tempfile::tempdir().unwrap();

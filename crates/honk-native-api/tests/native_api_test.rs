@@ -1,6 +1,6 @@
 //! Native HTTP boundary regressions using owned loopback servers, not UI conformance.
 
-#![cfg(feature = "native-api")]
+#![cfg(feature = "gateway")]
 
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicU64;

@@ -20,7 +20,7 @@ pub struct InterfaceHandoff {
 
 /// Fails only when the topology cannot be read (after the bounded dump retry),
 /// the default route cannot be read for an `auto` entry, or `load` fails.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub async fn start_interfaces(
     obj: &[u8],

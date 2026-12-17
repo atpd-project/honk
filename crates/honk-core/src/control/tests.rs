@@ -1841,6 +1841,8 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     let handle = plane.spawn_handle();
     let retirement = support::TestRetirement::start(&handle);
     handle.connection_tracker.disable_api();
+    #[cfg(feature = "native-api")]
+    handle.connection_tracker.enable_native();
     store_active_tcp_flow(&handle, destination, peer).await?;
     let worker = handle.clone();
     let task = tokio::spawn(async move { worker.serve_connection(accepted, peer).await });

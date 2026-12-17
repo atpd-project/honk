@@ -340,14 +340,14 @@ async fn split_probe(warmth: &str, cancelled: bool, test: &str) {
     )));
     state.dns = DnsService::with_provider(Arc::clone(&probe_dns));
     let bootstrap = Arc::new(SplitBootstrap::default());
-    honk_outbound::bootstrap::set_node_host_resolver(Some(bootstrap.clone()));
+    honk_outbound::bootstrap::set_node_host_resolver(Some(Arc::clone(&bootstrap) as _));
 
     let (prod_post, mut production_uploads) = mpsc::unbounded_channel();
     let (prod_get, mut production_downloads) = mpsc::unbounded_channel();
     let live_upload = tokio::spawn(upload_peer(Arc::clone(&upload), prod_post));
     let live_download = tokio::spawn(download_peer(
         Arc::clone(&replacement),
-        tls.clone(),
+        Arc::clone(&tls),
         prod_get,
         trusted,
         None,
@@ -364,7 +364,7 @@ async fn split_probe(warmth: &str, cancelled: bool, test: &str) {
     let warm_result = tokio::time::timeout(
         TIMEOUT,
         registry.scope_dials(live.scope_tasks(warmable.warm(
-            live.clone(),
+            Arc::clone(&live),
             TIMEOUT,
             honk_outbound::proxy::WarmRequirement::Session,
         ))),
@@ -591,7 +591,7 @@ fn install_alias_dns(
     dns.hosts = vec![file.path().to_str().unwrap().to_owned()];
     let pool = Arc::new(AliasDns::default());
     let forwarder = DnsForwarder::new(
-        pool.clone(),
+        Arc::clone(&pool) as _,
         Arc::new(tokio::sync::Mutex::new(DnsCache::new(8))),
         Arc::new(DnsRouter::new_from_dns_config(&dns).unwrap()),
     )
@@ -612,7 +612,7 @@ fn install_alias_dns(
             Arc::new(honk_core::routing::Router::new(&[], "direct").unwrap()),
         )),
         outbound_runtime: None,
-        transport: pool.clone(),
+        transport: Arc::clone(&pool) as _,
     });
     state.dns = DnsService::with_provider(Arc::new(DnsServiceProvider::new(runtime)));
     pool
@@ -724,7 +724,7 @@ async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_che
         let plan = capture(&state, serde_json::from_value(input).unwrap())
             .await
             .unwrap();
-        publish_dns(&state, successor.clone(), &Default::default());
+        publish_dns(&state, Arc::clone(&successor) as _, &Default::default());
 
         let mut plan = prepare(plan).await.unwrap();
         assert_eq!(*captured.0.lock(), expected_queries);
@@ -871,7 +871,7 @@ async fn dotted_literal_split_download_reaches_the_pinned_peer_without_dns() {
         &honk_config::dns::DnsConfig::default(),
     );
     let bootstrap = Arc::new(SplitBootstrap::default());
-    honk_outbound::bootstrap::set_node_host_resolver(Some(bootstrap.clone()));
+    honk_outbound::bootstrap::set_node_host_resolver(Some(Arc::clone(&bootstrap) as _));
     let input = request(
         json!({"type":"node","node_id":via_id.to_string()}),
         "http",

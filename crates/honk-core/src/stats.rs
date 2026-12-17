@@ -5,8 +5,6 @@ use honk_ebpf_common::OutboundStats;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-#[cfg(test)]
-pub(crate) use dns::dns_snapshot;
 #[cfg(unix)]
 pub(crate) use dns::{DnsStatEvent, record_dns_event};
 pub use honk_dns::stats as dns;

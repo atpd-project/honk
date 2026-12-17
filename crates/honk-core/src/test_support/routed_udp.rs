@@ -162,54 +162,6 @@ pub(crate) async fn trojan_peer(mut stream: TcpStream, targets: &[SocketAddr], d
     assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
 }
 
-/// Relay a QUIC connection over one plaintext Trojan UDP association.
-pub(crate) async fn trojan_quic_peer(stream: TcpStream, target: SocketAddr) {
-    let (mut reader, mut writer) = stream.into_split();
-    assert_eq!(read_trojan_request(&mut reader).await, target);
-    let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    relay.connect(target).await.unwrap();
-    let upload = async {
-        let mut payload = vec![0; usize::from(u16::MAX)];
-        let mut frame = [0; 11];
-        while reader.read(&mut frame[..1]).await.unwrap() != 0 {
-            reader.read_exact(&mut frame[1..]).await.unwrap();
-            assert_eq!(frame[0], 1);
-            assert_eq!(address(&frame[1..7]), target);
-            assert_eq!(frame[9..], *b"\r\n");
-            let length = u16::from_be_bytes([frame[7], frame[8]]) as usize;
-            let payload = &mut payload[..length];
-            reader.read_exact(payload).await.unwrap();
-            assert_eq!(relay.send(payload).await.unwrap(), length);
-        }
-    };
-    let download = async {
-        let SocketAddr::V4(peer) = target else {
-            panic!("IPv4 fixture peer")
-        };
-        let mut frame = [1, 0, 0, 0, 0, 0, 0, 0, 0, b'\r', b'\n'];
-        frame[1..5].copy_from_slice(&peer.ip().octets());
-        frame[5..7].copy_from_slice(&peer.port().to_be_bytes());
-        let mut reply = vec![0; usize::from(u16::MAX)];
-        loop {
-            let length = relay.recv(&mut reply).await.unwrap();
-            frame[7..9].copy_from_slice(&(length as u16).to_be_bytes());
-            if let Err(error) = writer.write_all(&frame).await {
-                break error;
-            }
-            if let Err(error) = writer.write_all(&reply[..length]).await {
-                break error;
-            }
-        }
-    };
-    tokio::select! {
-        biased;
-        () = upload => {}
-        error = download => {
-            assert!(matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset));
-        }
-    }
-}
-
 pub(crate) fn dns_reply(query: &[u8]) -> Vec<u8> {
     assert_eq!(
         crate::dns::forwarder::parse_dns_question(query),

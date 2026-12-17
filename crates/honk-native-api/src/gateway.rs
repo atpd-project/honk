@@ -1215,7 +1215,7 @@ mod tests {
             .byte_counters("first", honk_core::stats::OutboundKind::Node);
         upload.store_for_test(100);
         let (stop, receiver) = watch::channel(false);
-        let sampler = tokio::spawn(sample_traffic(state.clone(), receiver));
+        let sampler = tokio::spawn(sample_traffic(Arc::clone(&state), receiver));
         while state.sample.read().is_none() {
             tokio::task::yield_now().await;
         }
@@ -1281,7 +1281,7 @@ mod tests {
     async fn native_sampler_measures_cpu_after_two_samples() {
         let state = state().await;
         let (stop, receiver) = watch::channel(false);
-        let sampler = tokio::spawn(sample_traffic(state.clone(), receiver));
+        let sampler = tokio::spawn(sample_traffic(Arc::clone(&state), receiver));
         while state.sample.read().is_none() {
             tokio::task::yield_now().await;
         }

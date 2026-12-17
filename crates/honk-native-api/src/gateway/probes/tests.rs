@@ -67,7 +67,7 @@ where
     P: DnsUpstreamPool + RuntimeTransport + 'static,
 {
     let forwarder = Arc::new(DnsForwarder::new(
-        pool.clone(),
+        Arc::clone(&pool) as _,
         Arc::new(tokio::sync::Mutex::new(DnsCache::new(8))),
         Arc::new(DnsRouter::new_from_dns_config(dns).unwrap()),
     ));

@@ -384,7 +384,7 @@ async fn import_export_and_activate_record_revisions() {
     let documents: Vec<_> = stored
         .sources
         .iter()
-        .map(|source| (source.path.clone(), source.content.clone()))
+        .map(|source| (source.path.clone(), Arc::clone(&source.content)))
         .collect();
     let expected = honk_config::sources::parse_json_sources(
         &documents,

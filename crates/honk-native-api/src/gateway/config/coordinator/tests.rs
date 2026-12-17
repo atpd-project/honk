@@ -233,7 +233,7 @@ fn details_that_fit_keep_their_warnings() {
         {"level": "warning", "code": "legacy-config-warning"},
         {"level": "error", "code": "invalid-structured-config"}
     ]);
-    let mut details = json!({"diagnostics": rows.clone()});
+    let mut details = json!({"diagnostics": &rows});
     keep_error_rows_when_details_overflow(Some(&mut details));
     assert_eq!(details["diagnostics"], rows);
 }

@@ -198,15 +198,6 @@ impl LogStore {
         Ok(events::http::stream_response(self.subscribe(request, id)?))
     }
 
-    #[cfg(test)]
-    pub(crate) fn stream_for_test(self: &Arc<Self>) -> Response {
-        let request = Request::builder()
-            .uri("/api/v1/logs")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        self.response(&request, &RequestId("test".into())).unwrap()
-    }
-
     fn subscribe(
         self: &Arc<Self>,
         request: &Request,

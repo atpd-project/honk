@@ -58,7 +58,7 @@ async fn family_preparation(refusal: bool, response_code: u8) {
     });
     publish_dns(
         &state,
-        pool.clone(),
+        Arc::clone(&pool),
         &honk_config::dns::DnsConfig::default(),
     );
     let (stop, receiver) = watch::channel(false);
@@ -174,7 +174,7 @@ async fn asis_dns_routing_falls_back_to_bootstrap_for_probe_targets() {
         response_code: 0,
         ipv6_queries: AtomicUsize::new(0),
     });
-    publish_dns(&state, pool.clone(), &dns);
+    publish_dns(&state, Arc::clone(&pool), &dns);
     let (stop, receiver) = watch::channel(false);
     let worker = state.observation.probes.start(Arc::clone(&state), receiver);
     let input = request(

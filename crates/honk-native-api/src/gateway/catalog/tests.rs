@@ -278,7 +278,8 @@ fn native_reads_do_not_rotate_load_balance_wake_urltest_or_train_score() {
         &config.groups[1].nodes,
         Some(Duration::from_secs(60)),
     );
-    let manager = GroupManager::with_alive_set(&config.groups, &config.nodes, Some(alive.clone()));
+    let manager =
+        GroupManager::with_alive_set(&config.groups, &config.nodes, Some(Arc::clone(&alive)));
     let untouched = GroupManager::with_alive_set(
         &config.groups,
         &config.nodes,

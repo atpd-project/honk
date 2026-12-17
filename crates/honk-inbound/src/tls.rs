@@ -95,8 +95,8 @@ impl ServerTlsAcceptor {
             let mut rcfg = RealityServerConfig::new(
                 dest,
                 priv_key,
-                &reality.short_ids,
-                tls.server_names.clone(),
+                &reality.short_id,
+                tls.server_name.clone(),
             )?;
             if let Some(raw) = reality.max_time_difference.as_deref() {
                 let ms = honk_config::types::parse_duration_ms(raw)

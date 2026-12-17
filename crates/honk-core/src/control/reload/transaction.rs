@@ -635,7 +635,7 @@ impl ControlPlane {
         );
         #[cfg(feature = "native-api")]
         let prepared_dictionary = self.native.as_ref().and_then(|native| {
-            crate::observe::flows::kernel::KernelTraceDictionary::prepare(
+            honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &native.instance_id,
                 generation.get(),
                 &new_router,

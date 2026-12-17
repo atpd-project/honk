@@ -516,7 +516,7 @@ impl ControlPlane {
         );
         let config = Arc::clone(&*self.config.read().await);
         let provider = self.dns_controller.runtime_provider();
-        let dictionary = crate::observe::flows::kernel::KernelTraceDictionary::prepare(
+        let dictionary = honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
             &native.instance_id,
             provider.current_generation().get(),
             &*self.router.read().await,

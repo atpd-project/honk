@@ -567,7 +567,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         let mut backend = MockEbpfBackend::new();
         backend.publish_routing_plan(&plan, &[]).unwrap();
         backend.bind_kernel_trace_dictionary(
-            crate::observe::flows::kernel::KernelTraceDictionary::prepare(
+            honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &core.instance_id,
                 17,
                 &router,
@@ -597,7 +597,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         witness.output.input.dscp = 8;
         witness.output.outcomes[0] = ROUTE_TRACE_MATCHED;
         let first_id = backend.capture_route_witness(witness);
-        let reference = crate::observe::flows::kernel::KernelRouteReference {
+        let reference = honk_ebpf_runtime::kernel::KernelRouteReference {
             trace_id: first_id,
             decision_token: 0,
             routing_generation: descriptor.generation,
@@ -609,7 +609,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
             backend
                 .capture_kernel_route(
                     &tuples,
-                    crate::observe::flows::kernel::KernelRouteReference {
+                    honk_ebpf_runtime::kernel::KernelRouteReference {
                         effective_outbound: OutboundIndex::Block as u8,
                         ..reference
                     },

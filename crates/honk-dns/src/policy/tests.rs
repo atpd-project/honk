@@ -1,9 +1,9 @@
+use crate::routing::{DnsRequestDecision, DnsRouter};
 use honk_config::dns::{
     DnsCond, DnsConfig, DnsDomainMatcher, DnsRequestAction, DnsRequestRule, DnsResponseAction,
     DnsResponseRule,
 };
 use honk_config::types::DnsProtocol;
-use honk_router::{DnsRequestDecision, DnsRouter};
 
 use super::*;
 

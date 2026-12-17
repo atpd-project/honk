@@ -222,7 +222,7 @@ fn evidence_budget_stops_only_evidence_and_disabled_invocations_do_not_leak() {
     backend.publish_routing_plan(&plan, &[]).unwrap();
     #[cfg(feature = "native-api")]
     let dictionaries = {
-        use crate::observe::flows::kernel::{KernelTraceDictionaries, KernelTraceDictionary};
+        use honk_ebpf_runtime::kernel::{KernelTraceDictionaries, KernelTraceDictionary};
         let mut config = honk_config::Config::from_json_str(&source).unwrap();
         config.groups.push(honk_config::group::Group {
             name: "proxy".into(),
@@ -283,7 +283,7 @@ fn evidence_budget_stops_only_evidence_and_disabled_invocations_do_not_leak() {
             }
             #[cfg(feature = "native-api")]
             {
-                use crate::observe::flows::kernel::KernelRouteReference;
+                use honk_ebpf_runtime::kernel::KernelRouteReference;
                 let addr = |ip: std::net::IpAddr| match ip {
                     std::net::IpAddr::V4(ip) => {
                         honk_ebpf_common::dae_ip::In6Addr::from_ipv4_bytes(ip.octets())

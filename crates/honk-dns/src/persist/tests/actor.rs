@@ -12,7 +12,7 @@ async fn bounded_queue_drops_only_persistence_work_when_saturated() {
     let before = crate::stats::dns_snapshot();
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let mut cache = DnsCache::new(8);
     cache.set_persister(Some(persister.clone()));
     let service = cache.service();
@@ -37,7 +37,7 @@ async fn bounded_queue_drops_only_persistence_work_when_saturated() {
 async fn new_epoch_put_queued_before_flush_command_survives_barrier() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let (old_key, response, _) = fixture(IngressProfile::Internal, None, upstream("old"));
     persister.save(old_key, response.clone().into(), unix_now() + 300);
     let epoch = persister
@@ -71,7 +71,7 @@ async fn new_epoch_put_queued_before_flush_command_survives_barrier() {
 async fn flush_discards_late_old_epoch_and_preserves_new_epoch_put() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let (old_key, response, _) = fixture(IngressProfile::Internal, None, upstream("old"));
     persister.flush().await.expect("flush");
 
@@ -110,7 +110,7 @@ async fn database_write_error_is_nonfatal_and_counted() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
     db.set_query_only_for_test(true);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let (key, response, _) = fixture(IngressProfile::Internal, None, upstream("default"));
     persister.save(key, response.into(), unix_now() + 300);
     let error = persister.shutdown().await.expect_err("final write fails");
@@ -127,7 +127,7 @@ async fn flush_reports_database_clear_failure() {
     db.write_dns(vec![("row".into(), unix_now() + 300, vec![1])])
         .unwrap();
     db.set_query_only_for_test(true);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
 
     let error = persister
         .flush()
@@ -150,7 +150,7 @@ async fn flush_reports_database_clear_failure() {
 async fn out_of_order_flush_epochs_never_regress_or_strand_new_put() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     persister.epoch.store(2, Ordering::SeqCst);
     let (strong_ack, strong_receive) = oneshot::channel();
     persister.counters.queued.fetch_add(1, Ordering::Relaxed);
@@ -201,7 +201,7 @@ async fn out_of_order_flush_epochs_never_regress_or_strand_new_put() {
 async fn same_key_newer_epoch_survives_delayed_older_put_before_flush() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let (key, newer_response, _) = fixture(IngressProfile::Internal, None, upstream("same-key"));
     let mut older_response = newer_response.clone();
     *older_response.last_mut().expect("response byte") = 99;
@@ -230,7 +230,7 @@ async fn failing_database_keeps_pending_bounded_and_timer_progressing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
     db.set_query_only_for_test(true);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     for index in 0..(COMMAND_CAPACITY * 2) {
         let tag = format!("pending-{index}");
         let (key, response, _) = fixture(IngressProfile::Internal, None, upstream(&tag));
@@ -271,7 +271,7 @@ async fn failing_database_keeps_pending_bounded_and_timer_progressing() {
 async fn shutdown_performs_final_write_without_periodic_wait() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let (key, response, _) = fixture(IngressProfile::Internal, None, upstream("default"));
     persister.save(key, response.into(), unix_now() + 300);
     persister.shutdown().await.expect("shutdown");
@@ -282,7 +282,7 @@ async fn shutdown_performs_final_write_without_periodic_wait() {
 async fn an_encoded_entry_above_the_row_limit_is_dropped_and_its_batch_is_written() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let (large, _, _) = fixture(IngressProfile::Internal, None, upstream("large"));
     let (small, response, _) = fixture(IngressProfile::Internal, None, upstream("small"));
     // Under 4 KiB as a response; the key and header push the entry one byte over.

@@ -881,7 +881,7 @@ pub async fn udp_dns_probe_exchange(
 }
 
 #[cfg(all(unix, test))]
-pub use tests::make_nxdomain_response;
+pub(crate) use tests::make_nxdomain_response;
 
 #[cfg(all(unix, test))]
 mod tests;

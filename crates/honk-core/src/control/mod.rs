@@ -598,7 +598,7 @@ impl ControlPlane {
         // Witnesses of a policy without a dictionary could not be decoded.
         #[cfg(feature = "native-api")]
         if plan.trace_enabled()
-            && !crate::observe::flows::kernel::KernelTraceDictionary::fits(router, config, &plan)
+            && !honk_ebpf_runtime::kernel::KernelTraceDictionary::fits(router, config, &plan)
         {
             tracing::warn!(
                 "routing policy too large for its kernel trace dictionary; kernel route tracing is off"

@@ -108,7 +108,7 @@ pub struct MockEbpfBackend {
     next_domain_map_id: u32,
     next_trace_policy: u32,
     #[cfg(feature = "native-api")]
-    trace_dictionaries: honk_dns::observe::flows::kernel::KernelTraceDictionaries,
+    trace_dictionaries: crate::kernel::KernelTraceDictionaries,
     pub route_witnesses: HashMap<u32, KernelRouteWitness>,
     next_trace_id: u32,
     /// Remaining `adopt_tcp` calls that report the child proof as not published yet.

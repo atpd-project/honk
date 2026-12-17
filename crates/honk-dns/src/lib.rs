@@ -21,6 +21,7 @@ pub mod digest {
     }
 }
 
+#[allow(unused_macros, unused_imports)]
 pub(crate) mod logging {
     macro_rules! warn_on_entry {
         ($enter:expr, $($arg:tt)+) => {

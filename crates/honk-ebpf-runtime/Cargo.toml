@@ -14,7 +14,7 @@ path = "src/lib.rs"
 [features]
 default = []
 ebpf = ["dep:aya", "dep:aya-obj", "dep:aya-log", "honk-router/ebpf"]
-native-api = ["honk-dns/native-api", "honk-router/native-api"]
+native-api = ["dep:uuid", "honk-dns/native-api", "honk-router/native-api"]
 dns-bench = []
 reload-bench-counters = []
 test-support = ["honk-dns/test-support"]
@@ -40,11 +40,13 @@ socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+uuid = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 aya = { workspace = true, optional = true }
 aya-log = { workspace = true, optional = true }
 aya-obj = { workspace = true, optional = true }
+dashmap.workspace = true
 libc.workspace = true
 nix.workspace = true
 

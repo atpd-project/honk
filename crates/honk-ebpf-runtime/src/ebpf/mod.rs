@@ -1480,18 +1480,14 @@ pub trait EbpfBackend: Send + Sync {
     }
 
     #[cfg(feature = "native-api")]
-    fn bind_kernel_trace_dictionary(
-        &mut self,
-        _dictionary: honk_dns::observe::flows::kernel::KernelTraceDictionary,
-    ) {
-    }
+    fn bind_kernel_trace_dictionary(&mut self, _dictionary: crate::kernel::KernelTraceDictionary) {}
 
     #[cfg(feature = "native-api")]
     fn capture_kernel_route(
         &self,
         _key: &TuplesKey,
-        _reference: honk_dns::observe::flows::kernel::KernelRouteReference,
-    ) -> Result<honk_dns::observe::flows::kernel::CapturedKernelRoute, &'static str> {
+        _reference: crate::kernel::KernelRouteReference,
+    ) -> Result<crate::kernel::CapturedKernelRoute, &'static str> {
         Err("kernel_trace_unsupported")
     }
 

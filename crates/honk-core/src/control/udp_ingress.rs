@@ -6,7 +6,7 @@ use crate::ebpf::UdpFlowOwner;
 
 #[cfg(feature = "native-api")]
 pub(in crate::control) type PacketRoute =
-    Result<crate::observe::flows::kernel::CapturedKernelRoute, &'static str>;
+    Result<honk_ebpf_runtime::kernel::CapturedKernelRoute, &'static str>;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct UdpOriginalDst {
@@ -470,7 +470,7 @@ impl UdpLoopState {
                         src_addr.port(),
                         17,
                     ),
-                    crate::observe::flows::kernel::KernelRouteReference {
+                    honk_ebpf_runtime::kernel::KernelRouteReference {
                         trace_id,
                         decision_token: 0,
                         routing_generation: u64::from(route.generation()),

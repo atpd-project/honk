@@ -10,7 +10,7 @@ async fn targeted_deletion_orders_queued_puts_preserves_unrelated_rows_and_rejec
     let dir = tempfile::tempdir().unwrap();
     let db = test_db(&dir);
     db.save_clash_global("node-a");
-    let persister = DnsCachePersister::spawn(db.clone());
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let mut cache = DnsCache::new(64);
     cache.set_persister(Some(persister.clone()));
     let service = cache.service();
@@ -41,7 +41,7 @@ async fn targeted_deletion_orders_queued_puts_preserves_unrelated_rows_and_rejec
     let rows = db.load_dns().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, codec::key_suffix(&second));
-    let restarted = DnsCachePersister::spawn(db.clone());
+    let restarted = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     cache.set_persister(Some(restarted.clone()));
     // Evicted runtime entries still have to be deleted by name from durable storage.
     service.clear();
@@ -62,7 +62,7 @@ async fn targeted_deletion_orders_queued_puts_preserves_unrelated_rows_and_rejec
 async fn overlapping_mutations_and_cancelled_waiters_keep_publication_and_actor_ordered() {
     let dir = tempfile::tempdir().unwrap();
     let db = test_db(&dir);
-    let persister = DnsCachePersister::spawn(db.clone());
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let mut cache = DnsCache::new(64);
     cache.set_persister(Some(persister.clone()));
     let service = cache.service();
@@ -147,7 +147,7 @@ async fn invalidation_reports_database_failure_and_does_not_publish_old_work() {
     let encoded = codec::encode(&key, &response, unix_now() + 300);
     db.write_dns(vec![(encoded.suffix, unix_now() + 300, encoded.bytes)])
         .unwrap();
-    let persister = DnsCachePersister::spawn(db.clone());
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     let mut cache = DnsCache::new(8);
     cache.set_persister(Some(persister.clone()));
     let service = cache.service();

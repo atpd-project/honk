@@ -16,7 +16,7 @@ async fn exact_entry_round_trips_across_restart_and_renders_caller_txid() {
         Some(active_policy.clone()),
         upstream("default"),
     );
-    let persister = DnsCachePersister::spawn(Arc::clone(&db));
+    let persister = DnsCachePersister::spawn(Arc::clone(&db) as Arc<dyn DnsCacheStore>);
     persister.save(key.clone(), response.clone().into(), unix_now() + 300);
     persister.shutdown().await.expect("shutdown");
 

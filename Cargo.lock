@@ -2090,6 +2090,7 @@ dependencies = [
  "aya-log",
  "aya-obj",
  "bytes",
+ "dashmap",
  "honk-adapter",
  "honk-config",
  "honk-dns",
@@ -2109,6 +2110,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

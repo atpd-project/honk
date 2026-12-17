@@ -284,7 +284,7 @@ impl ConnectionObservation {
 
     pub(in crate::control) fn packet_route(
         &mut self,
-        capture: Result<crate::observe::flows::kernel::CapturedKernelRoute, &'static str>,
+        capture: Result<honk_ebpf_runtime::kernel::CapturedKernelRoute, &'static str>,
     ) {
         let Some(record) = &mut self.recorded else {
             return;
@@ -297,7 +297,7 @@ impl ConnectionObservation {
 
     fn record_kernel(
         record: &mut RecordedConnection,
-        capture: crate::observe::flows::kernel::CapturedKernelRoute,
+        capture: honk_ebpf_runtime::kernel::CapturedKernelRoute,
     ) {
         if capture.truncated {
             record.flow.mark_overflow();

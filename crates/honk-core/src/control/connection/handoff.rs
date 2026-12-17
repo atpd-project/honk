@@ -123,7 +123,7 @@ pub(in crate::control) struct HandoffResult {
     #[cfg(feature = "native-api")]
     pub(super) trace_id: u32,
     #[cfg(feature = "native-api")]
-    pub(super) capture: Option<crate::observe::flows::kernel::CapturedKernelRoute>,
+    pub(super) capture: Option<honk_ebpf_runtime::kernel::CapturedKernelRoute>,
     #[cfg(feature = "native-api")]
     pub(super) capture_gap: Option<&'static str>,
 }

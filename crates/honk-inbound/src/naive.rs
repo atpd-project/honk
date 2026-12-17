@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 
 use base64::Engine as _;
 use bytes::{Buf, Bytes};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::NaiveInboundConfig;
 use honk_outbound::proxy::naive::{NaivePaddingStream, PaddingType, generate_padding_header};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::task::JoinHandle;
@@ -17,7 +17,7 @@ use tracing::debug;
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: NaiveInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -34,9 +34,9 @@ pub async fn spawn(
     if auth_headers.is_empty() {
         anyhow::bail!("naive inbound requires at least one user");
     }
-    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "naive")?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "naive")?;
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         loop {

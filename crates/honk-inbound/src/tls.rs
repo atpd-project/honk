@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 
 use anyhow::Context as _;
 use boring::ssl::{SslAcceptor, SslMethod, SslVerifyMode, SslVersion};
-use honk_config::inbound::{ClientAuthType, InboundConfig, InboundTlsConfig};
+use honk_config::inbound::{ClientAuthType, InboundTlsConfig};
 use honk_outbound::quic::boring::{
     BoringQuicServerConfig, ServerClientAuth, configure_server_pem_and_client_auth,
 };
@@ -69,11 +69,13 @@ pub(crate) enum ServerTlsAcceptor {
 }
 
 impl ServerTlsAcceptor {
-    pub(crate) fn from_inbound_config(
-        cfg: &InboundConfig,
+    pub(crate) fn from_tls_config(
+        tls: Option<&InboundTlsConfig>,
         label: &str,
     ) -> anyhow::Result<Option<Self>> {
-        let tls = &cfg.tls;
+        let Some(tls) = tls else {
+            return Ok(None);
+        };
         if !tls.is_active() {
             return Ok(None);
         }
@@ -154,11 +156,11 @@ impl ServerTlsAcceptor {
 }
 
 pub(crate) fn build_quic_server_config(
-    cfg: &InboundConfig,
+    tls: Option<&InboundTlsConfig>,
     label: &str,
     default_alpn: &[&[u8]],
 ) -> anyhow::Result<BoringQuicServerConfig> {
-    let tls = &cfg.tls;
+    let tls = tls.ok_or_else(|| anyhow::anyhow!("{label} inbound requires tls configuration"))?;
     if tls.ech.as_ref().is_some_and(|e| e.enabled) {
         anyhow::bail!("{label} inbound: tls.ech server keys are not yet supported");
     }
@@ -275,7 +277,6 @@ mod tests {
     use boring::pkey::PKey;
     use boring::x509::store::X509StoreBuilder;
     use boring::x509::{X509, X509Builder, X509NameBuilder};
-    use honk_config::inbound::{InboundType, InboundUser};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -307,28 +308,17 @@ mod tests {
     #[tokio::test]
     async fn inline_pem_alpn_and_mtls_acceptor_and_quic_build() {
         let (cert_pem, key_pem) = generate_self_signed_pem();
-        let mut cfg = InboundConfig {
-            name: "trojan_in".into(),
-            kind: InboundType::Trojan,
-            listen: "127.0.0.1:0".into(),
-            tls: InboundTlsConfig {
-                enabled: true,
-                alpn: vec!["h2".into(), "http/1.1".into()],
-                min_version: Some("1.2".into()),
-                max_version: Some("1.3".into()),
-                certificate: vec![cert_pem.clone()],
-                key: vec![key_pem],
-                ..Default::default()
-            },
-            users: vec![InboundUser {
-                name: "u".into(),
-                credential: "pw".into(),
-                flow: None,
-            }],
+        let mut tls = InboundTlsConfig {
+            enabled: true,
+            alpn: vec!["h2".into(), "http/1.1".into()],
+            min_version: Some("1.2".into()),
+            max_version: Some("1.3".into()),
+            certificate: vec![cert_pem.clone()],
+            key: vec![key_pem],
             ..Default::default()
         };
 
-        let acceptor = ServerTlsAcceptor::from_inbound_config(&cfg, "trojan")
+        let acceptor = ServerTlsAcceptor::from_tls_config(Some(&tls), "trojan")
             .unwrap()
             .expect("enabled tls");
 
@@ -364,13 +354,13 @@ mod tests {
         assert_eq!(&reply, b"pong");
         server_task.await.unwrap();
 
-        cfg.tls.client_authentication = ClientAuthType::RequireAndVerify;
-        cfg.tls.client_certificate = vec![cert_pem];
-        assert!(ServerTlsAcceptor::from_inbound_config(&cfg, "trojan").is_ok());
+        tls.client_authentication = ClientAuthType::RequireAndVerify;
+        tls.client_certificate = vec![cert_pem];
+        assert!(ServerTlsAcceptor::from_tls_config(Some(&tls), "trojan").is_ok());
 
-        cfg.tls.min_version = None;
-        cfg.tls.max_version = None;
-        cfg.tls.alpn = vec!["h3".into()];
-        assert!(build_quic_server_config(&cfg, "hysteria2", &[b"h3"]).is_ok());
+        tls.min_version = None;
+        tls.max_version = None;
+        tls.alpn = vec!["h3".into()];
+        assert!(build_quic_server_config(Some(&tls), "hysteria2", &[b"h3"]).is_ok());
     }
 }

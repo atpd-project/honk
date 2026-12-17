@@ -332,13 +332,7 @@ fn apply_log_and_route_hints(
         log.level = normalize_log_level(&log.level);
         config.log = log;
     }
-    if let Some(ebpf) = config.inbounds.iter_mut().find_map(|ib| {
-        if ib.kind == crate::inbound::InboundType::Ebpf {
-            ib.ebpf.as_deref_mut()
-        } else {
-            None
-        }
-    }) {
+    if let Some(ebpf) = config.inbounds.iter_mut().find_map(|ib| ib.as_ebpf_mut()) {
         if let Some(iface) = default_interface
             && !iface.trim().is_empty()
             && ebpf.wan_interface.is_empty()
@@ -619,8 +613,9 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                 {
                     obj.insert("tag".into(), format!("{kind}-in-{index}").into());
                 }
-                let inbound = crate::inbound::InboundConfig::deserialize(item)
+                let mut inbound = crate::inbound::InboundConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid inbound: {e}")))?;
+                inbound.normalize();
                 inbounds.push(inbound);
             }
         }

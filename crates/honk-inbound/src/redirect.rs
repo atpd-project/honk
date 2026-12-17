@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::RedirectInboundConfig;
 use tokio::task::JoinHandle;
 
 use crate::InboundRouter;
@@ -16,7 +16,7 @@ mod platform {
     use std::os::fd::AsRawFd;
     use std::sync::Arc;
 
-    use honk_config::inbound::InboundConfig;
+    use honk_config::inbound::RedirectInboundConfig;
     use tokio::net::TcpStream;
     use tokio::task::JoinHandle;
     use tracing::{debug, warn};
@@ -91,12 +91,12 @@ mod platform {
     }
 
     pub(crate) async fn spawn(
-        cfg: InboundConfig,
+        cfg: RedirectInboundConfig,
         listen: SocketAddr,
         router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<JoinHandle<()>> {
         let listener = crate::bind_tcp_listener(listen).await?;
-        let name = cfg.name;
+        let name = cfg.tag;
         Ok(tokio::spawn(async move {
             loop {
                 match listener.accept().await {
@@ -152,13 +152,13 @@ mod platform {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
-    use honk_config::inbound::InboundConfig;
+    use honk_config::inbound::RedirectInboundConfig;
     use tokio::task::JoinHandle;
 
     use crate::InboundRouter;
 
     pub(crate) async fn spawn(
-        _cfg: InboundConfig,
+        _cfg: RedirectInboundConfig,
         _listen: SocketAddr,
         _router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<JoinHandle<()>> {
@@ -167,7 +167,7 @@ mod platform {
 }
 
 pub(crate) async fn spawn(
-    cfg: InboundConfig,
+    cfg: RedirectInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {

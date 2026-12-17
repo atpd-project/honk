@@ -457,8 +457,8 @@ fn untagged_shadowsocks_network_tcp_disables_udp() {
     }"#;
     let config = Config::from_json_str(raw).expect("untagged sing-box inbound must parse");
     assert_eq!(config.inbounds.len(), 1);
-    assert!(!config.inbounds[0].name.is_empty());
-    assert!(!config.inbounds[0].udp);
+    assert!(!config.inbounds[0].tag().is_empty());
+    assert!(!config.inbounds[0].allows_udp());
 }
 
 #[test]

@@ -1198,7 +1198,7 @@ pub async fn run_with_apis(
                 let has_userspace_inbounds = cfg_snapshot
                     .inbounds
                     .iter()
-                    .any(|i| i.kind != honk_config::inbound::InboundType::Ebpf);
+                    .any(|i| i.kind() != honk_config::inbound::InboundType::Ebpf);
                 has_userspace_inbounds
                     || has_non_ts_endpoints
                     || has_tailscale_endpoints
@@ -1266,7 +1266,7 @@ pub async fn run_with_apis(
                 let userspace_inbounds: Vec<_> = cfg_snapshot
                     .inbounds
                     .iter()
-                    .filter(|i| i.kind != honk_config::inbound::InboundType::Ebpf)
+                    .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
                     .cloned()
                     .collect();
                 if !userspace_inbounds.is_empty() {

@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use honk_config::inbound::{InboundConfig, WildcardSni};
+use honk_config::inbound::{ShadowTlsInboundConfig, WildcardSni};
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -86,7 +86,10 @@ impl StlsHmac {
     }
 }
 
-pub async fn spawn(cfg: InboundConfig, listen: SocketAddr) -> anyhow::Result<JoinHandle<()>> {
+pub async fn spawn(
+    cfg: ShadowTlsInboundConfig,
+    listen: SocketAddr,
+) -> anyhow::Result<JoinHandle<()>> {
     let passwords: Arc<Vec<(String, String)>> = Arc::new(
         cfg.effective_users()
             .into_iter()
@@ -96,20 +99,11 @@ pub async fn spawn(cfg: InboundConfig, listen: SocketAddr) -> anyhow::Result<Joi
     if passwords.is_empty() {
         anyhow::bail!("shadowtls inbound requires at least one password/user");
     }
-    if cfg.wildcard_sni != WildcardSni::All
-        && cfg
-            .handshake_dest
-            .as_deref()
-            .is_none_or(|d| d.trim().is_empty())
-    {
+    let resolved_handshake = cfg.effective_handshake_dest();
+    if cfg.wildcard_sni != WildcardSni::All && resolved_handshake.is_none() {
         anyhow::bail!("shadowtls inbound requires handshake/handshake_dest");
     }
-    let default_handshake = cfg
-        .handshake_dest
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-        .map(Arc::<str>::from);
+    let default_handshake = resolved_handshake.map(Arc::<str>::from);
     let mut sni_map = HashMap::new();
     for (sni, hs) in &cfg.handshake_for_server_name {
         if let Some(hp) = hs.to_host_port() {
@@ -131,7 +125,7 @@ pub async fn spawn(cfg: InboundConfig, listen: SocketAddr) -> anyhow::Result<Joi
     };
 
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         loop {

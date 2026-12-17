@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::TProxyInboundConfig;
 use tokio::task::JoinHandle;
 
 use crate::InboundRouter;
@@ -18,7 +18,7 @@ mod platform {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use honk_config::inbound::InboundConfig;
+    use honk_config::inbound::TProxyInboundConfig;
     use honk_outbound::proxy::PacketTransport;
     use parking_lot::Mutex;
     use socket2::{Domain, Protocol, Socket, Type};
@@ -192,7 +192,7 @@ mod platform {
     }
 
     pub(crate) async fn spawn(
-        cfg: InboundConfig,
+        cfg: TProxyInboundConfig,
         listen: SocketAddr,
         router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<Vec<JoinHandle<()>>> {
@@ -202,7 +202,7 @@ mod platform {
             sock.listen(1024)?;
             let listener = TcpListener::from_std(sock.into())?;
             let router = Arc::clone(&router);
-            let name = cfg.name.clone();
+            let name = cfg.tag.clone();
             tasks.push(tokio::spawn(async move {
                 loop {
                     match listener.accept().await {
@@ -242,7 +242,7 @@ mod platform {
         if cfg.allows_udp() {
             let sock = bind_transparent_socket(listen, Type::DGRAM, true)?;
             let sock = Arc::new(UdpSocket::from_std(sock.into())?);
-            let name = cfg.name;
+            let name = cfg.tag;
             tasks.push(tokio::spawn(async move {
                 let sessions: Arc<Mutex<HashMap<(SocketAddr, SocketAddr), UdpSession>>> =
                     Arc::new(Mutex::new(HashMap::new()));
@@ -337,13 +337,13 @@ mod platform {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
-    use honk_config::inbound::InboundConfig;
+    use honk_config::inbound::TProxyInboundConfig;
     use tokio::task::JoinHandle;
 
     use crate::InboundRouter;
 
     pub(crate) async fn spawn(
-        _cfg: InboundConfig,
+        _cfg: TProxyInboundConfig,
         _listen: SocketAddr,
         _router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<Vec<JoinHandle<()>>> {
@@ -352,7 +352,7 @@ mod platform {
 }
 
 pub(crate) async fn spawn(
-    cfg: InboundConfig,
+    cfg: TProxyInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {

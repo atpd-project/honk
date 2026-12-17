@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use boring::ssl::{SslConnector, SslMethod};
 use bytes::{Bytes, BytesMut};
-use honk_config::inbound::{Hysteria2MasqueradeConfig, InboundConfig};
+use honk_config::inbound::{Hysteria2InboundConfig, Hysteria2MasqueradeConfig};
 use honk_outbound::proxy::PacketTransport;
 use honk_outbound::proxy::hysteria2::codec::{
     BrutalConfig, Defragmenter, Hy2UdpSocket, MAX_UDP_SIZE, RawUdpDatagram, h3_headers_frame,
@@ -41,7 +41,7 @@ struct Hy2ServerPolicy {
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: Hysteria2InboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -84,7 +84,7 @@ pub async fn spawn(
         }
     });
 
-    let crypto = crate::tls::build_quic_server_config(&cfg, "hysteria2", &[b"h3"])?;
+    let crypto = crate::tls::build_quic_server_config(cfg.tls.as_ref(), "hysteria2", &[b"h3"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(10)));
@@ -140,7 +140,7 @@ pub async fn spawn(
             Arc::new(quinn::TokioRuntime),
         )?
     };
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
     Ok(tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             let router = Arc::clone(&router);

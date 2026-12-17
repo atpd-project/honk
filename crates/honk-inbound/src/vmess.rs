@@ -10,7 +10,7 @@ use aes_gcm::Aes128Gcm;
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::aes::cipher::BlockCipherDecrypt;
 use boring::aead::{AeadCtx, Algorithm as BoringAeadAlgorithm};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::VmessInboundConfig;
 use md5::Md5;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -467,7 +467,7 @@ async fn read_aead_request<R: AsyncRead + Unpin>(
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: VmessInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -486,10 +486,10 @@ pub async fn spawn(
         anyhow::bail!("vmess inbound requires at least one uuid/user");
     }
     let users = Arc::new(users);
-    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "vmess")?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "vmess")?;
     let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         loop {

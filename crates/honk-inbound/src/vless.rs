@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::VlessInboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -44,7 +44,7 @@ struct VlessUser {
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: VlessInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -65,12 +65,12 @@ pub async fn spawn(
     }
     let users = Arc::new(parsed_users);
 
-    let tls_acceptor = ServerTlsAcceptor::from_inbound_config(&cfg, "vless")?;
+    let tls_acceptor = ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "vless")?;
     let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
     Ok(tokio::spawn(async move {
         loop {
             let (stream, peer) = match listener.accept().await {

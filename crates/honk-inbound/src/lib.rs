@@ -46,7 +46,7 @@ use std::io;
 use std::sync::Arc;
 
 pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
-use honk_config::inbound::{InboundConfig, InboundType};
+use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::AsyncReadWrite;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -66,99 +66,100 @@ impl InboundServer {
             cfg.validate().map_err(anyhow::Error::msg)?;
             let cfg = cfg.clone();
             let router = Arc::clone(&router);
-            if matches!(cfg.kind, InboundType::Ebpf) {
+            if matches!(cfg, InboundConfig::Ebpf(_)) {
                 continue;
             }
-            if matches!(cfg.kind, InboundType::Tun) {
-                tasks.push(tun::spawn(cfg, router).await?);
+            if let InboundConfig::Tun(tun_cfg) = cfg {
+                tasks.push(tun::spawn(*tun_cfg, router).await?);
                 continue;
             }
             let listen = cfg.listen_addr().map_err(anyhow::Error::msg)?;
+            let tag = cfg.tag().to_owned();
+            let kind_str = cfg.kind().as_str();
             info!(
-                inbound = %cfg.name,
-                kind = cfg.kind.as_str(),
+                inbound = %tag,
+                kind = kind_str,
                 %listen,
                 "Starting inbound listener"
             );
-            match cfg.kind {
-                InboundType::Mixed => {
-                    tasks.push(mixed::spawn(cfg, listen, router).await?);
+            match cfg {
+                InboundConfig::Mixed(c) => {
+                    tasks.push(mixed::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::SS => {
-                    if let Some(cipher) =
-                        cfg.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
+                InboundConfig::Ss(c) => {
+                    if let Some(cipher) = c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
                     {
-                        tasks.extend(ss2022::spawn(cfg, listen, cipher, router).await?);
+                        tasks.extend(ss2022::spawn(*c, listen, cipher, router).await?);
                     } else {
-                        tasks.extend(ss::spawn(cfg, listen, router).await?);
+                        tasks.extend(ss::spawn(*c, listen, router).await?);
                     }
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::VLess => {
-                    tasks.push(vless::spawn(cfg, listen, router).await?);
+                InboundConfig::Vless(c) => {
+                    tasks.push(vless::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::Vmess => {
-                    tasks.push(vmess::spawn(cfg, listen, router).await?);
+                InboundConfig::Vmess(c) => {
+                    tasks.push(vmess::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::Hysteria2 => {
-                    tasks.push(hysteria2::spawn(cfg, listen, router).await?);
+                InboundConfig::Hysteria2(c) => {
+                    tasks.push(hysteria2::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::Trojan => {
-                    tasks.push(trojan::spawn(cfg, listen, router).await?);
+                InboundConfig::Trojan(c) => {
+                    tasks.push(trojan::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::AnyTls => {
-                    tasks.push(anytls::spawn(cfg, listen, router).await?);
+                InboundConfig::AnyTls(c) => {
+                    tasks.push(anytls::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::Tuic => {
-                    tasks.push(tuic::spawn(cfg, listen, router).await?);
+                InboundConfig::Tuic(c) => {
+                    tasks.push(tuic::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::Naive => {
-                    tasks.push(naive::spawn(cfg, listen, router).await?);
+                InboundConfig::Naive(c) => {
+                    tasks.push(naive::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::Snell => {
-                    tasks.push(snell::spawn(cfg, listen, router).await?);
+                InboundConfig::Snell(c) => {
+                    tasks.push(snell::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
-                InboundType::ShadowTls => {
-                    tasks.push(shadow_tls::spawn(cfg, listen).await?);
+                InboundConfig::ShadowTls(c) => {
+                    tasks.push(shadow_tls::spawn(*c, listen).await?);
                 }
                 #[cfg(not(feature = "server-inbounds"))]
-                InboundType::SS
-                | InboundType::VLess
-                | InboundType::Vmess
-                | InboundType::Hysteria2
-                | InboundType::Trojan
-                | InboundType::AnyTls
-                | InboundType::Tuic
-                | InboundType::Naive
-                | InboundType::Snell
-                | InboundType::ShadowTls => {
+                InboundConfig::Ss(_)
+                | InboundConfig::Vless(_)
+                | InboundConfig::Vmess(_)
+                | InboundConfig::Hysteria2(_)
+                | InboundConfig::Trojan(_)
+                | InboundConfig::AnyTls(_)
+                | InboundConfig::Tuic(_)
+                | InboundConfig::Naive(_)
+                | InboundConfig::Snell(_)
+                | InboundConfig::ShadowTls(_) => {
                     anyhow::bail!(
-                        "inbound '{}' (type '{}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)",
-                        cfg.name,
-                        cfg.kind.as_str()
+                        "inbound '{tag}' (type '{kind_str}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)"
                     );
                 }
-                InboundType::Tun | InboundType::Ebpf => unreachable!("handled before listen_addr"),
-                InboundType::Redirect => {
-                    tasks.push(redirect::spawn(cfg, listen, router).await?);
+                InboundConfig::Tun(_) | InboundConfig::Ebpf(_) => {
+                    unreachable!("handled before listen_addr")
                 }
-                InboundType::TProxy => {
-                    tasks.extend(tproxy::spawn(cfg, listen, router).await?);
+                InboundConfig::Redirect(c) => {
+                    tasks.push(redirect::spawn(c, listen, router).await?);
                 }
-                InboundType::Direct => {
-                    tasks.extend(direct::spawn(cfg, listen, router).await?);
+                InboundConfig::TProxy(c) => {
+                    tasks.extend(tproxy::spawn(c, listen, router).await?);
                 }
-                InboundType::Cloudflared => {
-                    tasks.push(cloudflared::spawn(cfg, listen, router).await?);
+                InboundConfig::Direct(c) => {
+                    tasks.extend(direct::spawn(c, listen, router).await?);
+                }
+                InboundConfig::Cloudflared(c) => {
+                    tasks.push(cloudflared::spawn(c, listen, router).await?);
                 }
             }
         }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use honk_config::inbound::{InboundConfig, InboundUser};
+use honk_config::inbound::{InboundUser, SnellInboundConfig};
 use honk_outbound::proxy::PacketTransport;
 use honk_outbound::proxy::snell::protocol::{
     COMMAND_CONNECT, COMMAND_CONNECT_V2, COMMAND_UDP, COMMAND_UDP_FORWARD, HEADER_VERSION,
@@ -115,7 +115,7 @@ impl Drop for AbortOnDrop {
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: SnellInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -136,7 +136,7 @@ pub async fn spawn(
     } else {
         None
     };
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         let _udp_guard = udp_sock.map(|sock| {

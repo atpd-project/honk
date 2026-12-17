@@ -202,7 +202,7 @@ impl Lifecycle for InboundComponent {
                 let userspace: Vec<_> = self
                     .inbounds
                     .iter()
-                    .filter(|c| c.kind != honk_config::inbound::InboundType::Ebpf)
+                    .filter(|c| c.kind() != honk_config::inbound::InboundType::Ebpf)
                     .cloned()
                     .collect();
                 if !userspace.is_empty() {

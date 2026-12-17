@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aes_gcm::aes::cipher::{BlockCipherDecrypt as _, BlockCipherEncrypt as _, KeyInit as _};
 use base64::Engine as _;
 use boring::aead::{AeadCtx, Algorithm};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::SsInboundConfig;
 use parking_lot::Mutex;
 use rand::RngExt as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -86,7 +86,7 @@ struct Ss2022ServerKey {
 }
 
 impl Ss2022ServerKey {
-    fn from_config(cfg: &InboundConfig, cipher: Ss2022Cipher) -> anyhow::Result<Self> {
+    fn from_config(cfg: &SsInboundConfig, cipher: Ss2022Cipher) -> anyhow::Result<Self> {
         let key_len = cipher.key_len();
         let server_psk_str = cfg
             .password
@@ -94,7 +94,7 @@ impl Ss2022ServerKey {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                anyhow::anyhow!("SS-2022 inbound '{}' requires password (PSK)", cfg.name)
+                anyhow::anyhow!("SS-2022 inbound '{}' requires password (PSK)", cfg.tag)
             })?;
         let server_psk = decode_psk(server_psk_str, key_len)?;
 
@@ -148,7 +148,7 @@ impl Ss2022ServerKey {
 }
 
 pub(crate) async fn spawn(
-    cfg: InboundConfig,
+    cfg: SsInboundConfig,
     listen: SocketAddr,
     cipher: Ss2022Cipher,
     router: Arc<dyn InboundRouter>,
@@ -161,7 +161,7 @@ pub(crate) async fn spawn(
     let tcp_listener = crate::bind_tcp_listener(listen).await?;
     let tcp_key = Arc::clone(&key);
     let tcp_router = Arc::clone(&router);
-    let tcp_name = cfg.name.clone();
+    let tcp_name = cfg.tag.clone();
     handles.push(tokio::spawn(async move {
         loop {
             let (stream, peer) = match tcp_listener.accept().await {
@@ -204,11 +204,11 @@ pub(crate) async fn spawn(
         }
     }));
 
-    if cfg.udp && cipher.is_aes() {
+    if cfg.udp_enabled() && cipher.is_aes() {
         let udp_sock = Arc::new(UdpSocket::bind(listen).await?);
         let udp_key = Arc::clone(&key);
         let udp_router = router;
-        let udp_name = cfg.name.clone();
+        let udp_name = cfg.tag.clone();
         handles.push(tokio::spawn(async move {
             run_udp_loop(udp_sock, udp_key, udp_name, udp_router).await;
         }));

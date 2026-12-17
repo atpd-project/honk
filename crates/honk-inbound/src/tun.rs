@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use honk_config::inbound::{InboundConfig, TunInboundConfig};
+use honk_config::inbound::TunInboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use honk_tun::compat::{Address, BoxStream, FlowKey, Tasks, UdpReply};
 use honk_tun::{
@@ -250,14 +250,10 @@ pub fn build_tun_options(
 }
 
 pub(crate) async fn spawn(
-    cfg: InboundConfig,
+    tun: TunInboundConfig,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let tun = cfg
-        .tun
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("inbound '{}': missing tun options", cfg.name))?;
-    let (opts, congestion) = build_tun_options(&cfg.name, tun)?;
+    let (opts, congestion) = build_tun_options(&tun.tag, &tun)?;
 
     #[cfg(unix)]
     let source = if let Some(raw_fd) = tun.fd {
@@ -274,7 +270,7 @@ pub(crate) async fn spawn(
     let stop = CancellationToken::new();
     let tasks = Tasks::current(tracker.clone(), stop.clone());
     let sink = Arc::new(RouterFlowSink::new(
-        cfg.name.clone(),
+        tun.tag.clone(),
         router,
         opts.udp_timeout,
     ));
@@ -288,7 +284,7 @@ pub(crate) async fn spawn(
 
     let runner = TunRunner::start(&opts, source, deps).wait().await?;
     info!(
-        inbound = %cfg.name,
+        inbound = %tun.tag,
         device = %runner.device_name(),
         mtu = opts.mtu,
         auto_route = opts.auto_route,

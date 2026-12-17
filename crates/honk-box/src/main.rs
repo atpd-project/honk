@@ -127,15 +127,14 @@ mod userspace_entry {
             || cfg
                 .inbounds
                 .iter()
-                .any(|i| i.kind == honk_config::inbound::InboundType::Tun);
+                .any(|i| i.kind() == honk_config::inbound::InboundType::Tun);
         let _iface_watch_task = if has_tun {
             let mut excluded_ifaces = Vec::new();
             if cli.tun {
                 excluded_ifaces.push(cli.tun_name.clone());
             }
             for ib in &cfg.inbounds {
-                if ib.kind == honk_config::inbound::InboundType::Tun
-                    && let Some(name) = ib.tun.as_ref().and_then(|t| t.interface_name.as_deref())
+                if let Some(name) = ib.as_tun().and_then(|t| t.interface_name.as_deref())
                     && !name.is_empty()
                 {
                     excluded_ifaces.push(name.to_owned());
@@ -170,7 +169,7 @@ mod userspace_entry {
         let userspace_inbounds: Vec<_> = cfg
             .inbounds
             .iter()
-            .filter(|i| i.kind != honk_config::inbound::InboundType::Ebpf)
+            .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
             .cloned()
             .collect();
         if !userspace_inbounds.is_empty() {

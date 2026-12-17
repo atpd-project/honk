@@ -8,7 +8,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use honk_config::inbound::{InboundConfig, parse_cloudflared_token};
+use honk_config::inbound::{CloudflaredInboundConfig, parse_cloudflared_token};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tracing::{debug, info};
@@ -16,17 +16,17 @@ use tracing::{debug, info};
 use crate::{InboundMeta, InboundRouter, TargetAddr};
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: CloudflaredInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
     let raw_token = cfg
         .tunnel_token
         .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("cloudflared '{}': missing tunnel_token", cfg.name))?;
+        .ok_or_else(|| anyhow::anyhow!("cloudflared '{}': missing tunnel_token", cfg.tag))?;
     let token = parse_cloudflared_token(raw_token).map_err(anyhow::Error::msg)?;
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
     let target_host = cfg
         .override_address
         .clone()
@@ -99,7 +99,6 @@ async fn handle_stream(
 mod tests {
     use super::*;
     use base64::Engine as _;
-    use honk_config::inbound::InboundType;
 
     #[test]
     fn cloudflared_token_validation_is_fail_closed() {
@@ -115,10 +114,9 @@ mod tests {
         let missing_field = base64::engine::general_purpose::STANDARD.encode(r#"{"a":"x"}"#);
         assert!(parse_cloudflared_token(&missing_field).is_err());
 
-        let mut cfg = InboundConfig {
-            name: "cf-in".into(),
-            kind: InboundType::Cloudflared,
-            listen: "127.0.0.1:0".into(),
+        let mut cfg = CloudflaredInboundConfig {
+            tag: "cf-in".into(),
+            listen: Some("127.0.0.1:0".into()),
             tunnel_token: Some(encoded),
             override_address: Some("127.0.0.1".into()),
             override_port: Some(8080),

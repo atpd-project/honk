@@ -937,13 +937,7 @@ impl Config {
             std::sync::LazyLock::new(GlobalConfig::default);
         self.inbounds
             .iter()
-            .find_map(|ib| {
-                if ib.kind == crate::inbound::InboundType::Ebpf {
-                    ib.ebpf.as_deref()
-                } else {
-                    None
-                }
-            })
+            .find_map(|ib| ib.as_ebpf())
             .unwrap_or(&DEFAULT_GLOBAL)
     }
 
@@ -953,11 +947,11 @@ impl Config {
         if let Some(pos) = self
             .inbounds
             .iter()
-            .position(|ib| ib.kind == crate::inbound::InboundType::Ebpf)
+            .position(|ib| ib.kind() == crate::inbound::InboundType::Ebpf)
         {
             return self.inbounds[pos]
-                .ebpf
-                .get_or_insert_with(|| Box::new(GlobalConfig::default()));
+                .as_ebpf_mut()
+                .expect("ebpf inbound carries GlobalConfig");
         }
         self.inbounds.push(crate::inbound::InboundConfig::from_ebpf(
             "ebpf-in".to_owned(),
@@ -966,8 +960,7 @@ impl Config {
         self.inbounds
             .last_mut()
             .expect("just pushed ebpf inbound")
-            .ebpf
-            .as_deref_mut()
+            .as_ebpf_mut()
             .expect("ebpf inbound carries GlobalConfig")
     }
 
@@ -975,7 +968,7 @@ impl Config {
     pub fn has_ebpf_inbound(&self) -> bool {
         self.inbounds
             .iter()
-            .any(|ib| ib.kind == crate::inbound::InboundType::Ebpf)
+            .any(|ib| ib.kind() == crate::inbound::InboundType::Ebpf)
     }
 
     /// Configured MCP service entry inside `services[]`, if present.
@@ -2003,7 +1996,7 @@ impl Config {
                     "invalid inbound configuration",
                 ));
             }
-            if !seen_inbounds.insert(inbound.name.as_str()) {
+            if !seen_inbounds.insert(inbound.tag()) {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("inbounds").index(index + 1).field("tag"),

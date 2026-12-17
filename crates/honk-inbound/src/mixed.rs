@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::MixedInboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -17,15 +17,15 @@ use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr, read_socks_
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: MixedInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
-    if cfg.tls.is_active() {
+    if cfg.tls.as_ref().is_some_and(|t| t.is_active()) {
         anyhow::bail!("mixed inbound does not support TLS listener yet");
     }
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
     let creds = cfg
         .username
         .as_deref()

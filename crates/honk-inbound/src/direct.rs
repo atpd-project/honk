@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::DirectInboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
@@ -41,7 +41,7 @@ fn resolve_target(
 }
 
 pub(crate) async fn spawn(
-    cfg: InboundConfig,
+    cfg: DirectInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
@@ -49,7 +49,7 @@ pub(crate) async fn spawn(
     if cfg.allows_tcp() {
         let listener = crate::bind_tcp_listener(listen).await?;
         let router = Arc::clone(&router);
-        let name = cfg.name.clone();
+        let name = cfg.tag.clone();
         let override_address = cfg.override_address.clone();
         let override_port = cfg.override_port;
         tasks.push(tokio::spawn(async move {
@@ -99,7 +99,7 @@ pub(crate) async fn spawn(
             cfg.override_address.as_deref(),
             cfg.override_port,
         );
-        let name = cfg.name.clone();
+        let name = cfg.tag.clone();
         tasks.push(tokio::spawn(async move {
             let sessions: Arc<Mutex<HashMap<SocketAddr, UdpSession>>> =
                 Arc::new(Mutex::new(HashMap::new()));
@@ -178,7 +178,6 @@ pub(crate) async fn spawn(
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use honk_config::inbound::InboundType;
     use honk_outbound::proxy::{AsyncReadWrite, UdpSocketTransport};
     use std::io;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -237,10 +236,9 @@ mod tests {
         let listen = probe.local_addr().unwrap();
         drop(probe);
 
-        let tcp_cfg = InboundConfig {
-            name: "direct-tcp".into(),
-            kind: InboundType::Direct,
-            listen: listen.to_string(),
+        let tcp_cfg = DirectInboundConfig {
+            tag: "direct-tcp".into(),
+            listen: Some(listen.to_string()),
             network: vec!["tcp".into()],
             override_address: Some(tcp_target.ip().to_string()),
             override_port: Some(tcp_target.port()),
@@ -259,10 +257,9 @@ mod tests {
         let probe_udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let udp_listen = probe_udp.local_addr().unwrap();
         drop(probe_udp);
-        let udp_cfg = InboundConfig {
-            name: "direct-udp".into(),
-            kind: InboundType::Direct,
-            listen: udp_listen.to_string(),
+        let udp_cfg = DirectInboundConfig {
+            tag: "direct-udp".into(),
+            listen: Some(udp_listen.to_string()),
             network: vec!["udp".into()],
             override_address: Some(udp_target.ip().to_string()),
             override_port: Some(udp_target.port()),

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use boring::aead::{AeadCtx, Algorithm};
 use hkdf::Hkdf;
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::SsInboundConfig;
 use md5::{Digest, Md5};
 use parking_lot::Mutex;
 use rand::RngExt;
@@ -131,7 +131,7 @@ fn derive_subkey(master: &[u8], salt: &[u8], out: &mut [u8]) {
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: SsInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
@@ -143,7 +143,7 @@ pub async fn spawn(
             .map(|u| (u.name, u.credential))
             .collect();
         let handle = Arc::new(ManagedShadowsocksHandle::new(initial));
-        crate::ss_managed::managed_registry().register(cfg.name.clone(), Arc::clone(&handle));
+        crate::ss_managed::managed_registry().register(cfg.tag.clone(), Arc::clone(&handle));
         Some(handle)
     } else {
         None
@@ -160,7 +160,7 @@ pub async fn spawn(
 
     // TCP listener
     let tcp_listener = crate::bind_tcp_listener(listen).await?;
-    let tcp_name = cfg.name.clone();
+    let tcp_name = cfg.tag.clone();
     let tcp_key = Arc::clone(&master_key);
     let tcp_managed = managed_handle.clone();
     let tcp_router = Arc::clone(&router);
@@ -224,9 +224,9 @@ pub async fn spawn(
     }));
 
     // Optional UDP listener
-    if cfg.udp {
+    if cfg.udp_enabled() {
         let udp_socket = Arc::new(UdpSocket::bind(listen).await?);
-        let udp_name = cfg.name.clone();
+        let udp_name = cfg.tag.clone();
         tasks.push(tokio::spawn(async move {
             run_udp(
                 udp_socket,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::AnyTlsInboundConfig;
 use md5::Md5;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -72,7 +72,7 @@ impl ServerPaddingScheme {
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: AnyTlsInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -86,9 +86,9 @@ pub async fn spawn(
         anyhow::bail!("anytls inbound requires at least one password/user");
     }
     let padding_scheme = ServerPaddingScheme::from_lines(&cfg.padding_scheme);
-    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "anytls")?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "anytls")?;
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         loop {

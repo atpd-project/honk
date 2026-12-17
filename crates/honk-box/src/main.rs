@@ -37,7 +37,9 @@ mod userspace_entry {
     use anyhow::Context as _;
     use clap::Parser;
     use honk_box::{WintunBridge, WintunConfig, collect_bypass_server_ips, lookup_process_name};
-    use honk_core::box_runtime::{BoxRuntime, EndpointComponent, InboundComponent};
+    use honk_core::box_runtime::{
+        BoxRuntime, EndpointComponent, HealthCheckComponent, InboundComponent,
+    };
     use honk_core::userspace::UserspaceRouter;
     use honk_inbound::InboundRouter;
     use tracing::info;
@@ -157,6 +159,14 @@ mod userspace_entry {
                 Arc::clone(&router),
             )));
         }
+        if !cfg.nodes.is_empty() {
+            let (check_interval, check_timeout) = userspace.check_schedule();
+            box_rt.register_component(Arc::new(HealthCheckComponent::new(
+                Arc::clone(userspace.alive_set()),
+                check_interval,
+                check_timeout,
+            )));
+        }
         #[cfg(feature = "clash-api")]
         if let Some(clash_api) =
             honk_core::experimental::userspace_clash_api::UserspaceClashApiComponent::from_config(
@@ -193,6 +203,32 @@ mod userspace_entry {
             tun = cli.tun,
             "honk-box unified BoxRuntime started; press Ctrl-C to stop"
         );
+        #[cfg(unix)]
+        {
+            let mut sighup =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = sighup.recv() => {
+                        match honk_config::Config::from_file(cli.config.to_str().unwrap()) {
+                            Ok(mut new_cfg) => {
+                                if let Err(err) = honk_core::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
+                                    tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
+                                    continue;
+                                }
+                                match userspace.reload(&new_cfg) {
+                                    Ok(()) => info!(config = %cli.config.display(), "SIGHUP configuration reloaded"),
+                                    Err(err) => tracing::warn!(error = %err, "SIGHUP reload rejected; keeping active config"),
+                                }
+                            }
+                            Err(err) => tracing::warn!(error = %err, "SIGHUP reload: failed to parse config"),
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
         tokio::signal::ctrl_c().await?;
         info!("Shutting down honk-box...");
 

@@ -138,7 +138,10 @@ fn build_router(state: Arc<ApiState>) -> Router {
     Router::new()
         .route("/", get(hello))
         .route("/version", get(version))
-        .route("/configs", get(get_configs).patch(patch_configs))
+        .route(
+            "/configs",
+            get(get_configs).patch(patch_configs).put(put_configs),
+        )
         .route("/proxies", get(get_proxies))
         .route("/proxies/{name}", get(get_proxy).put(put_proxy))
         .route("/rules", get(get_rules))
@@ -195,6 +198,46 @@ async fn patch_configs(State(s): State<Arc<ApiState>>, body: Bytes) -> Response 
             .into_response();
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Deserialize)]
+struct PutConfigBody {
+    path: Option<String>,
+}
+
+async fn put_configs(State(s): State<Arc<ApiState>>, body: Bytes) -> Response {
+    let Ok(parsed) = serde_json::from_slice::<PutConfigBody>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({ "message": "invalid JSON body" })),
+        )
+            .into_response();
+    };
+    let Some(path) = parsed.path.as_deref().filter(|p| !p.trim().is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({ "message": "missing 'path' for config reload" })),
+        )
+            .into_response();
+    };
+    let cfg = match Config::from_file(path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({ "message": format!("failed to parse config: {err}") })),
+            )
+                .into_response();
+        }
+    };
+    match s.userspace.reload(&cfg) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(json!({ "message": format!("reload failed: {err}") })),
+        )
+            .into_response(),
+    }
 }
 
 fn proxy_entry(userspace: &UserspaceRouter, name: &str) -> Option<Value> {
@@ -277,11 +320,12 @@ async fn get_proxies(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
         }
     }
     for group in s.userspace.group_names() {
-        if let Some(v) = proxy_entry(&s.userspace, group) {
-            map.insert(group.clone(), v);
+        if let Some(v) = proxy_entry(&s.userspace, &group) {
+            map.insert(group, v);
         }
     }
-    for name in s.userspace.nodes().keys() {
+    let nodes = s.userspace.nodes();
+    for name in nodes.keys() {
         if let Some(v) = proxy_entry(&s.userspace, name) {
             map.insert(name.clone(), v);
         }

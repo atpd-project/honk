@@ -389,6 +389,7 @@ mod tests {
             bad_resp.status(),
             http::StatusCode::PROXY_AUTHENTICATION_REQUIRED
         );
+        drop(bad_resp);
 
         // 2. Authorized request with Variant 1 padding -> 200 OK + echo
         let ok_req = http::Request::builder()

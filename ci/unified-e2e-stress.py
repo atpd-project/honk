@@ -1562,7 +1562,7 @@ def main():
                 cenv = (
                     {
                         **proc_env,
-                        "RUST_LOG": "warn,honk_inbound::socks5=debug,honk_outbound::proxy::tuic=debug,honk_outbound::quic=debug",
+                        "RUST_LOG": "warn,honk_inbound::mixed=debug,honk_outbound::proxy::tuic=debug,honk_outbound::quic=debug",
                     }
                     if name == "tuic"
                     else proc_env

@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// Minimum peer `Cap` version that enables Tailscale hybrid PQ WireGuard handshakes (`v1.106`).
 pub const HYBRID_HANDSHAKES_MIN_CAP: u32 = 152;
 /// Upstream Tailscale version family advertised in `Hostinfo.IPNVersion`.
-pub const TAILSCALE_COMPAT_VERSION: &str = "1.106.4";
+pub const TAILSCALE_COMPAT_VERSION: &str = "1.106.7";
 /// Tailscale node capability disabling hybrid handshakes during emergency rollbacks.
 pub const NODE_CAP_DISABLE_HYBRID_HANDSHAKES: &str =
     "https://tailscale.com/cap/disable-hybrid-handshakes";
@@ -75,7 +75,7 @@ impl std::fmt::Debug for ControlConfig {
 
 impl ControlConfig {
     /// Format `Hostinfo.IPNVersion` matching Tailscale/sing-box convention:
-    /// `1.106.4-0-(honk <client_version>)`.
+    /// `1.106.7-0-(honk <client_version>)`.
     pub fn ipn_version(&self) -> String {
         let ver = self
             .client_version
